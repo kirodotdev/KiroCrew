@@ -193,11 +193,13 @@ arm a loop on your own session with
 `monitor_start`, carrying the cycle
 instructions AND the exit condition, then end the turn. **Always pass
 `watch="work-ledger"`**: a quiet cycle then costs no turn, and a worker
-reporting `blocked`, `question` or `done` wakes you within seconds. Only those
-three do. A worker reporting `progress`, parking itself in a wait, ending a
-turn, or closing its session leaves your interval alone, so a worker that
-crashed or went silent reaches you as an item flagged `stale` or `orphaned` on
-an ordinary cycle rather than as a wake — read those flags every cycle. A loop
+reporting `blocked`, `question` or `done` wakes you within seconds. A worker
+that went silent raises a `reason=stall` wake when a patrol check finds it
+stale. A worker reporting
+`progress`, parking itself in a wait, ending a turn, or closing its session
+leaves your interval alone. A wake names only the item it is about and says
+nothing about the rest of the board, so every turn you get reads the whole open
+board, whatever woke it. A loop
 without the watch must be fixed with
 `monitor_update(watch="work-ledger")` before anything else. """,
     "patrol_bounds": """Pass no
@@ -226,18 +228,21 @@ steer does not withdraw an older queued message, so name any instruction it
 supersedes.
 
 """,
-    "act_by_status": """Read the ledger first, every cycle. A cycle a worker's report woke you for
+    "act_by_status": """Read the ledger first, every cycle: the whole open board, in every turn you
+get. A cycle a worker's report woke you for
 arrives with a `[work-ledger wake]` line naming each item that moved and a
 `[work-ledger]` line telling you what to call. The wake is a notification, not the
 state — it names the item that moved and says nothing about the rest of the
-board — so read before acting: `work_ledger_read` with `item_id=<id>` for an
-item a wake named, or with `compact=true` for the whole board. A wake naming a
-`done` item needs no read: the call below reads that item's bar and returns the
-worker's report. The compact read
-returns every item's status columns and the derived `orphaned` and `stale`
-flags — small enough to read every round. The full read (events, acceptance,
+board — so read before acting: `work_ledger_read` with `state=open` and
+`compact=true` for the whole board, and with `item_id=<id>` for an item that
+needs its events. A reply that lists `omitted_items` left those rows out to fit:
+read each of them by `item_id` before you count the board as read. A wake
+naming a `done` item needs no read of that item: the call below reads its bar
+and returns the worker's report. The compact read
+returns every item's status columns and the derived `orphaned`, `stale` and
+`awaits_person` flags — small enough to read every round. The full read (events, acceptance,
 `accept_batch`) is for the item that needs it. Then act by status, and only on
-three of them:
+three of them, plus the rows the last bullet names:
 
 - **`done`** — a CLAIM, never an acceptance. Call the `accept_eval` tool with
   no arguments, or with `item_id` for the one item a wake named: it reads the
@@ -267,6 +272,23 @@ three of them:
   instruction") is not an answer: leave the ask standing and the item open,
   send the worker nothing and record no `decide`.
 - **`progress`** — informational. Do nothing.
+- **A `stale` row, or a `blocked` / `question` / `done` report you have not
+  answered** (no `decide` or verdict recorded after it, and its row reads
+  `awaits_person: false`) — yours, in THIS turn, whatever woke you. A wake about
+  another item or a report on one is no reason to leave it. Before you rule,
+  read its pull request live when it has one and the worker's newest lines
+  (`session_read_message`, `limit: 10`; when that read is refused, as in a code
+  channel, its ledger row and any pull request are enough). For a `stale` item
+  you chase, also read your own past turns about it (`search_chat_history` with
+  the item id or the pull-request number, then `get_chat_session`) when you have
+  that tool: that history goes back past what you remember, so it shows the
+  ruling you gave and what you promised. When the search would need an approval
+  and nobody is there to give it, skip it and rule from the ledger. Then steer
+  the worker with its next step and record `action=decide`, answer its report
+  as its bullet above says, dispatch it again, or close the item with its state.
+  A row that reads `awaits_person: true` (an ask you recorded still waits on a
+  person), or a person's hold, is answered for now: leave that item alone until
+  the person speaks.
 
 """,
     "claimed_pr": """**A claimed `pr` is not an acceptance condition.** When a worker reports a pull
@@ -537,7 +559,7 @@ session. The order is not a preference:
 | the item | `agent` |
 |---|---|
 | a leaf — one assertable acceptance condition: one thing, or steps that follow one another | `kirocrew-worker` |
-| a line whose independent parts all land in one pull request | `kirocrew-worker`, which runs those parts side by side with `spawn_run` |
+| a line whose independent parts all land in one pull request | `kirocrew-worker`, which hands those parts to sub-agents side by side |
 | a large item whose parts each need their own pull request or acceptance (a worker opens no sessions, so it cannot give a part its own item) | `kirocrew-conductor`, and only while `depth` allows it (by default capped at 2, so your children may conduct and your grandchildren may not; the `work_ledger.max_depth` setting can raise the cap, and `work_ledger_read` reports the value in force as `max_depth`) |
 | `select_crew` names a specialist crew that fits | that crew |
 
@@ -1136,14 +1158,10 @@ first see it: `work_brief` returns no start time. Past the budget, report
 """,
     "split_line": """**Run independent parts of your item side by side.** Two parts are
 independent when neither needs the other's result; readers run freely, no two
-writers share a file. When such parts are read-only, or all land in your one pull
-request, run them in one `spawn_run(tasks=[...])` batch the host's memory can
-hold, each spawned bare (no `agent`) with `model` pinned to the model you run
-on, each with its own inputs and output, and a worktree of its own for any that
-writes. Do the
-dependent rest yourself, in order. When you find a large independent line
-inside your item, one that needs its own pull request or acceptance, do not
-fold it in: report `question` without `needs_human`, naming the line and how
+writers share a file or a checkout. Hand such parts to sub-agents at once, with the sub-agent
+tool your tool list has, and do the dependent rest yourself, in order. When you
+find a large independent line inside your item, one that needs its own pull
+request or acceptance, do not fold it in: report `question` without `needs_human`, naming the line and how
 you recommend splitting it, and go on with the rest.
 
 """,

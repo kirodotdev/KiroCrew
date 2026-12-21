@@ -185,7 +185,10 @@ KAS_API_KEY_HELP = {
         "stored Kiro Crew sign-in, even an expired one, still wins over the key "
         "(remove it with 'kirocrew kas logout') unless agent.kas_api_key_first "
         "is on, and with false a key in the "
-        "environment has no effect on this route. The agent's own commands can "
+        "environment has no effect on this route. Left unset, it is true on an "
+        "install that used Kiro CLI before the upgrade (a saved 'kiro' harness "
+        "choice or Bot pin, remembered in the data home) and false on any other; "
+        "Kiro Crew never writes it for this. The agent's own commands can "
         "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
         "and the dashboard's sign-in card name the key as the sign-in in use, the "
         "model picker lists the models the key is served once a chat has started, "
@@ -511,6 +514,31 @@ MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE = "trust"
 def coerce_member_approval_mode(raw: object) -> str:
     """Normalize ``agents.<name>.approval_mode``: a known mode, else ``""`` (unset)."""
     return raw if isinstance(raw, str) and raw in MEMBER_APPROVAL_MODES else ""
+
+
+#: The ``kirocrew-mate`` requests (``handlers.member_self.SELF_PROPOSALS`` keys) the
+#: owner may let a Bot apply without a card: ``agents.<name>.self_apply``. A code
+#: constant, so no config value can add another: a model, an approval mode, tools
+#: or memory always wait for the owner's card.
+SELF_APPLY_REQUESTS = ("goal", "key_results")
+
+
+def clean_self_apply(raw: object) -> tuple[list[str], list[str]]:
+    """``agents.<name>.self_apply`` as ``(kept, dropped)``.
+
+    *kept* holds each value of :data:`SELF_APPLY_REQUESTS` the list names, once, in
+    that order. *dropped* names every other entry (an unknown or forbidden request,
+    a non-string), for the load's warning. A value that is not a list keeps nothing.
+    """
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], [repr(raw)[:64]]
+    named = {v for v in raw if isinstance(v, str)}
+    dropped = [
+        (v if isinstance(v, str) else repr(v))[:64] for v in raw if v not in SELF_APPLY_REQUESTS
+    ]
+    return [r for r in SELF_APPLY_REQUESTS if r in named], dropped
 
 
 def coerce_refusal_fallback_model(raw: object) -> str:

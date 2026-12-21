@@ -3,11 +3,16 @@
 The kernel serves the table a page per read and resumes by position inside a hash
 bucket, so a socket closing between two reads can make one pass skip a row that
 stayed open. Each fake table here lacks the wanted row on its first read only.
+
+The last tests read this kernel's own table: whose the server end of a real loopback
+connection is, once the listener accepted it and while it has not.
 """
 
 from __future__ import annotations
 
+import os
 import pathlib
+import socket
 import sys
 
 import pytest
@@ -140,3 +145,40 @@ def test_the_listener_fallback_answers_false_after_its_passes(tmp_path, monkeypa
 
     assert ports.process_owns_loopback_listener(4242, 7777, proc_root=proc_root) is False
     assert len(calls) == ports._PROC_NET_TCP_PASSES
+
+
+_on_linux = pytest.mark.skipif(sys.platform != "linux", reason="reads this kernel's /proc/net/tcp")
+
+
+@_on_linux
+@pytest.mark.parametrize(
+    ("overflow", "owned"),
+    [("unpatched", True), ("another uid", True), ("this uid", None), ("unreadable", None)],
+)
+def test_the_server_end_of_an_accepted_connection_is_read(monkeypatch, overflow, owned):
+    me = os.geteuid()
+    if overflow != "unpatched":
+        # A user namespace mapping this uid alone, as the agent sandbox writes: an
+        # unmapped owner then reads as the overflow uid.
+        monkeypatch.setattr(platform_compat, "_read_uid_map", lambda which: b"%d %d 1\n" % (me, me))
+        value = {"another uid": me + 1, "this uid": me, "unreadable": None}[overflow]
+        monkeypatch.setattr(platform_compat, "_linux_overflow_uid", lambda: value)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        with socket.create_connection(listener.getsockname()) as client:
+            accepted, _peer = listener.accept()
+            with accepted:
+                ends = client.getsockname(), client.getpeername()
+                assert platform_compat.loopback_peer_is_this_users(*ends) is owned
+
+
+@_on_linux
+def test_a_connection_the_listener_has_not_accepted_is_not_vouched_for():
+    # Queued at the listener, it has no socket of its own (inode 0), whoever runs as.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        with socket.create_connection(listener.getsockname()) as client:
+            ends = client.getsockname(), client.getpeername()
+            assert platform_compat.loopback_peer_is_this_users(*ends) is None

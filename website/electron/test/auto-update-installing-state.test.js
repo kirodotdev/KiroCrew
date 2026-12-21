@@ -164,3 +164,150 @@ test("an unreadable preference leaves an automatic stage un-installed rather tha
   // anyone here: the app quits as asked and the stage survives for later.
   assert.ok(!h.timeline.includes("quitAndInstall"), "must not install on an unreadable preference");
 });
+
+// ---------------------------------------------------------------------------
+// The stages of the quit-time install, and the record the next start reads.
+//
+// The update card stays on screen through `installing` and names each stage, so
+// every stage must reach the renderer in the order it runs, and say whether the
+// app comes back by itself. On macOS the lane also records the install before
+// Squirrel gets it (install-retry.js), so a start on the old version can tell
+// the install did not land.
+// ---------------------------------------------------------------------------
+
+async function untilQuitAndInstall(h) {
+  for (let i = 0; i < 50 && !h.timeline.includes("quitAndInstall"); i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+function stagedQuitHarness(opts = {}) {
+  let quitForUpdate = null;
+  const records = [];
+  const windowsShown = [];
+  const h = installHarness({
+    nativeAutoUpdater: { once: (ev, fn) => { if (ev === "before-quit-for-update") quitForUpdate = fn; } },
+    onInstallStarting: (r) => { h_timeline().push("record"); records.push(r); },
+    showInstallWindow: (v) => { windowsShown.push(v); },
+    ...opts,
+  });
+  function h_timeline() { return h.timeline; }
+  h.fire("update-downloaded", { version: "1.1.0", downloadedFile: "/cache/pending/KiroCrew-1.1.0.zip" });
+  return { h, records, windowsShown, quitForUpdate: () => quitForUpdate && quitForUpdate() };
+}
+
+test("the quit-time install names each stage in order, and says the app reopens on macOS", async () => {
+  const { h, quitForUpdate } = stagedQuitHarness();
+  h.quit();
+  await untilQuitAndInstall(h);
+  quitForUpdate();
+  const stages = h.payloads.filter((p) => p.state === "installing").map((p) => p.stage);
+  assert.deepStrictEqual(stages, ["checking", "stopping", "preparing", "closing"]);
+  for (const p of h.payloads.filter((x) => x.state === "installing")) {
+    assert.strictEqual(p.version, "1.1.0");
+    assert.strictEqual(p.reopens, true, "Squirrel relaunches the app after every macOS install");
+  }
+  const at = (s) => h.timeline.indexOf(s);
+  assert.ok(at("stopGateway") < at("quitAndInstall"));
+});
+
+test("macOS records the install before Squirrel gets it, and opens the install window", async () => {
+  const { h, records, windowsShown } = stagedQuitHarness();
+  h.quit();
+  await untilQuitAndInstall(h);
+  assert.deepStrictEqual(records, [{ from: "1.0.0", to: "1.1.0", file: "/cache/pending/KiroCrew-1.1.0.zip" }]);
+  assert.ok(h.timeline.indexOf("record") < h.timeline.indexOf("quitAndInstall"), "the record must exist before the app can quit");
+  assert.deepStrictEqual(windowsShown, ["1.1.0"]);
+});
+
+/** A staged macOS lane whose app.quit() runs the registered before-quit hook. */
+function restartHarness() {
+  let quitHook = null;
+  const windowsShown = [];
+  const records = [];
+  const h = installHarness({
+    app: {
+      isPackaged: true,
+      getVersion: () => "1.0.0",
+      once: (ev, fn) => { if (ev === "before-quit") quitHook = fn; },
+      removeListener: () => {},
+      exit: () => {},
+      relaunch: () => {},
+      quit: () => { const fn = quitHook; quitHook = null; if (fn) fn({ preventDefault: () => {} }); },
+    },
+    onInstallStarting: (r) => records.push(r),
+    showInstallWindow: (v) => windowsShown.push(v),
+  });
+  h.fire("update-downloaded", { version: "1.1.0", downloadedFile: "/cache/pending/KiroCrew-1.1.0.zip" });
+  return { h, windowsShown, records };
+}
+
+test("the overnight restart (unattended) installs with no install window; Restart now shows it", async (t) => {
+  t.after(() => require("../relaunch-intent").resetForTests());
+  const night = restartHarness();
+  await night.h.updater.install();
+  night.h.updater.relaunch({ unattended: true });
+  await untilQuitAndInstall(night.h);
+  assert.ok(night.h.timeline.includes("quitAndInstall"));
+  assert.deepStrictEqual(night.windowsShown, [], "docs/decisions/2026-12-08: no update window opens by itself");
+  // The overnight restart only asks install-retry.noteInstall to drop an older
+  // record, and writes none (install-retry.test.js pins that side).
+  assert.deepStrictEqual(night.records, [{ unattended: true }], "a night install is not recorded for the start-time retry");
+
+  const click = restartHarness();
+  await click.h.updater.install();
+  click.h.updater.relaunch();
+  await untilQuitAndInstall(click.h);
+  assert.deepStrictEqual(click.windowsShown, ["1.1.0"]);
+  assert.deepStrictEqual(click.records, [{ from: "1.0.0", to: "1.1.0", file: "/cache/pending/KiroCrew-1.1.0.zip" }], "a person's Restart now is recorded for the start-time retry");
+});
+
+test("an overnight restart that installs nothing still drops an older start-time record", async (t) => {
+  t.after(() => require("../relaunch-intent").resetForTests());
+  // Nothing armed: the restart ends in a plain relaunch, before any dispatch.
+  const night = restartHarness();
+  night.h.updater.relaunch({ unattended: true });
+  assert.ok(!night.h.timeline.includes("quitAndInstall"));
+  assert.deepStrictEqual(night.records, [{ unattended: true }]);
+});
+
+test("a quit-time install whose stage never hands off ends as a failed install and comes back", async (t) => {
+  t.after(() => require("../relaunch-intent").resetForTests());
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let quitHook = null;
+  const calls = [];
+  const h = installHarness({
+    app: {
+      isPackaged: true,
+      getVersion: () => "1.0.0",
+      once: (ev, fn) => { if (ev === "before-quit") quitHook = fn; },
+      removeListener: () => {},
+      exit: () => {},
+      relaunch: () => calls.push("relaunch"),
+      quit: () => { calls.push("quit"); const fn = quitHook; quitHook = null; if (fn) fn({ preventDefault: () => {} }); },
+    },
+    // Squirrel never emits before-quit-for-update: the stage stalls.
+    nativeAutoUpdater: { once: () => {} },
+  });
+  h.fire("update-downloaded", { version: "1.1.0", downloadedFile: "/cache/pending/KiroCrew-1.1.0.zip" });
+  await h.updater.install();
+  h.updater.relaunch();
+  await untilQuitAndInstall(h);
+  assert.ok(h.timeline.includes("quitAndInstall"));
+  calls.length = 0;
+  t.mock.timers.tick(10 * 60 * 1000);
+  assert.ok(h.payloads.some((p) => p.state === "error"), "the stall is reported, not silent");
+  assert.deepStrictEqual(calls.slice(0, 2), ["relaunch", "quit"], "the waiting Restart now quits and comes back on this version");
+  assert.strictEqual(h.timeline.filter((e) => e === "quitAndInstall").length, 1, "the failed install is not dispatched again");
+});
+
+test("off macOS a plain quit's install neither records nor says the app reopens", async () => {
+  const { h, records, windowsShown } = stagedQuitHarness({ osPlatform: "win32" });
+  h.quit();
+  await untilQuitAndInstall(h);
+  assert.deepStrictEqual(records, []);
+  assert.deepStrictEqual(windowsShown, []);
+  const installing = h.payloads.filter((p) => p.state === "installing");
+  assert.ok(installing.length > 0);
+  for (const p of installing) assert.strictEqual(p.reopens, false, "a Windows install on a plain quit does not relaunch");
+});

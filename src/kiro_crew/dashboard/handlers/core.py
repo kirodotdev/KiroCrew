@@ -1034,7 +1034,8 @@ async def api_session_agent_stream(request: web.Request) -> web.StreamResponse:
         if sent:
             await resp.write(f"data: {json.dumps(sent)}\n\n".encode())
 
-    polls = 1200  # 20 min max
+    poll_secs = 1
+    polls = 20 * 60 // poll_secs
     try:
         for poll in range(polls):
             chunk = await asyncio.to_thread(tail.read_new)
@@ -1051,7 +1052,7 @@ async def api_session_agent_stream(request: web.Request) -> web.StreamResponse:
             if done:
                 await resp.write(b"event: done\ndata: {}\n\n")
                 break
-            await asyncio.sleep(1)
+            await asyncio.sleep(poll_secs)
     except ConnectionResetError:
         pass
     return resp

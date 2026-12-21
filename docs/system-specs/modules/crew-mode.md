@@ -2286,18 +2286,10 @@ itself a choice to use it -- and a team whose Bots are all hidden keeps its
 hidden, the roster says so and names the search. A row from an older gateway
 that carries no `has_dm_message` is listed, and a `default` row that carries no
 `has_user_dm_message` keeps the `has_dm_message` rule. The header count and the filter
-tallies count the listed rows plus any hidden row the search reaches. So that
-count is not read as the whole crew, the list ends with one muted line
-naming the Bots the rule hides by the label their row shows, the ones the
-user made first (origin Mine, or created on the dashboard) and then in roster
-order: all of them when there are up to three (`hidden_named_hint`), else the
-first three and a count of the rest as the last item of the same list
-(`hidden_more_count` inside `hidden_more_hint`, so each language places one
-conjunction), saying that the count above leaves them out
-(`member-hidden-hint`); the form that names every hidden Bot also says the
-search finds them. The line is drawn only
-while no search is typed, no filter narrows the list, and at least one row is
-listed (the every-row-hidden case already has its own line).
+tallies count the listed rows plus any hidden row the search reaches. The list
+does not end with a line naming or counting the hidden Bots: the owner asked
+for that line (added for #21852) to be removed, so the search is the only way
+the roster points at them.
 Before any of the landing rules, a bare visit opens Bot while no message has been exchanged with it (`resolveMateLanding`:
 Bot's row has neither `has_dm_message` nor a live `last_message`), ahead of a
 remembered, the last-chatted or a more recently used Bot, at most once per
@@ -3471,7 +3463,67 @@ view: a stage opened for another of its sessions closes the older one.
   (`change_cards_records.rebuild_record` accepts its old `editable` list). A record written before goals were a list holds
   one `long_term` string: it reads as a one-goal list under
   `member_goals.LEGACY_GOAL_ID` and is written in the list shape on its next
-  write;
+  write. When the owner lists `goal` (or `key_results`) in the Bot's
+  `agents.<name>.self_apply`, a `set_goal` (or `set_key_results`) from the
+  Bot's own thread in one of its own check-ins (the Heartbeat, or a daily,
+  weekly or monthly check-in: `goal_reminder.fire` dispatches it with
+  `goal_checkin=True`, which sets `slot._turn_goal_checkin` for that turn, read
+  as `handlers.guide.REQ_CHECKIN_TURN`) that no other text reached is applied
+  for it. Other text is anything `slack.turn_requester.forget_turn_requester`
+  marks: a steer (the owner's included), queued context or a sub-agent notice put
+  in front of the prompt, an answer to the Bot's question card, a typed form
+  answer or a typed rejection reason; it clears the mark. The rule is outside
+  text: only text someone outside Crew can shape (a person's words, a tool
+  call's own arguments or title, a page's text) ends a check-in. A host notice
+  that names the call does: a refusal (`chat_turn/deny_chokepoints.py`, and one
+  steered from below the dashboard by the ACP permission floor or the batch
+  write guard through `deny_notice.steer_notice_into_refused_turn`, which finds
+  the turn's slot bound for its task by `turn_requester.bind_turn_slot`) and the
+  repeat-loop warning clear it through `slack.turn_requester.end_goal_checkin`,
+  which leaves who asked unchanged; so does a linked Slack thread's parent
+  message added to the prompt (`chat_turn/prompt_assembly.py`). Crew's own fixed wording, and lessons or
+  pinned memory steered back in (content the turn's own prompt carried), do not:
+  a tool's result already reaches a check-in, so they add nothing it lacks. The exception is a
+  `set_goal` that adds a goal (no `goal_id`), which stays a card because its Undo
+  deletes the goal and would drop milestone links made since; every other turn
+  (one a person sent, a sub-agent result, a goal-setup nudge, an app's wake, a
+  check-in other text reached) keeps
+  the card for the owner to press
+  (`handlers/member_self_apply.py`): the card is proposed as usual, one
+  critical SEL row (`member.self_apply`, `self_apply_started`, the card id
+  and its change lines) is written first and a second says `self_applied`
+  once the write is made; the card's own checks run (`changed_since_preview`, a
+  pending card only), and its first step's write runs through
+  `handlers/member_goals.locked_goal_write`, the owner routes' locked writer,
+  with the step's `expected` (`updated_by: crewmate`). The card is stored
+  `applied` with `self_applied: true` and its Undo, which the owner presses as
+  for any applied card, except that this Undo never drops old readings to fit
+  the record: one that would is refused (`record_too_large`,
+  `member_self_apply.undo_keeps_readings` around the owner routes' write), and so is
+  one that would remove a milestone the card added that has readings now
+  (`changed_meanwhile`, in `member_goals.restore_key_results`). A goal card raised this way is proposed with its
+  Heartbeat checkbox unticked (`heartbeat: false`), so its plan is the goal write
+  alone and no `heartbeat_offer` is stored; a card left to the owner can be ticked. An audit row that cannot be written, a
+  busy card, a card the owner edited since it was raised, a list or policy
+  that no longer allows it when read again just before the write, a check-in
+  mark (`slot._turn_goal_checkin`) other text or the turn's end cleared by then, a config
+  file that cannot be read, a change that would spoil the owner's Undo of a
+  removal (`owner_undo_pending`: a goal text equal to the removed goal's, any
+  milestones write while a removed milestone can still be undone, or a milestones
+  write that drops one the removed goal served), a write that would drop old
+  readings to fit the record's size cap (`record_too_large`: the Bot's own write
+  sets `member_goals.NO_PRUNE`, because the card's Undo never brings a dropped
+  reading back), a card store without room for the completed card
+  (`card_store_full`: its after state and Undo plan are reserved before the
+  goal changes, and `change_cards._write_locked` never saves a store past the
+  size it reads back), or a refused write puts the card back to `pending`
+  (with a second, non-critical row naming why); `capabilities.bot_self_apply`
+  off has the same effect; a card that cannot be saved back answers 503
+  `card_not_returned` and stays as disk holds it. The propose answer tells the
+  Bot the change is made; after a goal, when the Heartbeat is off and the owner
+  never answered its offer, the same answer tells the Bot to ask about the
+  Heartbeat in plain words in that reply (no extra turn starts; turning it on
+  stays the owner's card); no goal-setup or milestones nudge follows;
 - **key results**, one shared set with no cap on its length, `{id, text,
   target, current, updated_at, readings[], goal_ids[]}`, labelled
   **Milestones** on the tab (the code, API and tools keep `key_results`).
@@ -3894,14 +3946,22 @@ view: a stage opened for another of its sessions closes the older one.
   the count is left out only when the store raises) and
   `goal_reminder.daily_retro`: a review of how it worked since the last reminder, read from the ledger and
   from its own chat history (`search_chat_history`, `get_chat_session`, which
-  reach past its context window), looking for a stale or unanswered item acted
+  reach past its context window; from the ledger alone when that history cannot
+  be read or would need an approval nobody is there to give), looking for a stale or unanswered item acted
   on late, a quiet turn that showed text, a ruling that replaced an earlier one
   by mistake, a message to someone else with a wrong line, link or name, and
   something told to the user that was wrong; one `learn_add` lesson per real
   mistake when the chat mounts `learn_add`
   (`member_mate_tools.member_has_learn_tool`), otherwise each lesson listed in
   the reminder's one thread message. The review writes no text of its own: a mistake that reached the user
-  goes into the reminder's one thread message.
+  goes into the reminder's one thread message. Such a Bot's Heartbeat says its
+  silent end over the open ledger items as well as the goals
+  (`_HEARTBEAT_QUIET_END_LEDGER`), and its hand-off line starts with a read of
+  the whole open board: every stale item and unanswered report (a row whose
+  `awaits_person` reads true waits on a person instead) gets its pull request
+  (when it has one) and the worker's last lines read, a stale item also the
+  Bot's own past turns about it when the history search is there without an
+  approval nobody can give, then a ruling or a close in that wake.
 - the **`crewmate.memory` card** (`propose_memory_changes`, `change_card_memory.py`):
   how a Bot cleans up its own facts, experiences and lessons on the user's word. It reads
   them first with `memory_list` (`POST /api/member/self/memory/list`,
@@ -4311,7 +4371,12 @@ view: a stage opened for another of its sessions closes the older one.
   sentence names the active hours when there are any
   (`goal_reminder.active_hours_line`: "a wake every 1 hr between 08:00 and 20:00"),
   because the gap across the quiet hours is what the Bot plans a hand-off
-  against. Right
+  against. For a Bot with the ledger tools, the out-of-date fields line is
+  followed by the `[needs you]` list with titles (`goal_reminder.needs_you_for`,
+  `ledger_attention.block_for` on `session_ledger.ledger_key(slot_key)`): its
+  open items that are stale or carry an unanswered report, oldest first, eight
+  rows at most. A thread a loop drives skips the heartbeat and gets the
+  structural list on that loop's turn instead (monitor-architecture). Right
   under the progress block, the prompt asks for `nothing_to_do` at once, with
   no text before it, when nothing can move forward. The rest of the prompt
   is written as principles: look at the goals, milestones and open work-ledger
@@ -4322,7 +4387,9 @@ view: a stage opened for another of its sessions closes the older one.
   tab); hand long work to a
   worker session (`session_create`, `session_send`, then
   `session_read_message` on later wakes) rather than a sub-agent when the thread
-  holds the `session_*` tools (`goal_reminder.member_has_session_tools`: the
+  holds the `session_*` tools (the live session's `member_dispatch_mounted`,
+  read by `mate_thread_wakes.dispatch_mounted`, when it reported one; otherwise
+  `goal_reminder.member_has_session_tools`: the
   answer the context builder gives a member turn without session evidence when
   it decides on the operating-mode block, `context._member_dispatch_held(None,
   cfg)` -- the configured member backend mounts session control per session --
@@ -6284,7 +6351,8 @@ things here and leaves every other git step to the worker's prompt
    is still seen through the checkout that moved away from it), or its own
    `ORIG_HEAD` or `REBASE_HEAD` or any line of its `FETCH_HEAD`, all read from its own git folder
    without following a link (`crewmate_worktree_history.history_commits`: a link
-   there, a file it cannot read whole, a name in one that is not a full 40 or 64
+   there, a Windows junction included, a file it cannot read whole, a name in one
+   that is not a full 40 or 64
    character object name, or refs not stored as files keep it; a git
    older than 2.45 echoes `rev-parse --show-ref-format` back and knows only
    files, so that echo reads as files), which go with it (branches, tags and
@@ -6660,7 +6728,14 @@ gets `worker_report.dashboard_fields`, naming those fields and asking for them
 to be written with `dashboard_write` before the turn ends; a tab still on the
 suggestions page gets `dashboard_agentic.SUGGESTIONS_LINE`; no line with
 `agent.crew_panel` off, or for a
-page whose every field is folded. A thread closed (`is_closing`), removed or
+page whose every field is folded. Above that Dashboard line, a Bot whose chat
+mounts the work ledger and whose session holds the dispatch tools gets
+`worker_report.board` (`board_line`, read off the loop beside it; the live
+session's `member_dispatch_mounted` decides, the configured
+`member_has_session_tools` only when the session reported none, so a session
+that withheld the mount is not sent to a patrol rule it was never taught): before it ends, it reads its whole open board and acts on every
+stale row and every report it has not answered, since a wake names only the item it is about
+and a busy Bot's turns are mostly worker reports. A thread closed (`is_closing`), removed or
 replaced while that read runs gets no wake, and its reports stay pending.
 After a restart or a revive, when the in-memory witness is gone, the crew
 log's session tree (gateway-written at the child's first turn,
@@ -6884,9 +6959,10 @@ the session handle stamps them on its own agent's requests
 placed with the deny rows, refuses every shell call of that agent that is not
 read-only (`gate_tiers._command_is_read_only`). A grouped alternation such as
 `(a|b) .*` or a repeated group `(a|b)+` reads alike in Rust and in Crew's reader,
-so the gate judges it per command (`spec-denies`); because that judge reads each
-command of a chain on its own, the row still holds a command such an entry matches
-whole or by any leading piece, or cannot tell, unless `spec-denies` refused it
+so the gate judges it per command and against the whole line (`spec-denies`);
+because that judge reads only pieces that end at a word and the line whole, the row
+still holds a command such an entry matches by any leading piece, or cannot tell,
+unless `spec-denies` refused it
 (`kas_tool_view.unjudged_denies_for_command`, `allowed_commands.denied_text_match`).
 The same holds for any judged entry whose text holds one of
 `UNGRANTABLE_COMMAND_CHARS` as regex syntax: a `$` assertion past the end anchor
@@ -6920,9 +6996,14 @@ then formats them only in `spec_keys_notice`. Both gate rows use
 `platform.spec_denied_gate.shell_denies_match`: a match is refused by
 `spec-denies`, a definite no-match keeps the normal approval policy, and an
 unknown result holds a worker's non-read-only command at `spec-unjudged-denies`.
-Unknown includes redirects, chains containing `#` or `[[`, and non-ASCII commands
-against ASCII-only patterns. The preview and the kit view return these
-conditional entries as `conditional_denies`, apart from `unenforced_denies`
+The judge reads each command of a plain chain and the whole line, each entry
+anchored at both ends as kiro-cli reads it; a match in either refuses, and a
+definite no-match needs both
+(`2026-12-19-a-shell-deny-regex-also-refuses-a-command-line-it-matches-whole.md` in `docs/decisions/`).
+Unknown includes redirects, commands it cannot split that no entry matches whole,
+chains containing `#` or `[[`, a whole-line read the match budget cannot finish,
+and non-ASCII commands against ASCII-only patterns. The preview and the kit view
+return these conditional entries as `conditional_denies`, apart from `unenforced_denies`
 (`mate_spec_policy.conditional_denies`), and the pane names them in a second
 group, "Blocked commands it can check only in simple form", under a sentence
 naming the command shapes the worker then refuses. Truly unjudged entries still
@@ -6930,7 +7011,7 @@ hold every non-read-only command. Ordinary sessions continue to refuse only
 definite matches. On a Bot's worker (`kirocrew-mate-worker`) the session-start
 notice (`spec_keys_notice`) says the worker refuses those commands unless they
 are read-only, instead of "no effect" or "runs without a refusal"; an ordinary
-session keeps the old wording.
+session's notice names what still runs without a refusal.
 A named bundle (`policies`) beside the agent's `rules` is left behind and the
 rules are carried, as the upgrade path reads it: KAS's projection leaves a
 bundle out, and a bundle only expands into allow rules, so leaving it narrows.

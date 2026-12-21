@@ -634,8 +634,20 @@ def _source_owned_diverged(existing: dict, info: McpServerInfo) -> bool:
     kiro-global and provider scopes but left in place by the ``dict.update``
     merge the kirocrew scope uses. Firing on a retired key would therefore offer
     a sync that repeats on every poll for a server declared in that scope alone.
+
+    ``disabled`` is compared as the mute it means, not verbatim: the rebuild
+    writes a server no scope mutes WITHOUT the key, which is the same answer as
+    the ``false`` a source may spell out (Kiro's documented ``mcp.json`` shape
+    does, for every server).
     """
-    return any(existing.get(key) != value for key, value in info.source_owned.items())
+    return any(
+        (
+            mcp_entry_is_muted(existing) != mcp_entry_is_muted({key: value})
+            if key == "disabled"
+            else existing.get(key) != value
+        )
+        for key, value in info.source_owned.items()
+    )
 
 
 def discover_servers_to_sync() -> list[McpServerInfo]:
@@ -720,6 +732,14 @@ def discover_servers_to_sync() -> list[McpServerInfo]:
     return out
 
 
+class AgentSpecNotSynced(OSError):
+    """The agent-config rebuild kept the existing ``kirocrew.json`` and wrote nothing."""
+
+
+class AgentHomeDeclined(AgentSpecNotSynced):
+    """The rebuild declined to write an agents home another Kiro Crew install owns."""
+
+
 def sync_to_agent_config(servers: list[McpServerInfo]) -> bool:
     """Sync discovered MCP servers into the agent config.
 
@@ -733,11 +753,22 @@ def sync_to_agent_config(servers: list[McpServerInfo]) -> bool:
     same file with its own (unnormalized) env serialization, whose writes
     ``install_agent()`` rewrites moments later.
 
-    Returns True if any servers were synced.
+    Returns True if any servers were synced. Raises :class:`AgentSpecNotSynced`
+    when the rebuild kept an existing ``kirocrew.json`` because a file it is
+    built from could not be read (the spec itself or the crew's ``config.json``)
+    and wrote nothing: the servers are then in no spec a session loads, so no
+    caller may count them as synced. Raises :class:`AgentHomeDeclined`, its
+    subclass, when the rebuild declined to write a shared agents home.
     """
     from kiro_crew.agent import install_agent  # circular import
 
-    install_agent()
+    # The rebuild's own verdict, the one ``rebuild_agent_config_reporting`` reads:
+    # ``wrote`` False is the unreadable-file skip (``held`` True) or a shared-home
+    # decline (``held`` False). A rebuild that reports nothing is read as before.
+    wrote_out: list[bool] = []
+    held_out: list[bool] = []
+    path = install_agent(_wrote_out=wrote_out, _held_out=held_out)
+    spec_kept = wrote_out[:1] == [False]
 
     # Audit: log which servers triggered the config rebuild
     try:
@@ -746,13 +777,24 @@ def sync_to_agent_config(servers: list[McpServerInfo]) -> bool:
         sel().log_api_access(
             caller="system",
             operation="mcp_server_config_sync",
-            outcome="ok",
+            outcome="error" if spec_kept else "ok",
             source="agent",
             resources=", ".join(s.name for s in servers),
         )
     except Exception:
         logger.debug("SEL audit log failed for mcp_server_config_sync", exc_info=True)
 
+    if spec_kept and held_out[:1] == [False]:
+        raise AgentHomeDeclined(
+            f"the agent config rebuild declined to write {path}, an agents home another "
+            "Kiro Crew install owns, so the MCP servers were not synced into it"
+        )
+    if spec_kept:
+        raise AgentSpecNotSynced(
+            f"the agent config rebuild kept {path} as it is because a file it is built "
+            "from could not be read (the gateway log names it), so the MCP servers were "
+            "not synced into it"
+        )
     return bool(servers)
 
 
@@ -778,13 +820,29 @@ def sync_discovered_servers() -> list[McpServerInfo]:
     ``asyncio.to_thread`` from a handler.
 
     Returns the servers discovery flagged (new or diverged; empty when none —
-    which, deliberately, does not imply nothing was written).
+    which, deliberately, does not imply nothing was written). Raises
+    :class:`AgentSpecNotSynced` when the rebuild kept the agent spec unwritten.
     """
     with _SYNC_MUTEX:
         to_sync = discover_servers_to_sync()
-        sync_to_agent_config(to_sync)
+        spec_kept: AgentSpecNotSynced | None = None
+        try:
+            sync_to_agent_config(to_sync)
+        except AgentSpecNotSynced as exc:
+            # The sidecar is its own file and does not read the spec, so it is
+            # written as before; the caller still learns the spec was not.
+            spec_kept = exc
         if to_sync:
-            register_servers_for_cc(to_sync)
+            try:
+                register_servers_for_cc(to_sync)
+            except Exception:
+                if spec_kept is None:
+                    raise
+                # The kept spec is what the caller must act on; the sidecar failure
+                # is logged on its own.
+                logger.warning("mcp sync: the Claude Code sidecar write failed", exc_info=True)
+        if spec_kept is not None:
+            raise spec_kept
         return to_sync
 
 
@@ -1173,6 +1231,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.security.redaction import redact_credentials_and_spans  # noqa: F401
     from kiro_crew.user_json import (  # noqa: F401
+        NOT_UTF8_REASON,
         loads_user_jsonc,
         wide_bom_reason,
     )

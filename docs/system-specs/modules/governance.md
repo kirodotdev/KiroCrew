@@ -3828,6 +3828,15 @@ ban pack installation wholesale. Consulted in `api_themes_install`
 governance-evaluation error (admission chokepoint fails closed) — returns `403`
 and ingests nothing.
 
+**Bot self-apply row.** `capabilities.bot_self_apply` is a `SCOPE_CATALOG`
+capability row of the same data-only shape (`capability_default=True`; off in
+the LTS baseline, `BASELINE_CONTROLS`). It governs a Bot applying its own goal
+or milestone change without the owner's card, which happens only for a Bot its
+owner listed in `agents.<name>.self_apply` and only in one of its own check-in
+turns (`handlers/member_self_apply.py`, crew-mode spec). Consulted through
+`vet_and_audit(fail_closed=True)` before the write and again under the goal
+lock; a denying policy or an evaluation error leaves the card for the owner.
+
 Rationale for the tone-only surface (context, not a reason to leave it
 ungoverned):
 

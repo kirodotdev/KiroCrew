@@ -1798,7 +1798,7 @@ this snapshot.
   boundary. This applies before CPython constructs redirected stdout/stderr and
   is inherited by the Gateway's `os.execv` successor plus its MCP/session
   children. Consequently the initial launch, Tailnet/explicit restart, update
-  and stale-asset re-exec, and Electron liveness respawn all use the same UTF-8
+  re-exec, and Electron liveness respawn all use the same UTF-8
   contract instead of falling back to the Windows ANSI code page or an
   incompatible inherited POSIX encoding override.
 - Leaves the inherited child `PATH` unchanged on Linux and Windows. A

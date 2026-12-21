@@ -851,6 +851,14 @@
       "guidable": true
     },
     {
+      "id": "chat.click-active-session-to-open-and-close-side-panel",
+      "label": "Click Active Session to Open and Close Side Panel",
+      "tab": "chat",
+      "route": "/settings/chat/sidepanel?highlight=chat.click-active-session-to-open-and-close-side-panel",
+      "hint": "On a desktop, a click on the session that is already open in the session list opens and closes the side panel. Turn this off to stop it; the panel button and keyboard shortcut still work.",
+      "guidable": true
+    },
+    {
       "id": "chat.color-the-thread-header",
       "label": "Color the thread header",
       "tab": "chat",

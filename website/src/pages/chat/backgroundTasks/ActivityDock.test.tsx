@@ -548,7 +548,7 @@ describe('BackgroundTasksPanel', () => {
     await flush()
     // The keys are named in an info tip, not a line under the heading.
     const hint = screen.getByTestId('background-tasks-keys-hint')
-    expect(hint.querySelector('button')?.getAttribute('title')).toBe('X stops the task that has focus. Shift+X stops all tasks.')
+    expect(hint.querySelector('button')?.getAttribute('title')).toBe("X stops the outlined task. Shift+X stops every running background task in this chat, also one not listed yet, and the agent's turn for a background task.")
     const [first] = screen.getAllByTestId('background-task-card')
     fireEvent.keyDown(first, { key: 'x' })
     await flush()

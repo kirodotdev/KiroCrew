@@ -600,7 +600,7 @@ class _MemorySectionNotObject(Exception):
 
 async def api_memory_settings(request: web.Request) -> web.Response:
     """GET/PUT /api/memory/settings — memory consolidation config."""
-    from kiro_crew.config.memory_sections import pinned_memory_mode_from
+    from kiro_crew import pinned_memory
 
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if request.method == "PUT":
@@ -719,7 +719,8 @@ async def api_memory_settings(request: web.Request) -> web.Response:
             "history_idle_hours": cfg.memory.history_idle_hours,
             "history_max_days": cfg.memory.history_max_days,
             "migrated": cfg.memory.migrated,
-            "pinned_memory": pinned_memory_mode_from(getattr(cfg.memory, "pinned_memory", None)),
+            # The runtime's reading, so a half-read config shows off here too.
+            "pinned_memory": pinned_memory.effective_mode(cfg),
         }
     )
 
@@ -1188,10 +1189,11 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     """GET /api/memory/stats — statistics for the store named by ``?store=``, else the
     GLOBAL store.
 
-    Only the counts are per store. The three fields appended below stay
-    INSTALL-wide: the ``memory.*`` embedding provider, the migration flag and the
-    legacy-markdown probe describe one machine's configuration rather than one
-    store's rows, so a ``?store=`` does not change them.
+    Only the counts are per store. The four fields appended below stay
+    INSTALL-wide: the ``memory.*`` embedding provider, the migration flag, the
+    legacy-markdown probe and the global memory folder's files that are not valid
+    UTF-8 describe one machine's configuration rather than one store's rows, so a
+    ``?store=`` does not change them.
     """
     state: DashboardState = request.app["state"]
     store, _store_name, denial = await _vector_tier_for_request(request, state, "stats.read")
@@ -1212,6 +1214,13 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     from kiro_crew.memory import legacy_memory_present  # noqa: F811
 
     stats["has_legacy_memory"] = await asyncio.to_thread(legacy_memory_present)
+    # Every markdown reader skips such a file with only a log line; the Memory
+    # page names them from this. Offloaded like the probe above: it reads each file.
+    from kiro_crew.memory_undecodable import undecodable_memory_files
+
+    undecodable = await asyncio.to_thread(undecodable_memory_files)
+    stats["undecodable_files"] = undecodable.names
+    stats["undecodable_files_more"] = undecodable.more
     return web.json_response(stats)
 
 

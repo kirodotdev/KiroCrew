@@ -1,7 +1,6 @@
-import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
-import { i18next } from '../../i18n/all'
 
 /* Same api mock shape as MembersPage.test.tsx, plus the crew update endpoint
  * the star button writes through. */
@@ -454,7 +453,6 @@ describe('MembersPage hides unlisted mates', () => {
     await waitFor(() => expect(names()).toContain('nova-sky'))
     expect(names()).not.toContain('pkg-tool')
     expect(screen.getByTestId('member-count')).toHaveTextContent('4 bots')
-    expect(screen.getByTestId('member-hidden-hint')).toHaveTextContent('legacy-aim and pkg-tool')
   })
 
   it('hides the reserved default member until the person sent it a message', async () => {
@@ -475,109 +473,17 @@ describe('MembersPage hides unlisted mates', () => {
     expect(names()).toEqual(['oncall', 'radar', 'kirocrew'])
   })
 
-  // #21852: "2 crewmates" over a crew of three read as the whole crew, and the
-  // third only turned up when a search happened to match it. The rule and the
-  // count stay; the list now ends by naming the rest, saying the count above
-  // leaves them out, and how to reach them.
-  it('ends the list by naming the mates the rule hides and saying the search finds them', async () => {
+  // The owner asked (12-20) to drop the line that named the hidden Bots at the
+  // list's end; the count still covers the listed rows and search still
+  // reaches the hidden ones.
+  it('ends the list without a line about hidden mates, and the search still finds them', async () => {
     await renderPage(MIXED)
     await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
     expect(screen.getByTestId('member-count')).toHaveTextContent('3 bots')
-    expect(screen.getByTestId('member-hidden-hint')).toHaveTextContent(
-      "legacy-aim and pkg-tool are hidden because you haven't used them yet, and aren't counted above. Search to find them.",
-    )
-    // The hint is the list's last item, after every listed row.
-    const list = screen.getByTestId('member-hidden-hint').closest('ul')
-    expect(list?.lastElementChild).toBe(screen.getByTestId('member-hidden-hint'))
-    // A typed search decides the list alone, so the hint gives way to it...
-    fireEvent.change(screen.getByTestId('member-search'), { target: { value: 'pkg' } })
-    expect(names()).toEqual(['pkg-tool'])
     expect(screen.queryByTestId('member-hidden-hint')).toBeNull()
-    // ...and comes back with the default list.
-    fireEvent.click(screen.getByTestId('member-search-clear'))
-    expect(screen.getByTestId('member-hidden-hint')).toBeInTheDocument()
-  })
-
-  it('names a single hidden mate by the label its row shows, in the singular', async () => {
-    await renderPage([
-      ...MIXED.filter((m) => m.name !== 'pkg-tool' && m.name !== 'legacy-aim'),
-      row('nova-sky', { source: 'radar-app', ...NO, display_name: 'Nova Sky' }),
-    ])
-    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
-    expect(screen.getByTestId('member-hidden-hint')).toHaveTextContent(
-      "Nova Sky is hidden because you haven't used it yet, and isn't counted above. Search to find it.",
-    )
-  })
-
-  it('past three hidden mates, names the first three in roster order and counts the rest', async () => {
-    await renderPage([
-      ...MIXED,
-      row('pkg-two', { ...NO }),
-      row('pkg-three', { ...NO }),
-    ])
-    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
-    // The whole line: the counted form names no action.
-    expect(screen.getByTestId('member-hidden-hint').textContent).toBe(
-      "legacy-aim, pkg-three, pkg-tool, and 1 more bot you haven't used yet are hidden and aren't counted above.",
-    )
-  })
-
-  it('names the mates the user made ahead of package and app rows', async () => {
-    // A legacy crewmate the user made (source kirocrew, no member id yet)
-    // sorts last by name here, behind four package rows; it is still one of
-    // the three named, and named first.
-    await renderPage([
-      ...MIXED,
-      row('pkg-two', { ...NO }),
-      row('pkg-three', { ...NO }),
-      row('zebra-notes', { source: 'kirocrew', ...NO, display_name: 'Zebra Notes' }),
-    ])
-    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
-    expect(screen.getByTestId('member-hidden-hint').textContent).toBe(
-      "Zebra Notes, legacy-aim, pkg-three, and 2 more bots you haven't used yet are hidden and aren't counted above.",
-    )
-  })
-
-  it('counts every hidden mate past the three it names', async () => {
-    await renderPage([
-      ...MIXED,
-      row('pkg-two', { ...NO }),
-      row('pkg-three', { ...NO }),
-      row('pkg-four', { ...NO }),
-    ])
-    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
-    expect(screen.getByTestId('member-hidden-hint').textContent).toBe(
-      "legacy-aim, pkg-four, pkg-three, and 2 more bots you haven't used yet are hidden and aren't counted above.",
-    )
-  })
-
-  // The named mates and "N more" are one list, so each language places
-  // one conjunction and its own separator.
-  it.each([
-    ['de', 'legacy-aim, pkg-three, pkg-tool und 1 weiterer Bot, die du noch nicht genutzt hast, sind ausgeblendet und werden oben nicht mitgezählt.'],
-    ['zh-CN', 'legacy-aim、pkg-three、pkg-tool和另外 1 个 Bot 尚未使用，已隐藏，未计入上方的数量。'],
-    ['ja', 'legacy-aim、pkg-three、pkg-tool、ほか 1 個の Bot はまだ使っていないため非表示で、上の数には含まれていません。'],
-  ])('joins the named and the counted hidden mates as one %s list', async (lang, line) => {
-    onTestFinished(() => i18next.changeLanguage('en'))
-    await i18next.changeLanguage(lang)
-    await renderPage([...MIXED, row('pkg-two', { ...NO }), row('pkg-three', { ...NO })])
-    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
-    expect(screen.getByTestId('member-hidden-hint').textContent).toBe(line)
-  })
-
-  it('says nothing when the rule hides no mate', async () => {
-    await renderPage(MIXED.filter((m) => m.name !== 'pkg-tool' && m.name !== 'legacy-aim'))
-    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
-    expect(screen.queryByTestId('member-hidden-hint')).toBeNull()
-  })
-
-  it('says nothing while a filter narrows the list', async () => {
-    await renderPage(MIXED)
-    await waitFor(() => expect(names()).toEqual(['oncall', 'radar', 'kirocrew']))
-    await openFilters()
-    fireEvent.click(screen.getByTestId('member-filter-starred'))
-    expect(names()).toEqual(['oncall'])
-    expect(screen.queryByTestId('member-hidden-hint')).toBeNull()
+    expect(screen.queryByText(/aren't counted above/)).toBeNull()
+    fireEvent.change(screen.getByTestId('member-search'), { target: { value: 'legacy' } })
+    expect(names()).toEqual(['legacy-aim'])
   })
 
   it('filter tallies count listed rows only, and "N of M" reads M from them', async () => {

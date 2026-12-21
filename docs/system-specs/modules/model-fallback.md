@@ -676,7 +676,7 @@ rather than naming the model that refused:
   model, records `""` (unknown) rather than keep the model that refused. A
   dashboard tab that was already open keeps the chip it last drew then: its
   store never clears a known model id to `""`.
-- The Telegram, Discord and Webex `/model` pickers show their own per-conversation
+- The Telegram, Discord and Webex `/model` pickers keep their own per-conversation
   `_model_pref`, which is also what a cold start re-applies. After each turn,
   `follow_engine_promotion` moves a pinned pick onto a model the engine promoted,
   the same rule as a pinned dashboard slot. An Auto pick stays Auto, and a

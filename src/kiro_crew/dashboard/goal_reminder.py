@@ -473,7 +473,8 @@ _RETRO_REVIEW = (
     "work ledger, and this thread's own history, which goes back past what you "
     "remember. Read the history with search_chat_history, then get_chat_session with "
     "the session_key it returns, not from memory; when the history cannot be read, "
-    "review from the ledger alone. Look for five mistakes: an item that sat stale, or with a report "
+    "or reading it would need an approval nobody is there to give, review from the "
+    "ledger alone. Look for five mistakes: an item that sat stale, or with a report "
     "you had not answered, before you acted, and for how long; a quiet turn that "
     "showed text in this thread; a ruling you sent that replaced an earlier one by "
     "mistake; an ask or a message to someone else that carried a wrong line, link "
@@ -636,6 +637,14 @@ _HEARTBEAT_WORKERS_V2 = (
 #: The same hand-off for a crewmate whose chat mounts the work ledger
 #: (``member_mate_tools.member_has_ledger_tools``): every task it hands off is an item.
 _HEARTBEAT_WORKERS_LEDGER = (
+    "First read your whole open work ledger (work_ledger_read with state=open and "
+    "compact=true, then each id in omitted_items by item_id). For every stale item "
+    "and every blocked, question or done report you have not answered (a row that "
+    "reads awaits_person: true waits on a person, so leave it), read its pull "
+    "request when it has one and the worker's last lines (when you can); for a "
+    "stale item also your own past turns about it (search_chat_history) when you "
+    "have that tool, skipped when it would need an approval nobody is there to "
+    "give. Then rule on it or close it in this wake. "
     "Long or heavy work belongs to your worker, not this thread: track it as an "
     "item in your work ledger, open the worker with session_create, bind it to "
     "the item, then give it a self-contained brief with session_send, so this "
@@ -669,6 +678,17 @@ _HEARTBEAT_MILESTONES_WAITING = (
 )
 
 
+#: The heartbeat's silent end, said before the wake's own work. With a work ledger
+#: the open items count too: a quiet goals block is no reason to skip a stale item.
+_HEARTBEAT_QUIET_END = (
+    "When nothing above can move forward, call nothing_to_do at once, with no text before it.\n\n"
+)
+_HEARTBEAT_QUIET_END_LEDGER = (
+    "When nothing above and no open item in your work ledger can move forward, call "
+    "nothing_to_do at once, with no text before it.\n\n"
+)
+
+
 #: After the out-of-date line in a heartbeat: those writes are this wake's work, so
 #: the nothing_to_do rule below it does not apply until they are done.
 HEARTBEAT_STALE_COUNTS = (
@@ -684,6 +704,14 @@ def stale_line_for(slug: str, member: str) -> str:
     from kiro_crew import dashboard_agentic
 
     return dashboard_agentic.member_stale_line(slug, member)
+
+
+def needs_you_for(slot_key: str) -> str:
+    """The ``[needs you]`` list, with titles, for the ledger *slot_key*'s thread
+    conducts, or ``""`` (``ledger_attention.block_for_thread``). Blocking IO. TOTAL."""
+    from kiro_crew import ledger_attention
+
+    return ledger_attention.block_for_thread(slot_key, titles=True)
 
 
 def _heartbeat_handoff(ledger: bool = False) -> str:
@@ -711,6 +739,7 @@ def heartbeat_prompt(
     milestones_waiting: bool = False,
     ledger: bool = False,
     stale: str = "",
+    needs_you: str = "",
 ) -> str:
     """The hidden turn of one heartbeat wake, built from the current goal record.
 
@@ -725,6 +754,8 @@ def heartbeat_prompt(
     hand-off as a work-ledger item. *stale* is :func:`stale_line_for`: when it names
     out-of-date Dashboard fields it goes above the nothing_to_do rule as work this
     wake can move, so a quiet heartbeat does not end with the page still out of date.
+    *needs_you* is :func:`needs_you_for`, the open work items that wait on this
+    conductor; it goes in the same place for the same reason.
     """
     every = member_goals.interval_label(heartbeat_interval(rec["schedules"]))
     new_milestones = "" if milestones_waiting else _HEARTBEAT_NEW_MILESTONES
@@ -734,8 +765,8 @@ def heartbeat_prompt(
         + _PREAMBLE
         + f"{member_goals.progress_block(rec)}\n\n"
         + (f"{stale} {HEARTBEAT_STALE_COUNTS}\n\n" if stale else "")
-        + "When nothing above can move forward, call nothing_to_do at once, with no "
-        "text before it.\n\n"
+        + (f"{needs_you}\n\n" if needs_you else "")
+        + (_HEARTBEAT_QUIET_END_LEDGER if ledger and has_session_tools else _HEARTBEAT_QUIET_END)
         + f"This is your heartbeat, a wake every {every}{active_hours_line(rec)} that lets you keep your "
         "work moving while the user is away. Look at your goals and milestones "
         "above and at the open items in your work ledger, then move forward "
@@ -952,11 +983,21 @@ async def fire(state: Any, job: Any) -> str:
         if again is not slot:
             return "skipped: the Bot's thread is not open"
     if cadence == member_goals.CADENCE_HEARTBEAT:
-        has_tools = await asyncio.to_thread(member_has_session_tools, member)
+        from kiro_crew.dashboard.mate_thread_wakes import dispatch_mounted
+
+        # The live session's own mount answer wins, as for the operating-mode
+        # block; the configured one decides only when the session reported none.
+        mounted = dispatch_mounted(state, slot)
+        has_tools = (
+            mounted
+            if mounted is not None
+            else await asyncio.to_thread(member_has_session_tools, member)
+        )
         from kiro_crew.member_mate_tools import member_has_ledger_tools
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
         stale = await asyncio.to_thread(stale_line_for, slug, member)
+        needs_you = await asyncio.to_thread(needs_you_for, slot_key) if ledger else ""
         waiting = await milestones_card_waiting(state, slot_key)
         # The cron timer stops firing once the gateway stops; this one check
         # covers a stop that began during the reads above, as does the thread's.
@@ -975,6 +1016,7 @@ async def fire(state: Any, job: Any) -> str:
             milestones_waiting=waiting,
             ledger=ledger,
             stale=stale,
+            needs_you=needs_you,
         )
     else:
         prompt = reminder_prompt(
@@ -1008,6 +1050,7 @@ async def fire(state: Any, job: Any) -> str:
         human_seen=False,
         mirror_reply_only=cadence == member_goals.CADENCE_HEARTBEAT,
         sound_automation=True,
+        goal_checkin=True,
     )
     return "started"
 

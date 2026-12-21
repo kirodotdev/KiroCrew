@@ -2,7 +2,8 @@
 
 A redacted diff's checksums are keyed for that diff alone, the media vet keeps no
 window verdict in the shared scan cache, indexing runs under the diff's deadline,
-and ``redacted_count`` counts each hidden value once.
+``redacted_count`` counts each hidden value once, and the deadline's allowance
+scales with the diff's size.
 """
 
 from __future__ import annotations
@@ -146,3 +147,42 @@ def test_a_hex_view_counts_a_hidden_credential_once(repo: Path) -> None:
 
     assert s["view"] == "hex" and s["redacted"] is True, s
     assert s["redacted_count"] == 1
+
+
+#: The engine's shipped allowance rule, read at import, before any test's guard
+#: raises its result to the suite's fallback bound (``conftest_resets_file_diff``).
+_SHIPPED_DEADLINE_SECS = engine.deadline_secs
+
+
+@pytest.fixture
+def shipped_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Puts the shipped allowance rule back for a test of the rule itself."""
+    monkeypatch.setattr(
+        engine, "deadline_secs", _SHIPPED_DEADLINE_SECS
+    )  # flake-ok: the shipped rule, which these tests pin
+
+
+def test_the_deadline_scales_with_size_and_is_capped(shipped_deadline: None) -> None:
+    assert engine.deadline_secs(0) == 10.0
+    assert engine.deadline_secs(20 * 2**20) == 30.0
+    assert engine.deadline_secs(10 * 2**30) == 600.0
+
+
+def test_a_request_with_a_credential_pass_earns_the_larger_allowance(
+    shipped_deadline: None,
+) -> None:
+    assert engine.deadline_secs(0, redacted=True) == 10.0
+    assert engine.deadline_secs(20 * 2**20, redacted=True) == 110.0
+    assert engine.deadline_secs(10 * 2**30, redacted=True) == 600.0
+
+
+def test_a_pass_over_raw_bytes_earns_its_own_allowance_while_it_fits_the_cap(
+    shipped_deadline: None,
+) -> None:
+    assert engine.deadline_secs(0, raw_bytes=True) == 10.0
+    assert engine.deadline_secs(4 * 2**20, raw_bytes=True) == 310.0
+    assert engine.deadline_secs(7 * 2**20, redacted=True, raw_bytes=True) == 535.0
+    # Past the cap the raw-bytes allowance is not given: it keeps the one it has without.
+    assert engine.deadline_secs(8 * 2**20, raw_bytes=True) == 18.0
+    assert engine.deadline_secs(8 * 2**20, redacted=True, raw_bytes=True) == 50.0
+    assert engine.deadline_secs(10 * 2**30, raw_bytes=True) == 600.0

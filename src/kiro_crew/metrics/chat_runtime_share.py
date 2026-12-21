@@ -123,6 +123,7 @@ REFUSAL_REASONS: tuple[str, ...] = (
     "kas_engine_not_shareable",
     "mcp_registry_governed",
     "session_environment",
+    "session_workspace",
     "memory_mode_not_shareable",
     "origin_not_dashboard",
     "member_session",

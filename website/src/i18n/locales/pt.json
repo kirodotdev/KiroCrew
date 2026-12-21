@@ -5064,6 +5064,12 @@
         "reads_kept_after_restart_body": "O {{productName}} reiniciou sem ter sido parado, então “{{chat}}” continua no modo “Leituras”. Ele fica ativo até você escolher outro modo ou parar o {{productName}}.",
         "reads_turned_off_by_restart_title": "Modo “Leituras” desativado por uma reinicialização",
         "reads_turned_off_by_restart_body": "O {{productName}} reiniciou e “{{chat}}” voltou sem o modo “Leituras”, então as ferramentas dele pedem aprovação de novo. Um loop ou uma tarefa que ainda esteja rodando nele espera essa aprovação. Ative o modo “Leituras” de novo no chat se ainda quiser.",
+        "trust_turned_off_in_chats_body_one": "O {{productName}} reiniciou e {{count}} chat voltou sem o modo “Confiança”. As ferramentas dele pedem aprovação de novo. Toque em “Reativar Confiança” no chat, se aparecer.",
+        "trust_turned_off_in_chats_body_many": "O {{productName}} reiniciou e {{count}} de chats voltaram sem o modo “Confiança”. As ferramentas deles pedem aprovação de novo. Toque em “Reativar Confiança” em cada chat onde aparecer.",
+        "trust_turned_off_in_chats_body_other": "O {{productName}} reiniciou e {{count}} chats voltaram sem o modo “Confiança”. As ferramentas deles pedem aprovação de novo. Toque em “Reativar Confiança” em cada chat onde aparecer.",
+        "reads_turned_off_in_chats_body_one": "O {{productName}} reiniciou e {{count}} chat voltou sem o modo “Leituras”. As ferramentas dele pedem aprovação de novo. Toque em “Reativar Leituras” no chat, se aparecer.",
+        "reads_turned_off_in_chats_body_many": "O {{productName}} reiniciou e {{count}} de chats voltaram sem o modo “Leituras”. As ferramentas deles pedem aprovação de novo. Toque em “Reativar Leituras” em cada chat onde aparecer.",
+        "reads_turned_off_in_chats_body_other": "O {{productName}} reiniciou e {{count}} chats voltaram sem o modo “Leituras”. As ferramentas deles pedem aprovação de novo. Toque em “Reativar Leituras” em cada chat onde aparecer.",
         "auto_approve_kept_title": "Aprovação automática mantida após uma reinicialização",
         "auto_approve_kept_until_stop_body": "O {{productName}} reiniciou sem ter sido parado, então a aprovação automática continua ativa. Ela fica ativa até você parar o {{productName}} ou escolher outro modo de aprovação.",
         "auto_approve_kept_timed_body": "O {{productName}} reiniciou sem ter sido parado, então a aprovação automática continua ativa, com o tempo que ainda restava ({{minutes}} min).",
@@ -8886,7 +8892,7 @@
       "list_failed": "Não foi possível ler as tarefas em segundo plano desta execução",
       "scope_note": "Stop encerra só essa tarefa. A execução continua.",
       "stop_failed_named": "Não foi possível parar {{name}}",
-      "stop_unknown_named": "Não foi possível saber se {{name}} parou",
+      "stop_unknown_named": "{{name}} pode ainda estar em execução. Pressione Parar de novo.",
       "stop_unconfirmed": "Parando… ainda não confirmado"
     }
   },
@@ -8939,7 +8945,7 @@
       "next_prompt": "Próximo prompt desta conversa (fora dos campos de texto)",
       "notifications_panel": "Painel de notificações (fora dos campos de texto)",
       "open_agent_monitor": "Abrir o monitor de agentes (subagentes)",
-      "move_running_commands_to_background": "Mover os comandos em execução para o segundo plano",
+      "move_running_tasks_to_background": "Mover as tarefas em execução para segundo plano",
       "open_settings": "Abrir as configurações",
       "open_shortcuts_help": "Abrir a ajuda de atalhos",
       "previous_agent": "Agente anterior",
@@ -12149,11 +12155,12 @@
         "move_ended": "Terminou antes de poder ser movida",
         "move_not_movable": "Esta chamada não pode ir para segundo plano",
         "move_failed": "Não foi possível mover para segundo plano",
-        "move_all_moved": "Os comandos em execução foram para o segundo plano.",
-        "move_all_partial": "Alguns comandos em execução foram para o segundo plano; outros não.",
-        "move_all_none": "Nenhum comando em execução pode ir para o segundo plano.",
-        "move_all_failed": "Não foi possível mover os comandos em execução para o segundo plano.",
-        "panel_keys_tip": "X interrompe a tarefa que tem o foco. Shift+X interrompe todas as tarefas."
+        "move_all_moved": "As tarefas em execução foram movidas para segundo plano.",
+        "move_all_partial": "Algumas tarefas em execução foram movidas para segundo plano; outras não.",
+        "move_all_none": "Nenhuma tarefa em execução pode ir para segundo plano.",
+        "move_all_waiting": "Uma tarefa que aguarda sua aprovação ainda não pode ir para segundo plano.",
+        "move_all_failed": "Não foi possível mover as tarefas em execução para segundo plano.",
+        "panel_keys_tip": "X interrompe a tarefa destacada. Shift+X interrompe todas as tarefas em segundo plano em execução deste chat, inclusive as ainda não listadas, e o turno do agente para uma tarefa em segundo plano."
       }
     },
     "chatPage": {
@@ -15170,7 +15177,7 @@
       },
       "kiroCrewCfgTab": {
         "agent_for_pool_processes_empty_uses_default_agent": "Como qual Bot os agentes em espera iniciam. Vazio usa o Bot padrão.",
-        "applies_to_sessions_started_after_the_change": "Aplica-se às sessões iniciadas após a alteração. 'auto' isola o agente no sandbox, mas as ferramentas de credenciais continuam funcionando; 'strict' também oculta credenciais de nuvem, SSH, kube e registros, então essas ferramentas deixam de funcionar dentro do agente, apenas onde o próprio sandbox do {{productName}} confina o processo: não no Windows nem em um processo do macOS delegado ao sandbox interno do kiro-cli; 'off' pula o sandbox do {{productName}} (no macOS o sandbox do próprio kiro-cli continua valendo se estiver ativado).",
+        "applies_to_sessions_started_after_the_change": "Aplica-se às sessões iniciadas após a alteração. 'auto' isola o agente no sandbox, mas as ferramentas de credenciais continuam funcionando; 'strict' também oculta credenciais de nuvem, SSH, kube e registros, então essas ferramentas deixam de funcionar dentro do agente, apenas onde o próprio sandbox do {{productName}} confina o processo: não no Windows nem em um processo do macOS delegado ao sandbox interno do kiro-cli; 'off' pula o sandbox do {{productName}}.",
         "approval_mode": "Modo de aprovação",
         "auto": "auto",
         "auto_size_max": "Máx. de auto-dimensionamento",
@@ -17061,7 +17068,7 @@
         "updates_managed_externally_by": "As atualizações desta instalação são gerenciadas por {{managedBy}}. Use-o para obter novas versões.",
         "updates_managed_lane": "As atualizações desta instalação são gerenciadas por um gerenciador de pacotes externo. Para atualizar manualmente, execute o comando abaixo em um terminal.",
         "updates_managed_lane_by": "As atualizações desta instalação são gerenciadas por {{managedBy}}. Para atualizar manualmente, execute o comando abaixo em um terminal.",
-        "a_new_version": "Uma nova versão",
+        "a_new_version_is_available": "Uma nova versão está disponível.",
         "a_newer_version_is_available": "Uma versão mais recente está disponível.",
         "apache_2_0": "Apache 2.0",
         "auto_update_notify_only_on_this_install": "Esta instalação não pode aplicar atualizações sozinha, apenas avisa.",
@@ -17109,7 +17116,6 @@
         "insider": "Insider",
         "lts": "LTS (suporte de longo prazo)",
         "install_failed_reason": "Não foi possível instalar a atualização: {{reason}}",
-        "is_available": "está disponível.",
         "loading_changelog": "Carregando changelog…",
         "manual_install_fallback": "Se a atualização não funcionar, você pode {{link}} e reinstalar sobre esta cópia. Suas configurações, conversas e arquivos são preservados.",
         "nightly": "Nightly",
@@ -17230,7 +17236,14 @@
         "armed_why_host": "Só alguém no host do gateway pode aprovar esta atualização. Depois de aprovada, o progresso aparece aqui.",
         "overnight_update": "Atualizar durante a noite",
         "overnight_update_description": "Quando há uma atualização pronta, o {{productName}} reinicia com ela pouco depois da meia-noite no seu fuso horário. Os chats que estavam em andamento continuam de onde pararam, e cada chat mantém suas configurações. Desativado, as atualizações esperam você reiniciar.",
-        "overnight_update_did_not_come_in": "A versão {{version}} não foi instalada durante a noite. Ela é tentada de novo na noite seguinte, ou é instalada na próxima vez que você sair do {{productName}}."
+        "overnight_update_did_not_come_in": "A versão {{version}} não foi instalada durante a noite. Ela é tentada de novo na noite seguinte, ou é instalada na próxima vez que você sair do {{productName}}.",
+        "install_stage_checking": "Verificando se {{version}} ainda é a versão mais recente.",
+        "install_stage_stopping": "Parando o gateway.",
+        "install_stage_preparing": "Preparando a atualização.",
+        "install_stage_closing": "Fechando para instalar.",
+        "install_reopens": "O {{productName}} fecha, instala a atualização e abre de novo sozinho.",
+        "install_retry_failed": "A atualização {{version}} não foi instalada.",
+        "install_again": "Instalar de novo"
       },
       "botChannelPanel": {
         "allowed_user_ids": "IDs de usuário permitidos",
@@ -17440,6 +17453,8 @@
         "side_panel_always_open_hint": "Abre o painel lateral em todos os chats, inclusive nos novos e depois de recarregar. Se você fechar, ele fica fechado até você trocar de chat. No celular, esta configuração não se aplica.",
         "side_panel_swipe": "Deslizar para abrir e fechar o painel lateral",
         "side_panel_swipe_hint": "No computador, deslizar dois dedos para o lado no trackpad sobre um chat ou a página Bots abre e fecha o painel lateral. Desative para impedir isso; o botão do painel e o atalho de teclado continuam funcionando. No celular, esta configuração não se aplica.",
+        "side_panel_reclick": "Clicar na sessão ativa para abrir e fechar o painel lateral",
+        "side_panel_reclick_hint": "No computador, clicar na sessão que já está aberta na lista de sessões abre e fecha o painel lateral. Desative para impedir isso; o botão do painel e o atalho de teclado continuam funcionando.",
         "side_panel_pin_summary": "Fixar o resumo no painel lateral",
         "side_panel_pin_summary_hint": "Mostra o resumo como a primeira aba do painel lateral. Quando o painel abre, ele mostra o resumo. Se você abrir um arquivo ou outro item, esse item continua aparecendo. Precisa dos resumos de sessão ativados.",
         "side_panel_pin_summary_needs_session_summaries": "Os resumos de sessão estão desativados. Ative-os em Configurações → Chat → Sessões para fixar o resumo.",
@@ -18941,6 +18956,7 @@
         "gov_scope_social_share": "Compartilhar como imagem",
         "gov_scope_telemetry": "Telemetria anônima",
         "gov_scope_theme_install": "Instalação de temas",
+        "gov_scope_bot_self_apply": "Bots aplicam as próprias mudanças de metas",
         "gov_scope_theme_persona": "Persona do tema",
         "gov_scope_tools": "Ferramentas",
         "governance_policy": "Política de governança",
@@ -21260,9 +21276,6 @@
       "star": "Favoritar {{name}}",
       "unstar": "Desfavoritar {{name}}",
       "all_hidden_hint": "Os Bots que você ainda não usou estão ocultos. Pesquise para encontrá-los.",
-      "hidden_named_hint_many": "{{names}} estão ocultos porque você ainda não os usou e não são contados acima. Pesquise para encontrá-los.",
-      "hidden_named_hint_one": "{{names}} está oculto porque você ainda não o usou e não é contado acima. Pesquise para encontrá-lo.",
-      "hidden_named_hint_other": "{{names}} estão ocultos porque você ainda não os usou e não são contados acima. Pesquise para encontrá-los.",
       "hidden_more_count_many": "mais {{count}} Bots",
       "hidden_more_count_one": "mais {{count}} Bot",
       "hidden_more_count_other": "mais {{count}} Bots",
@@ -21272,7 +21285,6 @@
       "other_crews_no_bots": "Nenhum Bot",
       "other_crews_loading": "Carregando Bots…",
       "other_crews_load_failed": "Não foi possível carregar os Bots das suas outras crews.",
-      "hidden_more_hint": "{{names}} que você ainda não usou estão ocultos e não são contados acima.",
       "star_failed_title": "Favorito não salvo",
       "star_failed": "Não foi possível atualizar o favorito deste Bot.",
       "filter_source_mine_description": "Crews que você criou no gerenciador de crews",
@@ -22958,7 +22970,10 @@
     "copy_reason_provider_active": "Parada: um provedor de memória substitui a memória de {{target}}.",
     "copy_reason_bot_deleted": "{{target}} foi excluído. Para desfazer isto, crie um bot com a memória dele.",
     "copy_reason_restored": "Parada: a memória de {{store}} foi restaurada de um backup. Copie de novo para continuar.",
-    "copy_reason_repeated_error": "Parada: falhou 3 vezes seguidas. Copie de novo para continuar."
+    "copy_reason_repeated_error": "Parada: falhou 3 vezes seguidas. Copie de novo para continuar.",
+    "undecodable_files_title": "Fora da memória: não é UTF-8 válido",
+    "undecodable_files_fix": "Salve cada arquivo da pasta de memória como texto UTF-8: {{files}}",
+    "undecodable_files_more": "+{{more}} mais"
   },
   "uiLocations": {
     "description": {

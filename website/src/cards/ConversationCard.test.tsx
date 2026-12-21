@@ -1396,6 +1396,12 @@ describe('one-shot schedule', () => {
     expect(screen.queryByTestId('change-card-expires')).toBeNull()
   })
 
+  it('rounds the due line to the nearest unit from an hour up', async () => {
+    pending = [once({ next_run_at: Math.floor(NOW / 1000) + 2 * 86_400 + 23 * 3600 })]
+    renderCards()
+    expect((await screen.findByTestId('change-card-due')).textContent).toMatch(/in 3 days/)
+  })
+
   it('takes the button away the moment the run time passes, says so aloud, and keeps focus on the card', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW })
     try {

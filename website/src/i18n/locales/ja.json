@@ -4888,6 +4888,8 @@
         "reads_kept_after_restart_body": "{{productName}} は停止されずに再起動したため、「{{chat}}」は引き続き「読み取り」モードです。別のモードを選ぶか {{productName}} を停止するまでオンのままです。",
         "reads_turned_off_by_restart_title": "再起動により「読み取り」モードがオフになりました",
         "reads_turned_off_by_restart_body": "{{productName}} が再起動し、「{{chat}}」は「読み取り」モードではなくなったため、ツールは再び承認を求めます。このチャットで実行中のループやタスクは、その承認を待ちます。引き続き使う場合は、チャットで「読み取り」モードをもう一度オンにできます。",
+        "trust_turned_off_in_chats_body_other": "{{productName}} が再起動し、{{count}} 件のチャットが「信頼」モードではなくなりました。ツールは再び承認を求めます。「信頼をもう一度オンにする」が表示されているチャットで押してください。",
+        "reads_turned_off_in_chats_body_other": "{{productName}} が再起動し、{{count}} 件のチャットが「読み取り」モードではなくなりました。ツールは再び承認を求めます。「読み取りを再びオンにする」が表示されているチャットで押してください。",
         "auto_approve_kept_title": "再起動後も自動承認が維持されました",
         "auto_approve_kept_until_stop_body": "{{productName}} は停止されずに再起動したため、自動承認は引き続きオンです。{{productName}} を停止するか別の承認モードを選ぶまでオンのままです。",
         "auto_approve_kept_timed_body": "{{productName}} は停止されずに再起動したため、自動承認は残り時間（{{minutes}} 分）のまま引き続きオンです。",
@@ -8564,7 +8566,7 @@
       "list_failed": "この実行のバックグラウンドタスクを読み込めませんでした",
       "scope_note": "Stop はそのタスクだけを止めます。実行は続きます。",
       "stop_failed_named": "{{name}} を停止できませんでした",
-      "stop_unknown_named": "{{name}} が停止したか確認できませんでした",
+      "stop_unknown_named": "{{name}} はまだ実行中の可能性があります。もう一度「停止」を押してください。",
       "stop_unconfirmed": "停止中… まだ確認されていません"
     }
   },
@@ -8617,7 +8619,7 @@
       "next_prompt": "このチャットの次のプロンプト（テキスト入力欄の外で）",
       "notifications_panel": "通知パネル（テキスト入力欄の外で）",
       "open_agent_monitor": "エージェントモニターを開く（サブエージェント）",
-      "move_running_commands_to_background": "実行中のコマンドをバックグラウンドへ移す",
+      "move_running_tasks_to_background": "実行中のタスクをバックグラウンドへ移動",
       "open_settings": "設定を開く",
       "open_shortcuts_help": "ショートカットヘルプを開く",
       "previous_agent": "前のエージェント",
@@ -11627,11 +11629,12 @@
         "move_ended": "移動する前に終了しました",
         "move_not_movable": "この呼び出しはバックグラウンドへ移動できません",
         "move_failed": "バックグラウンドへ移動できませんでした",
-        "move_all_moved": "実行中のコマンドをバックグラウンドへ移しました。",
-        "move_all_partial": "実行中のコマンドの一部はバックグラウンドへ移りましたが、移せなかったものもあります。",
-        "move_all_none": "バックグラウンドに移せる実行中のコマンドはありません。",
-        "move_all_failed": "実行中のコマンドをバックグラウンドへ移せませんでした。",
-        "panel_keys_tip": "X でフォーカスのあるタスクを停止します。Shift+X ですべてのタスクを停止します。"
+        "move_all_moved": "実行中のタスクをバックグラウンドへ移しました。",
+        "move_all_partial": "一部の実行中のタスクをバックグラウンドへ移しました。残りは移せませんでした。",
+        "move_all_none": "バックグラウンドへ移せる実行中のタスクはありません。",
+        "move_all_waiting": "承認待ちのタスクはまだバックグラウンドへ移せません。",
+        "move_all_failed": "実行中のタスクをバックグラウンドへ移せませんでした。",
+        "panel_keys_tip": "X で枠線のあるタスクを停止します。Shift+X でこのチャットの実行中のすべてのバックグラウンドタスク (まだ一覧にないものも含む) と、バックグラウンドタスクのためのエージェントのターンを停止します。"
       }
     },
     "chatPage": {
@@ -14434,7 +14437,7 @@
       },
       "kiroCrewCfgTab": {
         "agent_for_pool_processes_empty_uses_default_agent": "待機エージェントをどの Bot として起動するか。空欄は既定の Bot。",
-        "applies_to_sessions_started_after_the_change": "変更後に開始したセッションに適用されます。「auto」はエージェントをサンドボックスに入れつつ、認証情報ツールはそのまま使えます。「strict」はクラウド・SSH・kube・レジストリの認証情報も隠すため、エージェント内でそれらのツールは使えなくなります。ただし {{productName}} 自身のサンドボックスがプロセスを閉じ込める場合のみで、Windows や、kiro-cli の内部サンドボックスに委ねられた macOS のプロセスには効きません。「off」は {{productName}} のサンドボックスを使いません（macOS では kiro-cli 自身のサンドボックスが有効なら引き続き適用されます）。",
+        "applies_to_sessions_started_after_the_change": "変更後に開始したセッションに適用されます。「auto」はエージェントをサンドボックスに入れつつ、認証情報ツールはそのまま使えます。「strict」はクラウド・SSH・kube・レジストリの認証情報も隠すため、エージェント内でそれらのツールは使えなくなります。ただし {{productName}} 自身のサンドボックスがプロセスを閉じ込める場合のみで、Windows や、kiro-cli の内部サンドボックスに委ねられた macOS のプロセスには効きません。「off」は {{productName}} のサンドボックスを使いません。",
         "approval_mode": "承認モード",
         "auto": "自動",
         "auto_size_max": "自動サイズ最大値",
@@ -16193,7 +16196,7 @@
         "updates_managed_externally_by": "このインストールの更新は {{managedBy}} が管理しています。新しいバージョンはそれで取得してください。",
         "updates_managed_lane": "このインストールの更新は外部パッケージマネージャーによって管理されています。手動で更新するには、端末で以下のコマンドを実行してください。",
         "updates_managed_lane_by": "このインストールの更新は {{managedBy}} によって管理されています。手動で更新するには、端末で以下のコマンドを実行してください。",
-        "a_new_version": "新しいバージョン",
+        "a_new_version_is_available": "新しいバージョンが利用可能です。",
         "a_newer_version_is_available": "新しいバージョンが利用可能です。",
         "apache_2_0": "Apache 2.0",
         "auto_update_notify_only_on_this_install": "このインストール形態では更新を自身で適用できないため、通知のみとなります。",
@@ -16241,7 +16244,6 @@
         "insider": "Insider",
         "lts": "LTS（長期サポート）",
         "install_failed_reason": "更新をインストールできませんでした：{{reason}}",
-        "is_available": "が利用可能です。",
         "loading_changelog": "変更ログを読み込み中…",
         "manual_install_fallback": "更新がうまくいかない場合は、{{link}} をして、このコピーの上に再インストールできます。設定、チャット、ファイルは保持されます。",
         "nightly": "Nightly",
@@ -16356,7 +16358,14 @@
         "armed_why_host": "この更新を承認できるのは、ゲートウェイのホストにいる人だけです。承認されると、ここに進行状況が表示されます。",
         "overnight_update": "夜間に更新",
         "overnight_update_description": "更新の準備ができると、{{productName}} はあなたのタイムゾーンで深夜0時を少し過ぎた頃に再起動して新しいバージョンに切り替えます。実行中だったチャットは止まったところから再開し、各チャットは設定を保ちます。オフにすると、更新はあなたが自分で再起動するまで待ちます。",
-        "overnight_update_did_not_come_in": "バージョン {{version}} は夜間にインストールされませんでした。次の夜にもう一度試すか、次に {{productName}} を終了したときにインストールされます。"
+        "overnight_update_did_not_come_in": "バージョン {{version}} は夜間にインストールされませんでした。次の夜にもう一度試すか、次に {{productName}} を終了したときにインストールされます。",
+        "install_stage_checking": "{{version}} がまだ最新バージョンか確認しています。",
+        "install_stage_stopping": "ゲートウェイを停止しています。",
+        "install_stage_preparing": "更新を準備しています。",
+        "install_stage_closing": "インストールのため終了しています。",
+        "install_reopens": "{{productName}} は終了して更新をインストールし、自動でまた開きます。",
+        "install_retry_failed": "アップデート {{version}} はインストールされませんでした。",
+        "install_again": "もう一度インストール"
       },
       "botChannelPanel": {
         "allowed_user_ids": "許可されたユーザー ID",
@@ -16556,6 +16565,8 @@
         "side_panel_always_open_hint": "すべてのチャットでサイドパネルを開きます。新しいチャットや再読み込みの後も同じです。閉じると、チャットを切り替えるまで閉じたままです。スマートフォンでは、この設定は適用されません。",
         "side_panel_swipe": "スワイプでサイドパネルを開閉",
         "side_panel_swipe_hint": "デスクトップでは、チャットまたは Bot ページの上でトラックパッドを2本指で横にスワイプすると、サイドパネルが開閉します。オフにするとスワイプでは開閉しません。パネルのボタンとキーボードショートカットは引き続き使えます。スマートフォンでは、この設定は適用されません。",
+        "side_panel_reclick": "アクティブなセッションのクリックでサイドパネルを開閉",
+        "side_panel_reclick_hint": "デスクトップでは、セッション一覧ですでに開いているセッションをクリックすると、サイドパネルが開閉します。オフにするとクリックでは開閉しません。パネルのボタンとキーボードショートカットは引き続き使えます。",
         "side_panel_pin_summary": "サマリーをサイドパネルに固定",
         "side_panel_pin_summary_hint": "サマリーをサイドパネルの最初のタブとして表示し、パネルを開くとサマリーを表示します。ファイルなど特定の項目を開いた場合は、その項目を表示します。セッションの要約をオンにする必要があります。",
         "side_panel_pin_summary_needs_session_summaries": "セッションの要約がオフになっています。サマリーを固定するには、設定 → チャット → セッションでオンにする必要があります。",
@@ -18019,6 +18030,7 @@
         "gov_scope_social_share": "画像として共有",
         "gov_scope_telemetry": "匿名テレメトリ",
         "gov_scope_theme_install": "テーマのインストール",
+        "gov_scope_bot_self_apply": "Bot が自分の目標変更を適用",
         "gov_scope_theme_persona": "テーマペルソナ",
         "gov_scope_tools": "ツール",
         "governance_policy": "ガバナンスポリシー",
@@ -20296,7 +20308,6 @@
       "star": "{{name}} にスターを付ける",
       "unstar": "{{name}} のスターを外す",
       "all_hidden_hint": "まだ使っていない Bot は非表示です。検索すると見つかります。",
-      "hidden_named_hint_other": "{{names}} はまだ使っていないため非表示で、上の数には含まれていません。検索すると見つかります。",
       "hidden_more_count_other": "ほか {{count}} 個の Bot",
       "other_crews_heading": "ほかのクルーの Bot",
       "other_crews_open": "{{crew}} を開く",
@@ -20304,7 +20315,6 @@
       "other_crews_no_bots": "Bot はありません",
       "other_crews_loading": "Bot を読み込んでいます…",
       "other_crews_load_failed": "ほかのクルーの Bot を読み込めませんでした。",
-      "hidden_more_hint": "{{names}} はまだ使っていないため非表示で、上の数には含まれていません。",
       "star_failed_title": "スターを保存できませんでした",
       "star_failed": "この Bot のスターを更新できませんでした。",
       "filter_source_mine_description": "クルーマネージャーで自分が作成したクルー",
@@ -21916,7 +21926,10 @@
     "copy_reason_provider_active": "停止：メモリプロバイダーが {{target}} の記憶を置き換えています。",
     "copy_reason_bot_deleted": "{{target}} は削除されました。元に戻すには、その記憶を使うボットを作成してください。",
     "copy_reason_restored": "停止：{{store}} の記憶がバックアップから復元されました。もう一度コピーすると続けられます。",
-    "copy_reason_repeated_error": "停止：3 回続けて失敗しました。もう一度コピーすると続けられます。"
+    "copy_reason_repeated_error": "停止：3 回続けて失敗しました。もう一度コピーすると続けられます。",
+    "undecodable_files_title": "記憶から除外：有効な UTF-8 ではありません",
+    "undecodable_files_fix": "記憶フォルダー内の各ファイルを UTF-8 テキストとして保存してください：{{files}}",
+    "undecodable_files_more": "他 {{more}} 件"
   },
   "uiLocations": {
     "description": {

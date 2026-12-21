@@ -97,6 +97,67 @@ async def _tick_update(svc: AutoNudgeService, loop_id: str, **changes: Any) -> N
         _ACTING_TIMER.reset(token)
 
 
+async def _stand_down_failed_cycles(svc: AutoNudgeService, loop: NudgeLoop) -> bool:
+    """Stop *loop* on its failed-cycle streak; whether the tick ends here.
+
+    ``_timer`` read the streak without the lock. The stop re-takes the threshold
+    on the live row under the lock ``update`` holds, the same lock
+    ``notify_cycle_failed`` writes its charge under, so only a charge the store
+    took can stop the loop. Three answers:
+
+    * the recheck found the streak below the threshold: ``False``, and the tick
+      goes on toward delivery;
+    * the stop committed (the recheck passed on an active loop, and ``update``
+      left it inactive with ``consecutive_failures``): ``expired`` goes out and
+      the tick ends;
+    * anything else (a maintenance hold refused the mutation, the row is gone, a
+      pause or another bound got there first): the tick ends with no ``expired``,
+      since no stop of this bound was committed for the notice to describe.
+    """
+    below = False
+    was_active = False
+
+    def _still_failing(live: NudgeLoop) -> bool:
+        nonlocal below, was_active
+        below = live.consecutive_failed_cycles < _CONSECUTIVE_FAILURE_STANDDOWN_AFTER
+        was_active = live.active
+        return not below
+
+    stopped = await _tick_update(
+        svc,
+        loop.id,
+        active=False,
+        stopped_reason=CONSECUTIVE_FAILURE_REASON,
+        precondition=_still_failing,
+    )
+    if below:
+        return False
+    committed = (
+        was_active
+        and stopped is not None
+        and not stopped.active
+        and stopped.stopped_reason == CONSECUTIVE_FAILURE_REASON
+    )
+    if not committed:
+        logger.info(
+            "AutoNudge: loop %s failed-cycle stand-down not applied (refused or "
+            "already stopped); ending the tick without an expiry notice",
+            loop.id,
+        )
+        return True
+    logger.warning(
+        "AutoNudge: loop %s stood down — %d consecutive cycles failed with "
+        "nothing landing between them, so cycle %d would spend a turn to fail "
+        "the same way; it stays inspectable and can be resumed once the cause "
+        "clears",
+        loop.id,
+        loop.consecutive_failed_cycles,
+        loop.cycle_count + 1,
+    )
+    svc._emit("expired", loop)
+    return True
+
+
 async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = None) -> None:
     # A re-armed timer may inherit the detached transaction's owner context and
     # its submission token. This task starts a new callback lifetime, so it must
@@ -318,18 +379,10 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # transient errors through. One landed turn clears the streak; stand-down
     # deactivates and emits ``expired`` like the other bounds.
     if loop.consecutive_failed_cycles >= _CONSECUTIVE_FAILURE_STANDDOWN_AFTER:
-        logger.warning(
-            "AutoNudge: loop %s stood down — %d consecutive cycles failed with "
-            "nothing landing between them, so cycle %d would spend a turn to fail "
-            "the same way; it stays inspectable and can be resumed once the cause "
-            "clears",
-            loop.id,
-            loop.consecutive_failed_cycles,
-            loop.cycle_count + 1,
-        )
-        await _tick_update(self, loop.id, active=False, stopped_reason=CONSECUTIVE_FAILURE_REASON)
-        self._emit("expired", loop)
-        return
+        if await _stand_down_failed_cycles(self, loop):
+            return
+        # The streak fell below the threshold under the lock (a turn landed since
+        # this read), so the cycle goes ahead as if the read had come later.
     # Fire. Update state only if the callback reports actual delivery —
     # otherwise skipped nudges (e.g. slot mid-turn) inflate cycle_count and
     # prematurely trip max_cycles. Missing callback → nothing to deliver.

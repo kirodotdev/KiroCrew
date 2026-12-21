@@ -748,15 +748,9 @@ class TestConnectionsWarmLifecycle:
             assert kick in source
             # The kick must run strictly AFTER the listener binds: an on_startup hook (or
             # any pre-bind call) puts the scavenge's deferred import in front of the bind,
-            # which no-new-work-on-gateway-boot-path forbids. The serving step differs per
-            # entrypoint: start_dashboard listens on its pre-reserved socket via SockSite
-            # ("await site.start()"); start_api_server binds via _start_site.
-            serving = (
-                "_start_site(site, port)"
-                if "_start_site(site, port)" in source
-                else "await site.start()"
-            )
-            assert source.index(serving) < source.index(kick)
+            # which no-new-work-on-gateway-boot-path forbids. Both entrypoints serve their
+            # pre-reserved socket via SockSite ("await site.start()").
+            assert source.index("await site.start()") < source.index(kick)
 
 
 # ── _register_prevent_sleep_shutdown ────────────────────────────────────
@@ -909,16 +903,26 @@ async def _start_api(tmp_path: Path, monkeypatch, **kwargs: Any) -> Any:
     """Start the headless API server WITHOUT binding a real listener.
 
     ``data_home``, ``state.config_dir`` and ``loader.config_dir`` point into ``tmp_path``.
-    Only ``_start_site`` is stubbed: AUTOSDE `no-test-side-effects` forbids starting a
-    service even on ``port=0``, and every other path (e.g. ``runner.cleanup()``) still runs.
+    Only the port reservation, the site serving it and the other loopback family's site
+    (unless the caller already replaced it) are stubbed: AUTOSDE `no-test-side-effects`
+    forbids starting a service even on ``port=0``, and every other path (e.g.
+    ``runner.cleanup()``) still runs.
     """
+    import test_dashboard_server_startup_coverage as startup
+
     import kiro_crew.config.loader as _loader
     import kiro_crew.dashboard.state as _st
+    from kiro_crew.dashboard.server_runtime import listener
 
     monkeypatch.setattr(srv, "data_home", lambda: tmp_path)
     monkeypatch.setattr(_st, "config_dir", lambda: tmp_path)
     monkeypatch.setattr(_loader, "config_dir", lambda: tmp_path)
-    monkeypatch.setattr(srv, "_start_site", AsyncMock())
+    monkeypatch.setattr(
+        srv, "_reserve_dashboard_port", AsyncMock(return_value=startup._fake_reserved_socket())
+    )
+    monkeypatch.setattr(srv.web, "SockSite", startup._FakeSockSite)
+    if srv._start_secondary_loopback_site is listener._start_secondary_loopback_site:
+        monkeypatch.setattr(srv, "_start_secondary_loopback_site", AsyncMock(return_value=None))
 
     return await srv.start_api_server(
         sessions=MagicMock(count=0),
@@ -934,6 +938,34 @@ async def _start_api(tmp_path: Path, monkeypatch, **kwargs: Any) -> Any:
 
 
 class TestStartApiServerResidualPaths:
+    @pytest.mark.asyncio
+    async def test_the_headless_gateway_serves_the_port_it_reserved(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The headless gateway binds through the same reservation as start_dashboard.
+
+        On Windows that reservation holds the port exclusively, so another process cannot
+        bind 127.0.0.1 on it beside a widened bind and answer loopback clients.
+        """
+        import test_dashboard_server_startup_coverage as startup
+
+        served: list[Any] = []
+
+        class _Recorded(startup._FakeSockSite):
+            def __init__(self, runner: Any, sock: Any) -> None:
+                super().__init__(runner, sock)
+                served.append(sock)
+
+        monkeypatch.setattr(startup, "_FakeSockSite", _Recorded)
+        runner, _state_obj = await _start_api(tmp_path, monkeypatch)
+        try:
+            reserve = srv._reserve_dashboard_port
+            assert isinstance(reserve, AsyncMock)
+            reserve.assert_awaited_once_with(srv.bind_address_for(True), 0)
+            assert served == [reserve.return_value]
+        finally:
+            await runner.cleanup()
+
     @pytest.mark.asyncio
     async def test_secret_persistence_failure_tears_the_listener_down(
         self, tmp_path, monkeypatch

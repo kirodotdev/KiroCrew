@@ -1269,7 +1269,12 @@ its own once the cache refreshes with a list that carries it.
   reads `provider_model_pin_refused` after the call the same way and answers a
   refusal with its failed-switch reply ("Couldn't switch this conversation … it
   applies to your next conversation"), keeping the stored preference for the next
-  session. `AcpClient.set_model` (dedicated runtime) raises inside the call itself.
+  session. While a live session reports serving another advertised row than the
+  stored pick, with no fallback in play, a bare `/model` names and marks that
+  served model, so a pick the session did not take (a reply was running, or the
+  switch was refused or raised) never reads as current; a retiring session, whose
+  next message starts fresh on the pick, names the pick. `AcpClient.set_model`
+  (dedicated runtime) raises inside the call itself.
   The same raise reaches `session_control.apply_deferred_model_switch` when a pick
   taken mid-turn lands at the turn boundary; with no request left to answer it arms
   the deferred reset instead, and the cold start's withheld-pin handling is what

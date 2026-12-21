@@ -153,10 +153,10 @@ LOCK_FILENAME = "gateway.lock"
 #: 78 is ``EX_CONFIG`` from ``sysexits.h`` ("unconfigured or misconfigured
 #: state"): two supervisors pointed at one home is a host configuration, and
 #: the remedy is to change it -- stop the sibling or isolate ``KIROCREW_HOME``
-#: -- never to try again. Distinct from the two statuses the RUNNING gateway
-#: exits with on purpose to be relaunched, 69 (``EX_UNAVAILABLE``, listener
-#: lost) and 75 (``EX_TEMPFAIL``, stale assets), so a journal histogram tells
-#: the three apart.
+#: -- never to try again. Distinct from the statuses the RUNNING gateway exits
+#: with on purpose to be relaunched, 69 (``EX_UNAVAILABLE``, listener lost), 72
+#: (``EX_OSFILE``, persistence lost) and 77 (``EX_NOPERM``, bind address
+#: refused), so a journal histogram tells them apart.
 #:
 #: Lives here rather than in ``cli`` because ``cli`` returns the value while
 #: ``service/linux`` exempts it, and both import this module -- one

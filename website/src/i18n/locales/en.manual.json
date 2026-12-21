@@ -2708,6 +2708,10 @@
         "reads_kept_after_restart_body": "{{productName}} restarted without being stopped, so \"{{chat}}\" is still in Read mode. It stays on until you pick another mode or stop {{productName}}.",
         "reads_turned_off_by_restart_title": "Read mode was turned off by a restart",
         "reads_turned_off_by_restart_body": "{{productName}} restarted and \"{{chat}}\" came back out of Read mode, so its tools ask for approval again. A loop or task left running in it waits for that approval. Turn Read mode back on in the chat if you still want it.",
+        "trust_turned_off_in_chats_body_one": "{{productName}} restarted and {{count}} chat came back out of Trust mode. Its tools ask for approval again. Use Turn Trust back on in the chat if it is offered.",
+        "trust_turned_off_in_chats_body_other": "{{productName}} restarted and {{count}} chats came back out of Trust mode. Their tools ask for approval again. Use Turn Trust back on in each chat where it is offered.",
+        "reads_turned_off_in_chats_body_one": "{{productName}} restarted and {{count}} chat came back out of Read mode. Its tools ask for approval again. Use Turn Reads back on in the chat if it is offered.",
+        "reads_turned_off_in_chats_body_other": "{{productName}} restarted and {{count}} chats came back out of Read mode. Their tools ask for approval again. Use Turn Reads back on in each chat where it is offered.",
         "auto_approve_kept_title": "Auto-approve was kept after a restart",
         "auto_approve_kept_until_stop_body": "{{productName}} restarted without being stopped, so auto-approve is still on. It stays on until you stop {{productName}} or pick another approval mode.",
         "auto_approve_kept_timed_body": "{{productName}} restarted without being stopped, so auto-approve is still on, with the time it had left ({{minutes}} min).",
@@ -5070,7 +5074,7 @@
       "list_failed": "Couldn't read this run's background tasks",
       "scope_note": "Stop ends only that task. The run keeps going.",
       "stop_failed_named": "Couldn't stop {{name}}",
-      "stop_unknown_named": "Couldn't tell whether {{name}} stopped",
+      "stop_unknown_named": "{{name}} may still be running. Press Stop to try again.",
       "stop_unconfirmed": "Stopping… not confirmed yet"
     }
   },
@@ -5116,7 +5120,7 @@
       "next_prompt": "Next prompt in this chat (outside text fields)",
       "notifications_panel": "Notifications panel (outside text fields)",
       "open_agent_monitor": "Open agent monitor (subagents)",
-      "move_running_commands_to_background": "Move running commands to the background",
+      "move_running_tasks_to_background": "Move running tasks to the background",
       "open_settings": "Open settings",
       "open_shortcuts_help": "Open shortcuts help",
       "previous_agent": "Previous agent",
@@ -6946,11 +6950,12 @@
         "move_ended": "It ended before it could move",
         "move_not_movable": "This call can't move to the background",
         "move_failed": "Couldn't move it to the background",
-        "move_all_moved": "Running commands moved to the background.",
-        "move_all_partial": "Some running commands moved to the background; others could not.",
-        "move_all_none": "No running command can move to the background.",
-        "move_all_failed": "Couldn't move the running commands to the background.",
-        "panel_keys_tip": "X stops the task that has focus. Shift+X stops all tasks."
+        "move_all_moved": "Running tasks moved to the background.",
+        "move_all_partial": "Some running tasks moved to the background; others could not.",
+        "move_all_none": "No running task can move to the background.",
+        "move_all_waiting": "A task that waits for your approval can't move to the background yet.",
+        "move_all_failed": "Couldn't move the running tasks to the background.",
+        "panel_keys_tip": "X stops the outlined task. Shift+X stops every running background task in this chat, also one not listed yet, and the agent's turn for a background task."
       }
     },
     "chatPage": {
@@ -9298,7 +9303,14 @@
         "armed_why_host": "Only someone on the gateway host can approve this update. Once it is approved, progress appears here.",
         "overnight_update": "Update overnight",
         "overnight_update_description": "When an update is ready, {{productName}} restarts onto it shortly after midnight in your time zone. Chats that were running pick up where they stopped, and every chat keeps its settings. When off, updates wait for you to restart.",
-        "overnight_update_did_not_come_in": "Version {{version}} did not come in overnight. It is tried again the next night, or it installs the next time you quit {{productName}}."
+        "overnight_update_did_not_come_in": "Version {{version}} did not come in overnight. It is tried again the next night, or it installs the next time you quit {{productName}}.",
+        "install_stage_checking": "Checking that {{version}} is still the newest version.",
+        "install_stage_stopping": "Stopping the gateway.",
+        "install_stage_preparing": "Preparing the update.",
+        "install_stage_closing": "Closing to install.",
+        "install_reopens": "{{productName}} closes, installs the update and opens again by itself.",
+        "install_retry_failed": "Update {{version}} did not install.",
+        "install_again": "Install again"
       },
       "crewmatesSection": {
         "reply_threads": "Reply threads on bot chat messages",
@@ -10393,6 +10405,7 @@
         "gov_scope_social_share": "Share as image",
         "gov_scope_telemetry": "Anonymous telemetry",
         "gov_scope_theme_install": "Theme install",
+        "gov_scope_bot_self_apply": "Bots apply their own goal changes",
         "gov_scope_theme_persona": "Theme persona",
         "gov_scope_tools": "Tools",
         "layer_auth": "Auth",
@@ -12797,7 +12810,10 @@
     "copy_reason_provider_active": "Stopped: a memory provider replaces {{target}}'s memory.",
     "copy_reason_bot_deleted": "{{target}} was deleted. To undo this, create a bot with its memory.",
     "copy_reason_restored": "Stopped: {{store}}'s memory was restored from a backup. Copy again to continue.",
-    "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue."
+    "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue.",
+    "undecodable_files_title": "Left out of memory: not valid UTF-8",
+    "undecodable_files_fix": "Save each file in the memory folder as UTF-8 text: {{files}}",
+    "undecodable_files_more": "+{{more}} more"
   },
   "sessionEnvironments": {
     "title": "Session Environments",
