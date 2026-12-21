@@ -130,8 +130,9 @@ async def _run_step(
     (``agent_exec.step_on_event``).
 
     A caller that writes the turn's usage row passes its own ``stop`` and calls
-    ``stop.raise_if_interrupted()`` after that write, so a turn cut off from outside
-    is still billed; without one, a cut-off turn raises here. *app* is the app a run an
+    ``stop.fire_stop_hook()`` then ``stop.raise_if_interrupted()`` after that write, so
+    a turn cut off from outside, or cancelled while its ``Stop`` hook runs, is still
+    billed; without one, a cut-off turn raises here and ``Stop`` fires here. *app* is the app a run an
     app started belongs to, whose profile the gate judges the step's calls under. *agent*
     is the step's agent (``agent_exec.step_gate_agent``), whose own profile judges them
     when no app's does. *is_new* is a turn on a session that just started, which
@@ -142,7 +143,9 @@ async def _run_step(
     watch = stop if stop is not None else StepStopWatch()
     refusals: list[str] = []
     opts = _STEP_OPTS.get() or {}
-    hooks, prompt = await StepTurnHooks.open(provider, key, prompt, is_new=is_new, request=request)
+    hooks, prompt = await StepTurnHooks.open(
+        provider, key, prompt, is_new=is_new, request=request, app=app, agent=agent
+    )
     coro = stream_and_collect(
         provider,
         prompt,
@@ -159,7 +162,12 @@ async def _run_step(
     if stop is None:
         watch.raise_if_interrupted()
     text = redact(step_text(refusals, text, opts))
-    await hooks.stop(watch.landed(), text)
+    if stop is None:
+        await hooks.stop(watch.landed(), text)
+    else:
+        # The caller writes the turn's usage row first (``fire_stop_hook``), so a
+        # cancel while a Stop hook runs cannot drop it.
+        watch.defer_stop_hook(lambda landed: hooks.stop(landed, text))
     return text
 
 
@@ -306,6 +314,7 @@ class _WorkflowSessionWorker:
                 is_new=self._is_new,
                 request=request,
             )
+        await stop.fire_stop_hook()
         stop.raise_if_interrupted()
         if self._memory_scope is not None:
             await self._memory_scope.validate()
@@ -645,6 +654,7 @@ def build_pooled_agent_fn(
                     is_new=is_new,
                     request=request,
                 )
+            await stop.fire_stop_hook()
             stop.raise_if_interrupted()
             if memory_scope is not None:
                 await memory_scope.validate()

@@ -108,6 +108,18 @@ class StepStopWatch:
     def __init__(self) -> None:
         self.stop_reason = ""
         self._calls_since_complete = 0
+        # The step's ``Stop`` hook fire, held until its caller wrote the usage row.
+        self._stop_hook: Callable[[bool], Awaitable[None]] | None = None
+
+    def defer_stop_hook(self, fire: Callable[[bool], Awaitable[None]]) -> None:
+        """Hold *fire* (called with :meth:`landed`) for :meth:`fire_stop_hook`."""
+        self._stop_hook = fire
+
+    async def fire_stop_hook(self) -> None:
+        """Run the held ``Stop`` hook fire once, after the caller's usage row."""
+        fire, self._stop_hook = self._stop_hook, None
+        if fire is not None:
+            await fire(self.landed())
 
     def on_complete(self, event: Any) -> None:
         self.stop_reason = str(getattr(event, "stop_reason", "") or "")
@@ -695,8 +707,9 @@ def build_agent_fn(
             # stream, so a person-only directive it calls is refused out loud.
             stop = StepStopWatch()
             refusals: list[str] = []
+            gate_agent = step_gate_agent(sessions, key, opts.get("agent") or default_agent)
             hooks, prompt = await StepTurnHooks.open(
-                provider, key, prompt, is_new=is_new, request=request
+                provider, key, prompt, is_new=is_new, request=request, app=app, agent=gate_agent
             )
             # ── Per-turn usage row: attribute workflow spend. ──
             # One shared writer for both executors (see step_usage_row).
@@ -717,7 +730,7 @@ def build_agent_fn(
                     on_complete=stop.on_complete,
                     on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
                     spec_hooks=hooks,
-                    agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
+                    agent=gate_agent,
                     **step_gate_app_kwargs(app),
                     **(await unattended_kwargs()),
                 )

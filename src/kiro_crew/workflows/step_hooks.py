@@ -16,32 +16,40 @@ the step agent's own spec hooks alike, under the step's session key:
 * ``Stop`` with the step's reply once the turn landed (``StepStopWatch.landed``).
 
 On a backend whose harness runs the spec's hooks itself, the spec read is empty and
-only the Hooks page's hooks fire here.
+only the Hooks page's hooks fire here. A step of an app's run, or of an agent with a
+profile of its own, fires none of these when that profile turns
+``capabilities.script_hooks`` off, as the tool gate judges the step's calls under it.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
+from kiro_crew import hooks as hooks_mod
 from kiro_crew.agent_sdk import CONTEXT_EVENT_AGENT_CHANGED
-from kiro_crew.channel_spec_hooks import SessionSpecGate, turn_spec
-from kiro_crew.messaging.script_hooks import ScriptHookTurn, with_hook_context
-from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
-from kiro_crew.providers.base import (
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
     EVENT_PERMISSION_REQUEST,
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_TOOL_CALL,
     EVENT_TOOL_RESULT,
 )
+from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
+from kiro_crew.channel_spec_hooks import SessionSpecGate, turn_spec
+from kiro_crew.messaging.script_hooks import ScriptHookTurn, with_hook_context
+from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
 
 
 class StepTurnHooks:
     """One step turn's hooks, as ``stream_and_collect(spec_hooks=...)`` asks them."""
 
-    def __init__(self, provider: Any, key: str, hooks: ChannelTurnHooks) -> None:
+    def __init__(
+        self, provider: Any, key: str, hooks: ChannelTurnHooks, *, off: bool = False
+    ) -> None:
         self._provider = provider
         self._gate = SessionSpecGate(provider, key)
         self._hooks = hooks
+        self._off = off
         self.gated = self._gate.gated
 
     @classmethod
@@ -53,20 +61,34 @@ class StepTurnHooks:
         *,
         is_new: bool,
         request: Any = None,
+        app: str = "",
+        agent: str = "",
     ) -> tuple[StepTurnHooks, Any]:
         """The hooks of a step turn on *provider* under *key*, and the prompt to send.
 
         Fires ``AgentSpawn`` when *is_new*, then ``UserPromptSubmit`` with *request*,
         the step's own prompt before any context was built into *prompt* (it
-        defaults to *prompt*); their output goes in front of *prompt*.
+        defaults to *prompt*); their output goes in front of *prompt*. *app* and
+        *agent* are the run's app and the step's agent, whose profile the tool gate
+        judges the step under; when it turns script hooks off, nothing fires.
         """
         text = prompt if request is None else request
-        hooks = cls(provider, key, await cls._read(provider, key, text))
+        off = bool(app or agent) and (
+            await asyncio.to_thread(
+                hooks_mod._script_hooks_capability_denied, key, app=app, agent=agent
+            )
+            is not None
+        )
+        hooks = cls(provider, key, await cls._read(provider, key, text, off=off), off=off)
         injected = await hooks._hooks.prompt_context(is_new=is_new)
         return hooks, await with_hook_context(prompt, injected)
 
     @staticmethod
-    async def _read(provider: Any, key: str, prompt: Any) -> ChannelTurnHooks:
+    async def _read(provider: Any, key: str, prompt: Any, *, off: bool) -> ChannelTurnHooks:
+        if off:
+            # No store and no spec hook: every fire below finds nothing to run.
+            silent = ScriptHookTurn(key, str(prompt), store_hooks=False)
+            return ChannelTurnHooks(provider, silent, TurnSpecHooks([], None, False, False))
         # The spec the gate reads too: the agent the live session runs.
         turn = ScriptHookTurn(key, str(prompt))
         return ChannelTurnHooks(provider, turn, await turn_spec(provider, ""))
@@ -88,7 +110,9 @@ class StepTurnHooks:
         elif kind == CONTEXT_EVENT_AGENT_CHANGED:
             # The switched-to agent's hooks fire for the turn's later events.
             turn = self._hooks.turn
-            self._hooks = await self._read(self._provider, turn.session_key, turn.prompt)
+            self._hooks = await self._read(
+                self._provider, turn.session_key, turn.prompt, off=self._off
+            )
 
     async def stop(self, landed: bool, reply: str) -> None:
         """Fire ``Stop`` with *reply* (already redacted) when the turn *landed*.

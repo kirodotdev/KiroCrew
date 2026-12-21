@@ -10,6 +10,8 @@ under the step's session key, on both executors (``agent_exec`` and the pool's
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -23,6 +25,7 @@ from kiro_crew.acp.types import AcpEvent
 from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.hook_runtime.governance_gate import _script_hooks_capability_denied
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
     HOOK_EVENT_POST_TOOL_USE,
@@ -271,3 +274,68 @@ def test_an_own_session_step_submits_its_own_prompt_not_the_built_one(store):
     assert asyncio.run(fn("do work", {})) == "DONE"
     assert store.prompts == ["do work"]
     assert "CTX-1" in session.prompts[0] and session.prompts[0].endswith("[MEMORY] do work")
+
+
+@pytest.fixture
+def app_denies_script_hooks(monkeypatch) -> list[dict]:
+    """Governance whose ``appx`` profile turns ``capabilities.script_hooks`` off."""
+    import kiro_crew.platform.governance_profiles as governance_profiles
+
+    asked: list[dict] = []
+
+    def fake_permits(scope, item, **kw):
+        asked.append({"scope": scope, **kw})
+        return SimpleNamespace(permitted=kw.get("app") != "appx", reason="appx: no hooks")
+
+    monkeypatch.setattr(governance_profiles, "governance_permits", fake_permits)
+    return asked
+
+
+def test_the_script_hook_check_judges_the_named_app(app_denies_script_hooks):
+    assert _script_hooks_capability_denied("wf:wf1:0", app="appx") is not None
+    assert _script_hooks_capability_denied("wf:wf1:0") is None
+    assert app_denies_script_hooks[0] == {
+        "scope": "capabilities.script_hooks",
+        "session_key": "wf:wf1:0",
+        "app": "appx",
+        "agent": "",
+    }
+
+
+@pytest.mark.parametrize(("app", "fires"), [("appx", False), ("appy", True)])
+def test_a_step_of_an_app_whose_profile_denies_script_hooks_fires_none(
+    store, app_denies_script_hooks, app, fires
+):
+    session = _Session()
+    assert asyncio.run(_run_step(session, "do work", key="wf-pool:wf1:0", app=app)) == "DONE"
+    observed = [row for row in store.fired if row[0] != HOOK_EVENT_PRE_TOOL_USE]
+    assert bool(observed) is fires
+    assert ("CTX-1" in session.prompts[0]) is fires
+
+
+def test_a_warm_worker_writes_its_usage_row_before_the_stop_hook(store, monkeypatch):
+    import kiro_crew.workflows.agent_pool as agent_pool
+
+    order: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def fake_usage_row(**_kw):
+        yield
+        order.append("usage")
+
+    async def stop_hook(reply: str) -> None:
+        order.append("stop")
+        raise asyncio.CancelledError  # the run is cancelled while the hook runs
+
+    monkeypatch.setattr(agent_pool, "step_usage_row", fake_usage_row)
+    monkeypatch.setattr(agent_pool, "wait_for_declared_mcp", AsyncMock())
+    monkeypatch.setattr(
+        tool_hooks_mod.ChannelTurnHooks, "stop", lambda self, reply: stop_hook(reply)
+    )
+    worker = agent_pool._WorkflowSessionWorker(
+        MagicMock(), key="wf-pool:wf1:0", agent="a1", model=None, cwd=None
+    )
+    worker._provider = _Session()
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(worker.send_message("do work"))
+    assert order == ["usage", "stop"]

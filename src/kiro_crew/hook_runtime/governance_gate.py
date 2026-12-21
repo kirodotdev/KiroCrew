@@ -233,8 +233,14 @@ def _audit_governance(session_key: str, agent: str, tool_name: str, decision: ob
         logger.debug("governance audit emit failed", exc_info=True)
 
 
-def _script_hooks_capability_denied(session_key: str = "") -> str | None:
+def _script_hooks_capability_denied(
+    session_key: str = "", *, app: str = "", agent: str = ""
+) -> str | None:
     """Return a denial reason if governance disables ``capabilities.script_hooks``.
+
+    *app* and *agent* name the profile a caller whose session key does not resolve
+    it is judged under (a workflow step of an app's run); empty, as by default,
+    resolves the profile from *session_key* alone.
 
     Script hooks run an operator/agent-authored shell command in a subprocess
     (``run_script_hook`` → ``/bin/sh -c``), an arbitrary code-execution surface.
@@ -250,7 +256,9 @@ def _script_hooks_capability_denied(session_key: str = "") -> str | None:
         from kiro_crew.platform.governance_profiles import governance_permits
 
         # item="" → the CapabilityGate's ``enabled`` flag is what is queried.
-        decision = governance_permits("capabilities.script_hooks", "", session_key=session_key)
+        decision = governance_permits(
+            "capabilities.script_hooks", "", session_key=session_key, app=app, agent=agent
+        )
         if not getattr(decision, "permitted", True):
             from kiro_crew.hook_event_governance import PolicyRefusal
 
