@@ -691,7 +691,7 @@ item: no later start resumes it; the worker's own next report clears the reason.
 worker's own `blocked` too, since a death report never repeats the wait before it
 (`ledger_wake_fabric.is_death_report`, read by `ledger_wake.repeats_wait` and the probe's
 back-to-back rule); as a `blocked` item it holds no stale flag, and its log line reads
-`item <id> blocked: <summary>`. It is filed once per death, not once per item state: a
+`item <id> blocked: <summary>` without its last error (the error is a transcript row, so it goes to the item only), ending `(its last error is on the item)` when the summary carries one. It is filed once per death, not once per item state: a
 live death (`on_dead_turn`, one call per death) always files one; a restart's replay
 first runs the on path's refusals (the window loaded, then nothing when the slot runs
 or no longer reads interrupted, with no bell either), and then files one unless the

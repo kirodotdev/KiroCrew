@@ -191,8 +191,30 @@ def test_a_reports_log_line_leaves_the_last_error_to_the_item(
     [summary] = filed
     assert summary.endswith(tail)
     lines = [r.getMessage() for r in caplog.records if r.name == wr.logger.name]
-    assert lines == [f"worker recovery: item {items[name]} blocked: {summary[: -len(tail)]}"]
+    pointer = " (its last error is on the item)"
+    assert lines == [
+        f"worker recovery: item {items[name]} blocked: {summary[: -len(tail)]}{pointer}"
+    ]
     assert "rfr-seam-292" not in lines[0]
+
+
+def test_a_reports_log_line_points_to_no_last_error_when_there_is_none(monkeypatch, caplog) -> None:
+    """With no error text the item's summary has no ``Last error:``, and the log line
+    says nothing of one."""
+    filed = _ledger(monkeypatch)
+    _patch_ring(monkeypatch, [])
+    monkeypatch.setattr(wr, "auto_resume_on", lambda: False)
+    state, slots, items = _fleet(1)
+    name = next(n for n in slots if n != "c")
+    turn = SimpleNamespace(
+        state=state, session_key=slots[name].key, slot=slots[name], client=object()
+    )
+    with caplog.at_level(logging.WARNING, logger=wr.logger.name):
+        asyncio.run(wr._Recovery(state).on_dead_turn(turn, "error", "", "chat_stopped_error"))
+    [summary] = filed
+    assert "Last error" not in summary
+    lines = [r.getMessage() for r in caplog.records if r.name == wr.logger.name]
+    assert lines == [f"worker recovery: item {items[name]} blocked: {summary}"]
 
 
 # -- off: one report per death, not per item state ----------------------------------------

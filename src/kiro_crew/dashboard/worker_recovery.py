@@ -855,8 +855,12 @@ class _Recovery:
         if len(summary) > MAX_SUMMARY_CHARS:
             summary = summary[: MAX_SUMMARY_CHARS - 1] + "…"
         # The log line names the report filed and its cause in this module's own words.
-        # The turn's last error text (a transcript row) goes to the item's summary only.
-        logger.warning("worker recovery: item %s blocked: %s", item_id, " ".join(head.split()))
+        # The turn's last error text (a transcript row) goes to the item's summary only;
+        # the line says when there is one, in fixed words, so a reader knows to look.
+        pointer = " (its last error is on the item)" if last else ""
+        logger.warning(
+            "worker recovery: item %s blocked: %s%s", item_id, " ".join(head.split()), pointer
+        )
         filed = await record_gateway_report(
             self.state,
             _worker_key(session_key),
