@@ -650,10 +650,14 @@ class WarmSessionPool:
             pid,
         )
         try:
-            await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_subprocess_executor(),
-                self._deps.get_sync_kill_provider(),
-                provider,
+            # Shielded: a cancel that lands while the kill waits for a free worker
+            # still propagates, but the queued kill stays queued and runs.
+            await asyncio.shield(
+                asyncio.get_running_loop().run_in_executor(
+                    self._deps.get_subprocess_executor(),
+                    self._deps.get_sync_kill_provider(),
+                    provider,
+                )
             )
         except Exception:
             # Batch callers must continue to later providers even if one

@@ -21,7 +21,10 @@ one of them hard-kills that spare and the later ones before it re-raises.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -326,3 +329,35 @@ async def test_uninterrupted_identity_drain_shuts_every_old_account_spare_down_g
         provider.shutdown.assert_awaited_once()
     assert killed == []
     assert mgr._warm_pool.get_nowait()[0] is kept
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_the_hard_kill_waits_for_a_worker_still_runs_the_kill():
+    """A spare alive after its shutdown is hard-killed on the executor. A cancel that lands
+    while that kill is queued behind a busy worker ends the discard, and the kill still runs."""
+    mgr, _ = _make_manager(pool_size=1)
+    provider = _provider("alive", 201)
+    provider.is_process_alive = MagicMock(return_value=True)
+    loop = asyncio.get_running_loop()
+    killed = asyncio.Event()
+    busy = threading.Event()
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        executor.submit(busy.wait, FALLBACK_TIMEOUT_SECS)
+        pool = mgr._pool
+        pool._deps = dataclasses.replace(
+            pool._deps,
+            get_subprocess_executor=lambda: executor,
+            get_sync_kill_provider=lambda: lambda _provider: loop.call_soon_threadsafe(killed.set),
+            get_pid_exists=lambda: lambda _pid: True,
+        )
+        task = asyncio.create_task(pool._discard_pool_provider(provider, "test"))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        await _ended(task)
+        assert task.cancelled()
+        busy.set()
+        await asyncio.wait_for(killed.wait(), timeout=FALLBACK_TIMEOUT_SECS)
+    finally:
+        busy.set()
+        executor.shutdown(wait=True)
