@@ -1429,11 +1429,7 @@ async def test_a_session_job_that_could_not_be_ended_leaves_the_stop_unconfirmed
             off_loop=True,
             describe=lambda: f"session job {job} still runs",
         )
-        # A job reaped between the two questions of one check reads as not gone yet.
-        await async_wait_until(
-            lambda: _tree_confirmed_dead_now(r),
-            describe=lambda: "the job is gone, so the tree is",
-        )
+        assert await _tree_confirmed_dead_now(r) is True, "the job is gone, so the tree is"
     finally:
         if _still_running(job, job_start):
             with contextlib.suppress(ProcessLookupError):

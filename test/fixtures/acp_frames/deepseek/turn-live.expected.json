@@ -31,7 +31,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      6040,
+      6285,
       1000000
     ],
     "usage_cost": null
@@ -93,7 +93,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      6160,
+      6405,
       1000000
     ],
     "usage_cost": null

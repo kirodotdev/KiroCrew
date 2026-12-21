@@ -1,8 +1,8 @@
 # DeepSeek Harness frame corpus
 
-Eight files, all live, every one off dsh 0.2.2-rc.5, the Real Adapter Contract
+Eight files, all live, every one off dsh 0.3.0-rc.2, the Real Adapter Contract
 lane's pin. The ACP bridge answers `initialize` as 0.0.1 on every release, so each
-header's `agent_version` names both, `0.0.1 (dsh 0.2.2-rc.5)`, and
+header's `agent_version` names both, `0.0.1 (dsh 0.3.0-rc.2)`, and
 `test/test_real_adapter_fixture_pins.py` holds it to the pin. Read `../README.md`
 first for what a fixture is and what the corpus does and does not prove.
 
@@ -14,8 +14,8 @@ first for what a fixture is and what the corpus does and does not prove.
 | `mcp-stdio-rollback-live.jsonl` | live | the same mount with an unstartable command: `session/new` fails WHOLE and names the server |
 | `permission-request-live.jsonl` | live | `tool_call`, the `session/request_permission` the harness sends with Kiro Crew's gate plugin composed, and the `tool_call_update` through `completed` |
 | `tool-call-id-reuse-live.jsonl` | live | the SAME `toolCallId` (`call_0`) across two consecutive turns of one session: `tool_call`, `session/request_permission` and a terminal `tool_call_update` for each, with the first turn's `session/prompt` result between them |
-| `side-read-only-live.jsonl` | live | six calls in one turn with Kiro Crew's gate plugin composed (dsh 0.2.2-rc.5): `read`, `grep`, `glob`, `write`, `bash` and an unknown `mcp__probe__read`, each a `tool_call` naming the tool in `title`, the `session/request_permission` it raised, and its terminal `tool_call_update` (the three reads `completed` on allow-once, the rest `failed` on reject-once). The evidence `ACP_BACKENDS_SIDE_READONLY` admits deepseek on |
-| `crew-oauth-bridge-args-live.jsonl` | live | dsh 0.2.2-rc.5 with Crew's gate composed: an MCP `tool_call` titled `mcp__probe__lookup` whose `rawInput` equals the arguments the stub server received, and the `session/request_permission` naming only its call id; the evidence deepseek joins `ACP_BACKENDS_CREW_OAUTH_BRIDGE` on |
+| `side-read-only-live.jsonl` | live | six calls in one turn with Kiro Crew's gate plugin composed (dsh 0.3.0-rc.2): `read`, `grep`, `glob`, `write`, `bash` and an unknown `mcp__probe__read`, each a `tool_call` naming the tool in `title`, the `session/request_permission` it raised, and its terminal `tool_call_update` (the three reads `completed` on allow-once, the rest `failed` on reject-once). The evidence `ACP_BACKENDS_SIDE_READONLY` admits deepseek on |
+| `crew-oauth-bridge-args-live.jsonl` | live | dsh 0.3.0-rc.2 with Crew's gate composed: an MCP `tool_call` titled `mcp__probe__lookup` whose `rawInput` equals the arguments the stub server received, and the `session/request_permission` naming only its call id; the evidence deepseek joins `ACP_BACKENDS_CREW_OAUTH_BRIDGE` on |
 
 ## What the MCP mount captures establish
 
@@ -59,7 +59,7 @@ mcp-client(kirocrew-core): initial connection or tool synchronization failed
 It does **not** drop the offending element the way codex-acp does. So one pooled
 broker stub that cannot start costs a whole session here.
 
-Captured off `dsh --profile acp` 0.2.2-rc.5 (bridge 0.0.1), driving a model
+Captured off `dsh --profile acp` 0.3.0-rc.2 (bridge 0.0.1), driving a model
 served locally so no provider credential was involved. Agent-to-client lines are
 verbatim except where a `_meta.note` says a field was pruned.
 
@@ -157,7 +157,7 @@ is reached when the MODEL asks to escalate past the sandbox, not once per tool
 call. An in-policy action runs silently and an out-of-policy one is denied by the
 sandbox itself, with the denial in the tool result and a `status` of `completed`.
 
-One thing this fixture does *not* pin. It was observed on dsh 0.2.2-rc.5 (bridge
+One thing this fixture does *not* pin. It was observed on dsh 0.3.0-rc.2 (bridge
 0.0.1). A dsh bump reds the fixture pin test until it is re-captured, but nothing
 pins per-call emission between captures the way the load-marker read-back pins
 that the plugin loaded.
@@ -186,13 +186,39 @@ has to be scoped to the call rather than to the session or the turn. And the
 second terminal frame for an id arrives only with that id's second call, so
 consuming at the terminal frame drops nothing a live call still needs.
 
+## Re-taking this corpus
+
+What a re-capture has to know, found while re-taking it on 0.3.0-rc.2:
+
+- **Reaching the stub.** `DEEPSEEK_BASE_URL` in the launching environment points
+  the official `deepseek-official` route at the loopback stub, and the route then
+  requests no `/models` listing. The key is a placeholder `DEEPSEEK_API_KEY` in the
+  throwaway `$HOME/.dsh/.env`. The route speaks Anthropic Messages, streamed:
+  `POST /v1/messages` with `stream: true`, one request per model step and no
+  side request (no title call) on 0.3.0-rc.2.
+- **Keeping the ids.** dsh forwards the provider's `tool_use` id verbatim as
+  `toolCallId`, so the stub mints the old file's ids (`call_hez03eul`,
+  `toolu_side_00`...) and no test that names one has to move.
+- **The gate patch.** From 0.3 the patch carries the tool REGISTRY rows
+  (`_DSH_TOOL_REGISTRY_ROWS` in `acp/harness/deepseek.py`), not the executor rows.
+  With `KIROCREW_DSH_GATE_MARKER` set the plugin writes its marker, whose `tools`
+  reads `{"mode": "native"}` and whose `approval` names the ACP bridge as the one
+  answerer: a quick check that the composition is the one Crew launches.
+- **Request ids.** `handshake` sends `initialize` 1, `session/new` 3, `session/load`
+  4, `session/list` 5; `turn` and `mcp-stdio-mount` send `session/prompt` as 99;
+  `mcp-stdio-rollback` sends `session/new` as 2; `tool-call-id-reuse` sends its two
+  prompts as 2 and 3.
+- **What moves between releases.** The usage meter (`used`) and the model group's
+  display name; on 0.3.0-rc.2 the `deepseek-official` group reads `DeepSeek API`
+  and lists three models, of which the fixture keeps the current one.
+
 ## What was pruned, and by what
 
 A live frame is host data until proved otherwise, so each frame was rebuilt field
 by field rather than copied, and these things are pruned:
 
 - the `session/list` summaries, each of which carries the recording host's
-  absolute working directory (the 0.2.2-rc.5 handshake's list came back empty,
+  absolute working directory (the 0.3.0-rc.2 handshake's list came back empty,
   its session having taken no turn, so there was none to prune);
 - the `session/new` config options in `turn-live.jsonl` and
   `mcp-stdio-mount-live.jsonl`, whose results keep only the `sessionId`;

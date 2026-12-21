@@ -34,14 +34,14 @@ LANE_PACKAGE_JSON = Path(__file__).resolve().parent / "real_adapters" / "package
 HANDSHAKE_VERSION = "0.0.1"
 
 
-@pytest.mark.parametrize("version", ["0.1.9", "0.3.0", "1.0.0"])
+@pytest.mark.parametrize("version", ["0.2.9", "0.4.0", "1.0.0"])
 def test_outside_the_tested_release_warns_with_version_range_and_fix(version):
     issue = untested_version_issue(DEEPSEEK, version)
-    assert f"deepseek {version} is outside the tested range 0.2.x" in issue
+    assert f"deepseek {version} is outside the tested range 0.3.x" in issue
     assert f"npm i -g {deepseek_mod.DEEPSEEK_DSH_NPM_PKG}@{DEEPSEEK_DSH_TESTED_VERSION}" in issue
 
 
-@pytest.mark.parametrize("version", ["0.2.2-rc.5", "0.2.0", "0.2.5", "", "unknown", None])
+@pytest.mark.parametrize("version", ["0.3.0-rc.2", "0.3.0", "0.3.5", "", "unknown", None])
 def test_a_tested_or_unreadable_version_is_silent(version):
     assert untested_version_issue(DEEPSEEK, version) == ""
 
@@ -63,14 +63,14 @@ def test_the_notice_reads_the_spawned_manifest_not_the_handshake(monkeypatch):
     rows = []
     monkeypatch.setattr(chat_runner, "append_and_surface", lambda *args, **kw: rows.append(args))
     client = SimpleNamespace(
-        backend=DEEPSEEK, agent_version=HANDSHAKE_VERSION, harness_installed_version="0.3.1"
+        backend=DEEPSEEK, agent_version=HANDSHAKE_VERSION, harness_installed_version="0.4.1"
     )
     chat_runner._notice_steer_upgrade(
         object(), object(), SimpleNamespace(tested_version_notice=_notice(client))
     )
     assert len(rows) == 1
     assert rows[0][2] == "notice"
-    assert "deepseek 0.3.1 is outside the tested range 0.2.x" in rows[0][3]
+    assert "deepseek 0.4.1 is outside the tested range 0.3.x" in rows[0][3]
 
 
 @pytest.mark.parametrize("installed", [DEEPSEEK_DSH_TESTED_VERSION, "", None])
