@@ -24,10 +24,12 @@ kirocrew doctor --bundle
 ```
 
 This writes a zip to `~/.kiro/crew/diagnostics/` holding the gateway logs (the
-current run and up to four earlier ones, `gateway.log.prev` and `logs/gateway-boots/`) and
-crash reports, `versions.txt` and `manifest.json`. Every text file in it passes
+current run and up to four earlier ones, `gateway.log.prev` and `logs/gateway-boots/`), the
+chat logs (`kiro-chat.log` and the per-process logs under `kiro-chat/`), crash reports,
+`versions.txt` and `manifest.json`, among other files. Every text file in it passes
 through the credential redaction first, and the command prints how many secrets it
-removed. Home-directory paths are shortened to `~` (on Windows also where they
+removed. Chat text and personal details such as e-mail addresses are kept, apart
+from the paths and names below. Home-directory paths are shortened to `~` (on Windows also where they
 are written with the 8.3 short name, such as `JONATH~1`), your login name becomes
 `<user>` wherever it stands as a word of its own (so a login that is also an
 ordinary word, such as `dev`, or the product's own name, as the `kirocrew` user

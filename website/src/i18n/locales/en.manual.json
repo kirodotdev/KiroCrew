@@ -3499,7 +3499,7 @@
       "what_happened": "What happened?",
       "note_placeholder": "e.g. Every message fails with “process exited (rc=None)” after updating.",
       "include_recent_logs": "Include recent logs",
-      "include_logs_hint": "Gateway + kiro-cli logs. Turn off to send crash reports only.",
+      "include_logs_hint": "Gateway + kiro-cli logs, which can hold chat text and personal details. Turn off to send crash reports only.",
       "redaction_notice": "Bearer tokens, session cookies, and AWS keys are automatically removed before the zip is created.",
       "collect_failed": "Failed to collect diagnostics",
       "cancel": "Cancel",

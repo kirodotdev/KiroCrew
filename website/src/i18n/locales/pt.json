@@ -5688,7 +5688,7 @@
       "diagnostics_in_files_other": "em {{n}} arquivos",
       "done": "Concluído",
       "download_zip": "Baixar zip",
-      "include_logs_hint": "Logs do Gateway + kiro-cli. Desative para enviar apenas relatórios de falhas.",
+      "include_logs_hint": "Logs do Gateway + kiro-cli, que podem conter texto do chat e dados pessoais. Desative para enviar apenas relatórios de falhas.",
       "include_recent_logs": "Incluir logs recentes",
       "note_placeholder": "ex.: Todas as mensagens falham com “process exited (rc=None)” depois de atualizar.",
       "open_github_issue": "Abrir issue no GitHub",

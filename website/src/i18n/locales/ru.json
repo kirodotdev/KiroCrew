@@ -5796,7 +5796,7 @@
       "diagnostics_in_files_other": "в {{n}} файлах",
       "done": "Готово",
       "download_zip": "Скачать zip",
-      "include_logs_hint": "Логи Gateway и kiro-cli. Отключите, чтобы отправить только отчёты о сбоях.",
+      "include_logs_hint": "Логи Gateway и kiro-cli, в которых может быть текст чатов и личные данные. Отключи, чтобы отправить только отчёты о сбоях.",
       "include_recent_logs": "Включить недавние логи",
       "note_placeholder": "например: После обновления все сообщения падают с «process exited (rc=None)».",
       "open_github_issue": "Открыть issue на GitHub",

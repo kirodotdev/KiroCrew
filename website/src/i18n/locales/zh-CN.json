@@ -5472,7 +5472,7 @@
       "diagnostics_in_files_other": "在 {{n}} 个文件中",
       "done": "完成",
       "download_zip": "下载 zip",
-      "include_logs_hint": "网关与 kiro-cli 日志。关闭后仅发送崩溃报告。",
+      "include_logs_hint": "网关与 kiro-cli 日志，可能包含聊天内容和个人信息。关闭后仅发送崩溃报告。",
       "include_recent_logs": "包含最近日志",
       "note_placeholder": "例如：更新后每条消息都失败，报“process exited (rc=None)”。",
       "open_github_issue": "新建 GitHub issue",

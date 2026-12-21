@@ -5580,7 +5580,7 @@
       "diagnostics_in_files_other": "in {{n}} Dateien",
       "done": "Fertig",
       "download_zip": "ZIP herunterladen",
-      "include_logs_hint": "Protokolle von Gateway und kiro-cli. Ausschalten, um nur Absturzberichte zu senden.",
+      "include_logs_hint": "Protokolle von Gateway und kiro-cli, die Chattext und persönliche Daten enthalten können. Ausschalten, um nur Absturzberichte zu senden.",
       "include_recent_logs": "Aktuelle Protokolle einbeziehen",
       "note_placeholder": "z. B. Nach dem Update schlägt jede Nachricht mit „process exited (rc=None)“ fehl.",
       "open_github_issue": "GitHub-Issue öffnen",
