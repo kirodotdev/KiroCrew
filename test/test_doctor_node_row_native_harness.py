@@ -1,10 +1,10 @@
 """The doctor's node row on a harness that serves ACP from its own binary.
 
-OpenCode, goose and the other ``ACP_BACKEND_LAUNCH`` harnesses start a binary, not a
-Node entry script. When every selected role runs on one of those, a ``node`` missing
-from PATH is not a gap. A launcher script of the same harness (an npm or pnpm shim)
-may run on PATH's Node, and any role on a Node adapter (Claude's, say) keeps the
-install advice.
+OpenCode and goose release a native binary (``SelfServedLaunch.ships_native``). When
+every selected role runs on one of those, a ``node`` missing from PATH is not a gap.
+A launcher script of the same harness (an npm or pnpm shim) may run on PATH's Node,
+and any role on a Node CLI (Strands, Copilot) or a Node adapter (Claude's, say) keeps
+the install advice, whatever launcher starts it.
 """
 
 from __future__ import annotations
@@ -21,7 +21,15 @@ import pytest
 
 from conftest import requires_symlinks
 from kiro_crew import cli_doctor
-from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_OPENCODE
+from kiro_crew.acp_backends import (
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_COPILOT,
+    ACP_BACKEND_GOOSE,
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_LAUNCH,
+    ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
+)
 
 FLOOR_TEXT = "v22.12.0"
 NOT_NEEDED = "  node:        ⏭  not on PATH; not needed (no selected harness runs on Node)\n"
@@ -115,6 +123,17 @@ def test_a_native_binary_inside_node_modules_needs_no_node(monkeypatch, tmp_path
 
 def test_a_role_on_a_node_adapter_keeps_the_advice(monkeypatch, tmp_path: Path) -> None:
     assert _need(monkeypatch, [ACP_BACKEND_OPENCODE, ACP_BACKEND_CLAUDE], _native(tmp_path))
+
+
+@pytest.mark.parametrize("backend", [ACP_BACKEND_STRANDS, ACP_BACKEND_COPILOT])
+def test_a_node_cli_behind_a_native_shim_needs_node(monkeypatch, tmp_path: Path, backend) -> None:
+    # Volta's and mise's shims are native files that start the CLI's Node script.
+    assert _need(monkeypatch, [backend] * 2, _native(tmp_path))
+
+
+def test_only_harnesses_with_a_native_release_are_declared_native() -> None:
+    native = {b for b, launch in ACP_BACKEND_LAUNCH.items() if launch.ships_native}
+    assert native == {ACP_BACKEND_OPENCODE, ACP_BACKEND_GOOSE}
 
 
 def test_kas_counts_as_node_free_only_on_the_bundle_route(monkeypatch, tmp_path: Path) -> None:

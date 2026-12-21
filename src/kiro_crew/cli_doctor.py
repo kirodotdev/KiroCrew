@@ -575,10 +575,12 @@ def _selected_roles_need_path_node(cfg: KiroCrewConfig, *, bundle_route: bool) -
 
     Over every configured role (``configured_harness_choices``, Bot pins and
     failover members included). A role does not when it is KAS on the bundle
-    route, whose engine runs the bundle's own Node, or a harness that serves ACP
-    from its own binary (``ACP_BACKEND_LAUNCH``) resolved to a native executable.
-    Every other harness, and a self-served one that is missing or resolves to a
-    script, counts as needing it, so a harness added later keeps the install advice.
+    route, whose engine runs the bundle's own Node, or a harness whose launch row
+    declares a native release (``SelfServedLaunch.ships_native``) and whose binary
+    resolves to a native executable. Every other harness (Strands and the other
+    Node CLIs, whatever launcher starts them), and a native one that is missing or
+    resolves to a script, counts as needing it, so a harness added later keeps the
+    install advice.
     """
     from kiro_crew.acp_backends import ACP_BACKEND_LAUNCH
     from kiro_crew.agent_sdk.drivers.acp import self_served_binary
@@ -590,10 +592,12 @@ def _selected_roles_need_path_node(cfg: KiroCrewConfig, *, bundle_route: bool) -
     for backend in choices:
         if backend == ACP_BACKEND_KAS and bundle_route:
             continue
-        if isinstance(backend, str) and backend in ACP_BACKEND_LAUNCH:
-            binary = self_served_binary(backend)
-            if binary and _is_native_executable(binary):
-                continue
+        if isinstance(backend, str):
+            launch = ACP_BACKEND_LAUNCH.get(backend)
+            if launch is not None and launch.ships_native:
+                binary = self_served_binary(backend)
+                if binary and _is_native_executable(binary):
+                    continue
         return True
     return False
 
