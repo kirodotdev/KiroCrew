@@ -1176,6 +1176,29 @@ its own once the cache refreshes with a list that carries it.
   wins. A copied model the picker guard refuses, or one the worker's harness
   does not serve, is dropped and the session starts on the default; the full
   rule is in [session-control](../modules/session-control.md).
+  A scheduled turn on the Bot's own worker starts on that same pair
+  (`_worker_run_pick`, used by `_acquire_with_model_fallback` in
+  `slack/gateway_runtime/cron_fire.py`: the model as `model`, the effort as
+  `reasoning_effort_override`, on the first acquire and the model retry), because
+  that allocation names no crew for the factory's crew-pin tier to read. When the
+  job names its own model, that model is kept and only the profile's
+  `worker_reasoning_effort` rides it, as an explicit model does on a hand-off:
+  the Bot's own level was chosen for another model, so a Bot with a
+  `worker_model` and no `worker_reasoning_effort` pins no level. The carried
+  model runs the hand-off's guards (`_child_model_pin`,
+  `_inherited_pin_foreign_to_child`); one they refuse, or one the backend
+  rejects at start, is dropped and the run starts on the default, and the Bot's
+  own effort goes with it. If the backend refuses the model without an error,
+  the fire that starts the session asks it to take the profile's
+  `worker_reasoning_effort` on the default model. A later fire on a retained
+  session does not change its effort. A level the session does not take, or a
+  change that fails, is skipped and the run goes on. A cancellation during the
+  change, such as the job's deadline, releases the session's claim before it
+  propagates, so the job's next fire does not wait on it. The warning for a refused
+  carried model names the job and the guard's reason. The reason for a model
+  the harness does not serve includes the model ID. A credential-shaped value
+  is refused with a fixed reason and is not logged. A run not on the worker
+  keeps the factory's chain.
 - **A Bot's own chat follows the person's latest choice.** Its `slot.model` and
   `slot.reasoning_effort` outrank the Bot's profile on every turn, and that chat
   shows no model or effort control, so a change of the Bot's `model` clears the
