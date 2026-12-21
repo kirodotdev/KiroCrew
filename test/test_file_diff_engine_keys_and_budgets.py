@@ -149,15 +149,17 @@ def test_a_hex_view_counts_a_hidden_credential_once(repo: Path) -> None:
     assert s["redacted_count"] == 1
 
 
-#: The engine's shipped base allowance, read at import, before any test's guard
-#: widens it (``conftest_resets_file_diff``).
-_SHIPPED_DEADLINE_BASE_SECS = engine.DEADLINE_BASE_SECS
+#: The engine's shipped allowance rule, read at import, before any test's guard
+#: raises its result to the suite's fallback bound (``conftest_resets_file_diff``).
+_SHIPPED_DEADLINE_SECS = engine.deadline_secs
 
 
 @pytest.fixture
 def shipped_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Puts the shipped base allowance back for a test of the allowance itself."""
-    monkeypatch.setattr(engine, "DEADLINE_BASE_SECS", _SHIPPED_DEADLINE_BASE_SECS)
+    """Puts the shipped allowance rule back for a test of the rule itself."""
+    monkeypatch.setattr(
+        engine, "deadline_secs", _SHIPPED_DEADLINE_SECS
+    )  # flake-ok: the shipped rule, which these tests pin
 
 
 def test_the_deadline_scales_with_size_and_is_capped(shipped_deadline: None) -> None:
