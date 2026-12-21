@@ -14174,6 +14174,7 @@
       },
       "kiroApiKey": {
         "use_api_key": "Использовать ключ API Kiro",
+        "get_api_key": "Получить ключ API Kiro",
         "key_label": "Ключ API",
         "key_placeholder_set": "Оставь пустым, чтобы использовать ключ, заданный на этом компьютере",
         "saved_hint": "{{productName}} больше его не покажет.",

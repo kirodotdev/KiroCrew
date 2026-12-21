@@ -13836,6 +13836,7 @@
       },
       "kiroApiKey": {
         "use_api_key": "Usar uma chave de API do Kiro",
+        "get_api_key": "Obter uma chave de API do Kiro",
         "key_label": "Chave de API",
         "key_placeholder_set": "Deixe vazio para usar a chave definida nesta máquina",
         "saved_hint": "O {{productName}} não a mostra de novo.",

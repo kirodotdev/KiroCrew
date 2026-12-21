@@ -13498,6 +13498,7 @@
       },
       "kiroApiKey": {
         "use_api_key": "Kiro API কী ব্যবহার করো",
+        "get_api_key": "Kiro API কী নিন",
         "key_label": "API কী",
         "key_placeholder_set": "এই মেশিনে সেট করা কী ব্যবহার করতে খালি রাখো",
         "saved_hint": "{{productName}} এটি আর কখনো দেখায় না।",

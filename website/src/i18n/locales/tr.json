@@ -14315,6 +14315,7 @@
       },
       "kiroApiKey": {
         "use_api_key": "Kiro API anahtarı kullan",
+        "get_api_key": "Kiro API anahtarı al",
         "key_label": "API anahtarı",
         "key_placeholder_set": "Bu makinede ayarlı anahtarı kullanmak için boş bırak",
         "saved_hint": "{{productName}} onu bir daha göstermez.",

@@ -13160,6 +13160,7 @@
       },
       "kiroApiKey": {
         "use_api_key": "使用 Kiro API 密钥",
+        "get_api_key": "获取 Kiro API 密钥",
         "key_label": "API 密钥",
         "key_placeholder_set": "留空则使用本机已设置的密钥",
         "saved_hint": "{{productName}} 不会再显示它。",

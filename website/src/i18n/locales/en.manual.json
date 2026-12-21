@@ -11698,6 +11698,7 @@
       },
       "kiroApiKey": {
         "use_api_key": "Use a Kiro API key",
+        "get_api_key": "Get a Kiro API key",
         "key_label": "API key",
         "key_placeholder_set": "Leave empty to use the key set on this machine",
         "saved_hint": "{{productName}} never shows it again.",

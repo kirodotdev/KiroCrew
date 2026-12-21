@@ -13160,6 +13160,7 @@
       },
       "kiroApiKey": {
         "use_api_key": "Kiro API キーを使う",
+        "get_api_key": "Kiro API キーを取得",
         "key_label": "API キー",
         "key_placeholder_set": "空欄のままにすると、このマシンに設定済みのキーを使います",
         "saved_hint": "{{productName}} が再び表示することはありません。",
