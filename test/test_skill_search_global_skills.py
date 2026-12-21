@@ -40,7 +40,6 @@ from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp import skill_projection as projection
 from kiro_crew.acp.types import PROVIDER_LABEL_KAS
 from kiro_crew.agent_discovery import child_skill_globs, session_skill_globs
-from kiro_crew.agent_sdk import named_skill_allows
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig, config_dir
 from kiro_crew.skills import SkillBodyPage, SkillReadRefusal, SkillsLoader
@@ -676,6 +675,10 @@ def _name_reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     after this call. It sees the reads of ``kas_skill_scope._skill_name``,
     ``named_skill_allows._entry_name`` and the catalog's reader
     (``SkillsLoader._read_enumerated_skill_bytes``)."""
+    # The import runs here, not at module level, so the file still collects on a tree
+    # that lacks this module. prove.py runs a change's tests with its production code reverted.
+    from kiro_crew.agent_sdk import named_skill_allows
+
     reads: list[Path] = []
     read = kas_skill_scope._skill_name
     read_entry = named_skill_allows._entry_name
@@ -1365,6 +1368,10 @@ def test_a_scope_read_while_the_catalog_builds_adds_no_named_skill(
 def test_a_scope_read_after_the_catalog_loader_closes_builds_a_new_loader(rig: _Rig) -> None:
     """After the process loader closes, a scope read builds a new loader. The named
     skill then joins the scope. A closed loader starts no catalog build."""
+    # The import runs here, not at module level, so the file still collects on a tree
+    # that lacks this module. prove.py runs a change's tests with its production code reverted.
+    from kiro_crew.agent_sdk import named_skill_allows
+
     _agent("named", _spec(rig, allows=("gh-stack",)))
     closed = named_skill_allows._loader()
     closed.close()
