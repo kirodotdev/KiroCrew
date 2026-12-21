@@ -378,7 +378,7 @@ def test_the_record_keeps_the_shape_an_older_crew_reads(tmp_path):
     consent.set_choice(wt, False)
 
     doc = json.loads(path.read_text(encoding="utf-8"))
-    assert set(doc) == before | {"claude_project_off", "harness_project_off"}
+    assert set(doc) == before | {"claude_project_off", "harness_project_off", "codex_project_off"}
     assert doc["claude_project_off"] == [os.path.realpath(wt)]
     claude = doc["claude_settings_fingerprints"]
     # An older Crew refuses the record on any other name here.
