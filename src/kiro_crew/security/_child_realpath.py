@@ -352,17 +352,22 @@ def realpaths_of_files_in_folders(paths: list[str]) -> list[str | None]:
     ``isdir`` walks the path as an ``open`` of it does, a ``..`` after a missing name
     included; ``realpath`` alone would fold that ``..`` onto whatever its text reaches.
     A missing leaf is still answered. A path that opens with ``~`` names an account's home,
-    looked up here so that the caller never asks the account database itself; an account
-    that is not found has no answer.
+    looked up here so that the caller never asks the account database itself. Its answer
+    is the resolved file, a NUL, and the name that home gives the path; an account that is
+    not found has no answer.
     """
     out: list[str | None] = []
     for path in paths:
         try:
-            if path.startswith("~"):
-                path = os.path.expanduser(path)
-            folder = os.path.dirname(path)
-            walked = os.path.isabs(path) and os.path.isdir(folder) and not os.path.isdir(path)
-            out.append(os.path.realpath(path) if walked else None)
+            account = path.startswith("~")
+            name = os.path.expanduser(path) if account else path
+            walked = (
+                not name.startswith("~")
+                and os.path.isdir(os.path.dirname(name))
+                and not os.path.isdir(name)
+            )
+            real = os.path.realpath(name) if walked else None
+            out.append(f"{real}\0{name}" if real and account else real)
         except (OSError, ValueError):
             out.append(None)
     return out

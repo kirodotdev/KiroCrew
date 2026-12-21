@@ -1116,23 +1116,19 @@ def _resolve_root_anchors(logical_home: str, *, aws_files: bool = True) -> _Reso
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
         **{field: _root(root) for field, root in overrides.items()},
         policy_files=tuple(found[path] if path else None for path in files),
-        # The name as set stays fenced beside its target, which a rotated link can move.
-        # shortcut: an account spelling is fenced by its target alone, since only the
-        # resolver saw its home; have the resolver answer the name too if such a file rotates.
-        aws_files=tuple(
-            dict.fromkeys(
-                name
-                for path in moved
-                if (real := found[path])
-                for name in ((real,) if path.startswith("~") else (real, _name_as_set(path)))
-            )
-        ),
+        aws_files=tuple(dict.fromkeys(n for p in moved for n in _fenced_names(p, found[p]))),
     )
 
 
-def _name_as_set(absolute: str) -> str:
-    """*absolute* normalized, unless a ``..`` in it could fold past a link."""
-    return absolute if os.pardir in Path(absolute).parts else os.path.normpath(absolute)
+def _fenced_names(path: str, answer: str | None) -> tuple[str, ...]:
+    """What fences one AWS file: its resolved file, and its name as set, which stays fenced
+    when a rotated link moves the file. Nothing where it resolves to the null device."""
+    real, _, name = (answer or "").partition("\0")  # an account spelling's answer has its name
+    if not real or real.casefold() in (os.devnull, "\\\\.\\nul"):
+        return ()
+    name = name or path
+    # Normalized, unless a ``..`` in it could fold past a link.
+    return (real, name if os.pardir in Path(name).parts else os.path.normpath(name))
 
 
 def _resolved_root_key() -> _ResolvedRoots:
