@@ -179,6 +179,28 @@ def test_the_first_start_of_this_build_keeps_existing_auto_jobs(tmp_path):
     assert _job(svc, "new1").approval_mode == ""
 
 
+def test_the_first_start_never_vouches_a_reads_job_no_older_build_could_write(tmp_path):
+    _write_store(
+        tmp_path,
+        {"version": 3, "jobs": [_planted("old1"), _planted("reads1", approval_mode="trust_reads")]},
+    )
+    svc = CronService(base_dir=tmp_path)
+    assert _job(svc, "old1").approval_mode == "auto"
+    assert _job(svc, "reads1").approval_mode == ""
+    assert _job(CronService(base_dir=tmp_path), "reads1").approval_mode == ""
+
+
+def test_a_planted_reads_job_loads_without_reads(tmp_path):
+    svc = CronService(base_dir=tmp_path)
+    owner = svc.add_job(name="o", message="m", every_secs=3600, approval_mode="trust_reads")
+    data = _store(tmp_path)
+    data["jobs"].append(_planted("planted1", approval_mode="trust_reads"))
+    _write_store(tmp_path, data)
+    reloaded = CronService(base_dir=tmp_path)
+    assert _job(reloaded, owner.id).approval_mode == "trust_reads"
+    assert _job(reloaded, "planted1").approval_mode == ""
+
+
 def test_a_sandboxed_writer_neither_strips_nor_vouches(tmp_path, monkeypatch):
     job_id = _owner_auto_job(tmp_path)
     vouch = auto_vouch.vouch_dir(tmp_path) / "auto.json"
@@ -640,7 +662,7 @@ def test_a_skipped_start_up_baseline_is_retried_by_the_next_sync(tmp_path):
 
 def test_the_stripped_note_names_the_one_step_re_enable():
     assert "Approval field" in auto_vouch.STRIPPED_NOTE
-    assert "--approval-mode auto" in auto_vouch.STRIPPED_NOTE
+    assert "--approval-mode trust" in auto_vouch.STRIPPED_NOTE
 
 
 #: What a sandbox started by a build from before the ``cron-store`` seal hides from the

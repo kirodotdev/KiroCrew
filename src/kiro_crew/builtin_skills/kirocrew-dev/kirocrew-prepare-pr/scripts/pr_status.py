@@ -178,6 +178,7 @@ CTX_RUNNING = _verdict.CTX_RUNNING
 ROLLUP_HEAD_MOVED_NOTICE = _verdict.ROLLUP_HEAD_MOVED_NOTICE
 _host_id = _verdict._host_id
 classify_check = _verdict.classify_check
+ai_hold_gates = _verdict.ai_hold_gates
 superseded_key = _verdict.superseded_key
 _displaced = _verdict._displaced
 collapse_superseded = _verdict.collapse_superseded
@@ -528,6 +529,23 @@ def fetch_check_rollup(repo, number, expected_head):
         if not isinstance(cursor, str) or not cursor:
             return [], ROLLUP_UNAVAILABLE_NOTICE
     return [], ROLLUP_UNAVAILABLE_NOTICE  # page cap with pages left: UNKNOWN, never partial
+
+
+def check_annotations(repo, entry):
+    """The annotation messages of one CheckRun row, read from its job URL; None if unreadable."""
+    match = re.search(r"/job/(\d+)\b", entry.get("detailsUrl") or "")
+    if not repo or match is None:
+        return None
+    rc, out, _ = run(
+        ["gh", "api", "repos/{}/check-runs/{}/annotations".format(repo, match.group(1))]
+    )
+    try:
+        rows = json.loads(out) if rc == 0 else None
+    except ValueError:
+        return None
+    return (
+        [r.get("message") for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+    )
 
 
 def failing_check_identity(entry):
@@ -1292,6 +1310,7 @@ def main(argv):
     n_running = n_fail = 0
     failing_checks = []
     readiness_kind = None
+    held = ai_hold_gates(rollup, lambda entry: check_annotations(repo, entry))
     for e in rollup:
         kind = classify_check(e)
         if kind == "running":
@@ -1307,7 +1326,23 @@ def main(argv):
         if e.get("context") == readiness_context:
             readiness_kind = kind
         shown = (e.get("status") or "-") + "/" + (e.get("conclusion") or e.get("state") or "-")
-        print("  - {}: {}  [{}]".format(name, shown, kind))
+        print(
+            "  - {}: {}  [{}]".format(
+                name,
+                shown,
+                (
+                    "fail: AI Review Hold"
+                    if kind == "fail" and (e.get("name"), e.get("workflowRunId")) in held
+                    else kind
+                ),
+            )
+        )
+    if held:
+        print(
+            "  NOTICE: {}: {}".format(
+                ", ".join(sorted({name for name, _ in held})), _verdict.HOLD_NOTE
+            )
+        )
     print("  rollup: total={} running={} failing={}".format(len(rollup), n_running, n_fail))
     print("  aggregate readiness: {}".format(readiness_kind or "not published"))
     _closes = d.get("closingIssuesReferences") or []

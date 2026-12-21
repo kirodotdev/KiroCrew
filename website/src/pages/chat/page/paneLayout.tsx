@@ -11,6 +11,7 @@ import type { MemoryMode } from '../../../components/MemoryModeChip'
 import { anchorForSlot, sessionSlots, loadLayout } from '../../../hooks/splitLayoutStore'
 import type { SplitDir } from '../../../hooks/useSessionGrid'
 import { sidePanelFillWidth } from '../LazySidePanel'
+import { safeAreaSideX } from '../../../lib/safeAreaSideX'
 import { useSidePanelDock } from '../../../hooks/useSidePanelDock'
 import { parseStoredSidebarWidth, SIDEBAR_MAX } from '../sidebarWidth'
 import { focusComposerAfter, focusComposer } from '../composerFocus'
@@ -327,6 +328,7 @@ export function usePanelLayout({
     railW: railWidth,
     sidebarW: !isMobile && sidebarOpen ? effectiveSidebarWidth : 0,
     isMobile,
+    insetX: isMobile ? safeAreaSideX() : 0,
   })
 
   // The mobile sessions toggle, rendered inline by whichever header owns the

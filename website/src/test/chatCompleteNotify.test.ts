@@ -345,13 +345,13 @@ describe('useWebSocket chat_done native toast', () => {
     try {
       act(() => { ws.simulateMessage({ type: 'chat_done', data: { slot: 'slot-input', ...frame } }) })
       // No question card preceded this frame, so the completion's sound is the
-      // one sound, the approval sound because the turn waits on the user — and
-      // the toast may carry the OS sound too (not silent).
+      // one sound, the approval sound because the turn waits on the user; the
+      // toast stays silent so the OS does not add a second.
       expect(kinds).toEqual(['approval'])
       expect(CONSTRUCTED).toHaveLength(1)
       expect(CONSTRUCTED[0].title).toBe('Roll out the migration')
       expect(CONSTRUCTED[0].options?.body).toBe('Waiting for your input')
-      expect(CONSTRUCTED[0].options?.silent).toBe(false)
+      expect(CONSTRUCTED[0].options?.silent).toBe(true)
     } finally {
       window.removeEventListener(MC_NOTIFICATION_EVENT, onSound)
     }
@@ -371,6 +371,24 @@ describe('useWebSocket chat_done native toast', () => {
 
     expect(CONSTRUCTED).toHaveLength(1)
     expect(CONSTRUCTED[0].options?.body).toBe('Response ready')
+    // The default chime plays for this finish, so the toast adds no OS sound.
+    expect(CONSTRUCTED[0].options?.silent).toBe(true)
+  })
+
+  it.each([
+    { sound: { perCategory: { turn: 'none' } }, frame: {} },
+    { sound: { volume: 0 }, frame: {} },
+    { sound: { perCategory: { approval: 'none' } }, frame: { needs_input: true } },
+  ])('keeps the OS sound when the in-app sound for the finish is off: %j', ({ sound, frame }) => {
+    saveChatCompleteNotify(true)
+    localStorage.setItem('mc-notification-sound', JSON.stringify(sound))
+    onTestFinished(() => { localStorage.removeItem('mc-notification-sound') })
+    const ws = mountOpened()
+    seedSlot('slot-done', 'Refactor the planner')
+
+    act(() => { ws.simulateMessage({ type: 'chat_done', data: { slot: 'slot-done', ...frame } }) })
+
+    expect(CONSTRUCTED).toHaveLength(1)
     expect(CONSTRUCTED[0].options?.silent).toBe(false)
   })
 

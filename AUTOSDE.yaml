@@ -187,7 +187,7 @@ custom-rules:
       - `start_dashboard()` (the gateway's default dashboard) up to
         `await site.start()` on the reserved `SockSite`
       - `start_api_server()` (the `--no-dashboard` API-only path) up to
-        `await _start_site(site, port)`
+        `await site.start()` on its reserved `SockSite`
       - any `_init_*()`, `setup_*_routes()`, `register()` / `register_all()` /
         `register_routes()` route registrar reached from those
       - `cli.py`'s gateway command before `asyncio.run()`, and
@@ -632,6 +632,16 @@ custom-rules:
           exit under a bounded deadline, never by the kill error
           (testing-conventions § Rules, the process-group reap rule).
           `platform_compat_kill._killpg` reads the same EPERM for `src/`.
+      24. A real host path written into a test's input as plain data
+          (`path="/opt/homebrew/bin/..."`, `/usr/local/...`) where the code under
+          test, or a check the same change adds on that path, resolves it
+          (`os.path.realpath`) or stats what it leads to. The verdict then
+          follows the host: the GitHub macOS runner's Homebrew cask link leads
+          into an AWS tree another account owns, so the test reds on every
+          macOS shard alone while Linux and `main` stay green (run 50684552800,
+          seven PRs). Build the path under `tmp_path` and point the module
+          constants the check reads at `tmp_path` too (testing-conventions §
+          A faked host condition changes with the check that reads it).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits

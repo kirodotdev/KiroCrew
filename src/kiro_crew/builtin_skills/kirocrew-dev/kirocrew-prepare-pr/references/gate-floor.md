@@ -395,3 +395,10 @@ the PR's own CI run publishes for free. A per-file regression therefore surfaces
 in Phase 3's server poll rather than Phase 2's local gate. That is an accepted
 asymmetry: the failure names the offending file and its rate, so triage costs one
 read, not a bisect.
+
+## Lint Gate and Coverage Gate reds from the AI Review Hold
+
+`ci.yml`'s `Lint Gate` fails when any AI review lane published BLOCK on the head
+(`ai-block-hold.sh`), and `Coverage Gate` needs `Lint Gate`. One AI BLOCK then shows
+as three reds. `pr_status.py` marks those two rows `fail: AI Review Hold` when no lint
+job failed. No gate in this floor can catch them: clear the AI lane instead.

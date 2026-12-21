@@ -1,9 +1,10 @@
-"""The ``worker_grill`` preview decides whether a conductor is told to offer a grill.
+"""A conductor is told to offer a worker grill in every build but LTS.
 
-Off (the default), a conductor's turn carries no grill offer and no ``[GRILL:]``
-format, and the goal-conductor skill keeps main's debate rule unchanged.
-On, a conductor's dashboard turn carries the offer, the ``[GRILL:]`` line and the
-pointer to the quick-chat protocol; any other agent's turn still carries nothing.
+A conductor's dashboard turn carries the offer, the ``[GRILL:]`` line and the
+pointer to the quick-chat protocol, whatever a stored ``worker_grill`` switch from
+when it was a Feature Preview says; any other agent's turn carries nothing. In the
+LTS edition a conductor's turn carries none of it, and the goal-conductor skill
+keeps its own debate rule for that case.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import pytest
 from skill_script_helpers import skill_text
 
 from kiro_crew import context as ctx
-from kiro_crew import worker_grill_preview as grill
+from kiro_crew import worker_grill as grill
 from kiro_crew.context_assembly import turn
 
 SKILL_DIR = Path(grill.__file__).resolve().parent / "builtin_skills" / "goal-conductor"
@@ -43,18 +44,17 @@ def _guidance(monkeypatch, *, agent: str | None, previews: object) -> str:
 
 
 @pytest.mark.parametrize("agent", sorted(grill.GRILL_AGENTS))
-@pytest.mark.parametrize("previews", [{}, {"worker_grill": False}, None, {"worker_grill": "1"}])
-def test_off_a_conductor_turn_offers_no_discussion(monkeypatch, agent, previews) -> None:
+@pytest.mark.parametrize("previews", [{}, {"worker_grill": False}, None, {"worker_grill": True}])
+def test_a_conductor_turn_carries_the_offer_whatever_an_old_switch_says(
+    monkeypatch, agent, previews
+) -> None:
     text = _guidance(monkeypatch, agent=agent, previews=previews)
-    assert "[OPTIONS:" in text
-    assert "[GRILL:" not in text
-    assert "grill" not in text.lower()
-    assert "worker-grill.md" not in text
+    assert text.count(grill.GUIDANCE) == 1
 
 
 @pytest.mark.parametrize("agent", sorted(grill.GRILL_AGENTS))
-def test_on_a_conductor_turn_carries_the_offer_and_the_card_line(monkeypatch, agent) -> None:
-    text = _guidance(monkeypatch, agent=agent, previews={"worker_grill": True})
+def test_a_conductor_turn_carries_the_offer_and_the_card_line(monkeypatch, agent) -> None:
+    text = _guidance(monkeypatch, agent=agent, previews={})
     assert grill.GUIDANCE in text
     assert "Let workers grill it first" in text
     assert "[GRILL: {" in text
@@ -102,16 +102,21 @@ def test_the_protocol_keys_dedupe_and_reports_before_round_one() -> None:
 
 
 @pytest.mark.parametrize("agent", [None, "kirocrew", "kirocrew-worker"])
-def test_on_a_non_conductor_turn_carries_nothing(monkeypatch, agent) -> None:
-    text = _guidance(monkeypatch, agent=agent, previews={"worker_grill": True})
+def test_a_non_conductor_turn_carries_nothing(monkeypatch, agent) -> None:
+    text = _guidance(monkeypatch, agent=agent, previews={})
     assert "[GRILL:" not in text
 
 
-def test_the_lts_lock_reads_the_preview_as_off(monkeypatch) -> None:
-    from kiro_crew import edition_locks
+@pytest.mark.parametrize("agent", sorted(grill.GRILL_AGENTS))
+def test_an_lts_conductor_turn_offers_no_discussion(monkeypatch, agent) -> None:
+    from kiro_crew import edition
 
-    monkeypatch.setattr(edition_locks, "feature_previews", lambda _previews: {})
-    assert grill.guidance_for("kirocrew-conductor", _cfg({"worker_grill": True})) == ""
+    monkeypatch.setattr(edition, "is_lts", lambda: True)
+    text = _guidance(monkeypatch, agent=agent, previews={"worker_grill": True})
+    assert "[OPTIONS:" in text
+    assert "[GRILL:" not in text
+    assert "grill" not in text.lower()
+    assert "worker-grill.md" not in text
 
 
 def test_the_example_card_line_is_valid_and_within_the_contract() -> None:
@@ -128,10 +133,10 @@ def test_the_example_card_line_is_valid_and_within_the_contract() -> None:
     assert all(len(w["name"]) <= 20 and len(w["stance"]) <= 80 for w in example["who"])
 
 
-def test_off_the_skill_keeps_mains_debate_offer() -> None:
-    # With the preview off the conductor reads only the skill, so the skill keeps
-    # main's rule for offering a debate; the grill offer lives in the guidance, and
-    # the skill names it only as what replaces that rule when the guidance is there.
+def test_the_skill_keeps_its_debate_offer_for_a_turn_without_the_grill() -> None:
+    # An LTS conductor reads only the skill, so the skill keeps its rule for
+    # offering a debate; the grill offer lives in the guidance, and the skill names
+    # it only as what replaces that rule when the guidance is there.
     skill = skill_text((SKILL_DIR / "SKILL.md"))
     section = skill.split("### Worker debate", 1)[1].split("\n## ", 1)[0]
     assert "Offer a debate only for a costly, contested choice" in section
@@ -140,7 +145,7 @@ def test_off_the_skill_keeps_mains_debate_offer() -> None:
     debate = (SKILL_DIR / "references" / "worker-debate.md").read_text(encoding="utf-8")
     offer = debate.split("## When to offer a debate", 1)[1]
     assert "Offer one unasked only when the task is a complex analysis" in offer
-    assert '"Worker grill preview is on" paragraph,\nit replaces the unasked offer' in section
+    assert '"Worker grill" paragraph,\nit replaces the unasked offer' in section
     assert "[GRILL:" not in section
     assert (SKILL_DIR / "references" / "worker-debate.md").is_file()
 

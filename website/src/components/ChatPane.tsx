@@ -34,7 +34,8 @@ import { preparingCaption as preparingCaptionFor } from './chat/preparingCaption
 import CrewmateLiveActivity from './chat/CrewmateLiveActivity'
 import { currentThinking, thoughtLine } from './chat/liveThought'
 import PreparingReplyBubble from './chat/PreparingReplyBubble'
-import { useUnreadLanding } from './chat/useUnreadLanding'
+import { deliveredByOthers, useUnreadLanding } from './chat/useUnreadLanding'
+import { useSenderTest } from '../pages/chat/shared-crew/MessageByline'
 import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
 import { useChatSetting } from '../hooks/useChatSetting'
 import { useRedactionHostsReload } from './chat/useRedactionHostsReload'
@@ -50,6 +51,7 @@ import QueueStack, { SubagentDeliveryProgress, splitPaneMessages } from './Queue
 import McpLoadingBar from '../pages/chat/McpLoadingBar'
 import { ChatTranscriptSkeleton } from './ChatTranscriptSkeleton'
 import SubagentProgressBar from '../pages/chat/SubagentProgressBar'
+import ActivityDock from '../pages/chat/backgroundTasks/ActivityDock'
 import ChatFooter, { allToolCallsReturned, transcriptActivityKey, turnSentHere } from '../pages/chat/ChatFooter'
 import { useChatProjectDir, useEnvironmentStartLabel, useSlotRunsHere } from './sessionEnvironmentHooks'
 import { ChatProjectDirCtx } from './markdown/contexts'
@@ -463,6 +465,7 @@ export default function ChatPane({
     load: pagesActiveSlot ? loadOlder : pagesPane ? loadOlderPane : null,
   }), [pagesActiveSlot, activeHasMore, warmHasMore, loadingOlder, paneLoadingOlder, loadOlder, pagesPane, loadOlderPane])
   const showSectionMarkers = useChatSetting('showSectionMarkers')
+  const sender = useSenderTest()
   const { unreadRun, unreadCount } = useUnreadLanding({
     enabled: !!crewmate,
     slotKey,
@@ -481,6 +484,10 @@ export default function ChatPane({
     mountIndex: mountRowIndex,
     restoreOwned: transcriptRestoreOwned,
     undrawn: showSectionMarkers ? undefined : isSectionMarkerRow,
+    // App and cross-session deliveries never count as the reader's typing.
+    // For other user rows, wait on the bubble's sender rule if it changes the run.
+    ownRow: (m) => !deliveredByOthers(m) && sender(m.meta) === 'own',
+    ownHeld: (m) => !deliveredByOthers(m) && sender(m.meta) === 'held',
   })
   // What the crewmate is doing right now, for the status line above the
   // working indicator: read through the SAME seam the DM header's identity
@@ -1095,7 +1102,7 @@ export default function ChatPane({
         } as React.CSSProperties}
       >
         {!frameless && (
-        <div data-pane-title-row style={headerColorStyle} className={`@container/panehead group/header relative z-50 flex items-center gap-2 pr-3 py-2 border-b border-border bg-card shrink-0 ${headerColorStyle && headerBand ? 'chat-header-colored' : ''} transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${leading?.inset ? 'pl-[49px]' : 'pl-3'}`}>
+        <div data-pane-title-row style={headerColorStyle} className={`@container/panehead group/header relative z-50 flex items-center gap-2 pr-3 py-2 group-data-[split-top-right]/split-pane:pr-rail-offset-3 border-b border-border bg-card shrink-0 ${headerColorStyle && headerBand ? 'chat-header-colored' : ''} transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${leading?.inset ? 'pl-[49px]' : 'pl-3 group-data-[split-top-left]/split-pane:pl-rail-offset-3'}`}>
           {/* Leading edge (#10585): in split view this pane may stand in for
               the single-chat title row at the surface's top-left. `inset`
               clears the shell's stationary sidebar toggle: the pane starts at
@@ -1420,7 +1427,20 @@ export default function ChatPane({
             (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md),
             and the Bot says in its own words when a server it needs is not up. */}
         {!crewmate && <McpLoadingBar slot={slotKey} />}
-        {!crewmate && <SubagentProgressBar slot={slotKey} />}
+        {/* A Bot's chat draws no sub-agent chip, but it draws the Background
+            tasks bar: the person's own Stop for a job the Bot runs. The Members
+            page's side panel does not follow the chat page's open request, so
+            the bar leaves out its links into that panel. */}
+        {crewmate
+          // Keyed by the chat: a Stop's state stays with the Bot it was pressed for.
+          // Capped and scrolled as the chat page's stack (ComposerDockView), so a
+          // long list on a short screen keeps Stop all reachable.
+          ? (
+            <div className="max-h-[50svh] overflow-y-auto pt-1" data-testid="bot-activity-dock-scroll">
+              <ActivityDock key={slotKey} slot={slotKey} showSubagents={false} showTasks panelLinks={false} />
+            </div>
+          )
+          : <SubagentProgressBar slot={slotKey} />}
 
         {!crewmate && <SubagentDeliveryProgress count={systemDeliveryCount} />}
         {/* Rendered on server state only. A `steer-only` host never ASKS for a

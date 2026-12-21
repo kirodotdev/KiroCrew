@@ -415,12 +415,25 @@ def expect_record(state: Any) -> None:
     setattr(state, _EXPECTED_ATTR, True)
 
 
-def drop_proposals(state: Any, session: str) -> None:
+class SavedPick:
+    """The release :func:`propose` returns for a saved pick, naming the entries it saved."""
+
+    def __init__(self, release: Callable[[], None], entries: tuple[HeldMode, ...]) -> None:
+        self._release = release
+        self.entries = entries
+
+    def __call__(self) -> None:
+        self._release()
+
+
+def drop_proposals(state: Any, session: str, keep: tuple[HeldMode, ...] = ()) -> None:
     """A newer pick began in chat *session*: an older pick's saved entries for it go.
 
-    Called by ``mode_scope.begin_pick`` before the newer pick writes anything, so its
-    own record write (a Normal included) never keeps an older Trust it overtook.
-    The older pick is refused at its own apply (``still_live``). Never raises.
+    Called by ``mode_scope.begin_pick`` before the newer pick writes anything, and
+    by an All chats press as it claims a chat (keeping the entries it saved itself,
+    *keep*), so the newer write (a Normal included) never keeps an older Trust it
+    overtook. The older pick is refused at its own apply (``still_live``). Never
+    raises.
     """
     writer = getattr(state, _WRITER_ATTR, None)
     if not isinstance(writer, _Writer):
@@ -435,7 +448,8 @@ def drop_proposals(state: Any, session: str) -> None:
         # fence just before this pick moved the count is then ordered against it.
         with writer.commit:
             for key in keys & set(writer.proposed):
-                del writer.proposed[key]
+                if not any(writer.proposed[key] is entry for entry in keep):
+                    del writer.proposed[key]
             writer.gen += 1
     except Exception:
         logger.debug("Could not drop an overtaken pick's saved entries", exc_info=True)
@@ -521,7 +535,7 @@ def propose(
             ours = all(writer.proposed.get(key) is entry for key, entry in entries.items())
             ours = ours and (still is None or still())
         if ours:
-            return _release
+            return SavedPick(_release, tuple(entries.values()))
     _release()
     return None
 

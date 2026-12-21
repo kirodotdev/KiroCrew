@@ -559,7 +559,7 @@ session. The order is not a preference:
 | the item | `agent` |
 |---|---|
 | a leaf — one assertable acceptance condition: one thing, or steps that follow one another | `kirocrew-worker` |
-| a line whose independent parts all land in one pull request | `kirocrew-worker`, which runs those parts side by side with `spawn_run` |
+| a line whose independent parts all land in one pull request | `kirocrew-worker`, which hands those parts to sub-agents side by side |
 | a large item whose parts each need their own pull request or acceptance (a worker opens no sessions, so it cannot give a part its own item) | `kirocrew-conductor`, and only while `depth` allows it (by default capped at 2, so your children may conduct and your grandchildren may not; the `work_ledger.max_depth` setting can raise the cap, and `work_ledger_read` reports the value in force as `max_depth`) |
 | `select_crew` names a specialist crew that fits | that crew |
 
@@ -1158,14 +1158,10 @@ first see it: `work_brief` returns no start time. Past the budget, report
 """,
     "split_line": """**Run independent parts of your item side by side.** Two parts are
 independent when neither needs the other's result; readers run freely, no two
-writers share a file. When such parts are read-only, or all land in your one pull
-request, run them in one `spawn_run(tasks=[...])` batch the host's memory can
-hold, each spawned bare (no `agent`) with `model` pinned to the model you run
-on, each with its own inputs and output, and a worktree of its own for any that
-writes. Do the
-dependent rest yourself, in order. When you find a large independent line
-inside your item, one that needs its own pull request or acceptance, do not
-fold it in: report `question` without `needs_human`, naming the line and how
+writers share a file or a checkout. Hand such parts to sub-agents at once, with the sub-agent
+tool your tool list has, and do the dependent rest yourself, in order. When you
+find a large independent line inside your item, one that needs its own pull
+request or acceptance, do not fold it in: report `question` without `needs_human`, naming the line and how
 you recommend splitting it, and go on with the rest.
 
 """,

@@ -1156,7 +1156,11 @@ take the hold in `cli.main` after argument parsing.
   is not the armed one it runs the provider's own apply as a bounded child
   (`python -m kiro_crew update`, 15 minutes, output logged) unless the install
   already moved (a staged managed venv), records the running apply (`update_applying.json`: pid and start, read by a `kirocrew restart` waiter, which waits out the 15 minute bound plus its readiness window instead of reporting a hang), refuses the git reset when an untracked file sits on a path the update adds (`pending_apply_error` names the paths), clears the arm BEFORE the re-exec so a restart
-  onto the same version cannot loop, and re-execs onto `respawn_executable()`. A
+  onto the same version cannot loop, and re-execs onto `respawn_executable()`. The
+  install moved when the version a start would run (`update_next_start.installed_version`:
+  the managed venv's stable link tree, else `release_channel.distribution_version()`,
+  the metadata version of the distribution `distribution_name()` names: `kirocrew-lts`
+  on an LTS build that installed it, else `kirocrew`) differs from the running one. A
   failure clears the arm, keeps the old version and sets `pending_apply_error` (a
   crash loop gives up after three starts). A git checkout behind its upstream arms with
   that commit distance (`armed_behind`, from the check's `commits_behind`), so its
@@ -1215,10 +1219,12 @@ take the hold in `cli.main` after argument parsing.
   prints that the installer took over and exits 0, matching the record by pid or by
   a write after it began), starts a detached PowerShell helper from an
   `-EncodedCommand`, checks after `HELPER_CONFIRM_SECS` (2 s) that the helper's pid is
-  still running (a helper gone by then ends the arm with that error and this start
-  goes on with the version it has), and exits before any listener binds. The helper waits for that
-  process and then for every process running from the install directory (300 s
-  bound), copies the installer into a fresh directory whose ACL admits only SYSTEM,
+  still running (a helper gone by then ends the arm with that error, clears the helper's
+  record, and this start goes on with the version it has), and exits before any listener
+  binds. The helper first writes a `started` record (its pid and the version, and the
+  installer's pid once it runs it) to `desktop_update_result.json`, which its result
+  overwrites, then waits for that process and then for every process running from the install
+  directory (300 s bound), copies the installer into a fresh directory whose ACL admits only SYSTEM,
   Administrators and this account, verifies the copy again (digest, signature,
   signer, the app's executable still in the install directory),
   runs it `/S /allusers` or `/S /currentuser` with `/D=<install dir>` last (silent, so
@@ -1235,7 +1241,11 @@ take the hold in `cli.main` after argument parsing.
   unless the installer outlived its 900 s bound, when the gateway is left stopped.
   An insider feed may name stable's installer, which the publish lane mirrors there. The next start clears
   the arm once the armed version runs, or turns the helper's failure into
-  `pending_apply_error`. `kirocrew update` there repeats the helper's last failure
+  `pending_apply_error`; a `started` record whose helper pid is gone, and whose installer
+  pid (if any) is gone too, is that failure (`ended_helper_error`: the helper ended without
+  a result; while its installer runs the start hands off again), and `kirocrew status` with no
+  gateway answering prints it for the armed version above `kirocrew gateway`.
+  `kirocrew update` there repeats the helper's last failure
   unless it names a version this install runs or has passed, no arm for it is left,
   and it is not the 900 s timeout (a start the desktop app hosts on that version
   clears the arm, not the record), verifies now and arms (gateway

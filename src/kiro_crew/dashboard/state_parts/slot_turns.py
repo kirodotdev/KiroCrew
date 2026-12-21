@@ -381,7 +381,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # (``grant_answers.grant_answering``). A restart restore of the owner's own
     # Trust keeps it (``chat_trust_restart``).
     self._trust_owner_set = False
-    # The mode is the chat's own pick, so All chats leaves it (``all_chats_mode``).
+    # The mode is the chat's own pick, not All chats (the chats record keeps an own Normal).
     self._mode_own_pick = False
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click

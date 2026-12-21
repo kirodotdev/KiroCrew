@@ -191,6 +191,27 @@ keeps the same gutter on both sides. Write the doubling as a sum, not `2*`. Ever
 nothing moves on a desktop. `src/test/safeArea.guard.test.ts` enforces both rules and
 lists the surfaces that inset their content themselves.
 
+**In a portrait-shaped viewport a one-sided side inset is a rail: bars clear it,
+content runs under it.** The iPhone Duo outer display (and each of two windows side
+by side on its inner display) puts the status bar (camera, clock, Wi-Fi) in a rail on
+one side and reports it as that side's inset. On the 382 × 580 Duo outer display,
+the rail is about 69px wide, but its controls occupy only the top 122px or so.
+Reserving the whole edge costs the page about a sixth of its width. In portrait,
+the in-flow shell clears only the side inset both edges share (`p-safe-shell`,
+`--safe-area-shell-left` / `-right`), and content runs under the rest. The shell
+header and each page's first rows within that top band clear the rail with
+`pl-rail-offset-<n>` / `pr-rail-offset-<n>` in place of `pl-<n>` / `pr-<n>`.
+A drawer pinned at `left-safe` already clears the left inset, so it sets
+`--safe-area-rail-left` to 0 for its contents. In landscape there is no rail split:
+an Android phone held sideways reports its camera cutout as one side's inset,
+halfway down the edge, and the shell clears it whole as `p-safe` does.
+
+The phone side-panel overlay covers the shell's content area (`inset-x-safe-shell`)
+and reserves the rail as padding (`pl-rail-offset-0` / `pr-rail-offset-0`). The
+side panel sets both rail variables to 0 so its rows do not add that padding again.
+The fill width applies the panel minimum to the window width, then subtracts the full
+side insets (`lib/safeAreaSideX.ts`). Dialogs and sheets keep `p-safe`: their controls can sit anywhere.
+
 **A fold resizes the viewport live.** A book-style foldable reports widths from about
 380px (the outer display, and each of two side-by-side windows on the inner one) to
 about 950px (the inner display in landscape), so folding or unfolding with the dashboard

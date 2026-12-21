@@ -131,7 +131,8 @@ has macOS ask only when nothing in Kiro Crew has looked since it started; otherw
 choose **Open System Settings** and turn that app on there.
 
 Before the desktop check passed, a permission that reads as missing makes the card
-say **Needs permission**, and **Continue setup** opens the setup dialog on that
+say **Needs permission**, with the dialog's heading for that permission under it,
+such as "Turn on Accessibility for Terminal", and **Continue setup** opens the setup dialog on that
 permission: Accessibility first, then Screen Recording. Each step says what to
 turn on, with the card's info icon beside it, and offers **Open System Settings**,
 which opens that permission's pane, and **Run check**, in case the permission

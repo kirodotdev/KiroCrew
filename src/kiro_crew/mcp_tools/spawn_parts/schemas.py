@@ -502,19 +502,20 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "description": (
                             "Optional. 'worktree' gives each task its own git worktree of "
                             "cwd's repository, detached at HEAD; uncommitted changes are "
-                            "not copied. Needs 'cwd'."
+                            "not copied. Needs 'cwd'. Without it, tasks in one cwd share "
+                            "its checkout and git index."
                         ),
                     },
                     "model": {
                         "type": "string",
                         "description": (
                             "Optional model override for the subagent (e.g. 'deepseek-3.2', "
-                            "'claude-haiku-4.5'). When set, the subagent runs on this model "
-                            "instead of the gateway default. Model ids are per backend: on "
-                            "the kiro backend list them with "
-                            "`kiro-cli chat --list-models --format json`; another backend "
-                            "(e.g. codex) accepts only ids from its own model list and "
-                            "refuses ids from kiro's catalog. Setting it can force the "
+                            "'claude-haiku-4.5'). When set, the subagent runs on this model; "
+                            "omitted, on what the sub-agent settings pick, not necessarily "
+                            "the model you run on. Model ids are per backend: "
+                            "`kirocrew models --json` lists the default harness's; "
+                            "another harness (e.g. codex) accepts only its own. "
+                            "Setting it can force the "
                             "dedicated-process path (~3-5s start, ~0.55 GB per subagent)."
                         ),
                     },

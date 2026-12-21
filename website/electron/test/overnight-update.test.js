@@ -376,17 +376,17 @@ test("an install that throws before the quit spends the night but marks no versi
 // 2026-12-08 23:00 PST, the evening before NIGHT_MS's night.
 const EVENING_MS = Date.UTC(2026, 11, 9, 7, 0);
 
-function clockRig({ enabled = () => true, random = () => 0, store = memoryStore() } = {}) {
+function clockRig({ enabled = () => true, random = () => 0, store = memoryStore(), zone = () => ZONE, staged = () => null, install = async () => {} } = {}) {
   const clock = { at: EVENING_MS };
   const logs = [];
   const cycle = overnight.createOvernightUpdate({
-    lane: { pendingVersion: () => null, check: () => {}, install: async () => {}, relaunch: () => {} },
+    lane: { pendingVersion: staged, check: () => {}, install, relaunch: () => {} },
     store,
-    gateway: { isOwn: async () => true, readSetting: async () => ({ enabled: enabled(), zone: ZONE }) },
+    gateway: { isOwn: async () => true, readSetting: async () => ({ enabled: enabled(), zone: zone() }) },
     currentVersion: () => "1.0.0",
     now: () => clock.at,
     random,
-    readSystemZone: () => ZONE,
+    readSystemZone: zone,
     log: { info: (m) => logs.push(m), error: (m) => logs.push(m) },
   });
   const missed = () => logs.filter((m) => m.includes("ended before the update could run"));
@@ -445,4 +445,70 @@ test("a night that ran, a night restarted in an earlier run, a run that began af
   restarted.clock.at = MORNING_MS;
   await restarted.cycle.step();
   assert.deepStrictEqual([...ran.missed(), ...restarted.missed(), ...started.missed(), ...off.missed()], []);
+});
+
+test("a local date that a zone change brings back neither repeats a night's missed-night line nor names a night that ran or the switch was off for", async () => {
+  const TOKYO = "Asia/Tokyo";
+  const line = "[update] overnight update: the night of 2026-12-09 ended before the update could run (this computer may have been asleep, or its clock or time zone changed); the next night's window is 00:00 to 06:00 on 2026-12-10 (Asia/Tokyo)";
+  const evening = Date.UTC(2026, 11, 8, 14, 0); // 2026-12-08 23:00 in Tokyo
+  const midnight = Date.UTC(2026, 11, 8, 15, 5); // 2026-12-09 00:05 in Tokyo
+  const morning = Date.UTC(2026, 11, 8, 22, 0); // 2026-12-09 07:00 in Tokyo
+  let zone = TOKYO;
+  const roundTrip = async (r) => {
+    zone = ZONE;
+    r.clock.at = morning + 15 * 60 * 1000; // 2026-12-08 14:15 in Los Angeles
+    await r.cycle.step();
+    zone = TOKYO;
+    r.clock.at = morning + 30 * 60 * 1000; // 2026-12-09 07:30 in Tokyo
+    await r.cycle.step();
+  };
+  // Asleep from the evening before until 07:00: the 07:00 tick names the night, the round trip again names none.
+  const asleep = clockRig({ zone: () => zone });
+  asleep.clock.at = evening;
+  await asleep.cycle.step();
+  asleep.clock.at = morning;
+  await asleep.cycle.step();
+  await roundTrip(asleep);
+  assert.deepStrictEqual(asleep.missed(), [line]);
+  // The switch off at 00:05 and on again only at 07:00: no line then, and none after the round trip.
+  let on = true;
+  const off = clockRig({ enabled: () => on, zone: () => zone });
+  off.clock.at = evening;
+  await off.cycle.step();
+  on = false;
+  off.clock.at = midnight;
+  await off.cycle.step();
+  on = true;
+  off.clock.at = morning;
+  await off.cycle.step();
+  await roundTrip(off);
+  assert.deepStrictEqual(off.missed(), []);
+  // The night looks at 00:05, then a tick in Honolulu (2026-12-08 05:20, inside that date's window)
+  // looks for another date before Tokyo's 07:00: the night that ran gets no line.
+  const looked = clockRig({ zone: () => zone });
+  looked.clock.at = evening;
+  await looked.cycle.step();
+  looked.clock.at = midnight;
+  await looked.cycle.step();
+  zone = "Pacific/Honolulu";
+  looked.clock.at = midnight + 15 * 60 * 1000;
+  await looked.cycle.step();
+  zone = TOKYO;
+  looked.clock.at = morning;
+  await looked.cycle.step();
+  assert.deepStrictEqual(looked.missed(), []);
+  // The same detour with a staged build whose install throws: the 00:05 restart and the Honolulu one each
+  // record their own date, and the night that tried to restart gets no line.
+  const tried = clockRig({ zone: () => zone, staged: () => "2.0.0", install: async () => { throw new Error("boom"); } });
+  tried.clock.at = evening;
+  await tried.cycle.step();
+  tried.clock.at = midnight;
+  await tried.cycle.step();
+  zone = "Pacific/Honolulu";
+  tried.clock.at = midnight + 15 * 60 * 1000;
+  await tried.cycle.step();
+  zone = TOKYO;
+  tried.clock.at = morning;
+  await tried.cycle.step();
+  assert.deepStrictEqual(tried.missed(), []);
 });

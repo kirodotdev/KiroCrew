@@ -61,12 +61,12 @@ Use `"pi"` for Pi or `"goose"` for goose. The switch takes effect on the
 **next** session; an existing chat keeps the backend it started on. The Agent
 Harness tab reports a harness whose binary is missing, with the install
 command to run. (`kirocrew doctor` shows the sign-in state only of the harnesses
-on the host identity store: Kiro CLI, and KAS, whose row also reflects Kiro
-Crew's own sign-in vault. Every other harness row names its credential store,
+on the host identity store: KAS, whose row also reflects Kiro Crew's own
+sign-in vault. Every other harness row names its credential store,
 ends in "(not checked here)" and prints the sign-in advice instead of a state:
 Claude, Codex, OpenCode, Pi and goose keep their sign-in in a file of their own,
-and Strands and DeepSeek use a key in **Settings → Secrets**. Doctor also checks the installed binary only for kiro-cli,
-Claude, and Codex, so use the Agent Harness tab to confirm an OpenCode, Pi, or
+and Strands and DeepSeek use a key in **Settings → Secrets**. Doctor also checks the installed binary only for
+Claude and Codex, so use the Agent Harness tab to confirm an OpenCode, Pi, or
 goose binary is present.) A
 chat started on a `pi` too old for the adapter fails with a message that names
 the update command.
@@ -440,10 +440,11 @@ kirocrew config set agent.acp_backend goose
 switch takes effect on the **next** session - an existing chat keeps the
 backend it started on, so start a new chat after switching. An explicit value
 that is unrecognized or unselectable logs a warning and falls back to the KAS
-floor, or, when a deployment policy denies KAS, to the first remaining
-selectable harness in sorted order. A policy that denies every harness leaves
-KAS as a placeholder that refuses to start, so no new chat starts until an
-administrator allows a harness. Read it back with
+floor, or, outside an LTS build, when a deployment policy denies KAS, to the
+first remaining selectable harness in sorted order. Outside an LTS build, a policy
+that denies every harness leaves KAS as a placeholder that refuses to start, so no
+new chat starts until an administrator allows a harness. An LTS build keeps KAS as
+a floor no policy can deny. Read it back with
 `kirocrew config get agent.acp_backend`, and check **Settings → Agent Harness**
 to confirm the harness is installed. To move Bot DM sessions too, set
 `agent.member_acp_backend` the same way. A saved `kiro`, in either key, reads
@@ -508,7 +509,7 @@ command that installs it.
 | Pi lists the LM Studio or Ollama model nowhere | The provider entry needs an `apiKey`, and `models.json` must be valid JSON. `pi --list-models` reads the file on each run; inside Pi, opening `/model` reloads it. |
 | `opencode models openrouter` answers "Provider not found" | No OpenRouter key is stored yet. Run `opencode auth login` and choose OpenRouter. |
 | A turn on Ollama stalls or loops without using tools | The chosen Ollama model likely lacks tool/function-calling support. Pick a tool-capable model from [ollama.com/library](https://ollama.com/library). |
-| New chats still hit the cloud after switching to a local harness | The switch applies on the next session - start a new chat. Re-read `agent.acp_backend` with `kirocrew config get agent.acp_backend`; an explicit value that is unrecognized or unselectable falls back to the KAS floor, or to the first remaining selectable harness in sorted order when a policy denies KAS. A policy that denies every harness keeps KAS only as a placeholder, and new chats refuse to start until an administrator allows a harness. |
+| New chats still hit the cloud after switching to a local harness | The switch applies on the next session - start a new chat. Re-read `agent.acp_backend` with `kirocrew config get agent.acp_backend`; an explicit value that is unrecognized or unselectable falls back to the KAS floor, or, outside an LTS build, to the first remaining selectable harness in sorted order when a policy denies KAS. Outside an LTS build, a policy that denies every harness keeps KAS only as a placeholder, and new chats refuse to start until an administrator allows a harness. |
 | The selected harness is not installed | **Settings → Agent Harness** reports a missing harness binary and prints the command that installs it (`npm i -g opencode-ai@1`, Pi's install command, or goose's `download_cli.sh`). OpenCode's own installer folder (`~/.opencode/bin`) is searched too, and on Windows so is npm's global folder (`%APPDATA%\npm`) for a harness installed with `npm i -g`, so **Check again** finds an install made while the gateway runs. If the binary lives somewhere unusual, set `OPENCODE_BIN` / `PI_ACP_BIN` / `GOOSE_BIN`. |
 | A Bot DM does not use the model | Bot threads follow `agent.member_acp_backend` when it is set; when it is unset they follow `agent.acp_backend` only onto a harness that can carry their workers, which OpenCode and goose cannot, so they run on KAS. See section 1. |
 

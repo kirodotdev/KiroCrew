@@ -317,8 +317,8 @@ than N pings.
 
 ## Sub-agent health notice
 
-A running sub-agent stalled, or passed a run-time milestone (one hour, then each doubling),
-and its parent decides what to do. `subagent_manager/health_notice.py` builds it and the
+A running sub-agent stalled with no tool call of its own stored by `toolCallId` and a
+liveness reading other than `working`, and its parent decides what to do. `subagent_manager/health_notice.py` builds it and the
 gateway delivers it (`_health_notify`, `slack/gateway_runtime/subagent_wiring.py`):
 
 ```
@@ -330,8 +330,7 @@ This is an automatic notice from Kiro Crew, not a message from the user. It stat
 Read spawn_status for `<id>` before you act. If it is working or has finished, do nothing: its completion event still arrives. If it is stuck or off track, correct it with spawn_steer or end it with spawn_stop (the partial result is kept and spawn_continue can resume it).
 ```
 
-The second line reads `has been running for <elapsed>` for a milestone notice, which has no
-`Liveness check` line. The notice holds only what Kiro Crew measured and fixed text: no agent name,
+The `Liveness check` line is left out when no reading exists. The notice holds only what Kiro Crew measured and fixed text: no agent name,
 task, tool title or liveness evidence. The parent reads the last tool and the transcript with
 `spawn_status`; the evidence text stays in the reaper log. It is queued under `SUBAGENT_HEALTH_PROMPT_KIND` (`subagent_health_prompt`),
 one of `GATEWAY_PROMPT_INJECT_KINDS`, so it is a system injection: an idle parent chat starts a turn

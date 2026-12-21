@@ -175,11 +175,52 @@ def _stored_previews(cfg: Any) -> Mapping[str, Any] | None:
                 from kiro_crew.config.loader import KiroCrewConfig
 
                 cfg = KiroCrewConfig.load()
-        previews = feature_previews(getattr(cfg.dashboard, "feature_previews", None))
+        previews = effective_previews(cfg, getattr(cfg.dashboard, "feature_previews", None))
     except Exception:  # noqa: BLE001 -- unread means off
         logger.debug("feature previews: config unreadable; treating as off", exc_info=True)
         return None
     return previews if isinstance(previews, Mapping) else None
+
+
+def effective_previews(cfg: Any, previews: Any) -> Any:
+    """*previews*, the ``dashboard.feature_previews`` of *cfg*, as every reader takes it:
+    :func:`feature_previews`, and without a default-on preview when the load that built
+    *cfg* could not read the stored switches, since what it could not read may hold the
+    owner's ``false``. The dashboard's config view shows the same map the gateway acts on."""
+    previews = feature_previews(previews)
+    if not isinstance(previews, Mapping):
+        return previews
+    from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_DEFAULT_ON
+
+    if any(name in previews for name in FEATURE_PREVIEW_DEFAULT_ON) and _previews_unread(cfg):
+        return {k: v for k, v in previews.items() if k not in FEATURE_PREVIEW_DEFAULT_ON}
+    return previews
+
+
+def _previews_unread(cfg: Any) -> bool:
+    """Whether the load that built *cfg* could not read a config layer cleanly, so the
+    owner's own value of a default-on preview is not known: the one answer every reader
+    of such a preview takes (``effective_previews``).
+
+    True when the base or local layer was present but unreadable or unparseable
+    (``_base_unreadable`` / ``_overlay_unreadable``), when a layer exists as a name but
+    read as absent, such as a link whose target is gone (``_config_layer_unread``: only
+    a layer ``lstat`` does not find is absent), or when the dashboard section or its
+    ``feature_previews`` was discarded. Reads only *cfg*,
+    never the filesystem, so it is safe on the event loop. A non-boolean or non-object
+    value is read as off by the loader itself (``loader_builders._feature_previews``)."""
+    degraded = getattr(cfg, "_read_degraded_sections", None)
+    if degraded is None:
+        degraded = getattr(cfg, "degraded_sections", ())
+    try:
+        dropped = {"dashboard", "dashboard.feature_previews"} & set(degraded or ())
+    except TypeError:
+        return True
+    return bool(dropped) or bool(
+        getattr(cfg, "_base_unreadable", False) is True
+        or getattr(cfg, "_overlay_unreadable", False) is True
+        or getattr(cfg, "_config_layer_unread", False) is True
+    )
 
 
 def preview_missing(name: str, cfg: Any = None) -> tuple[str, ...]:

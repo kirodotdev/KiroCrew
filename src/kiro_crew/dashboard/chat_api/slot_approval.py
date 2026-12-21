@@ -1623,7 +1623,7 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     # A card's Trust or Reads is a mode pick, as a picker pick is (``api_chat_mode``):
     # it starts a pick before its first write, so an All chats press in flight
     # yields to it, and only the owner's press makes it the chat's own pick
-    # (``mode_scope.begin_pick``), which a later All chats press leaves alone.
+    # (``mode_scope.begin_pick``); a later All chats press still reaches it.
     card_owner_set = (
         not request_app
         and request.get("internal_auth") is not True

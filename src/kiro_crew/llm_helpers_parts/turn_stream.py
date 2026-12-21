@@ -214,6 +214,7 @@ async def stream_and_collect(
     turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
     refused_text: str = "",
     deny_waivers: frozenset[str] = frozenset(),
+    trust_reads: Callable[[], bool] | None = None,
     on_deny_hit: Callable[[str, str, bool], None] | None = None,
     agent_started: bool = False,
 ) -> str:
@@ -361,6 +362,9 @@ async def stream_and_collect(
             prompt would. Empty (default) carries nothing.
         deny_waivers: Deny-rule keys the turn's owner allowed, handed to each
             permission request (``_resolve_permission``). Empty (default) waives none.
+        trust_reads: Whether the turn's Reads approval mode holds, asked on each
+            permission request and handed to the hook gate as ``trust_reads`` (a
+            scheduled job's Reads). None (default) is Reads off.
         on_deny_hit: Called with ``(what, reason, waivable)`` for each refused
             permission request, where *what* is the shell command it would run
             (``soft_confirm.event_command``), or its title for any other call, and
@@ -605,6 +609,7 @@ async def stream_and_collect(
                             turn_floor=turn_floor,
                             turn_withdrawal=turn_withdrawal,
                             deny_waivers=deny_waivers,
+                            trust_reads=trust_reads,
                             on_decision=_note_decision,
                             **(
                                 {"spec_floor": spec_hooks.refusal}

@@ -56,13 +56,12 @@ import collections
 import contextlib
 import logging
 import os
-import sys
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import _process_group_supervisor, platform_compat, sandbox
+from kiro_crew import _process_group_supervisor, platform_compat, sandbox, supervised_tree
 from kiro_crew.apps import sandboxed_child_host as host
 from kiro_crew.apps.backend_sdk import _platform, spawn
 from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV, spawned_app_name
@@ -108,7 +107,7 @@ REDACTION_FAILED = "redaction_failed"
 TEARDOWN = host.TEARDOWN
 
 try:
-    # Captured once, at import, and run as ``python -I -c``: loading it from the
+    # Captured once, at import, and run as ``python -I -S -c``: loading it from the
     # package path at spawn time would let a same-user process rewrite it in between.
     _SUPERVISOR_CODE = Path(_process_group_supervisor.__file__).read_text(encoding="utf-8")
 except OSError:  # pragma: no cover - only if the install is truncated
@@ -723,8 +722,9 @@ async def _launch(
         read_end, write_end = os.pipe()
         try:
             proc = await sandbox.create_subprocess_limited(
-                sys.executable,
+                supervised_tree.supervisor_interpreter(),
                 "-I",
+                "-S",
                 "-c",
                 _SUPERVISOR_CODE,
                 "--reap-survivors",

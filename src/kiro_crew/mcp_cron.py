@@ -28,6 +28,9 @@ from zoneinfo import ZoneInfo
 
 from kiro_crew import _facade_mirror, model_registry, sandbox_launch_mark
 from kiro_crew.config.loader import config_dir
+from kiro_crew.cron_service.approval_modes import is_grant
+from kiro_crew.cron_service.approval_modes import normalize as normalize_job_mode
+from kiro_crew.cron_service.approval_modes import requests_grant
 from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F401 -- re-exported
 from kiro_crew.cron_service.identity import cron_session_key_is_stable
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS, CronJob
@@ -836,11 +839,12 @@ def _owned_by(jobs: list[CronJob], session_key: str) -> list[CronJob]:
 
 
 _AUTO_APPROVAL_OWNER_ONLY = (
-    "Error: approval_mode 'auto' can only be turned on by the owner. "
-    "Create or update the job without it, then ask the user to turn on "
-    "auto-approve for this job: on the Schedule page, open the job, set its "
-    "Approval field to Auto-approve and save; or run "
-    "`kirocrew cron update <job-id> --approval-mode auto`. A later tool edit to "
+    "Error: approval_mode 'trust' (or 'auto') and 'trust_reads' can only be turned "
+    "on by the owner. Create or update the job without it, then ask the user to "
+    "turn it on for this job: on the Schedule page, open the job, set its Approval "
+    "field to Trust or Reads and save; or run "
+    "`kirocrew cron update <job-id> --approval-mode trust` (Trust: every call runs) "
+    "or `--approval-mode trust_reads` (Reads). A later tool edit to "
     "the job's message, agent, model, schedule, channel or thread turns it off again."
 )
 
@@ -854,22 +858,35 @@ _AUTO_RESETTING_FIELDS = frozenset(
 )
 
 _AUTO_APPROVAL_RESET_NOTE = (
-    " Auto-approve was turned off because the job changed; ask the user to turn it "
-    "back on: on the Schedule page, open the job, set its Approval field to "
-    "Auto-approve and save; or run `kirocrew cron update {job_id} --approval-mode auto`."
+    " Its {label} approval was turned off because the job changed; ask the "
+    "user to turn it back on: on the Schedule page, open the job, set its Approval "
+    "field to {label} and save; or run "
+    "`kirocrew cron update {job_id} --approval-mode {flag}`."
 )
 
 
 def _refuse_tool_auto_approval(tool_name: str, args: dict[str, Any]) -> str:
-    """Refuse a tool call that would turn on ``approval_mode="auto"``.
+    """Refuse a tool call that would turn on a job grant (Trust or Reads).
 
-    An auto job approves every tool call of every later fire with nobody
-    watching, so it is the owner's switch: the Schedule page's owner-gated
-    routes set it. A tool caller cannot be told apart from other code running
-    in the same session (both reach this handler the same way), so no tool
-    call may set it. ``""`` (the default, hook-based approval) is unaffected.
+    A Trust job approves every tool call of every later fire with nobody
+    watching, and a Reads job its read-only ones, so each is the owner's switch:
+    the Schedule page's owner-gated routes set it. A tool caller cannot be told
+    apart from other code running in the same session (both reach this handler
+    the same way), so no tool call may set one, in any spelling
+    (``approval_modes.requests_grant``). Normal is unaffected.
+
+    A mode no job may hold (``approve_for_me``, an unknown value) is refused here
+    too, before the tool writes anything (a folder) or resets the mode. A null is
+    omitted on ``cron_add`` and refused on ``cron_update``, where it is no reset.
     """
-    if args.get("approval_mode") != "auto":
+    if args.get("approval_mode") is not None or (
+        tool_name == "cron_update" and "approval_mode" in args
+    ):
+        try:
+            normalize_job_mode(args["approval_mode"])
+        except ValueError as e:
+            return f"Error: {e}"
+    if not requests_grant(args.get("approval_mode")):
         return ""
     _gate("_log_cron_denial")(tool_name, _AUTO_APPROVAL_OWNER_ONLY)
     return _AUTO_APPROVAL_OWNER_ONLY
@@ -1344,9 +1361,11 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # re-enables it on the Schedule page. Written unconditionally (a no-op on a
         # job that is not auto) so no read-then-write window can keep it on.
         was_auto = False
+        prior_mode = ""
         if _AUTO_RESETTING_FIELDS.intersection(kwargs):
             prior = svc.get_job(jid)
-            was_auto = prior is not None and prior.approval_mode == "auto"
+            was_auto = prior is not None and is_grant(prior.approval_mode)
+            prior_mode = prior.approval_mode if prior is not None else ""
             kwargs["approval_mode"] = ""
         kwargs["audit_actor"] = _authz_session_key()
         try:
@@ -1380,7 +1399,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         )
         note = _sub_floor_timeout_note(args["timeout_secs"]) if "timeout_secs" in args else ""
         if was_auto:
-            note += _AUTO_APPROVAL_RESET_NOTE.format(job_id=updated.id)
+            reads = prior_mode == "trust_reads"
+            note += _AUTO_APPROVAL_RESET_NOTE.format(
+                job_id=updated.id,
+                label="Reads" if reads else "Trust",
+                flag="trust_reads" if reads else "trust",
+            )
         note += _never_fires_note(updated)
         from kiro_crew.cron_service.mcp_check import save_warning
 

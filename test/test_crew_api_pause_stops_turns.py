@@ -46,6 +46,7 @@ def _view(status: str = "paused") -> dict:
         "scopes": ["bots:chat"],
         "bots": {"mode": "selected", "ids": []},
         "entitlements": [],
+        "workspace_roots": [],
         "memory": "read",
         "chat_titles": None,
         "status": status,

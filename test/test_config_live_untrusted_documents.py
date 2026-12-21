@@ -232,7 +232,10 @@ class TestApplierTimeout:
         with patch.object(ConfigWatch, "_load", side_effect=OSError("unreadable")):
             assert await w.refresh_now() is None
         assert fired == []
-        assert w.snapshot() is before
+        assert w.snapshot() == before  # Values stay; only the unread flag changes.
+        assert w.snapshot() is not before
+        assert w.snapshot()._config_layer_unread is True
+        assert before._config_layer_unread is False
         assert w.last_error is not None and "unreadable" in w.last_error
 
     def test_degraded_sections_ride_along_for_the_applier_to_refuse_on(self) -> None:

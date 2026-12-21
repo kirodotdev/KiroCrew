@@ -31,7 +31,7 @@ from typing import TypeVar
 import pytest
 from named_cases_helpers import named_cases
 
-from kiro_crew import security
+from kiro_crew import platform_compat, security
 from kiro_crew.security import argv_floor, inline_payload
 from kiro_crew.security.shell_normalizer import (
     _SCRIPT_EXECUTES_RE,
@@ -1098,11 +1098,15 @@ class TestBraceExpansionMirrorsBash:
         from kiro_crew.security.shell_normalizer import _BRACE_NESTING_CAP
 
         # Literal groups all the way down: bash leaves every one of them literal, so
-        # the word starts with ``{`` and cannot be the program -- and the gate says so
-        # instead of raising.
+        # the word starts with ``{`` and cannot be the program -- and the gate, as
+        # written, says so instead of raising.  PowerShell opens a script block at each
+        # ``{``, so on Windows the call gets its spaced spelling's verdict.
         literal_deep = "{" * 600 + "pkill" + "}" * 600
         assert _glob_could_expand_to(literal_deep, frozenset({"pkill"})) is False
-        assert _rule_of(f"{literal_deep} -f kirocrew") is None
+        assert security.is_denied.__wrapped__(f"{literal_deep} -f kirocrew") is None
+        assert _rule_of(f"{literal_deep} -f kirocrew") == (
+            _KILL if platform_compat.IS_WINDOWS else None
+        )
         # Alternatives all the way down: past the cap the inner group is ``.*``, so a
         # name it could produce is matched conservatively rather than analysed.
         alt_deep = "{a," * 600 + "pkill" + "}" * 600
@@ -1198,7 +1202,10 @@ class TestBraceExpansionMirrorsBash:
             hostile = "{" * braces + "kirocrew"
             visits[0] = 0
             assert _glob_could_expand_to(hostile, frozenset({"kirocrew"})) is False
-            assert _rule_of(f"{hostile} token") is None
+            # Literal as written; PowerShell opens a script block at each ``{``, so on
+            # Windows the call gets its spaced spelling's verdict.
+            assert security.is_denied.__wrapped__(f"{hostile} token") is None
+            assert _rule_of(f"{hostile} token") == (_MINT if platform_compat.IS_WINDOWS else None)
             assert _rule_of(f"{hostile} -f kirocrew") is None
             return visits[0]
 

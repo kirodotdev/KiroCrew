@@ -8791,8 +8791,7 @@ Electron turn the app into an accessory, which takes its tile out of the Dock an
 an active app hand activation to the next one, so a panel summoned from the main window
 would lose the keys. The panel passes `skipTransformProcessType`, so the process type
 never changes; the `type: "panel"` style alone keeps it over full-screen apps. The
-desktop window host's overlays and panels still make the call without it and put the
-app back in the Dock right after (`keep-in-dock.js`).
+desktop window host's overlays and anchored panels pass it too (app-kit-platform.md §35).
 The colors are the theme's tokens in light and dark,
 and a theme or mode picked in the main window repaints the panel at once (themes.md,
 *The desktop agent's panel follows the main window's pick*); the poses are `GhostPoses`. Every send receipt status has its own ruling, an

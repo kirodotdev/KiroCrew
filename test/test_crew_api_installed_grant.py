@@ -432,15 +432,19 @@ async def test_the_exchange_gives_a_crew_api_token_only_for_the_crew_api_audienc
         b"audience=crew-api",
         b'{"audience": "crew-api"',
         b'{"audience": "crew-api", "pad": "' + b"x" * 2048 + b'"}',
+        b"\xff\xfe",
+        b'{"scope": "x"}',
+        b"[" * 1000,
     ],
 )
-async def test_an_unknown_or_malformed_body_is_400_with_no_token_of_either_kind(
+async def test_a_body_that_does_not_ask_for_the_crew_api_gets_the_app_kit_token_as_before(
     exchange, store, raw
 ):
+    """Only ``{"audience": "crew-api"}`` changes the exchange: an App that sends anything
+    else gets what it got before the preview existed, and never a Crew API token."""
     _on(store, "responses:write")
     status, body = await _post(exchange, raw=raw)
-    assert status == 400 and body["code"] == "invalid_request"
-    assert "token" not in body and "access_token" not in body
+    assert status == 200 and set(body) == {"token", "expires_in"}
 
 
 @pytest.mark.asyncio
@@ -637,9 +641,37 @@ async def test_the_app_kit_recheck_after_the_body_runs_off_the_loop(exchange, st
 
     monkeypatch.setattr(app_crew_api_token, "still_this_install", recheck)
     _on(store, "responses:write")
-    status, answer = await _post(exchange)
+    status, answer = await _post(exchange, {})
     assert status == 200 and set(answer) == {"token", "expires_in"}
     assert on_loop == [False]
+
+
+@pytest.mark.asyncio
+async def test_with_the_preview_on_a_request_with_no_body_reads_nothing_and_is_rechecked(
+    exchange, store, monkeypatch
+):
+    """What every App Kit client sends: no body. Nothing is read, and the install it
+    proved is still checked before the App Kit token is minted."""
+    from kiro_crew.dashboard import app_crew_api_token
+
+    async def untouched(*_args, **_kwargs):
+        raise AssertionError("the exchange read the body of a request that has none")
+
+    rechecked: list[str] = []
+
+    def recheck(name, presented_install):
+        rechecked.append(name)
+        return True
+
+    monkeypatch.setattr(app_crew_api_token, "requested_audience", untouched)
+    monkeypatch.setattr(app_crew_api_token, "still_this_install", recheck)
+    _on(store, "responses:write")
+    status, answer = await _post(exchange)
+    assert status == 200 and set(answer) == {"token", "expires_in"}
+    assert rechecked == [APP]
+    monkeypatch.setattr(app_crew_api_token, "still_this_install", lambda *_a: False)
+    status, answer = await _post(exchange)
+    assert (status, answer["code"]) == (403, "invalid_secret")
 
 
 @pytest.mark.asyncio
@@ -662,10 +694,11 @@ async def test_with_the_preview_off_the_exchange_reads_no_body_and_serves_the_ol
 class TestWithThePreviewOff:
     """The real App lifecycle, with the preview read from the config as the gateway does.
 
-    Off is the default: an App that declares ``permissions.crewApi`` is installed,
-    enabled, disabled, enabled again and removed with the same results as one that does
-    not, and no Crew API grant is ever written. Turned on, the same steps make, pause,
-    resume and revoke its grant; turned off again, the App works as before.
+    On is the default, and an App that does not
+    declare ``permissions.crewApi`` runs exactly as it does with the switch off: the
+    same results and no Crew API grant. Turned off by the owner, an App that declares it
+    runs as one that does not. Turned on, the same steps make, pause, resume and revoke
+    its grant; turned off again, the App works as before.
     """
 
     reads_the_real_preview = True
@@ -704,11 +737,53 @@ class TestWithThePreviewOff:
         steps = [enable_app(name), disable_app(name), enable_app(name), uninstall_app(name)]
         return [json.loads(json.dumps(r.to_dict()).replace(name, "<app>")) for r in steps]
 
-    def test_off_by_default_an_app_that_declares_crew_api_runs_as_one_that_does_not(
+    @staticmethod
+    def _switch(app_home, on: bool) -> None:
+        """Save the owner's own value of the switch, as the Feature previews page does."""
+        path = app_home / "config.json"
+        saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        dashboard = saved.setdefault("dashboard", {})
+        dashboard.setdefault("feature_previews", {})["installed_app_crew_api"] = on
+        path.write_text(json.dumps(saved), encoding="utf-8")
+
+    def test_on_by_default_an_app_without_crew_api_runs_as_with_the_switch_off(
         self, tmp_path, app_home
     ):
         from kiro_crew.apps.manager import install_app
 
+        saved = json.loads((app_home / "config.json").read_text(encoding="utf-8"))
+        assert "installed_app_crew_api" not in saved.get("dashboard", {}).get(
+            "feature_previews", {}
+        )
+        assert edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) is True
+        plain, _ = self._sources(tmp_path)
+        assert install_app(plain).ok
+        on_steps = self._run("plain-app")
+        assert all(step["ok"] for step in on_steps)
+        assert self._grants(app_home) == {}
+        self._switch(app_home, False)
+        assert edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) is False
+        assert install_app(plain).ok
+        assert self._run("plain-app") == on_steps
+        assert self._grants(app_home) == {}
+
+    def test_on_by_default_only_an_app_that_declares_crew_api_gets_a_grant(
+        self, tmp_path, app_home
+    ):
+        from kiro_crew.apps.manager import enable_app, install_app
+
+        plain, crew = self._sources(tmp_path)
+        assert install_app(plain).ok and install_app(crew).ok
+        assert enable_app("plain-app").ok and enable_app("crew-app").ok
+        (grant,) = self._grants(app_home).values()
+        assert (grant["app"], grant["kind"], grant["status"]) == ("crew-app", "installed", "active")
+
+    def test_turned_off_an_app_that_declares_crew_api_runs_as_one_that_does_not(
+        self, tmp_path, app_home
+    ):
+        from kiro_crew.apps.manager import install_app
+
+        self._switch(app_home, False)
         plain, crew = self._sources(tmp_path)
         assert install_app(plain).ok and install_app(crew).ok
         plain_steps, crew_steps = self._run("plain-app"), self._run("crew-app")

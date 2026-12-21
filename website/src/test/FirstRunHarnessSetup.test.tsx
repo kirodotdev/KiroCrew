@@ -165,6 +165,18 @@ describe('FirstRunHarnessSetup', () => {
     expect(await screen.findByTestId('harness-setup-recheck-error', {}, WAIT)).toBeInTheDocument()
   })
 
+  it('says the check ran when Check again still finds the harness missing', async () => {
+    const missing = probe({ ...strands, installed: 'missing' })
+    backends(missing)
+    vi.mocked(api.acpBackendRecheck).mockResolvedValue({ backend: missing })
+    renderStep({ installed: false })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    fireEvent.click(await screen.findByTestId('harness-setup-check-again', {}, WAIT))
+    expect(await screen.findByTestId('agent-recheck-still-missing', {}, WAIT)).toHaveTextContent(/^Checked: Strands.* is not ready to use on the gateway host\.$/)
+    expect(screen.queryByTestId('harness-setup-recheck-error')).toBeNull()
+  })
+
   it('saves another harness as itself and says what sign-in is left', async () => {
     const { onDone } = renderStep({ installed: true, authenticated: true })
     fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))

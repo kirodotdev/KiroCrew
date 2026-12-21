@@ -388,6 +388,7 @@ def _keep_last_valid(
         _read_degraded_sections=cfg._read_degraded_sections,
         _base_unreadable=cfg._base_unreadable,
         _overlay_unreadable=cfg._overlay_unreadable,
+        _config_layer_unread=cfg._config_layer_unread,
     )
 
 
@@ -877,6 +878,8 @@ class ConfigWatch:
                 logger.exception("config watch cycle failed")
 
     async def _cycle(self) -> ConfigChange | None:
+        from kiro_crew.config import unstatable
+
         if self._cycle_lock is None:
             # Not started: a direct refresh_now() from a test or a CLI path.
             self._cycle_lock = asyncio.Lock()
@@ -887,8 +890,10 @@ class ConfigWatch:
                 return None
             force, self._force = self._force, False
             hold_gen = self._hold_gen
-            fingerprint = await asyncio.to_thread(self._current_fingerprint)
-            env_fingerprint = await asyncio.to_thread(self._current_env_fingerprint)
+            fingerprint = await asyncio.to_thread(unstatable.polled, self._current_fingerprint)
+            env_fingerprint = await asyncio.to_thread(
+                unstatable.polled, self._current_env_fingerprint
+            )
             config_changed = force or fingerprint != self._fingerprint
             env_changed = force or env_fingerprint != self._env_fingerprint
             if not config_changed and not env_changed:
@@ -950,6 +955,12 @@ class ConfigWatch:
             try:
                 cfg, doc, found = await asyncio.to_thread(self._load_with_doc)
             except Exception as e:  # noqa: BLE001 - keep the previous snapshot
+                if self._cfg is not None:
+                    # Default-on previews must stay off when the owner's saved value is unread.
+                    self._cfg = replace(self._cfg, _config_layer_unread=True)
+                    self._doc = watch_document(self._cfg)
+                # A forced cycle has an unchanged fingerprint; retry on the next tick.
+                self._force = True
                 self.last_error = f"{type(e).__name__}: {e}"
                 logger.warning("config reload failed; keeping previous snapshot: %s", e)
                 return None

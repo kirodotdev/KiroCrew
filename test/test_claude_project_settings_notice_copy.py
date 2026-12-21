@@ -51,7 +51,7 @@ def _no_turn_on(row: str) -> None:
     assert "Turn on loads" not in row and "Turn off" not in row
 
 
-def test_the_turn_on_row_says_this_folder_only_and_turn_off_undoes_it(tmp_path, monkeypatch):
+def test_the_turn_on_row_names_its_worktree_scope_and_turn_off_undoes_it(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     _settings(repo, json.dumps(_PLANTED))
 
@@ -59,7 +59,11 @@ def test_the_turn_on_row_says_this_folder_only_and_turn_off_undoes_it(tmp_path, 
 
     assert kwargs["meta"]["project_hooks"] == "off"
     assert "Open Show commands to read them first." in args[3]
-    assert "for this folder only. After you turn them on, Turn off undoes it." in args[3]
+    assert "for this folder only" not in args[3]
+    assert (
+        "next session, in this folder and in other worktrees of this repository with the "
+        "same files. After you turn them on, Turn off undoes it."
+    ) in args[3]
 
 
 def test_a_too_many_rows_row_names_no_show_commands_or_turn_on(tmp_path, monkeypatch):

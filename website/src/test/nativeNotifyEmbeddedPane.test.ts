@@ -154,7 +154,7 @@ describe('embedded instance pane relays native notifications to the parent', () 
     const notes = relayed()
     expect(notes).toHaveLength(1)
     expect(notes[0]).toEqual({
-      type: 'mc-native-notify', v: 1, title: 'Deploy notes', body: 'Response ready', tag: 'kirocrew-chat-done:slot-bg', silent: false,
+      type: 'mc-native-notify', v: 1, title: 'Deploy notes', body: 'Response ready', tag: 'kirocrew-chat-done:slot-bg', silent: true,
     })
   })
 
