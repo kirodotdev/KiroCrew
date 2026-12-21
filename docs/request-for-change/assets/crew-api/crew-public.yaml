@@ -5156,6 +5156,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -5204,6 +5206,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -5266,6 +5270,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -5331,6 +5337,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -5418,6 +5426,8 @@ paths:
           $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
         '404':
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -5651,6 +5661,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -5707,6 +5719,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -5762,6 +5776,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -5831,6 +5847,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':

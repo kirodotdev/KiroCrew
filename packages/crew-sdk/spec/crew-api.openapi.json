@@ -9312,6 +9312,9 @@
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
           },
@@ -9389,6 +9392,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
           },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
@@ -9499,6 +9505,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
           },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
@@ -9636,6 +9645,9 @@
           "404": {
             "$ref": "#/components/responses/NotFoundNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
           },
@@ -9718,6 +9730,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
           },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
@@ -9805,6 +9820,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
           },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
@@ -9902,6 +9920,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
           },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
@@ -10006,6 +10027,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
           },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"
@@ -10414,6 +10438,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
           },
           "500": {
             "$ref": "#/components/responses/InternalErrorNoQuota"

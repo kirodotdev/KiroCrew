@@ -3460,6 +3460,10 @@ export type CreateBotMessagingChannelErrors = {
      */
     409: Error;
     /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
     500: Error;
@@ -3520,6 +3524,10 @@ export type ListBotMessagingConversationsErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -3591,6 +3599,10 @@ export type UpdateBotMessagingListenModeErrors = {
      */
     409: Error;
     /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
     500: Error;
@@ -3660,6 +3672,10 @@ export type CreateBotMessagingExternalMessageErrors = {
      * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
      */
     404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -3737,6 +3753,10 @@ export type DeleteBotMessagingMemberErrors = {
      */
     409: Error;
     /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
     500: Error;
@@ -3804,6 +3824,10 @@ export type CreateBotMessagingMemberErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -3874,6 +3898,10 @@ export type ListBotMessagingMessagesErrors = {
      */
     409: Error;
     /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
     500: Error;
@@ -3939,6 +3967,10 @@ export type CreateBotMessagingMessageErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
@@ -4274,6 +4306,10 @@ export type ListBotMessagingUsersErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */

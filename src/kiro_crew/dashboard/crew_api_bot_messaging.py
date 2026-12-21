@@ -531,7 +531,9 @@ async def _remove_member(request: web.Request) -> web.Response:
     try:
         await _call("remove_member", {**args, **(app.scope(_owner()) if app else {})})
     except _Refused as refused:
-        if refused.status != 404:
+        # Out already is done; any other refusal (an app's channel out of its scope,
+        # asked in the removal's own transaction) is the caller's answer.
+        if refused.status != 404 or "is not a member" not in str(refused):
             raise
     # The Bot's tools follow its channels: out of the last one, it holds them no more.
     await _refresh_after_membership("remove")

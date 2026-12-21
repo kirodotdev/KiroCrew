@@ -281,6 +281,29 @@ async def test_an_app_adds_and_removes_only_its_own_bots(client: Any) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_removal_the_server_refuses_for_scope_is_not_a_success(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.channel_host.mcp_http import ChannelServerError
+
+    answer = {"text": "no channel room"}
+
+    async def refuse(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        if tool == "remove_member":
+            raise ChannelServerError(answer["text"])
+        return await _Chat.call(client.chat, tool, args)
+
+    # The gateway's own check passed; the server's, in the removal's transaction, did not.
+    monkeypatch.setattr(client.chat, "call", refuse)
+    r = await client.delete(f"{BASE}/conversations/room/members/momo")
+    assert await _code(r) == (404, "not_found")
+    # A member already out is done, as before.
+    answer["text"] = "momo is not a member of room"
+    r = await client.delete(f"{BASE}/conversations/room/members/momo")
+    assert r.status == 204
+
+
+@pytest.mark.asyncio
 async def test_a_grant_that_is_no_install_is_refused(client: Any) -> None:
     client.who["credential"] = _credential(kind=KIND_LOCAL, app="")
     r = await client.get(f"{BASE}/conversations")
