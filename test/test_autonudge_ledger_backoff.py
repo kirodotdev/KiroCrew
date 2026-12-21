@@ -50,7 +50,7 @@ def _nosleep(monkeypatch):
     async def _noop(_secs):
         return None
 
-    monkeypatch.setattr(_an.asyncio, "sleep", _noop)
+    monkeypatch.setattr(_an.asyncio, "sleep", _noop)  # flake-ok: no wall clock is read
 
 
 # -- A work-ledger patrol whose board has open items backs off instead -------------
