@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
+import shutil
 import stat
 import sys
+import tempfile
+from pathlib import Path
+from typing import Any
 
-from kiro_crew.gateway_lock import GatewayLock
-from kiro_crew.memory_cloud_sync import cloud, instance, records, restore_live, service
+from kiro_crew.memory_cloud_sync import (
+    cloud,
+    instance,
+    launch_empty,
+    launch_sources,
+    records,
+    restore,
+)
 from kiro_crew.platform import boot_platform
 
 
@@ -30,50 +42,132 @@ def _selection() -> tuple[str, str]:
     return source, owner
 
 
-async def _stage(source: str, owner: str) -> str:
-    # GatewayLock excludes boot and its migration worker for this whole import.
-    reason = restore_live.availability(False, audit_tool=restore_live.AUDIT_LOAD)
-    if reason:
-        raise restore_live.LoadRefused(reason)
-    generation, remote = await restore_live._pinned_login(restore_live.AUDIT_LOAD)
+def _discard(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _install_stores(home: Path, restored: Path) -> None:
+    for suffix in ("-wal", "-shm", "-journal"):
+        (home / ("memory.db" + suffix)).unlink(missing_ok=True)
+    (restored / "memory.db").replace(home / "memory.db")
+    for leaf in ("workspace/memory", "memory_stores"):
+        _discard(home / leaf)
+        if (restored / leaf).exists():
+            (restored / leaf).rename(home / leaf)
+
+
+def _clear_indexes(home: Path) -> None:
+    from kiro_crew.memory_graph_files import is_graph_layout_file
+
+    for leaf in ("memory_index.db", "workspace/memory_index.db"):
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            (home / (leaf + suffix)).unlink(missing_ok=True)
+    for leaf in ("memory.faiss", "memory.ids.json", "memory.db.index", "backups"):
+        _discard(home / leaf)
+    for path in home.iterdir():
+        if is_graph_layout_file((path.name,)):
+            _discard(path)
+
+
+def _replace_sync(home: Path, restored: Path) -> None:
+    _discard(home / "memory_cloud_sync")
+    (restored / "memory_cloud_sync").rename(home / "memory_cloud_sync")
+
+
+def _write_config(home: Path, base: dict, roster: dict) -> None:
+    from kiro_crew.atomic_write import atomic_write_at
+    from kiro_crew.config import loosening_provenance as lp
+
+    agents = dict(base.get("agents", {}))
+    for key, value in roster["agents"].items():
+        agents[key] = {**agents.get(key, {}), **value}
+    merged = {
+        **base,
+        **roster,
+        "agents": agents,
+        "memory_stores": {**base.get("memory_stores", {}), **roster["memory_stores"]},
+    }
+    text = json.dumps(merged, indent=2) + "\n"
+    with launch_empty._directory(home) as fd:
+        with lp.endorsing_at(fd, lp.LEAF_CONFIG, text):
+            atomic_write_at(fd, lp.LEAF_CONFIG, text, fsync=True, mode=0o600)
+        if (
+            lp.endorsed_copy_at(fd, lp.LEAF_CONFIG) != text.encode()
+            or (home / lp.LEAF_CONFIG).read_bytes() != text.encode()
+        ):
+            raise ValueError("Roster write unconfirmed")
+
+
+def _digest(path: Path) -> bytes:
+    with path.open("rb") as data:
+        return hashlib.file_digest(data, "sha256").digest()
+
+
+def _publish(home: Path, restored: Path, base: dict, receipt: dict) -> None:
+    from kiro_crew.atomic_write import atomic_write
+
+    roster = json.loads((restored / "config.json").read_bytes())
+    checks = {
+        p.relative_to(restored): _digest(p)
+        for leaf in ("memory.db", "workspace", "memory_stores", "memory_cloud_sync")
+        for root in [restored / leaf]
+        for p in ([root] if root.is_file() else root.rglob("*"))
+        if p.is_file()
+    }
+    _install_stores(home, restored)
+    _clear_indexes(home)
+    _replace_sync(home, restored)
+    _write_config(home, base, roster)
+    path = home / "memory_cloud_sync" / launch_empty.RECEIPT
+    atomic_write(path, json.dumps(receipt), restrict_to_owner=True)
+    if json.loads(path.read_bytes()) != receipt or any(
+        _digest(home / rel) != expected for rel, expected in checks.items()
+    ):
+        raise ValueError("Import unconfirmed")
+
+
+async def _stage(home: Path, source: str, owner: str, config: Any) -> None:
+    audit = "memory_cloud_restore_launch"
+    if launch_sources._account_refusal(audit):
+        raise ValueError("Import not permitted")
+    generation, remote = await launch_sources._pinned_login(audit)
     if await remote.registered_owner(source) != owner:
         raise cloud.CloudError("Restore", cloud.KIND_ACCOUNT_UNVERIFIED)
+    with tempfile.TemporaryDirectory(dir=home.parent, prefix=".crew-import-") as directory:
+        scratch = Path(directory)
+        base = launch_empty.inspect(home, config, scratch)
+        restored = scratch / "restored"
+        count = await restore._install(remote, source, restored)
+        own = instance.recorded(restored / "memory_cloud_sync")
+        if own is None or (own.source_id, own.owner_binding) != (source, owner):
+            raise ValueError("Snapshot owner changed")
+        receipt = dict(source_id=source, owner=owner, destination=own.id, count=count)
 
-    # The gateway's first scheduled upload may not have registered this fresh
-    # home yet. Run only registration, never a memory sync or upload pass.
-    own = instance.recorded(service._dir())
-    if own is None or own.first_sign_in:
-        session = await cloud.UploadSession.from_login()
-        restore_live._as_owner(lambda: None, generation)
-        own = instance.load_or_create(
-            service._dir(), credential_pin=session.credential_pin, sign_in=generation
-        )
-        if own.id == source or own.source_id:
-            raise ValueError
-        registry = cloud.CloudMemory(records.INSTANCES_NAMESPACE, session.call)
-        await service._verify_registration(own, generation, session, registry, {}, initial=True)
-    own = restore_live._registered(source)
-    if own.owner_binding != owner or await remote.registered_owner(own.id) != owner:
-        raise cloud.CloudError("Restore", cloud.KIND_ACCOUNT_UNVERIFIED)
-    await restore_live._staged(source, own, generation, remote)
-    return own.id
+        def publish() -> None:
+            if launch_sources._account_refusal(audit):
+                raise ValueError("Import not permitted")
+            _publish(home, restored, base, receipt)
+
+        launch_sources._as_owner(publish, generation)
 
 
 def _import(source: str, owner: str) -> None:
-    boot_platform(restore_live._load_config())
-    with GatewayLock(service._dir().parent) as lock:
-        destination = asyncio.run(_stage(source, owner))
-        restore_live.activate_pending(lock)
-        # activate_pending records many refusals instead of raising. Only the
-        # fsynced active generation, bound to this exact registration, is success.
-        receipt = restore_live.read_record()
-        if (
-            receipt.get("state"),
-            receipt.get("source_id"),
-            receipt.get("owner"),
-            receipt.get("destination"),
-        ) != (restore_live.STATE_LOADED, source, owner, destination):
-            raise ValueError
+    from kiro_crew import platform_compat
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.paths import peek_data_home
+
+    home = peek_data_home()
+    # The POSIX gateway holds this directory inode locked for its lifetime.
+    # Fail closed on unsupported filesystems; don't stamp gateway.lock on refusal.
+    with launch_empty._directory(home) as fd:
+        if not platform_compat.try_acquire_lock_or_raise(fd, exclusive=True):
+            raise ValueError("Gateway running")
+        config = KiroCrewConfig.load()
+        boot_platform(config)
+        asyncio.run(_stage(home, source, owner, config))
 
 
 if __name__ == "__main__":
