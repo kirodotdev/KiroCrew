@@ -1042,10 +1042,11 @@ class CardStore:
         code = f"http_{status}"
         message = f"the request failed ({status})"
         if isinstance(body, dict):
+            # A route's text can carry a file's own characters; the store is UTF-8.
             if isinstance(body.get("code"), str):
-                code = body["code"][:64]
+                code = body["code"][:64].encode("utf-8", "replace").decode("utf-8")
             if isinstance(body.get("error"), str):
-                message = body["error"][:_MESSAGE_MAX]
+                message = body["error"][:_MESSAGE_MAX].encode("utf-8", "replace").decode("utf-8")
         self._fail_now(rec, op, index, code, message)
 
     def _fail_now(

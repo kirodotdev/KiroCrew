@@ -38,6 +38,10 @@ def _theme_text(params: dict[str, Any], key: str, *, max_len: int) -> str:
         raise _fail("invalid_param", f"'{key}' must be at most {max_len} characters")
     if any(ord(ch) < 0x20 for ch in value):
         raise _fail("invalid_param", f"'{key}' has control characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _fail("invalid_param", f"'{key}' has characters that are not valid UTF-8") from None
     return value
 
 

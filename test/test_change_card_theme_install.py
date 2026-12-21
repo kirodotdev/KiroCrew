@@ -56,6 +56,7 @@ def _context(**extra: Any) -> dict[str, Any]:
         ({"source": {"type": "local"}}, "invalid_param"),
         ({"source": {"type": "local", "path": ""}}, "invalid_param"),
         ({"source": {"type": "local", "path": "/tmp/x", "extra": 1}}, "unknown_param"),
+        ({"source": {"type": "local", "path": "/tmp/x\udcff"}}, "invalid_param"),
     ],
 )
 def test_bad_params_are_refused(params, code):
@@ -157,6 +158,28 @@ def test_preview_refuses_manifest_text_that_is_not_utf8(tmp_path, monkeypatch, f
     _edit_manifest(pack, **{field: "Pack \ud800"})
 
     assert "error" in theme_handlers.preview_theme_install(_source(pack))
+
+
+def test_a_press_failure_whose_text_is_not_utf8_is_still_recorded(tmp_path):
+    # A validator message can carry a file's own text, such as a variables key.
+    store = CardStore(tmp_path / "change_cards.json")
+    params = catalog.validate_params(KIND, {"source": _source(Path("/packs/lcars"))})
+    rec = store.propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind=KIND,
+        params=params,
+        reason="install the pack",
+        preview=catalog.build_preview(KIND, params, {}, _context()),
+        before={},
+        context=_context(),
+    )
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    body = {"error": "'dark' key 'x\ud800' is not allowed", "code": "invalid\ud800"}
+    store.record_failure(rec, op="apply", index=0, status=400, body=body)
+
+    asyncio.run(store.flush(strict=True))
+    assert rec["status"] == "failed"
 
 
 def test_refused_proposal_returns_fixed_text_not_manifest_content(monkeypatch):
