@@ -9829,15 +9829,18 @@ Three rules survive beside it, for the cases the shape permits: `..` anywhere, a
 trailing dot, and a reserved device stem. The cost is real and accepted -- a
 repository carrying `my file.md` is refused rather than imported -- and it buys the
 property that an import lands complete or names the file it cannot take.
-`TestWriterCompatibility` pins both directions. A `skillsh` bundle is not held to that
-allowlist, so a name with a space or a letter outside ASCII installs as before; on Windows
-alone the provider refuses the bundle before anything is written, naming the file, when
-`_windows_name_problem` finds a reserved or control character, a trailing dot or space, a
-device name, two file paths that are one name when case is ignored, or one name needed as both
-a file and a folder. It is stricter than Windows in places, such as DEL, C1 control characters
-and `ß` beside `ss`, and no rule is looser than the same rule in the code base's other Windows
-name checks, though a repeated file, and two spellings of a top-level `SKILL.md` or
-`AGENTS.md`, pass. A refusal reaches the user: a provider that
+`TestWriterCompatibility` pins both directions. A `skillsh` bundle is not held to that allowlist,
+so a name with a space or a letter outside ASCII installs as before; on Windows alone the provider
+refuses the bundle before anything is written, naming the file, when `_windows_name_problem` finds
+a reserved or control character, a trailing dot or space, a device name, two file paths that are
+one name when case is ignored, or one name needed as both a file and a folder. It is stricter than
+Windows in places, such as DEL, C1 control characters and `ß` beside `ss`, and no rule is looser
+than the same rule in the code base's other Windows name checks, though a repeated file, and two
+spellings of a top-level `SKILL.md` or `AGENTS.md`, pass. On every system an entry that opens a
+file an earlier entry wrote, such as an NTFS short name (`LONGFI~1.MD`) or a case the disk
+ignores, fails the install with 500 `bundle_write_failed` naming the file, and the previous
+install stays, unless a top-level `SKILL.md` or `AGENTS.md` lands on an earlier spelling of its
+own name, and its spellings keep one text. A refusal reaches the user: a provider that
 cannot answer raises `SkillProviderError(code, message)` (`skill_providers/base.py`), while
 `search() -> []` keeps meaning "looked, nothing matched" and `fetch_skill_bundle() -> None`
 "nothing to fetch". The codes (`rate_limited`, `not_found`, `refused`, `unavailable`) are for

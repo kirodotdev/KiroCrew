@@ -1,17 +1,21 @@
 """On Windows a skills.sh bundle holding a file name Windows cannot hold is refused,
 naming the file, before anything is written; control characters are refused too, and
 names are compared a little more strictly than Windows does. Every other name, and
-every name on any other system, comes back as the provider returns it elsewhere."""
+every name on any other system, comes back as the provider returns it elsewhere. On any
+system an install stops, naming the file, at a name that opens a file it already wrote,
+unless a top-level SKILL.md or AGENTS.md lands on an earlier spelling of its own name."""
 
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from threading import get_ident
+from types import SimpleNamespace
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from test_skill_discover import fake_home  # noqa: F401 -- requested by name
-from test_skill_discover import _make_app, _state_with_skills_loader
+from test_skill_discover import _download, _make_app, _skillsh_serving, _state_with_skills_loader
 
 from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers import discover as discover_mod
@@ -25,18 +29,9 @@ def _bundle(*paths: str) -> list[tuple[str, str]]:
     return [_SKILL, *((path, f"body of {path}\n") for path in paths)]
 
 
-def _payload(files: list[tuple[str, str]]) -> dict:
-    return {"files": [{"path": path, "contents": body} for path, body in files]}
-
-
-def _serve(monkeypatch, files: list[tuple[str, str]]) -> None:
-    payload = _payload(files)
-    monkeypatch.setattr(skillsh, "_sync_fetch_json", lambda url, *, bundle=False: payload)
-
-
 async def _fetch(monkeypatch, files: list[tuple[str, str]]) -> list[tuple[str, str]] | None:
-    _serve(monkeypatch, files)
-    return await skillsh.SkillsShProvider().fetch_skill_bundle("acme/repo/demo")
+    provider, _ = _skillsh_serving(monkeypatch, _download(files))
+    return await provider.fetch_skill_bundle("acme/repo/demo")
 
 
 async def _refusal(monkeypatch, files: list[tuple[str, str]]) -> str:
@@ -118,19 +113,16 @@ def on_windows(monkeypatch):
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
 
 
-@pytest.fixture
-def not_on_windows(monkeypatch):
-    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
-
-
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("on_windows")
 class TestOnWindows:
     @pytest.mark.parametrize("names,shown", _UNHOLDABLE)
     async def test_an_unholdable_name_refuses_the_bundle(self, monkeypatch, names, shown):
         message = await _refusal(monkeypatch, _bundle(*names))
-        assert message.startswith("Can't install this skill on Windows: ")
-        assert shown in message
+        assert message.startswith("Can't install this skill on Windows: ") and shown in message
+        # Elsewhere the same bundle comes back as sent.
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        assert await _fetch(monkeypatch, _bundle(*names)) == _bundle(*names)
 
     @pytest.mark.parametrize("names", _HOLDABLE)
     async def test_a_holdable_name_comes_back_as_it_does_elsewhere(self, monkeypatch, names):
@@ -162,20 +154,16 @@ class TestOnWindows:
         message = await _refusal(monkeypatch, _bundle(f"{folder}/Notes.md", f"{folder}/notes.md"))
         assert "/notes.md' and '" in message
         assert message.endswith("/Notes.md' are one name when case is ignored.")
-
-    async def test_a_refusal_shows_two_paths_that_differ_in_a_middle_folder(self, monkeypatch):
-        names = [f"{'a' * 30}/{folder}/{'b' * 30}.md" for folder in ("Rules", "rules")]
+        # And where they differ in a middle folder.
+        names = [f"{'a' * 30}/{case}/{'b' * 30}.md" for case in ("Rules", "rules")]
         message = await _refusal(monkeypatch, _bundle(*names))
-        assert "/Rules/" in message
-        assert "/rules/" in message
+        assert "/Rules/" in message and "/rules/" in message
 
     async def test_a_path_twice_as_deep_costs_about_twice_the_work(self, monkeypatch):
         # Work is the characters folded; a walk that folds every whole prefix
         # does four times the work at twice the depth.
-        folded: list[int] = []
-        fold = skillsh._fold
+        folded, work, fold = [], [], skillsh._fold
         monkeypatch.setattr(skillsh, "_fold", lambda name: folded.append(len(name)) or fold(name))
-        work = []
         for depth in (2_000, 4_000):
             path = "a/" * (depth - 1) + "b.md"
             assert await _fetch(monkeypatch, _bundle(path)) == _bundle(path)
@@ -200,31 +188,63 @@ def test_a_long_name_is_cut_between_characters_never_inside_an_escape(name):
     assert shown.count("\\") == shown.count("\\x07") == shown.count("x07")
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("not_on_windows")
-class TestElsewhere:
-    @pytest.mark.parametrize("names,shown", _UNHOLDABLE)
-    async def test_every_name_comes_back_as_sent(self, monkeypatch, names, shown):
-        assert await _fetch(monkeypatch, _bundle(*names)) == _bundle(*names)
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("on_windows")
-async def test_install_on_windows_refuses_before_writing(fake_home, monkeypatch):  # noqa: F811
+async def _install(home: Path, monkeypatch, files: list[tuple[str, str]]):
     monkeypatch.setattr(discover_mod, "_registry", discover_mod._registry)
-    state, skills_dir = _state_with_skills_loader(fake_home)
-    client = TestClient(TestServer(_make_app(state, skillsh.SkillsShProvider())))
-    _serve(monkeypatch, _bundle("rules/a.md", "notes:v2.md"))
-    await client.start_server()
-    try:
-        resp = await client.post(
-            "/api/skills/-/discover/install",
-            json={"provider": "skillsh", "skill_id": "acme/repo/demo"},
-        )
-        body = await resp.json()
-    finally:
-        await client.close()
-    assert resp.status == 502
-    assert body["code"] == "refused"
-    assert "'notes:v2.md'" in body["error"]
-    assert not (skills_dir / "skillsh").exists()
+    state, skills_dir = _state_with_skills_loader(home)
+    provider, _ = _skillsh_serving(monkeypatch, _download(files))
+    async with TestClient(TestServer(_make_app(state, provider))) as client:
+        body = {"provider": "skillsh", "skill_id": "acme/repo/demo"}
+        resp = await client.post("/api/skills/-/discover/install", json=body)
+        return resp.status, await resp.json(), skills_dir
+
+
+def _disk_opens(monkeypatch, name: str, *aliases: str, windows: bool = False) -> None:
+    # Each alias opens the file it stands for; only the provider's Windows check sees the flag.
+    monkeypatch.setattr(skillsh, "platform_compat", SimpleNamespace(IS_WINDOWS=windows))
+
+    def alias_open(path, *args, _open=Path.open, **kwargs):
+        return _open(path.with_name(name) if path.name in aliases else path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", alias_open)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_home")
+class TestInstall:
+    @pytest.mark.usefixtures("on_windows")
+    async def test_on_windows_it_refuses_before_writing(self, tmp_path, monkeypatch):
+        files = _bundle("rules/a.md", "notes:v2.md")
+        status, body, skills_dir = await _install(tmp_path, monkeypatch, files)
+        assert (status, body["code"]) == (502, "refused")
+        assert "'notes:v2.md'" in body["error"]
+        assert not (skills_dir / "skillsh").exists()
+
+    @pytest.mark.parametrize(
+        "name, alias", [("LongFileName.md", "LONGFI~1.MD"), ("Notes.md", "notes.md")]
+    )
+    async def test_it_stops_at_a_name_for_a_written_file(self, tmp_path, monkeypatch, name, alias):
+        # An NTFS short name, which no name check predicts, or a case the disk ignores, which
+        # the Windows check refuses first. Written over, that file's text is kept nowhere else.
+        _disk_opens(monkeypatch, name, alias)
+        status, body, skills_dir = await _install(tmp_path, monkeypatch, _bundle(name, alias))
+        assert (status, body.get("code")) == (500, "bundle_write_failed"), body
+        assert f"({alias}): an earlier entry of the bundle is at this path" in body["error"]
+        assert not [path for path in skills_dir.rglob("*") if path.is_file()]
+
+    @pytest.mark.parametrize("windows", [False, True])
+    @pytest.mark.parametrize(
+        "lead, one, two",
+        [
+            ([], "skill.md", "SKILL.md"),
+            ([], "agents.md", "AGENTS.md"),
+            ([], "Skill.md", "ſkill.md"),
+            ([_SKILL], "AGENTS.md", "agents.md"),
+        ],
+    )
+    async def test_a_later_spelling_lands(self, tmp_path, monkeypatch, lead, one, two, windows):
+        # On a disk that ignores case, both spellings open the one instruction file.
+        _disk_opens(monkeypatch, two.upper().replace(".MD", ".md"), one, two, windows=windows)
+        files = [*lead, (one, "# other\n"), (two, _SKILL[1])]
+        status, body, skills_dir = await _install(tmp_path, monkeypatch, files)
+        assert (status, body.get("file_count")) == (200, len(files)), body
+        assert [p.read_text(encoding="utf-8") for p in skills_dir.rglob("SKILL.md")] == [_SKILL[1]]

@@ -817,6 +817,7 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
                         errno.EPERM, "the install path is outside the skills folder", key
                     ) from None
                 written = 0
+                landed: set[str] = set()  # top-level instruction file names written, casefolded
                 shown = (
                     next((c for n in ("SKILL.md", "AGENTS.md") for p, c in bundle if p == n), None)
                     if isinstance(provider, SkillsShProvider)
@@ -840,9 +841,23 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
                         logger.warning("Skipping symlink parent in bundle: %s", rel_path)
                         continue
                     file_path.parent.mkdir(parents=True, exist_ok=True)
+                    # Exclusive create: the stage starts empty, so a file already at this path
+                    # came from an earlier entry, maybe under another name (an NTFS short
+                    # name, a case the disk ignores), and writing over it would lose its text.
+                    # A top-level SKILL.md or AGENTS.md may still land on an earlier spelling of
+                    # its own name, whatever its text, so its spellings keep one text.
+                    name = file_path.name.casefold() if file_path.parent == stage else ""
+                    mode = "w" if name in landed else "x"
                     # newline="" disables platform newline translation so the
                     # installed bytes match the preview on every platform.
-                    file_path.write_text(file_content, encoding="utf-8", newline="")
+                    try:
+                        with file_path.open(mode, encoding="utf-8", newline="") as out:
+                            out.write(file_content)
+                    except FileExistsError:
+                        why = "an earlier entry of the bundle is at this path"
+                        raise FileExistsError(errno.EEXIST, why, rel_path) from None
+                    if name in ("skill.md", "agents.md"):
+                        landed.add(name)
                     written += 1
                 # A skills.sh download's SKILL.md gets the previewed SKILL.md, else AGENTS.md,
                 # text even if another case landed on it (macOS, Windows). Not counted again.
