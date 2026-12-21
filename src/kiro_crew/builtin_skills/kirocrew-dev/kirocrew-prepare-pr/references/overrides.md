@@ -43,6 +43,17 @@ same-head BLOCKs posted before the record as adjudicated: the only same-head exi
 better than a new head. **Report
 every override** (lane, span, SHA, reason) in the Phase 4 report.
 
+### A known owner decision: write it before the push
+
+When a lane will BLOCK on a decision the owner already made (local review found it, and the ruling is on record):
+
+1. Before the push, draft the disposition and the override text with `<new-head>` as a placeholder.
+2. Push.
+3. Read the new head with `git ls-remote origin <branch>` and put that SHA in the text.
+4. Wait for that lane to publish its verdict on the new head.
+5. If every BLOCK it raised is the decided one, post the disposition, then the override. A BLOCK the ruling does not cover gets its own triage first.
+6. Never post it before the lane publishes: the override clears the whole lane on that head, so a lane that sees it first skips its review and hides any other finding.
+
 ## Agent sign-off
 
 This section covers two records only: an override for a finding that condition 3
