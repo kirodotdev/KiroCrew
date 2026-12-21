@@ -9184,7 +9184,15 @@ found before that bound stay in scope, and a warning says so. It never re-resolv
 by name (a checkout spec shadowing a user-level name would set the scope of the
 user-level agent KAS runs) and never reads the session key's skill-scope pin
 (`skill_scope_pin.py`), which the gateway sets per turn after the session is
-built; an app-bound session's projected spec is already its registered file. It reads
+built; an app-bound session's projected spec is already its registered file. On
+Windows the walk that matches the globs (`kas_skill_scope._matches`) checks each
+link with the UNC gate and `hooks._screen_windows_links` before it lists or stats
+anything through it. A link that the check refuses, such as one to a network share,
+is left out with everything below it. The walk descends at most
+`kas_skill_scope._MAX_RECURSIVE_DEPTH` folders for all `**` parts of one glob
+together, and it lists at most `kas_skill_scope._MAX_SKILL_FILES` folders for one
+glob. A walk that stops at that bound leaves the read incomplete, and a warning
+names the glob. `session_extras` reads
 each matched skill's name through `hooks.safe_read_prefix` (frontmatter `name`
 as KAS reads it, else Crew's own reading of it, else its directory), and appends
 one rule to

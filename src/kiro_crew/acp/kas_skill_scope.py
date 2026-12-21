@@ -50,18 +50,20 @@ See ``docs/system-specs/modules/memory-skills-hooks.md`` (KAS skill scope).
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import functools
 import glob
 import hashlib
+import itertools
 import json
 import logging
 import os
 import stat
 import time
 import weakref
-from collections.abc import Callable, Collection, Generator
+from collections.abc import Callable, Collection, Generator, Iterator
 from contextvars import ContextVar
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, NamedTuple
 
 from kiro_crew.acp.kas_permissions import _MAX_PATTERN_LENGTH, _MAX_PATTERNS_PER_RULE
@@ -111,6 +113,181 @@ def _literal(name: str) -> bool:
     return len(name) <= _MAX_PATTERN_LENGTH and not (_PATTERN_CHARS & set(name))
 
 
+#: Whether :func:`_matches` screens each link it meets. True on Windows only, where a
+#: link can point at a network share and a stat through it opens an SMB connection.
+_SCREENS_WINDOWS_LINKS = os.name == "nt"
+
+#: How many folders deep all ``**`` parts of one pattern descend together on Windows.
+#: A link that the screen admits can lead back up its own tree, and the walk stops at
+#: this depth instead of looping.
+_MAX_RECURSIVE_DEPTH = 255
+
+
+class _WalkTooWide(Exception):
+    """Raised by the Windows walk of :func:`_matches` when the walk of one pattern
+    would list more than :data:`_MAX_SKILL_FILES` folders."""
+
+
+def _matches(pattern: str) -> Iterator[tuple[str, str]]:
+    """Each path that *pattern* matches, as ``glob.iglob(pattern, recursive=True)``
+    finds it, paired with the path to probe it by.
+
+    On POSIX the two are the same. On Windows the walk passes a symbolic link or a
+    junction only after :func:`_admitted` vets it, before anything is listed or stat-ed
+    through it. The path to probe names the vetted target, so no probe runs through
+    the link itself. A link that the check refuses is left out with everything below
+    it. Each match is still spelled through the link, as the pattern names it. The
+    walk lists at most :data:`_MAX_SKILL_FILES` folders and then raises
+    :class:`_WalkTooWide`. Links that lead back up a tree would otherwise make it list
+    the same folders many times. A final separator or ``.`` part matches as it does in glob.
+    """
+    if not _SCREENS_WINDOWS_LINKS:
+        return ((match, match) for match in glob.iglob(pattern, recursive=True))
+    matches, last = _screened_matches(pattern), os.path.basename(pattern)
+    if last == "." and not glob.has_magic(PurePath(pattern).name):
+        return ((m, p) for m, p in matches if os.path.lexists(os.path.join(p, os.curdir)))
+    return ((m, p) for m, p in matches if last not in ("", ".") or os.path.isdir(p))
+
+
+def _admitted(path: str) -> str | None:
+    """*path* as the Windows checks of ``hooks.screen_file_path`` admit it, with each
+    link on it replaced by the target that the checks vetted, or ``None``.
+
+    The checks run in the order that function runs them, without its sensitive-path
+    fence. The path must be one the OS can represent. An extended-length local
+    spelling (``\\\\?\\C:\\...``) is folded to its plain form. A network share outside
+    the folders this gateway writes to (``hooks.unc_probe_allowed``) is refused, as
+    spelled and again as an absolute path. The shared link screen
+    (``hooks._screen_windows_links``) then refuses a link whose target it refuses,
+    such as a share. The screen reads each link's own target and resolves nothing
+    through a link.
+    """
+    from kiro_crew import hooks
+
+    if not hooks._is_representable_path(path):
+        return None
+    folded = hooks._fold_extended_length_local(path)
+    if hooks.is_unc_shape(folded) and not hooks.unc_probe_allowed(folded):
+        return None
+    target = os.path.abspath(folded)
+    if hooks.is_unc_shape(target) and not hooks.unc_probe_allowed(target):
+        return None
+    return hooks._screen_windows_links(target)
+
+
+def _literal_count(pattern: PurePath) -> int:
+    """How many of the parts of *pattern* come before its first wildcard part.
+
+    The drive and root count as literal, as glob counts them. The ``?`` of an
+    extended-length drive (``\\\\?\\C:\\``) is therefore not a wildcard.
+    """
+    parts = pattern.parts
+    literal = 1 if pattern.anchor else 0
+    while literal < len(parts) and not glob.has_magic(parts[literal]):
+        literal += 1
+    return literal
+
+
+def _screened_matches(pattern: str) -> Iterator[tuple[str, str]]:
+    """:func:`_matches` on Windows, starting at the pattern's literal prefix. The walk
+    spells that prefix as :class:`pathlib.Path` spells it."""
+    path = Path(pattern)
+    parts = path.parts
+    literal = _literal_count(path)
+    spelled = os.path.join(*parts[:literal]) if literal else ""
+    probe = _admitted(spelled or os.curdir)
+    if probe is not None:
+        yield from _descend(spelled, probe, parts[literal:], 0, itertools.count(1))
+
+
+def _descend(
+    spelled: str, probe: str, rest: tuple[str, ...], depth: int, listings: Iterator[int]
+) -> Iterator[tuple[str, str]]:
+    """The matches of the pattern parts *rest* below the folder *spelled*, which
+    *probe* names with no link on it, as glob reads each kind of part.
+
+    *depth* counts the folders that all ``**`` parts of the pattern have
+    descended together. *listings* numbers the folders that the walk lists. A
+    literal part that the OS cannot represent (``hooks._is_representable_path``)
+    matches nothing, as in glob.
+    """
+    from kiro_crew import hooks
+    from kiro_crew.platform_compat_links import is_link_or_junction
+
+    if not rest:
+        if os.path.lexists(probe):
+            yield spelled, probe
+        return
+    part, tail = rest[0], rest[1:]
+    if part == "**":
+        if tail or os.path.isdir(probe):
+            yield from _descend(spelled, probe, tail, depth, listings)
+        if depth < _MAX_RECURSIVE_DEPTH:
+            entries = _folder_entries(probe, listings, folders_only=bool(tail), hidden=False)
+            for name, child, is_folder in entries:
+                if is_folder or (is_folder is None and os.path.isdir(child)):
+                    yield from _descend(
+                        os.path.join(spelled, name), child, rest, depth + 1, listings
+                    )
+                else:
+                    yield os.path.join(spelled, name), child
+        return
+    if glob.has_magic(part):
+        hidden = part.startswith(".")
+        entries = _folder_entries(probe, listings, folders_only=bool(tail), hidden=hidden)
+        for name, child, _is_folder in entries:
+            if fnmatch.fnmatch(name, part):
+                yield from _descend(os.path.join(spelled, name), child, tail, depth, listings)
+        return
+    child = os.path.join(probe, part)
+    if not hooks._is_representable_path(child):
+        return
+    target = _admitted(child) if is_link_or_junction(child) else child
+    if target is not None:
+        yield from _descend(os.path.join(spelled, part), target, tail, depth, listings)
+
+
+def _folder_entries(
+    folder: str, listings: Iterator[int], *, folders_only: bool, hidden: bool
+) -> Iterator[tuple[str, str, bool | None]]:
+    """The name of each entry of *folder*, with the path to probe it by and whether
+    the entry is a folder.
+
+    A name that starts with "." is left out unless *hidden* is true. With
+    *folders_only*, an entry that is not a folder is left out. A link counts by the
+    target :func:`_admitted` vets, and one it refuses is left out. For a link, the
+    answer is ``None`` unless *folders_only* is true, so a caller that does not read
+    it costs no stat of the target. A folder that cannot be listed has no entries, as
+    glob treats it. The listing takes the next number from *listings*. A number past
+    :data:`_MAX_SKILL_FILES` raises :class:`_WalkTooWide` before the folder is listed.
+    """
+    if next(listings) > _MAX_SKILL_FILES:
+        raise _WalkTooWide(folder)
+    try:
+        with os.scandir(folder) as scan:
+            entries = list(scan)
+    except OSError:
+        return
+    for entry in entries:
+        if not hidden and entry.name.startswith("."):
+            continue
+        try:
+            linked = _is_link_entry(entry)
+        except OSError:
+            continue
+        if not linked:
+            is_folder: bool | None = entry.is_dir(follow_symlinks=False)
+            if is_folder or not folders_only:
+                yield entry.name, entry.path, is_folder
+            continue
+        target = _admitted(entry.path)
+        if target is None:
+            continue
+        is_folder = os.path.isdir(target) if folders_only else None
+        if is_folder or not folders_only:
+            yield entry.name, target, is_folder
+
+
 def _skill_files(
     globs: list[str],
     *,
@@ -130,29 +307,40 @@ def _skill_files(
     :data:`_MAX_SKILL_FILES` files and then answers ``False``. With *ordered*, each
     pattern's matches are listed whole and read in sorted order. Without it, they
     are read in the order the file system lists them, so the listing also stops at
-    the bound.
+    the bound. Each pattern is walked by :func:`_matches`, so on Windows a link is
+    checked before anything is listed or stat-ed through it. A walk that stops at its
+    folder bound (:class:`_WalkTooWide`) also stops the read. One warning then names
+    the pattern, and the read answers ``False``.
     """
     names: dict[str, str | None] = {}
     counted: set[str] = set()
     pruned: set[str] = set()
     for pattern in globs:
         skips = prune(pattern) if prune is not None else None
-        matches = glob.iglob(pattern, recursive=True)
-        for match in sorted(matches) if ordered else matches:
-            if match in counted and match not in pruned:
-                continue
-            if match not in counted:
-                if not os.path.isfile(match):
+        matches = _matches(pattern)
+        try:
+            for match, probe in sorted(matches) if ordered else matches:
+                if match in counted and match not in pruned:
                     continue
-                counted.add(match)
-                if len(counted) > _MAX_SKILL_FILES:
-                    return names, False
-            if skips is not None and skips(match):
-                pruned.add(match)
-                continue
-            pruned.discard(match)
-            if match not in skip:
-                names[match] = _skill_name(Path(match))
+                if match not in counted:
+                    if not os.path.isfile(probe):
+                        continue
+                    counted.add(match)
+                    if len(counted) > _MAX_SKILL_FILES:
+                        return names, False
+                if skips is not None and skips(match):
+                    pruned.add(match)
+                    continue
+                pruned.discard(match)
+                if match not in skip:
+                    names[match] = _skill_name(Path(match))
+        except _WalkTooWide:
+            logger.warning(
+                "KAS skill scope: the walk of %s lists more than %d folders; the read stops there",
+                pattern,
+                _MAX_SKILL_FILES,
+            )
+            return names, False
     return names, True
 
 
@@ -1149,15 +1337,29 @@ def _resource_globs(spec: dict[str, Any], spec_path: Path, work_dir: Any) -> lis
 
 
 def _matched_files(globs: list[str]) -> list[Path]:
-    """The files *globs* match, at most :data:`_MAX_SKILL_FILES`; the ones past
-    that bound are counted and named in one warning."""
+    """The files *globs* match, at most :data:`_MAX_SKILL_FILES` of them. The files
+    past that bound are counted and named in one warning. Each pattern is walked by
+    :func:`_matches`, so on Windows a link is checked before anything is listed or
+    stat-ed through it. A walk that stops at its folder bound (:class:`_WalkTooWide`)
+    keeps the files it found before the bound, and a warning names the pattern."""
     files: list[Path] = []
     seen: set[Path] = set()
     left_out = 0
     for pattern in globs:
-        for match in sorted(glob.glob(pattern, recursive=True)):
+        found: list[tuple[str, str]] = []
+        try:
+            for pair in _matches(pattern):
+                found.append(pair)
+        except _WalkTooWide:
+            logger.warning(
+                "KAS skill copies: the walk of %s lists more than %d folders; the files "
+                "past them get no copy",
+                pattern,
+                _MAX_SKILL_FILES,
+            )
+        for match, probe in sorted(found):
             path = Path(match)
-            if path in seen or not path.is_file():
+            if path in seen or not os.path.isfile(probe):
                 continue
             seen.add(path)
             if len(files) < _MAX_SKILL_FILES:

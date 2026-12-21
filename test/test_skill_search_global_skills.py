@@ -1091,15 +1091,15 @@ def test_a_scope_past_the_file_bound_adds_no_global_copy_of_a_mapped_skill(
     shutil.rmtree(rig.kiro / "skills" / "alpha")
     monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 1)
     listed: list[str] = []
-    real = glob.iglob
+    real = kas_skill_scope._matches
 
-    def counted(pattern: str, **kwargs: Any) -> Any:
-        for match in real(pattern, **kwargs):
+    def counted(pattern: str) -> Any:
+        for match, probe in real(pattern):
             if match.startswith(str(rig.package)):
                 listed.append(match)
-            yield match
+            yield match, probe
 
-    monkeypatch.setattr(kas_skill_scope.glob, "iglob", counted)
+    monkeypatch.setattr(kas_skill_scope, "_matches", counted)
     assert _scope(rig, "named", PROVIDER_LABEL_KAS) == [extras, own]
     assert len(listed) == 2
 
@@ -1287,14 +1287,14 @@ def test_an_unordered_skill_file_walk_stops_listing_at_the_bound(
     for i in range(5):
         _skill(rig.package, f"extra-{i}", "An extra skill.", "Extra body.")
     listed: list[str] = []
-    real = glob.iglob
+    real = kas_skill_scope._matches
 
-    def counted(pattern: str, **kwargs: Any) -> Any:
-        for match in real(pattern, **kwargs):
+    def counted(pattern: str) -> Any:
+        for match, probe in real(pattern):
             listed.append(match)
-            yield match
+            yield match, probe
 
-    monkeypatch.setattr(kas_skill_scope.glob, "iglob", counted)
+    monkeypatch.setattr(kas_skill_scope, "_matches", counted)
     monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 2)
     names, complete = kas_skill_scope._skill_files([_mapped_glob(rig)], ordered=False)
     assert (complete, len(names), len(listed)) == (False, 2, 3)
