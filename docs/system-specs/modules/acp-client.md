@@ -2736,7 +2736,9 @@ none. The
 load's failure arms end the
 session through `terminate_session`, whose KAS verb deletes the stored record,
 and inside that scope the call evicts instead. The engine replays the
-conversation, the load re-projects the batch from the spec as it now is, and the
+conversation (counted `method_class=replay`, as a resume's replay is; the load does
+not pass `require_replay`, so one that replays nothing still stands), the load
+re-projects the batch from the spec as it now is, and the
 returned handle replaces the provider's. The mark is consumed before the load's
 first await, so the provider holds `_mcp_reinject_applying` from then until the
 apply returns, and `AcpProvider.mcp_reinject_pending` answers True for either: the
@@ -7533,11 +7535,15 @@ while zero sessions are registered (sentinel `_DROP_NO_SESSION`) — through
 counter (`method_class` label), which tallies `(sessionId, method)` and emits
 one `DEBUG` summary carrying the accumulated count at most every
 `_DROP_SUMMARY_INTERVAL_SECS` (60s). A turn the engine replays for a
-`session/load` that asked for its replay (`require_replay`, the KAS resume) and is
-still in flight (`_load_replay_frames`) is counted `method_class=replay` and leaves
-`unrouted_child_frames` alone: the load drops its own replay by design, so a KAS
-resume never reads as a lost update. A load that does not ask (kiro-cli, the KAS MCP
-re-injection load) keeps no such count, so its replay is still counted `update`. The key stays **per session** deliberately:
+`session/load` still in flight (`_load_replay_frames`, kept for every load: the KAS
+resume, the park that precedes a reopen a person waits on, and the KAS MCP
+re-injection reload alike) is counted `method_class=replay`
+and leaves `unrouted_child_frames` alone: the load drops its own replay by design,
+so a KAS reload never reads as a lost update. The count ends with the load,
+however it ends, so a turn the engine still replays after a load that timed out or
+was cancelled is counted `update`. `require_replay` decides only whether
+a load that replayed nothing fails. A replay the engine does not mark
+(`_meta.kiro.replay`; kiro-cli marks none) is still counted `update`. The key stays **per session** deliberately:
 the decisive signal in the incident was that two *different* session UUIDs were
 flooding at once, which a single global tally would hide. The level stays `DEBUG`
 — the goal is far fewer lines, not louder ones. The roster-truncation warning above
