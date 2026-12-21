@@ -553,6 +553,7 @@ concurrency or wake limit was hit).
 | 403 | `permission_error` | `entitlement_required` | The app lacks the entitlement this capability needs; the body's `entitlement` names it. Checked before the scope |
 | 403 | `permission_error` | `insufficient_scope` | Missing scope. The user can grant it on the consent page |
 | 403 | `permission_error` | `owner_only` | A delegated, embed or local app credential called an Owner endpoint, or a Public endpoint currently restricted to the owner (`POST /v1/responses`). A valid credential refused by the app API allowlist gets this permission error too, without a `WWW-Authenticate` challenge |
+| 403 | `permission_error` | `app_only` | Proposed, 2026-12-21: on `POST /v1/crew/bot-messaging/conversations/{conversation_id}/external-messages`, a caller that is no installed app; the owner's own words go to `messages` |
 | 403 | `permission_error` | `approval_requires_first_party` | A delegated credential tried to answer an approval |
 | 403 | `permission_error` | `tool_not_registered` | A tool in the request is not in the grant's manifest |
 | 403 | `permission_error` | `command_refused` | Amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111: on `POST /v1/crew/github/commands/{command_id}`, the installed App may not run this command now; the body's `reason` says which check refused it |

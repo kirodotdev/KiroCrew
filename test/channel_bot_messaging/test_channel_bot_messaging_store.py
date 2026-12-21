@@ -304,3 +304,24 @@ def test_a_mentions_only_bot_hears_reactions_on_its_own_messages_only(store: Sto
     # A Bot that hears everything still gets both.
     evs, _ = Feed(s, "a").visible("momo", 0, TYPED_NAMES, False)
     assert len([e for e in evs if e["name"] == REACTION_ADDED]) == 2
+
+
+def test_a_stored_sender_kind_names_only_an_app_never_a_person(store: Store) -> None:
+    s = store
+    s.append(
+        "c1", "message.posted", "app:bridge", {"text": "a", "thread": "", "sender_kind": "app"}
+    )
+    # A row a Bot wrote into the file itself cannot pass for a person's.
+    s.append("c1", "message.posted", "rusty", {"text": "b", "thread": "", "sender_kind": "person"})
+    evs, _ = Feed(s, "a").visible("momo", 4, frozenset({MESSAGE_POSTED}), False)
+    assert [e["data"]["sender_kind"] for e in evs] == ["app", "bot"]
+
+
+def test_one_message_per_origin_is_found_in_its_own_channel(store: Store) -> None:
+    s = store
+    data = {"text": "x", "thread": "", "sender_kind": "external", "origin": "o-1"}
+    seq = s.append("c1", "message.posted", "app:bridge", {**data, "sender_name": "Ana"})
+    assert s.by_origin("c1", "o-1") == seq
+    assert s.by_origin("c1", "o-2") is None and s.by_origin("c2", "o-1") is None
+    msg = s.message("c1", seq)
+    assert msg is not None and (msg["origin"], msg["sender_name"]) == ("o-1", "Ana")

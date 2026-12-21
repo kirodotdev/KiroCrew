@@ -29,6 +29,12 @@ def checked_text(text: str) -> str:
 
 
 MAX_TITLE = 200
+#: What an app's relayed message may carry about where it came from.
+MAX_ORIGIN = 200
+MAX_SENDER_NAME = 80
+#: Leads the sender id of an installed app's post. Member ids hold no ':', so no
+#: Bot or person ever posts under it.
+APP_PREFIX = "app:"
 HISTORY_MAX = 200
 #: Channel, person and bot ids: plain tokens, so they never carry markup.
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")

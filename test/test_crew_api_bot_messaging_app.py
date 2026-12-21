@@ -1,0 +1,289 @@
+"""An installed app in bot messaging: its own channels, its own posts, and its relay.
+
+The routes run over a stubbed server (``_Chat``); the server's own half (the post
+as ``app:<name>``, one post per origin, the Bot's event) runs for real in
+``channel_bot_messaging/test_channel_bot_messaging_e2e.py``.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from kiro_crew.channel_host import bot_messaging
+from kiro_crew.dashboard import crew_api_bot_messaging, crew_api_grant_turn
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.local_authorization import KIND_INSTALLED, KIND_LOCAL, LocalCredential
+
+OWNER_ID = "U_OWNER"
+BASE = "/v1/crew/bot-messaging"
+
+
+def _member(who: str) -> dict[str, str]:
+    return {"id": who, "kind": "person" if who == "owner" else "bot"}
+
+
+def _channel(cid: str, app: str | None, *members: str) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "id": cid,
+        "title": "",
+        "private": False,
+        "members": [_member(m) for m in ("owner", *members)],
+        "listen": {},
+    }
+    if app is not None:
+        row["app"] = app
+    return row
+
+
+#: ``room`` is the app's own; ``mixed`` holds rusty, a Bot not ticked for it;
+#: ``owner-room`` the owner made; ``theirs`` another app made.
+CHANNELS = [
+    _channel("room", "bridge", "momo"),
+    _channel("mixed", "bridge", "momo", "rusty"),
+    _channel("owner-room", None, "momo"),
+    _channel("theirs", "other", "momo"),
+]
+
+
+class _Chat:
+    """The running bot messaging, with the server's UI tools answered from memory."""
+
+    def __init__(self) -> None:
+        self.install = bot_messaging.Install()
+        self.bots = {"momo": "Momo", "rusty": "Rusty"}
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def running(self) -> bool:
+        return True
+
+    def start_error(self) -> None:
+        return None
+
+    def expect_owner_post(self, conversation: str, text: str) -> object:
+        self.calls.append(("expect_owner_post", {}))
+        return object()
+
+    def finish_owner_post(self, *args: Any) -> None:
+        self.calls.append(("finish_owner_post", {}))
+
+    async def ensure_bot(self, slug: str, name: str) -> None:
+        return None
+
+    async def refresh_members(self) -> dict[str, list[str]]:
+        return {}
+
+    async def call(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append((tool, args))
+        if tool == "list_channels":
+            return {"channels": CHANNELS}
+        if tool == "create_channel":
+            return {"channel": _channel(args["conversation"], args.get("app"), "momo")}
+        if tool == "post_as_app":
+            row: dict[str, Any] = {
+                "message_id": "9",
+                "user": "app:" + args["app"],
+                "ts": 2.0,
+                "text": args["text"],
+                "system": False,
+                "sender_kind": "external" if args.get("origin") else "app",
+            }
+            if args.get("origin"):
+                row.update(sender_name=args["sender_name"], origin=args["origin"])
+            return {"message_id": "9", "duplicate": args.get("origin") == "seen", "message": row}
+        if tool == "list_messages":
+            return {"messages": []}
+        return {"ok": True}
+
+    def tools(self) -> list[str]:
+        return [t for t, _a in self.calls]
+
+
+def _credential(kind: str = KIND_INSTALLED, app: str = "bridge") -> LocalCredential:
+    return LocalCredential(
+        client_id="bridge-client",
+        grant_id="g1",
+        scopes=frozenset({"bots:chat"}),
+        namespace="ns",
+        kind=kind,
+        app=app,
+    )
+
+
+@pytest_asyncio.fixture
+async def client(monkeypatch: pytest.MonkeyPatch) -> Any:
+    chat = _Chat()
+    bot_messaging.set_running(chat)  # type: ignore[arg-type]
+    monkeypatch.setattr(bot_messaging, "preview_on", lambda cfg=None: True)
+    monkeypatch.setattr(bot_messaging, "bots_of", lambda cfg: {"momo": "Momo", "rusty": "Rusty"})
+    monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda: None)
+    # The owner ticked Momo for the app, not Rusty.
+    monkeypatch.setattr(crew_api_grant_turn, "bots_of", lambda credential: ["Momo"])
+    users = {
+        "owner": {"name": "Zezhen", "kind": "person"},
+        "momo": {"name": "Momo", "kind": "bot"},
+        "rusty": {"name": "Rusty", "kind": "bot"},
+    }
+    monkeypatch.setattr(crew_api_bot_messaging, "_users_now", lambda: ("owner", dict(users)))
+    who: dict[str, Any] = {"credential": _credential()}
+
+    @web.middleware
+    async def caller(request: web.Request, handler: Any) -> web.StreamResponse:
+        # What token auth publishes for a verified app credential, or the owner's session.
+        if who["credential"] is not None:
+            request["app"] = "local-grant:g1"
+            request["user"] = "app-credential:g1"
+            request["is_dashboard_user"] = False
+            request[CREDENTIAL_KEY] = who["credential"]
+        else:
+            request["app"] = ""
+            request["user"] = OWNER_ID
+            request["is_dashboard_user"] = True
+        return await handler(request)
+
+    app = web.Application(middlewares=[caller])
+    app["state"] = SimpleNamespace(owner_id=OWNER_ID, _slots={})
+    crew_api_bot_messaging.register(app)
+    async with TestClient(TestServer(app)) as c:
+        c.chat, c.who = chat, who
+        yield c
+    bot_messaging.set_running(None)
+
+
+async def _code(r: Any) -> tuple[int, str]:
+    return r.status, (await r.json())["error"]["code"]
+
+
+@pytest.mark.asyncio
+async def test_an_app_lists_only_its_own_channels_and_its_own_bots(client: Any) -> None:
+    r = await client.get(f"{BASE}/conversations")
+    assert r.status == 200
+    assert [c["id"] for c in await r.json()] == ["room"]
+    users = await (await client.get(f"{BASE}/users")).json()
+    assert users["me"] == "app:bridge"
+    assert set(users["users"]) == {"owner", "momo", "app:bridge"}
+
+
+@pytest.mark.asyncio
+async def test_a_channel_not_the_app_s_own_is_not_found_and_nothing_is_posted(
+    client: Any,
+) -> None:
+    for channel in ("mixed", "owner-room", "theirs", "nowhere"):
+        r = await client.post(f"{BASE}/conversations/{channel}/messages", json={"text": "hi"})
+        assert await _code(r) == (404, "not_found"), channel
+        r = await client.get(f"{BASE}/conversations/{channel}/messages")
+        assert await _code(r) == (404, "not_found"), channel
+        r = await client.post(
+            f"{BASE}/conversations/{channel}/external-messages",
+            json={"text": "hi", "sender_name": "Ana", "origin": "o-1"},
+        )
+        assert await _code(r) == (404, "not_found"), channel
+    assert "post_as_app" not in client.chat.tools() and "list_messages" not in client.chat.tools()
+
+
+@pytest.mark.asyncio
+async def test_an_app_posts_as_itself_never_as_the_owner(client: Any) -> None:
+    r = await client.post(f"{BASE}/conversations/room/messages", json={"text": "hi"})
+    assert r.status == 201
+    body = await r.json()
+    assert (body["by"], body["senderKind"]) == ("app:bridge", "app")
+    assert ("post_as_app", {"app": "bridge", "conversation": "room", "text": "hi"}) in (
+        client.chat.calls
+    )
+    # No owner announcement, so the post never gets the owner's lead.
+    assert not {"expect_owner_post", "post_as_person"} & set(client.chat.tools())
+
+
+@pytest.mark.asyncio
+async def test_an_app_relays_an_outside_message_once_per_origin(client: Any) -> None:
+    sent = {"text": "hello", "sender_name": " Ana ", "origin": "crew-b:launch:9"}
+    r = await client.post(f"{BASE}/conversations/room/external-messages", json=sent)
+    assert r.status == 201
+    body = await r.json()
+    assert (body["senderKind"], body["senderName"], body["origin"]) == (
+        "external",
+        "Ana",
+        "crew-b:launch:9",
+    )
+    r = await client.post(
+        f"{BASE}/conversations/room/external-messages", json={**sent, "origin": "seen"}
+    )
+    assert r.status == 200  # posted already: the first message, nothing new
+    for bad in ({"origin": ""}, {"sender_name": ""}, {"origin": "a\nb"}, {"origin": "x" * 201}):
+        r = await client.post(f"{BASE}/conversations/room/external-messages", json={**sent, **bad})
+        assert await _code(r) == (400, "invalid_request"), bad
+
+
+@pytest.mark.asyncio
+async def test_the_owner_cannot_relay_an_outside_message(client: Any) -> None:
+    client.who["credential"] = None
+    r = await client.post(
+        f"{BASE}/conversations/room/external-messages",
+        json={"text": "hi", "sender_name": "Ana", "origin": "o-1"},
+    )
+    assert await _code(r) == (403, "app_only")
+    assert "post_as_app" not in client.chat.tools()
+
+
+@pytest.mark.asyncio
+async def test_an_app_makes_a_channel_only_with_the_bots_ticked_for_it(client: Any) -> None:
+    r = await client.post(f"{BASE}/channels", json={"name": "Talk", "members": ["rusty"]})
+    assert await _code(r) == (404, "not_found")
+    assert "create_channel" not in client.chat.tools()
+    r = await client.post(f"{BASE}/channels", json={"name": "Talk", "members": ["momo"]})
+    assert r.status == 201
+    [made] = [a for t, a in client.chat.calls if t == "create_channel"]
+    assert made["app"] == "bridge"
+    assert made["members"] == [
+        {"member": "owner", "kind": "person"},
+        {"member": "momo", "kind": "bot"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_app_adds_and_removes_only_its_own_bots(client: Any) -> None:
+    r = await client.put(f"{BASE}/conversations/room/members/rusty")
+    assert await _code(r) == (404, "not_found")
+    r = await client.delete(f"{BASE}/conversations/room/members/owner")
+    assert await _code(r) == (404, "not_found")
+    r = await client.put(f"{BASE}/conversations/owner-room/bots/momo/listen", json={"mode": "all"})
+    assert await _code(r) == (404, "not_found")
+    assert not {"add_member", "remove_member", "set_listen_mode"} & set(client.chat.tools())
+    r = await client.delete(f"{BASE}/conversations/room/members/momo")
+    assert r.status == 204
+
+
+@pytest.mark.asyncio
+async def test_a_grant_that_is_no_install_is_refused(client: Any) -> None:
+    client.who["credential"] = _credential(kind=KIND_LOCAL, app="")
+    r = await client.get(f"{BASE}/conversations")
+    assert await _code(r) == (403, "owner_only")
+    assert client.chat.calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_app_is_refused_the_owner_s_own_routes(client: Any) -> None:
+    for method, path in (
+        ("POST", f"{BASE}/conversations/room/read"),
+        ("PUT", f"{BASE}/conversations/room/messages/9/reactions/eyes"),
+        ("GET", f"{BASE}/status"),
+    ):
+        r = await client.request(method, path)
+        assert await _code(r) == (403, "owner_only"), path
+    assert client.chat.calls == []
+
+
+def test_the_gateway_names_app_posts_as_the_server_does() -> None:
+    from kiro_crew.dashboard.crew_api_bot_messaging_app import SENDER_PREFIX
+    from kirocrew_channel_bot_messaging.common import APP_PREFIX, MAX_ORIGIN, MAX_SENDER_NAME
+
+    assert SENDER_PREFIX == APP_PREFIX
+    assert (crew_api_bot_messaging.ORIGIN_MAX, crew_api_bot_messaging.SENDER_NAME_MAX) == (
+        MAX_ORIGIN,
+        MAX_SENDER_NAME,
+    )

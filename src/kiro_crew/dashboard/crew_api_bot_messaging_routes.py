@@ -19,6 +19,7 @@ PREFIX: Final = "/v1/crew/bot-messaging"
 USERS_PATH: Final = f"{PREFIX}/users"
 CONVERSATIONS_PATH: Final = f"{PREFIX}/conversations"
 MESSAGES_PATH: Final = f"{CONVERSATIONS_PATH}/{{conversation_id}}/messages"
+EXTERNAL_PATH: Final = f"{CONVERSATIONS_PATH}/{{conversation_id}}/external-messages"
 READ_PATH: Final = f"{CONVERSATIONS_PATH}/{{conversation_id}}/read"
 REACTION_PATH: Final = f"{MESSAGES_PATH}/{{message_id}}/reactions/{{name}}"
 CHANNELS_PATH: Final = f"{PREFIX}/channels"
@@ -32,6 +33,7 @@ ROUTES: Final[tuple[tuple[str, str], ...]] = (
     ("GET", CONVERSATIONS_PATH),
     ("GET", MESSAGES_PATH),
     ("POST", MESSAGES_PATH),
+    ("POST", EXTERNAL_PATH),
     ("POST", READ_PATH),
     ("PUT", REACTION_PATH),
     ("DELETE", REACTION_PATH),
@@ -40,6 +42,22 @@ ROUTES: Final[tuple[tuple[str, str], ...]] = (
     ("DELETE", MEMBER_PATH),
     ("PUT", LISTEN_PATH),
     ("GET", STATUS_PATH),
+)
+
+#: The routes an installed app whose grant holds ``bots:chat`` is served, in the
+#: channels made for it (``crew_api_bot_messaging_app``). The rest are the owner's.
+APP_ROUTES: Final = frozenset(
+    {
+        ("GET", USERS_PATH),
+        ("GET", CONVERSATIONS_PATH),
+        ("GET", MESSAGES_PATH),
+        ("POST", MESSAGES_PATH),
+        ("POST", EXTERNAL_PATH),
+        ("POST", CHANNELS_PATH),
+        ("PUT", MEMBER_PATH),
+        ("DELETE", MEMBER_PATH),
+        ("PUT", LISTEN_PATH),
+    }
 )
 
 

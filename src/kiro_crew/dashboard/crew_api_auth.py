@@ -48,6 +48,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_chat_names, crew_api_scopes, local_authorization
 from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
+from kiro_crew.dashboard.crew_api_bot_messaging_routes import APP_ROUTES as BOT_MESSAGING_APP_ROUTES
 from kiro_crew.dashboard.crew_api_errors import contract_error, is_crew_api_path, request_id_for
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
 from kiro_crew.dashboard.origin import is_direct_local_request, is_entry_request, is_proxied_request
@@ -119,11 +120,15 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     crew_api_chat_names.ITEMS_PATH: "crew_api.chats.items.list",
     # The running turn of one chat (crew_api_chat_stream_route), the owner only.
     crew_api_chat_names.PATH + "/{chat_id}/stream": "crew_api.chats.stream.read",
-    # Bot messaging for the Bot page (crew_api_bot_messaging): owner only, never an app.
-    # Each path's handlers audit under their own names (crew_api_bot_messaging.OPERATIONS).
+    # Bot messaging (crew_api_bot_messaging): the owner's, and an installed app's in its
+    # own channels on the paths of BOT_MESSAGING_APP_ROUTES. Each path's handlers audit
+    # under their own names (crew_api_bot_messaging.OPERATIONS).
     "/v1/crew/bot-messaging/users": "crew_api.bot_messaging.users.list",
     "/v1/crew/bot-messaging/conversations": "crew_api.bot_messaging.conversations.list",
     "/v1/crew/bot-messaging/conversations/{conversation_id}/messages": "crew_api.bot_messaging.messages.create",
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/external-messages": (
+        "crew_api.bot_messaging.external_messages.create"
+    ),
     "/v1/crew/bot-messaging/conversations/{conversation_id}/read": "crew_api.bot_messaging.read.mark",
     "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}": (
         "crew_api.bot_messaging.reactions.add"
@@ -209,6 +214,8 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("PATCH", "/v1/crew/schedules/{schedule_id}"),
         ("DELETE", "/v1/crew/schedules/{schedule_id}"),
         ("POST", "/v1/crew/schedules/{schedule_id}/run"),
+        # An installed app's bot messaging, in the channels made for it.
+        *BOT_MESSAGING_APP_ROUTES,
     }
 )
 

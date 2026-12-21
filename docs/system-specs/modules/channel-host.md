@@ -133,14 +133,23 @@ longer its parent.
   cursor is ASCII digits only. A third key, `CHANNEL_UI_KEYS`,
   is the Crew API's: the host mints one per server and holds it
   (`ChannelHost.ui_call`); the UI tools are `create_channel`, `add_member`,
-  `remove_member`, `post_as_person`, `react_as_person`, `set_listen_mode`,
+  `remove_member`, `post_as_person`, `post_as_app`, `react_as_person`, `set_listen_mode`,
   `mark_read`, `list_channels`, `list_messages`, `channel_status` and
   `chat_status`. `create_channel` takes the first members too and writes the
   channel and its roster in one transaction (`Store.append_all`), `add_member`
   of a member already in as that kind succeeds and writes nothing (decided inside
   the write, so two tabs adding one Bot both succeed), and
   `post_as_person` answers with the committed message, so the Crew API needs no
-  second read after either. `list_messages` pages: the Crew API reads up to
+  second read after either. `create_channel` with `app` records the installed
+  app the channel is made for (`channel.created`'s `app`), and `post_as_app`
+  posts only there, as `app:<name>` (`common.APP_PREFIX`; member ids hold no
+  `:`), refusing another app's or the owner's channel as `no channel`. Its row
+  carries `sender_kind: app`; with `origin` (at most 200 characters) and
+  `sender_name` (at most 80) it is a message relayed from outside the crew,
+  `sender_kind: external`, posted once per origin in a channel: a repeat is found
+  inside the write (`Store.by_origin`, the `events_by_origin` index) and answers
+  the first message with `duplicate`. A message row (`Store.message`,
+  `read_history`) carries those fields when its post had them. `list_messages` pages: the Crew API reads up to
   `TIMELINE_PAGE` (200) rows, the latest or, with `?before=<row id>`, the ones above
   that row; the page shows "Show older" while a full page may have more above it,
   and marks a channel read only once every unread message is loaded. With
@@ -156,6 +165,10 @@ longer its parent.
 - **Events.** `events_poll` keeps the Slack tool's shape; its events follow
   SEP-3415 (`{eventId, name, timestamp, data}`) as `message.posted`,
   `reaction.added` and `member.changed`, each with the message's whole text
+  and, for a message, its `sender_kind`: `bot` or `person` for a member, `app` or
+  `external` only as `post_as_app` stored it (`feed.APP_KINDS`; a stored value
+  outside those two is ignored), and for `external` the outside sender's name
+  as `user_name` and the `origin`
   (at most `common.MAX_TEXT`; only the host polls events). The host scrubs that
   whole text and then cuts it to `bot_messaging.EVENT_TEXT_MAX` for the Bot's
   turn, so no cut splits a credential from the label the scrub finds it by; a
@@ -180,11 +193,27 @@ longer its parent.
   keys before a Bot was added is restarted again before it counts as ready,
   `ServerProcess.keys_version`). Off: no server
   starts, every `/v1/crew/bot-messaging/*` route answers the owner 404 `not_found`
-  (an app is refused first, 403 `owner_only`, on or off),
+  (an app is refused first, on or off: 403 `owner_only` on the owner's own
+  routes, 403 `insufficient_scope` on an app's without `bots:chat`),
   the Bot list shows no Channels section, and no channel session mounts its tools.
-  On, the routes are the machine owner's alone: a Shared Crew teammate, whom the
+  On, the routes are the machine owner's: a Shared Crew teammate, whom the
   owner gate admits, gets 403 `owner_only` (`is_host_owner_dashboard_request`),
-  since a post there leads as the owner's.
+  since a post there leads as the owner's. The one other caller is an installed
+  app whose grant holds `bots:chat` (`crew_api_bot_messaging_app`), on
+  `crew_api_bot_messaging_routes.APP_ROUTES` alone (in
+  `crew_api_auth.APP_SERVED_ROUTES`; read, reactions and status stay the owner's).
+  Its scope is the channels made for it whose members are only the owner and the
+  Bots the owner ticked for it (`crew_api_grant_turn.bots_of`, read on every
+  request): it lists only those, reads and posts only there, makes a channel and
+  adds, removes or sets the listen mode of only those Bots, and is answered 404
+  everywhere else, as for an id that does not exist. A local grant, which names no
+  App, gets 403 `owner_only`. Its posts go through `post_as_app`, never
+  `post_as_person`, so no owner lead is announced and every Bot reads them as
+  untrusted. `POST .../conversations/{id}/external-messages` (an app only; the
+  owner gets 403 `app_only`) takes `{text, sender_name, origin}` and answers 201,
+  or 200 with the first message for an origin posted already. A message row an
+  app or the owner reads names `senderKind`, `senderName` and `origin` when it has
+  them, so a bridge that forwards only rows with no `origin` never loops.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per
   channel per Bot, opened with `session_create` and the Bot's own chat as the
@@ -291,8 +320,9 @@ longer its parent.
   gives its gate commands (`host._gate_env`: `PYTHONPATH`, the profile and policy
   inputs), since it imports `kiro_crew` and boots the same ceiling. When the Bot's own chat was never opened, the
   host opens it as the Bots page does (`members_thread.open_member_thread`).
-- **Crew API.** `/v1/crew/bot-messaging/*` (`dashboard/crew_api_bot_messaging.py`), owner only,
-  in the Bot page adapter's shapes. The dashboard registers them from
+- **Crew API.** `/v1/crew/bot-messaging/*` (`dashboard/crew_api_bot_messaging.py`), the
+  owner's and, in its own channels, an installed app's (Switches above), in the Bot
+  page adapter's shapes. The dashboard registers them from
   `crew_api_bot_messaging_routes.py`, paths and stubs only: the implementation is
   imported by the first request that finds the preview on, never at start.
   An open channel is marked read only through the newest message its scroll pane

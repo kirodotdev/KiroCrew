@@ -6,6 +6,10 @@ per event). ``data`` is flat strings: who, where, which message, and its text,
 whole; the host scrubs it and gives the Bot the start, and the bot reads the
 whole message with ``read_history``.
 
+A message's ``sender_kind`` is ``bot`` or ``person`` for a member, ``app`` for an
+installed app's own post, and ``external`` for a message an app relays from outside
+this crew, which also carries ``user_name`` (who sent it there) and ``origin``.
+
 Names:
 
 * ``message.posted``: a message by someone else in a channel the bot was in;
@@ -41,6 +45,8 @@ MESSAGE_POSTED = "message.posted"
 REACTION_ADDED = "reaction.added"
 MEMBER_CHANGED = "member.changed"
 TYPED_NAMES = frozenset({MESSAGE_POSTED, REACTION_ADDED, MEMBER_CHANGED})
+#: The sender kinds an installed app's post carries (``ui_tools.post_as_app``).
+APP_KINDS = frozenset({"app", "external"})
 ALL = "*"
 
 #: The longest a poll may wait, whatever the caller asks.
@@ -121,13 +127,20 @@ class Feed:
                 kind="message",
                 message_id=str(row.seq),
                 thread_id=str(d.get("thread") or ""),
-                sender_kind=self.store.member_kind(row.channel, row.by, row.seq) or "",
+                # An app is no member: its post names its own kind (app, or external
+                # for a message it relays), never person, so no Bot reads it as one.
+                sender_kind=(d.get("sender_kind") if d.get("sender_kind") in APP_KINDS else "")
+                or self.store.member_kind(row.channel, row.by, row.seq)
+                or "",
                 # Whole (a message is at most common.MAX_TEXT): only the host polls
                 # events, and it scrubs the whole text before it cuts the preview a
                 # Bot reads, so no cut ever splits a credential from its label.
                 text=text,
                 is_mention="true" if mentioned else "false",
             )
+            if d.get("origin"):
+                # Relayed from outside: who sent it there, and where it came from.
+                data.update(user_name=str(d.get("sender_name") or ""), origin=str(d["origin"]))
         elif row.type == "reaction.added":
             if row.by == bot or not self.store.member_kind(row.channel, bot, row.seq):
                 return None

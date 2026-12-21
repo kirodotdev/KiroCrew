@@ -628,3 +628,63 @@ def test_a_message_past_the_limit_is_refused_not_cut(server: tuple[str, Path]) -
         )
     history = momo.tools.invoke("read_history", conversation=C)["messages"]
     assert [m["text"] for m in history] == ["short"]
+
+
+def test_an_app_posts_as_itself_and_relays_an_outside_message_once(
+    server: tuple[str, Path],
+) -> None:
+    url, _ = server
+    C = "app-room"
+    ui = Mcp(url, "ui-key")
+    roster = [{"member": "zezhen", "kind": "person"}, {"member": "momo", "kind": "bot"}]
+    made = ui.invoke("create_channel", conversation=C, members=roster, app="bridge")
+    assert made["channel"]["app"] == "bridge"
+    momo = FakeBot(url, "momo")
+
+    own = ui.invoke("post_as_app", app="bridge", conversation=C, text="from the app")
+    assert own["message"]["user"] == "app:bridge"
+    assert own["message"]["sender_kind"] == "app" and own["duplicate"] is False
+    relayed = ui.invoke(
+        "post_as_app",
+        app="bridge",
+        conversation=C,
+        text="hello from afar",
+        sender_name="Ana",
+        origin="crew-b:launch:9",
+    )
+    msg = relayed["message"]
+    assert (msg["sender_kind"], msg["sender_name"], msg["origin"]) == (
+        "external",
+        "Ana",
+        "crew-b:launch:9",
+    )
+    # The same origin again posts nothing and answers the first.
+    again = ui.invoke(
+        "post_as_app",
+        app="bridge",
+        conversation=C,
+        text="hello from afar",
+        sender_name="Ana",
+        origin="crew-b:launch:9",
+    )
+    assert again["duplicate"] is True and again["message_id"] == relayed["message_id"]
+    # Another app, and a channel not made for an app, are no channel of its own.
+    with pytest.raises(ToolFailed, match="no channel"):
+        ui.invoke("post_as_app", app="other", conversation=C, text="x")
+    _channel(url, "owner-room")
+    with pytest.raises(ToolFailed, match="no channel"):
+        ui.invoke("post_as_app", app="bridge", conversation="owner-room", text="x")
+
+    events = momo.poll_until(lambda got: len(_named(got, "message.posted")) >= 2)
+    posted = _named(events, "message.posted")
+    assert [e["data"]["text"] for e in posted] == ["from the app", "hello from afar"]
+    first, outside = (e["data"] for e in posted)
+    assert (first["user_id"], first["sender_kind"]) == ("app:bridge", "app")
+    assert "origin" not in first
+    assert (outside["sender_kind"], outside["user_name"], outside["origin"]) == (
+        "external",
+        "Ana",
+        "crew-b:launch:9",
+    )
+    history = momo.tools.invoke("read_history", conversation=C)["messages"]
+    assert [m.get("origin") for m in history] == ["crew-b:launch:9", None]

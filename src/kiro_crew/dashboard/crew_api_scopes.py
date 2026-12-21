@@ -147,11 +147,16 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", crew_api_chat_names.ITEMS_PATH): _pub(),
     # No scope yet: the machine owner alone follows a chat's running turn.
     ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): _pub(),
-    # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
+    # Bot messaging (crew_api_bot_messaging): the owner's; an installed app is served the
+    # rows of crew_api_bot_messaging_routes.APP_ROUTES, in the channels made for it.
     ("GET", "/v1/crew/bot-messaging/users"): _pub("bots:chat"),
     ("GET", "/v1/crew/bot-messaging/conversations"): _pub("bots:chat"),
     ("GET", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): _pub("bots:chat"),
     ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): _pub("bots:chat"),
+    (
+        "POST",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/external-messages",
+    ): _pub("bots:chat"),
     ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/read"): _pub("bots:chat"),
     (
         "PUT",

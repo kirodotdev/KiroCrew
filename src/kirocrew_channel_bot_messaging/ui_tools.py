@@ -1,8 +1,10 @@
 """The UI key's tools: what the Crew API's routes for the Bot page call.
 
-The gateway's routes are owner-only and act for one person; these tools trust
-the ``person`` they are given, because only the UI key reaches them. The
-answers are the store's own shapes; the gateway maps them to the page's.
+The gateway's routes act for the owner, or for an installed app in a channel it
+made; these tools trust the ``person`` and the ``app`` they are given, because only
+the UI key reaches them. An app posts as ``app:<name>``, never as a person, and only
+in a channel made for it (``create_channel`` with ``app``). The answers are the
+store's own shapes; the gateway maps them to the page's.
 """
 
 from __future__ import annotations
@@ -13,12 +15,16 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from kirocrew_channel_bot_messaging.common import (
+    APP_PREFIX,
     HISTORY_MAX,
     KINDS,
     LISTEN_MODES,
+    MAX_ORIGIN,
+    MAX_SENDER_NAME,
     MAX_TITLE,
     READ_ONLY,
     Writer,
+    checked_text,
     valid_id,
 )
 from kirocrew_channel_bot_messaging.guard import AUDIENCE, AUDIENCE_UI
@@ -28,6 +34,15 @@ from kirocrew_channel_bot_messaging.store import StoreError
 class _AlreadyIn(Exception):
     """Raised inside ``add_member``'s write when the member is in already, as asked:
     the write rolls back and the call succeeds."""
+
+
+class _AlreadyPosted(Exception):
+    """Raised inside ``post_as_app``'s write when its origin was posted already: the
+    write rolls back and the call answers the message posted then."""
+
+    def __init__(self, seq: int) -> None:
+        super().__init__(seq)
+        self.seq = seq
 
 
 def register(mcp: MCPServer[Any], w: Writer) -> None:
@@ -46,10 +61,20 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
             row["unread"] = store.unread(person, c["id"])
         return row
 
+    def committed(conversation: str, seq: int) -> dict[str, Any] | None:
+        """Message *seq* as committed, as list_messages gives a row: ``ts`` is the
+        event's time, not the id. The caller then needs no second read that a
+        restart could fail after the post went in."""
+        msg = store.message(conversation, seq)
+        if msg is None:
+            return None
+        [row] = store.events_after(seq - 1, 1)
+        return {**msg, "system": False, "ts": row.ts}
+
     @mcp.tool(
         meta=ui,
         description="Crew API only: make a channel, with its first members "
-        "([{member, kind}]) in the same write.",
+        "([{member, kind}]) in the same write; with app, the installed app it is made for.",
     )
     async def create_channel(
         ctx: Context,
@@ -57,9 +82,12 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
         title: str = "",
         private: bool = False,
         members: list[dict[str, str]] | None = None,
+        app: str = "",
     ) -> dict[str, Any]:
         label = w.caller(ctx, AUDIENCE_UI)
         valid_id(conversation, "conversation")
+        if app:
+            valid_id(app, "app")
         roster: dict[str, str] = {}
         for m in members or []:
             member, kind = str(m.get("member", "")), str(m.get("kind", "bot"))
@@ -72,7 +100,9 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
             if store.channel(conversation) is not None:
                 raise StoreError(f"channel {conversation} exists")
 
-        data = {"title": title[:MAX_TITLE], "private": bool(private)}
+        data: dict[str, Any] = {"title": title[:MAX_TITLE], "private": bool(private)}
+        if app:
+            data["app"] = app
         # One transaction: a channel never stands with half its roster, holding
         # its name, after a failure between two writes.
         events = [("channel.created", label, data)] + [
@@ -135,15 +165,60 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
     ) -> dict[str, Any]:
         w.caller(ctx, AUDIENCE_UI)
         posted = w.post(conversation, person, "person", text)
-        # The message as committed, so the caller needs no second read that a
-        # restart could fail after the post went in.
-        seq = int(posted["message_id"])
-        msg = store.message(conversation, seq)
-        if msg is None:
-            return {**posted, "message": None}
-        # As list_messages gives a row: ``ts`` is the event's time, not the id.
-        [row] = store.events_after(seq - 1, 1)
-        return {**posted, "message": {**msg, "system": False, "ts": row.ts}}
+        return {**posted, "message": committed(conversation, int(posted["message_id"]))}
+
+    @mcp.tool(
+        meta=ui,
+        description="Crew API only: post an installed app's message in a channel made for "
+        "it, as app:<app>. With origin, a message from outside this crew that sender_name "
+        "sent: posted once per origin in the channel, a repeat answers the first "
+        "(duplicate).",
+    )
+    async def post_as_app(
+        ctx: Context,
+        app: str,
+        conversation: str,
+        text: str,
+        sender_name: str = "",
+        origin: str = "",
+    ) -> dict[str, Any]:
+        w.caller(ctx, AUDIENCE_UI)
+        valid_id(app, "app")
+        if not text.strip():
+            raise ToolError("text is empty")
+        if bool(origin) != bool(sender_name.strip()):
+            raise ToolError("a message from outside needs both sender_name and origin")
+        if len(origin) > MAX_ORIGIN or len(sender_name) > MAX_SENDER_NAME:
+            raise ToolError(
+                f"origin is at most {MAX_ORIGIN} characters, sender_name {MAX_SENDER_NAME}"
+            )
+        data: dict[str, Any] = {"text": checked_text(text), "thread": ""}
+        if origin:
+            data.update(sender_kind="external", sender_name=sender_name.strip(), origin=origin)
+        else:
+            data["sender_kind"] = "app"
+
+        def check() -> None:
+            made = store.channel(conversation)
+            # Another app's channel, or the owner's, is answered as no channel at all.
+            if made is None or made.get("app") != app:
+                raise StoreError(f"no channel {conversation}")
+            if origin:
+                seq = store.by_origin(conversation, origin)
+                if seq is not None:
+                    raise _AlreadyPosted(seq)
+
+        duplicate = False
+        try:
+            seq = w.append(conversation, "message.posted", APP_PREFIX + app, data, check)
+        except _AlreadyPosted as already:
+            seq, duplicate = already.seq, True
+        return {
+            "message_id": str(seq),
+            "conversation": conversation,
+            "duplicate": duplicate,
+            "message": committed(conversation, seq),
+        }
 
     @mcp.tool(
         meta=ui, description="Crew API only: add (or, with remove, take back) a person's reaction."

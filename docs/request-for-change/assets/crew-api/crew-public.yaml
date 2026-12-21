@@ -5128,6 +5128,8 @@ paths:
       tags:
       - bot-messaging
       security:
+      - delegatedCredential:
+        - bots:chat
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -5162,7 +5164,9 @@ paths:
       x-crew-scope: bots:chat
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-coverage: done
       x-crew-stability: experimental
   /v1/crew/bot-messaging/conversations:
@@ -5172,6 +5176,8 @@ paths:
       tags:
       - bot-messaging
       security:
+      - delegatedCredential:
+        - bots:chat
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -5206,7 +5212,9 @@ paths:
       x-crew-scope: bots:chat
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-coverage: done
       x-crew-stability: experimental
   /v1/crew/bot-messaging/conversations/{conversation_id}/messages:
@@ -5216,6 +5224,8 @@ paths:
       tags:
       - bot-messaging
       security:
+      - delegatedCredential:
+        - bots:chat
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -5264,7 +5274,9 @@ paths:
       x-crew-scope: bots:chat
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-coverage: done
       x-crew-stability: experimental
     post:
@@ -5273,6 +5285,8 @@ paths:
       tags:
       - bot-messaging
       security:
+      - delegatedCredential:
+        - bots:chat
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -5325,9 +5339,98 @@ paths:
       x-crew-scope: bots:chat
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-coverage: done
       x-crew-stability: experimental
+  /v1/crew/bot-messaging/conversations/{conversation_id}/external-messages:
+    post:
+      operationId: post_v1_crew_bot_messaging_conversations_conversation_id_external_messages
+      summary: Relay a message from outside this crew into an app's channel
+      tags:
+      - bot-messaging
+      security:
+      - delegatedCredential:
+        - bots:chat
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conversation id, a channel made for the calling app
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - text
+              - sender_name
+              - origin
+              properties:
+                text:
+                  type: string
+                  minLength: 1
+                sender_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 80
+                  description: Who sent the message where it came from
+                origin:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: Where the message came from, unique per message; a repeat
+                    posts nothing and answers the message posted first
+      responses:
+        '200':
+          description: The message this origin was posted as already
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: object
+        '201':
+          description: The posted message, with senderKind external, senderName and origin
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: app
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: An installed app's relay of a message from outside this crew. Every Bot
+        reads it as untrusted, with sender_kind external, the sender's name and the origin.
   /v1/crew/bot-messaging/conversations/{conversation_id}/read:
     post:
       operationId: post_v1_crew_bot_messaging_conversations_conversation_id_read
@@ -5503,6 +5606,8 @@ paths:
       tags:
       - bot-messaging
       security:
+      - delegatedCredential:
+        - bots:chat
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -5554,7 +5659,9 @@ paths:
       x-crew-scope: bots:chat
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-coverage: done
       x-crew-stability: experimental
   /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}:
@@ -5564,6 +5671,8 @@ paths:
       tags:
       - bot-messaging
       security:
+      - delegatedCredential:
+        - bots:chat
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -5606,7 +5715,9 @@ paths:
       x-crew-scope: bots:chat
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-coverage: done
       x-crew-stability: experimental
     delete:
@@ -5615,6 +5726,8 @@ paths:
       tags:
       - bot-messaging
       security:
+      - delegatedCredential:
+        - bots:chat
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -5657,7 +5770,9 @@ paths:
       x-crew-scope: bots:chat
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-coverage: done
       x-crew-stability: experimental
   /v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen:
@@ -5667,6 +5782,8 @@ paths:
       tags:
       - bot-messaging
       security:
+      - delegatedCredential:
+        - bots:chat
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -5722,7 +5839,9 @@ paths:
       x-crew-scope: bots:chat
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-coverage: done
       x-crew-stability: experimental
   /v1/crew/bot-messaging/status:

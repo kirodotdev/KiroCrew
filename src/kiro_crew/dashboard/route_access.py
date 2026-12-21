@@ -801,7 +801,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # credential that holds bots:wake wakes a Bot in its grant's range, the machine
     # owner any Bot. Starts a turn. Contract test: test_crew_api_bot_wake.py.
     ("POST", "/v1/crew/bots/{bot_id}/wake"): RouteAccess("crew_api.bots.wake", PREVIEW),
-    # Bot messaging for the Bot page (crew_api_bot_messaging): the owner gate for every caller,
+    # Bot messaging (crew_api_bot_messaging): the owner gate for every caller but an
+    # installed app holding bots:chat, which is served APP_ROUTES in its own channels,
     # then a call to the running bot messaging server's UI tools. The GETs read only; the
     # others write to the chat's event log. No contract test yet, so unstable.
     ("GET", "/v1/crew/bot-messaging/users"): RouteAccess(
@@ -816,6 +817,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): RouteAccess(
         "crew_api.bot_messaging.messages.create", UNSTABLE
     ),
+    (
+        "POST",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/external-messages",
+    ): RouteAccess("crew_api.bot_messaging.external_messages.create", UNSTABLE),
     ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/read"): RouteAccess(
         "crew_api.bot_messaging.read.mark", UNSTABLE
     ),
