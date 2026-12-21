@@ -1,0 +1,123 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { renderWithProviders } from './helpers'
+import AutomationsPage from '../pages/AutomationsPage'
+import { getAdvertisedSurfaces } from '../surfaces/registry'
+import '../surfaces/builtins'
+import { PREVIEW_AUTOMATIONS } from '../utils/previewFlags'
+import type { AutomationRow, AutomationsResponse } from '../api/client'
+
+/**
+ * The Automations page (Feature Preview `automations`): every trigger store's
+ * rows, read-only, in three groups. Time starts open, Watches and Events closed,
+ * and a group's open state is kept in this browser.
+ */
+
+const row = (overrides: Partial<AutomationRow>): AutomationRow => ({
+  source: 'cron', id: 'x', kind: 'agent', name: 'x', owner: 'user', target: 'default',
+  next_fire: null, last_fire: null, state: 'on', open: null, managed: false, ...overrides,
+})
+
+const payload: AutomationsResponse = {
+  now: 1_900_000_000,
+  stores: [
+    { source: 'cron', path: '/h/crons.json', state: 'ok', error: '', rows: 2 },
+    { source: 'autonudge', path: '/h/autonudge.json', state: 'ok', error: '', rows: 2 },
+    { source: 'heartbeat', path: '/w/HEARTBEAT.md', state: 'missing', error: '', rows: 0 },
+    { source: 'webhook_source', path: '/h/webhooks.json', state: 'unreadable', error: 'not valid JSON', rows: 0 },
+    { source: 'register_hook', path: '/h/hooks.json', state: 'ok', error: '', rows: 0 },
+    { source: 'resource_subscription', path: '/h/subs.json', state: 'ok', error: '', rows: 1 },
+  ],
+  rows: [
+    row({ id: 'c1', name: 'Morning digest', open: '/schedule?job=c1' }),
+    row({ id: 'c2', name: 'Daily Goal Reminder', owner: 'check-in (daily)', open: '/members?member=scout', managed: true }),
+    row({ source: 'autonudge', id: 'l1', kind: 'loop', name: 'Keep going', owner: 'chat-1-1', open: '/chat?slot=chat-1-1' }),
+    row({ source: 'autonudge', id: 'p1', kind: 'patrol', name: 'patrol01', owner: 'gateway', open: '/chat?slot=chat-3-3' }),
+    row({ source: 'resource_subscription', id: 'r1', kind: 'resource subscription', name: 'file:///notes.md' }),
+  ],
+  total: 5,
+}
+
+vi.mock('../api/client', () => ({ api: { automations: vi.fn() } }))
+
+describe('AutomationsPage', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    const { api } = await import('../api/client')
+    vi.mocked(api).automations.mockResolvedValue(payload)
+  })
+  afterEach(() => localStorage.clear())
+
+  it('shows the total of every store and groups rows by trigger, Time open and the rest closed', async () => {
+    renderWithProviders(<AutomationsPage />)
+    expect(await screen.findByTestId('automations-total')).toHaveTextContent('5')
+
+    expect(screen.getByTestId('automations-group-time-toggle')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('automations-group-watches-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByTestId('automations-group-events-toggle')).toHaveAttribute('aria-expanded', 'false')
+    // A closed group still counts its rows, per kind.
+    expect(screen.getByTestId('automations-group-watches-toggle')).toHaveTextContent('Watches2')
+    const counts = screen.getByTestId('automations-group-watches-counts')
+    expect(counts).toHaveTextContent('Loops 1')
+    expect(counts).toHaveTextContent('Patrols 1')
+    expect(counts).not.toHaveTextContent('Monitors')
+    expect(screen.queryByTestId('automations-loops')).toBeNull()
+
+    // Time: a schedule opens its job; a check-in is marked managed and opens its Bot.
+    const schedules = screen.getByTestId('automations-schedules')
+    expect(within(schedules).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/schedule?job=c1')
+    expect(within(schedules).queryByText('Managed')).toBeNull()
+    const checkIns = screen.getByTestId('automations-check_ins')
+    expect(within(checkIns).getByText('Managed')).toBeInTheDocument()
+    expect(within(checkIns).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/members?member=scout')
+    // A missing store is an empty section.
+    expect(within(screen.getByTestId('automations-heartbeat')).getByText('None')).toBeInTheDocument()
+  })
+
+  it('opens and closes a group from the keyboard, and this browser keeps the choice', async () => {
+    const user = userEvent.setup()
+    const first = renderWithProviders(<AutomationsPage />)
+    const events = await screen.findByTestId('automations-group-events-toggle')
+    events.focus()
+    await user.keyboard('{Enter}')
+    expect(events).toHaveAttribute('aria-expanded', 'true')
+    const body = document.getElementById(events.getAttribute('aria-controls')!)
+    // An unreadable store says so; the rest of the group still renders.
+    expect(body).toContainElement(screen.getByTestId('automations-webhook_source-unreadable'))
+    expect(screen.getByTestId('automations-webhook_source-unreadable')).toHaveTextContent('not valid JSON')
+    const subs = screen.getByTestId('automations-resource_subscription')
+    expect(within(subs).getByText('file:///notes.md')).toBeInTheDocument()
+    expect(within(subs).queryByRole('link')).toBeNull()
+
+    const time = screen.getByTestId('automations-group-time-toggle')
+    time.focus()
+    await user.keyboard(' ')
+    expect(time).toHaveAttribute('aria-expanded', 'false')
+    first.unmount()
+
+    renderWithProviders(<AutomationsPage />)
+    expect(await screen.findByTestId('automations-group-events-toggle')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('automations-group-time-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByTestId('automations-group-watches-toggle')).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('a failed read shows one notice', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).automations.mockRejectedValue(new Error('boom'))
+    renderWithProviders(<AutomationsPage />)
+    expect(await screen.findByTestId('automations-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('automations-group-time')).toBeNull()
+  })
+})
+
+describe('Automations rail entry', () => {
+  afterEach(() => localStorage.clear())
+
+  it('is advertised only while the preview is on', () => {
+    expect(getAdvertisedSurfaces().some(s => s.navId === 'automations')).toBe(false)
+    localStorage.setItem(PREVIEW_AUTOMATIONS, '1')
+    expect(getAdvertisedSurfaces().some(s => s.navId === 'automations')).toBe(true)
+  })
+})

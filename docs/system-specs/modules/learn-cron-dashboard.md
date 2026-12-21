@@ -2863,6 +2863,44 @@ detail panel.
   `DELETE /api/crons/<id>`; the menu hands focus to the dialog and back to its
   trigger (`useMenuOpensDialog`).
 
+### Automations page (Feature Preview `automations`)
+
+With the `automations` Feature Preview on (Settings > Developer, "Automations
+page", default off), the rail shows **Automations** under Schedule
+(`website/src/pages/AutomationsPage.tsx`, route `/automations`, surface
+`automations` with `previewFlag`). Off, there is no rail entry and nothing calls
+the route below; the route stays registered, so a bookmark resolves. The Schedule
+page is the same either way: `SchedulePage.automationsPreview.test.tsx` pins its
+markup equal with the preview on and off, and that it never calls the route.
+
+The page reads `GET /api/automations` (`dashboard/handlers/automations.py`,
+owner-only, 404 `preview_off` while the preview is off), which answers
+`automations_inventory.collect`: one read of each trigger store, off the event
+loop, with no lock and no write, so no store's bytes or mtime change. Each store
+reports `ok`, `missing` or `unreadable` (with the error), and `total`, shown in
+the page header, is the sum of the stores' rows. Rows are grouped by trigger:
+
+| Group | Section | Store (`source`) | Open |
+|---|---|---|---|
+| Time | Schedules | `crons.json` (`cron`), not `managed` | the job on the Schedule page (`/schedule?job=<id>`) |
+| Time | Check-ins | `crons.json` (`cron`), `managed`: a goal check-in or the stale-wake job, which `GET /api/crons` leaves out | the Bot (`/members?member=<slug>`); the stale-wake job, Settings > Developer |
+| Time | HEARTBEAT.md tasks | `HEARTBEAT.md` (`heartbeat`), `managed` | none |
+| Watches | Loops, Monitors, Patrols | `autonudge.json` (`autonudge`), split by `kind` | the chat (`/chat?slot=<slot>`) |
+| Events | Webhook sources | the webhook token store (`webhook_source`) | `/webhooks` |
+| Events | Webhook callbacks | `hooks.json` (`register_hook`) | `/webhooks` |
+| Events | Resource subscriptions | the resource subscription store (`resource_subscription`) | `/chat?sid=<key>` |
+
+Each group is a card whose header row is a button (`aria-expanded`) with the
+group's total and each non-empty section's count. Time starts open, Watches and
+Events closed; a group opened or closed stays so in this browser
+(`kc-automations-open-groups`, synced like `kc-cron-folders-collapsed`). A row
+carries its kind, owner, target, next and last fire, state and Open path, and a
+**Managed** badge when `managed`; never a message, script or summary. Names,
+owners and targets are credential-redacted and capped at 160 characters. MCP
+events subscriptions have no store (the channel host computes them at boot) and
+are not listed. An unreadable store shows its error in its own section; a failed
+read of the route shows one `ErrorNotice`.
+
 ### Schedule Page Templates (Featured Row + Gallery)
 
 Schedule templates live in `SCHEDULE_PRESETS` (`website/src/utils/schedulePresets.tsx`). Each `SchedulePreset` carries an id, icon (lucide), title, description, human-readable cadence, a `category` (`hygiene | quality | security | ops | comms | knowledge` — section order and labels exported as `PRESET_CATEGORIES`), an optional `featured` flag, and a `CronPrefill` payload (name, message, and schedule mode + values). Preset prompts follow two authoring rules: a **silence-on-no-signal** clause ("if none, end silently") so polling-style jobs don't spam notifications — paired with `CronPrefill.silent = true`, without which the saved job still auto-delivers an empty-reply placeholder every quiet run (`cron_verdict._GateTally.empty_reply_placeholder`: `_Silent run completed -- delivery attempted via send_message (N tool calls ran)._` when an approved `send_message` ran, `_Completed with no reply text -- N tool calls ran._` when other tools ran, and `_No response._` only when no tool call was approved), so those prompts deliver positive findings via `send_message`, and **stateless trigger anchors** (a fixed time window like "failed within the last 30 minutes", a state predicate like "has no reply from this agent yet", or search-before-acting dedup) rather than "since the last run", because cross-run session memory is best-effort and prompt text is copied into the user's saved job at save time. Guardrail sentences in prompts (never push to the default branch, never merge, never echo secret values) are advisory instructions to the agent, not an enforced security boundary.

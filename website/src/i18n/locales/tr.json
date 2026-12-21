@@ -9687,7 +9687,8 @@
     "sessions": "Oturumlar",
     "settings": "Ayarlar",
     "task_runner": "Task Runner",
-    "webhooks": "Webhook'lar"
+    "webhooks": "Webhook'lar",
+    "automations": "Otomasyonlar"
   },
   "pages": {
     "wrapped": {
@@ -14242,7 +14243,9 @@
         "background_compaction_desc": "{{productName}} uzun bir sohbetin özetini önceden yazar, böylece sohbet geçmişini kısaltmak için daha az durur. Zamanlanmış işler dahil değildir.",
         "background_compaction_cost": "Her özet, sohbetin modeline bir istek daha gönderir ve kredi harcar.",
         "bot_messaging": "Bot mesajlaşma",
-        "bot_messaging_desc": "Bot'larının ve insanların konuştuğu kanallar ve doğrudan mesajlar. Açıp kapattıktan sonra {{productName}}'u yeniden başlat."
+        "bot_messaging_desc": "Bot'larının ve insanların konuştuğu kanallar ve doğrudan mesajlar. Açıp kapattıktan sonra {{productName}}'u yeniden başlat.",
+        "automations": "Otomasyonlar sayfası",
+        "automations_desc": "Kendi kendine iş başlatan her şeyin salt okunur sayfası: zamanlamalar, kontroller ve HEARTBEAT.md görevleri, döngüler, izleyiciler ve devriyeler, webhook'lar ve abonelikler, her biri kontrol edildiği yere bağlantıyla."
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",
@@ -22340,6 +22343,35 @@
       "system_added": "{{by}}, {{member}} kişisini #{{channel}} kanalına ekledi",
       "system_removed": "{{by}}, {{member}} kişisini #{{channel}} kanalından çıkardı",
       "add_reaction": "Tepki ver"
+    },
+    "automationsPage": {
+      "title": "Otomasyonlar",
+      "group_time": "Zaman",
+      "group_watches": "İzlemeler",
+      "group_events": "Olaylar",
+      "section_schedules": "Zamanlamalar",
+      "section_check_ins": "Kontroller",
+      "section_heartbeat": "HEARTBEAT.md görevleri",
+      "section_loops": "Döngüler",
+      "section_monitors": "İzleyiciler",
+      "section_patrols": "Devriyeler",
+      "section_webhook_source": "Webhook kaynakları",
+      "section_register_hook": "Webhook geri çağrıları",
+      "section_resource_subscription": "Kaynak abonelikleri",
+      "managed": "Yönetilen",
+      "col_name": "Ad",
+      "col_kind": "Tür",
+      "col_owner": "Sahip",
+      "col_target": "Hedef",
+      "col_next": "Sonraki çalışma",
+      "col_last": "Son çalışma",
+      "col_state": "Durum",
+      "col_open": "Aç",
+      "open": "Aç",
+      "none": "Yok",
+      "store_unreadable": "Bu depo okunamadı: {{error}}",
+      "load_failed": "Otomasyonlar yüklenemedi. Sayfayı yeniden yükleyin; yine başarısız olursa ağ geçidi günlüğünü kontrol edin.",
+      "kind_count": "{{kind}} {{n}}"
     }
   },
   "privacyDisclosure": {

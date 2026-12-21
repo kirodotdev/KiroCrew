@@ -147,6 +147,7 @@ const DesktopAgentPage = lazyPage(() => import('./pages/desktop-agent/DesktopAge
 const PermissionGuidePage = lazyPage(() => import('./pages/desktop-agent/PermissionGuidePage'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
+const AutomationsPage = lazyPage(() => import('./pages/AutomationsPage'))
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'))
 const ChannelPage = lazyPage(() => import('./pages/ChannelPage'))
 const CapabilitiesPage = lazyPage(() => import('./pages/CapabilitiesPage'))
@@ -227,6 +228,7 @@ const MainRoutes = memo(function MainRoutes() {
       <Route path="/logs" element={<LogsPage />} />
       <Route path="/hooks" element={<HooksPage />} />
       <Route path="/webhooks" element={<ErrorBoundary><WebhooksPage /></ErrorBoundary>} />
+      <Route path="/automations" element={<ErrorBoundary><AutomationsPage /></ErrorBoundary>} />
       <Route path="/capabilities" element={<CapabilitiesPage />} />
       <Route path="/mcp" element={<McpRedirect />} />
       {/* Instances setup moved into Settings; switching happens via the header tab strip. */}

@@ -9133,7 +9133,8 @@
     "badge_approvals_needed_count_one": "{{count}} aprovação pendente",
     "badge_approvals_needed_count_many": "{{count}} de aprovações pendentes",
     "badge_approvals_needed_count_other": "{{count}} aprovações pendentes",
-    "account_and_settings": "Conta e configurações"
+    "account_and_settings": "Conta e configurações",
+    "automations": "Automações"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -13783,7 +13784,9 @@
         "conductor_worker_guidance_desc": "Um chat de conductor segue o conductor.md em {{rulesGlobal}} (por padrão) ou {{rulesProject}} do espaço de trabalho, e pode dar a um worker notas de {{global}} (por padrão) ou {{project}} do espaço de trabalho, escolhidas por tarefa pela descrição. Os arquivos só acrescentam notas, nunca ferramentas nem acessos.",
         "conductor_worker_guidance_doc": "Como funcionam o conductor.md e a pasta workers/",
         "bot_messaging": "Mensagens Bot",
-        "bot_messaging_desc": "Canais e mensagens diretas onde seus Bots e pessoas conversam. Reinicie o {{productName}} depois de ligar ou desligar."
+        "bot_messaging_desc": "Canais e mensagens diretas onde seus Bots e pessoas conversam. Reinicie o {{productName}} depois de ligar ou desligar.",
+        "automations": "Página de automações",
+        "automations_desc": "Uma página somente leitura com tudo o que começa a trabalhar sozinho: agendamentos, check-ins e tarefas do HEARTBEAT.md, loops, monitores e patrulhas, webhooks e assinaturas, cada um com um link para onde é controlado."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",
@@ -22131,6 +22134,35 @@
       "system_added": "{{by}} adicionou {{member}} a #{{channel}}",
       "system_removed": "{{by}} removeu {{member}} de #{{channel}}",
       "add_reaction": "Reagir"
+    },
+    "automationsPage": {
+      "title": "Automações",
+      "group_time": "Tempo",
+      "group_watches": "Vigilâncias",
+      "group_events": "Eventos",
+      "section_schedules": "Agendamentos",
+      "section_check_ins": "Check-ins",
+      "section_heartbeat": "Tarefas do HEARTBEAT.md",
+      "section_loops": "Loops",
+      "section_monitors": "Monitores",
+      "section_patrols": "Patrulhas",
+      "section_webhook_source": "Origens de webhook",
+      "section_register_hook": "Callbacks de webhook",
+      "section_resource_subscription": "Assinaturas de recursos",
+      "managed": "Gerenciado",
+      "col_name": "Nome",
+      "col_kind": "Tipo",
+      "col_owner": "Proprietário",
+      "col_target": "Destino",
+      "col_next": "Próxima execução",
+      "col_last": "Última execução",
+      "col_state": "Estado",
+      "col_open": "Abrir",
+      "open": "Abrir",
+      "none": "Nenhum",
+      "store_unreadable": "Não foi possível ler este armazenamento: {{error}}",
+      "load_failed": "Não foi possível carregar as automações. Recarregue a página; se falhar de novo, verifique o log do gateway.",
+      "kind_count": "{{kind}} {{n}}"
     }
   },
   "privacyDisclosure": {

@@ -9133,7 +9133,8 @@
     "badge_approvals_needed_count_one": "{{count}} aprobación pendiente",
     "badge_approvals_needed_count_many": "{{count}} de aprobaciones pendientes",
     "badge_approvals_needed_count_other": "{{count}} aprobaciones pendientes",
-    "account_and_settings": "Cuenta y ajustes"
+    "account_and_settings": "Cuenta y ajustes",
+    "automations": "Automatizaciones"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -13783,7 +13784,9 @@
         "conductor_worker_guidance_desc": "Un chat de conductor sigue conductor.md de {{rulesGlobal}} (de forma predeterminada) o {{rulesProject}} del espacio de trabajo, y puede dar a un worker notas de {{global}} (de forma predeterminada) o {{project}} del espacio de trabajo, elegidas por tarea según la descripción. Los archivos solo añaden notas, nunca herramientas ni accesos.",
         "conductor_worker_guidance_doc": "Cómo funcionan conductor.md y la carpeta workers/",
         "bot_messaging": "Mensajería Bot",
-        "bot_messaging_desc": "Canales y mensajes directos donde hablan tus Bots y las personas. Reinicia {{productName}} después de activarlo o desactivarlo."
+        "bot_messaging_desc": "Canales y mensajes directos donde hablan tus Bots y las personas. Reinicia {{productName}} después de activarlo o desactivarlo.",
+        "automations": "Página de automatizaciones",
+        "automations_desc": "Una página de solo lectura con todo lo que empieza a trabajar por sí solo: programaciones, seguimientos y tareas de HEARTBEAT.md, bucles, monitores y patrullas, webhooks y suscripciones, cada uno con un enlace a donde se controla."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",
@@ -22131,6 +22134,35 @@
       "system_added": "{{by}} añadió a {{member}} a #{{channel}}",
       "system_removed": "{{by}} quitó a {{member}} de #{{channel}}",
       "add_reaction": "Reaccionar"
+    },
+    "automationsPage": {
+      "title": "Automatizaciones",
+      "group_time": "Tiempo",
+      "group_watches": "Vigilancias",
+      "group_events": "Eventos",
+      "section_schedules": "Programaciones",
+      "section_check_ins": "Seguimientos",
+      "section_heartbeat": "Tareas de HEARTBEAT.md",
+      "section_loops": "Bucles",
+      "section_monitors": "Monitores",
+      "section_patrols": "Patrullas",
+      "section_webhook_source": "Orígenes de webhook",
+      "section_register_hook": "Callbacks de webhook",
+      "section_resource_subscription": "Suscripciones a recursos",
+      "managed": "Gestionado",
+      "col_name": "Nombre",
+      "col_kind": "Tipo",
+      "col_owner": "Propietario",
+      "col_target": "Destino",
+      "col_next": "Próxima ejecución",
+      "col_last": "Última ejecución",
+      "col_state": "Estado",
+      "col_open": "Abrir",
+      "open": "Abrir",
+      "none": "Ninguno",
+      "store_unreadable": "No se pudo leer este almacén: {{error}}",
+      "load_failed": "No se pudieron cargar las automatizaciones. Recarga la página; si vuelve a fallar, revisa el registro del gateway.",
+      "kind_count": "{{kind}} {{n}}"
     }
   },
   "privacyDisclosure": {

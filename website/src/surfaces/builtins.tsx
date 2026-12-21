@@ -7,7 +7,7 @@
  * Order in this file = order in the rail (within each group). Add new
  * built-in surfaces here; do not add hardcoded badge logic to `App.tsx`.
  */
-import { MessageSquare, Bell, Component, CalendarDays, Settings, Compass, Webhook, BookOpen, Library, MessageSquareText, Workflow, ScrollText, Bot, Server } from 'lucide-react'
+import { MessageSquare, Bell, Component, CalendarDays, Settings, Compass, Webhook, BookOpen, Library, MessageSquareText, Workflow, ScrollText, Bot, Server, Zap } from 'lucide-react'
 import type { ReactElement } from 'react'
 import { createSelector } from '@reduxjs/toolkit'
 import AppIcon from '../components/AppIcon'
@@ -108,6 +108,14 @@ registerBuiltinSurface({
 registerBuiltinSurface({
   ...BUILTIN_SURFACE_NAV.schedule,
   icon: <CalendarDays size={16} />,
+})
+
+// Automations: every trigger store, read-only, grouped by trigger. On the rail,
+// under Schedule, only while its Feature Preview is on (the rail applies
+// `previewFlag`); the route stays registered either way, so a bookmark resolves.
+registerBuiltinSurface({
+  ...BUILTIN_SURFACE_NAV.automations,
+  icon: <Zap size={16} />,
 })
 
 // Inbound webhooks: token store, registered contexts, and run history for

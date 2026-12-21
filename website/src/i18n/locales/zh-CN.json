@@ -8791,7 +8791,8 @@
     "badge_notifications": "通知",
     "badge_approvals_needed": "待审批",
     "badge_approvals_needed_count_other": "{{count}} 项待审批",
-    "account_and_settings": "账号与设置"
+    "account_and_settings": "账号与设置",
+    "automations": "自动化"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -13107,7 +13108,9 @@
         "conductor_worker_guidance_desc": "conductor 聊天遵循 {{rulesGlobal}}（默认）或工作区 {{rulesProject}} 下的 conductor.md，并能把 {{global}}（默认）或工作区 {{project}} 下文件里的说明交给 worker，按描述为每个任务挑选。文件只添加说明，不给工具或权限。",
         "conductor_worker_guidance_doc": "conductor.md 和 workers/ 文件夹如何工作",
         "bot_messaging": "Bot 消息",
-        "bot_messaging_desc": "你的 Bot 和成员交谈的频道与私信。开关后请重启 {{productName}}。"
+        "bot_messaging_desc": "你的 Bot 和成员交谈的频道与私信。开关后请重启 {{productName}}。",
+        "automations": "自动化页面",
+        "automations_desc": "只读页面，列出所有会自行开始工作的内容：日程、签到和 HEARTBEAT.md 任务，循环、监视器和巡查，Webhook 和订阅，每项都带有指向其控制位置的链接。"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -21099,6 +21102,35 @@
       "system_added": "{{by}} 将 {{member}} 加入了 #{{channel}}",
       "system_removed": "{{by}} 将 {{member}} 移出了 #{{channel}}",
       "add_reaction": "回应"
+    },
+    "automationsPage": {
+      "title": "自动化",
+      "group_time": "时间",
+      "group_watches": "监视",
+      "group_events": "事件",
+      "section_schedules": "日程",
+      "section_check_ins": "签到",
+      "section_heartbeat": "HEARTBEAT.md 任务",
+      "section_loops": "循环",
+      "section_monitors": "监视器",
+      "section_patrols": "巡查",
+      "section_webhook_source": "Webhook 来源",
+      "section_register_hook": "Webhook 回调",
+      "section_resource_subscription": "资源订阅",
+      "managed": "托管",
+      "col_name": "名称",
+      "col_kind": "类型",
+      "col_owner": "所有者",
+      "col_target": "目标",
+      "col_next": "下次运行",
+      "col_last": "上次运行",
+      "col_state": "状态",
+      "col_open": "打开",
+      "open": "打开",
+      "none": "无",
+      "store_unreadable": "无法读取此存储：{{error}}",
+      "load_failed": "无法加载自动化。请重新加载页面；如果仍然失败，请查看网关日志。",
+      "kind_count": "{{kind}} {{n}}"
     }
   },
   "privacyDisclosure": {

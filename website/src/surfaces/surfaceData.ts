@@ -12,7 +12,7 @@
  * `configSwitch`, `configSwitchDefault`, `formerApp`) means exactly what
  * `registry.ts` says it means.
  */
-import { PREVIEW_WEBHOOKS } from '../utils/previewFlags'
+import { PREVIEW_AUTOMATIONS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
 
 /** Sidebar group bucket; `registry.ts` re-exports it as `SurfaceGroup`. */
 export type SurfaceGroup = 'Main' | 'Apps' | 'Platform' | 'Bottom'
@@ -73,6 +73,10 @@ export const BUILTIN_SURFACE_NAV = {
   schedule: {
     navId: 'schedule', route: '/schedule', label: surfaceMachineValue('Schedule'), labelKey: 'nav.schedule',
     group: surfaceMachineValue('Main'), configSwitch: 'dashboard.schedule_enabled',
+  },
+  automations: {
+    navId: 'automations', route: '/automations', label: surfaceMachineValue('Automations'), labelKey: 'nav.automations',
+    group: surfaceMachineValue('Main'), previewFlag: PREVIEW_AUTOMATIONS,
   },
   webhooks: {
     navId: 'webhooks', route: '/webhooks', label: surfaceMachineValue('Webhooks'), labelKey: 'nav.webhooks',

@@ -1,0 +1,59 @@
+"""GET /api/automations: every trigger store's rows, read-only.
+
+The Automations page (Feature Preview ``automations``) reads this one route.
+It answers what :func:`kiro_crew.automations_inventory.collect` reads, off the event
+loop, and writes nothing: the page's Open links go to the pages that already
+control each row. Owner-only, like ``GET /api/webhooks``, because it names every
+person's and app's schedules on this gateway.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from aiohttp import web
+
+logger = logging.getLogger(__name__)
+
+#: The Feature Preview the page and this route sit behind, default off.
+PREVIEW = "automations"
+
+
+def _snapshot() -> dict:
+    """Read every store in one worker-thread call, so the answer is one point in time."""
+    from kiro_crew.automations_inventory import collect
+    from kiro_crew.config.paths import data_home
+    from kiro_crew.memory import workspace_dir
+
+    return collect(data_home(), workspace_dir())
+
+
+async def api_automations(request: web.Request) -> web.Response:
+    """GET /api/automations -- the rows, each store's state, and their total."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+    from kiro_crew.edition_locks import preview_on
+    from kiro_crew.sel import sel
+
+    denied = await require_owner_for_dashboard_caller(request, "automations.read")
+    if denied is not None:
+        return denied
+    if not await asyncio.to_thread(preview_on, PREVIEW):
+        return web.json_response(
+            {"error": "The Automations preview is off.", "code": "preview_off"},
+            status=404,
+        )
+    payload = await asyncio.to_thread(_snapshot)
+    sel().log_api_access(
+        caller=request.get("user", "dashboard"),
+        operation="automations.read",
+        outcome="success",
+        source="dashboard",
+        resources=f"rows={payload['total']}",
+    )
+    return web.json_response(payload)
+
+
+def register(app: web.Application) -> None:
+    """Register the Automations route on *app*."""
+    app.router.add_get("/api/automations", api_automations)

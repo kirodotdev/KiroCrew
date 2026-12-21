@@ -1,0 +1,273 @@
+"""The Automations view's read of every trigger store (``automations_inventory``).
+
+Event-routing plan, Phase 1. The exit criteria are pinned here: the row count is
+the sum of every store's rows (O2); the view answers when any store is missing or
+unreadable; and reading changes no store's bytes or mtime and creates no file.
+Stores are written through their product writers into a per-test data home.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from kiro_crew import automations_inventory as inv
+from kiro_crew.autonudge import AutoNudgeService
+from kiro_crew.cron import CronService
+from kiro_crew.mcp_gateway.resource_subscription_store import (
+    HolderRecord,
+    ResourceSubscriptionStore,
+)
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.webhooks import WebhookTokenStore
+
+_SOURCES = [
+    "cron",
+    "autonudge",
+    "heartbeat",
+    "webhook_source",
+    "register_hook",
+    "resource_subscription",
+]
+
+
+@pytest.fixture
+def stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, dict[str, str]]:
+    """A data home and workspace holding one or more rows in every store."""
+    monkeypatch.setenv("KIROCREW_AUTONUDGE", "1")
+    home, workspace = tmp_path / "home", tmp_path / "workspace"
+    home.mkdir()
+    workspace.mkdir()
+    secret = github_classic(seed=7)
+    crons = CronService(base_dir=home)
+    daily = crons.add_job(
+        name="daily report", message=f"use {secret}", cron_expr="0 9 * * *", timezone="UTC"
+    )
+    reminder = crons.add_job(
+        name="stand up", message="m", every_secs=3600, notify_only=True, created_by="app:demo"
+    )
+    checkin = crons.add_job(name="Daily Goal Reminder", message="m", cron_expr="0 9 * * *")
+    paused = crons.add_job(name="paused", message="m", every_secs=600, enabled=False)
+    (cron_path,) = list(home.rglob("crons.json"))
+    doc = json.loads(cron_path.read_text(encoding="utf-8"))
+    for job in doc["jobs"]:
+        if job["id"] == checkin.id:
+            job["managed_by"] = "goal-daily:scout"
+    cron_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    async def _loops() -> str:
+        svc = AutoNudgeService(base_dir=home)
+        await svc.start()
+        try:
+            loop = await svc.add(slot_key="chat-1-1", message=f"go {secret}", idle_secs=600)
+        finally:
+            await svc.shutdown()
+        return loop.id
+
+    import asyncio
+
+    loop_id = asyncio.run(_loops())
+    (workspace / "HEARTBEAT.md").write_text(
+        "# Heartbeat Tasks\n\n- check the build\n- report <!-- deliver:dashboard -->\n",
+        encoding="utf-8",
+    )
+    WebhookTokenStore(home).create("ci runner", require_signature=True)
+    (home / "hooks.json").write_text(
+        json.dumps(
+            {
+                "review:pr-1": {
+                    "session_key": "hook:review:pr-1",
+                    "context_summary": f"waiting with {secret}",
+                    "registered_at": time.time(),
+                },
+                "hooks": [{"name": "a script hook, not a webhook context"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    ResourceSubscriptionStore(home / "mcp-resource-subscriptions" / "subscriptions.json").put(
+        HolderRecord(
+            session_key="dashboard:chat-2",
+            channel_id="c1",
+            server="docs",
+            register={},
+            initialize={},
+            uris=["file:///a.md", "file:///b.md"],
+        )
+    )
+    ids = {
+        "daily": daily.id,
+        "reminder": reminder.id,
+        "checkin": checkin.id,
+        "paused": paused.id,
+        "loop": loop_id,
+        "secret": secret,
+    }
+    return home, workspace, ids
+
+
+def _by_source(payload: dict) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    for row in payload["rows"]:
+        out.setdefault(row["source"], []).append(row)
+    return out
+
+
+def test_every_store_is_listed_and_the_total_is_their_sum(stores) -> None:
+    home, workspace, ids = stores
+    payload = inv.collect(home, workspace)
+    assert [s["source"] for s in payload["stores"]] == _SOURCES
+    assert all(s["state"] == "ok" for s in payload["stores"]), payload["stores"]
+    counts = {s["source"]: s["rows"] for s in payload["stores"]}
+    assert counts == {
+        "cron": 4,
+        "autonudge": 1,
+        "heartbeat": 2,
+        "webhook_source": 1,
+        "register_hook": 1,
+        "resource_subscription": 2,
+    }
+    assert payload["total"] == len(payload["rows"]) == sum(counts.values())
+
+
+def test_each_row_says_what_it_is_and_where_it_is_controlled(stores) -> None:
+    home, workspace, ids = stores
+    rows = _by_source(inv.collect(home, workspace))
+    crons = {r["id"]: r for r in rows["cron"]}
+    assert crons[ids["daily"]]["kind"] == "agent"
+    assert crons[ids["daily"]]["next_fire"] is not None
+    assert crons[ids["reminder"]]["kind"] == "reminder"
+    assert crons[ids["reminder"]]["owner"] == "app:demo"
+    assert crons[ids["checkin"]]["owner"] == "check-in (daily)"
+    assert crons[ids["paused"]]["state"] == "paused"
+    assert crons[ids["paused"]]["next_fire"] is None
+    # A check-in is managed (the Schedule page does not list it) and opens its Bot.
+    assert crons[ids["checkin"]]["managed"] is True
+    assert crons[ids["checkin"]]["open"] == "/members?member=scout"
+    assert all(r["open"] == f"/schedule?job={i}" for i, r in crons.items() if i != ids["checkin"])
+    assert not any(r["managed"] for i, r in crons.items() if i != ids["checkin"])
+    assert all(r["managed"] for r in rows["heartbeat"])
+    (loop,) = rows["autonudge"]
+    assert (loop["id"], loop["kind"], loop["state"]) == (ids["loop"], "loop", "on")
+    assert loop["open"] == "/chat?slot=chat-1-1"
+    assert loop["next_fire"] is not None
+    assert [r["name"] for r in rows["heartbeat"]] == ["check the build", "report"]
+    assert all(r["open"] is None for r in rows["heartbeat"])
+    assert rows["webhook_source"][0]["open"] == "/webhooks"
+    assert rows["register_hook"][0]["target"] == "hook:review:pr-1"
+    assert [r["name"] for r in rows["resource_subscription"]] == ["file:///a.md", "file:///b.md"]
+    assert rows["resource_subscription"][0]["open"] == "/chat?sid=dashboard%3Achat-2"
+
+
+def test_no_instruction_or_summary_text_and_no_credential_leaves(stores) -> None:
+    home, workspace, ids = stores
+    text = json.dumps(inv.collect(home, workspace))
+    assert ids["secret"] not in text
+    assert "use " not in text and "waiting with" not in text
+
+
+def test_a_credential_in_a_name_is_redacted(tmp_path) -> None:
+    secret = github_classic(seed=11)
+    CronService(base_dir=tmp_path).add_job(name=f"deploy {secret}", message="m", every_secs=600)
+    payload = inv.collect(tmp_path, tmp_path / "ws")
+    (row,) = payload["rows"]
+    assert secret not in row["name"]
+
+
+def _snapshot(*roots: Path) -> dict[str, tuple[int, int, bytes]]:
+    out = {}
+    for root in roots:
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                st = path.stat()
+                out[str(path)] = (st.st_mtime_ns, st.st_size, path.read_bytes())
+    return out
+
+
+def test_reading_changes_no_store_and_creates_no_file(stores) -> None:
+    home, workspace, _ids = stores
+    before = _snapshot(home, workspace)
+    for _ in range(3):
+        inv.collect(home, workspace)
+    assert _snapshot(home, workspace) == before
+
+
+@pytest.mark.parametrize("source", _SOURCES)
+def test_a_missing_store_is_listed_missing_and_the_rest_still_answer(stores, source) -> None:
+    home, workspace, _ids = stores
+    path = inv.store_paths(home, workspace)[source]
+    path.unlink()
+    payload = inv.collect(home, workspace)
+    states = {s["source"]: (s["state"], s["rows"]) for s in payload["stores"]}
+    assert states[source] == ("missing", 0)
+    assert all(st == "ok" for name, (st, _n) in states.items() if name != source)
+    assert payload["total"] == sum(n for _st, n in states.values()) > 0
+
+
+@pytest.mark.parametrize("damage", ["garbage", "directory"])
+@pytest.mark.parametrize("source", _SOURCES)
+def test_an_unreadable_store_is_listed_unreadable_and_the_rest_still_answer(
+    stores, source, damage
+) -> None:
+    home, workspace, _ids = stores
+    path = inv.store_paths(home, workspace)[source]
+    path.unlink()
+    if damage == "garbage":
+        path.write_bytes(b"\xff\xfe not a store [")
+    else:
+        path.mkdir()
+    payload = inv.collect(home, workspace)
+    report = next(s for s in payload["stores"] if s["source"] == source)
+    assert report["state"] == "unreadable", report
+    assert report["rows"] == 0 and report["error"]
+    others = [s for s in payload["stores"] if s["source"] != source]
+    assert all(s["state"] == "ok" for s in others)
+    assert payload["total"] == sum(s["rows"] for s in payload["stores"])
+
+
+def test_an_empty_home_lists_every_store_missing(tmp_path) -> None:
+    payload = inv.collect(tmp_path / "home", tmp_path / "ws")
+    assert [(s["source"], s["state"], s["rows"]) for s in payload["stores"]] == [
+        (source, "missing", 0) for source in _SOURCES
+    ]
+    assert payload["rows"] == [] and payload["total"] == 0
+    assert not (tmp_path / "home").exists()
+
+
+@pytest.mark.parametrize(
+    ("row", "kind"),
+    [
+        ({"default_patrol": True}, "patrol"),
+        ({"monitor": {"kind": "work-ledger"}}, "patrol"),
+        ({"monitor": {"kind": "github_pull_request"}}, "monitor (github_pull_request)"),
+        ({}, "loop"),
+    ],
+)
+def test_a_loop_row_names_its_kind(row, kind) -> None:
+    assert inv._loop_kind(row) == kind
+
+
+@pytest.mark.parametrize(
+    ("row", "state"),
+    [
+        ({"active": True}, "on"),
+        ({"active": False, "stopped_reason": "cap_reached"}, "stopped (cap_reached)"),
+        ({"active": True, "approval_stalled": True}, "held (approval)"),
+        ({"active": True, "waiting_on_person": True}, "held (waiting on a person)"),
+    ],
+)
+def test_a_loop_row_names_its_state(row, state) -> None:
+    assert inv._loop_state(row) == state
+
+
+def test_paths_follow_the_stores_own_locations(tmp_path) -> None:
+    paths = inv.store_paths(tmp_path, tmp_path / "ws")
+    assert paths["cron"] == tmp_path / "cron-store" / "crons.json"
+    assert paths["autonudge"] == tmp_path / "autonudge.json"
+    assert paths["heartbeat"] == tmp_path / "ws" / "HEARTBEAT.md"
+    assert paths["register_hook"] == tmp_path / "hooks.json"
+    assert os.fspath(paths["webhook_source"]).startswith(os.fspath(tmp_path))

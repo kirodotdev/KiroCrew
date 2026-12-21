@@ -8962,7 +8962,8 @@
     "badge_approvals_needed": "বাকি অনুমোদন",
     "badge_approvals_needed_count_one": "{{count}}টি অনুমোদন বাকি",
     "badge_approvals_needed_count_other": "{{count}}টি অনুমোদন বাকি",
-    "account_and_settings": "অ্যাকাউন্ট ও সেটিংস"
+    "account_and_settings": "অ্যাকাউন্ট ও সেটিংস",
+    "automations": "অটোমেশন"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -13445,7 +13446,9 @@
         "conductor_worker_guidance_desc": "conductor চ্যাট {{rulesGlobal}} (ডিফল্টভাবে) বা ওয়ার্কস্পেসের {{rulesProject}} ফোল্ডারের conductor.md মেনে চলে, আর {{global}} (ডিফল্টভাবে) বা ওয়ার্কস্পেসের {{project}} ফোল্ডারের নোট ওয়ার্কারকে দিতে পারে, বিবরণ দেখে প্রতিটি কাজের জন্য বেছে নেওয়া। ফাইল শুধু নোট যোগ করে, টুল বা অ্যাক্সেস নয়।",
         "conductor_worker_guidance_doc": "conductor.md আর workers/ ফোল্ডার কীভাবে কাজ করে",
         "bot_messaging": "Bot মেসেজিং",
-        "bot_messaging_desc": "চ্যানেল আর সরাসরি বার্তা, যেখানে তোমার Bot আর মানুষ কথা বলে। চালু বা বন্ধ করার পরে {{productName}} আবার চালু করো।"
+        "bot_messaging_desc": "চ্যানেল আর সরাসরি বার্তা, যেখানে তোমার Bot আর মানুষ কথা বলে। চালু বা বন্ধ করার পরে {{productName}} আবার চালু করো।",
+        "automations": "অটোমেশন পেজ",
+        "automations_desc": "শুধু-পড়ার পেজ, যেখানে নিজে থেকে কাজ শুরু করে এমন সবকিছু আছে: সময়সূচি, চেক-ইন ও HEARTBEAT.md কাজ, লুপ, মনিটর ও প্যাট্রোল, Webhook ও সাবস্ক্রিপশন, প্রতিটির সঙ্গে যেখানে তা নিয়ন্ত্রণ করা হয় সেখানের লিংক।"
       },
       "kasBundleCard": {
         "installed": "বিল্ট-ইন ইঞ্জিন {{version}}",
@@ -21615,6 +21618,35 @@
       "system_added": "{{by}} {{member}}-কে #{{channel}}-এ যোগ করেছে",
       "system_removed": "{{by}} {{member}}-কে #{{channel}} থেকে সরিয়েছে",
       "add_reaction": "প্রতিক্রিয়া দাও"
+    },
+    "automationsPage": {
+      "title": "অটোমেশন",
+      "group_time": "সময়",
+      "group_watches": "নজরদারি",
+      "group_events": "ইভেন্ট",
+      "section_schedules": "সময়সূচি",
+      "section_check_ins": "চেক-ইন",
+      "section_heartbeat": "HEARTBEAT.md কাজ",
+      "section_loops": "লুপ",
+      "section_monitors": "মনিটর",
+      "section_patrols": "প্যাট্রোল",
+      "section_webhook_source": "Webhook উৎস",
+      "section_register_hook": "Webhook কলব্যাক",
+      "section_resource_subscription": "রিসোর্স সাবস্ক্রিপশন",
+      "managed": "পরিচালিত",
+      "col_name": "নাম",
+      "col_kind": "ধরন",
+      "col_owner": "মালিক",
+      "col_target": "লক্ষ্য",
+      "col_next": "পরবর্তী রান",
+      "col_last": "শেষ রান",
+      "col_state": "অবস্থা",
+      "col_open": "খুলুন",
+      "open": "খুলুন",
+      "none": "কিছু নেই",
+      "store_unreadable": "এই স্টোর পড়া যায়নি: {{error}}",
+      "load_failed": "অটোমেশন লোড করা যায়নি। পেজটি আবার লোড করুন; আবারও ব্যর্থ হলে গেটওয়ে লগ দেখুন।",
+      "kind_count": "{{kind}} {{n}}"
     }
   },
   "privacyDisclosure": {

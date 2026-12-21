@@ -9304,7 +9304,8 @@
     "badge_approvals_needed_count_few": "{{count}} запроса ожидают одобрения",
     "badge_approvals_needed_count_many": "{{count}} запросов ожидают одобрения",
     "badge_approvals_needed_count_other": "{{count}} запроса ожидают одобрения",
-    "account_and_settings": "Аккаунт и настройки"
+    "account_and_settings": "Аккаунт и настройки",
+    "automations": "Автоматизации"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -14121,7 +14122,9 @@
         "conductor_worker_guidance_desc": "Чат conductor следует conductor.md из {{rulesGlobal}} (по умолчанию) или {{rulesProject}} рабочего пространства и может передать воркеру заметки из {{global}} (по умолчанию) или {{project}} рабочего пространства, выбранные для каждой задачи по описанию. Файлы только добавляют заметки, но не инструменты или доступ.",
         "conductor_worker_guidance_doc": "Как работают conductor.md и папка workers/",
         "bot_messaging": "Сообщения Bot",
-        "bot_messaging_desc": "Каналы и личные сообщения, где общаются твои Bot и люди. Перезапусти {{productName}} после включения или выключения."
+        "bot_messaging_desc": "Каналы и личные сообщения, где общаются твои Bot и люди. Перезапусти {{productName}} после включения или выключения.",
+        "automations": "Страница автоматизаций",
+        "automations_desc": "Страница только для чтения со всем, что запускает работу само: расписания, отметки и задачи HEARTBEAT.md, циклы, мониторы и патрули, webhook и подписки, каждый со ссылкой туда, где им управляют."
       },
       "kasBundleCard": {
         "installed": "Встроенный движок {{version}}",
@@ -22647,6 +22650,35 @@
       "system_added": "{{by}} добавляет {{member}} в #{{channel}}",
       "system_removed": "{{by}} удаляет {{member}} из #{{channel}}",
       "add_reaction": "Реакция"
+    },
+    "automationsPage": {
+      "title": "Автоматизации",
+      "group_time": "Время",
+      "group_watches": "Наблюдения",
+      "group_events": "События",
+      "section_schedules": "Расписания",
+      "section_check_ins": "Отметки",
+      "section_heartbeat": "Задачи HEARTBEAT.md",
+      "section_loops": "Циклы",
+      "section_monitors": "Мониторы",
+      "section_patrols": "Патрули",
+      "section_webhook_source": "Источники webhook",
+      "section_register_hook": "Обратные вызовы webhook",
+      "section_resource_subscription": "Подписки на ресурсы",
+      "managed": "Управляемая",
+      "col_name": "Название",
+      "col_kind": "Тип",
+      "col_owner": "Владелец",
+      "col_target": "Цель",
+      "col_next": "Следующий запуск",
+      "col_last": "Последний запуск",
+      "col_state": "Состояние",
+      "col_open": "Открыть",
+      "open": "Открыть",
+      "none": "Нет",
+      "store_unreadable": "Не удалось прочитать это хранилище: {{error}}",
+      "load_failed": "Не удалось загрузить автоматизации. Перезагрузите страницу; если ошибка повторится, проверьте журнал шлюза.",
+      "kind_count": "{{kind}} {{n}}"
     }
   },
   "privacyDisclosure": {

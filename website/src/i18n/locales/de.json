@@ -8962,7 +8962,8 @@
     "badge_approvals_needed": "ausstehende Freigaben",
     "badge_approvals_needed_count_one": "{{count}} ausstehende Freigabe",
     "badge_approvals_needed_count_other": "{{count}} ausstehende Freigaben",
-    "account_and_settings": "Konto & Einstellungen"
+    "account_and_settings": "Konto & Einstellungen",
+    "automations": "Automatisierungen"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -13445,7 +13446,9 @@
         "conductor_worker_guidance_desc": "Ein Conductor-Chat folgt conductor.md aus {{rulesGlobal}} (standardmäßig) oder {{rulesProject}} im Workspace und kann einem Worker Notizen aus {{global}} (standardmäßig) oder {{project}} im Workspace mitgeben, pro Aufgabe nach Beschreibung ausgewählt. Dateien fügen nur Notizen hinzu, nie Tools oder Zugriffe.",
         "conductor_worker_guidance_doc": "So funktionieren conductor.md und der Ordner workers/",
         "bot_messaging": "Bot-Nachrichten",
-        "bot_messaging_desc": "Kanäle und Direktnachrichten, in denen deine Bots und Menschen sprechen. Starte {{productName}} nach dem Ein- oder Ausschalten neu."
+        "bot_messaging_desc": "Kanäle und Direktnachrichten, in denen deine Bots und Menschen sprechen. Starte {{productName}} nach dem Ein- oder Ausschalten neu.",
+        "automations": "Seite Automatisierungen",
+        "automations_desc": "Eine schreibgeschützte Seite mit allem, was von selbst Arbeit startet: Zeitpläne, Check-ins und HEARTBEAT.md-Aufgaben, Schleifen, Monitore und Patrouillen, Webhooks und Abonnements, jeweils mit einem Link dorthin, wo sie gesteuert werden."
       },
       "kasBundleCard": {
         "installed": "Integrierte Engine {{version}}",
@@ -21615,6 +21618,35 @@
       "system_added": "{{by}} hat {{member}} zu #{{channel}} hinzugefügt",
       "system_removed": "{{by}} hat {{member}} aus #{{channel}} entfernt",
       "add_reaction": "Reagieren"
+    },
+    "automationsPage": {
+      "title": "Automatisierungen",
+      "group_time": "Zeit",
+      "group_watches": "Beobachtungen",
+      "group_events": "Ereignisse",
+      "section_schedules": "Zeitpläne",
+      "section_check_ins": "Check-ins",
+      "section_heartbeat": "HEARTBEAT.md-Aufgaben",
+      "section_loops": "Schleifen",
+      "section_monitors": "Monitore",
+      "section_patrols": "Patrouillen",
+      "section_webhook_source": "Webhook-Quellen",
+      "section_register_hook": "Webhook-Callbacks",
+      "section_resource_subscription": "Ressourcen-Abonnements",
+      "managed": "Verwaltet",
+      "col_name": "Name",
+      "col_kind": "Art",
+      "col_owner": "Besitzer",
+      "col_target": "Ziel",
+      "col_next": "Nächster Lauf",
+      "col_last": "Letzter Lauf",
+      "col_state": "Status",
+      "col_open": "Öffnen",
+      "open": "Öffnen",
+      "none": "Keine",
+      "store_unreadable": "Dieser Speicher konnte nicht gelesen werden: {{error}}",
+      "load_failed": "Die Automatisierungen konnten nicht geladen werden. Lade die Seite neu; schlägt es erneut fehl, prüfe das Gateway-Protokoll.",
+      "kind_count": "{{kind}} {{n}}"
     }
   },
   "privacyDisclosure": {

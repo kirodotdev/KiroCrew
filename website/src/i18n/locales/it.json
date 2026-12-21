@@ -9133,7 +9133,8 @@
     "badge_approvals_needed_count_one": "{{count}} approvazione in attesa",
     "badge_approvals_needed_count_many": "{{count}} di approvazioni in attesa",
     "badge_approvals_needed_count_other": "{{count}} approvazioni in attesa",
-    "account_and_settings": "Account e impostazioni"
+    "account_and_settings": "Account e impostazioni",
+    "automations": "Automazioni"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -13783,7 +13784,9 @@
         "conductor_worker_guidance_desc": "Una chat conductor segue conductor.md in {{rulesGlobal}} (per impostazione predefinita) o {{rulesProject}} del workspace, e può dare a un worker note da {{global}} (per impostazione predefinita) o {{project}} del workspace, scelte per attività in base alla descrizione. I file aggiungono solo note, mai strumenti o accessi.",
         "conductor_worker_guidance_doc": "Come funzionano conductor.md e la cartella workers/",
         "bot_messaging": "Messaggi dei Bot",
-        "bot_messaging_desc": "Canali e messaggi diretti dove parlano i tuoi Bot e le persone. Riavvia {{productName}} dopo averlo attivato o disattivato."
+        "bot_messaging_desc": "Canali e messaggi diretti dove parlano i tuoi Bot e le persone. Riavvia {{productName}} dopo averlo attivato o disattivato.",
+        "automations": "Pagina Automazioni",
+        "automations_desc": "Una pagina in sola lettura con tutto ciò che avvia lavoro da solo: pianificazioni, check-in e attività di HEARTBEAT.md, cicli, monitor e pattuglie, webhook e iscrizioni, ciascuno con un link a dove si controlla."
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",
@@ -22131,6 +22134,35 @@
       "system_added": "{{by}} ha aggiunto {{member}} a #{{channel}}",
       "system_removed": "{{by}} ha rimosso {{member}} da #{{channel}}",
       "add_reaction": "Reagisci"
+    },
+    "automationsPage": {
+      "title": "Automazioni",
+      "group_time": "Tempo",
+      "group_watches": "Sorveglianze",
+      "group_events": "Eventi",
+      "section_schedules": "Pianificazioni",
+      "section_check_ins": "Check-in",
+      "section_heartbeat": "Attività di HEARTBEAT.md",
+      "section_loops": "Cicli",
+      "section_monitors": "Monitor",
+      "section_patrols": "Pattuglie",
+      "section_webhook_source": "Origini webhook",
+      "section_register_hook": "Callback webhook",
+      "section_resource_subscription": "Iscrizioni alle risorse",
+      "managed": "Gestito",
+      "col_name": "Nome",
+      "col_kind": "Tipo",
+      "col_owner": "Proprietario",
+      "col_target": "Destinazione",
+      "col_next": "Prossima esecuzione",
+      "col_last": "Ultima esecuzione",
+      "col_state": "Stato",
+      "col_open": "Apri",
+      "open": "Apri",
+      "none": "Nessuno",
+      "store_unreadable": "Impossibile leggere questo archivio: {{error}}",
+      "load_failed": "Impossibile caricare le automazioni. Ricarica la pagina; se non funziona ancora, controlla il log del gateway.",
+      "kind_count": "{{kind}} {{n}}"
     }
   },
   "privacyDisclosure": {

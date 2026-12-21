@@ -8962,7 +8962,8 @@
     "badge_approvals_needed": "बाकी मंज़ूरियाँ",
     "badge_approvals_needed_count_one": "{{count}} मंज़ूरी बाकी",
     "badge_approvals_needed_count_other": "{{count}} मंज़ूरियाँ बाकी",
-    "account_and_settings": "खाता और सेटिंग्स"
+    "account_and_settings": "खाता और सेटिंग्स",
+    "automations": "ऑटोमेशन"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -13445,7 +13446,9 @@
         "conductor_worker_guidance_desc": "conductor चैट {{rulesGlobal}} (डिफ़ॉल्ट रूप से) या वर्कस्पेस के {{rulesProject}} की conductor.md मानती है, और {{global}} (डिफ़ॉल्ट रूप से) या वर्कस्पेस के {{project}} के नोट वर्कर को दे सकती है, विवरण देखकर हर काम के लिए चुने गए। फ़ाइलें सिर्फ़ नोट जोड़ती हैं, टूल या एक्सेस नहीं।",
         "conductor_worker_guidance_doc": "conductor.md और workers/ फ़ोल्डर कैसे काम करते हैं",
         "bot_messaging": "Bot मैसेजिंग",
-        "bot_messaging_desc": "चैनल और सीधे संदेश जहाँ तुम्हारे Bot और लोग बात करते हैं। चालू या बंद करने के बाद {{productName}} को फिर से शुरू करो।"
+        "bot_messaging_desc": "चैनल और सीधे संदेश जहाँ तुम्हारे Bot और लोग बात करते हैं। चालू या बंद करने के बाद {{productName}} को फिर से शुरू करो।",
+        "automations": "ऑटोमेशन पेज",
+        "automations_desc": "केवल-पढ़ने वाला पेज, जिसमें वह सब है जो अपने आप काम शुरू करता है: शेड्यूल, चेक-इन और HEARTBEAT.md कार्य, लूप, मॉनिटर और पेट्रोल, Webhook और सदस्यताएँ, हर एक के साथ उस जगह का लिंक जहाँ उसे नियंत्रित किया जाता है।"
       },
       "kasBundleCard": {
         "installed": "बिल्ट-इन इंजन {{version}}",
@@ -21615,6 +21618,35 @@
       "system_added": "{{by}} ने {{member}} को #{{channel}} में जोड़ा",
       "system_removed": "{{by}} ने {{member}} को #{{channel}} से हटाया",
       "add_reaction": "प्रतिक्रिया दो"
+    },
+    "automationsPage": {
+      "title": "ऑटोमेशन",
+      "group_time": "समय",
+      "group_watches": "निगरानी",
+      "group_events": "इवेंट",
+      "section_schedules": "शेड्यूल",
+      "section_check_ins": "चेक-इन",
+      "section_heartbeat": "HEARTBEAT.md कार्य",
+      "section_loops": "लूप",
+      "section_monitors": "मॉनिटर",
+      "section_patrols": "पेट्रोल",
+      "section_webhook_source": "Webhook स्रोत",
+      "section_register_hook": "Webhook कॉलबैक",
+      "section_resource_subscription": "संसाधन सदस्यताएँ",
+      "managed": "प्रबंधित",
+      "col_name": "नाम",
+      "col_kind": "प्रकार",
+      "col_owner": "स्वामी",
+      "col_target": "लक्ष्य",
+      "col_next": "अगला रन",
+      "col_last": "पिछला रन",
+      "col_state": "स्थिति",
+      "col_open": "खोलें",
+      "open": "खोलें",
+      "none": "कोई नहीं",
+      "store_unreadable": "यह स्टोर पढ़ा नहीं जा सका: {{error}}",
+      "load_failed": "ऑटोमेशन लोड नहीं हो सके। पेज फिर से लोड करें; अगर फिर भी विफल हो, तो गेटवे लॉग देखें।",
+      "kind_count": "{{kind}} {{n}}"
     }
   },
   "privacyDisclosure": {

@@ -8791,7 +8791,8 @@
     "badge_notifications": "通知",
     "badge_approvals_needed": "承認待ち",
     "badge_approvals_needed_count_other": "承認待ち {{count}} 件",
-    "account_and_settings": "アカウントと設定"
+    "account_and_settings": "アカウントと設定",
+    "automations": "オートメーション"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -13107,7 +13108,9 @@
         "conductor_worker_guidance_desc": "conductor チャットは {{rulesGlobal}}（既定）またはワークスペースの {{rulesProject}} にある conductor.md に従い、{{global}}（既定）またはワークスペースの {{project}} のメモを、説明を見てタスクごとに選んでワーカーに渡せます。ファイルはメモを足すだけで、ツールやアクセスは与えません。",
         "conductor_worker_guidance_doc": "conductor.md と workers/ フォルダーのしくみ",
         "bot_messaging": "Bot メッセージ",
-        "bot_messaging_desc": "Bot と人が話すチャンネルとダイレクトメッセージ。オン・オフのあとは {{productName}} を再起動してください。"
+        "bot_messaging_desc": "Bot と人が話すチャンネルとダイレクトメッセージ。オン・オフのあとは {{productName}} を再起動してください。",
+        "automations": "オートメーションページ",
+        "automations_desc": "自動で作業を始めるものをすべて表示する読み取り専用のページです: スケジュール、チェックイン、HEARTBEAT.md のタスク、ループ、モニター、パトロール、Webhook、サブスクリプション。それぞれを管理する場所へのリンクが付きます。"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",
@@ -21099,6 +21102,35 @@
       "system_added": "{{by}} が {{member}} を #{{channel}} に追加しました",
       "system_removed": "{{by}} が {{member}} を #{{channel}} から外しました",
       "add_reaction": "リアクション"
+    },
+    "automationsPage": {
+      "title": "オートメーション",
+      "group_time": "時間",
+      "group_watches": "監視",
+      "group_events": "イベント",
+      "section_schedules": "スケジュール",
+      "section_check_ins": "チェックイン",
+      "section_heartbeat": "HEARTBEAT.md のタスク",
+      "section_loops": "ループ",
+      "section_monitors": "モニター",
+      "section_patrols": "パトロール",
+      "section_webhook_source": "Webhook ソース",
+      "section_register_hook": "Webhook コールバック",
+      "section_resource_subscription": "リソースのサブスクリプション",
+      "managed": "管理対象",
+      "col_name": "名前",
+      "col_kind": "種類",
+      "col_owner": "所有者",
+      "col_target": "対象",
+      "col_next": "次回の実行",
+      "col_last": "前回の実行",
+      "col_state": "状態",
+      "col_open": "開く",
+      "open": "開く",
+      "none": "なし",
+      "store_unreadable": "このストアを読み取れませんでした: {{error}}",
+      "load_failed": "オートメーションを読み込めませんでした。ページを再読み込みしてください。再び失敗する場合はゲートウェイのログを確認してください。",
+      "kind_count": "{{kind}} {{n}}"
     }
   },
   "privacyDisclosure": {
