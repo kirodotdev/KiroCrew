@@ -123,3 +123,8 @@ def test_many_list_nested_fences_are_read_in_one_pass(monkeypatch):
 def test_a_link_label_holding_a_code_span_with_a_gt_stays_as_typed():
     text = "[see `[x] > y`](https://example.com)"
     assert to_slack_mrkdwn(text) == text
+
+
+def test_a_pipe_in_a_plain_link_label_still_makes_a_native_link():
+    assert to_slack_mrkdwn("[A | B](https://example.com)") == "<https://example.com|A | B>"
+    assert to_slack_mrkdwn("[`a|b`](https://example.com)") == "<https://example.com|`a|b`>"
