@@ -7283,7 +7283,7 @@ A missing cell or token file refuses the spawn before any install
 (`machine_cell_missing`, `machine_token_missing`). The dashboard's KAS sign-in
 prompts (`chat_needs_sign_in`, the Agent Harness line's `bots_need_sign_in`) are not
 raised in machine mode (`kas_route.bundle_route_lacks_sign_in`, `crew_sign_in_lapsed`).
-The other is the opt-in `agent.kas_api_key_sign_in` with machine mode off, an empty
+The other is `agent.kas_api_key_sign_in` (on by default) with machine mode off, an empty
 vault and `KIRO_API_KEY` set: that plan carries `host_auth=False`, so the launch hands
 the engine the key as for a cli-owned relay ([kas-auth.md](kas-auth.md)).
 The spawn is labelled `kas-bundle` (a Node program names no engine). Every seam
