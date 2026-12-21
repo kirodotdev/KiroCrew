@@ -2757,10 +2757,17 @@ against sweep completeness, and are torn down at `close_all`.
   and Git proxy, and ending the runtime stops them and every command the worker
   still runs. Bound means its runtime works in a remote workspace now
   (`session_environment.remote_workspace_for`) or its durable choice names a
-  profile (`session_runs_remotely`, which counts an unreadable choices store as
-  bound); it keeps the ordinary timeout, as every chat does with the fabric off.
-  A turn, an open approval included, holds the semaphore, which the sweep
-  skips before it asks. The act is the ordinary `reset`: on a shared process the session is
+  profile (`session_runs_remotely`); it keeps the ordinary timeout, as every chat
+  does with the fabric off. The choice is read only for a session whose bound
+  marker remains (`SessionEnvironmentChoices.may_be_bound`, one stat; every row
+  is written after its marker), so the sweep, synchronous on the loop, reads no
+  choices store for a chat never bound. A session whose marker remains counts as
+  bound when the store cannot be read; a never-bound session is local either way.
+  The scan asks these holds only of a session idle past its hibernation limit
+  (`limit_for` with the scan's `now`): one that is not is not idle past the
+  ordinary timeout either, so the answer is the same. A turn, an open approval
+  included, holds the semaphore, which the sweep skips before it asks. The act
+  is the ordinary `reset`: on a shared process the session is
   evicted with `session/close` and its lease returned (the process dies with its
   last holder; an unconfirmed close closes the process to joins instead of
   freeing room), on a process of its own the process ends. The session map
