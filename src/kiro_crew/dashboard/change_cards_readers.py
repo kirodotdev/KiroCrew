@@ -1303,12 +1303,15 @@ def _crewmate_label(key: str) -> str:
     return member_label(key, KiroCrewConfig.load().agents.get(key))
 
 
-def _theme_install_context(params: dict[str, Any], session_key: str = "") -> dict[str, Any]:
+def _theme_install_context(
+    params: dict[str, Any], session_key: str = "", agents: tuple[str, ...] = ()
+) -> dict[str, Any]:
     """Manifest-only facts a ``theme.install`` proposal may show.
 
     The route's governance admission runs first, for *session_key*, the proposing
-    session (an empty key is refused). An invalid source returns one fixed status
-    to the proposing agent; Settings owns detailed validation at press time.
+    session (an empty key is refused), and *agents*, the agents its chat runs as.
+    An invalid source returns one fixed status to the proposing agent; Settings
+    owns detailed validation at press time.
     """
     from kiro_crew.dashboard.handlers.themes import (
         _THEME_EDITOR_SLUG_TAKEN,
@@ -1316,7 +1319,9 @@ def _theme_install_context(params: dict[str, Any], session_key: str = "") -> dic
         preview_theme_install,
     )
 
-    refused = _theme_install_admission(operation="theme_install_preview", session_key=session_key)
+    refused = _theme_install_admission(
+        operation="theme_install_preview", session_key=session_key, agents=agents
+    )
     if refused is not None:
         # The route's 403 carries the governance reason, which names no
         # capability ("policy denies: capability disabled"): the card's refusal
@@ -1363,7 +1368,11 @@ async def read_context(
     """
     p = params
     if kind == catalog.KIND_THEME_INSTALL:
-        return await asyncio.to_thread(_theme_install_context, p, session_key)
+        from kiro_crew.dashboard.handlers.messaging import _caller_agents
+
+        # Read on the loop, where the slots change; admission runs in a thread.
+        agents = _caller_agents(state, session_key) if state is not None and session_key else ()
+        return await asyncio.to_thread(_theme_install_context, p, session_key, agents)
     if kind == catalog.KIND_CREWMATE_UPDATE:
         return {"label": await asyncio.to_thread(_crewmate_label, p["name"])}
     if kind == catalog.KIND_CREWMATE_DASHBOARD_PAGE:

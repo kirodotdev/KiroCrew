@@ -374,6 +374,79 @@ def test_a_card_press_with_no_proposing_session_fails_closed(
     ]
 
 
+AGENT = "theme-agent"
+
+
+def _agent_denies() -> None:
+    """A ``task`` profile on the proposing chat's agent that turns theme installs off."""
+    assert gov_mod._PROFILES_DIR is not None
+    (gov_mod._PROFILES_DIR / "agent.json").write_text(
+        json.dumps(
+            {
+                "name": "agent",
+                "bind": {"type": "task", "id": AGENT},
+                "capabilities": {"theme_install": {"enabled": False}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    gov_mod.reset_store()
+
+
+def test_the_proposing_agents_profile_refuses_the_proposal(
+    tmp_path, monkeypatch, decisions, themes_root
+):
+    # The policy and the session permit; the agent the chat runs as does not.
+    _install(_SILENT)
+    _agent_denies()
+    called = _no_source_reads(monkeypatch)
+    state = _State()
+    state._slots[SLOT].agent = AGENT
+
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        asyncio.run(
+            change_cards_propose.propose_in_slot(
+                state,
+                SLOT,
+                SK,
+                kind=KIND,
+                params={"source": _source(tmp_path)},
+                reason="a nicer look",
+            )
+        )
+
+    assert exc.value.code == "theme_install_denied"
+    assert "profile denies: capability disabled" in exc.value.message
+    assert called == []
+    assert state._change_card_store.pending(SLOT) == []
+    assert [(d["outcome"], d["session_key"], d.get("agent")) for d in decisions][-1] == (
+        "denied",
+        SK,
+        AGENT,
+    )
+
+
+def test_the_press_rechecks_the_proposing_agents_profile(
+    tmp_path, monkeypatch, decisions, themes_root
+):
+    _install(_SILENT)
+    state = _State()
+    state._slots[SLOT].agent = AGENT
+    rec = _stored_card(state, _source(tmp_path), SK)
+    _agent_denies()
+
+    resp = _press(state, rec["id"], monkeypatch)
+
+    assert resp.status == 403
+    assert "profile denies: capability disabled" in json.loads(resp.text)["error"]
+    assert list(themes_root.iterdir()) == []
+    assert [(d["outcome"], d.get("agent"), d["tool_name"]) for d in decisions][-1] == (
+        "denied",
+        AGENT,
+        "api_themes_install",
+    )
+
+
 def test_settings_installs_keep_the_policy_only_admission(decisions):
     # A Settings install has no proposing session: the owner asks for it directly.
     _install(_SILENT)

@@ -3853,7 +3853,10 @@ press is honoured.
 A card is admitted for the session that proposed it: the preview passes the
 verified proposing session key and the press passes the key stored on the card,
 so a profile bound to that session (a `dashboard` surface profile, say) is asked
-as well as the policy, and the SEL record carries that key. A card with no
+as well as the policy, and the SEL record carries that key. Each agent that
+session's chat runs as (`_caller_agents`) and that a `task` profile names is then
+asked under that profile too, as `agents_deny_browse` does: it can refuse, never
+permit what the session's answer refused, and its row names the agent. A card with no
 proposing session is refused without asking governance
 (`theme installation blocked (card has no proposing session)`), since an empty
 key matches no profile. A Settings install has no proposing session and keeps

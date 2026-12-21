@@ -1003,6 +1003,7 @@ def _audit_theme_install_governance(
     reason: str = "",
     operation: str = "api_themes_install",
     session_key: str = "",
+    agent: str = "",
 ) -> None:
     """Best-effort SEL audit of the theme-install admission decision.
 
@@ -1018,8 +1019,12 @@ def _audit_theme_install_governance(
     try:
         from kiro_crew.sel import sel
 
+        # ``agent`` only on a row an agent's own profile answered; the rest keep
+        # the logger's default.
+        named: dict[str, Any] = {"agent": agent} if agent else {}
         sel().log_governance_decision(
             session_key=session_key,
+            **named,
             tool_name=operation,
             scope="capabilities.theme_install",
             outcome=outcome,
@@ -1033,7 +1038,10 @@ def _audit_theme_install_governance(
 
 
 def _theme_install_admission(
-    operation: str = "api_themes_install", *, session_key: str | None = None
+    operation: str = "api_themes_install",
+    *,
+    session_key: str | None = None,
+    agents: tuple[str, ...] = (),
 ) -> web.Response | None:
     """The governance refusal for a theme install, or ``None`` when permitted.
 
@@ -1041,9 +1049,11 @@ def _theme_install_admission(
     a ``theme.install`` card's preview passes ``theme_install_preview``.
 
     *session_key* is a card's proposing session, at its preview and its press, so
-    the profile bound to that session is asked too. ``None`` is a Settings
-    install, which the owner asks for directly: the policy alone decides it. An
-    empty key on a card would match no profile, so it is refused unasked.
+    the profile bound to that session is asked too, and *agents* are the agents
+    that session's chat runs as, each asked under its own ``task`` profile. ``None``
+    is a Settings install, which the owner asks for directly: the policy alone
+    decides it. An empty key on a card would match no profile, so it is refused
+    unasked.
     """
     if session_key is not None and not session_key:
         reason = "card has no proposing session (fail-closed)"
@@ -1060,7 +1070,10 @@ def _theme_install_admission(
     # a governance-evaluation error DENIES rather than silently ingesting; the
     # DENY is produced inside governance_permits (it swallows its own errors).
     try:
-        from kiro_crew.platform.governance_profiles import governance_permits
+        from kiro_crew.platform.governance_profiles import (
+            governance_permits,
+            resolve_task_bound_profile,
+        )
 
         _gd = governance_permits(
             "capabilities.theme_install",
@@ -1073,6 +1086,30 @@ def _theme_install_admission(
         _audit_theme_install_governance(
             "allowed" if _permitted else "denied", _gd, operation=operation, session_key=key
         )
+        # Each agent the proposing chat runs as that a ``task`` profile names is
+        # asked under that profile too (``agents_deny_browse``'s rule): it can
+        # refuse, never permit what the session's answer refused.
+        for agent in agents if _permitted else ():
+            if resolve_task_bound_profile(agent) is None:
+                continue
+            _gd = governance_permits(
+                "capabilities.theme_install",
+                "",
+                session_key=key,
+                agent=agent,
+                log_warning=False,
+                fail_closed=True,
+            )
+            _permitted = getattr(_gd, "permitted", False)
+            _audit_theme_install_governance(
+                "allowed" if _permitted else "denied",
+                _gd,
+                operation=operation,
+                session_key=key,
+                agent=agent,
+            )
+            if not _permitted:
+                break
         if not _permitted:
             return web.json_response(
                 {"error": getattr(_gd, "reason", "theme installation disabled by policy")},
@@ -1121,9 +1158,13 @@ async def api_themes_install(request: web.Request) -> web.Response:
     # A card press is admitted for the session that proposed the card, so the
     # profile bound to it is asked again; a Settings install asks the policy only.
     card = _card_press_record(request)
-    refused = _theme_install_admission(
-        session_key=None if card is None else str(card.get("session_key") or "")
-    )
+    key = None if card is None else str(card.get("session_key") or "")
+    agents: tuple[str, ...] = ()
+    if key:
+        from kiro_crew.dashboard.handlers.messaging import _caller_agents
+
+        agents = _caller_agents(request.app["state"], key)
+    refused = _theme_install_admission(session_key=key, agents=agents)
     if refused is not None:
         return refused
 
