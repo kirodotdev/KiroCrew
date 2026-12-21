@@ -597,7 +597,10 @@ host's (read afresh at each wait), else the process's current UTC offset (`local
 A night whose window closed before the wait woke, because the host slept or its
 clock or zone moved, is skipped. While the gateway runs its own night
 (`overnight_update` on and no desktop app hosting it, which runs its own), one
-INFO line names the first skipped night and the next night to run, and each wait
+INFO line names the first skipped night and the next night to run (also the first
+night whose time came after the update check before the wait began, when its
+window ended before the check did: the coordinator passes the check's start as
+`since`), and each wait
 that follows `local` says so; both pass the log's default WARNING gate
 (`log_gate.info_past_default_gate`). With `overnight_update` on, it
 builds a new version BESIDE the running install and leaves it staged. That is only
