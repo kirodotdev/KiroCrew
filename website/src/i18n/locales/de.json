@@ -13505,6 +13505,7 @@
       },
       "kiroApiKey": {
         "use_api_key": "Kiro-API-Schlüssel verwenden",
+        "get_api_key": "Kiro-API-Schlüssel holen",
         "key_label": "API-Schlüssel",
         "key_placeholder_set": "Leer lassen, um den auf diesem Rechner gesetzten Schlüssel zu verwenden",
         "saved_hint": "{{productName}} zeigt ihn nie wieder an.",

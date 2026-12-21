@@ -13505,6 +13505,7 @@
       },
       "kiroApiKey": {
         "use_api_key": "Kiro API कुंजी इस्तेमाल करो",
+        "get_api_key": "Kiro API कुंजी पाएं",
         "key_label": "API कुंजी",
         "key_placeholder_set": "इस मशीन पर सेट कुंजी इस्तेमाल करने के लिए खाली छोड़ो",
         "saved_hint": "{{productName}} इसे फिर कभी नहीं दिखाता।",
