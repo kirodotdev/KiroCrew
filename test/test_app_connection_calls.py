@@ -357,6 +357,10 @@ class FakeSeams:
         self.state = "ok"
         self.denial: str | None = None
         self.tokens: list[bool] = []
+        #: The revision each token read named as refused (``None`` on the first read).
+        self.refused: list[str | None] = []
+        #: The revisions marked dead after the vendor refused the renewed token.
+        self.dead: list[str | None] = []
         self.refuse_token = False
         #: The grant id each token read returns, first read then renewal.
         self.grants: list[str] = [GRANT_A, GRANT_A]
@@ -367,20 +371,26 @@ class FakeSeams:
     def sign_in_state(self, _slug: str) -> str:
         return self.state
 
-    async def access_token(self, _slug: str, force: bool) -> tuple[str, str]:
-        self.tokens.append(force)
+    async def access_token(self, _slug: str, refused: str | None) -> tuple[str, str, str]:
+        renew = refused is not None
+        self.tokens.append(renew)
+        self.refused.append(refused)
         if self.refuse_token:
             raise calls.ConnectionCallError(409, "connection_sign_in_required", "Not connected.")
-        return (RENEWED if force else TOKEN), self.grants[1 if force else 0]
+        return (RENEWED if renew else TOKEN), self.grants[1 if renew else 0], f"rev-{int(renew)}"
 
     def governance_denial(self, _app: str, _slug: str, _tool: str) -> str | None:
         return self.denial
+
+    def note_dead(self, _slug: str, revision: str | None) -> None:
+        self.dead.append(revision)
 
     def seams(self) -> calls.Seams:
         return calls.Seams(
             endpoint=self.endpoint,
             sign_in_state=self.sign_in_state,
             access_token=self.access_token,
+            note_dead=self.note_dead,
             governance_denial=self.governance_denial,
         )
 
@@ -571,6 +581,9 @@ async def test_a_401_renews_the_sign_in_once_then_reports(mcp: tuple[FakeMcp, Fa
     fake.unauthorized = 1
     assert await _call() == RESULT
     assert seams.tokens == [False, True]
+    # The renewal names the revision the 401 refused, so a pair another call renewed
+    # since is sent as it is instead of being refreshed a second time.
+    assert seams.refused == [None, "rev-0"]
     assert fake.seen[0]["auth"] == f"Bearer {TOKEN}"
     assert {s["auth"] for s in fake.seen[1:]} == {f"Bearer {RENEWED}"}
 
@@ -581,6 +594,8 @@ async def test_a_401_renews_the_sign_in_once_then_reports(mcp: tuple[FakeMcp, Fa
         await _call()
     assert (err.value.status, err.value.code) == (409, "connection_sign_in_required")
     assert seams.tokens == [False, True] and len(fake.seen) == 2
+    # The renewed grant the vendor also refused is marked dead, so the page offers Connect.
+    assert seams.dead == ["rev-1"]
 
 
 @pytest.mark.parametrize(
@@ -856,12 +871,12 @@ async def test_a_renewed_token_and_the_first_one_are_both_removed(
     assert out["structuredContent"] == {"old": "[REDACTED]", "new": "[REDACTED]"}
 
     # An error raised after the first token went out carries neither, in message or upstream.
-    async def renewal_echoes(_slug: str, force: bool) -> tuple[str, str]:
-        if force:
+    async def renewal_echoes(_slug: str, refused: str | None) -> tuple[str, str, str]:
+        if refused is not None:
             raise calls.ConnectionCallError(
                 409, "connection_sign_in_required", f"no {TOKEN}", upstream={"m": [TOKEN]}
             )
-        return TOKEN, GRANT_A
+        return TOKEN, GRANT_A, "rev-0"
 
     seams_ = calls.Seams(
         endpoint=seams.endpoint,
@@ -1033,25 +1048,53 @@ def test_the_sign_in_state_reads_custody_and_the_vault(monkeypatch: pytest.Monke
 async def test_the_real_token_seam_maps_refusals(monkeypatch: pytest.MonkeyPatch) -> None:
     from kiro_crew.connections import crew_oauth
 
-    async def refuse(_slug: str, *, force: bool = False) -> Any:
+    async def refuse(_slug: str, *, refused: str | None = None) -> Any:
         raise crew_oauth.CrewOAuthError("needs_auth")
 
-    async def unreachable(_slug: str, *, force: bool = False) -> Any:
+    async def unreachable(_slug: str, *, refused: str | None = None) -> Any:
         raise crew_oauth.CrewOAuthError("token_unreachable")
 
-    async def held(_slug: str, *, force: bool = False) -> Any:
-        return crew_oauth.Tokens(TOKEN, None, None, "", grant=GRANT_A)
+    asked: list[str | None] = []
 
-    # The token and the grant id come from one pair.
-    monkeypatch.setattr(crew_oauth, "usable_tokens", held)
-    assert await calls._access_token(SLUG, False) == (TOKEN, GRANT_A)
-    monkeypatch.setattr(crew_oauth, "usable_tokens", refuse)
+    async def held(_slug: str, *, refused: str | None = None) -> Any:
+        asked.append(refused)
+        return crew_oauth.Tokens(TOKEN, None, None, "", grant=GRANT_A), "rev-7"
+
+    # The token, the grant id and the revision come from one pair; the refused
+    # revision is passed through for the renewal to check.
+    monkeypatch.setattr(crew_oauth, "usable_grant", held)
+    assert await calls._access_token(SLUG, None) == (TOKEN, GRANT_A, "rev-7")
+    assert await calls._access_token(SLUG, "rev-7") == (TOKEN, GRANT_A, "rev-7")
+    assert asked == [None, "rev-7"]
+    marked: list[str | None] = []
+    monkeypatch.setattr(calls, "_note_dead", lambda _slug, revision: marked.append(revision))
+    monkeypatch.setattr(crew_oauth, "usable_grant", refuse)
     with pytest.raises(calls.ConnectionCallError) as err:
-        await calls._access_token(SLUG, False)
+        await calls._access_token(SLUG, None)
     assert err.value.code == "connection_sign_in_required"
-    monkeypatch.setattr(crew_oauth, "usable_tokens", unreachable)
+
+    async def rejected(_slug: str, *, refused: str | None = None) -> Any:
+        exc = crew_oauth.CrewOAuthError("needs_auth")
+        exc.revision, exc.rejected = "rev-8", True
+        raise exc
+
+    async def not_rejected(_slug: str, *, refused: str | None = None) -> Any:
+        exc = crew_oauth.CrewOAuthError("needs_auth")
+        exc.revision = "rev-9"
+        raise exc
+
+    # The grant marked dead is the one the provider refused: the renewal's own when its
+    # token endpoint rejected it, else the one the 401 named; nothing when none is stored.
+    monkeypatch.setattr(crew_oauth, "usable_grant", rejected)
+    with pytest.raises(calls.ConnectionCallError):
+        await calls._access_token(SLUG, "rev-7")
+    monkeypatch.setattr(crew_oauth, "usable_grant", not_rejected)
+    with pytest.raises(calls.ConnectionCallError):
+        await calls._access_token(SLUG, "rev-7")
+    assert marked == [None, "rev-8", "rev-7"]
+    monkeypatch.setattr(crew_oauth, "usable_grant", unreachable)
     with pytest.raises(calls.ConnectionCallError) as err:
-        await calls._access_token(SLUG, True)
+        await calls._access_token(SLUG, "rev-7")
     assert err.value.code == "connection_unreachable"
 
 

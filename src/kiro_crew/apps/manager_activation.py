@@ -312,8 +312,10 @@ def enable_app(
             for e in approved.get("agentTools", ())
             if e not in current_grants.get("agentTools", ())
         )
+        failed_code = "agent_tools_not_saved"
         try:
             held_snapshot = protected_app_state.owner_held_snapshot(name)
+            grants_snapshot = protected_app_state.read_grants_text(name)
             if turned_on:
                 # The owner's turn-on is the one write that ends a revoke.
                 revoked_snapshot = protected_app_state.revoked_tools_snapshot(name)
@@ -325,33 +327,27 @@ def enable_app(
                 # Before the set: a held entry it stores counts only once this names it.
                 record_consent(name, approved, grants_consent)
                 _write_approved_grants(name, approved)
+                if call_bindings:
+                    # With the set: a binding that fails to land takes the set back, so
+                    # nothing this approval named is in force when it reports not saved.
+                    failed_code = "connection_calls_not_saved"
+                    protected_app_state.update_connection_grants(name, call_bindings)
             except (OSError, ValueError):
+                with contextlib.suppress(OSError, ValueError):
+                    protected_app_state.write_grants_text(name, grants_snapshot)
                 with contextlib.suppress(OSError, ValueError):
                     protected_app_state.restore_owner_held(name, held_snapshot)
                 if turned_on:
                     protected_app_state.restore_revoked_tools(name, revoked_snapshot)
                 raise
         except (OSError, ValueError):
-            logger.warning("Could not update an app's agent tool grants")
+            logger.warning("Could not update an app's approved grants (%s)", failed_code)
             return AppResult(
                 ok=False,
                 name=name,
                 error="the change was not saved; try again",
-                error_code="agent_tools_not_saved",
+                error_code=failed_code,
             )
-        if call_bindings:
-            # After the set: a binding that fails to land leaves a tool no binding
-            # names, which asks again, never one bound to the wrong grant.
-            try:
-                protected_app_state.update_connection_grants(name, call_bindings)
-            except (OSError, ValueError):
-                logger.warning("Could not store an app's Connection grant bindings")
-                return AppResult(
-                    ok=False,
-                    name=name,
-                    error="the change was not saved; try again",
-                    error_code="connection_calls_not_saved",
-                )
         meta.approvedGrantsStored = True
         sel().log_api_access(
             caller="app_enable",

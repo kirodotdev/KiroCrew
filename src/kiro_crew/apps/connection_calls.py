@@ -25,8 +25,9 @@ The order is fixed, and a refusal at any step sends nothing to the vendor:
 resource Crew's sign-in was issued for (RFC 8707). HTTPS only, redirects never
 followed. The app chooses no host, path or header.
 
-**Credential.** ``crew_oauth.usable_tokens(slug)``, refreshed single-flight there. A
-vendor 401 refreshes once with ``force=True`` and runs the session once more; there
+**Credential.** ``crew_oauth.usable_grant(slug)``, refreshed single-flight there. A
+vendor 401 renews the refused revision once (``refused=``; a pair another call renewed
+since is sent as it is) and runs the session once more; there
 is no other retry, because whether a tool may run twice is unknown. Each approval
 names the grant it was given for, and each token read (the first and the renewal)
 returns the id of the grant that token belongs to: unless the approval names that
@@ -132,14 +133,24 @@ def _sign_in_state(slug: str) -> str:
     return "ok" if crew_oauth.holds_grant(slug) is True else "sign_in"
 
 
-async def _access_token(slug: str, force: bool) -> tuple[str, str | None]:
-    """The access token to send and the id of the grant it came from, from one pair."""
+async def _access_token(slug: str, refused: str | None) -> tuple[str, str | None, str]:
+    """The access token to send, the id of its grant and its vault revision, from one pair.
+
+    *refused* is the revision the vendor answered 401 for: it is renewed only while it
+    is still the stored one, so a pair another call renewed since is sent as it is.
+    """
     from kiro_crew.connections import crew_oauth  # noqa: PLC0415
 
     try:
-        tokens = await crew_oauth.usable_tokens(slug, force=force)
-        return tokens.access, tokens.grant
+        tokens, revision = await crew_oauth.usable_grant(slug, refused=refused)
+        return tokens.access, tokens.grant, revision
     except crew_oauth.CrewOAuthError as exc:
+        if exc.code == "needs_auth":
+            # The grant the vendor or its token endpoint refused, as the proxy marks it,
+            # so the app's page reads it as not connected and links to Connect.
+            await asyncio.to_thread(
+                _note_dead, slug, exc.revision if refused is None or exc.rejected else refused
+            )
         if exc.code == "token_unreachable":
             raise ConnectionCallError(
                 502,
@@ -149,6 +160,13 @@ async def _access_token(slug: str, force: bool) -> tuple[str, str | None]:
         raise ConnectionCallError(
             409, "connection_sign_in_required", f"Not connected. {SIGN_IN_HINT}"
         ) from None
+
+
+def _note_dead(slug: str, revision: str | None) -> None:
+    """Remember *slug*'s grant at *revision* as refused (``connect_card_raise``). Blocking."""
+    from kiro_crew.dashboard.connect_card_raise import note_dead_grant  # noqa: PLC0415
+
+    note_dead_grant(slug, revision)
 
 
 def governance_denial(app: str, slug: str, tool: str) -> str | None:
@@ -180,7 +198,10 @@ class Seams:
 
     endpoint: Callable[[str], str] = connection_endpoint
     sign_in_state: Callable[[str], str] = _sign_in_state
-    access_token: Callable[[str, bool], Awaitable[tuple[str, str | None]]] = _access_token
+    access_token: Callable[[str, str | None], Awaitable[tuple[str, str | None, str]]] = (
+        _access_token
+    )
+    note_dead: Callable[[str, str | None], None] = _note_dead
     governance_denial: Callable[[str, str, str], str | None] = governance_denial
 
 
@@ -274,7 +295,7 @@ def _short(text: Any, sent: tuple[str, ...]) -> str:
 
 
 class _Unauthorized(Exception):
-    """The vendor answered 401: the session is retried once after a forced refresh."""
+    """The vendor answered 401: the session is retried once with a renewed token."""
 
 
 def _bad_reply(what: str) -> ConnectionCallError:
@@ -577,17 +598,17 @@ async def _session_call(
 
 
 async def _token_for_approved(
-    app: str, slug: str, tool: str, seams: Seams, sent: list[str], force: bool
-) -> tuple[str, str]:
+    app: str, slug: str, tool: str, seams: Seams, sent: list[str], refused: str | None
+) -> tuple[str, str, str]:
     """A token to send, read with its grant id, and refused unless approved for that grant.
 
     The owner's approval of ``<slug>/<tool>`` names the grant it was given for
     (``connection_call_grants.connection_call_bindings``). The token and the id come
-    from one stored pair (``crew_oauth.usable_tokens``), so a sign-in replaced or
+    from one stored pair (``crew_oauth.usable_grant``), so a sign-in replaced or
     ended at any moment before this read either hands back the old grant, whose
     approval still matches, or the new one, which no approval names yet.
     """
-    token, grant = await seams.access_token(slug, force)
+    token, grant, revision = await seams.access_token(slug, refused)
     sent.append(token)
     name = entry(slug, tool)
     approved = await asyncio.to_thread(app_connection_calls, app)
@@ -602,7 +623,7 @@ async def _token_for_approved(
             ),
             "grant changed",
         )
-    return token, grant
+    return token, grant, revision
 
 
 async def _run(
@@ -612,15 +633,16 @@ async def _run(
     url = seams.endpoint(slug)
     # Once per call and off the loop: reading the OS proxy settings can resolve names.
     proxy = await asyncio.to_thread(resolve_proxy, url)
-    token, grant = await _token_for_approved(app, slug, tool, seams, sent, False)
+    token, grant, revision = await _token_for_approved(app, slug, tool, seams, sent, None)
     try:
         return await _session_call(url, token, grant, slug, tool, arguments, proxy)
     except _Unauthorized:
         _tools_cache.pop(slug, None)
-    token, grant = await _token_for_approved(app, slug, tool, seams, sent, True)
+    token, grant, renewed = await _token_for_approved(app, slug, tool, seams, sent, revision)
     try:
         return await _session_call(url, token, grant, slug, tool, arguments, proxy)
     except _Unauthorized:
+        await asyncio.to_thread(seams.note_dead, slug, renewed)
         raise ConnectionCallError(
             409,
             "connection_sign_in_required",

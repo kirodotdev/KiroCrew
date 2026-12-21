@@ -152,10 +152,11 @@ def test_a_connection_that_is_not_connected_does_not_block_another(tmp_path: Pat
 
 
 @pytest.mark.usefixtures("home", "held")
-def test_a_binding_that_fails_to_land_asks_again(
+def test_a_binding_that_fails_to_land_saves_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _installed(tmp_path)
+    before = protected_app_state.read_grants_text(APP)
 
     def fail(_name: str, _bindings: dict[str, str]) -> None:
         raise OSError("disk full")
@@ -163,8 +164,9 @@ def test_a_binding_that_fails_to_land_asks_again(
     monkeypatch.setattr(protected_app_state, "update_connection_grants", fail)
     result = _approve([READ], {SLUG: GRANT_A})
     assert not result.ok and result.error_code == "connection_calls_not_saved"
-    # In the set, but no binding names a grant: not approved for any sign-in.
-    assert _stored() == ({READ}, {})
+    # The whole approved set is put back, every family in it, not only this tool.
+    assert protected_app_state.read_grants_text(APP) == before
+    assert _stored() == (frozenset(), {})
     assert _row()["approved"] == [] and _row()["staged"] == [READ, NOTION]
 
 
@@ -225,8 +227,10 @@ def test_the_held_id_is_none_only_when_crew_holds_no_grant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from kiro_crew.connections import crew_oauth
+    from kiro_crew.dashboard import connect_card_raise
 
     monkeypatch.setattr(crew_oauth, "custody_on", lambda _slug: True)
+    monkeypatch.setattr(connect_card_raise, "grant_needs_auth", lambda _slug: False)
     monkeypatch.setattr(crew_oauth, "ensure_grant_id", lambda _slug: None)
     assert grants.held_grant_id(SLUG) is None
     monkeypatch.setattr(
@@ -245,6 +249,23 @@ def test_the_held_id_is_none_only_when_crew_holds_no_grant(
     monkeypatch.setattr(crew_oauth, "custody_on", lambda _slug: False)
     assert grants.held_grant_id(SLUG) is None
     assert grants.held_grant_id("not-a-connection") is None
+
+
+def test_a_grant_a_call_found_dead_reads_as_not_connected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Held but refused by the vendor: the page offers Connect, and no approval binds it.
+    from kiro_crew.connections import crew_oauth
+    from kiro_crew.dashboard import connect_card_raise
+
+    monkeypatch.setattr(crew_oauth, "custody_on", lambda _slug: True)
+    monkeypatch.setattr(
+        crew_oauth,
+        "ensure_grant_id",
+        lambda _slug: (crew_oauth.Tokens("a", None, None, "", grant=GRANT_A), "r1"),
+    )
+    monkeypatch.setattr(connect_card_raise, "grant_needs_auth", lambda _slug: True)
+    assert grants.held_grant_id(SLUG) is None
 
 
 @pytest.mark.parametrize(

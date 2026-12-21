@@ -276,8 +276,8 @@ result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey":
 
 ### D. Sign-in, endpoint and MCP session
 
-- Token from `crew_oauth.access_grant(slug)`. On a vendor 401, refresh once with
-  `force=True` and retry once, as the proxy does. No other retry: tool idempotency
+- Token from `crew_oauth.access_grant(slug)`. On a vendor 401, renew the refused
+  revision once (`refused=`) and retry once, as the proxy does. No other retry: tool idempotency
   is unknown.
 - Endpoint: the slug's registry `mcp_url`, HTTPS only, redirects never followed, not
   configurable. The DCR sign-in binds the token to it (RFC 8707 `resource` in

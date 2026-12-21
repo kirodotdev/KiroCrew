@@ -1274,7 +1274,7 @@ async def access_grant(
     ``needs_auth`` when nothing usable is stored, carrying the revision it could
     not renew (``None`` when nothing was stored).
     """
-    tokens, revision = await _usable(slug, force=force, refused=refused, store=store)
+    tokens, revision = await usable_grant(slug, force=force, refused=refused, store=store)
     return tokens.access, revision
 
 
@@ -1289,17 +1289,22 @@ async def usable_tokens(
     has a committed grant id (:func:`ensure_grant_id`), so a refresh never starts
     from a revision an id write is about to replace.
     """
-    return (await _usable(slug, force=force, store=store))[0]
+    return (await usable_grant(slug, force=force, store=store))[0]
 
 
-async def _usable(
+async def usable_grant(
     slug: str,
     *,
     force: bool = False,
     refused: str | None = None,
     store: TokenStore | None = None,
 ) -> tuple[Tokens, str]:
-    """The usable pair and its revision behind :func:`access_grant` and :func:`usable_tokens`."""
+    """The usable pair, with its grant id, and its vault revision.
+
+    What :func:`access_grant` and :func:`usable_tokens` serve. *refused* is the
+    revision the vendor answered 401 for, renewed only while it is still the stored
+    one, as :func:`access_grant` says.
+    """
     store = store or TokenStore()
     held = await _identified(slug, store)
     force = force or (refused is not None and held[1] == refused)

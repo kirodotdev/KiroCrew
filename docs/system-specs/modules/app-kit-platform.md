@@ -18953,7 +18953,7 @@ keeps it, and a pair stored before ids existed gets one, compare-and-set on its 
 revision, at the first read that needs it (`crew_oauth.ensure_grant_id`; across processes
 one id is committed and every caller returns it; an entry that holds no pair, or a mint
 that keeps losing, is `grant_unreadable`, "try again", never "not connected"). Every pair
-`crew_oauth.usable_tokens` refreshes from already has its id, so an id write never takes
+`crew_oauth.usable_grant` refreshes from already has its id, so an id write never takes
 the revision a refresh needs, and a refresh that loses its commit returns the winner's
 pair whole, never its own token under the winner's id. The owner approves a Connection's
 tools only while Crew holds its grant: the row carries `connectionCallsGrant.grants`
@@ -18963,10 +18963,13 @@ checkbox and links to its Connections card, and Approve sends `connectionCallGra
 written: 409 `connection_not_connected`, 409 `connection_grant_changed` for a stale page or
 no id, 503 `connection_grant_unreadable`, nothing stored). The ids checked are stored as
 `app-grants/<app>.connection-grants.json` (`protected_app_state.update_connection_grants`)
-after the approved set, so a failed write (`connection_calls_not_saved`) leaves a tool no
-binding names, which asks again; uninstall snapshots, restores and forgets the record with
+with the approved set: a failed write (`connection_calls_not_saved`) puts the whole set
+back, so nothing that approval named is in force; uninstall snapshots, restores and forgets the record with
 the set. A new sign-in or a Disconnect therefore needs no withdrawal: no approval names the
-new grant, and one that names a dead grant is inert. A new sign-in to the same account
+new grant, and one that names a dead grant is inert. A call whose grant the vendor or
+its token endpoint refused marks that revision dead, as the Connection proxy does
+(`connect_card_raise.note_dead_grant`); `held_grant_id` then reads it as not connected,
+so the app's page links to Connect and nothing binds to it until a new sign-in. A new sign-in to the same account
 asks again (a stated limit: the account id is not signature-checked).
 `test_connection_grant_ids.py` pins the ids and fails when any other code writes or deletes
 a grant entry; `test_connection_call_grant_binding.py` pins the approval. Phase 1 has no
@@ -19004,8 +19007,9 @@ arguments must satisfy its `inputSchema` through `validate_mcp_tool_arguments`, 
 `connection_invalid_arguments`), `tools/call`, relaying `Mcp-Session-Id` and
 `MCP-Protocol-Version`. A JSON or an event-stream reply is read up to the answer with the
 request's id, at most 8 MiB. The whole call is bounded at 60 seconds (504
-`connection_unreachable`). A vendor 401 refreshes the sign-in once with `force=True` and
-runs the session once more; a second 401 or an HTTP 403 is 409
+`connection_unreachable`). A vendor 401 renews the sign-in once, naming the revision it
+refused (`usable_grant(refused=...)`, so a pair another call renewed since is sent as it
+is), and runs the session once more; a second 401 or an HTTP 403 is 409
 `connection_sign_in_required`. Each token read (the first and the renewal) returns the
 token with the id of the grant it belongs to, from one pair; unless the app's approval of
 the tool names that id, the call refuses with 409 `connection_grant_changed` (a `denied`

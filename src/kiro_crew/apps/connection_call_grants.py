@@ -214,8 +214,8 @@ class HeldGrantUnreadable(Exception):
 def held_grant_id(slug: str) -> str | None:
     """The id of the grant Crew holds for *slug*, minted once if it has none. Blocking.
 
-    ``None`` only when Crew confirms it holds no grant for *slug* (or does not hold
-    sign-ins for it at all). Raises :class:`HeldGrantUnreadable` when a stored pair
+    ``None`` when Crew confirms it holds no grant for *slug* (or does not hold
+    sign-ins for it at all), or holds one a call found dead (``grant_needs_auth``). Raises :class:`HeldGrantUnreadable` when a stored pair
     cannot be read or given an id: that is not "not connected".
     """
     from kiro_crew.connections import crew_oauth  # noqa: PLC0415
@@ -228,7 +228,12 @@ def held_grant_id(slug: str) -> str | None:
         held = crew_oauth.ensure_grant_id(slug)
     except Exception as exc:  # noqa: BLE001 - any fault is "try again", never "absent"
         raise HeldGrantUnreadable(slug) from exc
-    return held[0].grant if held is not None else None
+    if held is None:
+        return None
+    from kiro_crew.dashboard.connect_card_raise import grant_needs_auth  # noqa: PLC0415
+
+    # A grant a call found dead is held but unusable: not connected, so Connect is offered.
+    return None if grant_needs_auth(slug) else held[0].grant
 
 
 #: The HTTP status of each refused approval of Connection tools: the page reloads (409)
