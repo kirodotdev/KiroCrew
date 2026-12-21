@@ -569,9 +569,14 @@ class TestTemplateWarning:
         cfg.write_text(json.dumps({"agents": crews}), encoding="utf-8")
         assert pt.missing_crew_templates(cfg) == ([{"crew": "Hand", "kiro_agent": "hand-made"}], 0)
 
-    def test_the_template_refs_read_the_overlay_beside_the_config(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("fifo", [True, False])
+    def test_the_template_refs_read_the_overlay_beside_the_config(
+        self, tmp_path, monkeypatch, fifo
+    ):
         from kiro_crew.portability_templates import crew_template_refs
 
+        if not fifo:  # the path a platform without named pipes takes, run on every platform
+            monkeypatch.delattr(os, "mkfifo", raising=False)
         cfg, overlay = tmp_path / "config.json", tmp_path / "config.local.json"
         cfg.write_text(json.dumps({"agents": {"a": {"kiro_agent": "t1"}}}))
         overlay.write_text(json.dumps({"agents": {"n": {"kiro_agent": "t9"}}}))
@@ -600,7 +605,9 @@ class TestTemplateWarning:
             overlay.unlink()
             os.mkfifo(overlay)
             assert crew_template_refs(cfg) == [("a", "t1")]
-            overlay.unlink()
+        # Neither file: no ref. The overlay goes on every platform, since one without
+        # named pipes still holds the file written above, and an overlay alone is read.
+        overlay.unlink()
         cfg.unlink()
         assert crew_template_refs(cfg) == []
         overlay.write_text('{"agents": {"n": {"kiro_agent": "t9"}}}')
