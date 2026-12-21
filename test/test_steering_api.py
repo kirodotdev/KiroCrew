@@ -428,6 +428,20 @@ class TestInclusionMetadata:
         entry = self._entry(fake_home, "---\ninclusion: manual\n---\n# Payroll rules\nbody\n")
         assert entry["description"] == "Payroll rules"
 
+    @pytest.mark.parametrize(
+        "body,expected",
+        [
+            ("---\ninclusion: always\n--- # end of front matter\n# Title\n", "Title"),
+            ("```bash\n# setup the client\n```\n# Title\n", "Title"),
+            ("    # fast suite only\n\nBody text.\n", "Body text."),
+            ("~~~\nonly code\n", ""),
+        ],
+        ids=["closing-fence-comment", "fenced-code", "indented-code", "only-code"],
+    )
+    def test_a_fence_comment_or_code_is_not_the_description(self, fake_home, body, expected):
+        """The rest of the closing fence's line and lines of code are not the title."""
+        assert self._entry(fake_home, body)["description"] == expected
+
     @pytest.mark.parametrize("mode", STEERING_INCLUSION_MODES)
     def test_each_documented_mode_round_trips(self, fake_home, mode):
         entry = self._entry(fake_home, f"---\ninclusion: {mode}\n---\n# Doc\n")
@@ -1675,6 +1689,18 @@ class TestDeclarationEdit:
             data = await resp.json()
         assert resp.status == 400
         assert data["code"] == "steering_field_unrepresentable"
+
+    @pytest.mark.asyncio
+    async def test_clearing_a_mode_that_would_change_another_field_is_refused(self, fake_home):
+        root = fake_home / ".kiro" / "steering"
+        body = "---\ndescription: |-\n  Ship.\ninclusion: manual\n  # note\n---\n# Doc\n"
+        _write_steering(root, "doc.md", body)
+        async with TestClient(TestServer(_make_app(_state()))) as client:
+            resp = await self._put(client, {"content": body, "inclusion": ""})
+            data = await resp.json()
+        assert resp.status == 400
+        assert data["code"] == "steering_edit_changes_other_field"
+        assert (root / "doc.md").read_text() == body
 
     @pytest.mark.asyncio
     async def test_content_only_put_leaves_front_matter_alone(self, fake_home):

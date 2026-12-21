@@ -32,10 +32,91 @@ EXTERNAL_TERMINAL_APPS: tuple[str, ...] = (
     "xfce4-terminal",
 )
 
-# The values ``dashboard.default_approval_mode`` takes: the mode a plain chat the
-# owner starts from the dashboard opens on (``dashboard.chat_default_mode``).
-# ``yolo`` is process-wide, never one chat's start mode.
-DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "trust")
+# The modes ``dashboard.default_approval_mode`` can turn on: the picker's "All
+# chats" mode, which a plain chat the owner starts from the dashboard opens on
+# (``dashboard.chat_default_mode``) and which every open chat the owner drives
+# takes when it is set (``dashboard.mode_scope``). ``yolo`` is set in
+# Settings > Security, never as All chats.
+DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "approve_for_me", "trust")
+# All chats is off: no pill is lit, new chats open on Normal, and no open chat is
+# changed. Pressing the lit pill stores it; a config with no value reads as it.
+ALL_CHATS_OFF = "off"
+# Normal turned on for all chats by a press. Stored apart from a bare "normal",
+# which every config saved before ``off`` existed holds as the old default (a
+# full save writes each field), so a bare "normal" reads as off.
+ALL_CHATS_NORMAL = "normal_all_chats"
+# Every value ``dashboard.default_approval_mode`` stores.
+ALL_CHATS_VALUES: tuple[str, ...] = (
+    ALL_CHATS_OFF,
+    ALL_CHATS_NORMAL,
+    *(mode for mode in DEFAULT_APPROVAL_MODES if mode != "normal"),
+)
+# What the picker and ``PUT /api/dashboard/config`` name: ``off`` or a mode.
+ALL_CHATS_CHOICES: tuple[str, ...] = (ALL_CHATS_OFF, *DEFAULT_APPROVAL_MODES)
+
+
+def all_chats_stored(choice: str) -> str:
+    """The stored value for *choice* (``off`` or a mode): Normal is its own token."""
+    return ALL_CHATS_NORMAL if choice == "normal" else choice
+
+
+def all_chats_choice(stored: str) -> str:
+    """The picker's name for a stored value: ``off`` or the mode that is on."""
+    return "normal" if stored == ALL_CHATS_NORMAL else stored
+
+
+# Feature previews that run only while each preview they name is on too. The
+# stored switches are never changed for it: a dependent whose prerequisite is off
+# stays saved and reads as off (``edition_locks.preview_on``) until the person
+# turns the prerequisite on. ``PREVIEW_REQUIRES`` in
+# ``website/src/utils/previewFlags.ts`` is the dashboard's copy, and
+# test_feature_previews_config.py pins the two equal.
+#: A renamed Feature Preview: a config that saved the old name reads as the new one
+#: (``loader_builders._feature_previews``), so the person's switch survives.
+LEGACY_FEATURE_PREVIEW_ALIASES: dict[str, str] = {"channel_servers": "slack_v2"}
+
+FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
+    "slack_v2": ("mcp_events",),
+}
+
+#: Feature previews that read as on while the config does not name them. A person's
+#: own ``false`` still turns one off, and an LTS build still reads every preview as
+#: off (``edition_locks.feature_previews``). The dashboard reads the loaded value
+#: from the config, so it has no copy of this list. ``installed_app_crew_api`` is
+#: on by the owner's decision in docs/decisions (an App that declares no
+#: ``permissions.crewApi`` gets no grant, so it changes nothing for one).
+FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
+
+
+def previews_replacing_non_object(previews: dict) -> dict:
+    """*previews* as it replaces a stored ``dashboard.feature_previews`` that is not an object.
+
+    Such a value reads as every preview off (``loader_builders._feature_previews``), so
+    each ``FEATURE_PREVIEW_DEFAULT_ON`` name the new map does not set, under its own or
+    an older name, is set to ``false`` and keeps reading as off.
+    """
+    named = set(previews) | {
+        new for old, new in LEGACY_FEATURE_PREVIEW_ALIASES.items() if old in previews
+    }
+    return {
+        **{name: False for name in FEATURE_PREVIEW_DEFAULT_ON if name not in named},
+        **previews,
+    }
+
+
+def dashboard_replacing_non_object(dashboard: dict) -> dict:
+    """*dashboard* as it replaces a stored ``dashboard`` section that is not an object.
+
+    Such a section reads as every default-on preview off, so the new map's
+    ``feature_previews`` keeps them off: a map there goes through
+    :func:`previews_replacing_non_object`, an absent one becomes each of them ``false``
+    and any other value is kept, since it reads as off already.
+    """
+    previews = dashboard.get("feature_previews", {})
+    if not isinstance(previews, dict):
+        return dashboard
+    return {**dashboard, "feature_previews": previews_replacing_non_object(previews)}
+
 
 # The local editors the Markdown panel's "Open in <editor>" row can target
 # (``dashboard.remote_editor.editor``). Each id is the URL scheme of an editor
@@ -66,22 +147,25 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
+    # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
+    # background compaction for KAS dashboard chats (not cron) and stops Crew's own
+    # threshold compaction on them.
+    "background_compaction",
     "bot_chat_app_tools",
+    # Has server behavior: kiro_crew.channel_host.bot_messaging.preview_on gates bot
+    # messaging whole: its server's start, its /v1/crew/bot-messaging routes and its tools.
+    "bot_messaging",
     "bridge_approvals",
     "chat_runtime_sharing",
-    # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
-    # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
-    "conductor_worker_guidance",
     # Has server behavior: kiro_crew.connected_computers.flag gates enrollment,
     # the connector socket, the chat choice and every start on it.
     "connected_computers",
+    "crew_api_data",
     # Has server behavior: kiro_crew.auth.login.endpoints asks the edition for its
     # IAM Identity Center sign-in profiles only while it is on.
     "crew_client",
     "crew_oauth",
     "crew_reply_status",
-    "dashboard_stale_fields",
-    "dashboard_stale_wake",
     "explore",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
@@ -91,21 +175,32 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Has server behavior: the base of every native MCP integration. At gateway
+    # start, kiro_crew.channel_host.auto_boot runs an events shim for a Bot whose
+    # harness has no MCP events; the previews FEATURE_PREVIEW_REQUIRES names run
+    # only while it is on.
+    "mcp_events",
     # Has server behavior: kiro_crew.pod_host_sign_in lends a pod's bundled KAS
     # engine this host's Crew sign-in (access tokens only) while it is on.
     "pod_host_sign_in",
     "remote_crew_chat",
     "session_environments",
     "session_harness",
+    # Has server behavior: kiro_crew.channel_host.boot starts the Slack v2 servers
+    # (channel_servers.servers) at gateway start only while it and mcp_events are on.
+    "slack_v2",
     # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
     # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
     "usage_limit_windows",
+    # Has server behavior: kiro_crew.usage_limit_pause.usage_limit_pause_on makes a
+    # spent usage limit that names its reset hold sub-agents, crons and background
+    # passes until then.
+    "usage_limit_pause",
     "visual_refresh",
     "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
     # dashboard_save (schema, tool and save route) and the guide agents read.
     "widgets",
-    "worker_grill",
 )
 
 
@@ -393,18 +488,19 @@ class DashboardConfig:
         ),
     )
     feature_previews: dict = field(
-        default_factory=dict,
+        default_factory=lambda: dict.fromkeys(FEATURE_PREVIEW_DEFAULT_ON, True),
         metadata=_meta(
             "Feature previews",
             "Which unreleased dashboard features are turned on under Settings > "
             "Developer > Feature previews, by name, each true or false. Kept here "
             "so a switch stays as set on every browser, device and dashboard "
-            "address of this gateway. A name that is absent reads as off. Takes "
+            "address of this gateway. A name that is absent reads as off, except "
+            "installed_app_crew_api, which reads as on until it is set false. Takes "
             "effect on the next dashboard read; no restart.",
             properties={
                 name: {
                     "type": "boolean",
-                    "default": False,
+                    "default": name in FEATURE_PREVIEW_DEFAULT_ON,
                     "x-meta": {
                         "label": f"Feature preview: {name}",
                         "help": f"Turn on the '{name}' feature preview.",
@@ -683,17 +779,21 @@ class DashboardConfig:
         ),
     )
     default_approval_mode: str = field(
-        default="normal",
+        default=ALL_CHATS_OFF,
         metadata=_meta(
-            "New chats start on",
-            "Approval mode a plain chat you start from the dashboard opens on: "
-            "'normal' asks before each tool; 'trust_reads' runs read-only tools "
-            "and read-only shell commands without asking; 'trust' runs tools without "
-            "asking and answers block-rule override cards, as picking Trust in the chat "
-            "does. Crewmates, channels, "
-            "schedules and agents keep their own settings, and the approval-modes "
-            "policy can hold a chat on 'normal'.",
-            enum=list(DEFAULT_APPROVAL_MODES),
+            "All chats mode",
+            "The approval mode the chat picker's All chats pill turned on, or 'off'. "
+            "Pressing a mode's pill puts every open chat you drive on it, a mode you "
+            "picked in a chat included, and plain chats you start from the dashboard "
+            "open on it; pressing the lit pill again turns All chats off, so new chats "
+            "open on Normal and open chats keep the mode they have. 'normal' asks "
+            "before each tool; 'trust_reads' runs read-only tools and read-only shell "
+            "commands without asking; 'approve_for_me' lets the engine approve the "
+            "calls it judges safe, where the chat can hold it, and is 'normal' "
+            "elsewhere; 'trust' runs tools without asking, as picking Trust in the "
+            "chat does. Crewmates, channels, schedules and agents keep their own "
+            "settings, and the approval-modes policy can hold a chat on 'normal'.",
+            enum=list(ALL_CHATS_VALUES),
         ),
     )
     new_chat_crew_mode: bool = field(
@@ -967,7 +1067,8 @@ class DashboardConfig:
                         "label": "Default shell",
                         "help": (
                             "Shell the built-in terminal launches — an absolute path or a "
-                            "command on PATH. Empty = the system default ($SHELL)."
+                            "command on PATH. Empty = $SHELL on macOS and Linux, Windows "
+                            "PowerShell on Windows."
                         ),
                     },
                 },
@@ -1005,7 +1106,7 @@ class DashboardConfig:
                         "label": "Default working directory",
                         "help": (
                             "Directory a terminal opens in when the chat passes no project "
-                            "directory of its own. Empty = $HOME."
+                            "directory of its own. Empty = your home folder."
                         ),
                     },
                 },
@@ -1294,6 +1395,24 @@ class DashboardConfig:
             "and the Channels page itself are kept.",
         ),
     )
+    schedule_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Schedule Enabled",
+            "Show Schedule in the sidebar and in Search Everywhere. Off only hides "
+            "the sidebar row and the search result: scheduled jobs still run and the "
+            "Schedule page still opens from a link.",
+        ),
+    )
+    bots_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Bots Enabled",
+            "Show Bots in the sidebar and in Search Everywhere. Off only hides the "
+            "sidebar row and the search result: your Bots keep working and the Bots "
+            "page still opens from a link.",
+        ),
+    )
     # Literal enum rather than FOLDER_SORT_MODES: that constant lives in
     # sections_limits with the other write/load bounds, and this field spells the
     # same list. test_config_patch.py::TestFolderSortRoundTrip::
@@ -1323,7 +1442,8 @@ class DashboardConfig:
             "How the chat sidebar orders sessions: 'date-desc' / 'date-asc' by last "
             "activity, 'created-desc' / 'created-asc' by creation time, 'name-asc' / "
             "'name-desc' by title, 'manual' in the order the user drags them into, "
-            "'active-then-date' with running sessions first and then the rest, each "
+            "'active-then-date' with running sessions first and then the rest, "
+            "'unread-then-date' with unread sessions first and then the rest, each "
             "part by last activity, newest first. A view preference only; pinned "
             "sessions keep their own order. Stored here (not only in the browser) so "
             "the choice follows the user across browsers and the desktop app.",
@@ -1336,6 +1456,7 @@ class DashboardConfig:
                 "name-desc",
                 "manual",
                 "active-then-date",
+                "unread-then-date",
             ],
         ),
     )
@@ -1568,7 +1689,8 @@ class DashboardConfig:
         default=0.6,
         metadata=_meta(
             "Tips Recency Decay",
-            "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips.",
+            "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips. "
+            "The rotation (Rotate Tips) does not use it, except to choose among tips a context matched.",
         ),
     )
     tips_model: str = field(
@@ -1584,7 +1706,8 @@ class DashboardConfig:
         default=0.2,
         metadata=_meta(
             "Tips Explore Ratio",
-            "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery.",
+            "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery. "
+            "The rotation (Rotate Tips) does not use it; it applies to installs that keep the random pick.",
         ),
     )
     tips_contextual: bool = field(
@@ -1593,6 +1716,25 @@ class DashboardConfig:
             "Contextual Tips",
             "Pick the feature tip from what you just did instead of at random. "
             "Never reads your messages. No effect while tips are off.",
+        ),
+    )
+    tips_generated: bool = field(
+        default=False,
+        metadata=_meta(
+            "Model-written Tips",
+            "Adds tips the model writes from your recent activity. Each batch of new "
+            "tips costs one background model call. No effect while tips are off.",
+        ),
+    )
+    tips_rotation: bool = field(
+        default=True,
+        metadata=_meta(
+            "Rotate Tips",
+            "Show each tip at most twice while another tip is eligible, then move "
+            "to tips you have not seen. One install in five, chosen by a fixed hash "
+            "of its install id, keeps the random pick even with this on, so the "
+            "change can be measured, and so does an install with no install id. "
+            "Off picks tips at random for everyone. No effect while tips are off.",
         ),
     )
     github_hosts: list[str] = field(

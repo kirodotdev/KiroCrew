@@ -25,6 +25,10 @@ from kiro_crew.config import session_environments as _session_environments
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import DASHBOARD_KEYED_ENV_MAPS, merge_env_patch
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
+from kiro_crew.config.strands_providers import (
+    STRANDS_PROVIDERS_PATH,
+    merge_strands_providers_patch,
+)
 from kiro_crew.config.superseded_defaults import ack_explicit_write_tree
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
@@ -448,8 +452,11 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 "config PATCH %s: %r is not a whole number; read as %d", path_key, raw, value
             )
         lo, hi = spec.get("min", 0), spec.get("max", 999999)
-        if value < lo or value > hi:
-            return _deny(f"must be between {lo} and {hi}", f"{path_key}={value}")
+        if "off_value" in spec and value == spec["off_value"]:
+            pass  # the one value its loader keeps outside the range: the off switch
+        elif value < lo or value > hi:
+            off = f", or {spec['off_value']}" if "off_value" in spec else ""
+            return _deny(f"must be between {lo} and {hi}{off}", f"{path_key}={value}")
     elif spec["type"] == "bool":
         if not isinstance(value, bool):
             return _deny("must be a boolean", f"{path_key}={value}")
@@ -481,6 +488,10 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                     "max": float(hi),
                 }
             value = stored
+        elif "exclusive_min" in spec and not spec["exclusive_min"] < value <= hi:
+            return _deny(
+                f"must be more than {spec['exclusive_min']} and at most {hi}", f"{path_key}={value}"
+            )
         elif value < lo or value > hi:
             return _deny(f"must be between {lo} and {hi}", f"{path_key}={value}")
     elif spec["type"] == "str":
@@ -753,7 +764,11 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                     },
                     status=409,
                 )
-    if not isinstance(value, dict) and await asyncio.to_thread(overlay_pins, *path_key.split(".")):
+    # The provider list is a keyed change too, but config.local.json can only
+    # replace the list whole, so the overlay question is asked of the whole list.
+    if (
+        not isinstance(value, dict) or path_key == STRANDS_PROVIDERS_PATH
+    ) and await asyncio.to_thread(overlay_pins, *path_key.split(".")):
         _log_sel("denied", f"{path_key}=overlay_owned")
         return web.json_response(
             {
@@ -831,6 +846,9 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
             if path_key in DASHBOARD_KEYED_ENV_MAPS:
                 # A keyed change, merged under the lock with the map saved now.
                 stored = merge_env_patch(section.get(parts[-1]), value)
+            if path_key == STRANDS_PROVIDERS_PATH:
+                # By id, under the lock, with the list saved now.
+                stored = merge_strands_providers_patch(section.get(parts[-1]), value)
             if path_key == "dashboard.update_nudge":
                 # This host's clock beside the browser's ``snoozed_until``.
                 # Nothing decides an install from the record

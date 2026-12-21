@@ -455,17 +455,29 @@ browser from its setup paths and mode (`sharedCrewMode.connectionSources`), each
 counted from the People rows of that source.
 
 The session list's bylines and filter, message bylines and presence chips are all
-part of the Shared Crew preview. They show only when the
-preview is on (`shared_crew_preview`), the mode is read and not `personal`, and
-someone besides the owner has joined: a non-owner People row this Crew saw on an
+part of the Shared Crew preview, except on a team Crew on the Kiro relay, whose
+teammates get in without the preview and so are named without it too. They show
+only when the preview is on (`shared_crew_preview`) or the mode body reports the
+`kiro_login` source on (`sharedCrewMode.relayTeamCrew`), the mode is read and not
+`personal`, and someone besides the owner has joined: a non-owner People row this Crew saw on an
 authorized request since it started (`sources` holds `observed`;
 `sharedCrewUi.someoneJoined`). A row known only as a session's creator (a Slack
 sender) or participant, an unused invite or a directory entry has not joined. The
 observed list is in memory, so after a restart these surfaces return once a teammate connects
 again. One rule decides it for every surface
 (`sharedCrewMode.showsTeamAttribution`, read through `useTeamAttribution` and
-`useSharedCrewListView`); with the preview off the browser reads no mode or People
-for them. Until then the dashboard looks as it does for one person.
+`useSharedCrewListView`); with the preview off the browser reads the mode, to
+learn whether this is a relay team Crew, and reads People only on one. Nothing
+else of the preview follows: the People tab, invites, the SSM and Tailscale paths
+and the other `dashboard.shared_crew` switches still wait on it. Until then the
+dashboard looks as it does for one person.
+
+With the preview off, a failed mode read is reported (the sidebar's mode notice,
+the chat strip's `session-collab-error`) only on a Crew known to be a relay team
+Crew: the mode answer this page still holds says so (`sharedCrewMode.relayTeamCrew`
+on the cached mode). On any other Crew there are no names for the failure to
+cost, so it shows nothing. Limit: a first read that fails before this page has
+had a good answer shows no notice; the names appear when a later read succeeds.
 
 The same rule shows the sidebar's identity row (`SidebarIdentityRow`, under the
 header): "<name> via Tailscale" or "via Systems Manager" (the name alone at
@@ -473,8 +485,8 @@ this machine, over Kiro Login, the default way in, or on an unnamed path, from
 the mode body's `viewer_via`), naming who this tab's sends are recorded as before
 they are sent, and a read-only "Shared". Who is here now is left to Settings >
 People. It has no toggle. Because it follows
-the same rule, a relay teammate on a Crew whose preview is off sees no identity
-row, as they see no bylines.
+the same rule, a relay teammate sees the identity row whether the preview is on or
+off, as they see the bylines.
 
 A team configuration is refused (`crew_mode.team_config_problem`) with reason
 `network_identity_config_unreadable` while the tailnet login allowlist could not be
@@ -677,7 +689,9 @@ boundary admitted (`collaborators.is_collaborator_actor` with provenance
 `tailscale_listener` on the direct listener, or `tailscale_serve`). Every admitted
 person has the owner's rights while roles are off
 ([2026-11-01](../../decisions/2026-11-01-shared-crews-give-each-person-one-role.md)),
-so the owner gate (`source_providers.is_owner_dashboard_request`) admits a teammate
+except the owner's own rights on a turn: a teammate's turn is not the owner's
+([2026-12-12](../../decisions/2026-12-12-a-shared-crew-teammates-own-turn-is-not-the-owners-turn.md),
+the turn's owner mark below). So the owner gate (`source_providers.is_owner_dashboard_request`) admits a teammate
 on every route but the Terminal's (`/api/terminal…` and `/api/ws/terminal…`,
 `TERMINAL_PATH_PREFIXES`): Bots and their Dashboards, approval modes including Trust
 and YOLO, apps, updates, settings and the rest of the owner's dashboard. A
@@ -698,6 +712,14 @@ Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same co
 So are the Computer Use live stream's routes, `/api/computer-use/live/*`
 (`COMPUTER_USE_LIVE_PATH_PREFIXES`): a stream shows the host's desktop and no role can
 scope it yet. A teammate keeps the Computer Use settings and the relay frames.
+So are the desktop agent's routes, `/api/computer-use/desktop-agent` and its
+children (`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`): they read the host's frontmost
+app and System Settings' window frame, and start, pause and stop work on the host's
+desktop.
+`/api/memory/kiro` and everything under it (`KIRO_MEMORY_PATH_PREFIXES`) are
+owner-only for teammates too: they read the machine owner's own Kiro account
+memories, and the handler (`dashboard/handlers/memory_kiro.py`) refuses a teammate on
+its own as well.
 
 Three things stay the machine owner's (`is_owner_only_for_teammates`). The
 Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts
@@ -844,7 +866,12 @@ where the difference is a fact about who is at the machine, not a right:
 owner's tab) and the decide-by-id form of a tool approval, which only the owner's
 browser sends (a teammate's card always names its request), and the YOLO
 confirmation acknowledgement kept on the gateway (`GET`/`PUT /api/chat/yolo-ack`),
-which is the machine owner's; a teammate keeps the per-browser copy. A messaging allowlist
+which is the machine owner's; a teammate keeps the per-browser copy. The same check
+writes a dashboard turn's owner mark (`_directive_owner_origin`, read back as the
+slot's `_turn_owner_sent`): a teammate's message into the owner's chat opens a turn
+that is not the owner's, so it gets no deny-rule override card, no YOLO or Trust
+answer given only on the owner's turn, no "Always allow" on a confirm card, no
+Approve-for-me, no crew-scoped session read and no `crew=` dispatch. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only
 while the Shared Crew preview is on; a relay teammate is the team Crew's own access
@@ -1050,7 +1077,10 @@ built as an argument list from validated parts), `local_url` and `invites`
 first-share acknowledgement (409 `first_share_ack_required`; one acknowledgement covers
 both transports, and an SSM invite counts as access for it), and is limited to 64
 (409 `ssm_invite_limit`). `DELETE .../ssm/invites/{id}` revokes. Create and revoke
-write one SEL `shared_crew.ssm_invite.<op>` record.
+write one SEL `shared_crew.ssm_invite.<op>` record. `local_url` and the invite `url`
+name `http://127.0.0.1:<port>/` (`ssm.local_url`), the one loopback address the
+Session Manager plugin's forward listens on; the listener still serves both SSM
+origins, so a `localhost` link already sent keeps working.
 
 **UI.** SSM is a tab of the one Invite dialog, beside Tailscale, and the tabs appear
 only when both transports are on (`InviteDialog`). The tab is a status line (the
@@ -1352,8 +1382,11 @@ Everyone is told. When `superseded` is not empty, `announce_replacement`:
    characters, at most `OLD_MAX` (5) old ones. No full lesson body, prompt text or
    secret.
 2. In a shared Crew only (`crew_is_shared`: the writer came over a network path, a
-   sharing path is on, the Crew is a team Crew on the Kiro relay, or anyone but the
-   operator has been seen), appends a system
+   sharing path is on, the Crew is a team Crew on the Kiro relay, or the relay is on
+   and not bound yet with start lease settings that could bind as a team (a team key or
+   a workload identity, not the Crew's own Kiro sign-in; `RelayIngress.team_capable`,
+   read by `kiro_relay.caller.relay_team_may_reach`),
+   or anyone but the operator has been seen), appends a system
    notice to the session the write came from and sends a `shared_crew.memory_change`
    frame `{type, schema_version, change}` to the owner and every collaborator
    (`broadcast_to_collaborators`). The notice is an assistant row with
@@ -1374,8 +1407,9 @@ One store means a stored fact about a person (`user.name`, `user.email`,
 (`shared_crew/speaker.py`) says so in two prompts, on a Shared Crew only.
 
 Shared. Both prompts ask `memory_changes.crew_is_shared`, the answer memory notices
-use: a sharing path is on, the Crew is a team Crew on the Kiro relay, or a person has
-come in over a network path since the gateway started. No writer is passed, because
+use: a sharing path is on, the Crew is a team Crew on the Kiro relay or the relay is
+on and not bound yet with a team-capable lease config, or a person has come in over a
+network path since the gateway started. No writer is passed, because
 a stored author is the public label and carries no provenance. Unreadable state
 answers false. Consolidation asks its span first (below),
 because the gateway forgets who came in when it restarts and a span is consolidated
@@ -1643,7 +1677,19 @@ the budget and root of the work running in its parent session
 (`budget_for_session`), so a collaborator steering or spawning inside someone else's
 turn charges that turn's initiator. Cron
 and loopback automation with no recorded initiator charge `Principal.system("automation")`,
-which has the same limits as anyone. Work an agent starts from inside a turn reaches
+which has the same limits as anyone. A cron run a person starts by hand (the dashboard's
+Run now, which calls `POST /api/crons/{job_id}/run`, or the Crew API's
+`POST /v1/crew/schedules/{schedule_id}/run`) is charged to that person's
+budget (`admission_entry.run_initiator`), which the run's claim keeps
+(`_RunClaim.initiator`, read by `admission_entry.cron_run_budget`); a run an agent
+starts with `cron_trigger` is internal work, charged as below, and a run started with an
+app's own credential has no initiator, so it is charged as the app's `CronSDK` run is.
+A cron message run that fair admission holds asks the fire-time governance gate again
+once it has its slot, in admission's pre-start revalidation (`admit_and_run`'s
+`revalidate`, given `admitted_cron_dispatch`'s `still_allowed`), so a policy turned off
+while it waited refuses it as a fire-time denial, as the Crew API schedule run's check
+after its wait does, and ends its work `cancelled` (`policy_changed`).
+Work an agent starts from inside a turn reaches
 the gateway on the internal transport naming its calling session (`X-Session-Key`,
 set by the in-process MCP broker). The header alone is the caller's word, so the
 session counts only once proven (`admission_gate.attest_internal_session`): the
@@ -2463,6 +2509,8 @@ calls opens a window of its own. In a browser the dashboard opens a new tab and
 the gateway (`POST /api/relay-viewer/browser-open`, owner-only, direct local
 request only) mints the token, keeps it, and relays the Crew on an origin of its
 own per open, `http://kcr-<sid>.localhost:<port>` (`relay_viewer/browser_origin.py`).
+The gateway dials the relay through the proxy the environment names (`HTTPS_PROXY`,
+`NO_PROXY`; `relay_client/proxy_env.py`'s `env_proxy_for`), as the Crew list and lease calls do.
 Each relayed page gets one gateway-served same-origin script (`/.kcr/watch.js`)
 that holds `/.kcr/alive` open; the gateway answers it the moment the open is
 dropped (sign-out, sign-in, account change), or the sign-in it compares on each

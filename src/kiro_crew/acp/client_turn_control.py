@@ -28,7 +28,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Collection
 
-from kiro_crew import mediated_request_capability
+from kiro_crew import mediated_request_capability, platform_compat
 from kiro_crew import sel as sel_module
 from kiro_crew.acp import batch_guard, launch_tuning, pi_steer_turn, transport_framing
 from kiro_crew.acp.client_claude_session import (  # noqa: F401 -- CLAUDE_ACP_TESTED_VERSION
@@ -51,6 +51,7 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.command_refused import AcpCommandRefused
 from kiro_crew.acp.end_token import drop_end_token
+from kiro_crew.acp.harness.claude import CLAUDE_SETTINGS_FLAG_CONFLICT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied, AcpTimeoutError
 from kiro_crew.acp.transport_framing import write_notification_best_effort
@@ -87,12 +88,19 @@ from kiro_crew.acp.types import (
     wrap_user_message,
 )
 from kiro_crew.agent_sdk.backend_cards import LINE_MID_TURN_STEER, card_for
-from kiro_crew.agent_sdk.backends import (
+from kiro_crew.agent_sdk.backends import (  # noqa: F401 -- callers import the pins here
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_LAUNCH,
     ACP_BACKEND_NODE_ADAPTER_PACKAGES,
+    CODEX_ACP_TESTED_INSTALL,
+    CODEX_ACP_TESTED_RANGE,
+    CODEX_ACP_TESTED_VERSION,
+    GOOSE_TESTED_RANGE,
+    GOOSE_TESTED_VERSION,
+    PI_ACP_TESTED_RANGE,
+    PI_ACP_TESTED_VERSION,
 )
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER, steer_params
 from kiro_crew.executors import subprocess_executor
@@ -139,7 +147,7 @@ GOOSE_STEER_MIN_VERSION = (1, 38, 0)
 _STEER_MIN_VERSIONS: dict[str, tuple[tuple[int, int, int], str]] = {
     ACP_BACKEND_CLAUDE: (
         CLAUDE_ACP_STEERING_MIN_VERSION,
-        f"npm i -g {ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CLAUDE]}",
+        CLAUDE_ACP_TESTED_INSTALL,
     ),
     ACP_BACKEND_GOOSE: (
         GOOSE_STEER_MIN_VERSION,
@@ -168,26 +176,6 @@ def steer_version_issue(backend: str, agent_version: str) -> str:
     )
 
 
-#: The goose release Crew's goose contract was recorded on: the goose capture README
-#: (``test/fixtures/acp_frames/goose/README.md``) names 1.61.1 for every capture,
-#: ``handshake-live.jsonl`` reports it, and ``agent_sdk/backends.py`` declares the
-#: VERIFIED RANGE 1.61.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
-#: Lower bound inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds
-#: every goose capture to the lane pin.
-GOOSE_TESTED_VERSION = "1.61.1"
-GOOSE_TESTED_RANGE = ((1, 61, 0), (1, 62, 0))
-
-#: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
-#: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
-#: it. codex-acp numbers its releases by semver, so the tested range is its major.
-CODEX_ACP_TESTED_VERSION = "2.12.1"
-CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
-
-#: The pi-acp release the same lane pins (spawning pi 1.7.0), which the live pi captures
-#: report. It is 0.0.x, where each patch can break, so the range is that release.
-PI_ACP_TESTED_VERSION = "0.0.35"
-PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
-
 #: The kiro-cli releases Crew's kiro-cli and KAS relay contract was recorded on. No
 #: lane runs a live kiro-cli (it needs a sign-in), so the range is held to what the
 #: captures under ``test/fixtures/acp_frames/kiro`` and ``kas`` were taken on:
@@ -209,17 +197,8 @@ DEEPSEEK_DSH_TESTED_RANGE = ((0, 2, 0), (0, 3, 0))
 #: Per backend: the tested range and the command that installs the tested release.
 #: Opt-in by membership, as :data:`_STEER_MIN_VERSIONS`.
 _TESTED_VERSION_RANGES: dict[str, tuple[tuple[tuple[int, int, int], tuple[int, int, int]], str]] = {
-    ACP_BACKEND_GOOSE: (
-        GOOSE_TESTED_RANGE,
-        ACP_BACKEND_LAUNCH[ACP_BACKEND_GOOSE].install_command.replace(
-            "| bash", f"| GOOSE_VERSION={GOOSE_TESTED_VERSION} bash"
-        ),
-    ),
-    ACP_BACKEND_CODEX: (
-        CODEX_ACP_TESTED_RANGE,
-        f"npm i -g {ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CODEX]}"
-        f"@{CODEX_ACP_TESTED_RANGE[0][0]}",
-    ),
+    ACP_BACKEND_GOOSE: (GOOSE_TESTED_RANGE, ACP_BACKEND_LAUNCH[ACP_BACKEND_GOOSE].install_command),
+    ACP_BACKEND_CODEX: (CODEX_ACP_TESTED_RANGE, CODEX_ACP_TESTED_INSTALL),
     ACP_BACKEND_CLAUDE: (CLAUDE_ACP_TESTED_RANGE, CLAUDE_ACP_TESTED_INSTALL),
     ACP_BACKEND_PI: (
         PI_ACP_TESTED_RANGE,
@@ -252,13 +231,16 @@ _NOTICE_NAMES: dict[str, str] = {ACP_BACKEND_KIRO: "kiro-cli"}
 
 def _tested_range_label(low: tuple[int, int, int], high: tuple[int, int, int]) -> str:
     """``2.x`` for a whole major, ``0.0.35`` for one release, ``2.27.0 to 3.x`` from a
-    release up to a major's end, else ``1.61.x`` for a minor line."""
+    release up to a major's end, ``0.117.1 to 0.117.x`` from a release past a minor
+    line's first up to that line's end, else ``1.62.x`` for a minor line."""
     if low[1:] == (0, 0) and high == (low[0] + 1, 0, 0):
         return f"{low[0]}.x"
     if high == (low[0], low[1], low[2] + 1):
         return ".".join(str(part) for part in low)
     if high[1:] == (0, 0) and high[0] > low[0]:
         return f"{'.'.join(str(part) for part in low)} to {high[0] - 1}.x"
+    if low[2] and high == (low[0], low[1] + 1, 0):
+        return f"{'.'.join(str(part) for part in low)} to {low[0]}.{low[1]}.x"
     return f"{low[0]}.{low[1]}.x"
 
 
@@ -287,20 +269,27 @@ def _outside_tested_range(backend: str, agent_version: str) -> tuple[str, str, b
     return _tested_range_label(low, high), fix, newer
 
 
-def untested_version_issue(backend: str, agent_version: str) -> str:
+def untested_version_issue(
+    backend: str, agent_version: str, *, binary: str = "", update_step: str = ""
+) -> str:
     """The notice for an *agent_version* outside *backend*'s tested range, else ``""``.
 
-    A warning only: the session still runs.
+    A warning only: the session still runs. A caller that knows the file it runs
+    passes it as *binary*, named in the notice, and *update_step*, the step that
+    updates that file, in place of the table's install command.
     """
     outside = _outside_tested_range(backend, agent_version)
     if outside is None:
         return ""
     tested, fix, newer = outside
     advice = (newer and _NEWER_THAN_TESTED_ADVICE.get(backend)) or (
-        f"To install the tested release, run '{fix}', then start a new chat."
+        update_step or f"To install the tested release, run '{fix}', then start a new chat."
     )
+    name = _NOTICE_NAMES.get(backend, backend)
+    if binary:
+        return f"{name} {agent_version} at {binary} is outside the tested range {tested}. {advice}"
     return (
-        f"{_NOTICE_NAMES.get(backend, backend)} {agent_version} is outside the tested "
+        f"{name} {agent_version} is outside the tested "
         f"range {tested}, so parts of it may behave in ways Crew has not checked. {advice}"
     )
 
@@ -351,6 +340,49 @@ def untested_startup_hint(client: object, *, scheduled: bool) -> str:
         f"{'To go back' if newer else 'To update'}, run '{fix}' and "
         f"{'run the job again' if scheduled else 'start a new chat'}."
     )
+
+
+#: What Claude Code prints when it is started with the adapter's stdin delivery of a
+#: session's settings beside a ``--settings`` flag of its launcher's own.
+_CLAUDE_SETTINGS_FLAG_CONFLICT = CLAUDE_SETTINGS_FLAG_CONFLICT
+
+
+def startup_failure_hint(client: object, error: BaseException, *, scheduled: bool) -> str:
+    """What a person reads first when *client*'s session could not start, else ``""``.
+
+    A claude that refused the adapter's settings beside its own ``--settings`` is named
+    as that, whatever the adapter's release: the release is not what failed it. When
+    Crew's own file asks are what kept the settings too long
+    (``_claude_own_asks_past_budget``), the message says so instead of pointing at the
+    folder's rules. Otherwise :func:`untested_startup_hint`.
+    """
+    release = _client_harness_release(client)
+    if (
+        release
+        and release[0] == ACP_BACKEND_CLAUDE
+        and _CLAUDE_SETTINGS_FLAG_CONFLICT in str(error)
+    ):
+        if getattr(client, "_claude_own_asks_past_budget", False):
+            # The settings would fit without Crew's own credential and write-protected
+            # ask rules, which this envelope does not drop to fit, so the message names
+            # those rules rather than the folder's.
+            return (
+                f"This {'job' if scheduled else 'chat'} couldn't start. The claude "
+                "program Crew runs adds a --settings of its own, so Claude Code refused "
+                f"the settings the Claude adapter {release[1]} sent it at startup, which "
+                "are too long for the command line because they carry Crew's ask rules "
+                "for this computer's credential and write-protected files. Run a claude "
+                f"that adds no --settings, then {'run the job again' if scheduled else 'start a new chat'}."
+            )
+        return (
+            f"This {'job' if scheduled else 'chat'} couldn't start. The claude program "
+            "Crew runs adds a --settings of its own, so Claude Code refused the "
+            f"settings the Claude adapter {release[1]} sent it at startup. Run a claude "
+            "that adds no --settings, or remove most of the permission rules in this "
+            "folder's .claude settings files, then "
+            f"{'run the job again' if scheduled else 'start a new chat'}."
+        )
+    return untested_startup_hint(client, scheduled=scheduled)
 
 
 def steer_unadvertised_issue(backend: str, init: object) -> str:
@@ -581,7 +613,7 @@ async def cancel_session(self: AcpClient, grace_secs: float = 0.0) -> None:
         # append or a stall must not refresh the activity clock the
         # wedged-turn probes read.
         if outcome == "drained":
-            self._last_activity = time.monotonic()
+            self._last_activity = platform_compat.awake_now()
         logger.debug("cancel_session: wrote session/cancel notification (%s)", outcome)
     except Exception:
         logger.debug("Cancel notification failed", exc_info=True)

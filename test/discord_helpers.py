@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from kiro_crew.acp.types import EVENT_COMPACTION_STATUS, EVENT_COMPLETE, EVENT_TEXT_CHUNK
+from kiro_crew.discord.client import DISCORD_OK, DISCORD_TRANSIENT, DiscordApiResult
 from kiro_crew.discord.transport import DiscordInboundMessage
 from kiro_crew.discord.transport_dispatch import DiscordDispatcher, _origin_kwargs, _QueuedOrigin
 from kiro_crew.messaging.link import UNBIND_REASON_UNSPECIFIED
@@ -34,6 +35,17 @@ from kiro_crew.session_map import ConversationOwnershipConflict
 _PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
 # ── Fakes ──────────────────────────────────────────────────────────────────
+
+
+def sent_result(mid: str | None) -> DiscordApiResult:
+    """``send_message_result``'s answer for a fake whose id verb returned *mid*.
+
+    ``None`` is a refusal with no status, so no seal re-sends it: the fakes model a
+    revoked token or a dead network that way, never a 429.
+    """
+    if mid is None:
+        return DiscordApiResult(DISCORD_TRANSIENT, detail="fake send refused")
+    return DiscordApiResult(DISCORD_OK, data={"id": mid}, status=200)
 
 
 class MultipartFake:
@@ -57,6 +69,27 @@ class MultipartFake:
         return await self.send_message(  # type: ignore[attr-defined]
             channel_id, text, components=components, reply_to_message_id=reply_to_message_id
         )
+
+    async def send_message_result(
+        self,
+        channel_id: str,
+        text: str,
+        *,
+        files: Any = (),
+        components: Any = None,
+        reply_to_message_id: Any = None,
+    ) -> DiscordApiResult:
+        """The classified send a seal posts through, answered by the id verb above.
+
+        A refused send reads as a failure no seal re-sends (``status`` 0), which is
+        what every ``fail_*`` switch here models. The 429 re-drive is tested
+        against the real client in ``test_discord_seal_rate_limit_redrive``.
+        """
+        extra = {} if reply_to_message_id is None else {"reply_to_message_id": reply_to_message_id}
+        mid = await self.send_message_with_files(
+            channel_id, text, files, components=components, **extra
+        )
+        return sent_result(mid)
 
     async def send_document(
         self,
@@ -588,6 +621,9 @@ class FakeSessions:
 
     def dequeue(self, key: str) -> Any:
         return self.queued.pop(0) if self.queued else None
+
+    def has_queued(self, key: str) -> bool:
+        return bool(self.queued)
 
     def clear_queue(self, key: str, owned_by: Any = None) -> None:
         self.queued.clear()

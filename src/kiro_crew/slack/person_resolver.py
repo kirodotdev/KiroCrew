@@ -86,8 +86,13 @@ def find(cfg: Any, person: object, *, is_owner: Any) -> Target | str:
     text = person.strip()
     mention = _MENTION.fullmatch(text)
     # A bare id counts as one only when it is a listed person's or the owner's: an
-    # upper-case stored name ("ANA") has an id's shape too.
-    sender_id = mention.group(1) if mention else (text if is_slack_user_id(text) else "")
+    # upper-case stored name ("UMA") has an id's shape too.
+    if mention:
+        sender_id = mention.group(1)
+    elif is_slack_user_id(text):
+        sender_id = text
+    else:
+        sender_id = ""
     if sender_id:
         if is_owner(sender_id):
             return OWNER_TEXT

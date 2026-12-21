@@ -861,6 +861,18 @@ def _app_issued_at(data: dict) -> object:
         return None
 
 
+def issued_after_cutoff(iat: object, cutoff: float) -> bool:
+    """Whether a credential issued at *iat* postdates *cutoff*, the rule every app
+    credential is judged by: an issue time that is not a number passes only while no
+    cutoff was ever set.
+    """
+    if isinstance(iat, bool) or not isinstance(iat, (int, float)):
+        return cutoff <= 0
+    # Strictly after: a token minted in the same clock tick as the disable is from
+    # before it, and a coarse clock (Windows) can make the two equal.
+    return iat > cutoff
+
+
 def _app_token_live(app_name: str, iat: object) -> bool:
     """Whether *app_name* is installed and enabled, and the token postdates its cutoff.
 
@@ -880,11 +892,7 @@ def _app_token_live(app_name: str, iat: object) -> bool:
     cutoff = app_token_cutoff(name)
     if cutoff is None:
         return False
-    if isinstance(iat, bool) or not isinstance(iat, (int, float)):
-        return cutoff <= 0
-    # Strictly after: a token minted in the same clock tick as the disable is from
-    # before it, and a coarse clock (Windows) can make the two equal.
-    return iat > cutoff
+    return issued_after_cutoff(iat, cutoff)
 
 
 def _signed_app_claim(token: str) -> str:

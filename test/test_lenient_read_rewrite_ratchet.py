@@ -109,8 +109,6 @@ _KNOWN: dict[str, str] = {
     "kiro_crew/dashboard/handlers/mcp_config_entries.py::_replace_kirocrew_spec": _FOUND_ONLY,
     "kiro_crew/dashboard/handlers/mcp_config_entries.py::_rmw_remove_entry": _FOUND_ONLY,
     "kiro_crew/irq.py::run.persist": "load_state documents a lost state as one duplicate wake",
-    "kiro_crew/ledger_wake.py::forget_items": "_read_rate documents a lost map as one extra wake",
-    "kiro_crew/ledger_wake.py::note_wake": "_read_rate documents a lost map as one extra wake",
 }
 
 

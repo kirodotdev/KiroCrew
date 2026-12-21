@@ -44,7 +44,8 @@ to move a file are out of its reach and stay with the rows and the OS sandbox.
 It reads POSIX shell only, so on Windows it reads nothing. A script hook there runs
 under cmd.exe, where a single quote is a plain character and an ``&`` inside one
 starts a second command: ``'./d & aws s3 cp ./f s3://x/k'`` is one POSIX word but
-two cmd.exe commands.
+two cmd.exe commands. A command for a remote workspace runs in the guest's POSIX
+shell instead, so its caller passes ``posix_shell_only`` and it is read on every gateway.
 """
 
 from __future__ import annotations
@@ -486,14 +487,14 @@ def _reads_all_downloads(text: str) -> bool:
     return saw_transfer and not piped_in  # a line ending in ``|`` is not read
 
 
-def _s3_download_only(command: str, raw: str = "") -> bool:
+def _s3_download_only(command: str, raw: str = "", *, posix_shell_only: bool = False) -> bool:
     """Whether every ``aws s3`` transfer in *command* is a plain readable download.
 
     *raw* is the same command before case folding: KELVIN SIGN folds to ASCII ``k``.
     The statements are read on *raw*, so a *raw* that is not *command* in another
     case (a caller that judges a rewritten view) reads nothing.
     """
-    if platform_compat.IS_WINDOWS:  # no POSIX shell reads it there (module docstring)
+    if platform_compat.IS_WINDOWS and not posix_shell_only:  # cmd.exe reads it (module docstring)
         return False
     if not (command.isascii() and raw.isascii()):
         return False

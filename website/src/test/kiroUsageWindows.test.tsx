@@ -49,7 +49,7 @@ const TODAY_PARSED = {
   plan: {
     used: 636, limit: 2_000, overage: 0, resets: '2026-08-01', plan: 'KIRO PRO+', costUsd: 0, overageRate: 0.04,
     bonusCredits: [{ name: 'Welcome bonus', used: 5, total: 500, daysLeft: 13 }],
-    stale: false, account: undefined, email: 'owner@example.com', accountType: undefined, startUrl: undefined,
+    stale: false, account: undefined, email: 'owner@example.com', accountType: undefined, startUrl: undefined, userId: undefined,
   },
   noLimit: 'no-limit',
   apiKey: 'api-key',
@@ -119,6 +119,22 @@ describe('usage windows: the pill and the popup', () => {
     pill(TODAY.plan)
     expect(screen.getByText('/2.5K')).toBeInTheDocument()
     expect(screen.queryByTestId('kiro-usage-windows-pill')).toBeNull()
+  })
+
+  it.each([
+    [0.03, '0.03'],
+    [0.004, '0.004'],
+    [0.5, '0.5'],
+    [1234, '1.2K'],
+  ])('shows a shared-pool user\'s %s credits used with no /limit', (used, text) => {
+    pill({ credits_used: used, credits_no_limit: true })
+    expect(screen.getByText(text)).toBeInTheDocument()
+    expect(screen.queryByText(/^\//)).toBeNull()
+  })
+
+  it('keeps a shared-pool user\'s credits used beside the window shares', () => {
+    pill({ credits_used: 12, credits_no_limit: true, windows: WINDOWS })
+    expect(screen.getByTestId('kiro-usage-windows-pill')).toHaveTextContent('12 · 5h 43% · Wk 18%')
   })
 
   it('shows each window\'s share in the pill', () => {

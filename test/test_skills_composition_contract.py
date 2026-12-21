@@ -131,7 +131,8 @@ _LOADER_MEMBERS = {
         _read_global_skill_text
         _read_pending_meta _readable_frontmatter _recency_boost _record_use _redact_deep
         _redact_file_in_place
-        _redact_validation_report _request_catalog_refresh _resolve_path
+        _redact_validation_report _refresh_edition_paths _request_catalog_refresh
+        _resolve_path
         _resolve_path_and_root _resolve_snapshot_version _run_catalog_build
         _scoped_entries _served_key_by_realpath _snapshot_admitted_roots
         _trusted_project_key _usage_fields _user_first _validate_and_redact_candidate
@@ -217,7 +218,7 @@ _LOADER_SIGNATURES = {
     "_read_candidate_pinned": "(self, pdir: 'Path') -> 'tuple[str, dict, list[dict]] | None'",
     "_read_enumerated_skill_bytes": "(self, path: 'Path', within: 'str | None', *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None, canonical_root: 'str | None' = None) -> 'bytes | None'",
     "_read_exact_key": "(self, key: 'str', *, only: 'list[str] | None', project_dir: 'str | Path | None', max_bytes: 'int') -> '_ExactRead'",
-    "_read_global_skill_text": "(self, path: 'Path', max_bytes: 'int | None', *, canonical_root: 'str | None' = None, refusal_reasons: 'list[str] | None' = None) -> 'str | None'",
+    "_read_global_skill_text": "(self, path: 'Path', max_bytes: 'int | None', *, canonical_root: 'str | None' = None, refusal_reasons: 'list[str] | None' = None, crlf_out: 'list[bool] | None' = None) -> 'str | None'",
     "_readable_frontmatter": "(self, path: 'Path', *, within: 'str | None', mtime: 'float | None' = None, canonical_root: 'str | None' = None) -> 'dict[str, str] | None'",
     "_read_pending_meta": "(self, slug: 'str', pdir: 'Path | None' = None, *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None) -> 'dict'",
     "_recency_boost": "(self, path_str: 'str', fingerprint: 'str' = '') -> 'float'",
@@ -226,6 +227,7 @@ _LOADER_SIGNATURES = {
     "_redact_file_in_place": "(self, fp: 'Path') -> 'bool'",
     "_redact_text": "(text: 'object') -> 'str'",
     "_redact_validation_report": "(self, report: 'dict') -> 'dict'",
+    "_refresh_edition_paths": "(self) -> 'bool'",
     "_repo_scope_satisfied": "(relpath: 'str', project_dir: 'str | Path | None') -> 'bool'",
     "_request_catalog_refresh": "(self, project_key: 'str') -> 'threading.Event | None'",
     "_resolve_path": "(self, name: 'str', project_dir: 'str | Path | None' = None) -> 'Path | None'",
@@ -274,7 +276,7 @@ _LOADER_SIGNATURES = {
     "list_auto_skills": "(self) -> 'list[dict]'",
     "list_pending_skills": "(self) -> 'list[dict]'",
     "list_skills": "(self, project_dir: 'str | Path | None' = None, *, _entries: 'list[_ScopedSkillEntry] | None' = None) -> 'list[dict]'",
-    "load_skill": "(self, name: 'str', project_dir: 'str | Path | None' = None, *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None) -> 'str | None'",
+    "load_skill": "(self, name: 'str', project_dir: 'str | Path | None' = None, *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None, crlf_out: 'list[bool] | None' = None) -> 'str | None'",
     "pending_candidate_is_staged": "(self, slug: 'str') -> 'bool'",
     "preview_pending_update": "(self, slug: 'str', *, candidate: 'tuple[str, dict] | None' = None) -> 'dict | None'",
     "prune_pending": "(self, ttl_days: 'int', *, now: 'float | None' = None) -> 'int'",

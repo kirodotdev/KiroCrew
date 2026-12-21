@@ -299,6 +299,23 @@ class _TaskqBridgeMixin(ManagerComponent):
         self.track_store_task(mgr._taskq_init_task)
         return True
 
+    async def taskq_reopen_if_wal_deleted(self) -> None:
+        """Reopen every task store whose ``-wal`` another opener's close deleted.
+
+        Driven by the reaper sweep; off the loop, since the check reads the disk and may
+        reopen (``taskq.store_wal``). Never raises: a failed check is logged and retried by
+        the next sweep.
+        """
+        from kiro_crew.executors import maintenance_executor
+        from kiro_crew.taskq import store as _store
+
+        try:
+            await _asyncio.get_running_loop().run_in_executor(
+                maintenance_executor(), _store.reopen_where_wal_was_deleted
+            )
+        except Exception:
+            _glue_logger.warning("taskq: the write-ahead log check failed", exc_info=True)
+
     @staticmethod
     def taskq_artifact_probe(rec: "_taskq.TaskRecord", attempt: int | None = None) -> str | None:
         """What a subagent run's artifacts prove about how it ended, if anything.

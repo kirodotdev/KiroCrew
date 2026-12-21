@@ -397,6 +397,63 @@ def test_temp_headroom_reads_statvfs(monkeypatch: pytest.MonkeyPatch) -> None:
     assert reading == rs.TempHeadroom("/somewhere", 5.0, 10.0, 200)
 
 
+def test_temp_headroom_counts_macos_purgeable_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = SimpleNamespace(
+        f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=200_000, f_favail=100_000
+    )
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: 270 * 4096)
+    reading = rs.temp_headroom("/tmp")
+    assert reading == rs.TempHeadroom("/tmp", 27.0, 50.0, 100_000)
+    assert not reading.low
+
+
+@pytest.mark.parametrize("volume_free", [None, 0, 10 * 4096])
+def test_temp_headroom_keeps_statvfs_without_a_larger_volume_reading(
+    monkeypatch: pytest.MonkeyPatch, volume_free: int | None
+) -> None:
+    fake = SimpleNamespace(f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=2000, f_favail=200)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: volume_free)
+    reading = rs.temp_headroom("/tmp")
+    assert reading == rs.TempHeadroom("/tmp", 3.0, 10.0, 200)
+
+
+def test_temp_headroom_caps_the_volume_reading_at_the_volume_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = SimpleNamespace(f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=0, f_favail=0)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: 5000 * 4096)
+    reading = rs.temp_headroom("/tmp")
+    assert reading is not None and reading.free_space_pct == 100.0
+
+
+def test_temp_headroom_reads_the_volume_of_its_own_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    fake = SimpleNamespace(f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=2000, f_favail=200)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(
+        platform_compat, "macos_volume_available_bytes", lambda root: asked.append(root)
+    )
+    rs.temp_headroom("/Volumes/scratch/tmp")
+    assert asked == ["/Volumes/scratch/tmp"]
+
+
+@pytest.mark.parametrize(
+    "geometry,free_space_pct",
+    [({"f_blocks": 1000, "f_frsize": 0}, 3.0), ({"f_blocks": 0, "f_frsize": 4096}, 100.0)],
+)
+def test_temp_headroom_ignores_the_volume_reading_on_zero_geometry(
+    monkeypatch: pytest.MonkeyPatch, geometry: dict[str, int], free_space_pct: float
+) -> None:
+    fake = SimpleNamespace(f_bavail=30, f_files=2000, f_favail=200, **geometry)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: 500 * 4096)
+    reading = rs.temp_headroom("/tmp")
+    assert reading is not None and reading.free_space_pct == free_space_pct
+
+
 def test_temp_headroom_without_inode_accounting_is_not_low(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

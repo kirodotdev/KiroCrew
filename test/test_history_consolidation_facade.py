@@ -1,7 +1,7 @@
 """``history_consolidation.py`` keeps its BASE surface while the stages of a pass live in owners.
 
 Method bodies live in the owners ``history_consolidation_span``, ``_lease``, ``_memory``,
-``_skills`` and ``_pass``. The checks pin what callers and ``patch.object`` rely on: names,
+``_skills`` and ``_pass``; ``_selection`` holds functions only. The checks pin what callers and ``patch.object`` rely on: names,
 member kinds and signatures, one object per mirrored name, the owners' import order, and
 logging on ``kiro_crew.history``. Each structural check has a self-test that can fail.
 """
@@ -131,6 +131,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, key: 'str', include_history: 'bool' = True, *, prefs_window: 'PrefsWindow | None' = None, defer_unattended: 'bool' = False) -> '_ConsolidationRefusedSentinel | None'",
     ),
+    "_count_in_flight": ("function", False, False, "(self, key: 'str') -> 'bool'"),
     "_count_off_loop": (
         "function",
         True,
@@ -181,6 +182,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, key: 'str', claim: '_CountClaim', now: 'float', stamp: 'tuple[CacheIdentity, int] | None') -> 'None'",
     ),
+    "_idle_sweep": (
+        "function",
+        True,
+        False,
+        "(self, keys: 'list[str]', now: 'float') -> 'None'",
+    ),
     "_inside_retry_deadline": (
         "function",
         False,
@@ -216,7 +223,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     ),
     "_next_charge_abandons": (
         "function",
-        False,
+        True,
         False,
         "(self, key: 'str', span: 'AttemptedSpan') -> 'bool'",
     ),
@@ -276,7 +283,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, key: 'str') -> 'tuple[int, int, bool]'",
+        "(self, key: 'str') -> 'tuple[int, int, bool] | None'",
     ),
     "_session_end_pass": (
         "function",
@@ -320,7 +327,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, result: 'dict', key: 'str', vector_store: \"'VectorMemoryStore | None | _InheritGlobal'\" = <_InheritGlobal>, *, facets: \"'MemoryFacets | None'\" = None, snapshot: 'dict | None' = None, visible_keys: 'frozenset[str] | None' = None, messages: 'list[dict] | None' = None, commit_state: '_RunCommitState | None' = None, changes_out: 'dict[str, int] | None' = None) -> 'None'",
     ),
-    "check_idle_sessions": ("function", False, False, "(self) -> 'None'"),
+    "check_idle_sessions": (
+        "function",
+        False,
+        False,
+        "(self, *, persistence_disabled: 'bool | None' = None) -> 'None'",
+    ),
     "consolidate_now": ("function", True, False, "(self, key: 'str') -> 'bool'"),
     "consolidate_session": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "maybe_consolidate": ("function", False, False, "(self, key: 'str') -> 'None'"),
@@ -411,6 +423,36 @@ def _defined_at_top(source: str) -> set[str]:
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             names.add(node.target.id)
     return names
+
+
+def _bound_beyond_base(source: str) -> list[str]:
+    """Names the ``_BOUND_FOR_IMPORTERS`` tuple in *source* holds that BASE did not bind."""
+    (bound,) = [
+        node.value.elts
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Tuple)
+        and [ast.unparse(target) for target in node.targets] == ["_BOUND_FOR_IMPORTERS"]
+    ]
+    return sorted({ast.unparse(item) for item in bound} - _BASE_MODULE_NAMES)
+
+
+def _owner_namespaces() -> dict[str, dict[str, object]]:
+    """Each owner module's namespace, by dotted name."""
+    return {dotted: vars(importlib.import_module(dotted)) for dotted in _owner_paths()}
+
+
+def _bound_beyond_base_without_its_owner(
+    source: str, owners: dict[str, dict[str, object]], facade_names: dict[str, object]
+) -> list[str]:
+    """Names the ``_BOUND_FOR_IMPORTERS`` tuple in *source* holds beyond BASE that no owner
+    binds, or that an owner binds to another object than *facade_names* holds."""
+    unowned = []
+    for name in _bound_beyond_base(source):
+        held = [names[name] for names in owners.values() if name in names]
+        if not held or any(obj is not facade_names.get(name) for obj in held):
+            unowned.append(name)
+    return unowned
 
 
 def _class_body_dependencies(source: str) -> list[str]:
@@ -515,6 +557,30 @@ def test_the_facade_serves_no_name_the_one_module_file_lacked() -> None:
         getattr(facade, "_consolidate")
 
 
+def test_a_name_bound_beyond_base_is_the_object_an_owner_binds() -> None:
+    """The check above reads only what the mirror serves, and a name the facade binds is
+    not served. The comment over ``_BOUND_FOR_IMPORTERS`` says a name BASE lacked joins
+    the tuple only as one an owner binds, which the facade binds too: so each such name
+    is held by an owner, and every owner that holds it holds the facade's object."""
+    source = _FACADE_PATH.read_text("utf-8")
+    assert _bound_beyond_base(source), "the tuple parse found no name beyond BASE"
+    assert _bound_beyond_base_without_its_owner(source, _owner_namespaces(), vars(facade)) == []
+
+
+def test_the_owner_check_can_fail() -> None:
+    source = _FACADE_PATH.read_text("utf-8")
+    owners = _owner_namespaces()
+    opening = "_BOUND_FOR_IMPORTERS = (\n"
+    grown = source.replace(opening, opening + "    _a_third_name,\n", 1)
+    assert grown != source
+    no_owner = _bound_beyond_base_without_its_owner(grown, owners, vars(facade))
+    assert no_owner == ["_a_third_name"]
+    name = _bound_beyond_base(source)[0]
+    dotted = next(dotted for dotted, names in owners.items() if name in names)
+    copied = {**owners, dotted: {**owners[dotted], name: object()}}
+    assert _bound_beyond_base_without_its_owner(source, copied, vars(facade)) == [name]
+
+
 def test_a_moved_name_is_the_object_its_owner_holds() -> None:
     checked = 0
     for dotted, path in _owner_paths().items():
@@ -571,7 +637,7 @@ def test_a_moved_exception_keeps_the_facade_module_and_other_moved_classes_name_
         line = traceback.format_exception_only(exc, exc("x"))[-1]
         assert line.startswith(f"{_FACADE}.{name}: x"), line
     owned = {
-        "_BoundedTable": "memory",
+        "_BoundedTable": "selection",
         "_EmbedBudget": "memory",
         "_InheritGlobal": "memory",
         "_LessonDeleteDecision": "memory",

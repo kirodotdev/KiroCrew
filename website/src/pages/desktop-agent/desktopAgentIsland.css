@@ -1,0 +1,20 @@
+/* The desktop agent panel's window is transparent
+   (runtime/desktop-agent/panel-window.js): its document paints nothing, so only
+   the panel's own rounded surface shows. The rule that clears it lives in
+   index.html, with the script that marks the document before its first paint;
+   this file holds what the page itself draws. */
+
+/* The pill and the island are one surface with the field inside it, so the
+   keyboard-focus cue sits on the surface's own edge (the same ring color as
+   `.focus-ring`, its halo inside the edge, which the window ends at) instead
+   of a second box drawn around the field within it. The mark's buttons keep
+   their own rings. */
+html[data-desktop-agent-island] [data-desktop-agent-surface]:not([data-face="mark"]):focus-within > [data-desktop-agent-edge] {
+  border-color: var(--ring);
+  box-shadow: inset 0 0 0 3px var(--accent-subtle);
+}
+
+html[data-desktop-agent-island] [data-desktop-agent-field].focus-ring:focus-visible {
+  border-color: transparent;
+  box-shadow: none;
+}

@@ -158,6 +158,12 @@ async def api_pinned_memory(request: web.Request) -> web.Response:
         return _bad(f"op must be one of {', '.join(_OPS)}", "op_invalid")
     if await asyncio.to_thread(pm.configured_mode) == pm.MODE_OFF:
         return _refusal("off")
+    if op == "remember_and_pin":
+        from kiro_crew.dashboard.handlers.cron import _agent_memory_writes_refusal
+
+        refusal = await _agent_memory_writes_refusal(state, session_key, "pinned_memory")
+        if refusal is not None:
+            return refusal
     if "chat" in body:
         answer = await _for_worker(state, session_key, op, body)
         _audit_reach(state, session_key, op, body.get("chat"), answer)
@@ -354,7 +360,14 @@ def _target(body: dict[str, Any]) -> tuple[str, str] | web.Response:
         return _bad(f"kind must be one of {', '.join(pm.KINDS)}", "kind_invalid")
     if not isinstance(record_id, str):
         return _bad("id is required", "id_required")
-    record_id = record_id.strip()
+    from kiro_crew.memory_verdicts import split_version
+
+    # A reference copied from a recall line, ``[memory:<id>@<version>]``, names the memory.
+    # shortcut: a fact key that itself ends in ``@`` and 4 hex digits loses them and the pin
+    # answers not found; look the bare key up first if such keys turn up.
+    record_id = split_version(record_id.strip())[0]
+    if record_id.startswith("[memory:") and record_id.endswith("]"):
+        record_id = record_id[len("[memory:") : -1].strip()
     if kind != "episode":
         # memory_recall names a fact or a lesson ``key:<key>``; the pin names the key.
         record_id = record_id.removeprefix("key:").strip()
@@ -473,21 +486,28 @@ async def _answer(
         # Avoid measuring the pins of a chat that is already restricted.
         if not await asyncio.to_thread(pm.still_bound, binding):
             return _refusal("restricted_session")
-        # Pins of another store are listed by reference only, so they can be unpinned.
-        # A starter sees only the pins it made on its worker, and not the worker's size.
-        if starter:
-            visible = replace(current, pins=tuple(p for p in current.pins if p.by == starter))
-            return web.json_response({"ok": True, "pins": _listing(visible, records)})
         upkeep = {"chars": pinned_memory_upkeep.block_chars(session_key), "total": pm.HARD_CHARS}
+        sent: dict[tuple[str, str], pm.Record] | None = None
         if not stale:
             try:
-                upkeep["chars"] = (await asyncio.to_thread(pm.measure, current, vectors))[0]
+                upkeep["chars"], sent = await asyncio.to_thread(pm.preview, current, vectors)
             except Exception:
                 # The listing still answers; the size waits for the next pin or send.
                 logger.debug("pinned memory: block not measured", exc_info=True)
             if not await asyncio.to_thread(pm.still_bound, binding):
                 return _refusal("restricted_session")
-        return web.json_response({"ok": True, "pins": _listing(current, records), "upkeep": upkeep})
+            if starter_binding is not None and not await asyncio.to_thread(
+                pm.still_bound, starter_binding
+            ):
+                return _refusal("not_your_worker")
+        # Pins of another store are listed by reference only, so they can be unpinned.
+        # A starter sees only the pins it made on its worker, and not the worker's size.
+        if starter:
+            visible = replace(current, pins=tuple(p for p in current.pins if p.by == starter))
+            return web.json_response({"ok": True, "pins": _listing(visible, records, sent)})
+        return web.json_response(
+            {"ok": True, "pins": _listing(current, records, sent), "upkeep": upkeep}
+        )
     if op == "remember_and_pin":
         return await _remember_and_pin(state, slot, binding, vectors, current, records, body)
     target = _target(body)
@@ -529,10 +549,21 @@ async def _not_saved(binding: pm.Binding) -> web.Response:
     return _refusal("not_saved")
 
 
-def _listing(pins: pm.Pins, records: dict[tuple[str, str], pm.Record]) -> list[dict[str, Any]]:
+def _listing(
+    pins: pm.Pins,
+    records: dict[tuple[str, str], pm.Record],
+    sent: dict[tuple[str, str], pm.Record] | None,
+) -> list[dict[str, Any]]:
+    """Each pin by its stored kind and id, with the text the next send carries its rule as.
+
+    *sent* is :func:`pinned_memory.preview`'s map, so a replaced lesson reads as the
+    live lesson that carries it and ``unpin`` with the listed id still finds the pin.
+    With none (another store, or the preview could not be read), each pin's own
+    record of the pinned life is listed.
+    """
     out = []
     for pin in pins.pins:
-        record = _same_life(pin, records)
+        record = sent.get(pin.ref) if sent is not None else _same_life(pin, records)
         text = record.text if record is not None else ""
         out.append(
             {

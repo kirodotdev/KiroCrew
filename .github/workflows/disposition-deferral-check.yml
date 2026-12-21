@@ -200,3 +200,70 @@ jobs:
             echo "_An untracked deferral is how flagged findings ship anyway — 63% of this repo's traceable escaped bugs were flagged and then deferred without follow-through. Checked disposition: ${COMMENT_URL}_"
           } > "$reply"
           gh api "repos/$REPO/issues/$PR_NUMBER/comments" -f body="$(cat "$reply")" >/dev/null
+
+  # A `fixed in <sha>` disposition of a BLOCKING finding is a claim the next
+  # round trusts. Reviewers' most repeated ask on such claims is "add a test of
+  # this case", so this job checks what a machine can see: some test changed
+  # between the judged head and the fix reaches the flagged file's module
+  # (fixed_pin_check.py in the kirocrew-prepare-pr skill). Whether that test
+  # drives the finding's exact case is left to whoever reads the reply: a
+  # review-prompt rule would turn this advisory check into a blocking one.
+  # Advisory for the same reason as the deferral job above: it replies.
+  #
+  # The comment body is read back from the API by id into a file, never through
+  # an expression, so it reaches no shell line. The script runs from the
+  # default branch this workflow runs on, and reads the PR's commits through
+  # the API; nothing from the PR is checked out or executed.
+  validate-fixed-pin:
+    if: >
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '<!-- ai-review-disposition') &&
+      contains(github.event.comment.body, 'fixed')
+    name: Check a fixed finding is pinned by a test
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts
+
+      - name: Check the fix sha's tests reach the flagged file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+        run: |
+          set -uo pipefail
+          body="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/disposition.md"
+          if ! gh api "repos/$REPO/issues/comments/$COMMENT_ID" --jq .body > "$body"; then
+            echo "::notice::Could not read the disposition comment; nothing checked."
+            exit 0
+          fi
+          # The two commits are read through the API (--github), so no PR code
+          # is fetched into this privileged job. The runner's shell is `bash -e`:
+          # exit 3 is the finding, so it is captured, never left to abort the step.
+          script=src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/fixed_pin_check.py
+          rc=0
+          out="$(python3 "$script" --disposition-file "$body" --github "$REPO" --pr "$PR_NUMBER")" || rc=$?
+          printf '%s\n' "$out"
+          if [ "$rc" -eq 2 ]; then
+            echo "::notice::The pin check could not run (see above); this is a read failure, not a finding."
+            exit 0
+          fi
+          [ "$rc" -eq 3 ] || exit 0
+          reply="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fixed-pin-reply.md"
+          {
+            echo "<!-- fixed-pin-check -->"
+            echo "**Fixed but not pinned.** This disposition marks a BLOCKING finding fixed, but no test changed for it:"
+            echo ""
+            printf '%s\n' "$out" | sed -n 's/^FIXED BUT NOT PINNED: /- /p'
+            echo ""
+            echo "_Checked disposition: ${COMMENT_URL}_"
+          } > "$reply"
+          gh api "repos/$REPO/issues/$PR_NUMBER/comments" -f body="$(cat "$reply")" >/dev/null

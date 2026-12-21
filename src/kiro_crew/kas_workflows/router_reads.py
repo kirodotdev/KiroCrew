@@ -202,6 +202,31 @@ async def _run_project(self: KasWorkflowRouter, workflow_id: str, runtime: Any) 
     return wire.as_str(state.get("workspacePath")) or cwd
 
 
+async def _reads_unfamiliar_share(
+    self: KasWorkflowRouter, command: str, workflow_id: str, claim: Any
+) -> bool:
+    """Whether *command* reads a Windows share the tool gate asks for.
+
+    ``hooks.reads_unfamiliar_share``, with the run's own project (:func:`_run_project`)
+    among the places it does not ask for; the project is read only for a command that
+    names a share at all. A claim whose runtime is gone, or a project that cannot be
+    read, leaves the read to a person.
+    """
+    from kiro_crew.hooks import reads_unfamiliar_share
+
+    if not await asyncio.to_thread(reads_unfamiliar_share, command):
+        return False
+    live = claim.runtime() if claim is not None and claim.runtime is not None else None
+    if live is None:
+        return True
+    try:
+        project = await self._run_project(workflow_id, live)
+    except Exception:  # noqa: BLE001 -- an unreadable project asks
+        logger.debug("run project unreadable for %s", workflow_id, exc_info=True)
+        return True
+    return await asyncio.to_thread(reads_unfamiliar_share, command, project_dir=project)
+
+
 async def step_transcript(
     self: KasWorkflowRouter, workflow_id: str, node_id: str, path: str | None = None
 ) -> dict[str, Any]:

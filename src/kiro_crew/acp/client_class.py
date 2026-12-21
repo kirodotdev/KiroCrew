@@ -16,6 +16,7 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ClassVar
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp import client_antigravity as _client_antigravity
 from kiro_crew.acp import client_copilot as _client_copilot
@@ -282,6 +283,9 @@ class AcpClient:
         # array cache: the host already holds the array this describes, and dropping
         # the cache for the NEXT session must not erase what THIS one consumed.
         self._session_agent_spec: dict[str, Any] | None = None
+        # Documents this session's harness holds as its own (an agent prompt it was
+        # sent), read back as the provider's native context documents.
+        self._harness_native_documents: dict[str, str] = {}
         # pi: the stubs' spec ``tools`` allowlist, and a worker's stub names withheld.
         self._member_stub_allowlist: ToolsAllowlist | None = None
         self._pi_worker_stub_names: frozenset[str] = frozenset()
@@ -389,6 +393,9 @@ class AcpClient:
         # ``(server, reason code)`` for each server that handoff left out while the
         # wire array still names it, recorded by ``_begin_session_report``.
         self._pi_mcp_refused: tuple[tuple[str, str], ...] = ()
+        # The ``(server, tool)`` pairs switched off for this session, read with the
+        # array: the pi handoff hides each one (``pi_mcp_handoff_payload``).
+        self._pi_switched_off_tools: frozenset[tuple[str, str]] = frozenset()
         # Set by the MiMo Code launch once its routing is read back: a shell call
         # that completes without Crew having been asked about it stops the harness,
         # because that harness's own loopback listener can switch it to auto-allow
@@ -508,6 +515,11 @@ class AcpClient:
         #: (``mcp_prune.spec_dropped_servers``). Recorded as failed on every
         #: attempt's report, beside the pruned ones.
         self._mcp_spec_dropped: tuple[PrunedServer, ...] = ()
+        #: Servers a launch harness left out of its launch file, with why
+        #: (Strands on Windows: ``strands.windows_mcp_split``). Set by each launch and
+        #: read, not consumed, by every attempt's report, so a load that falls back
+        #: to new still names them.
+        self._mcp_launch_left_out: tuple[PrunedServer, ...] = ()
         #: The MCP array a harness was given at LAUNCH rather than on the wire, or
         #: ``None`` when the wire array is the whole set. Strands' Python-project
         #: mode refuses a non-empty ``session/new`` array, so its servers ride the
@@ -728,7 +740,8 @@ class AcpClient:
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
         self._jsonl_pos: int = 0  # track read position in session JSONL for tool results
         self._stderr_task: asyncio.Task | None = None  # type: ignore[type-arg]
-        self._last_activity: float = time.monotonic()
+        # On platform_compat.awake_now(), the clock of every idle window that reads it.
+        self._last_activity: float = platform_compat.awake_now()
         # Set when a request write stalls (``_write_request_bounded``): the child
         # stopped reading stdin and may still read a buffered frame. The client
         # then reads as neither responsive nor mid-turn, and the next
@@ -848,6 +861,8 @@ class AcpClient:
         # tool_call_id — the RESULT event carries no title. See
         # _maybe_fire_post_tool_hooks.
         self._observed_tool_calls: dict[str, tuple[str, str]] = {}
+        # And the ``tool_input`` each one's PreToolUse fire got, for its PostToolUse.
+        self._observed_tool_inputs: dict[str, dict | None] = {}
         # This turn's tool-call ids whose SEL record is settled: the call asked the
         # host (its consumer writes the record) or the unasked-call audit wrote it.
         # See _maybe_audit_unasked_tool_call.

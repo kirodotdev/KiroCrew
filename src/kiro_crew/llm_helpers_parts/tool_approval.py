@@ -36,6 +36,7 @@ from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import (
     _EDIT_TOOL_KIND,
     _normalize_tool_name,
+    approver_present,
     effective_denied_regexes_from_config,
     hook_gate_kwargs,
     proven_fetch_url,
@@ -552,6 +553,14 @@ def tool_input_screen(
             _other = set(command_shaped_strings(_rest, body_keys=frozenset()))
             _prose_strings = frozenset(body for body in _bodies if body not in _other)
 
+    # A remote workspace runs the command under its guest's ``sh``, whatever this
+    # gateway runs. Only ``build_permission_event`` tags a call as that guest's,
+    # and only a placed call is that guest's alone (``_posix_shell_only``).
+    from kiro_crew.platform.guest_paths import guest_posix_shell, guest_root
+
+    _posix_shell = guest_root(getattr(event, "raw_tool_params", None)) is not None
+    _posix_shell_only = guest_posix_shell(getattr(event, "raw_tool_params", None))
+
     def _scan_off_loop() -> tuple[str, str, str, str] | None:
         # One worker hop for the title and the whole tool_input loop. Both are
         # regex-heavy over agent-supplied text; on the event loop a ~9 KB shell
@@ -579,6 +588,8 @@ def tool_input_screen(
                 _normalize_tool_name(judged_title) if judged_title != normalized else None
             ),
             waived=waived,
+            posix_shell=_posix_shell,
+            posix_shell_only=_posix_shell_only,
         )
         if title_hit is not None:
             return (title_hit[0], title_hit[1], judged_title, "always_deny")
@@ -637,6 +648,8 @@ def tool_input_screen(
                 exempt_command=_path_tier_exempt(event),
                 prose=_prose_strings,
                 waived=waived,
+                posix_shell=_posix_shell,
+                posix_shell_only=_posix_shell_only,
             )
             if input_hit is not None:
                 if input_hit[0] == "oversize" and size_params is not None:
@@ -682,11 +695,31 @@ def tool_input_screen(
         # Every path check of this one call shares one resolver wait budget. An
         # off-loop thread has no wait allowance, so without it a call naming many slow
         # mounts holds this worker for a budget plus grace per path. A spent budget
-        # refuses the next path as unverifiable, which denies the call.
+        # refuses the next path as unverifiable, which denies the call. The host-stamped
+        # ``$KIROCREW_SCRATCH`` is bound here as ``HookManager.judge`` binds it.
+        binding = getattr(event, "scratch_binding", "") or ""
         with bounded_judgment():
-            return _scan_off_loop()
+            if not binding:
+                return _scan_off_loop()
+            from kiro_crew.security.self_kill_scratch_var import bound_scratch
+
+            with bound_scratch(binding):
+                return _scan_off_loop()
 
     return _bounded_scan_off_loop()
+
+
+class _ReadsAwareGate:
+    """A hook gate that adds ``trust_reads`` when *reads* holds as it judges a call."""
+
+    def __init__(self, hooks: Any, reads: Callable[[], bool]) -> None:
+        self._hooks = hooks
+        self._reads = reads
+
+    def on_tool_call(self, title: str, **kwargs: Any) -> Any:
+        if self._reads():
+            kwargs["trust_reads"] = True
+        return self._hooks.on_tool_call(title, **kwargs)
 
 
 async def _resolve_permission(
@@ -705,8 +738,14 @@ async def _resolve_permission(
     turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
     turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
     deny_waivers: frozenset[str] = frozenset(),
+    trust_reads: Callable[[], bool] | None = None,
 ) -> bool:
     """Resolve a tool permission request. Returns True if approved.
+
+    *trust_reads*, when given, is asked once per request: True hands the hook gate
+    ``trust_reads``, the Reads approval mode's one extra read-only proof (Kiro
+    Crew's own read-only tools), as a dashboard chat on Reads does. A scheduled
+    job on Reads passes it.
 
     *deny_waivers*, when given, are deny-rule refusal keys the turn's owner allowed
     (a cron job's allowed rules, ``dashboard.cron_deny_allow``). A sub-agent's
@@ -1011,7 +1050,18 @@ async def _resolve_permission(
             # restores the runaway this gate exists to catch.
             logger.debug("deny provenance unresolved; reporting unconditional", exc_info=True)
             return unconditional
-        return unconditional if would_deny(probe, denied_regexes=_unpinned) else "policy_deny"
+        from kiro_crew.platform.guest_paths import guest_posix_shell, guest_root
+
+        # Read the probe as the screen read it: a remote workspace's ``sh`` runs it.
+        params = getattr(event, "raw_tool_params", None)
+        if would_deny(
+            probe,
+            denied_regexes=_unpinned,
+            posix_shell=guest_root(params) is not None,
+            posix_shell_only=guest_posix_shell(params),
+        ):
+            return unconditional
+        return "policy_deny"
 
     _hit = await asyncio.to_thread(
         tool_input_screen, event, hooks, normalized, judged_title, _denied_regexes, _waived
@@ -1112,8 +1162,9 @@ async def _resolve_permission(
     # no rung below approves a call it covers on its own; the caller's approver
     # is asked as a person's (``held_call``), and with none the call is refused.
     # A READ_ONLY turn has no approver, so a held read is refused there.
-    # An organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the same
-    # way under every policy: KAS asks so a person answers.
+    # A call only a person may approve (``person_ask``: an organisation's ``ask`` on
+    # a KAS web call, the AWS access tool, a Kiro Agent plan handoff) is held the
+    # same way under every policy.
     from kiro_crew import mate_held_rules, person_ask
     from kiro_crew.security import soft_confirm
 
@@ -1132,53 +1183,62 @@ async def _resolve_permission(
     # A cloud command that cannot be undone is not held here: this ladder serves
     # surfaces nobody drives (cron, task runner, headless runs), so their grants
     # answer it as before and it leaves an audit row, whichever rung approves it.
-    _web_held = await person_ask.held_phrases(event)
+    _person_held = await person_ask.held_phrases(event)
     await soft_confirm.audit_unattended(
         event,
         session_key=session_key,
         agent=agent,
         surface="headless" if on_tool_approval is None else "unattended",
     )
-    _held = list(_bot_held) + _web_held
+    _held = list(_bot_held) + _person_held
 
     if policy in (ToolApprovalPolicy.HOOK_BASED, ToolApprovalPolicy.READ_ONLY) and hooks:
-        tool_result = await run_in_tool_gate_pool(
-            hooks.on_tool_call,
-            event.title,
-            on_queue_timeout=hook_gate_busy,
-            session_key=session_key,
-            agent=agent,
-            app=app,
-            app_run=app_run,
-            # The agent that serves the session, so a bound grant's launch is checked.
-            served_agent=effective_agent(provider),
-            **hook_gate_kwargs(event),
-            **_waiver_kwargs,
-            # READ_ONLY asks for the classifier's verdict alone: the gate skips
-            # its grant tiers (`auto_approve_tools`, app-own-server), which vouch
-            # for the caller rather than for the call's effect, so a grant that
-            # shadows a read still lets the classifier approve the read and a
-            # grant that shadows a write approves nothing. Under READ_ONLY the
-            # provenance flag above is also what lets a host-known built-in
-            # (``fs_read``) count as proven read-only. HOOK_BASED keeps the
-            # grants — its approver is the card they skip.
-            classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
-        )
-        if also_agent and also_agent != agent and tool_result.action != TOOL_DENY:
-            # The call's second name, judged the same way; the stricter verdict holds.
-            also_result = await run_in_tool_gate_pool(
-                hooks.on_tool_call,
+        # Read by the gate worker itself, as it judges the call, so a Reads the
+        # policy ended while the request waited is not carried in. Without a
+        # predicate the gate is called exactly as before.
+        gate: Any = hooks if trust_reads is None else _ReadsAwareGate(hooks, trust_reads)
+
+        # A person can answer this request only when the caller passed an approver;
+        # with none, the gate judges a Windows share read as before (approver_present).
+        with approver_present(on_tool_approval is not None):
+            tool_result = await run_in_tool_gate_pool(
+                gate.on_tool_call,
                 event.title,
                 on_queue_timeout=hook_gate_busy,
                 session_key=session_key,
-                agent=also_agent,
+                agent=agent,
                 app=app,
                 app_run=app_run,
+                # The agent that serves the session, so a bound grant's launch is checked.
                 served_agent=effective_agent(provider),
                 **hook_gate_kwargs(event),
                 **_waiver_kwargs,
+                # READ_ONLY asks for the classifier's verdict alone: the gate skips
+                # its grant tiers (`auto_approve_tools`, app-own-server), which vouch
+                # for the caller rather than for the call's effect, so a grant that
+                # shadows a read still lets the classifier approve the read and a
+                # grant that shadows a write approves nothing. Under READ_ONLY the
+                # provenance flag above is also what lets a host-known built-in
+                # (``fs_read``) count as proven read-only. HOOK_BASED keeps the
+                # grants — its approver is the card they skip.
                 classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
             )
+        if also_agent and also_agent != agent and tool_result.action != TOOL_DENY:
+            # The call's second name, judged the same way; the stricter verdict holds.
+            with approver_present(on_tool_approval is not None):
+                also_result = await run_in_tool_gate_pool(
+                    gate.on_tool_call,
+                    event.title,
+                    on_queue_timeout=hook_gate_busy,
+                    session_key=session_key,
+                    agent=also_agent,
+                    app=app,
+                    app_run=app_run,
+                    served_agent=effective_agent(provider),
+                    **hook_gate_kwargs(event),
+                    **_waiver_kwargs,
+                    classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
+                )
             if also_result.action == TOOL_DENY or tool_result.action == TOOL_AUTO_APPROVE:
                 tool_result = also_result
         if tool_result.action == TOOL_DENY:
@@ -1340,9 +1400,9 @@ async def _resolve_permission(
                 + "), so a person must approve it, and this surface has no approver"
             )
         else:
-            _log("rejected", metadata={"reason": person_ask.headless_reason(_web_held)})
+            _log("rejected", metadata={"reason": person_ask.headless_reason(_person_held)})
             _why = (
-                "; ".join(_web_held)
+                "; ".join(_person_held)
                 + ", so a person must approve it, and this surface has no approver"
             )
         reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)

@@ -4,8 +4,9 @@
 process on the gateway socket can send. The launch approval covers command,
 arguments and env, so the daemon must not let the frame choose the directory an
 approved launch runs in. These tests pin that the default resolver always names
-the gateway's own default work dir, ``workspace_root()/_default``, and that the
-gateway pins that directory in the daemon's env.
+the gateway's own default work dir (``workspace_root()/_default``, or
+``<data home>/run/mcp-work`` on Windows), and that the gateway pins that directory
+in the daemon's env.
 """
 
 from __future__ import annotations
@@ -23,7 +24,9 @@ from mcp_launch_approval_helpers import (
     _target_spec,
 )
 
+from kiro_crew import platform_compat
 from kiro_crew.config.loader_locations import workspace_root
+from kiro_crew.mcp_gateway import backend
 
 #: Opts this module out of the conftest fixture that approves every gatewayd launch.
 ENFORCE_LAUNCH_APPROVAL = True
@@ -41,11 +44,13 @@ def approved_srv(tmp_path, monkeypatch):
     assert mod is not None
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("KIROCREW_WORKSPACE", str(tmp_path / "workspace"))
-    (tmp_path / "workspace" / "_default").mkdir(parents=True)
+    default = backend._default_work_dir()
+    assert default is not None
+    default.mkdir(parents=True)
     monkeypatch.setenv("KIROCREW_MCP_TARGET_SRV", _target_spec(_APPROVED_CMD))
     approvals = _approvals_for(mod, "srv", _APPROVED_CMD, [])
     mod._write(mod.approvals_path(), mod._document(approvals, {}))
-    return str(workspace_root(create=False) / "_default")
+    return str(default)
 
 
 def _key_with_work_dir(work_dir: str):
@@ -168,13 +173,17 @@ def test_the_manager_hands_gatewayd_the_rewrites_work_dir(tmp_path, monkeypatch)
 
 
 def test_an_unresolvable_work_dir_falls_back_to_the_frames(approved_srv, tmp_path, monkeypatch):
-    from kiro_crew.config import loader_locations
+    from kiro_crew.config import loader_locations, paths
     from kiro_crew.mcp_gateway import gatewayd
 
     def _unresolvable(*, create: bool = True):
         raise OSError("no workspace")
 
+    def _no_data_home():
+        raise OSError("no data home")
+
     monkeypatch.setattr(loader_locations, "workspace_root", _unresolvable)
+    monkeypatch.setattr(paths, "peek_data_home", _no_data_home)
     frames = str(tmp_path / "frame-dir")
 
     target = gatewayd.env_target_resolver(_key_with_work_dir(frames))
@@ -182,3 +191,29 @@ def test_an_unresolvable_work_dir_falls_back_to_the_frames(approved_srv, tmp_pat
     # As on main: the spawn goes ahead, in the directory the frame named.
     assert target is not None
     assert target[3] == frames
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_on_windows_backends_start_where_the_file_tools_cannot_write(
+    windows, tmp_path, monkeypatch
+):
+    """Windows runs backends unsandboxed: their start folder is not a chat's ``_default``."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.mcp_gateway import launch_resolve
+    from kiro_crew.security.paths import is_sensitive_path
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("KIROCREW_WORKSPACE", str(tmp_path / "workspace"))
+    monkeypatch.delenv(BACKEND_WORK_DIR_ENV, raising=False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+
+    work_dir = launch_resolve.rewrite_kwargs(KiroCrewConfig(), frozenset())["work_dir"]
+
+    if windows:
+        assert work_dir == config_dir() / "run" / "mcp-work"
+        assert is_sensitive_path(str(work_dir / "node.cmd"))
+    else:
+        assert work_dir == workspace_root(create=False) / "_default"
+    # The daemon started on its own names the same folder.
+    assert backend._default_work_dir() == work_dir

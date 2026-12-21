@@ -71,8 +71,8 @@ if TYPE_CHECKING:
 
 
 def _effective_turn_limit_impl(self: RunEventCoordinator, info: SubagentInfo) -> int:
-    """Resolved turn cap for a run: per-spawn ``max_turns`` → config
-    default (``agent.subagent_max_turns``) → hardcoded ``_TURN_LIMIT``.
+    """Resolved turn cap for a run: per-spawn ``max_turns`` → the manager's
+    ``default_turn_limit`` (set only by an embedder) → hardcoded ``_TURN_LIMIT``.
 
     ``0`` at any level means "not set" and falls through to the next.
     """
@@ -443,10 +443,11 @@ def _leave_for_next_start_impl(
     stop, its deadline, a limit) is not the shutdown's: it is reported now, with
     the tombstone its arm writes.
 
-    The in-app restart (``_restart_gateway``) closes the sessions and re-execs
-    without calling ``cancel_all``, so ``_shutting_down`` stays False there and
-    the session manager's ``final_drain_started`` is what says its ``close_all``
-    began; an update pause also closes that manager, but it resumes, and is not a
+    The in-app restarts (``_restart_gateway``, the Slack ``/kirocrew restart``)
+    close the sessions before they call ``cancel_all``, so ``_shutting_down`` is
+    still False while ``close_all`` ends a run, and the session manager's
+    ``final_drain_started`` is what says its ``close_all`` began; an update pause
+    also closes that manager, but it resumes, and is not a
     final drain. The tail passes the stop its turn ended on, which is the
     shutdown's only when it is the drain's cancel: acked (``cancelled``), or
     unanswered while the runtime outlived it (``error: cancel unacked``). A reap
@@ -516,21 +517,30 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         bound = getattr(above, "_session_cwd", "")
         note_parent(session_key, parent_key, bound if isinstance(bound, str) else "")
         # Capture the deadline once, when execution starts. A record that
-        # unexpected-cancel recovery respawns keeps its nonzero value, so a
-        # config reload between the two attempts cannot move it.
-        if info.timeout_secs == 0:
-            info.timeout_secs = self._manager._default_timeout
+        # unexpected-cancel recovery respawns keeps what it captured, no
+        # deadline included, so a config reload between the two attempts
+        # cannot move it.
+        if not info._deadline_captured:
+            info.timeout_secs = info.timeout_secs or self._manager._default_timeout
+            info._deadline_captured = True
         # This run's turns sit under the spawn that admitted it, in the parent's
-        # trace (tracing/subagents.py). ``wait_for`` runs the body in this task.
+        # trace (tracing/subagents.py). ``asyncio.timeout`` runs the body in this task.
         from kiro_crew.tracing import subagents as trace_subagents
         from kiro_crew.tracing import turns as trace_turns
 
         _trace_root = trace_subagents.bind_child(info)
+        # Before the session starts: a KAS session states background jobs on, and the
+        # run reads the turns its jobs' ends start before it ends
+        # (``agent_sdk.background_settle``).
+        from kiro_crew.agent_sdk import background_settle
+
+        background_settle.admit(session_key)
         try:
-            await asyncio.wait_for(
-                self._manager._run_inner(info, session_key), timeout=info.timeout_secs
-            )
+            async with asyncio.timeout(info.timeout_secs or None) as info._exec_timeout:
+                await self._manager._run_inner(info, session_key)
         finally:
+            background_settle.release(session_key)
+            info._exec_timeout = None
             trace_turns.release_turn_root(_trace_root)
         if info._reap_started and not info.done:
             # Returned with no ending while a reap is in flight -- the tail
@@ -958,6 +968,7 @@ async def _touch_activity_impl(self: RunEventCoordinator, info: SubagentInfo) ->
     if info._stall_oracle is not None:
         info._stall_oracle = info._stall_oracle.fresh()
     info._stall_gen += 1
+    info._stall_notice_owed = None
     if info.stalled:
         info.stalled = False
         await self._manager._fire_event("subagent_stalled", info, {"stalled": False})
@@ -978,6 +989,7 @@ async def _fire_event_impl(
     # restarts, so the reaper needs two fresh sweeps to flag it again.
     if etype in ("subagent_retrying", "subagent_recovering"):
         info.stalled = False
+        info._stall_notice_owed = None
         info._stall_suspect_at = 0.0
     if self._manager._on_event:
         try:

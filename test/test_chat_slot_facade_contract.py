@@ -57,8 +57,10 @@ _TO_DICT_KEYS = (
     "admission_queued",
     # The running turn still waits for a background-turn permit.
     "background_queued",
-    # Epoch seconds the running run started, for the chat's live clock.
+    # Epoch seconds the running run started.
     "run_started_ts",
+    # Epoch seconds the running turn started, for the chat's live clock.
+    "turn_started_ts",
     "wake_starting",
     # Turn identity beside `running`: the slot's monotonic turn counter and the
     # gateway process generation it is comparable within. The dashboard uses the
@@ -87,6 +89,7 @@ _TO_DICT_KEYS = (
     "needs_input",
     "needs_full_chat",
     "interrupted",
+    "has_conversation",
     "interrupted_stale",
     "interrupted_by_sign_in",
     "stop_state",
@@ -109,6 +112,8 @@ _TO_DICT_KEYS = (
     "trust",
     "trust_scope",
     "trust_reads",
+    "chat_yolo_remaining_secs",
+    "mode_own_pick",
     "trusted_patterns_count",
     "slack_linked",
     "slack_channel",
@@ -138,6 +143,7 @@ _TO_DICT_KEYS = (
     "origin",
     "created_by",
     "lineage_minted",
+    "nest_parent",
     "attribution",
     "participants",
     "participants_dropped",

@@ -57,7 +57,8 @@ inside a group (``(a|b) .*``) reads alike in both and is read.
 Matching is a Thompson automaton walked one character at a time: linear in the
 command's length times the pattern's size, with a hard step budget on top, so no
 pattern can stall the gateway. A literal-plus-``.*`` entry (the shape kiro-cli's
-own documentation shows: ``git status``, ``npm run .*``) keeps a faster direct match.
+own documentation shows: ``git status``, ``npm run .*``) keeps a faster direct match,
+whose ``.*`` crosses no newline, as Rust's does not.
 
 A LEAF on purpose: stdlib only, so both the KAS projection and the gate import it.
 """
@@ -65,6 +66,7 @@ A LEAF on purpose: stdlib only, so both the KAS projection and the gate import i
 from __future__ import annotations
 
 import functools
+import string
 from dataclasses import dataclass
 
 #: Characters that make a regex more than a literal outside a class.
@@ -213,6 +215,17 @@ class Pattern:
     top_level_alternates: bool = False
     writes_ungrantable: bool = False
     syntax_ungrantable: bool = False
+
+    @functools.cached_property
+    def lowered_segments(self) -> tuple[str, ...] | None:
+        """``segments``, each with its part before its first space in ASCII lower
+        case: the part that lies over a command's first word when the segment
+        starts in it. Worked out once per entry, as the entry is; ``segments``
+        itself when lowering changes none of them."""
+        if self.segments is None:
+            return None
+        lowered = tuple(_lower_first_word(seg) for seg in self.segments)
+        return self.segments if lowered == self.segments else lowered
 
 
 def parse(raw: object) -> Pattern | None:
@@ -1056,7 +1069,8 @@ COMPOSITION_NOTICE = (
     "This command matches allowedCommands, but a chain (&&, ||, ;, |) runs without a "
     "prompt only when every command in it matches and it holds no quote, backslash, "
     "non-ASCII character or --%. $() and backticks always ask, and so does a redirect "
-    "before the command, into a protected file, or to a relative path inside a chain. "
+    "before the command, into a protected file, to an unfamiliar network share, or to a "
+    "relative path inside a chain. "
     "Run the script alone, or move the pipeline into the script."
 )
 
@@ -1136,17 +1150,57 @@ def matches_any(raw_patterns: object, command: str) -> bool:
     return False
 
 
-def _match(pattern: Pattern, command: str, budget: list[int], end: int | None = None) -> bool:
+def _match(
+    pattern: Pattern,
+    command: str,
+    budget: list[int],
+    end: int | None = None,
+    *,
+    folded: str | None = None,
+) -> bool:
     """Whether *pattern* matches ``command[:end]`` whole (all of *command* when
     *end* is ``None``). An assertion at the end of that piece sees the character of
-    *command* after it, as Rust sees it when the entry matches a leading piece."""
+    *command* after it, as Rust sees it when the entry matches a leading piece.
+    *folded*, *command* with its first word (up to its first space) in ASCII lower
+    case (:func:`_lower_first_word`), matches that word without ASCII case; the
+    rest stays exact."""
     if pattern.ascii_only and not command.isascii():
         return False
     stop = len(command) if end is None else end
     if pattern.segments is not None:
+        # No segment holds a newline and ``.*`` crosses none, as Rust's ``.`` and
+        # :data:`_ANY` do not, so a text with one before *stop* never matches.
+        if command.find("\n", 0, stop) >= 0:
+            return False
+        # Lowering that changes neither the word nor the entry leaves the exact test.
+        if folded is not None and (
+            folded is not command or pattern.lowered_segments is not pattern.segments
+        ):
+            fold = _word_end(command, stop)
+            if fold:
+                return _folded_segments_match(pattern, command, folded, stop, fold)
         return _segments_match(pattern.segments, command[:stop])
     assert pattern.program is not None
-    return _run(pattern.program, pattern.start, command, stop, budget)
+    fold = 0 if folded is None else _word_end(command, stop)
+    return _run(pattern.program, pattern.start, command, stop, budget, fold)
+
+
+def _word_end(command: str, stop: int) -> int:
+    """Where the first word of ``command[:stop]`` ends: its first space, or *stop*."""
+    space = command.find(" ", 0, stop)
+    return stop if space < 0 else space
+
+
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _lower_first_word(command: str) -> str:
+    """*command* with its first word, up to its first space, in ASCII lower case;
+    *command* itself when that word has no ASCII capital."""
+    space = command.find(" ")
+    word = command[: len(command) if space < 0 else space]
+    lowered = word.translate(_ASCII_LOWER)
+    return command if lowered == word else lowered + command[len(word) :]
 
 
 def _segments_match(segments: tuple[str, ...], command: str) -> bool:
@@ -1164,6 +1218,39 @@ def _segments_match(segments: tuple[str, ...], command: str) -> bool:
     end = len(command) - len(last)
     for seg in middle:
         found = command.find(seg, pos, end)
+        if found < 0:
+            return False
+        pos = found + len(seg)
+    return True
+
+
+def _folded_segments_match(
+    pattern: Pattern, command: str, folded: str, stop: int, fold: int
+) -> bool:
+    """:func:`_segments_match` on ``command[:stop]`` with ``command[:fold]``, a word
+    with no space in it, compared without ASCII case: *folded* is *command* with
+    that word lowered. A segment placed to start inside the word lies over it with
+    its own part before its first space, so that part is lowered too
+    (``Pattern.lowered_segments``); a segment placed after the word is found
+    exactly. The first segment starts in the word, so it stays one prefix test."""
+    segments, lowered = pattern.segments, pattern.lowered_segments
+    assert segments is not None and lowered is not None
+    if len(segments) == 1:
+        return stop == len(segments[0]) and folded.startswith(lowered[0])
+    first, *middle, last = segments
+    end = stop - len(last)
+    if end < len(first) or not folded.startswith(lowered[0]):
+        return False
+    if end < fold:
+        if not folded.endswith(lowered[-1], 0, stop):
+            return False
+    elif not command.endswith(last, 0, stop):
+        return False
+    pos = len(first)
+    for seg, low in zip(middle, lowered[1:-1]):
+        found = folded.find(low, pos, min(end, fold - 1 + len(seg))) if pos < fold else -1
+        if found < 0:
+            found = command.find(seg, max(pos, fold), end)
         if found < 0:
             return False
         pos = found + len(seg)
@@ -1196,9 +1283,17 @@ def _holds(kind: str, before: str, after: str) -> bool:
     return boundary if kind == "word" else not boundary
 
 
-def _run(program: tuple[tuple, ...], start: int, command: str, end: int, budget: list[int]) -> bool:
+def _run(
+    program: tuple[tuple, ...],
+    start: int,
+    command: str,
+    end: int,
+    budget: list[int],
+    fold: int = 0,
+) -> bool:
     """Walk *program* over ``command[:end]``; ``False`` once *budget* (shared,
-    decremented in place) runs out, so a too-costly match grants nothing."""
+    decremented in place) runs out, so a too-costly match grants nothing. Before
+    *fold* an ASCII letter also matches in its other case."""
 
     def closure(seeds: list[int], at: int) -> set[int] | None:
         before = command[at - 1] if at > 0 else ""
@@ -1226,18 +1321,21 @@ def _run(program: tuple[tuple, ...], start: int, command: str, end: int, budget:
         if not current:
             return False
         ch = command[at]
+        tests = (ch, ch.swapcase()) if at < fold and ch.isascii() and ch.isalpha() else (ch,)
         step: list[int] = []
         for state in current:
             node = program[state]
             if node[0] != "set":
                 continue
-            # A class test costs one step per range it compares, so a wide class
-            # draws on the budget as hard as many states would.
-            budget[0] -= 1 + len(node[1][2])
-            if budget[0] < 0:
-                return False
-            if _in_set(node[1], ch):
-                step.append(node[2])
+            for test in tests:
+                # A class test costs one step per range it compares, so a wide
+                # class draws on the budget as hard as many states would.
+                budget[0] -= 1 + len(node[1][2])
+                if budget[0] < 0:
+                    return False
+                if _in_set(node[1], test):
+                    step.append(node[2])
+                    break
         current = closure(step, at + 1)
     return current is not None and 0 in current
 
@@ -1264,8 +1362,19 @@ def parse_deny(raw: object) -> Pattern | None:
     return None if pattern is None or pattern.top_level_alternates else pattern
 
 
+def match_budget() -> list[int]:
+    """A fresh step budget of :data:`_MAX_MATCH_STEPS` that several
+    :func:`denied_match` calls reading one command share (their ``budget``)."""
+    return [_MAX_MATCH_STEPS]
+
+
 def denied_match(
-    raw_patterns: object, command: object, *, word_bounded: bool = False
+    raw_patterns: object,
+    command: object,
+    *,
+    word_bounded: bool = False,
+    budget: list[int] | None = None,
+    fold_first_word: bool = False,
 ) -> bool | None:
     """Whether a ``deniedCommands`` entry names *command*, read WIDER than kiro-cli.
 
@@ -1283,21 +1392,46 @@ def denied_match(
     a prefix followed by a space. The refusal row asks for it, so ``make clean``
     refuses ``make clean now`` but not ``make cleanup``; the grant check reads every
     prefix, which only sends the call back to a prompt.
+
+    *budget* (:func:`match_budget`) is drawn on by every call it is passed to, so
+    calls that read one command in several spellings visit no more states between
+    them than one call; without it each call starts a full budget.
+
+    *fold_first_word* matches the command's first word, up to its first space,
+    without ASCII case, as Windows names a program; its arguments stay exact.
     """
     if not plain_command(command):
         return None
-    return denied_text_match(raw_patterns, command, word_bounded=word_bounded)
+    return denied_text_match(
+        raw_patterns,
+        command,
+        word_bounded=word_bounded,
+        budget=budget,
+        fold_first_word=fold_first_word,
+    )
 
 
 def denied_text_match(
-    raw_patterns: object, text: object, *, word_bounded: bool = False
+    raw_patterns: object,
+    text: object,
+    *,
+    word_bounded: bool = False,
+    whole_only: bool = False,
+    budget: list[int] | None = None,
+    fold_first_word: bool = False,
 ) -> bool | None:
     """:func:`denied_match` for any *text*, a chain or a redirect included: the same
     read of the whole of it and of every leading piece, with no
     :func:`plain_command` check, and ``None`` past :data:`MAX_COMMAND_LENGTH`. A
     ``False`` says only that no entry names the text as written, never what a chain
     or a substitution in it runs, so it is read only beside a judge that splits the
-    command (``kas_tool_view.unjudged_denies_for_command``)."""
+    command (``spec_denied_gate.shell_denies_match``,
+    ``kas_tool_view.unjudged_denies_for_command``).
+
+    *whole_only* reads the whole text alone, each entry anchored at both ends, as
+    kiro-cli matches an entry against a command line (``\\A{entry}\\z``): one walk
+    per entry, so its cost is linear in the text. *budget* and *fold_first_word*
+    as for :func:`denied_match`."""
     entries = list(raw_patterns) if isinstance(raw_patterns, (list, tuple)) else None
     if not isinstance(text, str) or not text or len(text) > MAX_COMMAND_LENGTH:
         return None
@@ -1305,12 +1439,13 @@ def denied_text_match(
         return None
     parsed = [parse_deny(raw) for raw in entries]
     judging = [p for p in parsed if p is not None and (text.isascii() or not p.ascii_only)]
-    budget = [_MAX_MATCH_STEPS]
-    for end in range(len(text), 0, -1):
+    budget = match_budget() if budget is None else budget
+    folded = _lower_first_word(text) if fold_first_word else None
+    for end in (len(text),) if whole_only else range(len(text), 0, -1):
         if word_bounded and end < len(text) and text[end] != " ":
             continue
         for pattern in judging:
-            if _match(pattern, text, budget, end):
+            if _match(pattern, text, budget, end, folded=folded):
                 return True
             if budget[0] < 0:
                 return None

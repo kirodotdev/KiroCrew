@@ -1343,13 +1343,22 @@ def test_default_workspace_guides_are_allowed_without_its_global_memory(env):
 
 
 @requires_symlinks
-def test_glob_leaf_link_cannot_silently_drop_a_declared_guide(env):
+def test_glob_leaf_link_inside_the_project_reads_the_declared_guide(env, tmp_path):
+    from kiro_crew.member_essential_context import documents_for_member
+
     guides = env.project / "guides"
     guides.mkdir()
-    (guides / "linked.md").symlink_to(env.project / "AGENTS.md")
+    (env.project / "real-guide.md").write_text("LINKED_GUIDE_BODY", encoding="utf-8")
+    (guides / "linked.md").symlink_to(env.project / "real-guide.md")
     spec = env.project / ".kiro" / "agents" / "writer-template.json"
     spec.write_text(json.dumps({"name": "writer-template", "resources": ["file://guides/*.md"]}))
-    with pytest.raises(MemberEssentialContextError, match="linked.md"):
+    documents = documents_for_member("writer-template", str(env.project))
+    assert "LINKED_GUIDE_BODY" in [body for _, body in documents]
+
+    # A leaf link out of the project is still refused, never silently dropped.
+    (tmp_path / "outside.md").write_text("OUTSIDE_BODY", encoding="utf-8")
+    (guides / "escape.md").symlink_to(tmp_path / "outside.md")
+    with pytest.raises(MemberEssentialContextError, match="escape.md"):
         env.builder.build_message(
             "Continue", False, memory_store=env.store, member=env.member, project=str(env.project)
         )

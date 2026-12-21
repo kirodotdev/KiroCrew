@@ -108,7 +108,7 @@ from kiro_crew import hooks
 # The kiro-cli store is also read in this process through the shim; one SQLite
 # library keeps the other readers' locks when this connection closes.
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.dashboard.handlers.kiro_usage_fields import plan_fields, with_windows
+from kiro_crew.dashboard.handlers.kiro_usage_fields import plan_fields, user_id_field, with_windows
 from kiro_crew.identity_stores import (
     AUTH_EXTERNAL_IDP_TOKEN_KEY,
     AUTH_TOKEN_KEYS,
@@ -280,6 +280,7 @@ _SQLITE_AUDIT_READ_ID = "kiro_usage_api.sqlite_token"
 # browser), and still rejects an int32-max "unlimited" placeholder
 # (2,147,483,647). The overage rate, overage charges and bonus grants share it.
 _MAX_CREDITS = 1_000_000_000.0
+_NO_LIMIT_PLACEHOLDER = 999_999.0  #: The service's "no personal limit" stand-in; matched exactly.
 _MAX_BONUS_GRANTS = 32
 _MAX_BONUS_NAME_CHARS = 100
 #: Longest ``days_left`` a nested grant reports, matching the text parser's bound.
@@ -926,18 +927,96 @@ def _nested_bonuses(credit: dict) -> list[dict[str, object]]:
     return out
 
 
+def _add_on_credits(breakdowns: list[dict]) -> dict[str, float] | None:
+    """The purchased credit packs GetUsageLimits lists under ``overageCredits``, as one sum.
+
+    A credit-pool admin's "Buy more credits" shows here, beside a seat plan's own
+    overage packs. The result is ``{"left", "total"}`` over every pack with a
+    readable used amount and a total above zero (the Kiro CLI drops the rest);
+    ``None`` when there is none.
+
+    The packs of the first entry that lists any are summed, so a pool's entry and
+    the user's share listing the same packs never count them twice; the caller
+    puts the plan pool first.
+    """
+    left = whole = 0.0
+    for b in breakdowns:
+        packs = b.get("overageCredits")
+        if not isinstance(packs, list):
+            continue
+        for p in packs:
+            if not isinstance(p, dict):
+                continue
+            used = _bounded(p.get("currentUsage"))
+            total = _bounded(p.get("usageLimit"))
+            if used is None or total is None or total <= 0:
+                continue
+            left += max(total - min(used, total), 0.0)
+            whole += total
+        if whole > 0:
+            return {"left": left, "total": whole}
+    return None
+
+
+def _dimension(entry: dict) -> str:
+    """An entry's ``dimensionType``: ``POOLED`` (a credit pool's own entry), ``NON_POOLED`` or ``""``."""
+    return str(entry.get("dimensionType") or "").upper()
+
+
+def _pooled_without_limit(pool: dict) -> bool:
+    """True when ``pool`` is a shared credit pool's user with no personal limit.
+
+    The service marks that user's own share with the no-limit placeholder as the
+    limit, and Kiro's own docs name the placeholder this way; a share tagged
+    ``NON_POOLED`` with no limit at all says the same. The Kiro CLI shows such a
+    user's used amount with no bar. Any other limit-less answer keeps
+    :func:`_plan_without_limit`'s strict reading.
+    """
+    limits = [_no_limit_value(pool.get(key)) for key in ("usageLimitWithPrecision", "usageLimit")]
+    if None in limits:
+        # A value present but unreadable (``"-1"``, ``"abc"``) is a limit this
+        # module cannot rule out, so it is never read as "no personal limit".
+        return False
+    if _NO_LIMIT_PLACEHOLDER in limits:
+        return True
+    return _dimension(pool) == "NON_POOLED"
+
+
+def _no_limit_value(raw: object) -> float | None:
+    """``0.0`` for a missing, null or zero limit, the placeholder for the placeholder, else ``None``."""
+    if raw is None:
+        return 0.0
+    try:
+        value = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if value == 0:
+        return 0.0
+    if value == _NO_LIMIT_PLACEHOLDER:
+        return _NO_LIMIT_PLACEHOLDER
+    return None
+
+
 def _plan_pool(breakdowns: list[dict]) -> dict | None:
-    """The breakdown entry read as the plan: the first ``CREDIT``-typed one.
+    """The breakdown entry read as the plan: the user's own ``CREDIT`` entry.
+
+    An answer for a shared credit pool's user can list the pool's own entry
+    (``dimensionType: POOLED``) beside the user's share (``NON_POOLED``), in any
+    order. The share is the plan, and the pool's entry is never read as the
+    user's. Otherwise the first ``CREDIT``-typed entry is.
 
     Legacy/untyped responses omit resourceType, so with no ``CREDIT`` entry the
     first untyped one is accepted, but never a typed non-CREDIT entry (e.g. a
     TOKEN quota), which would display an unrelated number as the credit total.
     """
-    for b in breakdowns:
-        if b.get("resourceType") == "CREDIT":
+    credit = [b for b in breakdowns if b.get("resourceType") == "CREDIT" and _dimension(b) != "POOLED"]
+    for b in credit:
+        if _dimension(b) == "NON_POOLED":
             return b
+    if credit:
+        return credit[0]
     for b in breakdowns:
-        if not b.get("resourceType"):
+        if not b.get("resourceType") and _dimension(b) != "POOLED":
             return b
     return None
 
@@ -948,12 +1027,27 @@ def _pool_used(pool: dict) -> float | None:
     return used if used is not None else _bounded(pool.get("currentUsage"))
 
 
+def _pool_limit(pool: dict) -> float | None:
+    """A pool's limit: the precision field when it is a real limit, else the legacy one.
+
+    A precision value that is missing, unreadable, zero or below, or the no-limit
+    placeholder falls back to ``usageLimit``, so a zero precision field never hides
+    a legacy limit the service still sends.
+    """
+    limit = _bounded(pool.get("usageLimitWithPrecision"))
+    if limit is None or limit <= 0 or limit == _NO_LIMIT_PLACEHOLDER:
+        legacy = _bounded(pool.get("usageLimit"))
+        if legacy is not None:
+            return legacy
+    return limit
+
+
 def _limit_absent(node: object, depth: int = 0) -> bool:
     """True when no ``usageLimit*`` value inside ``node`` is a limit.
 
     Every such key down to a bounded depth (a pool, a grant nested in it, a trial
-    block) must be null or exactly zero. Strict on purpose: any other value, readable
-    or not, is a limit this module cannot rule out, and so is a shape nested deeper.
+    block) must be null, exactly zero or the no-limit placeholder. Strict on purpose: any
+    other value, readable or not, is a limit this module cannot rule out, as is a deeper shape.
     """
     if depth > 6:
         return False
@@ -964,13 +1058,20 @@ def _limit_absent(node: object, depth: int = 0) -> bool:
     for key, value in node.items():
         if key.startswith("usageLimit") and value is not None:
             try:
-                if float(value) != 0:
+                if float(value) not in (0, _NO_LIMIT_PLACEHOLDER):
                     return False
             except (TypeError, ValueError, OverflowError):
                 return False
         if not _limit_absent(value, depth + 1):
             return False
     return True
+
+
+def _used_plan_pool(data: object) -> dict | None:
+    """The plan pool :func:`_map_response` picks, when it carries a used amount."""
+    rows = data.get("usageBreakdownList") if isinstance(data, dict) else None
+    pool = _plan_pool([b for b in rows if isinstance(b, dict)]) if isinstance(rows, list) else None
+    return pool if pool and _pool_used(pool) is not None else None
 
 
 def _plan_without_limit(data: object) -> bool:
@@ -981,12 +1082,14 @@ def _plan_without_limit(data: object) -> bool:
     it (a second pool, a bonus or trial grant, expired or not, another quota) keeps
     the generic no-reading message rather than claim there is none.
     """
-    if not isinstance(data, dict) or not isinstance(data.get("usageBreakdownList"), list):
-        return False
-    pool = _plan_pool([b for b in data["usageBreakdownList"] if isinstance(b, dict)])
-    if not pool or _pool_used(pool) is None:
-        return False
-    return _limit_absent(data)
+    return _used_plan_pool(data) is not None and _limit_absent(data)
+
+
+def _plan_is_placeholder(data: object) -> bool:
+    """True when the used plan pool's limit fields hold the placeholder, beside nothing or zero."""
+    pool = _used_plan_pool(data) or {}
+    limits = {_bounded(pool.get("usageLimitWithPrecision")), _bounded(pool.get("usageLimit"))}
+    return _NO_LIMIT_PLACEHOLDER in limits and limits <= {None, 0.0, _NO_LIMIT_PLACEHOLDER}
 
 
 def _map_response(data: dict) -> dict | None:
@@ -1003,6 +1106,10 @@ def _map_response(data: dict) -> dict | None:
       overage_rate     per-credit overage rate
       plan, resets     display strings
       source           "api"
+      add_on_credits   purchased packs summed (:func:`_add_on_credits`), when there are any
+
+    A shared credit pool's user with no personal limit (:func:`_pooled_without_limit`)
+    gets ``credits_used`` and ``credits_no_limit: True`` instead of the plan fields.
 
     Returns None when no usable CREDIT breakdown with a finite used+limit exists.
     """
@@ -1029,7 +1136,11 @@ def _map_response(data: dict) -> dict | None:
     # vs deterministic pick) against real evidence. Log resource types, counts
     # and per-pool booleans only, never balances or identifiers
     # (billing-adjacent). Additive: nothing about which pool wins changes.
-    _credit_typed = [b for b in breakdowns if b.get("resourceType") == "CREDIT"]
+    # Only rows that could have won the pick compete: a pool's own POOLED entry
+    # never can, and a NON_POOLED share outranks every untagged row.
+    _credit_typed = [b for b in breakdowns if b.get("resourceType") == "CREDIT" and _dimension(b) != "POOLED"]
+    if _dimension(credit) == "NON_POOLED":
+        _credit_typed = [b for b in _credit_typed if _dimension(b) == "NON_POOLED"]
     if len(_credit_typed) > 1:
         logger.warning(
             "Kiro usage API: %d CREDIT-typed pools in usageBreakdownList "
@@ -1047,31 +1158,34 @@ def _map_response(data: dict) -> dict | None:
     # present-but-null/malformed precision value must fall back to the legacy
     # currentUsage/usageLimit rather than reject an otherwise-valid response.
     used = _pool_used(credit)
-    plan = _bounded(credit.get("usageLimitWithPrecision"))
-    if plan is None:
-        plan = _bounded(credit.get("usageLimit"))
-    if used is None or plan is None or plan <= 0:
-        return None
+    plan = _pool_limit(credit)
+    result: dict[str, object]
+    if used is None or plan is None or plan <= 0 or plan == _NO_LIMIT_PLACEHOLDER:
+        # A shared credit pool's user with no personal limit: the used amount is
+        # the reading, with no plan, balance or share (``credits_no_limit``).
+        if used is None or not _pooled_without_limit(credit):
+            return None
+        result = {"credits_used": used, "credits_no_limit": True, "source": "api"}
+    else:
+        overage = _bounded(credit.get("currentOverages"))
+        if overage is None:
+            overage = max(0.0, used - plan)
 
-    overage = _bounded(credit.get("currentOverages"))
-    if overage is None:
-        overage = max(0.0, used - plan)
+        result = {
+            "credits_used": used,
+            "credits_plan": plan,
+            "credits_overage": overage,
+            "credits_covered": min(used, plan),
+            "percentage": round(used / plan * 100, 1),
+            "source": "api",
+        }
 
-    result: dict[str, object] = {
-        "credits_used": used,
-        "credits_plan": plan,
-        "credits_overage": overage,
-        "credits_covered": min(used, plan),
-        "percentage": round(used / plan * 100, 1),
-        "source": "api",
-    }
-
-    rate = _bounded(credit.get("overageRate"))
-    if rate is not None:
-        result["overage_rate"] = rate
-    cost = _bounded(credit.get("overageCharges"))
-    if cost is not None:
-        result["cost_usd"] = cost
+        rate = _bounded(credit.get("overageRate"))
+        if rate is not None:
+            result["overage_rate"] = rate
+        cost = _bounded(credit.get("overageCharges"))
+        if cost is not None:
+            result["cost_usd"] = cost
 
     result.update(plan_fields(data))
 
@@ -1121,7 +1235,38 @@ def _map_response(data: dict) -> dict | None:
         result["bonus_limit"] = first["total"]
         result["bonus_label"] = first["name"]
 
+    # A typed non-CREDIT quota (e.g. TOKEN) never lends its packs to the credit reading.
+    others = (b for b in breakdowns if b is not credit and b.get("resourceType") in (None, "", "CREDIT"))
+    packs = _add_on_credits([credit, *others])
+    if packs:
+        result["add_on_credits"] = packs
+
+    pool = _organization_pool(breakdowns, credit)
+    if pool:
+        result["credit_pool"] = pool
+
     return result
+
+
+def _organization_pool(breakdowns: list[dict], credit: dict) -> dict[str, float] | None:
+    """The shared credit pool's own entry (``dimensionType: POOLED``) beside the user's reading.
+
+    It is shown as the organization's pool, never as the user's: ``used`` is the
+    whole pool's use this cycle and ``total`` its limit, when the service sends a
+    real one. The first ``POOLED`` CREDIT (or untyped) entry with a readable used amount wins.
+    """
+    for b in breakdowns:
+        if b is credit or b.get("resourceType") not in (None, "", "CREDIT") or _dimension(b) != "POOLED":
+            continue
+        used = _pool_used(b)
+        if used is None:
+            continue
+        out: dict[str, float] = {"used": used}
+        total = _pool_limit(b)
+        if total is not None and 0 < total != _NO_LIMIT_PLACEHOLDER:
+            out["total"] = total
+        return out
+    return None
 
 
 #: Longest e-mail published, matching ``parse_whoami_output``'s bound.
@@ -1202,6 +1347,7 @@ class UsageResult(NamedTuple):
     #: The service answered with a used amount and no credit limit anywhere
     #: (:func:`_plan_without_limit`), so there is no balance to read.
     plan_without_limit: bool = False
+    no_limit_placeholder: bool = False  #: The plan's limit is the no-limit placeholder.
 
 
 class _Attempt(NamedTuple):
@@ -1289,13 +1435,13 @@ def _get_usage(
     if mapped is None:
         # A shape problem, not an auth one: another token would return the same
         # body, so the caller stops here.
-        without_limit = _plan_without_limit(body)
+        without_limit, placeholder = _plan_without_limit(body), _plan_is_placeholder(body)
         _note_api_outcome(
             False,
             "no usable CREDIT breakdown in response"
             + ("; credits used and no credit limit" if without_limit else ""),
         )
-        return _Attempt(UsageResult(None, AUTH_OTHER, plan_without_limit=without_limit))
+        return _Attempt(UsageResult(None, AUTH_OTHER, None, without_limit, placeholder))
     # WHO the plan belongs to: the profile display name the ARN probe cached.
     # Absent for individual Builder ID accounts, which have no profile, and for
     # a key, which is never probed (so no digest of it is made for the lookup).
@@ -1306,6 +1452,9 @@ def _get_usage(
         email = _user_email(body)
         if email:
             mapped["email"] = email
+    if token_type != TOKEN_TYPE_API_KEY:
+        # The id the account panel offers to copy. A key has no signed-in user.
+        mapped.update(user_id_field(body))
     # Coupling metadata for the caller's identity check (private -- stripped
     # before the payload is cached or served). None for individual accounts.
     mapped["_profile_arn"] = arn

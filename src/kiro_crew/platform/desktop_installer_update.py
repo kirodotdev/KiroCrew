@@ -20,9 +20,10 @@ desktop install updates from its gateway"):
   in the scope the install was made in, checks the installed version, writes a
   result record, and starts the gateway again with the arguments it had.
 
-Nothing here runs while a gateway serves: the hand-off happens at the next
-start, one a person caused or the overnight update's one restart (decision
-entry "a headless Windows desktop install updates overnight"). Every
+The hand-off happens at the next start, one a person caused or the overnight
+update's one restart (decision entry "a headless Windows desktop install updates
+overnight"); that night stages and verifies the installer first, while the
+gateway serves, and the start reuses the file. Every
 check fails closed: an error leaves the old install in place, and the helper's
 own failure is reported at the next start as ``pending_apply_error``.
 """
@@ -40,6 +41,7 @@ import re
 import struct
 import subprocess
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -96,6 +98,8 @@ STAGING_DIR = "desktop-update"
 RESULT_FILE = "desktop_update_result.json"
 HELPER_LOG = "desktop-update.log"
 GATEWAY_OUTPUT = "desktop-update-gateway"
+#: Carries the gateway's own ``PSModulePath`` past the helper to its successor.
+SUCCESSOR_MODULE_PATH_ENV = "KC_GATEWAY_PSMODULEPATH"
 
 #: Error codes; the text that goes with each is the exception's message.
 ERR_NOT_WINDOWS = "not_windows"
@@ -378,7 +382,7 @@ _APP_PROBE_SCRIPT = (
 
 
 def desktop_app_running(root: Path | None = None) -> bool:
-    """Whether the desktop app runs from this install now. Unknown counts as running.
+    """Whether the desktop app runs from this install now. Unknown counts as running, and warns.
 
     The app owns this install while it runs: it hosts its own gateway, its own
     updater installs updates, and the helper would wait for it to exit before
@@ -391,6 +395,8 @@ def desktop_app_running(root: Path | None = None) -> bool:
     root = install_dir() if root is None else root
     if root is None:
         return False
+    from kiro_crew.platform_compat import windows_powershell_env
+
     paths = "\n".join(str(root / name) for name in APP_EXECUTABLES)
     try:
         proc = subprocess.run(
@@ -400,15 +406,20 @@ def desktop_app_running(root: Path | None = None) -> bool:
             encoding="utf-8",
             errors="replace",
             timeout=_APP_PROBE_TIMEOUT_SECS,
-            env=dict(os.environ, KC_APP_PATHS=paths),
+            env=windows_powershell_env(os.environ, KC_APP_PATHS=paths),
             stdin=subprocess.DEVNULL,
         )
-    except (OSError, subprocess.SubprocessError, DesktopUpdateError):
-        return True
-    count = proc.stdout.strip()
-    if proc.returncode != 0 or not count.isdigit():
-        return True
-    return int(count) > 0
+    except (OSError, subprocess.SubprocessError, DesktopUpdateError) as exc:
+        failure = str(exc) or type(exc).__name__
+    else:
+        count = proc.stdout.strip()
+        if proc.returncode == 0 and count.isdigit():
+            return int(count) > 0
+        failure = f"exit {proc.returncode}" if proc.returncode else "no count in its output"
+    logger.warning(
+        "Desktop app probe did not answer (%s): counting the desktop app as running", failure
+    )
+    return True
 
 
 def source_overridden() -> bool:
@@ -581,8 +592,12 @@ def verify_digest(path: Path, release: FeedRelease) -> None:
 
 #: Reads the signature of the file in $env:KC_SIG_PATH. The path travels in the
 #: environment, never in the script text, so no path can break the quoting.
+#: In Constrained Language Mode, which refuses the GetNameInfo call here and the
+#: installer helper's calls too, it prints only the language mode.
 _SIGNATURE_SCRIPT = (
     "$ErrorActionPreference='Stop';"
+    "$m=[string]$ExecutionContext.SessionState.LanguageMode;"
+    "if($m -ne 'FullLanguage'){@{language_mode=$m}|ConvertTo-Json -Compress;exit 0};"
     "$s=Get-AuthenticodeSignature -LiteralPath $env:KC_SIG_PATH;"
     "$n='';if($s.SignerCertificate){$n=$s.SignerCertificate.GetNameInfo('SimpleName',$false)};"
     "[pscustomobject]@{status=[string]$s.Status;signer=$n;"
@@ -601,7 +616,9 @@ def _powershell() -> str:
 
 def read_signature(path: Path) -> dict[str, Any]:
     """``{"status", "signer", "timestamped"}`` from ``Get-AuthenticodeSignature``."""
-    env = dict(os.environ, KC_SIG_PATH=str(path))
+    from kiro_crew.platform_compat import windows_powershell_env
+
+    env = windows_powershell_env(os.environ, KC_SIG_PATH=str(path))
     try:
         proc = subprocess.run(
             [_powershell(), "-NoProfile", "-NonInteractive", "-Command", _SIGNATURE_SCRIPT],
@@ -621,6 +638,14 @@ def read_signature(path: Path) -> dict[str, Any]:
         result = None
     if proc.returncode != 0 or not isinstance(result, dict):
         raise DesktopUpdateError(ERR_SIGNATURE, "The signature could not be read.")
+    mode = result.get("language_mode")
+    if mode:
+        raise DesktopUpdateError(
+            ERR_SIGNATURE,
+            f"Windows PowerShell runs in {mode} mode on this computer. The update from the"
+            " gateway needs FullLanguage, and nothing was installed. Open the desktop app:"
+            " its own updater installs updates. Or install the new version by hand.",
+        )
     return result
 
 
@@ -691,16 +716,25 @@ async def stage(
     """Download (unless already staged) and verify the installer; return its path.
 
     A staged file that fails verification is deleted, so the next try downloads
-    it again rather than trusting it.
+    it again rather than trusting it. Two stagers of one release (the night's and
+    a terminal's ``kirocrew update``) each download to a part of their own; a
+    rename that fails while the other's file is at the target verifies that file.
     """
     target = staged_path(release)
     await asyncio.to_thread(lambda: target.parent.mkdir(parents=True, exist_ok=True))
     have = await asyncio.to_thread(target.is_file)
     if not have:
-        part = target.with_name(target.name + ".part")
+        part = target.with_name(f"{target.name}.{uuid.uuid4().hex}.part")
         try:
             await download(release, part)
-            await asyncio.to_thread(os.replace, part, target)
+            try:
+                await asyncio.to_thread(os.replace, part, target)
+            except OSError as exc:
+                # The other stager pruned our part, or Windows holds the target open.
+                if not await asyncio.to_thread(target.is_file):
+                    raise DesktopUpdateError(
+                        ERR_DOWNLOAD, f"The installer could not be staged: {exc}"
+                    ) from exc
         finally:
             await asyncio.to_thread(_unlink_quietly, part)
         await asyncio.to_thread(_prune_staging, target)
@@ -853,7 +887,11 @@ def require_rights(scope: str, *, is_admin: Callable[[], bool] = _is_admin) -> N
 
 @dataclass(frozen=True)
 class HelperPlan:
-    """Everything the helper needs; rendered into its script as literals."""
+    """Everything the helper needs, rendered into its script as literals.
+
+    A restarting helper also reads the gateway's ``PSModulePath`` from its
+    environment (``SUCCESSOR_MODULE_PATH_ENV``).
+    """
 
     wait_pids: tuple[int, ...]
     installer: str
@@ -904,9 +942,20 @@ function Finish($ok, $err) {
   $r = [pscustomobject]@{ version = $Version; ok = $ok; error = $err; finished = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
   try { $r | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8 } catch { Log "result not written: $_" }
 }
+# Finish overwrites this record, so one still in this phase names a helper that
+# ended without a result (ended_helper_error), unless the installer it names runs.
+function Save-Started($InstallerPid) {
+  $r = [ordered]@{ version = $Version; phase = 'started'; pid = $PID }
+  if ($InstallerPid) { $r['installer'] = $InstallerPid }
+  try { [pscustomobject]$r | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8 } catch { Log "start record not written: $_" }
+}
 function Restart-Gateway {
   if ($RestartArgv.Count -eq 0) { return }
   try {
+    # The successor gets the gateway's own PSModulePath back, or none when it
+    # had none; every cmdlet below is loaded already (Log ran first).
+    if ($null -ne $env:KC_GATEWAY_PSMODULEPATH) { $env:PSModulePath = $env:KC_GATEWAY_PSMODULEPATH } else { Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue }
+    Remove-Item Env:KC_GATEWAY_PSMODULEPATH -ErrorAction SilentlyContinue
     # Windows PowerShell joins -ArgumentList with spaces, so each argument is
     # quoted; none holds a quote (checked before it got here). The console
     # output goes to files of its own: gateway.log is the gateway's own log,
@@ -919,6 +968,7 @@ function Restart-Gateway {
 }
 $proc = $null
 $RunDir = $null
+Save-Started
 try {
   Log "waiting for pids $($WaitPids -join ',') to exit"
   $deadline = (Get-Date).AddSeconds($WaitSecs)
@@ -929,12 +979,13 @@ try {
   # Then every other process still running from the install directory (a CLI
   # shell, a worker the gateway left), within the same bound: Windows will not
   # replace an executable or DLL that is still loaded, and a silent installer
-  # that skips one leaves a tree of two versions behind.
+  # that skips one leaves a tree of two versions behind. A blocker is named by
+  # its image and pid, never its command line, which can carry a secret.
   $prefix = $InstallDir.TrimEnd('\') + '\'
   while ($true) {
     $busy = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
     if ($busy.Count -eq 0) { break }
-    if ((Get-Date) -gt $deadline) { throw "process $(($busy | ForEach-Object { $_.ProcessId }) -join ',') still runs from the install directory" }
+    if ((Get-Date) -gt $deadline) { throw "process $(($busy | ForEach-Object { '{0} (pid {1})' -f $_.Name, $_.ProcessId }) -join ', ') still runs from the install directory" }
     Start-Sleep -Seconds 2
   }
   # The installer that runs is a COPY in a fresh directory whose ACL admits only
@@ -988,6 +1039,7 @@ try {
   # directory and must come last, unquoted. An install with no install-info
   # record can still be nested below it (accepted; see the spec).
   $proc = Start-Process -FilePath $run -ArgumentList '/S', "/$Scope", "/D=$dest" -PassThru -WindowStyle Hidden
+  Save-Started $proc.Id
   if (-not $proc.WaitForExit($InstallSecs * 1000)) { throw "the installer did not finish within $InstallSecs seconds" }
   if ($proc.ExitCode -ne 0) { throw "the installer exited with $($proc.ExitCode)" }
   $now = $null
@@ -1091,8 +1143,16 @@ def helper_argv(plan: HelperPlan) -> list[str]:
 def _spawn_detached(argv: list[str], env: dict[str, str] | None = None) -> int:
     """Start *argv* so it outlives this process; return its pid.
 
-    *env*, when given, is the whole environment of the new process.
+    *env*, when given, is the whole environment of the new process, else this
+    process's; either way without ``PSModulePath`` (``windows_powershell_env``), and
+    with the program lookup Kiro Crew's own starts keep, which ``os.environ`` does
+    not hold (platform-compat.md, "Windows program lookup").
     """
+    from kiro_crew import platform_compat
+
+    child_env = platform_compat.windows_powershell_env(os.environ if env is None else env)
+    if _on_windows() and platform_compat._NO_CWD_LOOKUP not in os.environ:
+        child_env[platform_compat._NO_CWD_LOOKUP] = platform_compat._NO_CWD_LOOKUP_OURS
     # A hidden console, not DETACHED_PROCESS: Windows PowerShell started with no
     # console at all exits 0 without running its command (measured on Windows
     # Server 2022), which would look like a hand-off that silently did nothing.
@@ -1105,7 +1165,7 @@ def _spawn_detached(argv: list[str], env: dict[str, str] | None = None) -> int:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         close_fds=True,
-        env=env,
+        env=child_env,
     )
     try:
         # Out of the job a service manager may hold the gateway in, so stopping
@@ -1262,7 +1322,16 @@ def hand_off(
         restart_cwd=os.getcwd() if restart else "",
         gateway_output=_gateway_output() if restart else "",
     )
-    env = {**os.environ, **platform_compat.kept_for_reexec()} if restart else None
+    env = None
+    if restart:
+        env = {**os.environ, **platform_compat.kept_for_reexec()}
+        # The helper runs without PSModulePath (windows_powershell_env), and its
+        # environment becomes the successor's, so this gateway's own value
+        # travels under another name for Restart-Gateway to put back.
+        env.pop(SUCCESSOR_MODULE_PATH_ENV, None)
+        for key, value in list(env.items()):
+            if key.upper() == "PSMODULEPATH":
+                env[SUCCESSOR_MODULE_PATH_ENV] = value
     pid = spawn(helper_argv(plan), env=env)
     logger.info(
         "Desktop update %s handed to installer helper pid %d (waits for %s)",
@@ -1273,11 +1342,43 @@ def hand_off(
     return pid
 
 
+def _ended_helper(result: dict[str, Any]) -> str | None:
+    """For the helper's start record: the failure once its pid is gone, else ``None``.
+
+    While the installer it started still runs, it is still replacing files: not over.
+    """
+    from kiro_crew import platform_compat
+
+    pid = result.get("pid")
+    if not isinstance(pid, int) or platform_compat.pid_exists(pid):
+        return None
+    installer = result.get("installer")
+    if isinstance(installer, int) and platform_compat.pid_exists(installer):
+        return None
+    return (
+        f"The installer helper (pid {pid}) ended without a result for the update to "
+        f"{result.get('version')}."
+    )
+
+
+def ended_helper_error(version: str) -> str | None:
+    """The failure of a helper for *version* that ended before it wrote its result."""
+    result = read_result()
+    if not result or result.get("version") != version or result.get("phase") != "started":
+        return None
+    return _ended_helper(result)
+
+
 def result_error_for(version: str) -> str | None:
-    """The helper's failure for *version*, or ``None`` when it did not fail for it."""
+    """The helper's failure for *version*, or ``None`` when it did not fail for it.
+
+    A start record counts only once its helper is gone (:func:`ended_helper_error`).
+    """
     result = read_result()
     if not result or result.get("version") != version or result.get("ok") is True:
         return None
+    if result.get("phase") == "started":
+        return _ended_helper(result)
     error = result.get("error")
     return error if isinstance(error, str) and error else "The desktop update did not install."
 
@@ -1293,6 +1394,7 @@ __all__ = [
     "app_settings_path",
     "desktop_app_running",
     "desktop_channel",
+    "ended_helper_error",
     "externally_managed",
     "fetch_feed",
     "hand_off",

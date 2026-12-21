@@ -231,6 +231,18 @@ describe('SessionTabStrip all-tabs menu', () => {
     expect(onSelect).not.toHaveBeenCalled()
     expect(screen.getByRole('menu')).toBeInTheDocument()
   })
+
+  it('while the first socket opens, a refused row keeps its name and says what the top bar says (#53269)', () => {
+    // The strip's store boots with its first socket pending.
+    const { onSelect } = renderStrip({ tabs: ['chat-1', 'chat-2'], activeKey: 'chat-1', unread: ['chat-2'], connected: false })
+    const rows = openAllTabsMenu()
+    expect(rows[1]).toHaveAttribute('aria-disabled', 'true')
+    expect(rows[1]).toHaveAttribute('title', en.app.gateway_connecting)
+    expect(rows[1]).toHaveAccessibleName(/^Debugging the reaper.*(unread|Unread)/s)
+    expect(rows[1].getAttribute('aria-label')).not.toMatch(/gateway offline/)
+    act(() => { fireEvent.click(rows[1]) })
+    expect(onSelect).not.toHaveBeenCalled()
+  })
 })
 
 describe('SessionTabStrip interaction', () => {

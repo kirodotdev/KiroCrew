@@ -668,72 +668,30 @@ describe('ChatPanel — Messages', () => {
     await waitFor(() => expect(storedChat().sidePanelSwipe).toBe(false))
   })
 
-  it('offers Approval Mode for New Chats as Normal, Reads or Trust and saves the pick', async () => {
+  it('shows Click Active Session to Open and Close Side Panel on by default and stores turning it off locally', async () => {
+    wrap('sidepanel')
+    const sw = await screen.findByRole('switch', { name: 'Click Active Session to Open and Close Side Panel' })
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(sw)
+    await waitFor(() => expect(storedChat().sidePanelReclick).toBe(false))
+  })
+
+  it('saving one chat switch keeps a change another tab stored after this one loaded', async () => {
+    wrap('sidepanel')
+    const sw = await screen.findByRole('switch', { name: 'Click Active Session to Open and Close Side Panel' })
+    // Another tab turns swipe off after this panel read the config.
+    localStorage.setItem('mc-chat-config', JSON.stringify({ ...storedChat(), sidePanelSwipe: false }))
+    fireEvent.click(sw)
+    await waitFor(() => expect(storedChat().sidePanelReclick).toBe(false))
+    expect(storedChat().sidePanelSwipe).toBe(false)
+  })
+
+  it('offers no picker for the mode new chats start on: the All chats pill sets it', async () => {
     wrap('sessions')
-    const opts = await openSelect('Approval Mode for New Chats')
-    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads', 'Trust'])
-    fireEvent.click(opts[1])
-    await waitFor(() =>
-      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' })
-    )
-  })
-
-  it('saves Trust as the start mode for new chats', async () => {
-    wrap('sessions')
-    const opts = await openSelect('Approval Mode for New Chats')
-    fireEvent.click(opts[2])
-    await waitFor(() =>
-      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust' })
-    )
-  })
-
-  it('leaves out Trust and says why when the policy denies it', async () => {
-    const store = createTestStore()
-    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust'] } })
-    wrap('sessions', { store })
-    const opts = await openSelect('Approval Mode for New Chats')
-    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads'])
-    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
-    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_some_denied'))).toBeInTheDocument()
-  })
-
-  it('marks Approval Mode for New Chats and its portalled choices as a trust root no guide points at', async () => {
-    wrap('sessions')
-    const opts = await openSelect('Approval Mode for New Chats')
-    expect(opts[1].closest('[data-guide-trust-root]')).not.toBeNull()
-  })
-
-  it('refuses a second Approval Mode for New Chats pick until the first save settles', async () => {
-    let settle!: (value: unknown) => void
-    updateDashboardConfigMock.mockImplementationOnce(
-      () => new Promise(resolve => { settle = resolve }) as never,
-    )
-    const view = wrap('sessions')
-    await pickOption('Approval Mode for New Chats', 1)
-    await waitFor(() => expect(updateDashboardConfigMock).toHaveBeenCalledTimes(1))
-    const trigger = screen.getByRole('combobox', { name: 'Approval Mode for New Chats' })
-    await waitFor(() => expect(trigger).toHaveAttribute('aria-busy', 'true'))
-    fireEvent.click(trigger)
-    expect(updateDashboardConfigMock).toHaveBeenCalledTimes(1)
-    await act(async () => { settle({}) })
-    view.unmount()
-  })
-
-  it('disables Approval Mode for New Chats with the policy reason when the policy denies Reads and Trust', async () => {
-    const store = createTestStore()
-    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust_reads', 'trust'] } })
-    wrap('sessions', { store })
-    const trigger = await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
-    expect(trigger).toHaveAttribute('data-disabled')
-    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
-    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_all_denied'))).toBeInTheDocument()
-  })
-
-  it('says what each Approval Mode for New Chats choice asks about', async () => {
-    wrap('sessions')
-    await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
-    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
-    expect(within(row).getByText(/^Trust: runs tools without asking, with a few safety stops\. Reads: .*still asks before changing anything\. Normal: asks before every action\./)).toBeVisible()
+    await screen.findByRole('switch', { name: /Previous Chat's Working Directory/i })
+    expect(screen.queryByTestId('new-chat-mode-moved')).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Approval Mode for New Chats' })).toBeNull()
+    expect(document.querySelector('[data-setting-key="dashboard.default_approval_mode"]')).toBeNull()
   })
 
   it('offers Start New Chats in conductor mode with no preview turned on, and persists it', async () => {
@@ -1684,6 +1642,16 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     return () => release()
   }
 
+  /**
+   * Answer the held PATCH and wait until that save has settled. The stubbed
+   * gateway still serves the seeded config, so the re-read that ends the save
+   * takes the picked value off the trigger again.
+   */
+  async function settle(release: () => void, trigger: HTMLElement, picked: string) {
+    release()
+    await waitFor(() => expect(trigger).not.toHaveTextContent(picked))
+  }
+
   it.each([
     ['Default Model', 'claude-opus-4.8'],
     ['Background Model', 'claude-opus-4.8'],
@@ -1699,7 +1667,7 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     const trigger = screen.getByRole('combobox', { name: label })
     await waitFor(() => expect(trigger).toHaveTextContent(model))
     expect(patchConfigMock).toHaveBeenCalledTimes(1)
-    release()
+    await settle(release, trigger, model)
   })
 
   it('shows a picked reasoning effort immediately, before the PATCH settles', async () => {
@@ -1712,7 +1680,7 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     const trigger = screen.getByRole('combobox', { name: 'Default Reasoning Effort' })
     await waitFor(() => expect(trigger).toHaveTextContent('High'))
     expect(patchConfigMock).toHaveBeenCalledTimes(1)
-    release()
+    await settle(release, trigger, 'High')
   })
 
   it('rolls the selector back to the server value when the PATCH fails', async () => {

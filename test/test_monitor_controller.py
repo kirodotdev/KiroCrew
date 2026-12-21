@@ -784,8 +784,8 @@ async def test_probe_persistence_failure_leaves_live_claim_and_timer_unchanged(
 async def test_a_shared_cooldown_skip_does_not_retire_a_healthy_watch(tmp_path):
     """The PRODUCTION counting site owes the third outcome the same answer as shadow.
 
-    A probe the monitor declined itself -- the shared ``github:api`` schedule was
-    still ahead of now -- borrows a refusal's SHAPE, so charging it spends a budget
+    A probe the monitor declined itself -- a shared GitHub schedule was still
+    ahead of now -- borrows a refusal's SHAPE, so charging it spends a budget
     that exists to count refusals the HOST gave THIS watch. Unrelated work opening
     that cooldown then retires a healthy watch on its own cadence, with no request
     ever sent. Clearing the streak is the opposite error, so the skip must move

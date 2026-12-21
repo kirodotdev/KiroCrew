@@ -48,6 +48,7 @@ import { CardAuthorContext, cardProposer, useCardAuthor } from './cardAuthor'
 import { useCardCorners } from './cardCorners'
 import GuideOfferCard from '../guide/GuideOfferCard'
 import ErrorNotice from '../components/ErrorNotice'
+import { useHeldReadError } from '../utils/queryReadFailed'
 import SelfChangeRow, { type SelfChangeRef, type SelfField } from './SelfChangeRow'
 import LessonSavedRow, { PINNED_STATUSES, PinnedMemoryRow, type LessonSavedRef, type PinnedMemoryRef, type PinnedStatus } from './LessonSavedRow'
 import MemoryReceivedRow, { type MemoryReceivedRef } from './MemoryReceivedRow'
@@ -216,7 +217,11 @@ function ChangeCardRow({ card, slot }: { card: CardRef; slot: string | null }) {
   const live = own ? cards.find(c => c.id === card.id && c.slot_key === slot) : undefined
   // The reason is labelled with whoever proposed the card: the crewmate whose
   // chat it came from, on any page, else the name this page already gives.
-  const { data: roster, error: rosterError } = useQuery({ ...membersRosterQuery, enabled: !!live })
+  const rosterRead = useQuery({ ...membersRosterQuery, enabled: !!live })
+  const roster = rosterRead.data
+  // Held through the 30s re-read of a failed roster, which clears `error`
+  // while it runs: keyed on `error`, the notice would blink out for each re-read.
+  const { error: rosterError } = useHeldReadError(rosterRead)
   const proposer = cardProposer(live?.slot_key, roster)
   // Always the same provider element, so the roster resolving only changes its
   // value: swapping a bare card for a wrapped one would remount it and drop

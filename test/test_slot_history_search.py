@@ -14,6 +14,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from image_destination_helpers import md_image_dest
 
+from kiro_crew.dashboard import archived_prefix
 from kiro_crew.dashboard import chat_history_search as shs
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_projection_contract import TranscriptPage
@@ -46,6 +47,17 @@ class _PagedRows:
 
     def rotation_generation(self, key):
         return 0
+
+
+@pytest.fixture(autouse=True)
+def _stand_in_logs_page_themselves(_floor_monkeypatch):
+    """A ``_PagedRows`` stands in for the paging corpus itself."""
+    real = archived_prefix.page_reader
+    _floor_monkeypatch.setattr(
+        archived_prefix,
+        "page_reader",
+        lambda log: log if isinstance(log, _PagedRows) else real(log),
+    )
 
 
 def _row(i: int, content: str, *, role: str = "user", day: int = 1, **meta) -> dict:

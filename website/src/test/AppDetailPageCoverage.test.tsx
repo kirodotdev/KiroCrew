@@ -927,6 +927,34 @@ describe('AppDetailPage — uncovered surfaces', () => {
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ composerActions: ['summarize:insert'] })))
   })
 
+  it('lists held harness requirements with the install-screen sentence and approves them on click', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], harnessRequirements: ['tools_allowlist'] } },
+      approvedGrants: { api: [], events: [] },
+      harnessRequirementsGrant: { approved: [], staged: ['tools_allowlist'] },
+    }))
+    renderDetail()
+    await loaded()
+    const staged = await screen.findByTestId('staged-harness-requirements')
+    expect(staged.parentElement!.textContent).toContain('This app may ask that its background agents run only where they are held to their tool list. Such a run may use a harness other than your default.')
+    expect(within(staged).getByText('tools_allowlist')).toBeInTheDocument()
+    // The Permissions card marks the held name before the approval.
+    const card = screen.getByTestId('harness-requirements')
+    expect(within(within(card).getByTestId('harness-requirement-tools_allowlist')).getByText('not approved')).toBeInTheDocument()
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], harnessRequirements: ['tools_allowlist'] } },
+      approvedGrants: { api: [], events: [] },
+      harnessRequirementsGrant: { approved: ['tools_allowlist'], staged: [] },
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve these permissions' }))
+    await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ harnessRequirements: ['tools_allowlist'] })))
+    expect(await screen.findByText('Approved: tools_allowlist. The app can use them now.')).toBeInTheDocument()
+    expect(screen.queryByTestId('staged-harness-requirements')).not.toBeInTheDocument()
+    // After the reload the card still names it, with no "not approved" mark.
+    await waitFor(() => expect(within(screen.getByTestId('harness-requirement-tools_allowlist')).queryByText('not approved')).not.toBeInTheDocument())
+    expect(within(screen.getByTestId('harness-requirements')).getByText('tools_allowlist')).toBeInTheDocument()
+  })
+
   it('lists a held-back worker auto-approve grant and approves its one entry', async () => {
     getApp.mockResolvedValue(installedApp({
       manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], workerAutoApprove: true } },

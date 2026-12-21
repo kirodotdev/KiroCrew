@@ -5,12 +5,13 @@ import { AlertTriangle, Anchor, ChevronDown, Link2, Loader2, Lock, MoreHorizonta
 import { api } from '../api/client'
 import type { ChatTag } from '../types'
 import { membersRosterQuery } from '../api/membersQuery'
+import { useHeldReadError } from '../utils/queryReadFailed'
 import { crewDisplayName } from '../components/AgentSelector'
 import { crewmateForJob } from './ScheduleBotSections'
 import { useProvider } from '../providers'
 import SkillsMultiSelect from '../components/HookSkillsSelect'
-import { Card, CardTitle, PageHeader, StatCard, Btn, SendBtn, Input, Badge, SearchInput, EmptyState } from '../components/ui'
-import ErrorNotice from '../components/ErrorNotice'
+import { Card, CardTitle, PageHeader, StatCard, Btn, SendBtn, Input, Textarea, Badge, SearchInput, EmptyState } from '../components/ui'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../components/ui/dropdown-menu'
 import InfoTip from '../components/InfoTip'
 import TruncatedText from '../components/TruncatedText'
@@ -358,7 +359,7 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
           />
         </div>
         <div>
-          <Input className="w-full font-mono" placeholder={i18nT('pages.hooksPage.echo_hook_fired')} aria-label={i18nT('pages.hooksPage.command')} value={command} onChange={e => setCommand(e.target.value)} />
+          <Textarea className="w-full font-mono" placeholder={i18nT('pages.hooksPage.echo_hook_fired')} aria-label={i18nT('pages.hooksPage.command')} value={command} onChange={e => setCommand(e.target.value)} />
         </div>
         <div className="flex gap-2 items-center flex-wrap">
           {/* The shared Input is `flex-1 min-w-0`, i.e. `flex-basis: 0%`, so its
@@ -509,9 +510,11 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   // (`crewmateForJob`). Read again each time the page opens, so a bot made or deleted on
   // the Bots page shows here. Until it has loaded, a scoped hook names its bot by id and
   // no row reads as deleted.
-  const {
-    data: roster, isSuccess: rosterReady, error: rosterErr, errorUpdatedAt: rosterErrAt, refetch: refetchRoster,
-  } = useQuery({ ...membersRosterQuery, refetchOnMount: 'always' })
+  const rosterRead = useQuery({ ...membersRosterQuery, refetchOnMount: 'always' })
+  const { data: roster, isSuccess: rosterReady, errorUpdatedAt: rosterErrAt, refetch: refetchRoster } = rosterRead
+  // Held through the 30s re-read of a failed roster, which clears `error` while
+  // it runs: keyed on `error`, the notice would blink out for each re-read.
+  const { error: rosterErr } = useHeldReadError(rosterRead)
   // Closed for this page view; a new failure shows again.
   const [rosterErrClosed, setRosterErrClosed] = useState(0)
   // Only a bot with a saved member id can be matched when a hook fires
@@ -618,6 +621,12 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   // titled `hook-test-error` notice beside the row, and a second, bare copy
   // at the top of the page reads as a page-wide outage.
   const mutError = createMut.error?.message || updateMut.error?.message || deleteMut.error?.message || toggleMut.error?.message || null
+  // Each read notice's text, also given to the Retry beside it (HiddenWhileWaiting).
+  const hooksNotice = (error && open('hooks', hooksErrAt) ? error : null) || mutError
+  const laneNotice = laneErr ? (laneErr instanceof Error ? laneErr.message : String(laneErr)) : null
+  const rosterNotice = rosterErr ? (rosterErr instanceof Error ? rosterErr.message : String(rosterErr)) : null
+  const unsentNotice = unsentHookErr && open('unsent', unsentHookErrAt) ? (unsentHookErr instanceof Error ? unsentHookErr.message : String(unsentHookErr)) : null
+  const providerNotice = providerHookErr && open('provider', providerHookErrAt) ? (providerHookErr instanceof Error ? providerHookErr.message : String(providerHookErr)) : null
   const handleCreate = (data: Partial<Hook>) => createMut.mutate(data)
   const handleUpdate = (id: string, data: Partial<Hook>) => updateMut.mutate({ id, data })
   const handleToggle = (id: string) => toggleMut.mutate(id)
@@ -856,14 +865,14 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 with one line that names what failed; a failed action's notice closes and has no Retry — so the
                 row never holds more than two controls (max-two-buttons-per-row). */}
             <ErrorNotice
-              message={(error && open('hooks', hooksErrAt) ? error : null) || mutError}
+              message={hooksNotice}
               onDismiss={error && open('hooks', hooksErrAt) ? closer('hooks', hooksErrAt) : () => { createMut.reset(); updateMut.reset(); deleteMut.reset(); toggleMut.reset(); testMut.reset() }}
               askAgent={handoffSafe}
               className="flex-1"
               testId="hooks-error"
             />
             {error && !open('hooks', hooksErrAt) && !mutError && closedReason(i18nT('pages.hooksPage.failed_to_load', { section: i18nT('pages.hooksPage.hooks') }), 'blocking')}
-            {hooksErr && <Btn onClick={() => refresh()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>}
+            {hooksErr && <HiddenWhileWaiting message={hooksNotice}><Btn onClick={() => refresh()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>}
           </div>
         )}
 
@@ -873,12 +882,12 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
           <div className="mb-4 flex items-start gap-2" data-testid="lane-names-error">
             <ErrorNotice
               title={i18nT('pages.hooksPage.lane_names_failed')}
-              message={laneErr instanceof Error ? laneErr.message : String(laneErr)}
+              message={laneNotice}
               askAgent={handoffSafe}
               onDismiss={closer('lanes', laneErrAt)}
               className="flex-1"
             />
-            <Btn onClick={() => refetchLanes()} className={`shrink-0 ${PHONE_CONTROL}`}>{i18nT('pages.hooksPage.retry')}</Btn>
+            <HiddenWhileWaiting message={laneNotice}><Btn onClick={() => refetchLanes()} className={`shrink-0 ${PHONE_CONTROL}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
           </div>
         )}
 
@@ -889,12 +898,12 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
             <ErrorNotice
               title={i18nT('pages.hooksPage.failed_to_load', { section: i18nT('nav.crew_members') })}
               impact="partial"
-              message={rosterErr instanceof Error ? rosterErr.message : String(rosterErr)}
+              message={rosterNotice}
               askAgent={handoffSafe}
               onDismiss={() => setRosterErrClosed(rosterErrAt)}
               className="flex-1"
             />
-            <Btn onClick={() => { void refetchRoster() }} className="shrink-0">{i18nT('pages.hooksPage.retry')}</Btn>
+            <HiddenWhileWaiting message={rosterNotice}><Btn onClick={() => { void refetchRoster() }} className="shrink-0">{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
           </div>
         )}
 
@@ -1194,13 +1203,13 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
             <div className="flex items-start gap-2 mb-3" data-testid="unsent-hooks-error">
               <ErrorNotice
                 title={i18nT('pages.hooksPage.failed_to_load_unsent')}
-                message={open('unsent', unsentHookErrAt) ? (unsentHookErr instanceof Error ? unsentHookErr.message : String(unsentHookErr)) : null}
+                message={unsentNotice}
                 askAgent={handoffSafe}
                 onDismiss={closer('unsent', unsentHookErrAt)}
                 className="flex-1"
               />
               {!open('unsent', unsentHookErrAt) && closedReason(i18nT('pages.hooksPage.failed_to_load_unsent'), 'partial')}
-              <Btn onClick={() => refetchUnsentHooks()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>
+              <HiddenWhileWaiting message={unsentNotice}><Btn onClick={() => refetchUnsentHooks()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
             </div>
           )}
           {providerHookErr ? (
@@ -1210,13 +1219,13 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                   otherwise this read-only view holds nothing to lose. */}
               <ErrorNotice
                 title={i18nT('pages.hooksPage.failed_to_load', { section: provider.labels.hooksSection })}
-                message={open('provider', providerHookErrAt) ? (providerHookErr instanceof Error ? providerHookErr.message : String(providerHookErr)) : null}
+                message={providerNotice}
                 askAgent={handoffSafe}
                 onDismiss={closer('provider', providerHookErrAt)}
                 className="flex-1"
               />
               {!open('provider', providerHookErrAt) && closedReason(i18nT('pages.hooksPage.failed_to_load', { section: provider.labels.hooksSection }), 'partial')}
-              <Btn onClick={() => { void refetchProviderHooks(); void refetchUnsentHooks() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>
+              <HiddenWhileWaiting message={providerNotice}><Btn onClick={() => { void refetchProviderHooks(); void refetchUnsentHooks() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
             </div>
           ) : phone && (Object.values(providerHooks).some(entries => entries.length > 0) || unsentHooks.length > 0) ? (
             // On a phone the read-only table's 700px of columns become one stacked block

@@ -123,7 +123,7 @@ def test_a_deadline_in_the_backoff_ends_the_released_session(
     arm.backoff_secs = 3600.0
     job = _job(agents)
 
-    with patch.object(run_execution, "asyncio", _DeadlineWhen(arm.backoff_began)):
+    with patch.object(run_execution, "_wait_awake", _DeadlineWhen(arm.backoff_began).wait_for):
         left = _run_once(arm, job)
 
     assert len(builds) == max(1, len(agents))

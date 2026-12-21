@@ -132,7 +132,7 @@ def _registry_unreadable_response(exc: RegistryUnreadableError) -> web.Response:
 
 async def api_instances_list(request: web.Request) -> web.Response:
     """GET /api/instances — list configured instances with live status."""
-    denied = _guard(request, "list")
+    denied = await _guard(request, "list")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -143,7 +143,7 @@ async def api_instances_list(request: web.Request) -> web.Response:
     items = [_instance_view(state, i) for i in await asyncio.to_thread(reg.list)]
     # Resolved here rather than served raw, so the browser always receives a
     # concrete integer and needs no notion of automatic.
-    instances_cfg = KiroCrewConfig.load().instances
+    instances_cfg = (await asyncio.to_thread(KiroCrewConfig.load)).instances
     _audit("list", "success")
     return web.json_response(
         {
@@ -169,7 +169,7 @@ async def api_instances_list(request: web.Request) -> web.Response:
 
 async def api_instances_status(request: web.Request) -> web.Response:
     """GET /api/instances/{id}/status — live tunnel status for one instance."""
-    denied = _guard(request, "status")
+    denied = await _guard(request, "status")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -210,7 +210,7 @@ async def api_instances_add(request: web.Request) -> web.Response:
     decided here, before anything is written or dialled -- see
     :func:`_chain_refusal`.
     """
-    denied = _guard(request, "add")
+    denied = await _guard(request, "add")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -323,7 +323,7 @@ def _wrong_typed_field(changes: dict) -> str | None:
 
 async def api_instances_update(request: web.Request) -> web.Response:
     """PATCH /api/instances/{id} — edit a configured instance."""
-    denied = _guard(request, "update")
+    denied = await _guard(request, "update")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -543,7 +543,7 @@ async def api_instances_remove(request: web.Request) -> web.Response:
     to stop is logged as a warning instead of raising a 500 over rows that are
     already gone.
     """
-    denied = _guard(request, "remove")
+    denied = await _guard(request, "remove")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -677,7 +677,7 @@ async def api_instances_connect(request: web.Request) -> web.Response:
     On success returns the live status plus the minted ``token`` (the only
     place a token crosses this boundary; never logged, never in list/status).
     """
-    denied = _guard(request, "connect")
+    denied = await _guard(request, "connect")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -873,7 +873,7 @@ async def api_instances_refresh_token(request: web.Request) -> web.Response:
     session. Like ``connect``, this is the only other place a token crosses this
     boundary; it is never logged and never appears in list/status.
     """
-    denied = _guard(request, "refresh_token")
+    denied = await _guard(request, "refresh_token")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -923,7 +923,7 @@ async def api_instances_embed_token(request: web.Request) -> web.Response:
     forward on another number (the desktop app's managed tunnel), whose pane rides
     no hop past ours, so such a crew is minted by our parent for that port.
     """
-    denied = _guard(request, "embed_token")
+    denied = await _guard(request, "embed_token")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -978,7 +978,7 @@ async def api_instances_embed_token(request: web.Request) -> web.Response:
 
 async def api_instances_disconnect(request: web.Request) -> web.Response:
     """POST /api/instances/{id}/disconnect — tear down one tunnel."""
-    denied = _guard(request, "disconnect")
+    denied = await _guard(request, "disconnect")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -1005,7 +1005,7 @@ async def api_instances_restart(request: web.Request) -> web.Response:
     """POST /api/instances/{id}/restart — restart the remote gateway over SSH, once idle.
 
     A busy or too-old crew is refused 409 (``busy``, ``peer_cannot_wait``); ``force`` skips it."""
-    denied = _guard(request, "restart")
+    denied = await _guard(request, "restart")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -1081,7 +1081,7 @@ async def api_instances_update_remote(request: web.Request) -> web.Response:
     ``202 {ok, job}`` at once; poll ``GET`` on the same path for progress.
     One click starts one job: a second POST while one runs is refused 409.
     """
-    denied = _guard(request, "update_remote")
+    denied = await _guard(request, "update_remote")
     if denied is not None:
         return denied
     denied = _update_owner_denial(request, "update_remote")
@@ -1119,7 +1119,7 @@ async def api_instances_update_remote_status(request: web.Request) -> web.Respon
     survives the crew's restart and reconnect, so the dashboard reads the
     outcome here rather than from the tunnel state.
     """
-    denied = _guard(request, "update_remote_status")
+    denied = await _guard(request, "update_remote_status")
     if denied is not None:
         return denied
     denied = _update_owner_denial(request, "update_remote_status")
@@ -1156,7 +1156,7 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
     ``instances.enabled``); peers' replies are untrusted input and are re-shaped
     and re-redacted locally before they reach the browser.
     """
-    denied = _guard(request, "search_sessions")
+    denied = await _guard(request, "search_sessions")
     if denied is not None:
         return denied
     # STRICTER than _guard for this route: _guard's identity check is
@@ -1357,7 +1357,7 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
     and ``refresh-token`` stay the only two routes where a token crosses this
     boundary (see the module docstring and instances.md §6).
     """
-    denied = _guard(request, "send_session")
+    denied = await _guard(request, "send_session")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]

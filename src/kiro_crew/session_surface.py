@@ -60,6 +60,22 @@ def has_dashboard_surface(session_key: str) -> bool:
     return session_key in _dashboard_surfaced
 
 
+def is_task_review_session_key(session_key: str) -> bool:
+    """Whether *session_key* has the shape of a Task Runner result chat's own session.
+
+    The dashboard mints ``taskrunner:<task>:chat:<token>`` together with the tab
+    ``task-review-<token>`` that shows it (``slot_ownership.task_review_session_key``),
+    so its owner steers it as they steer a ``dashboard:`` chat. The shape alone: a
+    process the dashboard publishes nothing to can ask this, and the dashboard still
+    decides whether that tab is open and the session is its own. A task's name can
+    hold colons, so a run's own key can have this shape too.
+    """
+    task, sep, token = session_key.removeprefix("taskrunner:").rpartition(":chat:")
+    return (
+        session_key.startswith("taskrunner:") and bool(task and sep and token) and ":" not in token
+    )
+
+
 def dashboard_tab_name(session_key: str) -> str:
     """The name of the open tab showing *session_key*, or ``""`` if none is known."""
     return next((name for key, name in _dashboard_tabs if key == session_key), "")

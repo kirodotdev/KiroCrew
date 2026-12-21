@@ -40,7 +40,8 @@ vi.mock('../components/appBundleImport', () => ({
 }))
 
 import StartupModules from '../components/StartupModules'
-import AppComposerSpots from '../components/chat-input/AppComposerSpots'
+// The region as the composer mounts it: loaded once an app holds a box.
+import AppComposerSpots from '../components/chat-input/LazyAppComposerSpots'
 
 function app(name: string, extra: Partial<InstalledApp> = {}): Partial<InstalledApp> {
   return {

@@ -1338,14 +1338,10 @@ def _doctor_cli_installer_residue(issues: list[str]) -> None:
     print("\nkiro-cli installer residue")
     print(f"  files:       ⚠️  {count_label} in {where}")
     print(f"  reclaimable: {size_label}")
-    print("               Auto-update downloads that could not be applied while")
-    print("               kiro-cli was running, and are not cleaned up. Crew starts")
-    print("               a kiro-cli per session, so one accumulates per start.")
-    print(f"               Fix: delete {_CLI_INSTALLER_GLOB} from {where}, then stop")
-    print("               the gateway and run `kiro-cli update` deliberately.")
-    print("               To stop the downloads: `kiro-cli settings")
-    print("               app.disableAutoupdates true` — note this is per-user, so it")
-    print("               also pauses updates for your own interactive kiro-cli.")
+    print("               kiro-cli auto-update downloads that could not be applied")
+    print("               while kiro-cli was running, and are not cleaned up. Kiro")
+    print("               Crew does not run kiro-cli, so these are left from earlier.")
+    print(f"               Fix: delete {_CLI_INSTALLER_GLOB} from {where}.")
     issues.append("kiro-cli installer residue in temp")
 
 
@@ -1355,8 +1351,8 @@ def _doctor_agents_janitor(issues: list[str], sweep_backups: bool) -> None:
     Reports what the boot sweep would reclaim and deletes nothing
     (``dry_run=True``): a diagnostic run because something broke must not unlink
     recovery backups. Backups are counted only when ``agent.sweep_agents_backups``
-    is enabled (*sweep_backups*), mirroring the boot sweep, since Kiro Crew authors
-    none of them. Advisory only (never appended to ``issues``).
+    is enabled (*sweep_backups*), mirroring the boot sweep, since all but a deleted
+    template's recovery copy belong to another tool. Advisory only (never appended to ``issues``).
     """
     del issues  # advisory-only diagnostic; keeps the call-site signature uniform
     print("\nAgents Directory")

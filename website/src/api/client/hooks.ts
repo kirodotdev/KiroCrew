@@ -49,6 +49,9 @@ export interface WebhookContextEntry {
   freshness: WebhookFreshness
   context_summary: string
   context_chars: number
+  /** The memory store the hook runs on; absent from an older gateway, empty
+   *  when the row has no execution record. */
+  store_id?: string
 }
 
 export interface WebhookRunRecord {

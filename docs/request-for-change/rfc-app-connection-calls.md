@@ -16,9 +16,11 @@ superseded-by: []
 
 > **Status:** `partial`. Accepted 2026-12-07 by maintainer buluoray, who approved and
 > merged #47197 and decided open question 1 on it (standing approval, no "ask each time").
+> Maintainer bolichen97 signed off that design, write tools included, and the security-path
+> change on 2026-12-15 ([#53226 comment](https://github.com/kirodotdev/KiroCrew/pull/53226#issuecomment-7752265657)).
 > Phase 1 is on main: `permissions.connectionCalls`, the owner-approved `connectionCalls`
 > family, `POST /api/apps/{name}/connections/{slug}/call` and `ctx.connection_call`
-> (`apps/connection_calls.py`, App Kit seam level 100). Built narrower than appendix C: only
+> (`apps/connection_calls.py`, App Kit seam level 104). Built narrower than appendix C: only
 > the app's own token may call the route (the dashboard owner's session is refused), and an
 > approval is for one sign-in: it is given only while the Connection is connected, it names
 > that grant's id, and a call sends a token only under the approval of its grant, so a
@@ -200,7 +202,7 @@ Paths are under `src/kiro_crew/` unless they start with `docs/`. Verified at
 
 ### Where things stand on main
 
-- `crew_oauth.access_token` (`connections/crew_oauth.py`) has one caller,
+- `crew_oauth.access_grant` (`connections/crew_oauth.py`) has one caller,
   `crew_oauth_proxy.handle`, which forwards a `tools/call` only against a
   single-use, session-bound approval (`note_approval`, `gate_calls`).
 - Chat on every bridged harness uses that proxy
@@ -274,7 +276,7 @@ result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey":
 
 ### D. Sign-in, endpoint and MCP session
 
-- Token from `crew_oauth.access_token(slug)`. On a vendor 401, refresh once with
+- Token from `crew_oauth.access_grant(slug)`. On a vendor 401, refresh once with
   `force=True` and retry once, as the proxy does. No other retry: tool idempotency
   is unknown.
 - Endpoint: the slug's registry `mcp_url`, HTTPS only, redirects never followed, not

@@ -20,6 +20,7 @@ import re
 from typing import Any
 
 from kiro_crew.cloud import aws
+from kiro_crew.constants import AWS_PROFILE_NAME_RE
 
 # Resource tag every launcher-created resource carries (mirrors deploy-web's
 # kirocrew:managed). Scopes the tag-conditioned statements below.
@@ -1178,13 +1179,16 @@ def cli_missing(rc: int, stderr: str) -> bool:
 
 def missing_profile(stderr: str) -> str:
     """The profile name the CLI says it could not find ("The config profile (x) could not be
-    found"), or "".
+    found"), or "". The name runs to the last ``)`` before "could not be found", so a name
+    that holds ``)`` is read whole.
 
     shortcut: reads the CLI's English text, so a localized CLI falls back to the generic note.
     """
-    _head, found, tail = (stderr or "").partition("The config profile (")
-    name = tail.partition(")")[0] if found and "could not be found" in tail else ""
-    return name.strip()
+    match = _MISSING_PROFILE_RE.search(stderr or "")
+    return match[1].strip() if match else ""
+
+
+_MISSING_PROFILE_RE = re.compile(r"The config profile \((.*)\) could not be found")
 
 
 def _region_rejects_credentials(stderr: str, profile: str, region: str) -> bool:
@@ -1216,12 +1220,29 @@ def plain_credential_failure(rc: int, stderr: str) -> tuple[str, str]:
             "then retry."
         )
     if name := missing_profile(stderr):
-        return "profile_not_found", (
+        return "profile_not_found", _profile_not_found_note(name)
+    return "", ""
+
+
+def _profile_not_found_note(name: str) -> str:
+    """The fix for a missing profile, as commands the reader may paste into any terminal.
+
+    The name comes from the CLI's error text, so it can be an unvalidated ``AWS_PROFILE``.
+    A name of the characters :data:`AWS_PROFILE_NAME_RE` allows reads as one plain word in
+    POSIX shells, PowerShell and ``cmd.exe`` alike, so it goes into the commands as typed.
+    No one quoting is safe in all of those shells for any other name, so the commands leave
+    it out and the reader types it at the profile name prompt of ``aws configure sso``.
+    """
+    if AWS_PROFILE_NAME_RE.match(name):
+        return (
             f"There is no AWS profile named {name} on this computer. Run "
             f"`aws configure sso --profile {name}` (or `aws configure --profile {name}`), "
             "then retry."
         )
-    return "", ""
+    return (
+        f"There is no AWS profile named {name} on this computer. Run `aws configure sso` "
+        "and type that name at its profile name prompt, then retry."
+    )
 
 
 def reachability_check(profile: str, region: str = "") -> dict[str, Any]:

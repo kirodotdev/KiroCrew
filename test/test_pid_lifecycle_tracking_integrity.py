@@ -499,6 +499,135 @@ class TestSandboxedAgentRootIsRecognised:
             f"slot, which authorizes a SIGKILL of a tree Crew never spawned: {admitted}"
         )
 
+    def test_a_launcher_started_as_the_gateways_program_by_pid_is_managed(self) -> None:
+        """``/proc/<pid>/exe`` is the launcher's ``argv[0]`` once the gateway's runtime
+        was replaced while it runs (``supervised_tree.running_interpreter_path``)."""
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        cmdline = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter="/proc/1234/exe")
+        assert _cmdline_names_a_harness(cmdline) is True
+
+    @pytest.mark.parametrize(
+        "interpreter",
+        [
+            "/proc/self/exe",
+            "/proc/12a/exe",
+            "/proc/1234/exe/x",
+            "/tmp/proc/1234/exe",
+            "/home/1234/exe",
+            "/proc/1234/cwd",
+            "/proc/0123/exe",
+            "/proc//exe",
+            "/proc/exe",
+            "proc/1234/exe",
+            "/PROC/1234/EXE",
+        ],
+    )
+    def test_no_other_proc_spelling_opens_the_slot(self, interpreter: str) -> None:
+        """Only the exact spelling the writer produces names the gateway's program."""
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        cmdline = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter=interpreter)
+        assert _cmdline_names_a_harness(cmdline) is False
+
+    def test_the_proc_spelling_keeps_every_other_condition(self) -> None:
+        """``/proc/<pid>/exe`` stands for the interpreter only: each near miss of the
+        launcher shape still opens no slot with it in ``argv[0]``."""
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        admitted = [
+            broken
+            for broken, argv in self._near_misses().items()
+            if broken != "not the interpreter"
+            and _cmdline_names_a_harness(
+                b"\x00".join(t.encode() for t in ("/proc/1234/exe", *argv[1:]))
+            )
+        ]
+        assert not admitted, admitted
+
+    def test_the_mcp_sweep_reaches_a_launcher_started_by_pid(self) -> None:
+        """A launcher whose gateway died is reached by the orphan-MCP sweep with either
+        interpreter spelling, and ``/proc/<pid>/exe`` admits nothing but the launcher."""
+        import kiro_crew.session_pid as sp
+
+        by_pid = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter="/proc/1234/exe")
+        assert sp._is_orphan_mcp(by_pid) is True
+        stub = b"\x00".join(
+            t.encode() for t in ("/proc/1234/exe", "-m", "kiro_crew.mcp_gateway.stub")
+        )
+        assert sp._is_orphan_mcp(stub) is False
+        for other in ("/proc/self/exe", "/tmp/proc/1234/exe", "/proc/12a/exe"):
+            cmdline = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp", interpreter=other)
+            assert sp._is_orphan_mcp(cmdline) is False, other
+
+    _LOADER = "/lib64/ld-linux-x86-64.so.2"
+
+    @staticmethod
+    def _through_loader(cmdline: bytes, *options: str) -> bytes:
+        """*cmdline* as a runtime started through the dynamic loader runs it."""
+        loader = TestSandboxedAgentRootIsRecognised._LOADER.encode()
+        return b"\x00".join([loader, *(o.encode() for o in options), cmdline])
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            (),
+            ("--library-path", "/opt/rt/lib:/opt/rt/lib64"),
+            ("--inhibit-cache", "--library-path", "/opt/rt/lib", "--argv0", "python3.12"),
+            ("--library-path", "/opt/rt/lib", "--"),
+            ("--library-path", ""),
+        ],
+    )
+    def test_a_launcher_started_through_the_dynamic_loader_is_managed(
+        self, options: tuple[str, ...]
+    ) -> None:
+        """A runtime started as ``ld-linux... [options] python`` puts the loader first;
+        the launcher behind it is still Crew's, for the reclaim gate and the MCP sweep."""
+        import kiro_crew.session_pid as sp
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        launcher = _launcher_cmdline(
+            "/usr/local/bin/kiro-cli", "acp", interpreter="/opt/rt/bin/real/python3.12"
+        )
+        cmdline = self._through_loader(launcher, *options)
+        assert _cmdline_names_a_harness(cmdline) is True
+        assert sp._is_orphan_mcp(cmdline) is True
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            ("--list",),
+            ("--library-path",),
+            ("--preload", "/tmp/x.so", "--unknown"),
+        ],
+    )
+    def test_the_dynamic_loader_with_options_it_cannot_read_opens_no_slot(
+        self, options: tuple[str, ...]
+    ) -> None:
+        """An option the recogniser does not know, or one missing its value, leaves the
+        command line unrecognised: a missed reclaim, never a kill of another tree."""
+        import kiro_crew.session_pid as sp
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        launcher = _launcher_cmdline("/usr/local/bin/kiro-cli", "acp")
+        cmdline = self._through_loader(launcher, *options)
+        assert _cmdline_names_a_harness(cmdline) is False
+        assert sp._is_orphan_mcp(cmdline) is False
+
+    def test_the_dynamic_loader_keeps_every_other_condition(self) -> None:
+        """The loader stands in front of the interpreter only: each near miss of the
+        launcher shape still opens no slot behind it."""
+        from kiro_crew.session_pid import _cmdline_names_a_harness
+
+        admitted = [
+            broken
+            for broken, argv in self._near_misses().items()
+            if _cmdline_names_a_harness(
+                self._through_loader(b"\x00".join(t.encode() for t in argv), "--library-path", "/l")
+            )
+        ]
+        assert not admitted, admitted
+
     def test_a_default_home_under_a_dot_dot_HOME_still_matches(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

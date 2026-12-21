@@ -210,8 +210,20 @@ the platform gate is the only thing that carries the enterprise ceiling,
 `BUILTIN_DENIED_RULES` and the `~/.aws`/`~/.ssh` path blocks, so failing open would drop exactly
 the checks the app-local list does not make.
 
+On a backend where Crew, not the harness, fires the agent spec's own `hooks`
+(`capabilities_of(provider).crew_fires_spec_hooks`: KAS, goose, opencode, strands), the running
+agent's spec PreToolUse hooks are asked before that, as on the other unattended turns
+(`channel_spec_hooks.turn_spec` + `pre_tool_refusal`, read on each request; on KAS the user's
+`~/.kiro/hooks/*.json` files with them). A hook's exit 2, a policy refusal to run it, or a spec
+that cannot be read refuses the call with `DENY_CAUSE_POLICY` (SEL error `spec_hook`, or
+`spec_hook_refused` for a policy refusal). The agent read is the one the session runs, else
+`self.agent_name`: a factory that takes no agent leaves the session naming none, and a turn whose
+agent cannot be named refuses every call. With no PreToolUse hook configured the gate answers
+nothing and every request goes on as before; kiro-cli, claude and codex sessions read no spec here.
+
 **Pinned invariants.**
 
+- On a backend where Crew fires the spec's hooks, `SessionAgentRunner._run_async` asks the running agent's spec PreToolUse hooks BEFORE `hooks.on_tool_call`, falling back to `self.agent_name` when the session names no agent, and refuses on a hook's block with `DENY_CAUSE_POLICY`; a structural test pins the order. (D-144)
 - `SessionAgentRunner._run_async` consults `hooks.on_tool_call` BEFORE the app-local checks and refuses on a platform deny (a `~/.aws/credentials` read is denied, a benign read is not); a structural test pins the order. (D-32)
 - A broken or unavailable `hooks.on_tool_call` layer DENIES the unattended tool rather than authorizing it. (D-37)
 - `_governance_denial` builds its hooks config with the keystone `denied_commands.json` overlay (`hooks_config_from_config_dict`) and reads the event's own shell flag, keeping the command-derived signal only as a fallback. (D-93)
@@ -1054,7 +1066,7 @@ properties each must keep.
 - `profile.py` imports `kiro_crew.sandbox` at module scope, and `test_the_gate_requests_strict_mode` patches the consuming module so it asserts the strict mode for real. (D-78)
 - A configured diff scope that cannot be computed, for any cause, refuses rather than running unscoped. (D-86)
 - `RepoEditAllowlist` receives the track (default `TRACK_BUG`), and the added-reproducing-test carve-out applies only on the bug track, so the perf track may not touch `tests/**` at all; a structural test asserts the profile passes its track. (D-101)
-- `Gate._stage_test_only_base` copies the candidate tree with `symlinks=True`, so a planted link to a credential is copied as a link, never its contents. (D-131)
+- `Gate._stage_test_only_base` copies the candidate tree with `symlinks=True`, so a planted link to a credential is copied as a link, never its contents. On Windows a directory junction whose target is outside the tree, or is a folder the junction sits in, is made again as a link to that target, and a changed source file at or behind one leaves the RED base unbuilt (the worktree `src` fallback); one to another folder of the tree is copied. (D-131)
 
 ## Storage
 

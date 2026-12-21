@@ -2,7 +2,7 @@
 
 ``ping`` (the pong the manager's adoption gate reads), ``stats``, ``claim``,
 ``abort``, ``set-spawn-capacity``, ``owner-port``, ``stand-down``, ``recycle-server``,
-``session-mounts`` and ``app-call`` each arrive as
+``replace-targets``, ``session-mounts`` and ``app-call`` each arrive as
 the first frame of their own connection, get one reply, and end it. Trust basis
 for all of them is the owner-only endpoint that authenticates Register;
 ``owner-port`` also checks the sender's pid, and an unowned daemon refuses it.
@@ -19,7 +19,7 @@ from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.env import pinned_gateway_spec_path
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
-from kiro_crew.mcp_gateway import control_proof, folder_scope, socketsec
+from kiro_crew.mcp_gateway import control_proof, folder_scope, launch_approval, socketsec
 from kiro_crew.mcp_gateway.admission import Admission
 from kiro_crew.mcp_gateway.daemon import identity as _identity
 from kiro_crew.mcp_gateway.daemon import logger
@@ -35,7 +35,9 @@ from kiro_crew.mcp_gateway.daemon.identity import (
     _bind_agents,
     _bind_token,
     _caller_from_register,
+    _claim_has_stub,
     _confine,
+    _note_unmatched_claim,
     _pid_live_tenants,
     _refresh_bound_agents,
     _release_token,
@@ -322,7 +324,15 @@ async def _apply_claim(
             "noop",
             f"claim pid={pid} matched no indexed connection",
         )
+        # Followed up by the heartbeat (``identity._warn_unmatched_claims``), which
+        # names it if the session's stubs never register.
+        _note_unmatched_claim(session_token, updated_caller.session_key, pid)
         return {"type": "claim-noop", "updated": 0, "connections": 0}
+    if session_token and not _claim_has_stub(conns, session_token, shared_pid):
+        # The pid has stubs, but none of this session's: a ``spawn_run`` child
+        # whose stubs have not come (or never will) under a runtime the parent's
+        # stubs already sit in. Followed up the same way as the no-connection case.
+        _note_unmatched_claim(session_token, updated_caller.session_key, pid)
     updated = 0
     skipped = 0
     # PID-recycle guard: the frame's token identifies the process the gateway
@@ -840,6 +850,136 @@ async def _apply_recycle_server(frame: dict[str, Any], pool: BackendPool) -> dic
     }
 
 
+def _replace_targets_refusal(
+    frame: dict[str, Any],
+) -> tuple[str, list[str], set[str], dict[str, str]]:
+    """``(why the frame is refused, servers, their stems, new entries)``; ``""`` when it is not.
+
+    A ``replace-targets`` frame may only swap the launch of servers this daemon
+    already routes, never add or drop one: each named server's stem must be
+    resolvable now and keep at least one entry, and every entry must belong to a
+    named server. A change of the routed set still stops the daemon (the
+    gateway's restart path). Every new launch must also be one the approval store
+    admits, the same filter the gateway runs before a spawn's env
+    (``launch_approval.filter_target_env``); the spawn check still runs too.
+
+    BLOCKING: reads the approval store.
+    """
+    servers = frame.get("servers")
+    targets = frame.get("targets")
+    if (
+        not isinstance(servers, list)
+        or not servers
+        or not all(
+            isinstance(s, str) and s and len(s) <= _RECYCLE_SERVER_NAME_MAX and s.isprintable()
+            for s in servers
+        )
+    ):
+        return "missing or invalid 'servers'", [], set(), {}
+    if not isinstance(targets, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and k.isprintable() and v.isprintable()
+        for k, v in targets.items()
+    ):
+        return "missing or invalid 'targets'", [], set(), {}
+    stems = {launch_approval.target_stem(s) for s in servers}
+    for key in targets:
+        if (
+            not key.startswith("KIROCREW_MCP_TARGET_")
+            or launch_approval.target_env_stem(key) not in stems
+        ):
+            return f"{key!r} is not a target of a named server", [], set(), {}
+    routed = set(resolvable_target_stems())
+    given = {launch_approval.target_env_stem(k) for k in targets}
+    if stems - routed:
+        return f"not routed by this daemon: {', '.join(sorted(stems - routed))}", [], set(), {}
+    if stems - given:
+        return f"no new target for: {', '.join(sorted(stems - given))}", [], set(), {}
+    kept, dropped = launch_approval.filter_target_env(targets, launch_approval.load_approvals())
+    if dropped or len(kept) != len(targets):
+        return f"not an approved launch: {', '.join(sorted(dropped)) or 'unknown'}", [], set(), {}
+    return "", list(dict.fromkeys(servers)), stems, dict(targets)
+
+
+async def _apply_replace_targets(
+    frame: dict[str, Any], writer: asyncio.StreamWriter, pool: BackendPool
+) -> dict[str, Any]:
+    """Swap the launch of routed servers in place (the ``replace-targets`` frame).
+
+    The gateway sends it when only the launch of servers it already routes moved:
+    their ``KIROCREW_MCP_TARGET_<SERVER>`` entries in this process's environment are
+    replaced and their pooled backends drained as ``recycle-server`` drains them, so
+    the next acquire spawns the new launch. Every other server and every attached
+    stub of another server keep running; before this frame the gateway stopped the
+    whole daemon and reset every open chat for one server's change.
+
+    Only the owning gateway or its exec successor may send it, with no fallback to
+    the same-uid gate: a daemon that cannot attest its sender refuses it, and the
+    gateway then restarts the daemon as before. SEL-audited both ways.
+    """
+    peer_pid, refusal = await _owner_sender_refusal(writer)
+    servers: list[str] = []
+    stems: set[str] = set()
+    targets: dict[str, str] = {}
+    if not refusal:
+        refusal, servers, stems, targets = await asyncio.to_thread(_replace_targets_refusal, frame)
+    if not refusal:
+        # A connection-private backend is left alone by a drain and would keep
+        # running the old launch for its chat; only a restart ends it.
+        names = {n for s in servers for n in (s, mcp_server_alias(s))}
+        private = [b for b in list(pool._exclusive.values()) if b.pool_key.server_name in names]
+        if private:
+            refusal = f"{len(private)} connection-private backend(s) still run the old launch"
+    if refusal:
+        logger.warning("gatewayd: replace-targets refused: %s", refusal)
+        facade._audit_replace_targets(peer_pid, [], "denied", refusal)
+        return {"type": "replace-targets-rejected", "reason": refusal}
+    # Which sessions' stubs registered for these servers, read from the mount
+    # ledger before the swap. An open chat that holds one re-attaches under its
+    # old pool key and would keep the old launch, args and env, so the gateway
+    # resets exactly those chats. A session whose list overflowed or was
+    # evicted cannot prove it holds none, and is named too.
+    # The ledger keeps a name cut to its cap, so the match cuts it the same way.
+    cap = _identity._MOUNT_NAME_CAP
+    names = {n[:cap] for s in servers for n in (s, mcp_server_alias(s))}
+    mounted = sorted(k for k, held in _identity._SESSION_MOUNTS.items() if names & set(held))
+    unplaced = sorted(
+        set(_identity._SESSION_MOUNTS_OVERFLOWED) | set(_identity._SESSION_MOUNTS_EVICTED)
+    )
+    # Evicted keys are kept up to a bound; past it a session may be forgotten.
+    complete = len(_identity._SESSION_MOUNTS_EVICTED) < _identity._MAX_EVICTED_KEYS
+    # New entries first, then the stale ones are emptied, never removed: a
+    # resolver thread copying ``os.environ`` meanwhile would raise on a key that
+    # vanished under it, and ``_target_spec`` already skips an empty value.
+    stale = [k for k in os.environ if launch_approval.target_env_stem(k) in stems]
+    for key, spec in targets.items():
+        os.environ[key] = spec
+    # Windows env names are case-insensitive and read back upper-cased, while the
+    # args hash in a key is lower-case hex: compare them folded, or the new entry
+    # would be emptied under its other spelling.
+    fresh = {key.upper() for key in targets}
+    for key in stale:
+        if key.upper() not in fresh:
+            os.environ[key] = ""
+    evicted = draining = 0
+    for server in servers:
+        for name in dict.fromkeys((server, mcp_server_alias(server))):
+            drained = await pool.drain_server(name)
+            evicted += drained.evicted
+            draining += drained.draining
+    detail = f"evicted={evicted} draining={draining} deadline={int(DRAIN_DEADLINE_SECS)}s"
+    logger.info("gatewayd: replaced the launch of %s (%s)", ", ".join(servers), detail)
+    facade._audit_replace_targets(peer_pid, servers, "allowed", detail)
+    return {
+        "type": "targets-replaced",
+        "servers": servers,
+        "evicted": evicted,
+        "draining": draining,
+        "mounted": mounted,
+        "unplaced": unplaced,
+        "complete": complete,
+    }
+
+
 def _apply_set_spawn_capacity(
     frame: dict[str, Any], admission: Optional[Admission]
 ) -> dict[str, Any]:
@@ -1044,6 +1184,15 @@ async def _serve_control_frame(
     # Validation and auditing live in ``_apply_recycle_server``.
     if register.get("type") == "recycle-server":
         await _write_json_line(writer, await _apply_recycle_server(register, pool))
+        return True
+
+    # Replace-targets short-circuit (one-shot control connection from the owning
+    # gateway): only the launch of servers this daemon already routes moved, so
+    # their targets are swapped and their pools drained instead of the daemon
+    # stopping. Trust basis: the strict owner check, no same-uid fallback.
+    # Validation and auditing live in ``_apply_replace_targets``.
+    if register.get("type") == "replace-targets":
+        await _write_json_line(writer, await _apply_replace_targets(register, writer, pool))
         return True
 
     # App-call short-circuit (one-shot control connection from the dashboard):

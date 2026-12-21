@@ -263,6 +263,12 @@ class TestASpawnedChildFollowsItsRootChatsYolo:
         self._state(monkeypatch, _make_slot(), yolo=True)
         assert self._waivers() == {_CHMOD_777}
 
+    def test_a_live_yolo_leaves_a_rule_at_the_yolo_stop_to_its_card(self, monkeypatch):
+        """A rule whose scope stop is YOLO applies under YOLO too (``deny_scope``)."""
+        self._state(monkeypatch, _make_slot(), yolo=True)
+        monkeypatch.setattr("kiro_crew.security.deny_scope.rule_stop", lambda _key: "yolo")
+        assert self._waivers() == frozenset()
+
     @pytest.mark.parametrize(
         "case",
         [
@@ -513,6 +519,8 @@ class TestAChannelRunsEndReachingTheChat:
 
     @pytest.mark.asyncio
     async def test_an_observe_turn_ends_the_pass_of_a_child_from_an_earlier_turn(self, monkeypatch):
+        from kas_workflow_helpers import ChatProvider, FakeRuntime
+
         from kiro_crew.dashboard.chat_runner import _turn_kas_workflows
 
         # Given: a sub-agent an earlier owner turn spawned still runs, with the pass
@@ -520,7 +528,8 @@ class TestAChannelRunsEndReachingTheChat:
         run = self._run(state, "a1", True)
         assert await self._pass(run) == {_CHMOD_777}
         turn = SimpleNamespace(
-            client=None,
+            # The observe turn holds the chat's Kiro Agent session.
+            client=ChatProvider(FakeRuntime()),
             is_new=False,
             message="run ended",
             slot=slot,
@@ -561,6 +570,14 @@ class TestProvenanceTheTurnCannotProve:
     def test_a_restored_slot_starts_marked(self):
         from kiro_crew.dashboard.slot_persistence.metadata_codec import _read_participants
 
-        slot = SimpleNamespace(_others_wrote=False, _participants=[], _participants_dropped={})
-        _read_participants(SimpleNamespace(slot=slot, meta={}))
+        slot = SimpleNamespace(
+            _others_wrote=False,
+            _wake_foreign_wrote=False,
+            _participants=[],
+            _participants_dropped={},
+        )
+        # The session file is agent-editable: a "clean" line written into it is ignored.
+        forged = {"_others_wrote": False, "_wake_foreign_wrote": False, "wake_foreign_wrote": False}
+        _read_participants(SimpleNamespace(slot=slot, meta=forged))
         assert slot._others_wrote is True
+        assert slot._wake_foreign_wrote is True

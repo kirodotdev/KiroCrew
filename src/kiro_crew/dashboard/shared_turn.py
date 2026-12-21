@@ -9,7 +9,9 @@ session's calls of those tools with 403 and one sentence the agent can relay:
 * the owner's other conversations: ``list_sessions``, ``search_chat_history`` and
   ``get_chat_session``. They read the transcripts in their own process, so each asks
   :data:`HISTORY_ACCESS_PATH` first and stops on this refusal;
-* saved memory and lessons: ``memory_recall`` and the ``learn_*`` tools;
+* saved memory and lessons: ``memory_recall``, ``memory_rate`` and the ``learn_*`` tools. A session
+  only ``member`` people drove keeps the look-up, the lesson list and, in a turn a
+  member's own message opened, the lesson save (:data:`_MEMBER_ROUTES`);
 * artifacts, runs and schedules: the ``artifact_*`` tools and ``deploy_artifact``,
   the ``workflow_*`` and ``spawn_*`` tools, ``task_run``, and every cron tool
   (judged by name in ``POST /api/crons/tools``, :func:`shared_turn_cron_tool_refusal`).
@@ -18,6 +20,12 @@ Only an internally authenticated request is judged, by the session it names
 (``X-Session-Key``) and the session its verified session token names; either one
 marked refuses it. A browser request is never judged, so the owner's dashboard is
 never refused. Every other route, and every unmarked session, passes untouched.
+
+A native Slack session whose background job's wake turn runs now is judged the
+same way (``agent_sdk.background_tasks.BackgroundTaskStore.unattended_wake_keys``): no
+message opened that turn, so it reads no owner data whoever started the job. The
+mark is the engine's own turn boundary, kept across a session's MCP reload; a
+session with jobs off, and every dashboard chat, never carries it.
 
 Built like the Dashboard card's delegation gate (``dashboard/card_send.py``): an
 arrival layer records the marks before anything awaits, so a mark the owner's next
@@ -39,6 +47,8 @@ from kiro_crew.slack.turn_requester import (
     SHARED_TURN_REFUSED_CODE,
     any_session_marked,
     marked_sessions,
+    running_turn_member,
+    session_all_members,
     session_mark_key,
     shared_session_marked,
 )
@@ -68,6 +78,8 @@ _OWNER_DATA_ROUTES: dict[str, frozenset[_Shape]] = {
     ),
     "POST": frozenset(
         {
+            # ``memory_rate`` writes a verdict on the owner's memory; no role keeps it.
+            ("memory", "rate"),
             ("sessions", "history-access"),
             ("sessions", "summarize"),
             ("deploy", "deploy"),
@@ -109,6 +121,30 @@ def is_owner_data_route(method: str, path: str) -> bool:
 
 #: Request key: the marked sessions when the request ARRIVED.
 _MARKED_AT_ARRIVAL = "kirocrew_shared_turn_marks_at_arrival"
+#: Request key: the sessions a job's wake turn ran on when the request ARRIVED.
+_WAKES_AT_ARRIVAL = "kirocrew_shared_turn_wakes_at_arrival"
+
+
+def _unattended_wakes() -> frozenset[str] | None:
+    """The native Slack sessions a job's wake turn runs on now; None when unreadable."""
+    try:
+        from kiro_crew.agent_sdk.background_tasks import STORE
+
+        return STORE.unattended_wake_keys()
+    except Exception:  # noqa: BLE001 -- the caller fails closed
+        logger.warning("unattended wake turns unreadable; refusing", exc_info=True)
+        return None
+
+
+#: The owner-data routes a marked session keeps while every person who drove it is a
+#: ``member`` (``slack.turn_requester.session_all_members``): the memory look-up, the
+#: lesson list and the lesson save. Change and remove stay refused for every role.
+_MEMBER_ROUTES = frozenset(
+    {("GET", ("memory", "recall")), ("GET", ("lessons",)), ("POST", ("lessons",))}
+)
+#: Request key: ``(person key, person)`` of the member a lesson save from a marked
+#: session is written for. Set by :func:`shared_turn_owner_data_middleware` alone.
+MEMBER_WRITER = "kirocrew_shared_turn_member_writer"
 
 
 @web.middleware
@@ -123,6 +159,7 @@ async def shared_turn_arrival_middleware(request: web.Request, handler: Any) -> 
     """
     if _judged_route(request.method, request.path):
         request[_MARKED_AT_ARRIVAL] = marked_sessions()
+        request[_WAKES_AT_ARRIVAL] = _unattended_wakes()
     return await handler(request)
 
 
@@ -137,27 +174,73 @@ def _marked_for(request: Any, session_key: str) -> bool:
     """Whether *session_key* is marked now, or was when *request* arrived."""
     if not session_key:
         return False
-    if shared_session_marked(session_key):
+    if shared_session_marked(session_key) or _wake_running_for(request, session_key):
         return True
     arrived = request.get(_MARKED_AT_ARRIVAL)
     return isinstance(arrived, frozenset) and session_mark_key(session_key) in arrived
 
 
-async def _caller_marked(request: web.Request) -> bool:
-    """Whether the session this internal request comes from is marked.
+def _wake_running_for(request: Any, session_key: str) -> bool:
+    """Whether a job's wake turn runs on native Slack *session_key*, now or at arrival.
+
+    Unreadable reads as running for a native Slack session (fail closed); any other
+    session is never one (``BackgroundTaskStore.unattended_wake_keys``).
+    """
+    from kiro_crew.messaging.link import canonical_key
+
+    key = canonical_key(session_key)
+    if not key.startswith("slack:"):
+        return False
+    for wakes in (_unattended_wakes(), request.get(_WAKES_AT_ARRIVAL, frozenset())):
+        if wakes is None or key in wakes:
+            return True
+    return False
+
+
+async def _marked_callers(request: web.Request) -> list[str]:
+    """The marked sessions this internal request comes from (none: it is not judged).
 
     The declared ``X-Session-Key`` can only add a refusal, so it is read as it is;
     the session a verified ``X-Session-Token`` names is read too.
     """
-    if _marked_for(request, request.headers.get("X-Session-Key", "").strip()):
-        return True
+    declared = request.headers.get("X-Session-Key", "").strip()
+    marked = [declared] if _marked_for(request, declared) else []
     token = request.headers.get("X-Session-Token", "")
-    if not token or not (any_session_marked() or request.get(_MARKED_AT_ARRIVAL)):
+    if not token or not (
+        any_session_marked()
+        or request.get(_MARKED_AT_ARRIVAL)
+        or _unattended_wakes() != frozenset()
+        or request.get(_WAKES_AT_ARRIVAL)
+    ):
         # Nothing is marked, so no session the token could name is: skip its read.
-        return False
+        return marked
     from kiro_crew.session_token_sig import verify_session_token
 
-    return _marked_for(request, await asyncio.to_thread(verify_session_token, token))
+    named = await asyncio.to_thread(verify_session_token, token)
+    return marked + [named] if _marked_for(request, named) else marked
+
+
+def _member_pass(method: str, path: str, marked: list[str], declared: str) -> tuple[bool, Any]:
+    """Whether a member's session keeps *method* *path*, and a lesson save's writer.
+
+    ``(True, None)`` for a memory look-up or the lesson list when every *marked*
+    session is driven by members only. ``(True, (person key, person))`` for a lesson
+    save when, besides that, one member's own message opened the turn running there.
+    ``(False, None)`` for every other route and every unclear case, and for a request
+    whose *declared* ``X-Session-Key`` is not one of the marked sessions: the routes
+    read that header, and would take the request for the owner's. Reads the people
+    record: run it off the event loop.
+    """
+    method = "GET" if method == "HEAD" else method
+    if (method, _api_segments(path)) not in _MEMBER_ROUTES or declared not in marked:
+        return False, None
+    if not all(session_all_members(key) for key in marked):
+        return False, None
+    if method != "POST":
+        return True, None
+    writers = {running_turn_member(key) for key in marked}
+    writer = writers.pop() if len(writers) == 1 else None
+    return writer is not None, writer
 
 
 def _refusal(request: web.Request, tool: str = "") -> web.Response:
@@ -185,14 +268,29 @@ async def shared_turn_owner_data_middleware(
     """Refuse an owner-data route called from a session a shared user drives.
 
     Inner to token auth, whose ``internal_auth`` it reads. A browser request, a
-    request from an unmarked session and every other route pass untouched.
+    request from an unmarked session and every other route pass untouched. A marked
+    session whose every sender is a ``member`` keeps :data:`_MEMBER_ROUTES`; its
+    lesson save reaches the route with :data:`MEMBER_WRITER` set.
     """
-    if (
-        request.get("internal_auth") is True
-        and is_owner_data_route(request.method, request.path)
-        and await _caller_marked(request)
-    ):
-        return _refusal(request)
+    if request.get("internal_auth") is True and is_owner_data_route(request.method, request.path):
+        marked = await _marked_callers(request)
+        if marked and any(_wake_running_for(request, key) for key in marked):
+            # A job's wake turn runs there: no message opened it, so no member's
+            # exception applies (a lesson save would be written in a member's name).
+            return _refusal(request)
+        if marked:
+            try:
+                declared = request.headers.get("X-Session-Key", "").strip()
+                allowed, writer = await asyncio.to_thread(
+                    _member_pass, request.method, request.path, marked, declared
+                )
+            except Exception:  # a role that cannot be read is a guest's
+                logger.warning("shared turn role check failed; refusing", exc_info=True)
+                allowed, writer = False, None
+            if not allowed:
+                return _refusal(request)
+            if writer is not None:
+                request[MEMBER_WRITER] = writer
     return await handler(request)
 
 
@@ -213,6 +311,14 @@ async def api_history_access(request: web.Request) -> web.Response:
     """``POST /api/sessions/history-access``: the conversation tools may read history.
 
     Internal callers only (``server_internal_paths``). A marked session never gets
-    here: :func:`shared_turn_owner_data_middleware` answers it first.
+    here: :func:`shared_turn_owner_data_middleware` answers it first. For a caller
+    whose session runs on KAS the answer also carries ``read_budget``, a bound under
+    that engine's tool-result cut, which ``get_chat_session`` fits its reply to.
     """
-    return web.json_response({"ok": True})
+    from kiro_crew.skills_body_reads import kas_read_budget
+
+    budget = kas_read_budget(
+        getattr(request.app.get("state"), "sessions", None),
+        request.headers.get("X-Session-Key", ""),
+    )
+    return web.json_response({"ok": True, **budget})

@@ -240,6 +240,26 @@ class TestEveryTeardownVerbTakesThePath:
         assert seen[0][0] is mgr._session_map
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("holds", [False, True], ids=["never ran", "ran a turn"])
+    async def test_the_account_change_sweep_deletes_only_a_never_run_record(
+        self, monkeypatch, tmp_path, holds
+    ):
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        monkeypatch.setattr("kiro_crew.session._provider_uses_kiro_identity_store", lambda _p: True)
+        mgr, provider = await self._manager_with(KEY)
+        mgr.release(KEY)
+        provider.is_kas_backend = True
+        provider._client = SimpleNamespace(
+            _owns_runtime=True, _handle=SimpleNamespace(session_id=SID, holds_engine_state=holds)
+        )
+        provider._kas_shutdown_unconfirmed = False
+
+        retired, _complete = await mgr.retire_kiro_identity_sessions()
+
+        assert retired == [KEY]
+        assert set(_entries()) == (set() if holds else {SID})
+
+    @pytest.mark.asyncio
     async def test_close_all_marks_before_the_flush_and_retires_after_the_shutdown(
         self, monkeypatch, tmp_path
     ):

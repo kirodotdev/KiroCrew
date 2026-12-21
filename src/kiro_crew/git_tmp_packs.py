@@ -10,7 +10,8 @@ with hundreds of GB of ``tmp_pack_*``) — the file is simply left behind. Git
 itself never goes back for it, so this module is the one reclamation path,
 called from the fetches that run PERIODICALLY into long-lived clones, where
 orphans would pile up without bound — the auto-improvement
-clone-setup/commit/driver sites, the dev-fleet status refresher, and
+clone-setup/commit/driver sites, Dev Fleet's status refresher (through the backend
+SDK's ``reap_stale_tmp_packs``), and
 ``platform/update_fetch.fetch_and_pin_upstream`` (the update check's 12-hourly
 fetch and the unattended apply's, both into the operator's checkout), and
 ``cli_server_update._update``'s fetch (``kirocrew update``, whose retries after a
@@ -18,12 +19,9 @@ killed fetch would otherwise pile orphans into the same checkout). The Notes
 app's auto-sync fetch reaps with its own copy of this module, in its repository.
 The PR watcher's base-ref fetch does not call it: its clone is rebuilt right
 before the fetch, so nothing there can be older than the threshold. The tree's
-remaining fetch sites do NOT call it (``registry_pipeline``, the sync/rebase
-fetches inside ``dev_fleet`` itself,
-and the ``kirocrew-prepare-pr`` builtin scripts): dev-fleet's two land in the
-operator's checkout whose object store the refresher sweeps every cycle
-regardless, and the rest are one-shot, user-triggered paths a reader should
-revisit if they ever gain a periodic caller.
+remaining fetch sites do NOT call it (``registry_pipeline`` and the
+``kirocrew-prepare-pr`` builtin scripts): they are one-shot, user-triggered paths a
+reader should revisit if they ever gain a periodic caller.
 
 Why an mtime threshold, and why this number
 -------------------------------------------

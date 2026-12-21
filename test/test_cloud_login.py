@@ -4,7 +4,16 @@ from __future__ import annotations
 
 import shlex
 
+import pytest
+
 from kiro_crew.cloud import login, ssm
+
+
+@pytest.fixture(autouse=True)
+def _no_real_v6_hold(_floor_monkeypatch):
+    # These tests name a fixed callback port; a real [::1] bind there could
+    # collide with the host. test_cloud_login_v6_hold.py covers the real hold.
+    _floor_monkeypatch.setattr(ssm, "hold_loopback_port", lambda *_a, **_k: None)
 
 
 class _DummyProcess:
@@ -372,7 +381,7 @@ class TestStartDeviceLogin:
                 )
             raise AssertionError(command)
 
-        def fake_open_port_forward(instance_id, remote_port, local_port, profile, region):
+        def fake_open_port_forward(instance_id, remote_port, local_port, profile, region, **_kw):
             forwards.append((instance_id, remote_port, local_port, profile, region))
             return proc
 

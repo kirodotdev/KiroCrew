@@ -10,9 +10,9 @@ is carved out.
 That carve-out was a hole, and this file exists to keep it closed: the backend spawns
 ``npm ci`` / build steps for arbitrary worktrees, a nested sandbox is denied by design,
 so those children run inside the backend's namespace — a leaf the backend could write,
-a worktree's lifecycle script could write. The cutover therefore moved into the GATEWAY
-process (``dev_fleet/gateway_routes.py``, pinned by ``test_dev_fleet_gateway_routes``),
-and what the sandbox keeps is:
+a worktree's lifecycle script could write. The cutover therefore runs in the GATEWAY
+process (``dashboard/handlers/gateway_cutover.py``, pinned by
+``test_gateway_cutover_routes``), and what the sandbox keeps is:
 
 * the mask, in every mode, on both platforms -- in the namespace plan the Linux
   launcher is handed and in the Seatbelt profile -- with NO owned-leaf exemption

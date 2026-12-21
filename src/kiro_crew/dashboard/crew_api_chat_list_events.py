@@ -2,7 +2,8 @@
 opened (``chat.created``), changed (``chat.updated``) or left it (``chat.closed``), and
 a turn started in it (``chat.turn.started``).
 
-They go to the readers ``chat.turn.completed`` goes to, under its filter
+They go to the readers ``chat.turn.completed`` goes to, under its filter and its
+check that each grant still works as a line is written
 (``crew_api_chat_turn_events``): the machine owner's stream, and the stream of each
 grant that is active and holds ``chats:list`` on its current terms. A chat
 :func:`crew_api_chat_rows.listed` leaves out sends none of them, so a grant's stream
@@ -356,6 +357,7 @@ def _readers() -> _Readers:
     from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard import local_authorization
+    from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 
     untitled: set[str] = set()
     try:
@@ -371,19 +373,23 @@ def _readers() -> _Readers:
     else:
         turn_events.lose_missed_grant_lines()
     keys = (instance_events.OWNER_STREAM, *grants)
-    instance_events.gateway_instance_log().prepare_if_open(keys)
+    with RETENTION_LOCK:
+        instance_events.gateway_instance_log().prepare_if_open(turn_events._working(keys))
     return _Readers(keys=keys, untitled=frozenset(untitled))
 
 
 def _write(kind: str, keys: tuple[str, ...], **data: Any) -> None:
-    """One line to each stream in *keys*, unless shutdown closed the log. Blocks."""
+    """One line to each stream in *keys* whose grant still works, unless shutdown
+    closed the log. Blocks."""
+    from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 
-    if not keys:
-        return
     log = instance_events.gateway_instance_log()
     with RETENTION_LOCK:
+        keys = turn_events._working(keys)
+        if not keys:
+            return
         if log.closed:
             for key in keys:
                 log.lost(key)
@@ -485,6 +491,10 @@ def _compare(
         readers = readers or _readers()
         _write(CHAT_CLOSED, readers.keys, chat=chat)
         before.pop(chat, None)
+        # The chat's own stream goes with it (``crew_api_chat_events``).
+        from kiro_crew.dashboard import crew_api_chat_events
+
+        crew_api_chat_events.closed(chat)
     for chat, row in built.items():
         old = before.get(chat)
         if old is None or chat in book.held:

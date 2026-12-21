@@ -211,6 +211,7 @@ def env(tmp_path, monkeypatch):
         _restricted_keys=set(),
         _slots={"alice": SimpleNamespace(key="alice", is_restricted=False, blocks_reads=False)},
     )
+    state.get_slot = lambda name: state._slots.get(name)
 
     async def ensure(name):
         memory_stores.require_memory_store(name)

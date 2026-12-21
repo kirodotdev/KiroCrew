@@ -651,6 +651,7 @@ describe('AutoNudgePopover status line and Pause | Play controls', () => {
     ['runtime_budget', `Paused · time limit reached. ${FRESH_BUDGET}`],
     ['approval_stalled', 'Paused · waiting for your approval'],
     ['interrupted_cycle', 'Paused · a restart interrupted the last cycle. Play resumes the loop.'],
+    ['unverified_row', 'Paused · its saved record was changed outside the gateway. Check the goal, then press Play.'],
     ['some_future_reason', 'Paused'],
     [undefined, 'Paused'],
   ])('a paused loop reads one plain line by the title for stopped_reason %s', (reason, expected) => {

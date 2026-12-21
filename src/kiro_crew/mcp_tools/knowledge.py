@@ -71,6 +71,8 @@ _KEYWORD_ONLY_NOTE = " (vector path unavailable; keyword results only)"
 #: (``test_mcp_gateway_inflight_report.py`` pins the relation).
 _ADD_DOCUMENT_TIMEOUT_SECS = 180.0
 
+_MIN_CONFIDENCE_SCORE = 0.012
+
 
 def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, LOCAL_KNOWLEDGE_SEARCH_SCHEMA)
@@ -95,7 +97,19 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
     # and the embedder availability probe.
     cfg_path = Path(mcp_core.config_dir()) / "config.json"
     store, embedder = mcp_core._get_knowledge_search(db_path, cfg_path)
+    try:
+        return _search(store, embedder, query, limit, source_id, namespace)
+    finally:
+        # Each call runs on a thread of its own and nothing else closes this thread's
+        # connection. The garbage collector's close keeps the -wal only where the
+        # driver has the keep_wal_on_close option; KnowledgeStore.close also keeps it
+        # on a driver without it.
+        store.close()
 
+
+def _search(
+    store: Any, embedder: Any, query: str, limit: int, source_id: str | None, namespace: str | None
+) -> str:
     # The query is caller-supplied free text and SEL is persisted and
     # dashboard-readable, so redact it before any audit write (mirrors
     # knowledge_add_document's audit_title). The search itself keeps the
@@ -132,9 +146,7 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
 
     results = retriever.search(query, limit=limit, source_id=source_id, namespace=namespace)
 
-    # Filter by minimum confidence score
-    min_score = 0.012
-    results = [r for r in results if r.get("score", 0) >= min_score]
+    results = [r for r in results if r.get("score", 0) >= _MIN_CONFIDENCE_SCORE]
 
     # Remote leg: registered bedrock_kb sources are queried live (they hold
     # no local items) under a hard timeout and fail OPEN -- local results
@@ -328,7 +340,7 @@ def knowledge_dedup(name: str, args: dict[str, Any]) -> str:
     try:
         results = mcp_core.dedup_sweep(store, apply=apply)
     finally:
-        store.db.close()
+        store.close()
     mcp_core.sel().log_tool_invocation(
         session_key=mcp_core._resolve_session_key(),
         source="mcp",

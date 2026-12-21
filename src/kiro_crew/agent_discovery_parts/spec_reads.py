@@ -63,10 +63,28 @@ def _unc_refused(spelling: str) -> bool:
     readers ask this BEFORE ``Path.resolve`` on the spelling they were handed
     (so a UNC-shaped spec never reaches the probe) and again on the resolved
     spelling (so a local link into a share is refused before the open). Only
-    the shares ``unc_probe_allowed`` names are admitted; every other platform
-    answers ``False`` here, exactly as the hooks gate does.
+    the shares ``unc_probe_allowed`` names are admitted, and a share a drive
+    letter is linked to is read through that letter (:func:`_through_drive`);
+    every other platform answers ``False`` here, exactly as the hooks gate does.
     """
     return _WINDOWS and is_unc_shape(spelling) and not unc_probe_allowed(spelling)
+
+
+def _through_drive(path: Path) -> Path:
+    """*path* in its drive letter's spelling when it names a share the UNC gate refuses.
+
+    A drive letter mapped to a share resolves to that share, so a project picked on it
+    is stored, and its specs listed, in the share's spelling. The drive spelling names
+    the same file over the connection the letter already holds; any other path is
+    returned as given.
+    """
+    if not _unc_refused(str(path)):
+        return path
+    # Imported here: the dashboard layer, aiohttp included, sits above agent discovery.
+    from kiro_crew.dashboard.chat_folders_paths import _drive_spelling
+
+    drive = _drive_spelling(str(path))
+    return path if drive is None else Path(drive)
 
 
 class _SpecReadRefused(OSError):
@@ -294,6 +312,7 @@ def _read_agent_spec(
     """
     if path.name.startswith("._"):
         return None
+    path = _through_drive(path)
     if _unc_refused(str(path)):
         # Refused BEFORE resolve: on Windows the resolve of a UNC spelling is
         # itself the outbound SMB probe.
@@ -337,9 +356,10 @@ def _read_agent_spec(
         # uncaught loop here crashes whichever surface asked — e.g. Slack's
         # `!agent` handler exits without replying.
         return None
-    if _unc_refused(str(real)):
+    if _unc_refused(str(_through_drive(real))):
         # A share the link screen admitted, or a resolve that still landed on
-        # one: the read must not load the remote document.
+        # one: the read must not load the remote document. A drive letter's own
+        # share, which its paths resolve to, is read over that letter's connection.
         _audit_denied(
             operation=operation,
             source=source,
@@ -481,6 +501,7 @@ def read_agent_spec_strict(
     """
     if path.name.startswith("._"):
         raise ValueError(f"{path} is an AppleDouble sidecar, not an agent spec")
+    path = _through_drive(path)
     if _unc_refused(str(path)):
         _audit_denied(
             operation=operation,
@@ -493,7 +514,7 @@ def read_agent_spec_strict(
         real = path.resolve(strict=True)
     except RuntimeError as exc:
         raise OSError(errno.ELOOP, "symlink loop", str(path)) from exc
-    if _unc_refused(str(real)):
+    if _unc_refused(str(_through_drive(real))):
         _audit_denied(
             operation=operation,
             source=source,
@@ -613,6 +634,7 @@ def _probe_spec_head(path: Path) -> tuple[bytes, bool] | None:
 
     The gates and the bound :func:`plain_markdown_document` documents.
     """
+    path = _through_drive(path)
     if _unc_refused(str(path)):
         return None
     try:
@@ -621,7 +643,7 @@ def _probe_spec_head(path: Path) -> tuple[bytes, bool] | None:
         # RuntimeError: pathlib's signal for a symlink loop on the Pythons
         # that raise it as such.
         return None
-    if _unc_refused(str(real)) or _fence_refuses(real):
+    if _unc_refused(str(_through_drive(real))) or _fence_refuses(real):
         return None
     try:
         fd = open_fenced_for_read(

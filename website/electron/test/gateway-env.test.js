@@ -8,7 +8,6 @@ const path = require("node:path");
 
 const {
   buildGatewayEnvironment,
-  bundledKiroCliEnvironment,
   bundledKasEnvironment,
   staysWithinStagedTree,
   gatewayBytecodeEnvironment,
@@ -110,130 +109,13 @@ test("the macOS lock is a write ban, not a redirect", () => {
   );
 });
 
-test("a shipped bundled kiro-cli is exported as its directory with the update check off", () => {
-  // The backend ranks this directory above every system install but below the
-  // KIROCREW_KIRO_BIN operator override, so what the app was built against is
-  // what runs. A DIRECTORY, not the binary: the entry name is the backend's
-  // constant. KIRO_NO_AUTO_UPDATE is set here once so the whole gateway tree
-  // inherits it, rather than at every spawn site.
-  const seen = [];
-  const fakeFs = {
-    statSync(target) {
-      seen.push(target);
-      return { isDirectory: () => true };
-    },
-  };
-
-  const env = bundledKiroCliEnvironment(fakeFs, path.posix, "/Applications/KiroCrew.app/Contents/Resources");
-
-  assert.deepStrictEqual(env, {
-    KIROCREW_BUNDLED_KIRO_DIR: "/Applications/KiroCrew.app/Contents/Resources/backend-dist/kiro-cli",
-    KIRO_NO_AUTO_UPDATE: "1",
-  });
-  assert.deepStrictEqual(seen, ["/Applications/KiroCrew.app/Contents/Resources/backend-dist/kiro-cli"]);
-});
-
-test("a build without the payload exports nothing, so discovery falls through", () => {
-  // BUNDLE_KIRO_CLI=0 ships no directory; the env var must be ABSENT rather
-  // than empty, because the backend treats any set value as a directory
-  // to rank first -- and the update switch must not leak onto a user's own CLI.
-  const missing = {
-    statSync() {
-      const error = new Error("ENOENT");
-      error.code = "ENOENT";
-      throw error;
-    },
-  };
-  assert.deepStrictEqual(bundledKiroCliEnvironment(missing, path.posix, "/res"), {});
-
-  // A file at that path is not a layout the backend can use either.
-  const file = { statSync: () => ({ isDirectory: () => false }) };
-  assert.deepStrictEqual(bundledKiroCliEnvironment(file, path.posix, "/res"), {});
-});
-
-test("a source checkout has no resources path and is never probed", () => {
-  const fakeFs = {
-    statSync() {
-      throw new Error("must not stat without a resources path");
-    },
-  };
-  assert.deepStrictEqual(bundledKiroCliEnvironment(fakeFs, path.posix, undefined), {});
-  assert.deepStrictEqual(bundledKiroCliEnvironment(fakeFs, path.posix, ""), {});
-});
-
-test("a bundled copy is exported only after it answers --version on this machine", () => {
-  // The gateway resolver ranks the bundled directory first without probing it,
-  // so a copy that cannot run here (glibc floor, quarantine, truncated payload)
-  // would fail every session. The shell asks once, with the update check off,
-  // and a green answer keeps the pre-probe contract byte for byte.
-  const fakeFs = { statSync: () => ({ isDirectory: () => true }) };
-  const calls = [];
-  const spawnSync = (file, args, options) => {
-    calls.push({ file, args, options });
-    return { status: 0, signal: null };
-  };
-  const env = bundledKiroCliEnvironment(fakeFs, path.posix, "/res", {
-    platform: "linux",
-    spawnSync,
-    env: { PATH: "/usr/bin", KIRO_NO_AUTO_UPDATE: undefined },
-    log: () => assert.fail("a passing probe logs nothing"),
-  });
-  assert.deepStrictEqual(env, {
-    KIROCREW_BUNDLED_KIRO_DIR: "/res/backend-dist/kiro-cli",
-    KIRO_NO_AUTO_UPDATE: "1",
-  });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].file, "/res/backend-dist/kiro-cli/kiro-cli-chat");
-  assert.deepStrictEqual(calls[0].args, ["--version"]);
-  assert.equal(calls[0].options.env.KIRO_NO_AUTO_UPDATE, "1");
-  assert.equal(calls[0].options.env.PATH, "/usr/bin");
-  assert.ok(calls[0].options.timeout > 0, "the probe is bounded");
-});
-
-test("the probe names kiro-cli.exe on Windows", () => {
-  const fakeFs = { statSync: () => ({ isDirectory: () => true }) };
-  const seen = [];
-  bundledKiroCliEnvironment(fakeFs, path.win32, String.raw`C:\App\resources`, {
-    platform: "win32",
-    spawnSync: (file) => { seen.push(file); return { status: 0, signal: null }; },
-  });
-  assert.deepStrictEqual(seen, [String.raw`C:\App\resources\backend-dist\kiro-cli\kiro-cli.exe`]);
-});
-
-test("a bundled copy that does not run here is NOT exported, and the reason is logged", () => {
-  // Fall-through, not failure: the env var must be ABSENT so discovery uses the
-  // user's own kiro-cli, and KIRO_NO_AUTO_UPDATE must not leak onto it.
-  const fakeFs = { statSync: () => ({ isDirectory: () => true }) };
-  const logged = [];
-  const nonzero = bundledKiroCliEnvironment(fakeFs, path.posix, "/res", {
-    platform: "linux",
-    spawnSync: () => ({ status: 1, signal: null }),
-    log: (line) => logged.push(line),
-  });
-  assert.deepStrictEqual(nonzero, {});
-
-  const enoent = new Error("spawnSync ENOENT");
-  const failedSpawn = bundledKiroCliEnvironment(fakeFs, path.posix, "/res", {
-    platform: "darwin",
-    spawnSync: () => ({ error: enoent, status: null, signal: null }),
-    log: (line) => logged.push(line),
-  });
-  assert.deepStrictEqual(failedSpawn, {});
-
-  const timedOut = bundledKiroCliEnvironment(fakeFs, path.posix, "/res", {
-    platform: "linux",
-    spawnSync: () => ({ error: new Error("ETIMEDOUT"), status: null, signal: "SIGTERM" }),
-    log: (line) => logged.push(line),
-  });
-  assert.deepStrictEqual(timedOut, {});
-
-  assert.equal(logged.length, 3);
-  for (const line of logged) {
-    assert.match(line, /bundled kiro-cli at \/res\/backend-dist\/kiro-cli\/kiro-cli-chat does not run here/);
-    assert.match(line, /falling through to the kiro-cli installed on this machine/);
-  }
-  assert.match(logged[0], /exit 1/);
-  assert.match(logged[1], /ENOENT/);
+test("the shell exports no bundled kiro-cli: the app carries none", () => {
+  // Every chat runs Kiro Crew's own KAS engine, so the build stages no kiro-cli
+  // and the shell names no directory for one.
+  const gatewayEnv = require("../gateway-env");
+  assert.equal(gatewayEnv.bundledKiroCliEnvironment, undefined);
+  const source = readSource(path.join(__dirname, "..", "gateway-env.js"), "utf8");
+  assert.doesNotMatch(source, /KIROCREW_BUNDLED_KIRO_DIR|backend-dist", "kiro-cli"/);
 });
 
 // --- bundled KAS engine -------------------------------------------------------
@@ -339,13 +221,14 @@ test("a staged record whose node_bin or version could leave the staged tree is n
   assert.strictEqual(staysWithinStagedTree(42), false);
 });
 
-test("the owned gateway spawn exports the bundled kiro-cli directory after probing it", () => {
+test("the owned gateway spawn hands over no bundled kiro-cli directory", () => {
   const supervisor = SUPERVISOR_FILES
     .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
     .join("\n");
+  assert.doesNotMatch(supervisor, /bundledKiroCliEnvironment|KIROCREW_BUNDLED_KIRO_DIR/);
   assert.match(
     supervisor,
-    /env:\s*buildGatewayEnvironment\(\{[\s\S]*?bundledKiroCliEnvironment\(fs, path, processObj\.resourcesPath, \{[\s\S]*?spawnSync: defaultSpawnSync,[\s\S]*?log: glog,[\s\S]*?\}\)/,
+    /env:\s*buildGatewayEnvironment\(\{[\s\S]*?bundledKasEnvironment\(fs, path, processObj\.resourcesPath, \{[\s\S]*?log: glog,[\s\S]*?\}\)/,
   );
 });
 

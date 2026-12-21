@@ -74,15 +74,18 @@ async def test_a_claude_reset_deletes_a_disposable_transcript_once_it_left_it(
     client.new_conversation = reset  # type: ignore[method-assign]
     provider = _provider_over(client)
     provider.memory_mode = memory_mode
+    provider._bind_unbound_effort = AsyncMock()  # type: ignore[method-assign]
     provider._apply_initial_effort = AsyncMock()  # type: ignore[method-assign]
     removed: list[str] = []
     provider.cleanup_session = AsyncMock(side_effect=removed.append)  # type: ignore[method-assign]
 
     if left_on == "sess-2":
         await provider.new_conversation()
+        provider._bind_unbound_effort.assert_awaited_once_with()
         provider._apply_initial_effort.assert_awaited_once_with()
     else:
         with pytest.raises(AcpError):
             await provider.new_conversation()
+        provider._bind_unbound_effort.assert_not_awaited()
         provider._apply_initial_effort.assert_not_awaited()
     assert removed == deleted

@@ -419,6 +419,7 @@ class KiroPrerequisiteService:
         from kiro_crew.agent_sdk.backends import (
             ACP_BACKEND_KAS,
             ACP_BACKENDS_INDEPENDENT_SETUP,
+            floor_denied_by_policy,
         )
 
         # Off the loop: the route reads the vault and kiro-cli's sign-in store.
@@ -456,6 +457,11 @@ class KiroPrerequisiteService:
         elif backend not in ACP_BACKENDS_INDEPENDENT_SETUP:
             return False
         if backend not in selectable_backend_values():
+            return False
+        if backend == ACP_BACKEND_KAS and floor_denied_by_policy():
+            # A policy that denies every harness leaves KAS listed only as the
+            # floor, and the KAS harness refuses every spawn
+            # (``FLOOR_DENIED_REFUSAL``): nothing here can start, so setup is not done.
             return False
         state = await asyncio.to_thread(probe_backend, backend)
         if not startable_now(state, unknown_blocks=True):
@@ -510,6 +516,32 @@ class KiroPrerequisiteService:
         hints = await asyncio.to_thread(_resolve_config_set_hints)
         if hints is not None:
             result["config_set_hints"] = hints
+        from kiro_crew.edition import is_lts
+
+        if is_lts():
+            # An LTS build never offers kiro-cli, and KAS on Crew's own engine needs
+            # none, so the setup gate names the real reason a harness cannot start
+            # rather than a kiro-cli step (RFC crew-lts-edition D4). LTS only: an
+            # ``oss`` snapshot keeps its shape. Off-loop: the route reads config,
+            # the vault and kiro-cli's store.
+            result["kiro_cli_offered"] = False
+            result["kas_bundle_route"] = await asyncio.to_thread(self._kas_bundle_route)
+        elif await asyncio.to_thread(_probing._kiro_cli_outside_installation):
+            # Nothing this installation runs spawns kiro-cli, first run included:
+            # the gate skips every kiro-cli screen (an old copy's update, its probe
+            # failure) and shows the KAS card when KAS is configured. Only the LTS
+            # build also stops offering Kiro CLI, so ``kiro_cli_offered`` stays out.
+            result["kiro_cli_unused"] = True
+            result["kas_bundle_route"] = await asyncio.to_thread(self._kas_bundle_route)
+        from kiro_crew.agent_sdk.backends import FLOOR_DENIED_REFUSAL, floor_denied_by_policy
+
+        if floor_denied_by_policy():
+            # A policy that denies every harness keeps the floor listed only as a
+            # placeholder whose spawn refuses (``FLOOR_DENIED_REFUSAL``), so no setup
+            # surface may read the listed floor as success. Set at boot; no IO.
+            result["policy_denies_every_harness"] = True
+            # The spawn's own sentence, so the gate can name it with no backend row.
+            result["policy_refusal"] = FLOOR_DENIED_REFUSAL
         # A missing Kiro candidate cannot produce a sandbox_unavailable verdict,
         # and Kiro's delegated sandbox does not establish a Crew OS backend for
         # other harnesses. Use the runtime detector independently, off-loop because

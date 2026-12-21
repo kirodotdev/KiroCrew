@@ -21,11 +21,14 @@ from kiro_crew.config.sections_agent_env import (
 from kiro_crew.config.sections_agent_fields import (
     _VALID_JAIL_MODES,
     _YOLO_DURATION_SECS,
+    AGENT_STARTED_TURNS_HELP,
     CODEX_EXTERNAL_SANDBOX_HELP,
     DEFAULT_CWD_ALLOWED_ROOTS,
     JAIL_MODE_AUTO,
+    KAS_API_KEY_HELP,
     KAS_AUTH_CALLBACK,
     KAS_AUTH_MODES,
+    KAS_AUTO_BACKGROUND_META,
     KAS_BUNDLE_DEFAULT_URL,
     KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP,
     KAS_MACHINE_HELP,
@@ -33,6 +36,7 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
     KAS_WORKFLOWS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
+    PROVIDER_LIST_META,
     YOLO_UNTIL_SHUTDOWN,
     _chat_runtime_sharing_harness_defaults,
     coerce_model_context_tokens,
@@ -45,13 +49,12 @@ from kiro_crew.config.sections_agent_fields import (
 from kiro_crew.config.sections_defaults import DEFAULT_MODEL
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB as _DEFAULT_SPAWN_MIN_MEMORY_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_COST_GB as _DEFAULT_SUBAGENT_COST_GB
-from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS as _DEFAULT_SUBAGENT_MAX_TURNS
+from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_CREDITS as _DEFAULT_SUBAGENT_MAX_CREDITS
 from kiro_crew.constants import (
     DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS as _DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
 )
-from kiro_crew.constants import SUBAGENT_TIMEOUT_MAX as _SUBAGENT_TIMEOUT_MAX
+from kiro_crew.constants import DEFAULT_SUBAGENT_TIMEOUT_SECS as _DEFAULT_SUBAGENT_TIMEOUT_SECS
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN as _SUBAGENT_TIMEOUT_MIN
-from kiro_crew.constants import SUBAGENT_TIMEOUT_SECS as _SUBAGENT_TIMEOUT_SECS
 from kiro_crew.crewmate_worktree import BRANCH_PREFIX as _BRANCH_PREFIX
 from kiro_crew.effort import EFFORT_LEVELS
 
@@ -117,7 +120,9 @@ class AgentConfig:
             "Optional per-task-class model overrides. Keys: 'background' "
             "(lite / heartbeat background workers), 'subagent' (spawned "
             "sub-agents), 'subagent_light' (sub-agents a spawn marks "
-            "light, while Light Sub-agent Tier is on) and 'optimizer' (Optimize "
+            "light, while Light Sub-agent Tier is on), 'subagent_coding', 'subagent_research', "
+            "'subagent_writing' and 'subagent_review' (sub-agents a spawn names that kind of work "
+            "for, spawn_run task_kind; each outranks 'subagent') and 'optimizer' (Optimize "
             "prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default "
             "(agent.model) and then to the provider default, so an unpinned "
             "role stays usable on every subscription tier. Pin a cheaper model "
@@ -134,7 +139,8 @@ class AgentConfig:
         metadata=_meta(
             "Per-role reasoning effort",
             "Optional per-task-class reasoning effort, paired with role_models "
-            "(keys: 'background', 'subagent', 'subagent_light', 'optimizer'). Empty for a role inherits the chat "
+            "(same keys as role_models; a task-kind effort outranks the 'subagent' one). "
+            "Empty for a role inherits the chat "
             "default (agent.reasoning_effort) and then the provider/model default; "
             "an empty 'optimizer' runs Optimize prompt at the 'background' effort. "
             "Only applies on reasoning-capable models. A 'subagent' effort "
@@ -321,50 +327,29 @@ class AgentConfig:
         default=False,
         metadata=_meta(
             "KAS: run Kiro Crew's own engine bundle",
-            "When true, the 'kas' backend spawns the @kiro/agent build that "
-            "'kirocrew kas install' laid down under the data home (engines/kas/) "
-            "with its own Node runtime, instead of reaching the engine through "
-            "kiro-cli's ACP relay. kiro-cli is not needed on this route, and the "
-            "engine takes its credential from Kiro Crew's own sign-in (the "
-            "dashboard's Sign in), never from kiro-cli's store, unless "
-            "agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing "
-            "installed the gateway installs the pinned engine at the first spawn. "
-            "With false, KAS still takes this route when kiro-cli's relay cannot "
-            "run on the host (no kiro-cli, or one that is not signed in). "
-            "When unset, every build (desktop app, wheel, image or source "
-            "checkout) prefers the built-in engine: KAS runs on it once Kiro "
-            "Crew's own sign-in is usable, and a host signed in only to kiro-cli "
-            "keeps kiro-cli until then (acp.kas_build_default). If that first move "
-            "to the engine fails, the chat runs on kiro-cli. A saved value always "
-            "wins, and save() leaves the key off disk until it is set. This "
-            "dataclass default stays false so the committed config-schema snapshot "
-            "is the same for every build.",
-            # The running KAS runtime keeps its process across the switch, so
-            # sessions move routes only once that process is replaced.
-            restart=True,
+            "Deprecated: ignored. KAS always runs Kiro Crew's own engine (the "
+            "@kiro/agent build under the data home's engines/kas/, installed by the "
+            "gateway when it is missing) on Kiro Crew's own sign-in, and never "
+            "kiro-cli. A saved value is still loaded and saved back as written, so "
+            "no config file is rewritten; the gateway logs once that it is ignored.",
+            deprecated=True,
         ),
     )
     kas_api_key_sign_in: bool = field(
-        default=False,
+        default=True,
         metadata=_meta(
             "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
-            "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in "
-            "with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the "
-            "key set in the gateway's environment or in the data home's .env is "
-            "handed to the engine, as kiro-cli's relay is handed it. For hosts that "
-            "cannot finish a browser sign-in, such as CI and test machines. A "
-            "stored Kiro Crew sign-in, even an expired one, still wins over the key "
-            "(remove it with 'kirocrew kas logout'), and with false a key in the "
-            "environment has no effect on this route. The agent's own commands can "
-            "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
-            "and the dashboard's sign-in card name the key as the sign-in in use, the "
-            "model picker lists the models the key is served once a chat has started, "
-            "and credit usage shows the balance of the key's account when Kiro "
-            "answers for the key (otherwise it says Kiro Crew is running on a key and "
-            "shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and "
-            "names the key. Sign out does not turn the key off: set "
-            "this to false and restart to stop using it.",
+            KAS_API_KEY_HELP["kas_api_key_sign_in"],
             # A running KAS process keeps the environment it started with.
+            restart=True,
+        ),
+    )
+    kas_api_key_first: bool = field(
+        default=False,
+        metadata=_meta(
+            "KAS: use KIRO_API_KEY before a stored sign-in",
+            KAS_API_KEY_HELP["kas_api_key_first"],
+            # Read at spawn: a running KAS process keeps the sign-in it started on.
             restart=True,
         ),
     )
@@ -615,18 +600,19 @@ class AgentConfig:
             "the provider's CLI default runs. Ignored by every other backend.",
         ),
     )
+    strands_providers: list[dict] = field(default_factory=list, metadata=PROVIDER_LIST_META)
     sweep_agents_backups: bool = field(
         default=False,
         metadata=_meta(
-            "Sweep foreign agent backups",
-            "When true, the agents-directory janitor also deletes aged backup "
-            "files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) "
-            "from the shared kiro agents directory. OFF by default: Kiro Crew "
-            "does not author those backups, so every one it would delete belongs "
-            "to another tool whose retention policy is not ours to decide. The "
-            "orphaned atomic-write TEMP sweep (24h) always runs and reclaims most "
-            "of the growth at near-zero risk; enable this only if you also want "
-            "foreign backups in that directory reaped.",
+            "Sweep agent backups",
+            "When true, the agents-directory janitor also deletes aged backup files "
+            "(*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro "
+            "agents directory, including a JSON template's recovery copy (<name>.json.bak.<epoch>, "
+            "not a symlink) aged from the delete, or from its last edit if the delete could not "
+            "reset its timestamp. OFF by default: every other such backup belongs to another tool "
+            "whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep "
+            "(24h) always runs and reclaims most of the growth at near-zero risk; enable this only "
+            "if you also want the backups in that directory reaped.",
         ),
     )
     sandbox: str = field(
@@ -1010,16 +996,9 @@ class AgentConfig:
     )
     agent_started_turns: bool = field(
         default=True,
-        metadata=_meta(
-            "Agent-started Turns",
-            "Show a reply the agent starts on its own between your messages, such "
-            "as Claude Code answering when a background command finishes, as its "
-            "own message in the dashboard chat, with its tool calls and "
-            "permission prompts. Only the claude backend starts such turns. Set "
-            "false to turn it off: that reply then shows under your next message. "
-            "Applies from the next turn.",
-        ),
+        metadata=_meta("Agent-started Turns", AGENT_STARTED_TURNS_HELP),
     )
+    kas_auto_background: bool = field(default=True, metadata=KAS_AUTO_BACKGROUND_META)
     max_subagents: int = field(
         default=0,
         metadata=_meta(
@@ -1068,45 +1047,71 @@ class AgentConfig:
         default=4.0,
         metadata=_meta(
             "Resource Pressure Threshold (GB)",
-            "Available memory (GB) at or below which the agent is told host memory "
-            "is 'tight' via a compact [RESOURCES] context line, so it can prefer "
-            "the lighter path for heavy work (targeted tests, smaller sub-agent "
-            "waves). On macOS the line also fires while the kernel reports memory "
-            "pressure. Advisory only — not enforced. 0 disables the context line, "
-            "that macOS case included. Lower this on small-memory hosts / "
-            "memory-limited containers (e.g. a 2-4 GB pod) so the advisory only fires "
-            "under genuine pressure.",
+            "Available memory (GB) at or below which the agent is told host memory is 'tight' via "
+            "a compact [RESOURCES] context line, so it can prefer the lighter path for heavy work "
+            "(targeted tests, smaller sub-agent waves). On macOS the line also fires while the "
+            "kernel reports memory pressure. Advisory only — not enforced. At the default 4.0 this "
+            "is a floor under resource_pressure_pct; any other value is used exactly, and "
+            "resource_pressure_pct 0 pins 4 GB. 0 disables the context line, that macOS case "
+            "included. Lower this on small-memory hosts / memory-limited containers (e.g. a 2-4 GB "
+            "pod) so the advisory only fires under genuine pressure.",
         ),
     )
     resource_critical_gb: float = field(
         default=2.0,
         metadata=_meta(
             "Resource Critical Threshold (GB)",
-            "Available memory (GB) at or below which the [RESOURCES] context line "
-            "escalates to 'critically low' and advises against starting heavy work "
-            "at all. Should be <= resource_pressure_gb. It also arms the host memory guard, which "
-            "on Linux stops the largest Crew tool or test tree at critical memory, or at tight "
-            "memory with PSI full avg10 >= 10, or, with no memory controller in view, when the "
-            "cgroup in view stalls 10% of the time between samples. 0 disables the critical tier "
-            "and turns the memory guard off. When the container's memory limit is at or under "
-            "it, the gateway logs one start-up warning naming the settings to lower.",
+            "Available memory (GB) at or below which the [RESOURCES] context line escalates to "
+            "'critically low' and advises against starting heavy work at all. At the default 2.0 "
+            "this is a floor under resource_critical_pct; any other value is used exactly, and "
+            "resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture "
+            "lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host "
+            "memory guard, which on Linux stops the largest Crew tool or test tree at critical "
+            "memory, or at tight memory with PSI full avg10 >= 10, or, with no memory controller "
+            "in view, when the cgroup in view stalls 10% of the time between samples. 0 disables "
+            "the critical tier and turns the memory guard off. When the container's memory limit "
+            "is at or under it, the gateway logs one start-up warning naming the settings to "
+            "lower.",
+        ),
+    )
+    resource_pressure_pct: int = field(
+        default=15,
+        metadata=_meta(
+            "Resource Pressure Threshold (%)",
+            "Percent of the memory agents can use (the smallest of host RAM, the container memory "
+            "limit and the agents-slice ceiling) at or below which available memory counts as "
+            "'tight', so the line grows with the machine. Used only while resource_pressure_gb is "
+            "at its default 4.0, which stays the floor; any other resource_pressure_gb is used "
+            "exactly. 0, or a total that cannot be read, leaves resource_pressure_gb alone. 0-50.",
+        ),
+    )
+    resource_critical_pct: int = field(
+        default=5,
+        metadata=_meta(
+            "Resource Critical Threshold (%)",
+            "Percent of the memory agents can use (the smallest of host RAM, the container memory "
+            "limit and the agents-slice ceiling) at or below which available memory counts as "
+            "'critically low', so the line grows with the machine. Used only while "
+            "resource_critical_gb is at its default 2.0, which stays the floor; any other "
+            "resource_critical_gb is used exactly. 0, or a total that cannot be read, leaves "
+            "resource_critical_gb alone. 0-50.",
         ),
     )
     admission_gate: bool = field(
         default=True,
         metadata=_meta(
             "Posture Admission Gate",
-            "While available memory is at or below resource_critical_gb, defer scheduled cron "
-            "firings to the next tick, and TaskRunner steps and workflow ctx.agent() calls by "
-            "admit_wait_secs, until memory frees. Background helper turns (titles, labels, "
-            "summaries, history consolidation) are skipped while it lasts. Scheduled "
-            "auto-nudge prompt-loop ticks are held and re-checked every 30 seconds; the loop stays "
-            "on and spends no cycle, and a Fire now press still runs. Subagent "
-            "spawns are not gated on this posture; they wait on spawn_min_memory_gb instead. "
-            "Manually triggered cron runs and direct chat turns are never gated; an unreadable "
-            "probe admits (fail-open). Set false to make the critical posture advisory-only "
-            "for these deferrals; it does not stop the host memory guard (see "
-            "resource_critical_gb).",
+            "While available memory is at or below the critical line (resource_critical_gb, scaled "
+            "by resource_critical_pct), defer scheduled cron firings to the next tick, and "
+            "TaskRunner steps and workflow ctx.agent() calls by admit_wait_secs, until memory "
+            "frees. Background helper turns (titles, labels, summaries, history consolidation) are "
+            "skipped while it lasts. Scheduled auto-nudge prompt-loop ticks are held and "
+            "re-checked every 30 seconds; the loop stays on and spends no cycle, and a Fire now "
+            "press still runs. Subagent spawns are not gated on this posture; they wait on "
+            "spawn_min_memory_gb instead. Manually triggered cron runs and direct chat turns are "
+            "never gated; an unreadable probe admits (fail-open). Set false to make the critical "
+            "posture advisory-only for these deferrals; it does not stop the host memory guard "
+            "(see resource_critical_gb).",
         ),
     )
     task_queue_enabled: bool = field(
@@ -1751,8 +1756,9 @@ class AgentConfig:
             "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, "
             "summarize) as light. A light spawn runs on the model in "
             "agent.role_models.subagent_light and the effort in "
-            "agent.role_efforts.subagent_light for whichever of the two its call "
-            "left unset; a model or effort the call names always wins. A spawn "
+            "agent.role_efforts.subagent_light for whichever of the two both its call and "
+            "its task-kind role pin (subagent_<kind>) left unset; a model or effort the "
+            "call names always wins, then the task-kind pin. A spawn "
             "that names an agent, a crew or a backend is not changed. A pinned "
             "model or effort decides whether the sub-agent shares its parent's "
             "process the way any per-spawn pin does. Off by default: with it off "
@@ -1787,21 +1793,16 @@ class AgentConfig:
             enum=["full", "shadow", "withhold"],
         ),
     )
-    subagent_max_turns: int = field(
-        default=_DEFAULT_SUBAGENT_MAX_TURNS,
-        metadata=_meta("SubAgent Max Turns", "Default tool-call budget per subagent."),
-    )
     subagent_timeout_secs: int = field(
-        default=_SUBAGENT_TIMEOUT_SECS,
+        default=_DEFAULT_SUBAGENT_TIMEOUT_SECS,
         metadata=_meta(
             "SubAgent Timeout (seconds)",
-            "Wall-clock timeout per subagent execution. 0 uses the same default. "
-            f"Clamped to {_SUBAGENT_TIMEOUT_MIN}s..{_SUBAGENT_TIMEOUT_MAX}s at load "
-            "(0 is preserved). Raising it past 2 hours only helps the "
-            "fire-and-forget spawn_run path: a BLOCKING spawn_sub_agents call "
-            "collects for at most 2 hours whatever this is set to, so use "
-            "spawn_run for work longer than that.",
+            f"Wall-clock deadline per subagent; 0 is none. Under {_SUBAGENT_TIMEOUT_MIN}s is raised.",
         ),
+    )
+    subagent_max_credits: float = field(
+        default=_DEFAULT_SUBAGENT_MAX_CREDITS,
+        metadata=_meta("SubAgent Max Credits", "Credit budget per subagent; 0 is off."),
     )
     subagent_stall_idle_secs: int = field(
         default=120,

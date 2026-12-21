@@ -761,16 +761,16 @@ class TestBootWiredGlobalsGoBack:
         assert agent_policy._parent_project_resolver is part_before
 
     def test_the_relay_ingress_still_goes_back(self, monkeypatch) -> None:
-        from kiro_crew.relay_client import provider
+        from kiro_crew.dashboard.kiro_relay import ingress as relay_ingress
 
-        monkeypatch.setattr(provider, "_gateway_ingress", None)
+        monkeypatch.setattr(relay_ingress, "_published_ingress", None)
         cycle = _autouse_floor_generator("_restore_boot_wired_globals")()
         next(cycle)
-        provider._gateway_ingress = object()
+        relay_ingress._published_ingress = object()
 
         with pytest.raises(StopIteration):
             next(cycle)
-        assert provider._gateway_ingress is None
+        assert relay_ingress._published_ingress is None
 
 
 # ── the adoption pin table's caches are re-filled after a test changes them ──

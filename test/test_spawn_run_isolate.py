@@ -267,6 +267,128 @@ def test_a_worktree_that_cannot_be_handed_out_is_removed_again(world, monkeypatc
     assert f"tasklog-wt-{run_id}" not in _git(world.repo, "worktree", "list", "--porcelain")
 
 
+class _Killed(BaseException):
+    """The gateway's process group dying mid-add: nothing after the add runs."""
+
+
+def _kill_the_add(monkeypatch):
+    """Make the next ``git worktree add`` end as a SIGKILL mid-checkout leaves it."""
+    wt = cw._wt()
+    real_run = wt._run_git
+
+    def killed(args, cwd, **kw):
+        if args[:2] != ["worktree", "add"]:
+            return real_run(args, cwd, **kw)
+        # The registration, git's own add lock and no finished checkout.
+        _git(cwd, "worktree", "add", "--no-checkout", "--detach", args[-2], args[-1])
+        _git(cwd, "worktree", "lock", "--reason", "initializing", args[-2])
+        raise _Killed()
+
+    monkeypatch.setattr(wt, "_run_git", killed)
+    return lambda: monkeypatch.setattr(wt, "_run_git", real_run)
+
+
+def _raw_record(run_id: str):
+    target = sp._agent_dir(run_id) / "run-worktree.json"
+    return json.loads(target.read_text(encoding="utf-8")) if target.exists() else None
+
+
+def _killed_run(world, monkeypatch, run_id: str) -> str:
+    from kiro_crew.subagent_worktree import prepare_run_worktree
+
+    sp.create_agent_folder(run_id, task=run_id)
+    restore = _kill_the_add(monkeypatch)
+    with pytest.raises(_Killed):
+        prepare_run_worktree(run_id, world.repo)
+    restore()
+    dest = os.path.join(world.project, f"tasklog-wt-{run_id}")
+    assert "locked initializing" in _git(world.repo, "worktree", "list", "--porcelain")
+    return dest
+
+
+def test_a_killed_add_leaves_a_record_that_says_not_made(world, monkeypatch):
+    run_id = "0000000000000c01"
+    dest = _killed_run(world, monkeypatch, run_id)
+    assert _raw_record(run_id) == {"path": dest, "base": ""}
+    # No reader but the prune sees a worktree there.
+    assert sp.read_run_worktree_record(run_id) is None
+
+
+def test_at_prune_a_killed_adds_tree_is_removed_with_its_registration(world, monkeypatch):
+    from kiro_crew.subagent_worktree import prepare_run_worktree
+
+    run_id = "0000000000000c02"
+    dest = _killed_run(world, monkeypatch, run_id)
+    with pytest.raises(cw.WorktreeRefused, match="from a worktree add that did not finish"):
+        prepare_run_worktree(run_id, world.repo)
+    assert _raw_record(run_id) == {"path": dest, "base": ""}
+    _seed_prunable(run_id)
+    assert sp.prune_stale_tombstones() == 1
+    assert not os.path.lexists(dest)
+    assert f"tasklog-wt-{run_id}" not in _git(world.repo, "worktree", "list", "--porcelain")
+
+
+def test_at_prune_a_completed_record_keeps_a_tree_git_locks_unfinished(world):
+    run_id = "0000000000000c03"
+    dest = os.path.join(world.project, f"tasklog-wt-{run_id}")
+    head = _git(world.repo, "rev-parse", "HEAD")
+    _git(world.repo, "worktree", "add", "--no-checkout", "--detach", dest, head)
+    _git(world.repo, "worktree", "lock", "--reason", "initializing", dest)
+    sp.create_agent_folder(run_id, task=run_id)
+    sp.write_run_worktree_record(run_id, dest, head)  # as a build that did not record first
+    _seed_prunable(run_id)
+    assert sp.prune_stale_tombstones() == 1
+    assert os.path.isdir(dest)
+    assert "locked initializing" in _git(world.repo, "worktree", "list", "--porcelain")
+
+
+def test_a_handed_out_worktree_is_reused_and_removed_only_while_clean(world):
+    from kiro_crew.subagent_worktree import prepare_run_worktree
+
+    head = _git(world.repo, "rev-parse", "HEAD")
+    clean, dirty = "0000000000000c04", "0000000000000c05"
+    for run_id in (clean, dirty):
+        sp.create_agent_folder(run_id, task=run_id)
+    made = prepare_run_worktree(clean, world.repo)
+    assert prepare_run_worktree(clean, world.repo).path == made.path
+    assert sp.read_run_worktree_record(clean) == (made.path, head)
+    edited = prepare_run_worktree(dirty, world.repo)
+    with open(os.path.join(edited.path, "README.md"), "a", encoding="utf-8") as fh:
+        fh.write("uncommitted\n")
+    for run_id in (clean, dirty):
+        _seed_prunable(run_id)
+    assert sp.prune_stale_tombstones() == 2
+    assert not os.path.exists(made.path)
+    assert os.path.isdir(edited.path) and "uncommitted" in _git(edited.path, "diff")
+
+
+def test_a_not_made_record_that_cannot_be_written_runs_no_add(world, monkeypatch):
+    from kiro_crew.subagent_worktree import prepare_run_worktree
+
+    run_id = "0000000000000c06"
+    dest = os.path.join(world.project, f"tasklog-wt-{run_id}")
+    sp.create_agent_folder(run_id, task=run_id)
+    wt = cw._wt()
+    real_run = wt._run_git
+    adds = []
+
+    def spy(args, cwd, **kw):
+        if args[:2] == ["worktree", "add"]:
+            adds.append(args)
+        return real_run(args, cwd, **kw)
+
+    def unwritable(_run_id, _path, _base):
+        raise OSError("the record folder is read-only")
+
+    monkeypatch.setattr(wt, "_run_git", spy)
+    monkeypatch.setattr(sp, "write_run_worktree_record", unwritable)
+    with pytest.raises(cw.WorktreeRefused, match="could not be recorded"):
+        prepare_run_worktree(run_id, world.repo)
+    assert adds == []
+    assert not os.path.lexists(dest)
+    assert f"tasklog-wt-{run_id}" not in _git(world.repo, "worktree", "list", "--porcelain")
+
+
 def test_a_removal_failure_does_not_block_the_prune(world, monkeypatch):
     made = _isolated(world, "0000000000000a03")
     _seed_prunable("0000000000000a03")

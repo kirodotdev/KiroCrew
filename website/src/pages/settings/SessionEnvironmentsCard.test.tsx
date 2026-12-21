@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { Provider } from 'react-redux'
@@ -29,6 +29,12 @@ let qc: QueryClient
 
 /** The most recent registration: [guard, atStake]. */
 const lastGuard = () => guardSpy.mock.calls[guardSpy.mock.calls.length - 1] as [(proceed?: () => void) => boolean, boolean | undefined]
+/** Runs that guard as a leave does. A refusal opens the discard dialog, so it runs inside act. */
+const mayLeave = (proceed?: () => void) => {
+  let answer: boolean | undefined
+  act(() => { answer = lastGuard()[0](proceed) })
+  return answer
+}
 
 beforeEach(() => {
   localStorage.setItem(PREVIEW_SESSION_ENVIRONMENTS, '1')
@@ -53,13 +59,13 @@ describe('SessionEnvironmentsCard leave guard', () => {
   it('is not at stake until the draft is edited', async () => {
     await screen.findByLabelText('Coder URL')
     expect(lastGuard()[1]).toBe(false)
-    expect(lastGuard()[0]()).toBe(true)
+    expect(mayLeave()).toBe(true)
   })
 
   it('is at stake after an edit, refusing the leave while the discard dialog asks', async () => {
     fireEvent.change(await screen.findByLabelText('Coder URL'), { target: { value: 'https://new.example.test' } })
     expect(lastGuard()[1]).toBe(true)
-    expect(lastGuard()[0]()).toBe(false)
+    expect(mayLeave()).toBe(false)
     expect(await screen.findByText('Discard unsaved changes?')).toBeInTheDocument()
   })
 
@@ -75,7 +81,7 @@ describe('SessionEnvironmentsCard leave guard', () => {
     const url = await screen.findByLabelText('Coder URL') as HTMLInputElement
     fireEvent.change(url, { target: { value: 'https://new.example.test' } })
     const proceed = vi.fn()
-    expect(lastGuard()[0](proceed)).toBe(false)
+    expect(mayLeave(proceed)).toBe(false)
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Session Environments')).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' }))
@@ -87,12 +93,24 @@ describe('SessionEnvironmentsCard leave guard', () => {
   it('keeps the draft and does not finish the leave on Cancel', async () => {
     fireEvent.change(await screen.findByLabelText('Coder URL'), { target: { value: 'https://new.example.test' } })
     const proceed = vi.fn()
-    expect(lastGuard()[0](proceed)).toBe(false)
+    expect(mayLeave(proceed)).toBe(false)
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByText('Discard unsaved changes?')).toBeNull())
     expect(proceed).not.toHaveBeenCalled()
     expect((screen.getByLabelText('Coder URL') as HTMLInputElement).value).toBe('https://new.example.test')
     expect(lastGuard()[1]).toBe(true)
+  })
+})
+
+describe('SessionEnvironmentsCard save over an unreadable config.json', () => {
+  it('names the file, not the gateway line, in the save notice', async () => {
+    server.use(http.patch('*/api/config/kirocrew', () => HttpResponse.json(
+      { error: 'failed to read config file', code: 'config_unreadable' }, { status: 500 },
+    )))
+    fireEvent.change(await screen.findByLabelText('Coder URL'), { target: { value: 'https://new.example.test' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(await screen.findByText("Failed to save. config.json can't be read.")).toBeInTheDocument()
+    expect(screen.queryByText(/failed to read config file/)).toBeNull()
   })
 })

@@ -30,6 +30,13 @@ an MCP client can drop an empty list, an empty object or a top-level null from a
 call's arguments before the server reads them, so `value: []` or `value: {}` arrives
 as no value at all and is refused as missing; a boolean arrives intact.
 
+`dashboard_fields` takes one optional argument, `names` (`DASHBOARD_FIELDS_SCHEMA`).
+With it, the MCP server keeps only those field rows and the mistake-book rows whose
+`field` or `use_instead` is one of them, and adds one line naming each name the page
+does not have, followed by the page's fields. The route still returns the whole page;
+the cut is made in `mcp_panel.py` before the reply is rendered. Without `names` the
+reply lists every field, as before.
+
 The sharing and snapshot modules are designed in the RFC and built behind the surface
 that calls each -- a chooser, an export button -- because a module with no caller is
 one nobody can review against a use. Neither is in the tree yet, so this table names
@@ -306,7 +313,11 @@ and every write calls the owner gate.
 
 The page is scrubbed before it is served, in both halves of the body (the raw `html` and the
 composed `rendered_html`), by `_template_text_safe`: `redact_via_context` over the whole page,
-markup, attributes, prose and the text of every `<script>` and `<style>` element alike. The rule
+markup, attributes, prose and the text of every `<script>` and `<style>` element alike. The
+scrub costs about 200 ms of CPU on the shipped 180 KB page, so a read pays it once: when the
+record's copy is the same text as the catalog page, `_render` composes from the raw `html`'s
+scrub (its `scrubbed` argument), and any other copy leaves the catalog page to be scrubbed on
+its own. The rule
 table masks only values that are credentials by themselves, so a page's code arrives as its author
 wrote it (a long alphabet to index into, a base64 data URI) while a PEM block, a signed JWT or a
 vendor token written into that code is masked.
@@ -418,7 +429,10 @@ write. `dashboard_upkeep` supplies two things for the agentic fields, from the f
 tools reads it; and the HELPER SCRIPTS, copies of the shipped
 `builtin/<id>/helpers/<file>` under `<skills dir>/.dashboard-upkeep/<slug>/scripts/`,
 which fetch data the crew log does not hold (PR checks via `gh`) and print a ready
-`dashboard_write` payload. The reply names each helper's absolute path. The dot
+`dashboard_write` payload. gh's `no checks reported on the '<branch>' branch` answer for
+`gh pr checks` (a head with no check yet) is an empty board for that PR; any other gh
+call that prints nothing ends the helper with gh's error. The reply names each helper's
+absolute path. The dot
 directory keeps the scripts out of the skills index, and it holds nothing else.
 
 `_commit` calls `dashboard_upkeep.sync` with the record it just wrote, so adopt, apply,
@@ -433,7 +447,10 @@ Bot shell and gets no scripts and no helper path.
 
 The text and the helpers are read from the SHIPPED catalog entry. The Bot's copy
 of the manifest is on the agent-writable side and `edit` may change it, so its `upkeep`
-is never read; only a `builtin` template may name a helper. The profile's Notes tab
+is never read; only a `builtin` template may name a helper. A package page's
+manifest (`source: "package"`, which no template directory can carry) has no catalog
+entry, so its agentic fields get the default text and no helper, without a catalog
+read. The profile's Notes tab
 shows the same text (`GET /api/members/{slug}/briefing` `upkeep`), and its pointer
 line only under the block's own gate, so with `agent.crew_panel` off it shows none. Decision:
 `rfc-crewmate-dashboard-upkeep-skill.md`.
@@ -460,18 +477,19 @@ that the value is not current, never why; the reason goes to the mate.
 The read carries no `stale` key, and no shipped template draws a freshness or
 staleness message of its own: no badge from a read flag, no quiet band from a fold
 stamp, no live/"no new entry" indicator (`test_no_shipped_page_reads_stale` and
-`test_no_shipped_page_draws_its_own_staleness_band` pin it). One exception, behind the
-opt-in feature preview `dashboard_stale_fields` and drawn by the HOST, never by a page:
+`test_no_shipped_page_draws_its_own_staleness_band` pin it). One exception, in every
+build but LTS with no switch (`dashboard_agentic.stale_fields_enabled`) and drawn by the
+HOST, never by a page:
 an agentic field the Bot has not rewritten within its `stale_after_s` (24 hours by
 default, `0` for never) carries an "updated <age> · the Bot is asked to update it" label
 on its bound element, from the read's `stale_after` map, while the Bot's `[DASHBOARD]`
 turn names the same field. It covers only values the Bot itself asserts, which no fold
 keeps current; fold fields keep the rule above. That turn block, and the Daily Goal
 Reminder and Heartbeat wakes, reach only a Bot that has a turn; a Bot with neither
-check-in on would keep an out-of-date field until someone talks to it. A second opt-in
-preview, `dashboard_stale_wake` (it needs `dashboard_stale_fields`), closes that: one
-gateway-owned cron job (installer key `dashboard-stale-wake`, every 10 minutes, present
-only while the preview is on) looks at every Bot and starts one hidden turn in its own
+check-in on would keep an out-of-date field until someone talks to it. Under the same
+gate, one gateway-owned cron job (installer key `dashboard-stale-wake`, every 10
+minutes, matched once when the scheduler starts and removed by its own tick in an LTS
+build) looks at every Bot and starts one hidden turn in its own
 thread naming the stale fields and asking it to write them with `dashboard_write`
 (`dashboard/stale_wake.py`). One wake per field per stale period: a book under the data
 home keeps the write stamp each field was woken for, so only a new write re-arms it;
@@ -485,7 +503,11 @@ since a held tick fires no turn) is tried again on the next tick. The pause is r
 before the Bot's thread is loaded, as for a goal check-in, so a thread the person
 closed stays closed for the whole pause. Each wake is a model turn the person pays for, so it is recorded on the
 Bot's log as `dashboard/stale_wake` (actor `gateway`, reason `stale_fields`, the field
-names). A tick that wakes no one writes no row in the cron run history, so the
+names). No preview switch turns it off: `kirocrew cron pause` on the job stops every
+wake, and the start-up sync keeps an existing job as it is, so a pause survives a restart
+(an LTS start removes only a job that is still enabled under the cron store lock, so
+the pause also survives a start of an LTS build on the same data home);
+a field's own `stale_after_s` sets how often it can wake the Bot, and `0` means never. A tick that wakes no one writes no row in the cron run history, so the
 ten-minute job does not fill the shared history index. A task's own "gone quiet"
 status on a row is the task's state, not the page's freshness, and stays; a read that cannot be
 serialized is sent as an empty one, and the page draws its own empty state.

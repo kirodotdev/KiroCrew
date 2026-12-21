@@ -20,10 +20,13 @@ contextBridge.exposeInMainWorld("kirocrew", {
   platform: process.platform,
   isElectron: true,
   // True when this window is a frameless Linux window (a runtime decision --
-  // desktop environment + operator override -- made in main.js, carried here
-  // via webPreferences.additionalArguments). The SPA reserves header space
-  // for the injected caption controls only when this is set.
-  linuxFrameless: process.argv.includes("--kc-linux-frameless"),
+  // desktop environment + operator override -- made in main.js). The SPA
+  // reserves header space for the injected caption controls only when this is
+  // set. Asked of the window's own WebContents, not read from the renderer's
+  // command line: a renderer process can serve this view without the view's
+  // webPreferences.additionalArguments on it. Every window that loads this
+  // preload answers the ask, since an unanswered sendSync blocks the renderer.
+  linuxFrameless: ipcRenderer.sendSync("dashboard:linux-frameless") === true,
   // This shell serves the in-app application menu on a frameless Linux window:
   // `menuItems` and `executeMenu` in window-lifecycle.js answer for that
   // surface, not Windows alone. The SPA and the shell install separately, so an
@@ -74,6 +77,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   ...(REMOTE_GATEWAY ? {} : {
     clearPaneHttpCache: (origin) =>
       ipcRenderer.invoke("pane:clear-http-cache", String(origin || "")),
+    // A remote-crew pane failed to load a document; `cb` gets its URL.
+    onPaneLoadFailed: (cb) => {
+      const handler = (_e, url) => { if (typeof url === "string") cb(url); };
+      ipcRenderer.on("pane:load-failed", handler);
+      return () => ipcRenderer.removeListener("pane:load-failed", handler);
+    },
     // Memory and CPU of the remote Crews loaded in this window (Settings -> Remote Crew).
     remoteCrewUsage: (origins) =>
       ipcRenderer.invoke("remote-crew:usage", Array.isArray(origins) ? origins.map(String) : []),
@@ -333,14 +342,157 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("desktopSignInAPI", {
   signInAgain: () => ipcRenderer.invoke("dashboard:sign-in-again"),
 });
 
-// Asks macOS for Computer Use's Accessibility grant, from a setup click, for
+// Asks macOS for one of Computer Use's two grants, from a setup click, for
 // the gateway this app runs. One word in, one word back from a closed set: the
 // main process decides from the sender, the window's last real input and who
-// started the gateway (computer-use-grant.js). macOS only; absent in plain
-// browsers and in windows on another machine's gateway.
+// started the gateway (computer-use-grant.js). `state` reads this app's own
+// readings of both grants and takes no argument. `onChanged` hears that those
+// readings changed while a permission guide this document's Allow showed is
+// open, with no payload, and returns its unsubscribe. macOS only; absent in
+// plain browsers and in windows on another machine's gateway.
 if (!REMOTE_GATEWAY && process.platform === "darwin") contextBridge.exposeInMainWorld("computerUseGrantAPI", {
   ask: (grant) => ipcRenderer.invoke("computer-use:ask-grant", grant),
+  state: () => ipcRenderer.invoke("computer-use:grant-state"),
+  onChanged: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on("computer-use:grant-changed", handler);
+    return () => ipcRenderer.removeListener("computer-use:grant-changed", handler);
+  },
 });
+
+// The permission guide's page under System Settings (runtime/permission-guide/):
+// the tile's name and icon, the tile's drag and the close button, which take no
+// argument, and `handoff`, which takes the prompts the guide's "Ask the agent"
+// staged and resolves whether the main window staged them. Main answers only
+// the guide's own window. `onHandoff` is the main window's side: it hears those
+// prompts, which main sends only to the main window while it shows the
+// dashboard, answers (or resolves) true once it staged them, and returns its
+// unsubscribe. This document takes each request up with main first, and calls
+// its listeners only once main granted it, so main checks the request's time
+// and any newer hand-off there, once, before the page is asked to be left. It
+// answers main once its listener answered, and false with no listener, so main
+// closes the guide only on a yes; a request main did not grant gets no answer,
+// since main no longer waits on it. macOS only; absent in plain browsers and in
+// windows on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") {
+  const handoffListeners = new Set();
+  const stageHandoff = async (prompts) => {
+    for (const cb of [...handoffListeners]) {
+      try {
+        if ((await cb(prompts)) === true) return true;
+      } catch {
+        /* a listener that threw staged nothing */
+      }
+    }
+    return false;
+  };
+  const answerHandoff = (id, staged) => ipcRenderer.send("permission-guide:handoff-answer", id, staged);
+  ipcRenderer.on("permission-guide:stage-handoff", (_event, request) => {
+    const asked = request !== null && typeof request === "object" ? request : {};
+    if (!handoffListeners.size) return answerHandoff(asked.id, false);
+    void ipcRenderer.invoke("permission-guide:handoff-take", asked.id).then(
+      (taken) => (taken === true ? stageHandoff(asked.prompts).then((staged) => answerHandoff(asked.id, staged)) : undefined),
+      () => {
+        /* not taken up: main no longer waits on it */
+      },
+    );
+  });
+  contextBridge.exposeInMainWorld("permissionGuideAPI", {
+    tile: () => ipcRenderer.invoke("permission-guide:tile"),
+    drag: () => ipcRenderer.send("permission-guide:drag"),
+    close: () => ipcRenderer.send("permission-guide:close"),
+    handoff: (prompts) => ipcRenderer.invoke("permission-guide:handoff", prompts),
+    onHandoff: (cb) => {
+      handoffListeners.add(cb);
+      return () => {
+        handoffListeners.delete(cb);
+      };
+    },
+  });
+}
+
+// The desktop agent (runtime/desktop-agent/): its settings, opening the Ask
+// app, the panel's shortcut, Ask app summon, tray Stop and hidden window, the
+// panel's state, mic claim and size, and the stop every other dashboard
+// document hears when the panel starts listening. The main process decides
+// from the sender and the gateway's owner; `offered` in `getConfig()` is false
+// where it cannot work. A shortcut press or summon that lands before the page
+// subscribes is kept, once, for its first subscriber; a kept press is dropped
+// when the panel's window hides or the screen locks first. macOS only; absent
+// in plain browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY && process.platform === "darwin") {
+  const subscribe = (channel, cb) => {
+    const handler = () => cb();
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.removeListener(channel, handler);
+  };
+  /** A subscribe for *channel* that keeps one arrival with no subscriber for
+   *  the first one, until *dropOn* arrives. */
+  const keptForFirstSubscriber = (channel, dropOn) => {
+    const listeners = new Set();
+    let pending = false;
+    ipcRenderer.on(channel, () => {
+      if (listeners.size === 0) {
+        pending = true;
+        return;
+      }
+      for (const cb of [...listeners]) cb();
+    });
+    if (dropOn) {
+      ipcRenderer.on(dropOn, () => {
+        pending = false;
+      });
+    }
+    return (cb) => {
+      const listener = () => cb();
+      listeners.add(listener);
+      if (pending) {
+        pending = false;
+        queueMicrotask(listener);
+      }
+      return () => listeners.delete(listener);
+    };
+  };
+  const onShortcut = keptForFirstSubscriber("desktop-agent:shortcut", "desktop-agent:panel-hidden");
+  const onSummon = keptForFirstSubscriber("desktop-agent:summon");
+  contextBridge.exposeInMainWorld("desktopAgentAPI", {
+    getConfig: () => ipcRenderer.invoke("desktop-agent:get-config"),
+    setConfig: (cfg) => {
+      const request = {};
+      if (cfg && typeof cfg === "object") {
+        if ("enabled" in cfg) request.enabled = cfg.enabled;
+        if ("hotkey" in cfg) request.hotkey = cfg.hotkey;
+      }
+      return ipcRenderer.invoke("desktop-agent:set-config", cfg && typeof cfg === "object" ? request : null);
+    },
+    // Starts the Ask app nested in this app; answers whether it opened.
+    openAskApp: () => ipcRenderer.invoke("desktop-agent:open-ask-app"),
+    onShortcut: (cb) => onShortcut(cb),
+    onSummon: (cb) => onSummon(cb),
+    // What the panel is doing; the main process answers true once it has
+    // applied it. The panel asks for a run only after that answer.
+    reportState: (s) => ipcRenderer.invoke("desktop-agent:state", {
+      live: s?.live === true,
+      listening: s?.listening === true,
+    }),
+    hidePanel: () => ipcRenderer.send("desktop-agent:hide"),
+    getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),
+    askMic: () => ipcRenderer.invoke("desktop-agent:ask-mic"),
+    onShellStop: (cb) => subscribe("desktop-agent:shell-stop", cb),
+    // The panel's window hid, whatever hid it: the panel ends its listening.
+    onPanelHidden: (cb) => subscribe("desktop-agent:panel-hidden", cb),
+    onStopOtherVoice: (cb) => subscribe("desktop-agent:stop-other-voice", cb),
+    claimMic: () => ipcRenderer.send("desktop-agent:claim-mic"),
+    // The panel page's measured size; the main process clamps it and answers
+    // once the window has taken it.
+    setPanelSize: (size) => {
+      if (!size || typeof size !== "object") return Promise.resolve(false);
+      const { width, height } = size;
+      if (!Number.isFinite(width) || !Number.isFinite(height)) return Promise.resolve(false);
+      return ipcRenderer.invoke("desktop-agent:panel-size", { width, height });
+    },
+  });
+}
 
 // Remote Crew panes reached through the app's managed SSH forward. Each pane
 // loads a port the crew's gateway opened on its own machine, so in client-only
@@ -406,6 +558,13 @@ contextBridge.exposeInMainWorld("trayIconAPI", {
 contextBridge.exposeInMainWorld("minimizeToTrayAPI", {
   get: () => ipcRenderer.invoke("minimize-to-tray:get"),
   set: (on) => ipcRenderer.invoke("minimize-to-tray:set", on === true),
+});
+
+// Whether the desktop pets are hidden from screen capture, as a boolean.
+// Answered only to the main window's own dashboard, like closeActionAPI.
+contextBridge.exposeInMainWorld("petContentProtectionAPI", {
+  get: () => ipcRenderer.invoke("pet-content-protection:get"),
+  set: (on) => ipcRenderer.invoke("pet-content-protection:set", on !== false),
 });
 
 // File-open bridge for the chat path chip's "Open in editor" affordance. Hands

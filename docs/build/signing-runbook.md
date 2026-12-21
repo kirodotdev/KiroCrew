@@ -354,7 +354,11 @@ genuine timeout and carries the sign-task id.
 **Verify a signed bundle locally.** `codesign --verify --deep --strict App.app`,
 then `codesign -dvvv <binary>`, which must show an
 `Authority=Developer ID Application: ...` line and a `Timestamp=`. Use `-dvvv`,
-not `-dv`, or the Authority lines are omitted.
+not `-dv`, or the Authority lines are omitted. `--deep` does not reach
+`Contents/Applications`, so check each app there on its own:
+`codesign --verify --strict -vv "App.app/Contents/Applications/<name>.app"`, and
+`codesign -d --entitlements - --xml` on it must print nothing or an empty dict
+(`packaging/signing/verify-nested-apps.sh` does both).
 
 **Confirm the Gatekeeper end state.**
 `spctl --assess --type execute --verbose App.app` must print

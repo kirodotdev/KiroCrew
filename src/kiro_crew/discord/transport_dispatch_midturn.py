@@ -143,11 +143,23 @@ async def _handle_busy(
             own_turn = turn_channel[0] == channel_id
         else:
             own_turn = channel_namespace_of(session_key) != DM_SCOPE_UNIFIED
+        # In a DM a message the person queued earlier (a file, which never steers, or
+        # a `!queue`) runs first: steered past it, these words would be answered in the
+        # running turn without it, and it later as a turn of its own. So they queue
+        # behind it, as `slack/midturn.py`'s ``steer_if_busy`` keeps the order; an
+        # explicit `!steer` still steers. A thread's or a unified key's queue can hold
+        # other people's messages, so there the steer is decided as before.
         steered = bool(
             live
             and own_turn
             and getattr(provider, "supports_steer", False)
             and steer is not None
+            and not (
+                override_mode is None
+                and not msg.thread_id
+                and channel_namespace_of(session_key) != DM_SCOPE_UNIFIED
+                and self.sessions.has_queued(session_key)
+            )
             and await steer(text)
         )
         if steered:

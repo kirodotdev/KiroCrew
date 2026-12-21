@@ -134,8 +134,9 @@ class ToolCallState:
     # ``silence_server`` is the MCP server the harness's frame named, kept only so
     # Kiro Crew's own keepalive can be matched to a call it served; it is never an
     # identity anything trusts. ``last_activity_ts`` is when a frame attributable
-    # to this call last arrived (monotonic; the dispatch instant until one does),
-    # and ``activity_parked`` is the turn's consumer park banked at that moment,
+    # to this call last arrived (on ``platform_compat.awake_now()``, which a host
+    # sleep does not advance; the dispatch instant until one does), and
+    # ``activity_parked`` is the turn's consumer park banked at that moment,
     # so the timer subtracts only parks that came after it.
     silence_class: str = ""
     silence_server: str = ""

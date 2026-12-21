@@ -456,7 +456,7 @@ BASE_MEMBERS = {
     "_maybe_notice": (
         "function",
         "(self, chat_id: 'int', route: 'tuple[str, str]', session_key: 'str', "
-        "provider: 'Any') -> 'None'",
+        "provider: 'Any', *, gen: 'int') -> 'None'",
     ),
     "_model_choices": (
         "function",

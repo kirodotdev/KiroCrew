@@ -395,6 +395,32 @@ chat, a channel thread); `subagent_id` and `parent_session_key` appear only on
 an event a spawned subagent fired. To tell a person's turn from a subagent's,
 check for `subagent_id`, not `parent_session_key`.
 
+On `Stop` in a dashboard chat, `turn_transcript` is the whole turn, in order: a
+`{"type": "text", "text": ...}` entry for the text the agent showed before,
+between or after its tool calls, and a `{"type": "tool", ...}` entry for each of
+the turn's own calls that finished, in the order they finished, with the
+`tool_name`, `tool_input` and `tool_response` its Hooks-page `PostToolUse` hook
+gets, so `tool_response.output` holds at most the first 2,000 characters. A call
+a native sub-agent of the turn made is not listed. The title and each string in
+`tool_input` are cut to 2,000 characters too, and the whole input to 8,000
+together, in order, each value or nested list or object counting at least one,
+so its first keys stay whole, and a field whose key would be cut or match a key
+already kept is left out, counting one; `tool_name_truncated` or
+`tool_input_truncated` is then `true`. The list keeps the first 100 calls; after
+them, `{"type": "omitted", "tool_calls": <n>}` counts the rest. Every value in
+it is redacted through the loaded credential policy whatever the redaction
+setting, and `assistant_text` is unchanged. The list is empty on a turn that
+showed no text and made no call. Every `Stop` hook the turn runs gets the same
+list, an agent spec's own included. A turn that a message in a linked channel
+thread started, a channel turn and a sub-agent's `Stop` do not get the key.
+
+On `PostToolUse`, `tool_input` is the input the call's `PreToolUse` gets, masked
+the same way, so a hook can tell which file or command a result belongs to. A call
+that raised no `PreToolUse`, such as one the agent ran without asking on KAS, gets
+the input a `PreToolUse` for it would have got. When the `PreToolUse` payload has no
+`tool_input`, the `PostToolUse` payload has none either. A call a KAS sub-agent makes
+carries it only when that call asked for permission.
+
 In a dashboard chat, Kiro Crew can send a prompt again, unchanged, when an
 attempt the prompt hooks already ran for did not finish the turn: it failed, was
 refused, or stopped early. The hooks fire again for the re-send, and that
@@ -473,7 +499,9 @@ The form knows this and hides the mode control for those two events. On
 or the final assistant text, and on `SessionLaneChanged` against the lane tokens
 the transition produced (`added:<id>;` and `removed:<id>;`); in all four
 `matcher_mode` decides: `glob`, a case-insensitive `regex`, or `contains` as
-pipe-delimited substrings.
+pipe-delimited substrings. A `regex` matcher reads a text of up to 1,000,000
+characters; a longer text, an invalid pattern or a match that takes over 2 seconds
+counts as no match and logs a warning.
 
 For a lane matcher that means a bare lane id matches NOTHING, because `glob`
 compares the whole string: write `*added:<id>;*` to catch a session entering that
@@ -702,27 +730,13 @@ gets past it. It names a command wherever it appears, so a Hooks-page hook or
 another event's hook with the same command runs too; add an `events` list
 beside it to keep it to the events you mean.
 
-**On kiro-cli's v2 engine a `userPromptSubmit` hook reads the whole prompt.** A
-session runs on that older engine when a Kiro CLI choice meets a kiro-cli without
-its v3 engine (the gateway log then says Kiro Crew "keeps running kiro-cli's v2
-engine"), and on the other paths where Kiro Crew falls back to kiro-cli. There
-kiro-cli runs the agent spec's `userPromptSubmit` hooks itself, on the text Kiro
-Crew sends the model, with your message inside it. A session's first message
-carries the full session-start context: the agent prompt, the critical rules,
-memory and session context. The first message after a compaction carries part of
-it again (the agent prompt, the critical rules, the memory index, skills and
-lessons), and later messages carry Kiro Crew's per-turn context instead. A room or
-guest conversation
-gets less at both points, without the rules or memory. In every case that hook's
-stdin `prompt` is not the message you typed, and a hook that checks `prompt` for
-words also checks text you did not write. A Hooks-tab `UserPromptSubmit` hook
-never gets the agent prompt, rules or memory, wherever it runs. Nor does the agent
-spec's hook on KAS, as a Kiro CLI choice runs after `kiro-cli update` and a
-restart of Kiro Crew, in a dashboard chat and on a channel turn that runs the
-Hooks page's hooks (your own conversation, such as a Slack 1:1 DM). On the other
-channel turns it reads the prompt the backend receives, on KAS too; see
-[What a hook runs](#what-a-hook-runs). kiro-cli is removing its v2 engine, and
-until then this is how that engine behaves, not something Kiro Crew changes.
+**No session runs on kiro-cli's v2 engine any more.** A Kiro CLI choice runs on
+KAS, Kiro Crew's own engine. There the agent spec's `userPromptSubmit` hook gets
+the message you typed in a dashboard chat and on a channel turn that runs the
+Hooks page's hooks (your own conversation, such as a Slack 1:1 DM), and the prompt
+the backend receives on the other channel turns; see
+[What a hook runs](#what-a-hook-runs). A Hooks-tab `UserPromptSubmit` hook never
+gets the agent prompt, rules or memory, wherever it runs.
 
 `enabled` and `confirm` are the two that change what runs, so they are not
 dropped. `enabled: false` means the hook is off, and `confirm: true` asks you
@@ -770,9 +784,16 @@ The hooks directory is yours, not the agent's. An agent's file tools are refused
 there, and in the sandbox the directory is read-only, like `~/.kiro/agents`, so an
 agent cannot delete, edit or add a hook. That covers `~/.kiro/hooks` and the
 `KIRO_HOME/hooks` kiro-cli reads. In the sandbox, the file a hook links to outside
-the folder is read-only too (the file tools are not refused there, so with the sandbox
-off it stays writable). A hook file with a second hard link elsewhere stays writable through that other name,
-and Kiro Crew logs a warning naming it; keep one name per hook file.
+the folder is read-only too, and so is the whole folder a folder link there reaches,
+such as `~/.kiro/hooks/lib -> ~/dotfiles/lib`, with the links inside it followed the
+same way (the file tools are not refused there, so with the sandbox off it stays
+writable). Every existing file in that folder becomes read-only in the sandbox, and no
+file can be added to it, so link a folder that holds only hook scripts, not a whole
+repository or your project. A folder link to a folder that holds a hooks folder or Kiro
+Crew's data folder, such as your home, or to a shared folder such as `/tmp`, is logged
+and nothing in it is sealed. A hook file with a second hard link elsewhere stays writable through that other name,
+and Kiro Crew logs a warning naming it; keep one name per hook file. The same holds
+for an agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents` that links to a file elsewhere.
 Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
@@ -788,7 +809,12 @@ In those files, and in your own `~/.kiro/hooks/*.json` files, a `PreToolUse` or
 engine reads it (`^(?!(?:read|grep)$)` for every tool but those two). A matcher
 with regex syntax (`^ $ ( ) [ ] { } | + \`) that is not a plain tool name or glob
 is kept instead of being dropped. It must compile, fit on one line and be at most
-512 characters. On any other event such a matcher is still dropped.
+512 characters. On any other event such a matcher is still dropped. A JavaScript-only
+form, such as a named group `(?<name>...)`, does not compile and is dropped too.
+When a hook in these files is dropped for its matcher, a dashboard chat on the Kiro
+Agent backend says so in one notice naming the file, the event and the matcher of
+up to three such hooks, and how many more: in a new chat, or on the first turn
+after **Turn on** or an edit brings such a hook in.
 
 The matcher is tested against the one tool id the Kiro Agent states for the call
 (`fs_write`, `read_file`, `invoke_sub_agent`, `remote_web_search`, an MCP tool's
@@ -804,7 +830,8 @@ against that.
 Each test runs in a separate process that is stopped after 2 seconds, so such a
 hook can add up to 2 seconds to a call. A pattern that does not finish or cannot
 be evaluated counts as no match, the hook does not run for that call, and the log
-says so. A timed-out answer is not kept, so the next call tries again.
+says so. In a dashboard chat, the chat also says so the first time it happens to
+each hook. A timed-out answer is not kept, so the next call tries again.
 
 While a `PreToolUse` hook with such a matcher is on, Crew treats it as covering
 every tool, so calls the agent would approve on its own ask for permission and the

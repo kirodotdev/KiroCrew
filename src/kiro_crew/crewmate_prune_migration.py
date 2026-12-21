@@ -99,8 +99,9 @@ Design:
   a ``member`` selection does not, because a member selection never takes that
   lookup; ``execution_context.adopt_removed_synced_crewmate`` re-reads exactly
   the shape this pass removes (the shared store, named after its agent, and
-  listed in this pass's marker) as that agent when the record is decoded, so
-  every reader agrees. Every other missing member stays refused.
+  listed in a prune marker or the removal journal) as that agent when the
+  record is decoded, so every reader agrees. Every other missing member
+  stays refused.
   That
   function's middleware holds every mutating request on it -- the chat send,
   slot create, slot agent switch, member thread, channel and import routes
@@ -136,7 +137,12 @@ Design:
   the spec lock, and held the same way, so no team write can place the name
   between that check and the delete. A row that changed meanwhile in any of
   these ways is refused, the pass writes no marker and logs which rows, and
-  the next boot re-judges them.
+  the next boot re-judges them. Each delete is first appended to
+  :data:`PRUNE_JOURNAL` and synced, and taken back when the config write is
+  refused or fails, so the rows a refused or interrupted pass did delete stay
+  listed as removed. Only a process killed between the entry and the write,
+  or a take-back that fails, leaves a listed row in place, and the next pass
+  judges that row again.
 * **Agent files are never touched.** Only ``config.json`` rows move. The specs
   under ``~/.kiro/agents`` are only read, and any transcript on disk stays
   exactly as it is.
@@ -166,6 +172,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
+from kiro_crew.atomic_write import append_line
 from kiro_crew.config.loader import (
     ConfigReadError,
     KiroCrewAgentConfig,
@@ -179,8 +186,19 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.config.paths import config_dir
 from kiro_crew.crew_teams import TeamsUnreadable, document_lock, read_teams
-from kiro_crew.jsonl_util import OversizedRecord, UnreadableRecord, strict_raw_records
-from kiro_crew.platform_compat import file_lock, open_file_no_reparse, open_lock_file
+from kiro_crew.jsonl_util import (
+    OversizedRecord,
+    UnreadableRecord,
+    open_regular_nofollow,
+    strict_raw_records,
+)
+from kiro_crew.platform_compat import (
+    IS_POSIX,
+    file_lock,
+    open_create_no_reparse,
+    open_file_no_reparse,
+    open_lock_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -271,10 +289,77 @@ def marker_path() -> Path:
 #: list names rows that pass deleted.
 _ALL_MARKERS = ("crewmate_prune_migrated.json", "crewmate_prune_v2_migrated.json", PRUNE_MARKER)
 
+#: Each name a pass is about to delete, one JSON string per line, synced before
+#: that delete commits and taken back when the write does not land: the record a
+#: refused or interrupted pass leaves behind.
+PRUNE_JOURNAL = "crewmate_prune_v3_removed.jsonl"
+
 #: A marker is a short list of names; anything larger is not one this module wrote.
 _MARKER_READ_CAP = 1 << 20
 
 _removed_cache: tuple[tuple, frozenset[str]] | None = None
+
+
+def _open_journal(path: str, flags: int) -> int:
+    """Open :data:`PRUNE_JOURNAL` itself: never through a link at its name, never a non-file.
+
+    A link, junction, FIFO or device at the path fails the open with ``OSError``
+    instead of redirecting the write or blocking on it.
+    """
+    if IS_POSIX:
+        fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0), 0o600)
+    else:
+        # Read-write, no O_APPEND: the appender's tail read leaves the offset at the end.
+        fd = open_create_no_reparse(path)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", path)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _journal_removal(name: str) -> int:
+    """Append *name* to :data:`PRUNE_JOURNAL`, synced; returns the journal's size before.
+
+    Each entry starts on a fresh line, so a torn last line left by an earlier
+    write cannot swallow it.
+    """
+    path = config_dir() / PRUNE_JOURNAL
+    try:
+        size = os.lstat(path).st_size
+    except FileNotFoundError:
+        size = 0
+    append_line(path, json.dumps(name), fsync=True, opener=_open_journal)
+    return size
+
+
+def _retract_journal(size: int) -> None:
+    """Cut :data:`PRUNE_JOURNAL` back to *size*: the entry of a delete that did not land."""
+    path = config_dir() / PRUNE_JOURNAL
+    try:
+        fd = _open_journal(os.fspath(path), os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            os.ftruncate(fd, size)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        logger.warning("crewmate prune: could not take back a journal entry", exc_info=True)
+
+
+def _journaled_names(text: str) -> set[str]:
+    """The names in a :data:`PRUNE_JOURNAL` body; a torn or foreign line adds nothing."""
+    names: set[str] = set()
+    for line in text.splitlines():
+        try:
+            name = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(name, str) and name:
+            names.add(name)
+    return names
 
 
 def removed_crewmate_names() -> frozenset[str]:
@@ -283,13 +368,13 @@ def removed_crewmate_names() -> frozenset[str]:
     This is the provenance :func:`kiro_crew.execution_context.adopt_removed_synced_crewmate`
     keys on: a record is re-read as its template only when the row it names is
     one THIS migration deleted, never because some member row happens to be
-    absent. An unreadable or malformed marker contributes nothing. Cached on
-    each marker's size and mtime, so the hot decode path costs a few ``stat``
-    calls.
+    absent. The markers and :data:`PRUNE_JOURNAL` are unioned; an unreadable
+    or malformed file contributes nothing. Cached on each file's size and
+    mtime, so the hot decode path costs a few ``stat`` calls.
     """
     global _removed_cache
     root = config_dir()
-    paths = [root / name for name in _ALL_MARKERS]
+    paths = [root / name for name in (*_ALL_MARKERS, PRUNE_JOURNAL)]
     stamps: list[tuple[str, int, int]] = []
     for path in paths:
         try:
@@ -306,6 +391,10 @@ def removed_crewmate_names() -> frozenset[str]:
         if size > _MARKER_READ_CAP:
             continue
         try:
+            if name == PRUNE_JOURNAL:
+                with open_regular_nofollow(root / name, max_bytes=_MARKER_READ_CAP) as fh:
+                    names.update(_journaled_names(fh.read().decode("utf-8")))
+                continue
             body = json.loads((root / name).read_text(encoding="utf-8"))
         except (OSError, ValueError, UnicodeDecodeError, RecursionError):
             continue
@@ -714,6 +803,7 @@ def remove_never_chatted(
         kiro_agent = cfg.agents[name].kiro_agent
         deleted = False
         gave_up = False
+        journal_size: int | None = None
 
         # The overlay's sidecar lock and the spec lock are entered on this
         # stack from inside ``_mutate`` and so outlive the callback: both are
@@ -733,7 +823,7 @@ def remove_never_chatted(
                 _skill_view: bool = candidate.skill_view,
                 _locks: contextlib.ExitStack = locks,
             ) -> dict | None:
-                nonlocal deleted, gave_up
+                nonlocal deleted, gave_up, journal_size
                 agents = coerce_dict_section(doc, "agents")
                 raw = agents.get(_name)
                 if not isinstance(raw, dict) or raw.get("kiro_agent") != _bound:
@@ -799,11 +889,19 @@ def remove_never_chatted(
                 if abandoned():
                     gave_up = True
                     return None
+                # Before the write commits, so a crash after it cannot lose the entry.
+                journal_size = _journal_removal(_name)
                 del agents[_name]
                 deleted = True
                 return doc
 
-            update_config_locked(mutate=_mutate)
+            try:
+                update_config_locked(mutate=_mutate)
+            except BaseException:
+                # The write was refused or failed: the row stays, so its entry goes.
+                if journal_size is not None:
+                    _retract_journal(journal_size)
+                raise
         if deleted:
             removed.append(name)
             del cfg.agents[name]

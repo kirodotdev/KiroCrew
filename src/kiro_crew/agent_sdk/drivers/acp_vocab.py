@@ -63,6 +63,7 @@ from kiro_crew.acp.session_handle_native_children import (
 )
 from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRequestTimeout,
+    AcpRuntimeDead,
     AcpRuntimeError,
     AcpScopeAdmissionTimeout,
 )
@@ -79,6 +80,7 @@ from kiro_crew.acp.types import (
     EVENT_STRUCTURED_STATUS,
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_SUBAGENT_LIST,
+    LIMIT_STOP_REASONS,
     PROVIDER_LABEL_DEFAULT,
     PROVIDER_LABEL_KAS,
     STATUS_EXTENSION_VERSION,
@@ -126,6 +128,7 @@ __all__ = [
     "EVENT_TOOL_CALL",
     "EVENT_TOOL_CALL_UPDATE",
     "EVENT_TOOL_RESULT",
+    "LIMIT_STOP_REASONS",
     "NATIVE_CHILD_NOT_RESUMABLE",
     "NATIVE_CHILD_RUNNING_STATUSES",
     "PROVIDER_LABEL_DEFAULT",
@@ -149,6 +152,8 @@ __all__ = [
     "WAIT_REASON_INPUT",
     "AcpError",
     "AcpRequestTimeout",
+    # A runtime whose process is gone, raised by an off-queue request on it.
+    "AcpRuntimeDead",
     # The runtime family outside ``AcpError``: a session start the backend
     # refuses (a KAS engine that cannot be fetched) raises it.
     "AcpRuntimeError",

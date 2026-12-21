@@ -168,6 +168,20 @@ def test_piped_bytes_that_are_not_utf8_are_one_error_line_and_exit_1(
     assert capsys.readouterr().err == "Error: could not read stdin: not UTF-8 text\n"
 
 
+@pytest.mark.parametrize("argv", _PIPED_ARGV, ids=["save", "update"])
+def test_explicit_empty_content_takes_precedence_over_piped_text(argv, monkeypatch) -> None:
+    _pipe(monkeypatch, b"piped text")
+    send = _run(_parse(["artifact", *argv, "--content", ""]), tty=False)
+    assert json.loads(send.call_args[0][0].data)["content"] == ""
+
+
+def test_update_sends_empty_content_with_a_description(monkeypatch) -> None:
+    _pipe(monkeypatch, b"")
+    args = _parse(["artifact", "update", "s1", "--content", "", "--description", "Cleared"])
+    send = _run(args, tty=False)
+    assert json.loads(send.call_args[0][0].data) == {"content": "", "description": "Cleared"}
+
+
 def test_an_empty_pipe_to_update_leaves_the_content_untouched(monkeypatch) -> None:
     _pipe(monkeypatch, b"")
     send = _run(_parse(["artifact", "update", "s1", "--name", "n"]), tty=False)

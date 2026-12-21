@@ -408,7 +408,16 @@ export function WhatsAppPanel() {
       qc.invalidateQueries({ queryKey: ['whatsapp-config'] })
       return
     }
-    if (qrStatus.state === 'logged_out' || qrStatus.state === 'error') {
+    // A broken link (`logged_out`, `error`) ends the wait, and so does any
+    // other state but `pairing` that gives a reason, such as a never-paired
+    // device whose connection failed (`unpaired`): no code is coming, and
+    // waiting on would spin until the code's deadline. A state with no reason
+    // (the gap while the channel reloads) keeps polling for the next client.
+    if (
+      qrStatus.state === 'logged_out' ||
+      qrStatus.state === 'error' ||
+      (qrStatus.state && qrStatus.state !== 'pairing' && qrStatus.detail)
+    ) {
       setErrMsg(qrStatus.detail || '')
       setPhase('error')
       setQrImg('')
@@ -444,6 +453,10 @@ export function WhatsAppPanel() {
   const showCode = useMutation({
     mutationFn: () => api.whatsAppQrStart(),
     onMutate: () => {
+      // The previous attempt's last status must not decide this one: the query
+      // stays observed while disabled, so its cached answer would end the new
+      // wait before the first poll.
+      qc.removeQueries({ queryKey: ['whatsapp-qr-status'], exact: true })
       setErrMsg('')
       setQrPollFailures(0)
       setPhase('starting')

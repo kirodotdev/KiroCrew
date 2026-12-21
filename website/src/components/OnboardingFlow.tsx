@@ -891,7 +891,11 @@ export default function OnboardingFlow({
         </div>
         <h3 className="text-[18px] font-semibold text-text-strong leading-tight">{i18nT(POP_TITLE_KEY[pop.navId])}</h3>
         <p className="text-[13px] text-muted mt-2.5 leading-relaxed">
-          {pop.navId === 'chat' && kiroSignInNeeded
+          {/* A policy that denies every harness: no chat can start, so the card
+              says why instead of "your agent is ready". */}
+          {pop.navId === 'chat' && kasBundle.data?.policy_denies_every_harness === true
+            ? kasBundle.data.policy_refusal || i18nT('components.kiroPrerequisiteGate.agent_policy_denied')
+            : pop.navId === 'chat' && kiroSignInNeeded
             // With the built-in engine on, the chat shows one sign-in strip above
             // the message box; with it off, the sign-in lives in Settings.
             ? (kasBundle.data && builtInEngineOn(kasBundle.data)

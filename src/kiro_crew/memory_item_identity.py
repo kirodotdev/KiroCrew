@@ -141,20 +141,102 @@ def leader_of(candidate: Item, leaders: Iterable[Item]) -> Item | None:
     return None
 
 
+#: Rows per stacked product in :func:`leader_fold`.
+_FOLD_BLOCK = 256
+#: A stacked product and :func:`cosine`'s own dot of one pair of unit vectors differ by
+#: rounding, far less than this. A pair this close under the bar is still asked of
+#: :func:`same_item`, which decides it.
+_NOMINATE_MARGIN = 1e-6
+
+
+class _Stack:
+    """The float64 unit vectors of one width and space among a fold's rows.
+
+    :meth:`leaders_near` scores a block of rows against every earlier row in one
+    product, so it holds one block's answers at a time whatever the rows fold into.
+    """
+
+    def __init__(self, rows: list[int], vectors: Any) -> None:
+        self.rows = _np.asarray(rows, dtype=int)  # positions in the fold's items, ascending
+        self.kept = _np.zeros(len(rows), dtype=bool)  # the rows that became leaders
+        self._vectors = vectors
+        self._start = self._stop = 0
+        self._hit: Any = None
+
+    def leaders_near(self, rank: int) -> Any:
+        """The leaders before row *rank* whose product with it reaches the bar less
+        :data:`_NOMINATE_MARGIN`, as positions. Ranks are asked for in rising order."""
+        if rank >= self._stop:
+            self._start, self._stop = rank, min(rank + _FOLD_BLOCK, len(self.rows))
+            block = self._vectors[self._start : self._stop]
+            sims = block @ self._vectors[: self._stop].T
+            self._hit = sims >= SAME_ITEM_COSINE - _NOMINATE_MARGIN
+        return self.rows[:rank][self._hit[rank - self._start, :rank] & self.kept[:rank]]
+
+
+def _stacked(items: Sequence[Item]) -> tuple[dict[int, tuple[_Stack, int]], set[int]]:
+    """``(placed, scanned)``: how :func:`leader_fold` compares each row's vector.
+
+    ``placed`` maps a row to its :class:`_Stack` and rank there. ``scanned`` holds every
+    other row :func:`cosine` can compare (a tuple, another dtype): no product covers it, so
+    it is compared with every leader. A product is the dot :func:`cosine` takes, so a vector
+    that is not unit length needs no special case.
+    """
+    widths: dict[tuple[int, Hashable], list[int]] = {}
+    scanned: set[int] = set()
+    for pos, item in enumerate(items):
+        vector = item.vector
+        if vector is None or item.space is None:
+            continue  # cosine() never compares it: only its text can match
+        stackable = _np is not None and isinstance(vector, _np.ndarray)
+        if stackable and vector.ndim == 1 and vector.dtype == _np.float64:
+            widths.setdefault((len(vector), item.space), []).append(pos)
+        else:
+            scanned.add(pos)
+    placed: dict[int, tuple[_Stack, int]] = {}
+    for rows in widths.values():
+        stack = _Stack(rows, _np.stack([items[pos].vector for pos in rows]))
+        placed.update((int(pos), (stack, rank)) for rank, pos in enumerate(stack.rows))
+    return placed, scanned
+
+
 def leader_fold(items: Sequence[Item]) -> list[tuple[Item, list[Item]]]:
     """Group *items*, visited in the given order, into ``(leader, folded)`` pairs.
 
     The caller orders *items* (authority first, then newest first, for a render
     fold). Each item joins the first leader it matches, or becomes a leader.
+
+    :func:`same_item` is asked only about the leaders that can match: those with the
+    item's normalized text and those a stacked product names, in leader order. The
+    groups are the ones one :func:`leader_of` call per item over every leader gives.
     """
+    placed, scanned = _stacked(items)
     groups: list[tuple[Item, list[Item]]] = []
-    for item in items:
-        leader = leader_of(item, (g[0] for g in groups))
-        if leader is None:
-            groups.append((item, []))
+    slot: dict[int, int] = {}  # a leader's position in items -> its index in groups
+    texts: dict[str, list[int]] = {}  # normalized text -> the leaders that have it
+    scanned_leaders: list[int] = []
+    for pos, item in enumerate(items):
+        found = None
+        if not item.user_taught:
+            if pos in scanned:
+                candidates: Iterable[int] = list(slot)
+            else:
+                wanted = set(texts.get(item.normalized, ()))
+                if pos in placed:
+                    stack, rank = placed[pos]
+                    wanted.update(int(near) for near in stack.leaders_near(rank))
+                    wanted.update(scanned_leaders)
+                candidates = sorted(wanted)
+            found = next((p for p in candidates if same_item(item, items[p])), None)
+        if found is not None:
+            groups[slot[found]][1].append(item)
             continue
-        for kept, folded in groups:
-            if kept is leader:
-                folded.append(item)
-                break
+        slot[pos] = len(groups)
+        groups.append((item, []))
+        texts.setdefault(item.normalized, []).append(pos)
+        if pos in scanned:
+            scanned_leaders.append(pos)
+        elif pos in placed:
+            stack, rank = placed[pos]
+            stack.kept[rank] = True
     return groups

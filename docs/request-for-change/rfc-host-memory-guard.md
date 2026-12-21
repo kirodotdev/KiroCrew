@@ -23,8 +23,9 @@ shipped in #39289. Every code
 reference below was read at `6bd6d5b3ce` (origin/main, 2026-11-18T18:04Z),
 except §2.3, §4.1 point 4, the `fall` and shared-runtime parts of §4.2, the
 kernel kills in §4.4 and §4.7, read at `e894e08989` (origin/main, 2026-12-09),
-and §2.4 and tier 3 in §4.2, read at `3e1f710eff` (origin/main, 2026-12-10).
-Code paths without a leading directory are under `src/kiro_crew/`. Code is cited
+and §2.4 and tier 3 in §4.2, read at `3e1f710eff` (origin/main, 2026-12-10),
+and the pool in §4.1 point 3, read at `334954e14c` (origin/main, 2026-12-15) with
+the change that adds `guard_executor`. Code paths without a leading directory are under `src/kiro_crew/`. Code is cited
 by symbol and file, as `scripts/docs_lint.py` requires; each was checked by grep
 at that commit.
 
@@ -275,8 +276,9 @@ Three changes make it act before a swapless host thrashes:
    callback schedules a single-flight `pressure_reclaim()` on the cleanup
    watchdog; it does not wait for the watchdog's own tick, which can be up to
    300 s (`MAX_TICK_INTERVAL_SECS`, `session_cleanup.py`). Every `/proc`
-   walk and every signal runs on the maintenance executor, as the leftover
-   path already does (`session_cleanup_leftovers.py`, `_end`). This callback is
+   walk and every signal runs on a one-worker pool of its own
+   (`guard_executor`, `executors.py`), not on the maintenance executor, where
+   the cleanup jobs can hold every worker for minutes. This callback is
    not the `pressure_sink` #37164 removed: it writes no record and wakes nobody.
 
 4. **Watch free memory once a second, off the loop** (§2.3). A daemon
@@ -312,8 +314,18 @@ the same map `_rss_threshold_check` reads, **without** its skip of persistent
 and channel sessions: that skip protects a session from being *recycled*, and
 this pass never recycles a session. For each runtime: its descendants
 (`_iter_descendant_pids`, `acp/runtime_process_tree.py`) plus its detached
-leftovers (`find_session_leftovers`, `session_pid_rss.py`), which keep the
-runtime's session id.
+leftovers: those that keep the runtime's session id (`find_session_leftovers`,
+`session_pid_rss.py`) and, on Linux, every process in the runtime's own
+cgroup scope (`kirocrew-rt-*.scope`, or a client's `kirocrew-cl-*.scope`, and
+the cgroups below it) that its tree does not reach (`_scope_leftovers`,
+`session_memory_guard.py`). The second set is the one that holds for kiro-cli:
+its shell tool runs each command as a session of its own, so a job the command
+left running keeps that session's id, not the runtime's, but stays in the
+scope. The scope is read twice with start identities, as the session listing
+is, and nothing outside the runtime's own scope is added. A scope the gateway
+itself is in is not a runtime's own: a gateway started from an agent's shell
+sits in that agent's scope, and a runtime it spawns with no scope of its own
+inherits it, so that runtime gets no scope leftovers and no `memory.high` rule.
 
 **Never a victim**, checked on every pass:
 
@@ -332,12 +344,16 @@ runtime's session id.
 
 **Tier 1, test runners.** A sub-tree whose root is the topmost process matching
 `_work_sweep_cmdline_is_test_runner` (`session_pid_orphan_scan.py`: argv0
-`pytest`, `-m pytest`, or the xdist bootstrap). Topmost means its parent does
-not match, so a pytest run and its xdist workers are one tree, by ancestry, not
-by name. Reason for reuse: the classifier is structural (never a substring), is
-already trusted to pick kill targets in the orphan sweep, and covers the
-workload that killed the host. Node runners (`vitest`, `jest`, `mocha`) are not
-in it; they fall to tier 2 by size. Adding them to tier 1 is later tuning.
+`pytest`, `-m pytest`, or the xdist bootstrap), pytest's console script, or a
+Node runner (`node_test_runner`: argv0 `jest` or `vitest`, or `node` running a
+`jest` or `vitest` bin, `.js` or `.mjs` suffix allowed). Topmost means its parent
+does not match, so a pytest run and its xdist workers, or jest and its workers,
+are one tree, by ancestry, not by name. Reason for reuse: the classifier is
+structural (never a substring), is already trusted to pick kill targets in the
+orphan sweep, and covers the workload that killed the host. The Node shapes are
+the guard's own: the orphan sweep's classifier does not change. A detached
+runner has no shell root, so it would never reach tier 2. The log line and the
+notice name the runner (`pytest`, `jest`, `vitest`). `mocha` is not in it.
 
 **Tier 2, other tool trees.** When no tier-1 tree exists, a sub-tree rooted at a
 shell child of a session host (basename `sh`, `bash`, `zsh`, `dash`, `fish`,
@@ -377,7 +393,12 @@ nothing: on this host about 360 of them would be needed to exhaust memory.
 **Ranking.** Within a tier, by tree RSS
 (`_rss_tree_mb_for_pids`, `runtime_process_tree.py`). A tree under
 **512 MB** is never picked in any tier: stopping it frees too little to be
-worth the lost work. `shortcut: one fixed floor; make it a fraction of RAM if
+worth the lost work. On Linux, the trees of a runtime whose scope uses more
+than its own `memory.high` (`memory.current` over it, which Crew sets at 90%
+of the scope's `MemoryMax`) are chosen from first, by the same tier order,
+size and cool-down among themselves; when none of them is at the floor, every
+runtime's trees are chosen from as before. That scope holds more than Crew set it to, so it is where the
+memory went. `shortcut: one fixed floor; make it a fraction of RAM if
 small hosts show it never fires.`
 
 **On `fall`.** Free memory is falling but nothing may be low yet, so the
@@ -901,7 +922,6 @@ The fall watch, kernel kills and the watchdog hold (§2.3):
 - Creating cgroups on v1 hosts, installing `systemd-oomd` or `earlyoom`
   (doctor already advises).
 - Stopping on macOS and Windows (a later PR, §4.6).
-- Node test runners in tier 1 (later tuning, §4.2).
 - Per-child disk usage by walking trees (§5.3).
 - Any change to the idle RSS recycle, the spawn-floor admission decision, or the `create` 409.
 - A `host_pressure` record or any ledger record of host state.

@@ -526,13 +526,13 @@ async def api_slack_upload_file(request: web.Request) -> web.Response:
         # same predicate, same value, strictly earlier in this function — so the
         # leg does not re-check it. That gate is the one site for the rule; a
         # second copy here could only drift from it.
-        # The code-channel rung uploads the bytes it scanned and matched to the
-        # session's source, never the outbox path, which any session can
-        # rewrite after the check.
+        # Every rung uploads the bytes the gate scanned (the code-channel rung
+        # also matched them to the session's source), never the path, which any
+        # session can rewrite after the check.
         await slack.upload_file(
             destination.channel,
             destination.thread_ts,
-            raw if destination.workdir else str(resolved),
+            raw,
             filename,
             filename,
             initial_comment=initial_comment,

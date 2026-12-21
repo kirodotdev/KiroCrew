@@ -26,6 +26,7 @@ import { sendTurn } from '../chat-core/transport/sendTurn'
 import { slotBusySteer } from '../components/chat-input/busySend'
 import { useJevAutoSend } from './chat/useJevAutoSend'
 import { useSentCommentIds } from '../hooks/useSentCommentIds'
+import { useGatewayConnecting } from '../hooks/useConnected'
 import { useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
 import { formatArtifactCommentsMessage } from '../components/CommentOverlay'
 import { pendingSubmitComments } from '../lib/commentFilter'
@@ -127,6 +128,7 @@ export function useArtifactDetailPageCompanion({
   // false, so the batch submit is disabled (and bails) there — same gating as
   // the file viewer's "Submit All".
   const connected = useAppSelector((s) => s.dashboard.connected)
+  const gatewayConnecting = useGatewayConnecting()
   // The batch submit takes the bound session's busy decision at press time.
   const appStore = useAppStore()
   const jevAutoConsented = useJevAutoSend()
@@ -415,7 +417,7 @@ export function useArtifactDetailPageCompanion({
   }, [boundSlot, sendNav])
 
   return {
-    sendNav, slotsLoaded, boundSlot, chatCreating, connected, sessionOpBusyRef, injectedVersionRef,
+    sendNav, slotsLoaded, boundSlot, chatCreating, connected, gatewayConnecting, sessionOpBusyRef, injectedVersionRef,
     injectContextMut, createBoundSession, newCompanionChat, pendingComments, pendingCommentIds,
     submittingComments, submitCommentsToChat, openChatFull,
   }

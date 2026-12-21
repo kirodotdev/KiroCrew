@@ -258,7 +258,7 @@ def _gate_side_baseline_log_sites(
 _BASELINE_LOG_SITE_CENSUS: dict[str, int] = {
     # The model-substitution retry's warning, moved out of client_start.py with the
     # retry; same gateway process.
-    "acp/client_claude_session.py": 1,
+    "acp/client_claude_session_reissue.py": 1,
     "acp/client_lifecycle.py": 1,
     # +1: model-unavailable warning log in the rejected-model path
     "acp/client_model_selection.py": 2,
@@ -1245,6 +1245,9 @@ class TestRedactionSinkRegistry:
             # THEN redact_credentials on every string, dict keys included; the
             # Kiro Workflows routes import it rather than defining their own pair.
             "_redact_obj(",
+            # redact_exfiltration_urls_then_credentials (security/exfil.py) is
+            # redact_credentials(redact_exfiltration_urls(text)), byte for byte.
+            "redact_exfiltration_urls_then_credentials(",
         )
         for label, module, detail in security_posture._REDACTION_SINKS:
             text = (pkg / module).read_text(encoding="utf-8")

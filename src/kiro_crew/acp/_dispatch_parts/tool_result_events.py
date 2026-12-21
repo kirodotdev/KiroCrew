@@ -2,7 +2,8 @@
 
 The content-block and ``rawOutput`` text (the MCP result envelope included), the
 unrenderable-content diagnostic ``AcpClient`` shares, the output measure the crew log
-records, and the ``todo_list`` task snapshot.
+records, and the ``todo_list`` task snapshot. Also whether a ``tool_call`` is its
+call's result too (:func:`settles_on_arrival`).
 
 :mod:`kiro_crew.acp._dispatch` stays the import path and the patch surface; see
 :mod:`kiro_crew.acp._dispatch_parts`.
@@ -31,8 +32,10 @@ from kiro_crew.acp.types import (
     TODO_ID_MAX,
     TODO_TASKS_MAX,
     TODO_TEXT_MAX,
+    UPDATE_TOOL_CALL,
     AcpEvent,
 )
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SETTLED_TOOL_CALL
 from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP
 from kiro_crew.metrics.tool_calls import record_tool_call_finished
 from kiro_crew.security.credential_sources import tool_output_fingerprints
@@ -104,6 +107,56 @@ def _image_only_envelope(payload: Any) -> bool:
         and bool(blocks)
         and all(isinstance(b, dict) and b.get("type") == "image" for b in blocks)
     )
+
+
+#: Stands in for an image's base64 in a serialised tool result. The output is the
+#: Output tab's and the transcript row's text; the image itself is the model's.
+IMAGE_DATA_OMITTED = "[image data omitted]"
+
+
+def _envelope_without_image_data(payload: dict[str, Any]) -> dict[str, Any]:
+    """A copy of one result object with its own image fields' base64 replaced.
+
+    The fields are an MCP ``content`` list's ``{"type": "image", "data": ...}``
+    blocks and KAS's flat ``imageBase64Urls`` list of strings.
+    """
+    out = dict(payload)
+    blocks = payload.get("content")
+    if isinstance(blocks, list):
+        out["content"] = [
+            (
+                {**block, "data": IMAGE_DATA_OMITTED}
+                if isinstance(block, dict) and block.get("type") == "image" and "data" in block
+                else block
+            )
+            for block in blocks
+        ]
+    urls = payload.get("imageBase64Urls")
+    if isinstance(urls, list):
+        out["imageBase64Urls"] = [IMAGE_DATA_OMITTED if isinstance(u, str) else u for u in urls]
+    return out
+
+
+def _without_image_data(payload: Any) -> Any:
+    """*payload* with the base64 of the image fields a tool result carries replaced.
+
+    For the serialising fallbacks of both tool-result parsers, which dump an object
+    they do not otherwise read. The fields are those of
+    :func:`_envelope_without_image_data`, on the object itself (kiro-cli's
+    ``rawOutput.items[].Json`` MCP result and the ``json`` item of its session JSONL,
+    KAS's flat ``rawOutput``) and on its
+    ``result`` object (codex's MCP result); each value becomes
+    :data:`IMAGE_DATA_OMITTED`. Shallow on purpose: those are the two levels the
+    recorded shapes put an image at, and a fixed depth cannot recurse into a frame
+    the backend nests without bound. Anything that is not a dict is returned as is.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    out = _envelope_without_image_data(payload)
+    result = payload.get("result")
+    if isinstance(result, dict):
+        out["result"] = _envelope_without_image_data(result)
+    return out
 
 
 # ACP tool-call ``content`` entry types this parser understands: ``content``
@@ -340,7 +393,21 @@ def _measure_tool_output(redacted: str) -> tuple[str, int]:
     return hashlib.sha256(raw).hexdigest(), len(raw)
 
 
-def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> AcpEvent | None:
+def settles_on_arrival(update: dict[str, Any], backend: str) -> bool:
+    """Whether *update* is a ``tool_call`` that is also its call's result: *backend*
+    is in ``ACP_BACKENDS_SETTLED_TOOL_CALL`` and the frame carries a terminal status."""
+    status = update.get("status")
+    return (
+        update.get("sessionUpdate") == UPDATE_TOOL_CALL
+        and backend in ACP_BACKENDS_SETTLED_TOOL_CALL
+        and isinstance(status, str)
+        and status in TERMINAL_TOOL_STATUSES
+    )
+
+
+def _build_tool_result_event(
+    update: dict[str, Any], cache_scope: str = "", *, duration_known: bool = True
+) -> AcpEvent | None:
     """Build an ``EVENT_TOOL_RESULT`` from output or a terminal tool status.
 
     Three output shapes: ``content[].content.text`` blocks (stream mid-turn),
@@ -354,6 +421,8 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
 
     ``cache_scope`` is the emitting session's origin scope, forwarded only so the
     duration histogram closes the same registry entry its start opened.
+    ``duration_known`` is False for a ``tool_call`` that is the call's start and
+    its result at once: the call is closed with no duration sample.
     """
     tool_use_id = update.get("toolCallId", "")
     if not tool_use_id:
@@ -361,7 +430,9 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
     # A terminal status is useful even when output parsing finds no text: it
     # closes the observed round-trip without claiming a result body. A
     # non-terminal status leaves the clock running for the real completion.
-    record_tool_call_finished(tool_use_id, status=update.get("status"), scope=cache_scope)
+    record_tool_call_finished(
+        tool_use_id, status=update.get("status"), scope=cache_scope, duration_known=duration_known
+    )
     # Parts are collected RAW and redaction runs once over their JOIN, before
     # the single 8000-char bound. Both orderings matter: bounding first can
     # split a credential at a cut into fragments no redaction regex matches,
@@ -400,7 +471,9 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
                             if _mcp_text is not None:
                                 output_parts.append(_mcp_text)
                             elif not _image_only_envelope(j):
-                                output_parts.append(_dumps_degraded(j, default=str))
+                                output_parts.append(
+                                    _dumps_degraded(_without_image_data(j), default=str)
+                                )
             # Path 3: an object that is not that envelope at all. ``rawOutput``
             # is unstructured passthrough, so ``items[]`` is ONE producer's
             # private wrapper rather than a contract, and an object Crew does
@@ -429,8 +502,11 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
                 if mcp_text is not None:
                     output_parts.append(mcp_text)
                 elif not _image_only_envelope(mcp_result):
-                    output_parts.append(_dumps_degraded(raw_output, default=str))
-    tool_status = str(update.get("status") or "")
+                    output_parts.append(
+                        _dumps_degraded(_without_image_data(raw_output), default=str)
+                    )
+    status = update.get("status")
+    tool_status = status if isinstance(status, str) else ""
     # KAS names an app on the terminal update; only a completed call renders one.
     mcp_app = kas_mcp_apps.parse_mcp_app(update) if tool_status == "completed" else None
     raw_input = update.get("rawInput") if mcp_app is not None else None
@@ -488,8 +564,8 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
         # Only a result the redactor changed can hold a credential worth a
         # fingerprint, so an ordinary result pays nothing extra.
         tool_output_credentials=tool_output_fingerprints(joined) if _redacted != joined else (),
-        tool_final=update.get("status") == "completed",
-        tool_status=str(update.get("status") or ""),
+        tool_final=tool_status == "completed",
+        tool_status=tool_status,
         mcp_app=mcp_app,
         mcp_app_input=mcp_app_input,
     )

@@ -18,8 +18,9 @@ Nothing in Kiro Crew can replace a harness's message list -- no backend offers a
 set-messages call, and ``/compact`` summarizes inside the harness process. The one
 place a keep-list COULD land is the transcript Crew re-injects after a recycle
 (``context.build_session_replay``), and today that replay admits ``user`` /
-``assistant`` / ``inject`` rows only (``context.RECALL_ROLES``): every tool call
-and every tool result is already dropped. So a live keep-list would only ever
+``assistant`` / ``inject`` rows and the sub-agent reports and wakes that opened a
+turn only (``context_assembly.replay.REPLAY_ROLES``): every tool call and every
+tool result is already dropped. So a live keep-list would only ever
 DISPLACE text inside the same 80 000-character budget, and whether that trade is
 worth making is a question about data nobody has yet. This point produces that
 data and changes no byte of the replay.
@@ -69,8 +70,8 @@ The whole slot transcript, at the fitting stage below: user and assistant text,
 every tool-call input redacted and clipped, and every tool RESULT replaced by
 ``ok, N chars (omitted)`` -- results are never sent, only their sizes. That is a
 category neither of the keystone's existing scopes covers: ``tool_args`` was
-reviewed as the arguments of the one call about to run, not as everything the
-session has run, in a request one to two orders of magnitude larger. So this point
+reviewed as one tool-call argument, not as everything the session has run, in a
+request one to two orders of magnitude larger. So this point
 needs a THIRD scope, ``consent.STATE_KEY_COMPACTION``, which absent reads as NOT
 consented (``gate.POINTS_NEEDING_COMPACTION``, refused by
 ``gate._scope_consented``). An install that consented before this scope existed --
@@ -121,6 +122,7 @@ from typing import Any, Mapping, Sequence
 from kiro_crew import decisions as core
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.points import as_text
+from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -444,18 +446,17 @@ def replay_roles() -> frozenset[str]:
     role set ``context.build_session_replay`` admits. It is the role filter ONLY --
     that function also applies per-role row quotas and a character budget, which is
     why the arm built from this is named ``chars_today_eligible``. Function-local
-    because ``context`` is the whole prompt builder and this module is reached from
-    the compaction path; a failed import falls back to the three roles that
-    definition has always held, which keeps the comparison available rather than
-    losing the row.
+    because this module is reached from the compaction path; a failed import falls
+    back to the roles that definition holds, which keeps the comparison available
+    rather than losing the row.
     """
     try:
-        from kiro_crew.context import RECALL_ROLES
+        from kiro_crew.context_assembly.replay import REPLAY_ROLES
 
-        return frozenset(RECALL_ROLES)
+        return frozenset(REPLAY_ROLES)
     except Exception:
         logger.debug("compaction.keep: replay roles unreadable; using the shipped set")
-        return frozenset({"user", "assistant", "inject"})
+        return frozenset({"user", "assistant", "inject", "subagent", "nudge"})
 
 
 @dataclass(slots=True)
@@ -999,7 +1000,7 @@ async def score_compaction(
         # are refusals in the overwhelming majority of installs, so the CHEAP one
         # goes first: an unconsented machine must not read a megabyte of transcript
         # to find out it is not sending anything.
-        if not await asyncio.to_thread(core.is_enabled, POINT, session_key=session_key):
+        if not await off_loop(core.is_enabled, POINT, session_key=session_key):
             return None
         return await asyncio.wait_for(
             _run(
@@ -1035,16 +1036,16 @@ async def _run(
     session_key: str, *, turn_id: str, started: float, attempt: int = 0, before: str = ""
 ) -> dict[str, Any] | None:
     """Read, fit, ask and record. Bounded by the caller's one wait."""
-    rows = await asyncio.to_thread(read_rows, session_key, before)
+    rows = await off_loop(read_rows, session_key, before)
     if not rows:
         return None
-    transcript = await asyncio.to_thread(build_transcript, rows)
+    transcript = await off_loop(build_transcript, rows)
     if not transcript.calls:
         # Nothing to keep and nothing to drop: a conversation with no tool calls is
         # one this point has no observation about, and a row saying "0 of 0" would
         # be furniture in the log rather than a measurement.
         return None
-    fitted = await asyncio.to_thread(fit_state, transcript)
+    fitted = await off_loop(fit_state, transcript)
     if fitted is None:
         await _record(
             session_key,
@@ -1163,10 +1164,9 @@ async def _record(
 ) -> dict[str, Any] | None:
     """Write one row and return it, or ``None`` when it did not land. Never raises.
 
-    OFF THE LOOP and bounded, the shape ``gate._write`` and
-    ``tool_risk._record_outcome`` already use for the same write on the same loop:
-    this coroutine runs on the gateway's event loop, so a synchronous append would
-    put a lock wait and a filesystem write there.
+    OFF THE LOOP and bounded, the shape ``gate._write`` already uses for the same
+    write on the same loop: this coroutine runs on the gateway's event loop, so a
+    synchronous append would put a lock wait and a filesystem write there.
     """
     try:
         row = _log.build_row(
@@ -1176,7 +1176,7 @@ async def _record(
             error=error,
             extra=extra,
         )
-        written = await asyncio.wait_for(asyncio.to_thread(_log.append, row), LOG_BUDGET_SECS)
+        written = await asyncio.wait_for(off_loop(_log.append, row), LOG_BUDGET_SECS)
     except asyncio.TimeoutError:
         # The worker thread is NOT cancellable, so the append may still land --
         # acceptable for a write that cannot corrupt a line. What this arm refuses

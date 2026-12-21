@@ -67,7 +67,10 @@ from kiro_crew.mcp_gateway.session_servers import (
 )
 from kiro_crew.testing.wait import await_until, finished
 
-pytestmark = pytest.mark.xdist_group("mcp_gateway")
+pytestmark = [
+    pytest.mark.xdist_group("mcp_gateway"),
+    pytest.mark.usefixtures("keep_interpreter_signals"),
+]
 
 # The constants, frame helpers and autouse reset shared with the sibling modules, bound
 # here by name (pytest registers the fixture for this module's tests).
@@ -593,7 +596,8 @@ async def test_the_token_never_reaches_the_prewarm_file(
 ) -> None:
     """Prewarming PERSISTS whole register payloads so the hottest PoolKeys can be
     respawned at startup. It only ever needs the pool dimensions, and a token on
-    disk outlives the session it names."""
+    disk outlives the session it names. The register asks for the pool: only a
+    pooled connection is recorded."""
     hot = prewarm_mod.HotKeyStore(tmp_path / "hot_keys.json")
     backend, sel = _patch_env(monkeypatch)
 
@@ -603,7 +607,9 @@ async def test_the_token_never_reaches_the_prewarm_file(
     pool = _FakePool()
     setattr(pool, "get", _get)
     reader = _QueueReader()
-    reader.feed(_register_with_token(PARENT_KEY, TOKEN_A, stub_uuid="stub-parent"))
+    reader.feed(
+        {**_register_with_token(PARENT_KEY, TOKEN_A, stub_uuid="stub-parent"), "poolable": True}
+    )
     reader.feed(_CALL)
     task = asyncio.create_task(
         finished(

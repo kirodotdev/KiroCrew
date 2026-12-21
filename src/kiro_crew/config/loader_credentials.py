@@ -71,6 +71,10 @@ CRED_BITBUCKET_EMAIL = "BITBUCKET_EMAIL"
 
 CRED_BITBUCKET_API_TOKEN = "BITBUCKET_API_TOKEN"
 
+# A Bitbucket Cloud workspace or repository access token, sent as Bearer. It is
+# not tied to a person, so it needs no BITBUCKET_EMAIL and wins over that pair.
+CRED_BITBUCKET_ACCESS_TOKEN = "BITBUCKET_ACCESS_TOKEN"
+
 MANAGED_VAULT_FIXED_CONSUMERS = {
     CRED_JIRA_API_TOKEN: "jira_api_token",
     CRED_WAKATIME_API_KEY: "wakatime_api_key",
@@ -102,6 +106,7 @@ CREDENTIAL_KEYS = (
     CRED_AZURE_DEVOPS_EXT_PAT,
     CRED_BITBUCKET_EMAIL,
     CRED_BITBUCKET_API_TOKEN,
+    CRED_BITBUCKET_ACCESS_TOKEN,
     CRED_KIRO_API_KEY,
 )
 

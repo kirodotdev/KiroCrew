@@ -347,12 +347,16 @@ class _FakeRuntime:
             "error": "",
         }
         self.installed: set[str] = set()
+        self.downloaded: set[str] = set()
 
     def status(self):
         return dict(self.state)
 
     def installed_ids(self):
         return sorted(self.installed)
+
+    def downloaded_ids(self):
+        return sorted(self.installed | self.downloaded)
 
     def activate(self, m, port):
         self.calls.append(("activate", m.id, port))
@@ -442,6 +446,31 @@ class TestProviderRouteGet:
         }
         assert payload["runtime"]["state"] == "downloading"
         assert payload["runtime"]["bytes_done"] == 5
+
+    @pytest.mark.asyncio
+    async def test_reports_weights_whose_environment_never_built_as_downloaded(
+        self, audit, runtime
+    ):
+        from kiro_crew.dashboard.handlers.decisions import api_decisions_provider_get
+
+        runtime.downloaded = {"laya"}
+        payload = json.loads((await api_decisions_provider_get(_request())).text)
+        laya = {p["id"]: p for p in payload["presets"]}["laya"]
+        assert (laya["installed"], laya["downloaded"]) == (False, True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "glibc, reported",
+        [((2, 26), {"found": "2.26", "required": "2.28"}), ((2, 28), None), (None, None)],
+    )
+    async def test_reports_a_glibc_too_old_for_the_presets(
+        self, audit, monkeypatch, glibc, reported
+    ):
+        from kiro_crew.dashboard.handlers.decisions import api_decisions_provider_get
+
+        monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: glibc)
+        payload = json.loads((await api_decisions_provider_get(_request())).text)
+        assert payload["host_glibc"] == reported
 
 
 class TestLocalModelStatus:
@@ -604,6 +633,40 @@ class TestProviderRoutePut:
         resp = await mod.api_decisions_provider_put(_request(body={"preset": "laya"}))
         assert resp.status == 500
         assert runtime.calls == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("leaf", ["endpoint", "model"])
+    async def test_a_provider_key_config_local_json_sets_refuses_and_starts_nothing(
+        self, audit, config_file, keystone, not_denied, runtime, leaf
+    ):
+        """The overlay merges over config.json, so the pick would not take effect: 409,
+        config.json untouched, and no local model started that nothing would use."""
+        from kiro_crew.config.loader import config_dir
+        from kiro_crew.dashboard.handlers.decisions import api_decisions_provider_put
+
+        hosted = {"endpoint": DEFAULT_ENDPOINT, "model": DEFAULT_MODEL}
+        local = json.dumps({"decisions": {"provider": {leaf: hosted[leaf]}}})
+        (config_dir() / "config.local.json").write_text(local, encoding="utf-8")
+        resp = await api_decisions_provider_put(_request(body={"preset": "laya"}))
+        assert resp.status == 409
+        assert json.loads(resp.text)["code"] == "config_overlay_owned"
+        assert config_file[1]() == {}
+        assert runtime.calls == []
+        assert audit[-1]["outcome"] == "denied"
+
+    @pytest.mark.asyncio
+    async def test_no_model_is_not_refused_when_config_local_json_sets_only_the_model(
+        self, audit, config_file, keystone, not_denied, runtime
+    ):
+        """The "none" pick uses no model, so a model the overlay sets cannot stop it."""
+        from kiro_crew.config.loader import config_dir
+        from kiro_crew.dashboard.handlers.decisions import api_decisions_provider_put
+
+        local = json.dumps({"decisions": {"provider": {"model": DEFAULT_MODEL}}})
+        (config_dir() / "config.local.json").write_text(local, encoding="utf-8")
+        resp = await api_decisions_provider_put(_request(body={"preset": "none"}))
+        assert resp.status == 200
+        assert config_file[1]()["endpoint"] == local_models.ENDPOINT_NONE
 
     @pytest.mark.asyncio
     async def test_a_pending_config_json_is_audited_and_hands_the_refusal_on(

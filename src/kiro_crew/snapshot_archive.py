@@ -26,6 +26,7 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Callable
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.memory_graph_files import is_graph_layout_file
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.snapshot_components import (
@@ -74,6 +75,54 @@ def _safe_name(value: object, default: str = "unknown", limit: int = 300) -> str
     return cleaned
 
 
+#: Characters Win32 refuses in a file name. On NTFS ``a:b`` is also a stream of the file
+#: ``a``, so its bytes would land where no directory listing shows them.
+_WINDOWS_UNWRITABLE_CHARS = frozenset('<>:"|?*') | frozenset(map(chr, range(32)))
+
+
+def _ntfs_case_key(name: str) -> str:
+    """*name* as NTFS matches names: each UTF-16 unit replaced by the capital NTFS gives it.
+
+    That is the letter's one-letter upper (or title) case where both lower to the same
+    letter. NTFS leaves alone ``ß`` (whose capital is ``SS``) and the dotless ``ı``, long
+    ``ſ`` and final ``ς`` (whose capitals are ``I``, ``S`` and ``Σ``), so it keeps
+    ``Maße.md`` and ``Masse.md``, or ``dış.md`` and ``diş.md``, apart. A character beyond
+    the BMP is two units NTFS leaves as they are, and so is the Kelvin sign (U+212A), already
+    a capital. Case pairs newer than the NTFS table (Georgian, Cherokee) join here too, which
+    only refuses more.
+    """
+    key = []
+    for ch in name:
+        capital = next((up for up in (ch.upper(), ch.title()) if len(up) == 1), ch)
+        if ch > "\uffff" or capital.lower() != ch.lower():
+            capital = ch
+        key.append(capital)
+    return "".join(key)
+
+
+def _windows_cannot_write(
+    parts: tuple[str, ...], is_file: bool, files_seen: dict[str, str]
+) -> bool:
+    """True when Windows would not write the member *parts* under its own name.
+
+    A part holding a character Win32 refuses, ending in a dot or a space (Windows drops
+    it) or naming a device; or a file whose path differs from an earlier one only in
+    case, which NTFS writes over that same file. *files_seen* maps each file path's
+    `_ntfs_case_key` to its first spelling.
+    """
+    for part in parts:
+        if (
+            any(ch in _WINDOWS_UNWRITABLE_CHARS for ch in part)
+            or part[-1] in ". "
+            or part.split(".", 1)[0].rstrip(" ").casefold() in WINDOWS_DEVICE_STEMS
+        ):
+            return True
+    if not is_file:
+        return False
+    spelled = "/".join(parts)
+    return files_seen.setdefault(_ntfs_case_key(spelled), spelled) != spelled
+
+
 def _rejection_recording_filter(
     rejected: list[str],
     rejected_named: list[str] | None = None,
@@ -95,12 +144,24 @@ def _rejection_recording_filter(
     A drop under a top-level ``workspace-<name>/`` goes to *rejected_named* instead: that
     tree is replaced only when the manifest declares ``named-workspaces``, which extraction
     cannot know yet, so the caller decides once it has read the manifest.
+
+    On Windows an entry Windows would not write under its own name
+    (`_windows_cannot_write`) is dropped and goes to *rejected* wherever it sits: written,
+    it would come back empty, renamed or over another file.
     """
     cleared_trees = _tree_roots_replace_clears()
     cleared_folded = {t.casefold() for t in cleared_trees}
+    files_seen: dict[str, str] = {}
 
     def _f(info: tarfile.TarInfo, dest: str = "") -> tarfile.TarInfo | None:
         kept = _data_filter(info, dest)
+        if kept is not None and platform_compat.IS_WINDOWS:
+            parts = PureWindowsPath(info.name).parts
+            if _windows_cannot_write(parts, info.isreg(), files_seen):
+                name = _safe_name(info.name)
+                print(f"⚠️  Rejecting a name Windows cannot write as given: {name}")
+                rejected.append(name)
+                return None
         if kept is None and not _never_ships(info.name):
             # Entries are `<bundle-root>/<tree>/...`; the tree is what decides. Split the
             # way extraction will write it: Windows honours `\` as a separator too, so a

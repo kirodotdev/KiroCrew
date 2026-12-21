@@ -33,6 +33,7 @@ import { uniqueNotificationTs } from './notificationTs'
 import { CHANNEL_CHALLENGE_ORIGIN, takeChallengeSend } from '../../../utils/channelChallengeSend'
 import { PREFILL_STORAGE_KEY } from '../../../utils/navIntent'
 import { isComposerSendHeld } from '../../../utils/composerSendHolds'
+import { passExternalPrefillReview } from '../../../utils/externalPrefill'
 import type { ComposerHandle } from '../../../chat-core/composer/Composer'
 import { loadDrafts, markDraftApplied, mergeRecoveredDraft, setDraft, takeDraftApplied } from '../../../utils/chatDrafts'
 import { setFileDraft } from '../../../utils/chatFileDrafts'
@@ -366,6 +367,12 @@ export function useComposerSend({
       composerRef.current?.voice()?.disarmForSend()
       return false
     }
+    // Text an external link put in the composer goes out only through the review dialog.
+    // The held send is never isolated, so it carries no `launchOrigin` (read only on an isolated send).
+    if (!isolated && !optionText && !passExternalPrefillReview([activeSendSlot, composerSendSlot], () => send(optionText, targetSlot, steerNow, false, sendNow, onUndelivered, reportConfirmed, ownFiles), inputRef.current)) {
+      composerRef.current?.voice()?.disarmForSend()
+      return false
+    }
     const raw = (isolated ? optionText ?? '' : optionText || inputRef.current).trim()
     // App launches own only their explicit text, not the composer's staged data.
     const widgetOrigin = !isolated && !!widgetPrefillRef.current && raw.includes(widgetPrefillRef.current)
@@ -666,7 +673,7 @@ export function useComposerSend({
         // A project picked on the fresh composer is applied right after the
         // create below, so the server must not make a session folder for it.
         // An isolated send is an app's chat launch, and a forceNew send with
-        // optionText is a page's auto-send launch (Dev Fleet, Prompts
+        // optionText is a page's auto-send launch (Prompts
         // via ?autoSend=1&newSession=1). Neither is the person's own first
         // message, so neither asks for their default sidebar folder.
         const launched = isolated || (forceNew && optionText !== undefined)
@@ -684,8 +691,8 @@ export function useComposerSend({
         // Recover the payload WITHOUT clobbering anything newer. Two traps make a
         // plain assignment lossy here:
         //  - The composer is only cleared above when `!optionText`, and the
-        //    reachable forceNew path IS the optionText path (Dev Fleet / Prompts
-        //    navigate to ?autoSend=1&newSession=1), so the composer still
+        //    reachable forceNew path IS the optionText path (Prompts
+        //    navigates to ?autoSend=1&newSession=1), so the composer still
         //    holds the user's own draft — overwriting it would destroy exactly the
         //    kind of text this guard exists to protect.
         //  - The create is awaited, so meanwhile the user may have typed, attached

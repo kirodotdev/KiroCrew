@@ -453,6 +453,20 @@ def _cgroup_scope_epoch() -> int:
     return _CGROUP_SCOPE_EPOCH
 
 
+def expire_cgroup_scope_probe() -> None:
+    """Make the next :func:`_probe_cgroup_scope` read the host again.
+
+    For a caller that knows the user manager just exited
+    (``acp.user_manager_exit.settle``): its socket files can outlive it for a moment,
+    and no stat tells them from live ones, so the cached answer would last until the
+    TTL. The answer is kept, so the next probe still compares against it and logs
+    the flip.
+    """
+    global _CGROUP_SCOPE_PROBE_AT
+    with _CGROUP_SCOPE_PROBE_LOCK:
+        _CGROUP_SCOPE_PROBE_AT = float("-inf")
+
+
 def _log_cgroup_scope_transition(result: tuple[bool, str]) -> None:
     """Report a mid-run flip of scope availability, once per flip.
 
@@ -497,17 +511,20 @@ def _compute_cgroup_scope_probe() -> tuple[bool, str]:
     # stays set after logind removed the directory it names.
     if not os.environ.get("XDG_RUNTIME_DIR"):
         return (False, "no XDG_RUNTIME_DIR (no systemd user session)")
-    bus_ok, bus_reason = _user_bus_reachable()
-    if not bus_ok:
-        return (False, bus_reason)
     # Pure cgroup v2 unified hierarchy.
     try:
-        with open("/proc/self/cgroup", encoding="utf-8") as fh:
+        # Bytes: the kernel prints a group's path raw, and a line ends only at LF.
+        with open("/proc/self/cgroup", "rb") as fh:
             # v2 is a single line beginning "0::".
-            if not any(line.startswith("0::") for line in fh):
+            if not any(line.startswith(b"0::") for line in fh):
                 return (False, "not a cgroup v2 unified hierarchy")
     except OSError as exc:
         return (False, f"cannot read /proc/self/cgroup: {exc}")
+    # After the v2 check: this reason carries the linger remedy, which cannot
+    # help a cgroup v1 host.
+    bus_ok, bus_reason = _user_bus_reachable()
+    if not bus_ok:
+        return (False, bus_reason)
     # The pids + memory controllers must be delegated to our user slice, else
     # systemd-run --scope can set the knobs but the kernel won't enforce them.
     try:

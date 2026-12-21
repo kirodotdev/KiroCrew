@@ -9,6 +9,8 @@ import { act, fireEvent, waitFor, within } from '@testing-library/react'
 const mcpServers = vi.fn()
 const mcpProbe = vi.fn()
 const mcpCustomAdd = vi.fn()
+const mcpCustomGet = vi.fn()
+const mcpCustomUpdate = vi.fn()
 const connectionsMint = vi.fn()
 const connectionsMintState = vi.fn()
 const connectionsStatus = vi.fn()
@@ -28,6 +30,8 @@ vi.mock('../api/client', () => ({
     mcpServers: (...a: unknown[]) => mcpServers(...a),
     mcpProbe: (...a: unknown[]) => mcpProbe(...a),
     mcpCustomAdd: (...a: unknown[]) => mcpCustomAdd(...a),
+    mcpCustomGet: (...a: unknown[]) => mcpCustomGet(...a),
+    mcpCustomUpdate: (...a: unknown[]) => mcpCustomUpdate(...a),
     connectionsMint: (...a: unknown[]) => connectionsMint(...a),
     connectionsMintState: (...a: unknown[]) => connectionsMintState(...a),
     connectionsPremint: () => Promise.resolve({ ok: true, preminting: [] }),
@@ -51,10 +55,14 @@ beforeEach(() => {
   mcpServers.mockReset().mockResolvedValue([])
   mcpProbe.mockReset().mockResolvedValue([])
   mcpCustomAdd.mockReset().mockResolvedValue({ ok: true, added: [], enabled: true })
+  mcpCustomGet.mockReset().mockResolvedValue({ name: 'notion', spec: {}, enabled: true })
+  mcpCustomUpdate.mockReset().mockResolvedValue({ ok: true, name: 'notion' })
   connectionsMint.mockReset().mockResolvedValue({ ok: true, slug: 'notion', state: 'minting', token: 'tok1' })
   connectionsMintState.mockReset().mockResolvedValue({ slug: 'notion', state: 'minting', token: 'tok1' })
   connectionsStatus.mockReset().mockResolvedValue({ schema_version: 1, connections: [] })
 })
+
+const NOT_SAVED = 'Nothing was connected: MCP sign-ins are not saved. Chats ask you to sign in when they need it.'
 
 describe('a Connect this tab did not start', () => {
   it('shows why it failed after a reload during the mint', async () => {
@@ -87,6 +95,74 @@ describe('a Connect this tab did not start', () => {
       )
     })
     expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
+  })
+
+  it('names the busy callback port after a reload during the mint', async () => {
+    mcpServers.mockResolvedValue([server({ status: 'needs_auth' })])
+    connectionsStatus.mockResolvedValue({
+      schema_version: 1,
+      connections: [{ slug: 'notion', status: 'awaiting_consent', grantPresent: false }],
+    })
+    connectionsMintState.mockResolvedValue({
+      slug: 'notion', state: 'waiting', token: 'tok1', oauth_url: 'https://example.com/approve',
+    })
+    const { queryClient } = mount()
+    await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
+
+    connectionsMintState.mockResolvedValue({
+      slug: 'notion', state: 'failed', reason: 'crew_oauth_callback_port_busy', port: 48101, token: 'tok1',
+    })
+    connectionsStatus.mockResolvedValue({
+      schema_version: 1,
+      connections: [{
+        slug: 'notion', status: 'not_connected', grantPresent: false,
+        mintFailure: 'crew_oauth_callback_port_busy', mintFailurePort: 48101,
+      }],
+    })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['connections-status'] }))
+
+    await waitFor(() => {
+      expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
+        'Action failed: Sign-in could not open local port 48101. Another program is using it, or Windows has reserved it. Close that program, or on Windows check the reserved ranges with netsh interface ipv4 show excludedportrange protocol=tcp (and ipv6). Then connect again.',
+      )
+    })
+  })
+
+  async function grantAfterReload(row: object, mintRow: object) {
+    mcpServers.mockResolvedValue([server({ status: 'needs_auth' })])
+    connectionsStatus.mockResolvedValue({
+      schema_version: 1,
+      connections: [{ slug: 'notion', status: 'awaiting_consent', grantPresent: false }],
+    })
+    connectionsMintState.mockResolvedValue({
+      slug: 'notion', state: 'waiting', token: 'tok1', oauth_url: 'https://example.com/approve',
+    })
+    const { queryClient } = mount()
+    await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
+
+    connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'granted', token: 'tok1', ...mintRow })
+    connectionsStatus.mockResolvedValue({
+      schema_version: 1,
+      connections: [{ slug: 'notion', ...row }],
+    })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['connections-status'] }))
+  }
+
+  it('says a sign-in was not saved after a reload during the mint', async () => {
+    await grantAfterReload(
+      { status: 'not_connected', grantPresent: false, mintNotSaved: true },
+      { not_saved: true },
+    )
+
+    await waitFor(() => expect(within(card('notion')).getByRole('alert')).toHaveTextContent(NOT_SAVED))
+    expect(within(card('notion')).getByRole('alert')).not.toHaveTextContent('Action failed')
+  })
+
+  it('says nothing for a saved sign-in after a reload during the mint', async () => {
+    await grantAfterReload({ status: 'connected', grantPresent: true, mintGranted: true }, {})
+
+    await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'connected'))
+    expect(within(card('notion')).queryByText(NOT_SAVED)).toBeNull()
   })
 
   it('fences the grant files a failed check left on disk after a reload', async () => {
@@ -344,6 +420,52 @@ describe("a failed check's fence", () => {
 
     expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
     expect(within(card('notion')).getByRole('alert')).toHaveTextContent(UNPROVEN_LINE)
+  })
+
+  it('holds when a later sign-in of this tab was not saved', async () => {
+    // Grant files on disk and a needs_auth probe: the pair that otherwise folds to Connected.
+    let installed = false
+    const installedList = () => (installed ? [server({ status: 'needs_auth' })] : [])
+    mcpCustomAdd.mockImplementation(async () => {
+      installed = true
+      return { ok: true, added: ['notion'], enabled: true }
+    })
+    mcpServers.mockImplementation(async () => installedList())
+    mcpProbe.mockImplementation(async () => installedList())
+    connectionsStatus.mockResolvedValue({
+      schema_version: 1,
+      connections: [{ slug: 'notion', status: 'connected', grantPresent: true }],
+    })
+    connectionsMintState.mockResolvedValue({
+      slug: 'notion', state: 'failed', reason: 'mint_grant_unproven', token: 'tok1',
+    })
+    const { queryClient } = mount()
+    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await waitFor(() => expect(within(card('notion')).getByRole('alert')).toHaveTextContent(UNPROVEN_LINE))
+    expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
+
+    // Let the first attempt's mint row leave the cache on its 0 ms gc timer first.
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+    connectionsMint.mockResolvedValue({ ok: true, slug: 'notion', state: 'minting', token: 'tok2' })
+    connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'granted', token: 'tok2', not_saved: true })
+    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Connect' }))
+    // The verdict arrives on a 2 s mint poll.
+    await waitFor(() => expect(within(card('notion')).getByRole('alert')).toHaveTextContent(NOT_SAVED), { timeout: 8000 })
+    expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
+
+    // A later read reports that sign-in too; the Linear card shows the page drew it.
+    connectionsStatus.mockResolvedValue({
+      schema_version: 1,
+      connections: [
+        { slug: 'notion', status: 'connected', grantPresent: true, mintNotSaved: true },
+        { slug: 'linear', status: 'not_connected', grantPresent: false, needsClientConfig: true },
+      ],
+    })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['connections-status'] }))
+    await waitFor(() => expect(card('linear')).toHaveAttribute('data-state', 'needs-configuration'))
+
+    expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
+    expect(within(card('notion')).getByRole('alert')).toHaveTextContent(NOT_SAVED)
   })
 
   it('keeps the fence on a granted answer read before the failed check', async () => {

@@ -21,6 +21,7 @@ from acp_runtime_helpers import (
     _stop_reader,
 )
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import session_handle_dispatch, session_handle_lifecycle
 from kiro_crew.acp.runtime import AcpSessionHandle
 from kiro_crew.acp.types import METHOD_SESSION_UPDATE
@@ -410,6 +411,7 @@ async def test_tool_stall_cancels_session_not_runtime(monkeypatch):
     # on the virtual clock without any real sleep.
     clock = ManualClock()
     clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
     class _SilentQueue:
         def __init__(self) -> None:
@@ -476,6 +478,7 @@ async def test_tool_stall_recovery_completes_even_if_cancel_fails(monkeypatch):
 
     clock = ManualClock()
     clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     clock.install(monkeypatch, session_handle_lifecycle)  # the grace wait's clock
 
     class _SilentQueue:

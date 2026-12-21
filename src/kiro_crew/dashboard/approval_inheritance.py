@@ -76,7 +76,12 @@ def inherit_posture(child: Any, creator: Any) -> None:
     child._trust = trust_carries(creator)
     child._trust_owner_set = False
     child._trust_card_scoped = False
-    child._trust_reads = bool(getattr(creator, "_trust_reads", False))
+    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+
+    # A Bot's job turn asks nobody, so its Trust reads reaches no session it starts.
+    child._trust_reads = bool(getattr(creator, "_trust_reads", False)) and not (
+        running_asks_nobody(creator)
+    )
     child._posture_inherited = True
 
 

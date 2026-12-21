@@ -101,6 +101,15 @@ describe('CrewReplyStatus', () => {
     expect(line).toHaveTextContent('1 running')
   })
 
+  it('counts an interrupted worker whose ledger item stalled once, as stalled', async () => {
+    list.workers = [worker('w1', 'working', 'running'), worker('w3', 'interrupted')]
+    renderReplies({ slot: { crew_work: { open: 1, person: 0, conductor_looping: false, items: [{ item_id: 'it-1', worker: 'w3', stale_at_ms: 1 }] } as never } })
+    const line = await screen.findByTestId('crew-reply-status')
+    await waitFor(() => expect(line).toHaveTextContent('1 stalled'))
+    // The row counts an interrupted worker as waiting: shown as stalled, it is not also "waiting".
+    expect(line).not.toHaveTextContent('waiting')
+  })
+
   it('goes away when no worker needs you, runs or waits', async () => {
     list.workers = [worker('w1', 'done')]
     const { qc } = renderReplies()

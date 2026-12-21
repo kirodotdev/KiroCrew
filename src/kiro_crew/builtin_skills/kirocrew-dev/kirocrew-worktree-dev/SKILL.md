@@ -121,7 +121,7 @@ cd ..
   names, then compare each against main. A ratchet failing on feature branches
   may be a true positive. Check Windows timing/process causes as well as Linux.
 - Match mypy's version to the dev-group pin in `pyproject.toml`; install the same
-  `.[voice]` plus `--group dev` dependencies as CI. A venv with `faiss-cpu`
+  `.[voice,voice-codex]` plus `--group dev` dependencies as CI. A venv with `faiss-cpu`
   makes imports typed where CI sees `Any`, so it is not a CI mirror. On macOS
   run `mypy --platform linux src/kiro_crew`.
 
@@ -129,7 +129,7 @@ A reusable mypy-only environment can be provisioned from the repo root:
 
 ```bash
 python3 -m venv ~/.kiro/crew/venvs/mypy-ci
-~/.kiro/crew/venvs/mypy-ci/bin/pip install -e ".[voice]" --group dev
+~/.kiro/crew/venvs/mypy-ci/bin/pip install -e ".[voice,voice-codex]" --group dev
 # Never add faiss. Run from the worktree, which supplies mypy's config.
 ~/.kiro/crew/venvs/mypy-ci/bin/mypy src/kiro_crew/
 ```

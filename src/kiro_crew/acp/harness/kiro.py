@@ -87,6 +87,7 @@ class KiroHarness(MembershipHarness):
         from kiro_crew.acp.client import _resolve_kiro_bin_for_spawn, kiro_cli_not_found_message
         from kiro_crew.acp.kiro_cli_missing import AcpKiroCliMissing
         from kiro_crew.acp.session_handle import AcpRuntimeError
+        from kiro_crew.crewmate_harness import note_kiro_cli_session_started
 
         kiro_bin = await _resolve_kiro_bin_for_spawn(environ=dict(ctx.environ), home=ctx.home)
         if not kiro_bin:
@@ -95,6 +96,8 @@ class KiroHarness(MembershipHarness):
                     kiro_cli_not_found_message, environ=dict(ctx.environ), home=ctx.home
                 )
             )
+        # kiro-cli is now part of this installation: its readers describe it again.
+        note_kiro_cli_session_started()
 
         try:
             await asyncio.to_thread(agent_mod.ensure_agent_materialized, ctx.agent)

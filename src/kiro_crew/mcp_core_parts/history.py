@@ -11,7 +11,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from datetime import datetime
 
-from kiro_crew.context_assembly.replay import RECALL_ROLES
+from kiro_crew.context_assembly.replay import REPLAY_ROLES, is_steered_wake
 from kiro_crew.history import is_incognito_transcript
 from kiro_crew.history_search import (
     find_spelling,
@@ -111,8 +111,9 @@ def _caller_workspace(cl: "object", session_key: str) -> str:
 
 #: The rows an excerpt comes from: the ones ``get_chat_session`` returns, so a hit's
 #: excerpt is text the caller can read in the thread (an ``inject`` row is a
-#: ``/note`` breadcrumb or a prompt delivered into the chat).
-_HISTORY_SNIPPET_ROLES = RECALL_ROLES
+#: ``/note`` breadcrumb or a prompt delivered into the chat; a steered wake is left
+#: out, ``is_steered_wake``).
+_HISTORY_SNIPPET_ROLES = REPLAY_ROLES
 
 
 def _casefold_match_span(
@@ -152,7 +153,7 @@ def _snippet_contents(messages: list[dict]) -> Iterator[str]:
     the human-facing context, not a tool/system trace blob.
     """
     for m in messages:
-        if str(m.get("role", "")).lower() not in _HISTORY_SNIPPET_ROLES:
+        if str(m.get("role", "")).lower() not in _HISTORY_SNIPPET_ROLES or is_steered_wake(m):
             continue
         content = m.get("content")
         if isinstance(content, str) and content:

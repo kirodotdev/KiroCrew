@@ -187,7 +187,7 @@ custom-rules:
       - `start_dashboard()` (the gateway's default dashboard) up to
         `await site.start()` on the reserved `SockSite`
       - `start_api_server()` (the `--no-dashboard` API-only path) up to
-        `await _start_site(site, port)`
+        `await site.start()` on its reserved `SockSite`
       - any `_init_*()`, `setup_*_routes()`, `register()` / `register_all()` /
         `register_routes()` route registrar reached from those
       - `cli.py`'s gateway command before `asyncio.run()`, and
@@ -612,6 +612,36 @@ custom-rules:
           under test: `r.name == <module>.logger.name`, plus the subject's own
           id in the message when earlier tests use the same logger
           (testing-conventions § Leaked async objects, K25).
+      22. A test that patches a process-wide function (`monkeypatch.setattr(
+          module, "leave", wrapper)`) and sets an `Event` or appends to a list
+          in the wrapper for EVERY call, then waits on it as proof that its own
+          subject got there. A worker an earlier test left running (a hung
+          capture released at teardown) calls the same function, fires the
+          signal for the wrong subject, and the test reads its own state too
+          early (`assert 34 not in {34: [...]}`, run 50338807016). Fire the
+          signal only for the subject's own key or id (testing-conventions §
+          Leaked async objects).
+      23. A raw `os.killpg` / `os.kill` in a test's reap or teardown, aimed at
+          a process group that may already have exited, that catches only
+          `ProcessLookupError`. Linux answers ESRCH for that group, but macOS
+          answers EPERM (`PermissionError`) when every member left is a zombie
+          (an exited leader not yet reaped), so the teardown errors on macOS
+          alone and only the macOS Nightly sees it (run 50452320893, fixed in
+          #55699). Catch both `ProcessLookupError` and `PermissionError`, and
+          catch a group that really lives on by waiting for its leader to
+          exit under a bounded deadline, never by the kill error
+          (testing-conventions § Rules, the process-group reap rule).
+          `platform_compat_kill._killpg` reads the same EPERM for `src/`.
+      24. A real host path written into a test's input as plain data
+          (`path="/opt/homebrew/bin/..."`, `/usr/local/...`) where the code under
+          test, or a check the same change adds on that path, resolves it
+          (`os.path.realpath`) or stats what it leads to. The verdict then
+          follows the host: the GitHub macOS runner's Homebrew cask link leads
+          into an AWS tree another account owns, so the test reds on every
+          macOS shard alone while Linux and `main` stay green (run 50684552800,
+          seven PRs). Build the path under `tmp_path` and point the module
+          constants the check reads at `tmp_path` too (testing-conventions §
+          A faked host condition changes with the check that reads it).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -755,6 +785,7 @@ custom-rules:
       - "src/kiro_crew/sandbox_staging.py"
       - "src/kiro_crew/sandbox_workspace.py"
       - "src/kiro_crew/sandbox_argv.py"
+      - "src/kiro_crew/sandbox_artifact_sweep.py"
       - "src/kiro_crew/sandbox_delegation.py"
       - "src/kiro_crew/sandbox_probe.py"
       - "src/kiro_crew/sandbox_unavailable.py"
@@ -1218,7 +1249,27 @@ custom-rules:
         non-owner, a turn neither the owner sent nor one of the chat's
         background turns, a card turn (`_no_auto_approve`), a sub-agent's
         request under Trust, an app-, cron-, channel- or Slack-bound slot, or
-        a Trust the owner did not set.
+        a Trust the owner did not set. One exception, by
+        docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md:
+        on a Bot connected to Slack through a channel server, a message the
+        Bot's own server proved live, from a sender whose id is written in
+        the Bot's `allow_senders`, starts a turn whose tool calls follow the
+        chat's approval settings as a message typed in the dashboard does
+        (the chat's Trust, the Trust a Bot with no mode set opens in
+        included; a live YOLO grant; the always-allow patterns the owner
+        already saved). Proven live, by
+        docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md,
+        is every message that server read from Slack itself in its current
+        run: off the socket, from an envelope Slack sent again, or from
+        Slack's history on a backfill. A message it read back from its own
+        files (the journal, `inbox.json`) or a `live` mark a file claims is
+        not. Still findings there: a deny-rule override card, a
+        confirm-only MCP ask or Approve-for-me answered on such a turn; a new
+        "Always allow" saved by anything but the owner's own click in the
+        dashboard; a grant for a sender heard only through "*", an app's
+        post, a message not proven live or an MCP event wake; and any Slack
+        turn that is trusted while the YOLO grant armed by the gateway's
+        `--approval yolo` launch flag stands.
       - A grant that skips the re-judge with only the offered key waived,
         PreToolUse hooks, the transport floor, a self-guard key or the
         `deny_exception` / `auto_approved` audit rows.
@@ -1274,6 +1325,8 @@ custom-rules:
     blocking: false
     file-patterns:
       - "src/kiro_crew/**/*.py"
+      - "website/src/**/*.ts"
+      - "website/src/**/*.tsx"
     rule: |
       Defect patterns harvested from this repository's own fix history (each
       appeared as a SERIES of shipped bugs, not a one-off). Flag a changed
@@ -1289,6 +1342,12 @@ custom-rules:
         saying "denies by default" above a loader that permits). Either the
         prose or the code is wrong; both shipped as bugs here. Flag the
         contradiction itself — do not guess which side is intended.
+      - PR text that the diff contradicts: a claim in the PR description
+        (`What changed`, `Backwards compatibility`, `Not a goal`, `Tests`,
+        or "unchanged", "removes nothing", "every path", "no API change")
+        or in a comment the diff adds, in Python or TypeScript, that the
+        changed lines do not bear out. Quote the claim and the line, and
+        ask the author to fix one side.
       - A documented allowlist/denylist whose entries have no round-trip
         assertion: when a diff adds or edits such a list alongside prose
         (docstring, spec, comment) enumerating its members, expect a test
@@ -1797,6 +1856,7 @@ custom-rules:
       - "src/kiro_crew/sandbox_staging.py"
       - "src/kiro_crew/sandbox_workspace.py"
       - "src/kiro_crew/sandbox_argv.py"
+      - "src/kiro_crew/sandbox_artifact_sweep.py"
       - "src/kiro_crew/sandbox_delegation.py"
       - "src/kiro_crew/sandbox_probe.py"
       - "src/kiro_crew/sandbox_unavailable.py"
@@ -2237,3 +2297,28 @@ custom-rules:
       macOS branch fails the write in Python (a patched write helper raising
       `EFBIG` or `ENOSPC`); tests skipped on macOS for another stated reason;
       a call that only restores the previous limit.
+  - id: a-many-git-test-stubs-the-hook-scan
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      On macOS each sandboxed spawn costs about 0.3 s, and every git call
+      through `worktree._run_git` first runs the hook scan: three more
+      sandboxed gits. `test_crewmate_worktree.py`'s removal case asked for
+      `sandboxed_git` and kept the scan, so it made 230 spawns. It grew to
+      177 s on `Backend Tests (macOS) (7)` as the removal path grew, then ran
+      past `--timeout=180` on four pull requests and the Nightly (fixed in
+      #54182; the removal case now runs plain git). See "Sandbox only the
+      cases whose subject is the sandbox" and "Scan only the cases whose
+      subject is the hook scan" in docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that asks for the real sandbox
+        (`sandboxed_git`, or no `sandboxed_spawn_argv` stub) and runs a code
+        path with more than a few git calls, when it does not stub
+        `config_hook_disable_args_sandboxed` at every name that binds it.
+
+      Allowed (do NOT flag): the one case per module whose subject is the
+      hook scan under the sandbox (today
+      `test_one_git_call_runs_its_hook_scan_under_the_sandbox`);
+      tests in `test_git_config_hooks.py` and `test_worktree_create.py`;
+      tests that run plain git.

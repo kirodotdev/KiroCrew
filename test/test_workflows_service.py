@@ -39,7 +39,8 @@ from kiro_crew.workflows.store import WorkflowRunStore
 # AWS secret's shape is no credential by itself and would prove nothing here.
 _PLANTED = github_classic(seed=56)
 
-pytestmark = pytest.mark.asyncio
+# Some tests start runs; a new install starts with Task Runner off.
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("task_runner_on")]
 
 
 @pytest.fixture(autouse=True)
@@ -1350,7 +1351,7 @@ async def test_start_rejects_closed_gateway_admission() -> None:
 
     out = await svc.start(GOOD_SCRIPT)
 
-    assert out == {"error": "gateway admission is closed"}
+    assert out == {"error": "gateway admission is closed", "admission_closed": True}
     assert svc.list_runs() == []
 
 
@@ -1746,7 +1747,7 @@ async def test_admission_closed_during_scope_binding_rejects_launch(monkeypatch,
         result = await service.start_from_intent("draft a workflow")
     else:
         result = await service.rerun_subtree(previous, 0)
-    assert result == {"error": "gateway admission is closed"}
+    assert result == {"error": "gateway admission is closed", "admission_closed": True}
     assert {row["run_id"] for row in service.list_runs()} == before
 
 

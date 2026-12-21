@@ -255,15 +255,32 @@ def launch_app(
 ) -> DriverResult:
     # ``service.launch_app`` has already refused a query that is not a name.
     def run() -> DriverResult:
-        from kiro_crew.computer_use import launch_linux
+        from kiro_crew.computer_use import launch_linux, private_desktop
 
-        spawn_env = launch_linux.spawn_env(self._environ())
+        env = self._environ()
+        spawn_env = launch_linux.spawn_env(env)
+        owner = private_desktop.peek_shared() if self._env is None else None
+        # While the key is on, or on an environment of the private desktop, its owner
+        # starts the app, under a supervisor, and names the cell its first window goes
+        # to; a start it refuses (not running, an earlier start) is the launch's answer.
+        private = self._env is None and (
+            private_desktop.wanted() or (owner is not None and owner.owns(env))
+        )
+        if private and owner is None:
+            owner = private_desktop.get_shared()
+        cells: list[tuple[int, int]] = []
         deadline = self._clock() + LAUNCH_WINDOW_TIMEOUT_SECS + DISPATCH_DEADLINE_SECS
         vetted: list[str] = []
 
         # The last listing a lookup read, on routes ``wa`` and ``wx``: what it could
         # not read in full may hold the app's window.
         last: list[Listing] = []
+
+        def spawn(target: str) -> None:
+            if private and owner is not None:
+                cells.append(owner.spawn_app(target, env))
+            else:
+                launch_linux.spawn_detached(target, spawn_env)
 
         def identity(target: str, display: str) -> LaunchIdentity:
             vetted.append(target)
@@ -289,7 +306,7 @@ def launch_app(
                 identity=identity,
                 find=find,
                 find_launched=find_launched,
-                spawn=lambda target: launch_linux.spawn_detached(target, spawn_env),
+                spawn=spawn,
                 permit=permit,
                 refuse_launched=refuse_launched,
                 running_unread=running_unread,
@@ -334,6 +351,8 @@ def launch_app(
                     ),
                 )
             app = result.app
+            if cells and plain and result.ok and app is not None and app.window_id:
+                _place(sess, app.window_id, cells[-1])
             # Only an X window's tree is looked up after it maps; a frame is its own tree.
             if (
                 result.ok
@@ -344,6 +363,18 @@ def launch_app(
             return result
 
     return _guarded("launch_app", _named("launch_app", run))
+
+
+def _place(sess: X11Session, window: int, cell: tuple[int, int]) -> None:
+    """Move a launched app's first window to its cell: x and y only, nothing else.
+
+    No size, stacking or pointer change. The launch already succeeded, so a failure
+    here only leaves the window where it opened.
+    """
+    try:
+        sess.conn.move_window(window, cell[0], cell[1])
+    except Exception as exc:  # noqa: BLE001 - the launch already succeeded
+        logger.debug("placing a launched window failed (%s)", type(exc).__name__)
 
 
 def _await_tree(self: LinuxBackend, sess: X11Session, app: AppRef, deadline: float) -> None:

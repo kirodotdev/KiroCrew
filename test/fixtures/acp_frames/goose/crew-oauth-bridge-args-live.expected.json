@@ -24,7 +24,7 @@
         "list": {}
       }
     },
-    "agent_version": "1.61.1",
+    "agent_version": "1.62.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -212,7 +212,7 @@
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      1239,
+      1226,
       1,
       0,
       0

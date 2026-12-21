@@ -11,7 +11,10 @@ name: Publish @aws/kiro-crew to npm
 # runs in a job without `id-token`, so the code that builds the package never
 # holds the publish credential; the publish job only publishes the tarball the
 # build job checked. A prerelease version (one with a `-`, such as
-# 1.0.0-preview.0) goes to the `preview` dist-tag, so `latest` does not move.
+# 1.0.0-preview.0) goes to `latest` while npm has no stable version of the
+# package, because npm shows the README of the last publish to `latest` only.
+# Once a stable version exists, a prerelease goes to the `preview` dist-tag, so
+# `latest` does not move.
 
 on:
   push:
@@ -35,7 +38,8 @@ jobs:
       contents: read
     outputs:
       tarball: ${{ steps.pack.outputs.tarball }}
-      dist_tag: ${{ steps.version.outputs.dist_tag }}
+      name: ${{ steps.version.outputs.name }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     defaults:
       run:
         working-directory: packages/crew-sdk/typescript
@@ -77,10 +81,11 @@ jobs:
             exit 1
           fi
           case "$PKG_VERSION" in
-            *-*) DIST_TAG=preview ;;
-            *) DIST_TAG=latest ;;
+            *-*) PRERELEASE=true ;;
+            *) PRERELEASE=false ;;
           esac
-          echo "dist_tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
+          echo "name=$(node -p 'require("./package.json").name')" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
 
       - name: Install, build and run the offline tests
         run: |
@@ -133,6 +138,11 @@ jobs:
   publish:
     name: Publish @aws/kiro-crew to npm
     needs: build
+    concurrency:
+      # Serialize the registry read and publish across stable and preview tags; pending publishes wait in order.
+      group: publish-crew-sdk-ts-npm
+      cancel-in-progress: false
+      queue: max
     # A fork's copy of this file has no trusted publisher on npm; skip it there.
     if: github.repository == 'kirodotdev/KiroCrew'
     runs-on: ubuntu-latest
@@ -157,7 +167,8 @@ jobs:
       - name: Publish with trusted publishing
         env:
           TARBALL: ${{ needs.build.outputs.tarball }}
-          DIST_TAG: ${{ needs.build.outputs.dist_tag }}
+          PKG_NAME: ${{ needs.build.outputs.name }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
         run: |
           set -euo pipefail
           # Trusted publishing needs npm 11.5.1 or newer.
@@ -166,6 +177,25 @@ jobs:
             echo "::error::npm $NPM_VERSION is older than 11.5.1, which trusted publishing needs"
             exit 1
           fi
+          # npm keeps the README of the package page only from a publish to
+          # `latest`, so a prerelease goes to `latest` until a stable version
+          # exists. Read here, after the environment approval, so a stable
+          # version published while this run waited is seen. A package npm
+          # does not have yet has no versions; any other failed read stops.
+          HAS_STABLE=$(node -e '
+            const name = process.argv[1];
+            fetch(`https://registry.npmjs.org/${name.replace("/", "%2f")}`).then(async (res) => {
+              if (res.status === 404) return console.log(false);
+              if (!res.ok) throw new Error(`registry answered ${res.status} for ${name}`);
+              const versions = Object.keys((await res.json()).versions ?? {});
+              console.log(versions.some((v) => !v.includes("-")));
+            }).catch((err) => { console.error(`::error::${err.message}`); process.exit(1); });
+          ' "$PKG_NAME")
+          case "$PRERELEASE:$HAS_STABLE" in
+            true:true) DIST_TAG=preview ;;
+            *) DIST_TAG=latest ;;
+          esac
+          echo "publishing $PKG_NAME with tag $DIST_TAG"
           # The leading ./ makes npm read a local file: a bare pack/<name>.tgz
           # parses as GitHub shorthand and would be fetched from github.com.
           npm publish "./pack/$TARBALL" --access public --tag "$DIST_TAG" --provenance

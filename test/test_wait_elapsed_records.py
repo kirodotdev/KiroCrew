@@ -11,6 +11,7 @@ import asyncio
 import logging
 import queue
 import subprocess
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +19,7 @@ import pytest
 from kiro_crew import embeddings_child, executors, kiro_cli, kiro_prerequisite
 from kiro_crew import sandbox as sandbox_mod
 from kiro_crew.kiro_prerequisite_process import ProcessResult
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 class _Clock:
@@ -189,3 +190,43 @@ async def test_a_quick_admission_wait_logs_nothing(monkeypatch, caplog):
     monkeypatch.setattr("kiro_crew.embed_admission_wait.time", SimpleNamespace(monotonic=clock))
     assert await executors.run_in_memory_background_pool(lambda: "done") == "done"
     assert _records(caplog, "kiro_crew.executors", "embed admission") == []
+
+
+@pytest.mark.asyncio
+async def test_a_timed_out_admission_logs_one_warning_naming_the_oldest_holder(monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.executors")
+    clock = _Clock()
+    monkeypatch.setattr("kiro_crew.embed_admission_wait.time", SimpleNamespace(monotonic=clock))
+    workers = executors._MAX_EMBED_WORKERS
+    oldest = await executors.acquire_embed_admission(1.0)
+    clock.now += 5.0
+    slots = [await executors.acquire_embed_admission(1.0) for _ in range(workers - 1)]
+    started = threading.Event()
+    gate = threading.Event()
+
+    def held_build() -> str:
+        started.set()
+        gate.wait()
+        return "built"
+
+    build = asyncio.ensure_future(executors.run_in_embed_pool(held_build, _admission_held=oldest))
+    queued = asyncio.ensure_future(executors.run_in_embed_pool(lambda: "queued"))
+    try:
+        await async_wait_until(started.is_set, describe=lambda: "the held build never started")
+        await asyncio.sleep(0)
+        clock.now += 30.0
+        with pytest.raises(executors.EmbedAdmissionTimeout):
+            await executors.acquire_embed_admission(0.01)
+    finally:
+        gate.set()
+        assert await await_until(build, what="the held build") == "built"
+        for slot in slots:
+            slot.release()
+        assert await await_until(queued, what="the queued call") == "queued"
+    record = _one(caplog, "kiro_crew.executors", "gave up")
+    assert record.levelno == logging.WARNING
+    assert record.getMessage() == (
+        f"embed admission gave up after 0.0s: {workers} of {workers} slots in use, "
+        "1 more waiting; oldest holder a reserved prompt build for 35.0s"
+    )
+    assert executors._memory_admission(asyncio.get_running_loop()).holders == {}

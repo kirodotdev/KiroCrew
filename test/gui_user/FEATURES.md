@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 255 | 42 | 157 | 11 | 22 | 23 |
+| **All features** | 254 | 42 | 156 | 11 | 22 | 23 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -44,7 +44,6 @@ under `scenarios/` says how the lane checks it.
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
 | Apps & App Store (`apps`) | 10 | 3 | 4 | 0 | 2 | 1 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
-| Dev Fleet (`dev-fleet`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Schedule (cron jobs) (`schedule`) | 6 | 2 | 4 | 0 | 0 | 0 |
 | Headless API surfaces (`api`) | 5 | 0 | 0 | 0 | 0 | 5 |
 | Inbound webhooks (`webhooks`) | 2 | 0 | 2 | 0 | 0 | 0 |
@@ -62,7 +61,7 @@ under `scenarios/` says how the lane checks it.
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
 | Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 152 · P3 56. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 151 · P3 56. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -252,12 +251,6 @@ Priorities: P0 10 · P1 37 · P2 152 · P3 56. Deduped from 387 raw records.
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
 | P1 | `taskrunner-projects` | As a user, I want autonomous multi-step runs from a spec -- compose, refine, plan, run, then follow one run's steps, gates and approvals -- so that large tasks proceed without babysitting. | `/projects` | rich | smoke | 5 |
-
-## Dev Fleet (`dev-fleet`)
-
-| Priority | Id | User story | Start URL | Seed | Runnable | Steps |
-|---|---|---|---|---|---|---|
-| P2 | `dev-fleet-page` | As a developer, I want to see worktrees and agent pods, so that I can coordinate parallel work. | `/dev-fleet` | multi-workspace | nightly | 4 |
 
 ## Schedule (cron jobs) (`schedule`)
 

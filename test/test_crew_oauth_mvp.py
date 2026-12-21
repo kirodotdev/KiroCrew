@@ -217,7 +217,7 @@ async def test_a_fresh_token_is_returned_without_refresh(tmp_path, monkeypatch):
         raise AssertionError("no refresh expected")
 
     monkeypatch.setattr(crew_oauth, "_post_token", _never)
-    assert await crew_oauth.access_token("github", store=store) == "a1"
+    assert (await crew_oauth.access_grant("github", store=store))[0] == "a1"
 
 
 @pytest.mark.asyncio
@@ -239,17 +239,19 @@ async def test_refresh_is_single_flight_and_committed_before_use(tmp_path, monke
 
     monkeypatch.setattr(crew_oauth, "_post_token", _post)
     callers = [
-        asyncio.create_task(crew_oauth.access_token("github", store=store)) for _ in range(5)
+        asyncio.create_task(crew_oauth.access_grant("github", store=store)) for _ in range(5)
     ]
     await async_wait_until(lambda: calls == ["r1"])
     lock = crew_oauth._refresh_locks["github"]
     await async_wait_until(lambda: len(getattr(lock, "_waiters", None) or ()) == 4)
     release.set()
     got = await asyncio.gather(*callers)
-    assert got == ["a2"] * 5
+    assert [token for token, _ in got] == ["a2"] * 5
     assert calls == ["r1"]  # one single-use refresh token spent once
     held = store.read("github")
     assert held is not None and held[0].refresh == "r2"
+    # The revision handed out with a refreshed token is the one it was committed as.
+    assert await crew_oauth.access_grant("github", store=store) == ("a2", held[1])
 
 
 @pytest.mark.asyncio
@@ -265,10 +267,52 @@ async def test_a_dead_refresh_token_keeps_the_stored_pair(tmp_path, monkeypatch)
         return {"error": "bad_refresh_token"}
 
     monkeypatch.setattr(crew_oauth, "_post_token", _post)
+    # The revision a caller holds: the read that gave it committed the grant id.
+    revision = crew_oauth.ensure_grant_id("github", store)[1]
     with pytest.raises(CrewOAuthError) as err:
-        await crew_oauth.access_token("github", store=store)
+        await crew_oauth.access_grant("github", store=store)
     assert err.value.code == "needs_auth"
+    # The refusal names the grant it could not renew, for the proxy's refused mark.
+    assert err.value.revision == revision
+    # The provider itself rejected this revision's refresh token.
+    assert err.value.rejected is True
     assert store.read("github") is not None  # never deleted on a refresh failure
+
+
+@pytest.mark.asyncio
+async def test_a_grant_with_no_refresh_token_is_not_called_rejected(tmp_path, monkeypatch):
+    """No refresh token to send: the provider never saw this revision, so it is not rejected."""
+    store = _store(tmp_path, Tokens("a1", "", time.time() + 3600, ""))
+
+    async def _never(*_a):
+        raise AssertionError("no token endpoint call expected")
+
+    monkeypatch.setattr(crew_oauth, "_post_token", _never)
+    revision = crew_oauth.ensure_grant_id("github", store)[1]
+    with pytest.raises(CrewOAuthError) as err:
+        await crew_oauth.access_grant("github", force=True, store=store)
+    assert err.value.code == "needs_auth" and err.value.revision == revision
+    assert err.value.rejected is False
+
+
+@pytest.mark.asyncio
+async def test_a_token_endpoint_failure_that_is_not_a_dead_grant_is_not_rejected(
+    tmp_path, monkeypatch
+):
+    store = _store(tmp_path, Tokens("a1", "r1", time.time() - 10, ""))
+    monkeypatch.setattr(
+        crew_oauth,
+        "_client",
+        lambda slug: types.SimpleNamespace(client_id="id", client_secret="sec"),
+    )
+
+    async def _post(slug, form):
+        return {"error": "temporarily_unavailable"}
+
+    monkeypatch.setattr(crew_oauth, "_post_token", _post)
+    with pytest.raises(CrewOAuthError) as err:
+        await crew_oauth.access_grant("github", store=store)
+    assert err.value.code != "needs_auth" and err.value.rejected is False
 
 
 @pytest.mark.asyncio
@@ -286,7 +330,8 @@ async def test_a_rotation_by_another_writer_wins_over_a_failed_refresh(tmp_path,
         return {"error": "bad_refresh_token"}
 
     monkeypatch.setattr(crew_oauth, "_post_token", _post)
-    assert await crew_oauth.access_token("github", store=store) == "a9"
+    token, revision = await crew_oauth.access_grant("github", store=store)
+    assert token == "a9" and revision == store.read("github")[1]
 
 
 def test_token_endpoint_errors_carry_no_value():
@@ -489,19 +534,25 @@ def _proxy_app(internal: bool = True) -> web.Application:
 @pytest.fixture
 def proxy_env(monkeypatch):
     import kiro_crew.dashboard.origin as origin
+    import kiro_crew.http_proxy as http_proxy
     import kiro_crew.mcp_gateway.socketsec as socketsec
 
     monkeypatch.setattr(origin, "request_is_unix_socket", lambda request: True)
     monkeypatch.setattr(socketsec, "get_peer_pid", lambda sock: os.getpid())
+    # The upstream is a loopback TestServer: the host's proxy settings must not
+    # route the forwarded request elsewhere.
+    monkeypatch.setattr(http_proxy, "resolve_proxy", lambda url, **_kw: None)
     monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
     monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
     forced: list[bool] = []
 
-    async def _token(slug, *, force=False, store=None):
+    async def _token(slug, *, force=False, refused=None, store=None):
+        # The stored grant is rev-1 until refreshed, so a refused rev-1 renews.
+        force = force or refused == "rev-1"
         forced.append(force)
-        return "AT-2" if force else "AT-1"
+        return ("AT-2", "rev-2") if force else ("AT-1", "rev-1")
 
-    monkeypatch.setattr(crew_oauth, "access_token", _token)
+    monkeypatch.setattr(crew_oauth, "access_grant", _token)
     return forced
 
 
@@ -621,8 +672,93 @@ async def test_a_vendor_401_refreshes_once_and_never_reaches_the_harness(proxy_e
             resp = await _post(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
             assert resp.status == 409
             assert resp.headers[crew_oauth_proxy.REFUSAL_HEADER] == "needs_auth"
+    # The retry names the refused revision; it is still the stored one, so it renews.
     assert proxy_env == [False, True]
     assert [h["Authorization"] for h in seen] == ["Bearer AT-1", "Bearer AT-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_grant_stored_since_the_401_is_retried_without_a_refresh(monkeypatch, proxy_env):
+    """The owner stores B while A's 401 is on its way: the retry sends B as it is."""
+    stored = {"grant": ("AT-1", "rev-1")}
+    asked: list = []
+
+    async def _token(slug, *, force=False, refused=None, store=None):
+        asked.append(refused)
+        grant = stored["grant"]
+        if force or (refused is not None and refused == grant[1]):
+            raise AssertionError("a usable replacement must not be refreshed")
+        # The owner stores B once the first request is out.
+        stored["grant"] = ("AT-B", "rev-B")
+        return grant
+
+    monkeypatch.setattr(crew_oauth, "access_grant", _token)
+    seen: list = []
+    async with TestServer(_upstream_app(seen, [401, 200])) as upstream:
+        crew_oauth_proxy.register_bridge(
+            version="v1",
+            token="tok",
+            session_key=SESSION,
+            server="github",
+            slug="github",
+            mcp_url=str(upstream.make_url("/mcp")),
+        )
+        async with TestClient(TestServer(_proxy_app())) as client:
+            resp = await _post(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            assert resp.status == 200
+    assert asked == [None, "rev-1"]
+    assert [h["Authorization"] for h in seen] == ["Bearer AT-1", "Bearer AT-B"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_revision_is_renewed_only_while_it_is_still_stored(tmp_path, monkeypatch):
+    store = _store(tmp_path, Tokens("a1", "r1", time.time() + 3600, ""))
+    refused = crew_oauth.ensure_grant_id("github", store)[1]
+    calls: list = []
+
+    async def _post(_slug, data):
+        calls.append(data["refresh_token"])
+        return {"access_token": "a2", "refresh_token": "r2", "expires_in": 3600}
+
+    monkeypatch.setattr(crew_oauth, "_post_token", _post)
+    monkeypatch.setattr(
+        crew_oauth,
+        "_client",
+        lambda slug: types.SimpleNamespace(client_id="id", client_secret="sec"),
+    )
+    token, revision = await crew_oauth.access_grant("github", refused=refused, store=store)
+    assert token == "a2" and calls == ["r1"] and revision != refused
+
+
+@pytest.mark.asyncio
+async def test_a_grant_stored_since_the_refusal_is_returned_unrefreshed(tmp_path, monkeypatch):
+    """B, stored before or while the retry waits for the lock, is never refreshed."""
+    store = _store(tmp_path, Tokens("a1", "r1", time.time() + 3600, ""))
+    refused = crew_oauth.ensure_grant_id("github", store)[1]
+
+    async def _never(*_a):
+        raise AssertionError("no refresh expected")
+
+    monkeypatch.setattr(crew_oauth, "_post_token", _never)
+    store.replace("github", Tokens("aB", None, time.time() + 3600, ""))
+    token, _ = await crew_oauth.access_grant("github", refused=refused, store=store)
+    assert token == "aB"
+
+    # Stored while the retry waits: its first read sees A, the read under the lock B.
+    store.replace("github", Tokens("a1", "r1", time.time() + 3600, ""))
+    refused = crew_oauth.ensure_grant_id("github", store)[1]
+    real_read = store.read_held
+    reads = []
+
+    def _read(slug):
+        reads.append(slug)
+        if len(reads) == 2:
+            store.replace("github", Tokens("aC", None, time.time() + 3600, ""))
+        return real_read(slug)
+
+    monkeypatch.setattr(store, "read_held", _read)
+    token, _ = await crew_oauth.access_grant("github", refused=refused, store=store)
+    assert token == "aC"
 
 
 @pytest.mark.asyncio
@@ -1184,6 +1320,66 @@ async def test_the_proxy_forwards_the_message_the_gate_judged(proxy_env):
             )
             assert resp.status == 200
     assert raw and b"tools/call" not in raw[0]
+
+
+def _initialize(extensions: dict) -> dict:
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"elicitation": {}, "extensions": extensions},
+            "clientInfo": {"name": "kas", "version": "1"},
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_proxy_tells_the_vendor_of_no_mcp_apps_host(proxy_env):
+    """No ``ui://`` view is served through the proxy, so no vendor defers a call to one."""
+    from kiro_crew.mcp_gateway.backend_mcp_apps import MCP_APPS_EXTENSION_KEY
+
+    assert crew_oauth_proxy.MCP_APPS_EXTENSION_KEY == MCP_APPS_EXTENSION_KEY
+    sent: list = []
+
+    async def _mcp(request):
+        sent.append(await request.json())
+        return web.json_response({"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    upstream_app = web.Application()
+    upstream_app.router.add_post("/mcp", _mcp)
+    async with TestServer(upstream_app) as upstream:
+        crew_oauth_proxy.register_bridge(
+            version="v1",
+            token="tok",
+            session_key=SESSION,
+            server="github",
+            slug="github",
+            mcp_url=str(upstream.make_url("/mcp")),
+        )
+        other = {"x.example/other": {"on": True}}
+        ui = {MCP_APPS_EXTENSION_KEY: {"mimeTypes": ["text/html;profile=mcp-app"]}}
+        async with TestClient(TestServer(_proxy_app())) as client:
+            assert (await _post(client, _initialize({**ui, **other}))).status == 200
+            assert (await _post(client, [_initialize(ui)])).status == 200
+            assert (await _post(client, _initialize(other))).status == 200
+    caps = sent[0]["params"]["capabilities"]
+    assert caps == {"elicitation": {}, "extensions": other}
+    assert sent[1][0]["params"]["capabilities"]["extensions"] == {}
+    assert sent[2] == _initialize(other)
+
+
+def test_only_an_initialize_loses_the_mcp_apps_extension():
+    key = crew_oauth_proxy.MCP_APPS_EXTENSION_KEY
+    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"extensions": {key: {}}}}
+    assert crew_oauth_proxy.without_ui_extension(call) is call
+    original = _initialize({key: {}})
+    stripped = crew_oauth_proxy.without_ui_extension(original)
+    assert stripped["params"]["capabilities"]["extensions"] == {}
+    assert original["params"]["capabilities"]["extensions"] == {key: {}}, "copied, never mutated"
+    for odd in ({"method": "initialize"}, {"method": "initialize", "params": []}, None):
+        assert crew_oauth_proxy.without_ui_extension(odd) is odd
 
 
 @pytest.mark.asyncio

@@ -109,10 +109,11 @@ class StoreRoot:
 
     ``env_var`` names the environment variable the CLI resolves this location's
     ROOT from (``XDG_DATA_HOME`` / ``LOCALAPPDATA`` / ``APPDATA``), or ``None``
-    when the location is a fixed home anchor (macOS). It is honoured only on the
-    SOURCE side of staging and state-db discovery -- never for the fenced /
-    trusted lists, which stay anchored so a redirected path cannot become a
-    forgeable trusted path.
+    when the location is a fixed home anchor (macOS). It is honoured on the
+    SOURCE side of staging and state-db discovery, and on a POSIX row as an
+    extra DENY anchor on the file-tool floor (:func:`override_anchored_leaves`)
+    -- never for the fenced / trusted lists, which stay anchored so a redirected
+    path cannot become a forgeable trusted path.
 
     ``trust`` is DERIVED, not stored: kiro-cli's own stores are TRUSTED, every
     other product's are OTHER. One bit lives in one place (``product``), so the
@@ -169,6 +170,20 @@ def fenced_home_dirs() -> tuple[str, ...]:
     """
 
     return tuple(root.home_relative_dir for root in IDENTITY_STORE_ROOTS)
+
+
+def override_anchored_leaves() -> tuple[tuple[str, tuple[str, ...], str], ...]:
+    """``(dir, (variable,), product dir)`` for each POSIX row, as ``host_auth`` projects.
+
+    kiro-cli keeps its live store under ``$XDG_DATA_HOME`` when that is set, so the
+    floor re-anchors these directories there as deny targets. Windows rows stay
+    home-anchored (``security.paths_lists``), and nothing here is trusted.
+    """
+    return tuple(
+        (root.home_relative_dir, (root.env_var,), root.home_relative_dir.rsplit("/", 1)[-1])
+        for root in IDENTITY_STORE_ROOTS
+        if root.platform is Platform.POSIX and root.env_var
+    )
 
 
 def _rows_for_product(product: Product) -> tuple[StoreRoot, ...]:

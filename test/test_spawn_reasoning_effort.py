@@ -854,6 +854,34 @@ class TestApiSpawnEffortDropped:
         assert "effort_dropped" not in data
         assert data["id"] == "a1"
 
+    def test_a_gateway_default_start_keeps_the_default_receipt(self):
+        """A run that starts on the gateway default is reported as it always was,
+        naming the model's own effort field, not the default backend's config option."""
+        data = self._spawn(
+            {
+                "task": "x",
+                "model": "sonnet-test-model",
+                "reasoning_effort": "high",
+                "parent_session": "dashboard:1",
+            }
+        )
+        assert "output_config.effort" in data.get("effort_applied", "")
+
+    def test_a_run_that_names_no_kind_keeps_its_receipt_on_a_moved_start(self):
+        """Only a run that names a kind is judged on the backend its admitted
+        execution moves it to; any other run reports as it did before kinds."""
+        body = {
+            "task": "x",
+            "model": "sonnet-test-model",
+            "reasoning_effort": "high",
+            "parent_session": "dashboard:1",
+        }
+        baseline = self._spawn(dict(body))
+        with patch("kiro_crew.mate_worker.subagent_start_backend", return_value="claude"):
+            moved = self._spawn(dict(body))
+        assert moved.get("effort_applied") == baseline.get("effort_applied")
+        assert "output_config.effort" in moved.get("effort_applied", "")
+
     @pytest.mark.parametrize(
         "selection",
         [
@@ -1419,7 +1447,9 @@ class TestVerdictOffTheEventLoop:
         cfg = KiroCrewConfig(agent=AgentConfig())
         seen: list[object] = []
 
-        def _recording_drop(model, effort, agent="", *, crew_agent=None, backend=None):
+        def _recording_drop(
+            model, effort, agent="", *, crew_agent=None, backend=None, task_kind=None
+        ):
             seen.append(threading.current_thread())
             return "recorded-drop"
 

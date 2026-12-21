@@ -13,9 +13,11 @@ import logging
 import os
 import re
 import shlex
+import stat
 import sys
 
 from kiro_crew import platform_compat
+from kiro_crew.config.write_provenance import launcher_record as _published_file_record
 from kiro_crew.sandbox_argv import _sandbox_env_scrub_keys, _unset_env_argv
 from kiro_crew.sandbox_delegation import _command_log_label
 from kiro_crew.sandbox_probe import (
@@ -448,9 +450,12 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
     execution, so the opt-out cannot help there, but the profile install (or the
     generic "install a backend" step) still can.
     """
+    from kiro_crew.config.paths import data_home_display
+
+    config_file = data_home_display("config.json")
     optout = (
         "As a last resort, agent.sandbox_allow_unsandboxed_exec=true in "
-        "~/.kiro/crew/config.json allows unsandboxed execution, but that removes "
+        f"{config_file} allows unsandboxed execution, but that removes "
         "the isolation this check exists to protect. "
     )
     if sys.platform == "win32":
@@ -462,7 +467,7 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
         return (
             "Windows has no OS sandbox backend Kiro Crew can use, so "
             "agent.sandbox_allow_unsandboxed_exec is true by default here. Remove a "
-            "false value for it from ~/.kiro/crew/config.json, or set "
+            f"false value for it from {config_file}, or set "
             "agent.sandbox_allow_unsandboxed_exec=true there, then retry. "
         )
     if sys.platform.startswith("linux") and _apparmor_userns_restricted():
@@ -541,7 +546,7 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
     return (
         "If this host genuinely lacks a sandbox backend, set "
         "agent.sandbox_allow_unsandboxed_exec=true in "
-        "~/.kiro/crew/config.json to explicitly allow unsandboxed "
+        f"{config_file} to explicitly allow unsandboxed "
         "execution, or install a supported sandbox backend "
         "(Linux user namespaces, or macOS sandbox-exec). "
     )
@@ -947,6 +952,101 @@ def launcher_exit_line(output: str) -> str | None:
     return None
 
 
+#: The pin's refusal of a changed object of the same kind at a sealed name, up to the
+#: name and after it (``sandbox_launcher_parts.pinned_mounts._pin_mount_path``). A changed
+#: kind goes on ``"saw, and it is not even"`` instead, so it never matches. The launcher
+#: follows a link to its target, so a file swapped for a link (or a link for a file) is
+#: judged by what the link reaches and can print this line: callers also read what the
+#: name holds (:func:`published_config_files`).
+_CHANGED_OCCUPANT_HEAD = "sandbox: BLOCKED -- cannot pin "
+_CHANGED_OCCUPANT_TAIL = (
+    " to mask it: a DIFFERENT object holds that name than the one the pass that "
+    "established it saw, so "
+)
+
+
+def published_config_files() -> dict[str, tuple[int, int]]:
+    """The ``(dev, ino)`` of each published config name that holds a regular file now.
+
+    The names are ``config.write_provenance.PUBLISHED_LEAVES`` under the data home. A
+    caller takes this just before it builds a launch, for :func:`refused_by_config_save`;
+    :func:`launcher_refusal` reads it when it classifies a refusal line. A name that is
+    absent, unreadable, a link or anything but a regular file is left out.
+    """
+    files: dict[str, tuple[int, int]] = {}
+    for name in _published_file_record()[2]:
+        try:
+            info = os.lstat(name)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            files[name] = (info.st_dev, info.st_ino)
+    return files
+
+
+def launch_refused_pipe(
+    env: dict[str, str], launcher: str | None
+) -> tuple[int | None, tuple[int, ...]]:
+    """A pipe the Linux launcher writes one byte to when it stops before the command runs.
+
+    Returns the read end, for :func:`refused_by_config_save`, and the descriptors the
+    spawn passes on (``pass_fds``) and closes as soon as it returns. The write end's
+    number goes in *env* under
+    :data:`~kiro_crew.sandbox_launcher_program.LAUNCH_REFUSED_FD_ENV`, which the launcher
+    takes out before the command starts. *launcher* is the script ``wrap_argv`` returned
+    for this launch. Off Linux, or with no launcher (a passthrough, where the command
+    itself would hold the write end), there is no pipe: ``(None, ())``.
+    """
+    if sys.platform != "linux" or launcher is None:
+        return None, ()
+    # Imported here, not at module level: every name this owner binds is served through
+    # the ``kiro_crew.sandbox`` mirror, and the launcher program owns this constant.
+    from kiro_crew.sandbox_launcher_program import LAUNCH_REFUSED_FD_ENV
+
+    read_end, write_end = os.pipe()
+    env[LAUNCH_REFUSED_FD_ENV] = str(write_end)
+    return read_end, (write_end,)
+
+
+def refused_by_config_save(output: str, seen: dict[str, tuple[int, int]], mark: int | None) -> bool:
+    """Whether a launch was refused only because a config file was saved under its pin.
+
+    The launcher pins each sealed name to the object the spawn's pre-spawn pass saw and
+    refuses when another object holds the name by then. The gateway's own saves are
+    admitted on its publication record (``config.write_provenance``). A save by another
+    process, ``kirocrew config set`` in a terminal, is not, so a spawn whose pass and pin
+    straddle it is refused before anything in it runs, and a fresh pass and launch are
+    the same spawn a moment later.
+
+    True only when the launcher left its byte on *mark* (the read end
+    :func:`launch_refused_pipe` returned), the launcher's exit line in *output* is that
+    refusal at one of the published config names, the name held a regular file in *seen*
+    (:func:`published_config_files`, taken before the launch was built), and it holds a
+    different regular file now. The byte is written only by the launcher's own child when
+    it stops before the exec, on a descriptor the exec closes, so a refusal line a started
+    child printed is never taken. A changed kind of entry (a file replaced by a link, or a
+    link by a file) and a name that did not change answer False. *mark* is read without
+    blocking, so a write end some leftover process still holds cannot stall the run.
+    """
+    if mark is None:
+        return False
+    os.set_blocking(mark, False)
+    try:
+        if not os.read(mark, 1):
+            return False
+    except BlockingIOError:
+        return False
+    line = launcher_exit_line(output)
+    if line is None:
+        return False
+    now = published_config_files()
+    return any(
+        line.startswith(f"{_CHANGED_OCCUPANT_HEAD}{name}{_CHANGED_OCCUPANT_TAIL}")
+        and seen.get(name, ident) != ident
+        for name, ident in now.items()
+    )
+
+
 def launcher_refusal(output: str) -> tuple[str, str, str] | None:
     """Classify the launcher's OWN refusal line in a refused child's output.
 
@@ -987,6 +1087,12 @@ def launcher_refusal(output: str) -> tuple[str, str, str] | None:
     * A broken parent/child handshake (``FATAL ... did not publish``) is
       ``transient``: the pipe protocol failed, which says nothing about the
       host and self-heals on the next spawn.
+    * The pin's refusal of a changed object of the same kind at a published
+      config name that holds a regular file now (:func:`published_config_files`)
+      is ``transient`` too: a save by another process (``kirocrew config set``)
+      landed between the spawn's pass and its pin, and a fresh pass and pin are
+      the same spawn a moment later. The launcher follows a link to its target,
+      so a name a link holds now prints the same line and stays ``no_backend``.
     * A refusal about HOST STATE is NOT a sandbox failure at all — a hardlinked
       credential, an unreadable ``known_hosts``: the sandbox worked and found
       something it must not paper over. A command the kernel will not exec is
@@ -1008,6 +1114,11 @@ def launcher_refusal(output: str) -> tuple[str, str, str] | None:
         return ("transient", line, "") if "did not publish" in line else None
     if "hardlink" in line:
         return None
+    if any(
+        line.startswith(f"{_CHANGED_OCCUPANT_HEAD}{name}{_CHANGED_OCCUPANT_TAIL}")
+        for name in published_config_files()
+    ):
+        return ("transient", line, "")
     match = _LAUNCHER_REFUSAL_RE.match(line)
     if match is None:
         return ("no_backend", line, "")

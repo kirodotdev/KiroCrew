@@ -9,8 +9,8 @@ Covers the hard safety contract in :mod:`kiro_crew.agents_janitor`:
 * an aged foreign file with an unrecognized name is never touched;
 * a symlink whose name matches a recognized shape is skipped (never followed);
 * an unreadable / vanished entry is tolerated (fail-open);
-* backups are aged on their own, longer retention window and are opt-in (Kiro
-  Crew authors none of them, so they belong to foreign writers).
+* backups are aged on their own, longer retention window and are opt-in (all
+  but the Agent templates tab's recovery copies belong to foreign writers).
 
 All filesystem work is under ``tmp_path`` — the sweep never runs against a real
 agents directory here.

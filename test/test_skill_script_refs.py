@@ -107,3 +107,12 @@ class TestRejectedReportBounds:
         )
         assert refs.TRUNCATED_KEY in bounded
         assert all(len(k) <= refs.MAX_REJECTED_CHARS for k in bounded)
+
+
+class TestShippableScriptName:
+    @pytest.mark.parametrize("name", ["Z:helper.py", "Z:\\x.py", "C:x.py", "a/b.py", "..x.py", ""])
+    def test_a_drive_qualified_or_nested_name_is_not_shippable(self, refs, name):
+        assert not refs.shippable_script_name(name)
+
+    def test_a_plain_name_is_shippable(self, refs):
+        assert refs.shippable_script_name("helper.py")

@@ -81,7 +81,7 @@ class TestAwaitingApprovalIsAttributedToTheMaintainer:
         # Review, PR Hygiene, Fast Gate, Issue Gate and Screenshot Evidence are
         # the lanes left waiting.
         assert outputs["description"] == (
-            "1 blocking readiness item(s); 6 awaiting maintainer approval"
+            "1 blocking readiness item(s): CI (failure); 6 awaiting maintainer approval"
         )
         summary = (runner.temp / "pr-readiness-summary.md").read_text()
         assert "**Blocking**" in summary

@@ -18,7 +18,6 @@ from pathlib import Path
 from types import ModuleType
 
 import kiro_crew as _kiro_crew_pkg
-from kiro_crew import sandbox_plan
 from kiro_crew.apps import agent_readonly_dirs, credential_masks
 from kiro_crew.atomic_write import refuse_linked_parent
 from kiro_crew.config.paths import config_dir, kiro_agents_dir, mate_agents_dir
@@ -34,6 +33,7 @@ from kiro_crew.sandbox_leaves import (
     _RELOCATED_CREW_HIDDEN_LEAVES,
     _crew_home_entries,
 )
+from kiro_crew.security.paths_lists import _DESKTOP_COOKIE_DIRS
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -235,7 +235,7 @@ _APP_BACKEND_OWNED_LEAVES: dict[str, tuple[str, ...]] = {
     # is denied by design, so ``wrap_argv`` runs its ``npm ci`` / build children inside
     # the SAME namespace — and a worktree's lifecycle script could then pick the code
     # the gateway execs next. The pointer stays masked; Dev Fleet moves the cutover to a
-    # gateway-process route instead (``dev_fleet/gateway_routes.py``).
+    # gateway-process route instead (``dashboard/handlers/gateway_cutover.py``).
     #
     # NOT here either: the Notes state. It lives under the app's own data directory, in
     # the directory its manifest declares in ``credentialMasks`` ("state/"), and its
@@ -576,6 +576,8 @@ def _caller_mask_contains(target: str, hidden: tuple[str, ...]) -> bool:
     mask spelled under ``$HOME`` still counts when the data home resolves elsewhere. An
     alias table that cannot be built reads as "contains": the mask is kept.
     """
+    from kiro_crew import sandbox_plan  # on use: a helper's start never needs the plan
+
     try:
         aliases = _crew_home_alias_roots()
     except Exception:
@@ -874,6 +876,10 @@ _STRICT_DIRS: list[str] = [
     ".kirocrew/run/voice-runtime",
 ]
 _STRICT_DIRS += _CREW_HIDDEN_DIRS
+# The desktop app's cookie jar, which holds the owner's dashboard session cookie.
+# Hidden in every mode for the reason the vault is: the file-tool floor fences it
+# (``security.paths_lists``), and a spawned ``open()`` never routes through that gate.
+_STRICT_DIRS += _DESKTOP_COOKIE_DIRS
 _STRICT_DIRS += [".midway"]
 
 _STANDARD_DIRS: list[str] = [
@@ -901,6 +907,8 @@ _STANDARD_DIRS: list[str] = [
     ".kirocrew/run/voice-runtime",
 ]
 _STANDARD_DIRS += _CREW_HIDDEN_DIRS
+# The desktop app's cookie jar — hidden in every mode (see _STRICT_DIRS note above).
+_STANDARD_DIRS += _DESKTOP_COOKIE_DIRS
 
 # CC mode: hides all credential dirs including .aws, but selectively exposes
 # .aws/config (needed for credential_process → Bedrock auth). All other .aws
@@ -932,6 +940,8 @@ _CC_DIRS: list[str] = [
     ".kirocrew/run/voice-runtime",
 ]
 _CC_DIRS += _CREW_HIDDEN_DIRS
+# The desktop app's cookie jar — hidden in every mode (see _STRICT_DIRS note above).
+_CC_DIRS += _DESKTOP_COOKIE_DIRS
 _CC_DIRS += [".midway"]
 
 
@@ -1207,6 +1217,8 @@ def _pod_os_home_targets(dirs: tuple[str, ...]) -> list[str]:
     ``acp.client._apply_pod_home_remap`` deleted cannot resolve inside the pod home
     either. Every other leaf in the tier is re-anchored unchanged.
     """
+    from kiro_crew import sandbox_plan  # on use: a helper's start never needs the plan
+
     if os.environ.get("KIROCREW_POD") != "1":
         return []
     os_home = os.environ.get("KIROCREW_OS_HOME")
@@ -1269,6 +1281,12 @@ def _relocated_policy_cache_dirs() -> list[str]:
 # After hiding the parent dir, these are recreated with original content.
 _CC_EXPOSE_FILES: list[str] = [
     ".aws/config",
+]
+
+# macOS: tier entries whose masks take no unlink deny. A tool refreshing a cached AWS
+# token writes a temp file and renames it over the old one, so ``.aws`` keeps renames.
+_UNLINK_EXEMPT_DIRS: list[str] = [
+    ".aws",
 ]
 
 # CC mode: individual sensitive files that aren't inside the hidden dirs above.
@@ -1383,6 +1401,7 @@ _AGENT_DENIED_ENV_KEYS: list[str] = [
     "AZURE_DEVOPS_EXT_PAT",
     "BITBUCKET_EMAIL",
     "BITBUCKET_API_TOKEN",
+    "BITBUCKET_ACCESS_TOKEN",
     "KIROCREW_OWNER_ID",
     # The central-governance fetch configuration — see
     # ``platform/policy_distribution_source.py``. The URL is listed as well as the header,

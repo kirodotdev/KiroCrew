@@ -1,7 +1,7 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
-import { SettingsSection, SettingsCard } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
 import { AppWindow, AppWindowMac, CircleHelp, ExternalLink, FileTerminal, RotateCcw, SquareTerminal, type LucideIcon } from 'lucide-react'
 import { Badge, Btn, FormSkeleton } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -17,10 +17,15 @@ import {
   canRequestGrant,
   checkFailedKey,
   grantAnswerFailed,
+  grantStep,
+  holderName,
   isHolderKind,
   macosCheckPassed,
   openSystemSettings,
   permissionStep,
+  privateDesktopPollInterval,
+  privateDesktopReplacesSession,
+  privateDesktopStarting,
   problemText,
   readinessFor,
   requestGrant,
@@ -28,6 +33,7 @@ import {
   runsDesktopCheck,
   sessionKindKey,
   STEP_ACTION_LABEL,
+  type AskableGrant,
   type GrantAnswer,
   type HolderKind,
   type PermissionStep,
@@ -118,38 +124,52 @@ function ResponsibleLine({ responsible, step }: { responsible: ComputerUseRespon
  *  read per window, which the card and the dialog share. */
 const GRANT_ASKABLE_QK = ['computer-use-grant-askable']
 
-/** Ask macOS for Accessibility through the desktop app, for one button's click
- *  handler: the answer to show, whether the ask is still out, and whether the
- *  button is `offered`: only where a click can ask, so never on a gateway the
- *  desktop app did not start, and never before that is known. `onAsked` runs when
- *  the person is now in macOS's request or System Settings. */
-export function useAccessibilityAsk(onAsked?: () => void): { asking: boolean; answer: GrantAnswer | null; offered: boolean; ask: () => void } {
+/** Ask macOS for `grant` through the desktop app, for one button's click
+ *  handler: the answer to show and whether the ask is still out. `onAsked` runs
+ *  when the person is now in macOS's request or System Settings: after an ask,
+ *  now or earlier in the app's run, the app opens the grant's pane. */
+export function useGrantRequest(grant: AskableGrant, onAsked?: (answer: GrantAnswer) => void): { asking: boolean; answer: GrantAnswer | null; ask: () => void } {
   const [answer, setAnswer] = useState<GrantAnswer | null>(null)
   const [asking, setAsking] = useState(false)
-  const askable = useQuery({ queryKey: GRANT_ASKABLE_QK, queryFn: canAskForGrant, enabled: canRequestGrant(), retry: false })
   // Only from a click: the desktop app refuses a call no real click came just before.
   const ask = () => {
     setAsking(true)
-    void requestGrant('accessibility').then(next => {
+    void requestGrant(grant).then(next => {
       setAsking(false)
       setAnswer(next)
-      if (next === 'asked' || next === 'already_granted') onAsked?.()
+      if (next === 'asked' || next === 'already_asked' || next === 'already_granted') onAsked?.(next)
     })
   }
+  return { asking, answer, ask }
+}
+
+/** Ask macOS for Accessibility through the desktop app (`useGrantRequest`), and
+ *  whether the button is `offered`: only where a click can ask, so never on a
+ *  gateway the desktop app did not start, and never before that is known. */
+export function useAccessibilityAsk(onAsked?: () => void): { asking: boolean; answer: GrantAnswer | null; offered: boolean; ask: () => void } {
+  const { asking, answer, ask } = useGrantRequest('accessibility', onAsked && (() => onAsked()))
+  const askable = useQuery({ queryKey: GRANT_ASKABLE_QK, queryFn: canAskForGrant, enabled: canRequestGrant(), retry: false })
   // After any answer but no_click, no later click can have macOS ask: it asks once
   // per run, not for a grant already on, and never for an app that cannot ask.
   return { asking, answer, offered: askable.data === true && (answer === null || answer === 'no_click'), ask }
 }
 
-/** The desktop app's answer to Ask macOS for Accessibility, on the card and in the
- *  dialog: a refused or failed ask through `ErrorNotice`, any other answer as
- *  status. `handoff` is the host's decision, as for its other notices. */
-export function GrantAnswerLine({ answer, handoff, testId, className = '' }: { answer: GrantAnswer; handoff: boolean; testId: string; className?: string }) {
-  const text = i18nT(GRANT_ANSWER_KEY[answer], { button: i18nT('pages.settings.computerUseSetup.ask_accessibility') })
+/** The desktop app's answer to an ask, on the card and in the dialog: a refused
+ *  or failed ask through `ErrorNotice`, its hand-off in the neutral link colour
+ *  so it does not read as part of the error, any other answer as status.
+ *  `not_owner` names `holder`, the app macOS holds responsible (`holderName` of
+ *  the gateway's `permissions.responsible`), when the host has it, and says "the
+ *  app that started" Kiro Crew otherwise. `button` is the label of the button
+ *  that asked, which `no_click` names. `handoff` is the host's decision, as for
+ *  its other notices. */
+export function GrantAnswerLine({ answer, handoff, testId, className = '', button, holder = '' }: { answer: GrantAnswer; handoff: boolean; testId: string; className?: string; button?: string; holder?: string }) {
+  const text = answer === 'not_owner' && holder
+    ? i18nT('pages.settings.computerUseSetup.grant_not_owner_named', { app: holder })
+    : i18nT(GRANT_ANSWER_KEY[answer], { button: button ?? i18nT('pages.settings.computerUseSetup.ask_accessibility') })
   if (grantAnswerFailed(answer)) {
     return (
       <div className={className} data-testid={testId} data-answer={answer}>
-        <ErrorNotice variant="inline" askAgent={handoff} message={text} />
+        <ErrorNotice variant="inline" askAgent={handoff} askAgentTone="neutral" message={text} />
       </div>
     )
   }
@@ -186,12 +206,77 @@ function Row({ label, children, testId }: { label: string; children: React.React
   )
 }
 
+type PrivateDesktopBlock = NonNullable<ComputerUseSetupDoc['private_desktop']>
+
+/** The private desktop row's line while the key is on: what the desktop is doing, which
+ *  the switch alone cannot say. "On, but not running." is for a desktop that failed,
+ *  stopped three times, could not stop its programs or cannot run here, and the card's
+ *  problem line under the row names the cause. Off has no line, since the switch
+ *  already says it. Literal keys so the i18n checker resolves every one. */
+const PRIVATE_STATUS_KEY: Record<Exclude<PrivateDesktopBlock['state'], 'off'>, string> = {
+  running: 'pages.settings.computerUsePrivateDesktop.status_running',
+  idle: 'pages.settings.computerUsePrivateDesktop.row_idle',
+  starting: 'pages.settings.computerUsePrivateDesktop.row_starting',
+  failed: 'pages.settings.computerUsePrivateDesktop.status_not_running',
+  latched: 'pages.settings.computerUsePrivateDesktop.status_not_running',
+  stuck: 'pages.settings.computerUsePrivateDesktop.status_not_running',
+  unavailable: 'pages.settings.computerUsePrivateDesktop.status_not_running',
+}
+
+/** While Computer Use is off (the document `disabled`) nothing can start the desktop: a
+ *  waiting one starts once Computer Use is on, and so does a start the owner took just
+ *  before, which it stops rather than runs. Neither is a fault, so neither reads as one. */
+function privateLineKey(doc: ComputerUseSetupDoc, state: Exclude<PrivateDesktopBlock['state'], 'off'>): string {
+  if (doc.state === 'disabled' && (state === 'idle' || state === 'starting')) return 'pages.settings.computerUsePrivateDesktop.row_computer_use_off'
+  return PRIVATE_STATUS_KEY[state]
+}
+
+/** The row of a Linux gateway's private desktop, wherever the document carries its
+ *  block, with the key on or off: the setting's own switch, at the saved setting, with
+ *  what the desktop is doing as its line while the key is on (the block's `off` is the
+ *  saved key's alone, whatever Computer Use is). Switching it on posts
+ *  nothing: it opens the setup dialog (`onOpenSetup`) on the private desktop's own
+ *  view, where the line on who can reach it sits above Start, so the switch reads on
+ *  only once a Start went through. Switching it off posts the stop action, which closes
+ *  the apps of a running desktop and cancels a start; the document it answers with is
+ *  what shows next, so a refused stop leaves the switch on and the row stays. Off, it
+ *  turns on only where Start is offered and the organization's policy allows it
+ *  (`locked`). A stop that did not go through offers the agent hand-off where the
+ *  card's other notices do (`handoff`). */
+function PrivateDesktopRow({ doc, locked, handoff = false, onOpenSetup }: { doc: ComputerUseSetupDoc; locked: boolean; handoff?: boolean; onOpenSetup: () => void }) {
+  const actionMut = useComputerUseSetupAction()
+  const block = doc.private_desktop
+  if (!block) return null
+  const on = block.state !== 'off'
+  return (
+    <div data-testid="cu-private-row" data-state={block.state}>
+      <SettingsToggle
+        /* no-config-key: the key lives in the keystone computer_use.json, which only the setup route's Start and Stop write */
+        label={i18nT('pages.settings.computerUsePrivateDesktop.label')}
+        description={block.state === 'off' ? undefined : <span data-testid="cu-private-status">{i18nT(privateLineKey(doc, block.state))}</span>}
+        checked={on}
+        disabled={!on && (locked || !block.offered)}
+        busy={actionMut.isPending}
+        onChange={next => (next ? onOpenSetup() : actionMut.mutate('stop_private_desktop'))}
+      />
+      <ErrorNotice
+        variant="inline"
+        className="pt-1"
+        askAgent={handoff}
+        testId="cu-private-stop-error"
+        message={actionMut.isError ? i18nT('pages.settings.computerUseSetup.action_failed') : null}
+      />
+    </div>
+  )
+}
+
 /**
  * Settings -> Computer Use, the setup status card: what is ready at a glance,
  * one primary action for whatever is missing, restart for a driver that is
  * installed, and diagnostics folded away.
  *
- * Reads the shared setup document once; the dialog it opens does the polling.
+ * Reads the shared setup document, and again while the private desktop starts
+ * or is stuck (`privateDesktopPollInterval`); the dialog it opens polls the rest.
  * The macOS grant rows read `permissions`, the config payload's out-of-process
  * probe, which the panel's config query re-polls on macOS until both grants
  * settle or its bound runs out.
@@ -220,7 +305,15 @@ export function ComputerUseSetupStatus({
    *  `draftNodes` / `draftWidth` limit drafts. */
   handoff?: boolean
 }) {
-  const setupQ = useComputerUseSetupQuery()
+  // The private desktop's state and when it began, so its poll keeps the dialog's bound.
+  const moving = useRef<{ state?: string; since: number }>({ since: Date.now() })
+  const setupQ = useComputerUseSetupQuery({
+    refetchInterval: d => {
+      const state = d?.private_desktop?.state
+      if (state !== moving.current.state) moving.current = { state, since: Date.now() }
+      return privateDesktopPollInterval(d, moving.current.since, Date.now())
+    },
+  })
   const actionMut = useComputerUseSetupAction()
   const doc = setupQ.data
   // The person is now in macOS's prompt or System Settings: restart the grant poll's bound.
@@ -267,7 +360,9 @@ export function ComputerUseSetupStatus({
   const missingPane =
     doc.driver.kind === 'native' ? (['accessibility', 'screen_recording'] as SetupPane[]).find(p => permissions[p] === 'missing') : undefined
   const desktop = doc.platform === 'windows' || doc.platform === 'linux'
-  const primaryKey = locked
+  // While the private desktop starts, no control but its row's switch acts on it.
+  const starting = privateDesktopStarting(doc)
+  const primaryKey = locked || starting
     ? null
     : readiness === 'off'
       ? 'pages.settings.computerUseSetup.set_up_action'
@@ -279,7 +374,8 @@ export function ComputerUseSetupStatus({
   // setup is ready, or after a check that did not pass. Read from the document alone,
   // so no grant reading, advisory as it is, can hide it.
   const checked = doc.state === 'ready' && !doc.problem
-  const canVerify = (checked || retriesCheck(doc)) && runsDesktopCheck(doc)
+  // While the private desktop starts, a check would race the start.
+  const canVerify = !starting && (checked || retriesCheck(doc)) && runsDesktopCheck(doc)
   // The rows are the last ones read. The More card (`details`) shows no notice: the
   // summary beside it carries it. Hand-off follows `handoff`, as for every notice here.
   const rereadFailed = setupQ.isError && summary ? (
@@ -295,6 +391,13 @@ export function ComputerUseSetupStatus({
   // Run check sits with the card's other actions, and a step that asks for a restart
   // offers Close alone, so it gets no grant button here.
   const grantStepHere = missingPane ? permissionStep(missingPane, permissions.responsible, askOffered) : null
+  // Under a Needs permission badge, the grant it waits on and the app to turn it on
+  // for: the dialog's heading for that step. Where the rows show too, that heading
+  // already sits under the grant's own row.
+  const badgeGrant = readiness === 'needs_permission' && !details ? grantStep(doc, permissions) : null
+  const badgeLine = badgeGrant === 'accessibility' || badgeGrant === 'screen_recording'
+    ? permissionStep(badgeGrant, permissions.responsible, false).title
+    : null
   const grantActions = grantStepHere ? [grantStepHere.primary, grantStepHere.secondary].filter(a => a === 'ask' || a === 'open_settings') : []
   const grantHelp = missingPane && grantStepHere ? (
     <motion.div layoutId={grantHelpLayoutId} data-testid="cu-status-grant-help" data-pane={missingPane} data-need={grantStepHere.need}>
@@ -324,7 +427,7 @@ export function ComputerUseSetupStatus({
       )}
       {/* No hand-off unless `handoff`: More, where this row shows, holds the limit drafts. */}
       {grantStepHere.line === 'grant_answer' && grantAnswer && (
-        <GrantAnswerLine answer={grantAnswer} handoff={handoff} testId="cu-status-grant-answer" className="pb-1 text-[12px]" />
+        <GrantAnswerLine answer={grantAnswer} handoff={handoff} holder={holderName(permissions.responsible)} testId="cu-status-grant-answer" className="pb-1 text-[12px]" />
       )}
     </motion.div>
   ) : null
@@ -337,6 +440,12 @@ export function ComputerUseSetupStatus({
           <Row label={i18nT('pages.settings.computerUseSetup.row_status')}>
             <Badge variant={READINESS_VARIANT[readiness]}>{i18nT(READINESS_KEY[readiness])}</Badge>
           </Row>
+          {badgeLine && (
+            <p className="m-0 pb-1 text-right text-[12px] text-muted" data-testid="cu-status-badge-grant">
+              {i18nT(badgeLine.key, badgeLine.vars)}
+            </p>
+          )}
+          <PrivateDesktopRow doc={doc} locked={locked} handoff={handoff} onOpenSetup={onOpenSetup} />
           {problem ? (
             <div className="pt-1" data-testid="cu-status-problem">
               <ErrorNotice variant="inline" askAgent={handoff} message={problem} />
@@ -425,7 +534,7 @@ export function ComputerUseSetupStatus({
               ))}
             </dl>
             {/* The backend's standing limits are reference, written for the agent too, so they stay folded here. */}
-            {doc.limitations.length > 0 && (
+            {doc.limitations.length > 0 && !privateDesktopReplacesSession(doc) && (
               <div className="pt-2" data-testid="cu-status-limitations">
                 <p className="m-0 text-text">{i18nT('pages.settings.computerUseSetup.limitations_title')}</p>
                 <ul className="m-0 list-disc pl-5">

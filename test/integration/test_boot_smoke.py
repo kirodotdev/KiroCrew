@@ -35,7 +35,7 @@ except ImportError:  # pragma: no cover -- Windows has no resource module
 
 
 def _signal_handlers() -> dict[int, object]:
-    return {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    return {sig: signal.getsignal(sig) for sig in harness.SHUTDOWN_SIGNALS}
 
 
 def _process_is_clean() -> bool:
@@ -495,7 +495,9 @@ async def test_a_boot_reads_nothing_from_the_outer_home(
             assert refresh.status == 200, await refresh.text()
     finally:
         _path_reads = None
-    assert reached, "the credit refresh never reached the credential reader"
+    # A fresh home runs KAS on Kiro Crew's own engine: its credit refresh reads
+    # Kiro Crew's own vault, never kiro-cli's credential store.
+    assert not reached, "the credit refresh read kiro-cli's credential store on KAS"
     assert not outer(reads), f"the boot read the outer home: {outer(reads)}"
     anchored = {
         os.path.normcase(str(db))
@@ -510,6 +512,9 @@ async def test_a_boot_reads_nothing_from_the_outer_home(
 #: so a home-derived global startup grows must land on the harness reset list
 #: (``conftest._reset_home_bound_globals``) or, with a reason, here.
 _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
+    # Short strings the SEL redaction pass returned unchanged: text only, never a
+    # credential, no home state; a boot's own audit rows add to it.
+    ("kiro_crew.sel_clean_text", "_clean"): "memo of clean audit strings, no home state",
     # Monotonic counters and clocks: carry no home state.
     ("kiro_crew.config.loader_snapshots", "_CONFIG_AUTOCOMPACT_ISSUED"): "counter",
     ("kiro_crew.config.loader_snapshots", "_CONFIG_AUTOCOMPACT_TICKET"): "counter",
@@ -526,6 +531,15 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # The SSM listener's last answer: every boot replaces it with a new value from its
     # own config (off, or the port it bound), so no earlier boot's answer carries over.
     ("kiro_crew.shared_crew.ssm", "_listener"): "rebuilt by each boot",
+    # The hold on background chat starts and its deadline: every boot takes a new
+    # one before its dashboard starts, so no earlier boot's hold carries over.
+    ("kiro_crew.mcp_gateway.live_manager", "_BOOT_APPLY"): "rebuilt by each boot",
+    ("kiro_crew.mcp_gateway.live_manager", "_BOOT_APPLY_DEADLINE"): "rebuilt by each boot",
+    # The fingerprints of the channel server entries the boot's host started with:
+    # each boot that starts a host replaces the whole map from its own config.
+    ("kiro_crew.channel_host.boot", "host_entries"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_denied"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_grants"): "rebuilt by each boot",
     # Which apps have a public id, mapped to their version: each boot's
     # refresh_public_app_ids swaps in a new dict read from that boot's install
     # records, so no earlier boot's map carries over.
@@ -564,6 +578,9 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.security.argv_floor_hosts", "_OWN_HOST_RESOLVE_IN_FLIGHT"): "host names",
     ("kiro_crew.security.argv_floor_hosts", "_OWN_HOST_RESOLVE_NEXT_TRY"): "host probe clock",
     ("kiro_crew.security.argv_floor_hosts", "_OWN_HOST_RESOLVE_STAMP"): "host probe clock",
+    # The host's time zone and when it was read: the overnight wait reads it at each
+    # boot (``update_overnight.sleep_until_next``), from the host, not the home.
+    ("kiro_crew.host_timezone", "_STATE"): "host zone, re-read by each boot",
     # Per-boot objects the next boot replaces wholesale before any read; they
     # hold references, not home-derived decisions a later request would act on.
     ("kiro_crew.apps.builtins.auto_improvement.backend.crew", "_runtime"): "replaced per boot",

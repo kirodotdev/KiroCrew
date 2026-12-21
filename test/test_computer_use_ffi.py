@@ -581,6 +581,9 @@ class _FakeCG:
         self.CGDataProviderCopyData = _FakeFn(self._copy_pixels)
         self.CGImageRelease = _FakeFn(self._image_release)
         self.CGPreflightScreenCaptureAccess = _FakeFn(lambda: self.preflight)
+        #: ``CGEventType`` -> what ``CGEventSourceSecondsSinceLastEventType`` answers.
+        self.idle_seconds: dict[int, float] = {}
+        self.CGEventSourceSecondsSinceLastEventType = _FakeFn(self._seconds_since)
         self.CGEventSourceCreate = _FakeFn(self._source_create)
         self.CGEventCreateKeyboardEvent = _FakeFn(self._key_event)
         self.CGEventKeyboardSetUnicodeString = _FakeFn(self._set_unicode)
@@ -594,6 +597,12 @@ class _FakeCG:
         self.CGWarpMouseCursorPosition = _FakeFn(self._warp)
         self.warp_result = 0
         self._event_seq = _H_EVENT
+
+    def _seconds_since(self, state, event_type):
+        self.calls.append(
+            ("CGEventSourceSecondsSinceLastEventType", (_num(state), _num(event_type)))
+        )
+        return self.idle_seconds.get(_num(event_type), 3600.0)
 
     def _window_info(self, options, window_id):
         self.calls.append(("CGWindowListCopyWindowInfo", (_num(options), _num(window_id))))
@@ -1871,9 +1880,9 @@ def test_scroll_falls_back_when_the_advertised_ax_action_is_unsupported(fakes: _
 def test_permission_probes_are_plain_reads(fakes: _Fakes):
     """Both probes are pure reads; neither prompts.
 
-    They are ADVISORY only: macOS attributes a TCC grant to the RESPONSIBLE
-    PARENT of the process tree, so both can read "missing" while a full-fidelity
-    capture succeeds — observed live. Nothing may gate on them.
+    Each answers for the app macOS holds RESPONSIBLE for the reader, so a reader in
+    another tree can read "missing" while the gateway works. The send gate's own read
+    of the first is pinned in ``test_computer_use_no_accessibility_prompt.py``.
     """
     fakes.ax.trusted = False
     fakes.cg.preflight = False

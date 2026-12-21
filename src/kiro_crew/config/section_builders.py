@@ -73,6 +73,7 @@ from kiro_crew.config.memory_sections import (
     SkillsConfig,
     _coerce_embedding_provider,
     _read_auto_add_documents,
+    consolidation_selection_mode_from,
     dream_mode_from,
     extraction_instructions_from,
     fact_origin_gate_mode_from,
@@ -104,6 +105,7 @@ from kiro_crew.config.sections import (
     SWEEP_CHUNK_BUDGET_MAX,
     THRESHOLD_PCT_MIN,
     CodeChannelDefaultsConfig,
+    ComputerUseDesktopAgentConfig,
     ComputerUseLiveConfig,
     DiscordConfig,
     FeishuConfig,
@@ -177,8 +179,8 @@ def _build_taskrunner_config(taskrunner_data: dict) -> TaskRunnerConfig:
     section = SectionReader(TaskRunnerConfig, taskrunner_data)
     argv = section.get("test_command")
     return TaskRunnerConfig(
-        # Only a literal false turns it off: Task Runner shipped on.
-        enabled=section.get("enabled") is not False,
+        # Only a literal true turns it on: Task Runner ships off on a new install.
+        enabled=section.get("enabled") is True,
         max_parallel_steps=section.get("max_parallel_steps"),
         workspace_dir=str(section.get("workspace_dir")),
         # All or nothing: dropping one bad element would run a different command.
@@ -447,6 +449,9 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         member_lesson_dedup=member_lesson_dedup_mode_from(section.get("member_lesson_dedup")),
         relevance_rule=relevance_rule_mode_from(section.get("relevance_rule")),
         dream=dream_mode_from(section.get("dream")),
+        consolidation_selection=consolidation_selection_mode_from(
+            section.get("consolidation_selection")
+        ),
         inject_memory=section.read("inject_memory", _safe_bool),
         inject_lessons=section.read("inject_lessons", _safe_bool),
         inject_lessons_per_turn=inject_lessons_per_turn_mode_from(
@@ -864,6 +869,9 @@ def _build_computer_use_config(computer_use_data: dict) -> ComputerUseConfig:
         # Default False for the same reason: an unreadable value sends the whole tree.
         refresh_diff=section.read("refresh_diff", _safe_bool),
         live=ComputerUseLiveConfig.from_raw(computer_use_data.get("live")),
+        desktop_agent=ComputerUseDesktopAgentConfig.from_raw(
+            computer_use_data.get("desktop_agent")
+        ),
     )
 
 

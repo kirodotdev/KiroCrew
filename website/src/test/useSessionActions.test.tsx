@@ -43,7 +43,7 @@ vi.mock('../pages/chat/ChatSettings', () => cfgMock)
 
 import { store } from '../store'
 import { ApiError, statusErrText } from '../api/apiError'
-import { sseSlots, sseSlotPatch, markSlotUnread, updateSlotPin } from '../store/dashboardSlice'
+import { sseSlots, sseSlotPatch, markSlotUnread, markSlotUnreadFrom, updateSlotPin } from '../store/dashboardSlice'
 import { useSessionActions, pinMutationKeysInFlight } from '../hooks/useSessionActions'
 import { recordError, __resetErrorJournalForTests } from '../utils/errorReport'
 import { stubAppConfirm, confirmText } from './appConfirmStub'
@@ -255,6 +255,16 @@ describe('useSessionActions', () => {
     expect(unread()).toBe(false)
     act(() => a.current.toggleRead(SLOT))          // read -> unread
     expect(unread()).toBe(true)
+  })
+
+  it('toggleRead on a chat whose reply was marked unread forgets the reply too', () => {
+    seed()
+    store.dispatch(markSlotUnreadFrom({ slot: SLOT, ts: '2026-12-14T09:00:00+00:00', mid: 'm-2' }))
+    expect(unread()).toBe(true)
+    const a = renderActions()
+    act(() => a.current.toggleRead(SLOT))          // Mark as read on the chat
+    expect(unread()).toBe(false)
+    expect(store.getState().dashboard.unreadFrom[SLOT]).toBeUndefined()
   })
 
   it('togglePin optimistically pins then rolls back when setSlotPin rejects', async () => {

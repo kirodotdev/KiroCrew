@@ -24,6 +24,18 @@
      (`max(4rem, var(--safe-area-x) + var(--safe-area-x))`); 0 wherever the
      platform reports no side inset, so nothing moves there. */
   --safe-area-x: max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  /* What the in-flow shell clears on each side (--safe-area-shell-left /
+     -right) and what only the bars pinned at the top of the screen add back
+     (--safe-area-rail-left / -right, `pl-rail-offset-*` / `pr-rail-offset-*`).
+     By default the shell clears each side's whole inset and there is no rail:
+     a side inset in a landscape-shaped viewport can be a camera cutout halfway
+     down the edge (an Android phone held sideways), which content must not run
+     under. The portrait block below splits them. All four are 0 where the
+     platform reports no side inset. website/docs/narrow-viewport.md. */
+  --safe-area-shell-left: env(safe-area-inset-left, 0px);
+  --safe-area-shell-right: env(safe-area-inset-right, 0px);
+  --safe-area-rail-left: 0px;
+  --safe-area-rail-right: 0px;
   /* Single source of truth for the script fallbacks. Every declaration of
      --font-body / --mono — here, in theme-palettes.css, and the ones built in
      hooks/useTheme.tsx and hooks/useZoom.ts — references these by name instead of
@@ -54,6 +66,19 @@
    this viewport actually occupies. */
 @media (display-mode: standalone), (display-mode: fullscreen) {
   :root { --safe-area-top: env(safe-area-inset-top, 0px); }
+}
+/* A side inset in a portrait-shaped viewport is a status rail: the iPhone Duo
+   outer display, or one of two windows side by side on its inner display, puts
+   the status bar on one side and reports it as that side's inset, though the
+   rail holds controls only at its top. The shell keeps the part both sides
+   share and lets content run under the rest; the top bars clear it. */
+@media (orientation: portrait) {
+  :root {
+    --safe-area-shell-left: min(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+    --safe-area-shell-right: min(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+    --safe-area-rail-left: max(0px, env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    --safe-area-rail-right: max(0px, env(safe-area-inset-right, 0px) - env(safe-area-inset-left, 0px));
+  }
 }
 html:lang(zh-CN) {
   /* Isolated Simplified aliases for Chinese UI. Not :lang(zh): that also
@@ -306,5 +331,6 @@ html:lang(ko) {
   --wrapped-glass:rgba(255,255,255,.12);--wrapped-glass-strong:rgba(255,255,255,.18);
   --wrapped-line:rgba(255,255,255,.22);--wrapped-tint:rgba(46,16,101,.12);
   --wrapped-scrim:rgba(8,6,14,.92);--wrapped-backdrop:rgba(0,0,0,.55);
+  --wrapped-night:#0e0a1a;
   --wrapped-shadow:0 10px 30px rgba(0,0,0,.35);
 }

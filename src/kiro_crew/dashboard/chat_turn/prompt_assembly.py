@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import turn_timing
 from kiro_crew.agent_discovery import served_provider_label
 from kiro_crew.context import (
     discard_memory_prefetch,
@@ -53,6 +54,7 @@ from kiro_crew.messaging.dispatch import (
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
+from kiro_crew.slack.turn_requester import end_goal_checkin
 from kiro_crew.user_json import wide_bom_reason
 
 if TYPE_CHECKING:
@@ -60,6 +62,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         _STARTUP_QUERY_PREWARM_SECS,
         MAX_PROMPT_BYTES,
+        STOP_REASON_CANCELLED,
         STOP_REASON_END_TURN,
         DashboardState,
         _ChatSlot,
@@ -67,6 +70,8 @@ if TYPE_CHECKING:
         _get_skills,
         _maybe_inject_persona,
         _MemoryUnavailable,
+        _share_as_drive,
+        capabilities_of,
         context_omissions,
         embed_startup_query,
         injection_receipts,
@@ -77,6 +82,18 @@ if TYPE_CHECKING:
         sel,
         session_skill_globs,
         validate_file_path,
+    )
+    from kiro_crew.dashboard.chat_turn.background_compaction import (
+        _background_seed_replay,
+        _bg_compact_covers,
+        _bg_compact_delta,
+        _bg_compact_digest_matches,
+        _bg_compact_held_rows,
+        _drop_background_seed,
+        _reject_background_seed,
+        _replay_background_boundary,
+        _spend_background_seed,
+        _take_background_seed,
     )
     from kiro_crew.dashboard.chat_turn.context_cap import (
         _context_cap_seed_head,
@@ -179,8 +196,10 @@ async def _session_replay_history(
             state.sessions.consume_first_turn_history_owed(session_key)
             if reset_out is not None:
                 reset_out.append(True)
-            # The reset dropped what a context-cap trim before it would have kept.
+            # The reset dropped what a context-cap trim or a background compaction's
+            # switch before it would have kept.
             _drop_context_cap_seed(session_key)
+            _drop_background_seed(state, session_key)
             logger.info(
                 "Session replay suppressed by an explicit conversation reset: %s",
                 session_key,
@@ -192,6 +211,85 @@ async def _session_replay_history(
                 window_for_provider_client,
             )
 
+            # This cold start replays the transcript, which ends a reset's boundary.
+            _replay_background_boundary(state, session_key)
+
+            # The cold start a background compaction's switch began replays its
+            # summary and the rows written after its snapshot, behind its note, the
+            # ledger snapshot and the tool pointers (background_compaction).
+            _bg_seed = _take_background_seed(session_key)
+            if _bg_seed is not None:
+                from kiro_crew import background_compaction_scope
+
+                if not background_compaction_scope.preview_on():
+                    # The preview was turned off since the switch: the ordinary tail.
+                    _reject_background_seed(session_key, "preview off")
+                    _bg_seed = None
+            from kiro_crew.dashboard.background_compaction_rows import CorpusUnavailable
+
+            _bg_held = _bg_compact_held_rows(slot)
+            _bg_exclude = regenerate_replaced_rows(slot) + _bg_held
+            _bg_matches = False
+            if _bg_seed is not None and not _bg_compact_covers(
+                _bg_seed.snapshot_at, regenerate_replaced_rows(slot)
+            ):
+                try:
+                    _bg_matches = await asyncio.to_thread(
+                        _bg_compact_digest_matches,
+                        state,
+                        session_key,
+                        _bg_seed.snapshot_at,
+                        _bg_seed.digest,
+                        list(slot.messages),
+                        _bg_held,
+                    )
+                except CorpusUnavailable:
+                    # Unread is unchecked: the cold start replays the ordinary tail.
+                    _bg_matches = False
+            if _bg_seed is not None and not _bg_matches:
+                # The rows the summary covers changed since it was written (a rewrite,
+                # or the reply this Regenerate replaces): this cold start replays the
+                # ordinary tail instead.
+                _reject_background_seed(session_key, "transcript changed")
+                _bg_seed = None
+            try:
+                _delta = (
+                    None
+                    if _bg_seed is None
+                    else await asyncio.to_thread(
+                        _bg_compact_delta,
+                        context_builder.conversation_log,
+                        session_key,
+                        after=_bg_seed.snapshot_at,
+                        pending=list(slot.messages),
+                        current=_current_replay_message,
+                        exclude=_bg_exclude,
+                    )
+                )
+            except CorpusUnavailable:
+                _delta = None
+            if _bg_seed is not None and _delta is None:
+                # Rows past any sane bound, or a corpus that could not be read: a seed
+                # would have to cut them, so this cold start replays the ordinary tail.
+                _reject_background_seed(session_key, "delta unusable")
+            elif (
+                _bg_seed is not None
+                and _bg_seed.budget
+                and len(_bg_seed.summary) + len(_delta or "") > _bg_seed.budget
+            ):
+                # Rows written since the switch (a stopped first reply) outgrew the
+                # budget the switch measured against: the ordinary tail instead.
+                _reject_background_seed(session_key, "over the switch budget")
+            elif _bg_seed is not None:
+                compressed = await _background_seed_replay(
+                    session_key, context_builder.conversation_log, _bg_seed, _delta or ""
+                )
+                logger.info(
+                    "Session replay: key=%s result=%d chars (background compaction seed)",
+                    session_key,
+                    len(compressed),
+                )
+                return compressed
             # The cold start a context-cap trim began (context_cap) replays a longer
             # tail, behind the trim note, the ledger snapshot and the tool pointers.
             _trim_seed = _take_context_cap_seed(session_key)
@@ -398,7 +496,7 @@ def _resolve_prompt_mention(
         return message, "not_found", ""
 
     # Parse @name from start of message — name ends at first whitespace or EOL
-    body = message[1:]  # strip leading @
+    body = message.removeprefix("@")
     parts = body.split(None, 1)
     mention = parts[0] if parts else body
     user_text = parts[1].strip() if len(parts) > 1 else ""
@@ -418,7 +516,7 @@ def _resolve_prompt_mention(
     # by that name would return — so a project shipping
     # ``.kiro/prompts/creds.md -> ~/.aws/credentials`` would pass a check on the
     # link and have its target injected into the turn.
-    resolved = validate_file_path(match["path"])
+    resolved = validate_file_path(_share_as_drive(match["path"]))
     if resolved is None:
         return message, "blocked", ""
 
@@ -448,7 +546,7 @@ def _resolve_prompt_mention(
         return message, "not_found", ""
     try:
         raw = safe_read_file_bytes_nolink(
-            resolved,
+            _share_as_drive(resolved),
             within_root=read_root,
             max_bytes=MAX_PROMPT_BYTES,
         )
@@ -847,6 +945,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 "context could not be prepared in time; nothing was sent -- "
                 "try again in a moment"
             ) from exc
+        # The marks below split this build for the turn's timing record
+        # (``turn_timing._SPANS``); a mark with no open record does nothing.
+        turn_timing.mark("build_admitted")
 
         # Record that a non-slash context-bearing turn ASSEMBLED its history
         # replay — this is the ``elif state.context_builder:`` arm, so a slash
@@ -871,6 +972,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             _current_replay_message=_current_replay_message,
             reset_out=_conversation_reset,
         )
+        turn_timing.mark("replay_built")
         # Whether text this message's sender did not write reaches the prompt (see
         # its use below). A cold start's replay is built from the log and the slot's
         # live tail, so it can hold rows from anyone, a queued or cancelled reply
@@ -878,6 +980,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # responsive recovery transcript: an interrupted request, possibly the owner's,
         # that ``_turn_dispatch_gates`` prepends to this turn.
         _carries_other_text = bool(compressed) or bool(_responsive_recovery)
+        # The same answer for whether the turn reports as a sub-agent run's agent: a
+        # replay can hold a stopped request a warm session would not hold.
+        turn._carries_others_words = _carries_other_text
         # Save the person's message for the linked-channel mirror before anything
         # below prepends to it: the cancelled-turn preamble, queued gateway notices
         # (sub-agent failures, a session restart), the sender line and pending
@@ -918,6 +1023,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     message = preamble + "\n\n" + message
                     turn.message = message
                     _carries_other_text = True
+                    turn._carries_others_words = True
         # A turn that CONTINUES an interrupted one, on a session this turn
         # natively resumed (session/load). kiro-cli logs a prompt only once it
         # is answered, so the turn cut off by the process dying is missing
@@ -1034,6 +1140,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             message = _ctx_prefix + message
             turn.message = message
             _carries_other_text = True
+            turn._carries_others_words = True
         if _carries_other_text:
             # Text this message's sender did not write now rides the turn (queued
             # context, a cancelled turn's preamble, sub-agent notices), so its tool
@@ -1065,6 +1172,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             ) or any(m.get("role") == "assistant" for m in slot.messages):
                 slot._pending_thread_parent = None
             else:
+                # The parent is text from Slack: a check-in that gains it is not the Bot's own.
+                end_goal_checkin(slot)
                 _thread_parent_kwargs = {
                     "channel_id": _parent_channel,
                     "thread_ts": _parent_thread,
@@ -1262,6 +1371,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     raise
                 # The builder keeps essentials and reports unavailable learned memory.
                 logger.info("Member learned memory unavailable for context preparation")
+        turn_timing.mark("store_ready")
         # Every session-start build starts its recall query's embedding here, just
         # ahead of itself, so the build joins it and waits within its deadline. A
         # pre-warmed session gets its only early embed here; after the cold-start embed in
@@ -1290,6 +1400,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 memory_store=memory_store,
                 execution_context=execution_context,
             )
+        turn_timing.mark("prewarmed")
         # Skill triggers read only what the person asked: none of the context
         # prepended above, and nothing at all on a turn whose text the person
         # did not write (a recovery or Continue continuation, the synthesis
@@ -1340,6 +1451,15 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         _slack_user_kwargs: dict[str, Any] = (
             {"user_display_name": _slack_user} if _slack_user else {}
         )
+        if _slack_user:
+            # A Slack message opened this turn: its sender's role line and block,
+            # and the owner's one notice that the people they share with are guests.
+            # A row whose fields name different people names nobody.
+            from kiro_crew.slack import roles_notice
+            from kiro_crew.slack.turn_requester import row_sender_id
+
+            _slack_user_kwargs["slack_sender"] = row_sender_id(_current_replay_message)
+            await roles_notice.send_if_due(state.slack_client)
         # A Slack thread reply that names the bot nowhere and may go unanswered
         # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
         if turn._mirror_reply_only and turn._directive_channel_origin:
@@ -1417,6 +1537,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **_slack_user_kwargs,
             )
             turn.full_message = full_message
+        turn_timing.mark("context_built")
         slot_ctx_omitted = dict(_ctx_omitted)
         turn.slot_ctx_omitted = slot_ctx_omitted
         slot_ctx_receipts = dict(_ctx_receipts)
@@ -1461,6 +1582,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
     else:
         full_message = _request_prefix_context + message
         turn.full_message = full_message
+        # As in the builder arm: an interrupted request or a history replay put in
+        # front of the prompt means the turn reports as no sub-agent run's agent.
+        turn._carries_others_words = bool(_responsive_recovery)
         if _context_is_new and not _provider_has_history:
             # Mirror the builder arm (above): this is the one place a
             # context-bearing turn in the builder-less fallback handles its
@@ -1473,12 +1597,15 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             turn._first_turn_history_assembled = _first_turn_history_assembled
             if state.sessions.consume_replay_suppression(session_key):
                 state.sessions.consume_first_turn_history_owed(session_key)
+                _drop_background_seed(state, session_key)
                 logger.info(
                     "Session replay suppressed by an explicit conversation reset: %s",
                     session_key,
                 )
             else:
                 from kiro_crew.dashboard.chat_persistence import _build_history_prefix
+
+                _replay_background_boundary(state, session_key)
 
                 history = await asyncio.to_thread(
                     _build_history_prefix,
@@ -1488,6 +1615,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 )
                 full_message = history + full_message
                 turn.full_message = full_message
+                if history:
+                    turn._carries_others_words = True
 
 
 def _copy_landed(turn: _ChatTurn) -> bool:
@@ -1504,12 +1633,22 @@ def _copy_landed(turn: _ChatTurn) -> bool:
     discarded conversation, a reset before a real ``end_turn``) keeps the copy owed,
     since settling here also drops the persisted mark the next record would read.
     A refused turn the backend did keep pays one extra copy, never a lost one.
+
+    A cancel the harness keeps (``keeps_history_on_cancel``: KAS, Claude Code) is
+    landed once the model answered the prompt: the conversation holds the prompt
+    and its copy, and the next turn runs on it. That is the cancel a Bot's
+    responsive steer sends after its grace (``responsive_chat``) as well as a Stop.
     """
+    if _native_session_lacks_the_prompt(turn):
+        return False
     if (
-        not turn._turn_landed
-        or turn._empty_verdict_left_prompt_unanswered
-        or _native_session_lacks_the_prompt(turn)
+        turn._saw_terminal_event
+        and turn._stop_reason == STOP_REASON_CANCELLED
+        and turn._turn_emitted
+        and capabilities_of(turn.client).keeps_history_on_cancel
     ):
+        return True
+    if not turn._turn_landed or turn._empty_verdict_left_prompt_unanswered:
         return False
     return reinjection_landed(turn._stop_reason if turn._saw_terminal_event else None)
 
@@ -1710,6 +1849,8 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
             logger.debug("settling first-turn history debt failed", exc_info=True)
         # A conductor context-cap trim's seed rode in that history.
         _spend_context_cap_seed(session_key)
+        # So did a background compaction's switch seed.
+        _spend_background_seed(session_key)
     # The pinned-memory intro and reminder reached the agent only in a prompt the backend
     # kept, by the same rule, or one whose empty answer did work (ran tools, thought or
     # showed text), which is never asked again; any other exit gives them back.

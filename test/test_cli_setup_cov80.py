@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -269,6 +270,33 @@ class TestSetupWhatsApp:
         assert saved["whatsapp"]["enabled"] is True
         assert saved["whatsapp"]["dm_policy"] == "allowlist"
         assert saved["timezone"] == "Europe/London"
+
+    @pytest.mark.parametrize(("device", "paired"), [(False, False), (True, True)])
+    def test_only_a_store_with_a_paired_device_reads_as_paired(
+        self,
+        cfg_file: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        device: bool,
+        paired: bool,
+    ) -> None:
+        """The gateway creates the store on its first start, before any pairing."""
+        from kiro_crew.whatsapp.client import default_db_path
+
+        store = default_db_path(cfg_file.parent / "home")
+        store.parent.mkdir(parents=True)
+        with sqlite3.connect(store) as conn:
+            conn.execute("CREATE TABLE whatsmeow_device (jid TEXT PRIMARY KEY)")
+            if device:
+                conn.execute("INSERT INTO whatsmeow_device VALUES ('1.0:1@s.whatsapp.net')")
+        conn.close()
+        self._answer(monkeypatch, None)
+
+        _setup_whatsapp()
+
+        out = capsys.readouterr().out
+        assert ("A paired session store already exists" in out) is paired
+        assert ("Not paired yet" in out) is not paired
 
     def test_declining_writes_nothing(
         self, cfg_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

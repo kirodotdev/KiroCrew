@@ -21,6 +21,8 @@ and the sidebar (or, for a lost seed, the session) before dispatching again.
 
 ## Seed details
 
+**A seed stays short.** Leave out what the worker's prompt, memory and lessons carry: how to code, test, open a pull request or report. About 500 characters does most tasks; each 100 more cost the worker a second.
+
 **A file the person gave you travels as its path, as your prompt's send-files rule says.** A pasted screenshot shows up as `[image: <name>] <absolute path>`; copy that path into the seed or `session_send` message.
 
 **A skill the person names travels as its name.** Your skills are not your worker's, so a skill you cannot load yourself may still be one it loads. Here the brief is the seed, and `work_dispatch` passes its `agent` and `backend` on to `session_create`. When the user names a skill you cannot load yourself, ask worker_capabilities for it before you answer, with the same agent and backend you will give session_create (its name as the query; if nothing matches, one word of the name). When the answer shows your worker can load that skill, name it in the brief as the answer names it, or as the user did when the answer shows no name, pass on unchanged what the user said about how to use it, and write none of its content yourself: the worker loads it. When it says it could not read the skills, ask again once. Otherwise tell the user what the answer says. Never write a substitute.
@@ -43,7 +45,7 @@ or pieces AND a failed piece should re-run alone, add one line: run it with
 `workflow_run` (check `workflow_library_list` first), pass any checkout to every
 step as `ctx.agent(cwd=)`, and put the run id in `artifacts`. Otherwise the
 worker orders its own steps, and runs independent parts side by side with
-`spawn_run` as its own split rule says. You still never call `workflow_run` yourself.
+sub-agents as its own split rule says. You still never call `workflow_run` yourself.
 
 **Trigger skills (optional).** When the item should load a skill on its own wording
 (a PR or CR procedure, for one), pass `skills: ["<key>", ...]` to `work_dispatch`:

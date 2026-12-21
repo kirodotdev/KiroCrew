@@ -168,10 +168,44 @@ def test_valid_port_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
 # ── start-up steps, in process ──
 
 
+class _GcRecorder:
+    """Stands in for ``mcp_entry.gc``: records each call, so no test freezes this process."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.on = True
+
+    def isenabled(self) -> bool:
+        return self.on
+
+    def disable(self) -> None:
+        self.calls.append("disable")
+        self.on = False
+
+    def enable(self) -> None:
+        self.calls.append("enable")
+        self.on = True
+
+    def freeze(self) -> None:
+        self.calls.append("freeze")
+
+    def collect(self) -> int:
+        self.calls.append("collect")
+        return 0
+
+    def get_threshold(self) -> tuple[int, int, int]:
+        return (700, 10, 10)
+
+    def set_threshold(self, *values: int) -> None:
+        self.calls.append(f"set_threshold{values}")
+
+
 @pytest.fixture
 def startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, list]:
     """Isolate every side effect of ``slim_server`` and record the steps it ran."""
     seen: dict[str, list] = {"boot": [], "log": [], "lock": [], "relay": [], "answer": []}
+    # Boot freezes the heap and retunes the collector: never this test process's.
+    monkeypatch.setattr(mcp_entry, "gc", _GcRecorder())
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("KIROCREW_HOME", str(home))
@@ -270,6 +304,51 @@ def test_a_refused_root_run_falls_back_before_the_data_home_is_touched(
     assert mcp_entry.slim_server(["mcp-core"]) is None
     assert seen == [("mcp-core", ["mcp-core"])]
     assert startup["lock"] == [] and startup["log"] == [] and startup["relay"] == []
+
+
+def test_boot_runs_with_gc_off_then_freezes_its_heap_and_turns_gc_back_on(
+    startup: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = mcp_entry.gc
+    assert isinstance(recorder, _GcRecorder)
+    on_during_boot: list[bool] = []
+    monkeypatch.setattr(
+        kc_platform, "boot_platform", lambda cfg: on_during_boot.append(recorder.on)
+    )
+    assert mcp_entry.slim_server(["mcp-guide"]) is not None
+    assert on_during_boot == [False]
+    assert recorder.calls == [
+        "disable",
+        "freeze",
+        "collect",
+        "set_threshold(700, 10, 1)",
+        "enable",
+    ]
+    assert recorder.on
+
+
+def test_a_failed_boot_turns_gc_back_on_without_freezing(
+    startup: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = mcp_entry.gc
+    assert isinstance(recorder, _GcRecorder)
+
+    def _refuse(cfg):
+        raise PlatformCompositionError("overlay missing")
+
+    monkeypatch.setattr(kc_platform, "boot_platform", _refuse)
+    with pytest.raises(PlatformCompositionError):
+        mcp_entry.slim_server(["mcp-guide"])
+    assert recorder.calls == ["disable", "enable"] and recorder.on
+
+
+def test_boot_leaves_gc_off_when_it_found_it_off(startup: dict) -> None:
+    recorder = mcp_entry.gc
+    assert isinstance(recorder, _GcRecorder)
+    recorder.on = False
+    assert mcp_entry.slim_server(["mcp-guide"]) is not None
+    assert recorder.calls == ["disable", "freeze", "collect", "set_threshold(700, 10, 1)"]
+    assert not recorder.on
 
 
 def test_run_if_slim_calls_the_server(monkeypatch: pytest.MonkeyPatch) -> None:

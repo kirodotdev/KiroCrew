@@ -23,11 +23,17 @@ rows).
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Callable
 
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import rm_floor as _rm
 from . import shell_normalizer as _shell
+from .argv_rules_windows import (
+    WINDOWS_LINE_TESTS,
+    WINDOWS_PREDICATES,
+    with_path_backslashes_as_slashes,
+)
 from .denied_rules import _SHELL_TITLE_PREFIX, BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 from .shell_normalizer import _strip_win_program_suffix
 
@@ -248,6 +254,9 @@ _COMPOUND_OPENERS = frozenset({"then", "do", "else", "elif", "{", "(", "!"})
 #: word, since the shared walk can misread a payload inside ``"$( )"``.
 _RUNS_C_VALUE = frozenset({"sh", "bash", "zsh", "dash", "ksh", "su"})
 
+#: How many ``cmd /c`` lines inside one another are read as commands.
+_CMD_NESTING_LIMIT = 4
+
 _SYSTEM_DIRS = ("/usr", "/etc", "/sbin", "/boot", "/lib", "/lib64")
 
 #: A symbolic chmod mode written with a leading ``-`` (``-x``, ``-rwx``, ``-w,u+x``).
@@ -440,6 +449,58 @@ def _executed_program_indices(
                 continue
             executed.add(origin)
     return executed
+
+
+#: A frame word of plain words and globs joined by ``;``, ``|``, ``&&`` or ``||``, or one of
+#: those separators alone. No quote, ``$``, backtick, parenthesis, brace, redirection,
+#: comment, ``!`` or lone ``&``.
+_PLAIN_FRAME_WORD_RE = re.compile(
+    r"[;|]|&&|\|\||[\w.+/@:=*?\[\]-]*(?:(?:;|\||&&|\|\|)[\w.+/@:=*?\[\]-]+)*"
+)
+#: Programs that read file names and run, write or print nothing a later command could run.
+_LISTING_PROGRAMS = frozenset(
+    {"cd", "pwd", "true", "ls", "stat", "file", "du", "readlink", "realpath", "wc"}
+)
+
+
+def _glued_operand_indices(tokens: "list[str]", cased: "list[str] | None") -> "set[int]":
+    """Indices the unsplit reading runs that bash passes as operands (``cd /tmp;ls s* l*``).
+
+    The unsplit reading keeps ``/tmp;ls`` whole and takes ``s*`` for the program;
+    bash splits at the ``;`` and runs ``ls``, so ``s*`` is an operand, as in the
+    spaced ``cd /tmp ; ls s* l*``. Indices are listed only for a frame where every
+    word is a plain word, glob or glued join (:data:`_PLAIN_FRAME_WORD_RE`) and every
+    command starts with a bare program in :data:`_LISTING_PROGRAMS`; they are the
+    operands of a program word glued behind a separator. *cased* is *tokens* as written:
+    the frame must have been written in lower case, since ``LS`` is another program
+    than ``ls``. Any other frame, or one with no written case, keeps its run positions.
+    """
+    if cased != tokens or not all(_PLAIN_FRAME_WORD_RE.fullmatch(token) for token in tokens):
+        return set()
+    operands: set[int] = set()
+    for command in _split_commands_indexed(tokens, True):
+        # The program is the first word, named bare: no ``PATH=.`` prefix, no ``./ls``.
+        program_at, program = command[0]
+        if program not in _LISTING_PROGRAMS:
+            return set()
+        if tokens[program_at] == program:
+            continue  # the program is a word of its own: both readings agree on it
+        operands.update(idx for idx, _ in command[1:] if idx > program_at)
+    return operands
+
+
+def _glued_run_positions(
+    tokens: "list[str]", cased: "list[str] | None", executed: "set[int]"
+) -> "set[int]":
+    """The run positions of *tokens* with separators glued into words read as bash reads them.
+
+    *executed* is the unsplit reading. Its positions that are plain operands of a
+    program glued behind a separator are dropped (:func:`_glued_operand_indices`),
+    and the glued-split reading's run positions are added, so a position that
+    reading runs is never dropped.
+    """
+    kept = executed - _glued_operand_indices(tokens, cased)
+    return kept | _executed_program_indices(tokens, cased, glue_split=True)
 
 
 def _file_operand_indices(tokens: "list[str]", cased: "list[str] | None" = None) -> "set[int]":
@@ -663,14 +724,16 @@ def _without_heredoc_bodies(text: str) -> str:
     return "\n".join(out)
 
 
-def _commands(command: str) -> "list[tuple[str, list[str]]]":
+def _commands(command: str, cmd_depth: int = 0) -> "list[tuple[str, list[str]]]":
     """Every ``(program, args)`` in *command* and in each nested-shell payload in it.
 
     Nested payloads (``bash -c``, ``eval``, heredocs, ``| bash``, ``$( )``) come from
-    the shared walk the git-publish and self-protection floors use.
+    the shared walk the git-publish and self-protection floors use. *cmd_depth* is how
+    many ``cmd /c`` lines *command* sits inside.
     """
     out = []
     values: set[str] = set()
+    cmd_lines: set[str] = set()
     for source, tokens in _shell._shell_payload_walk(command):
         # Two readings of each frame, each only adding commands: the shared reader
         # cuts at every live separator, glued ones included (``ls x& chmod ...``),
@@ -694,8 +757,19 @@ def _commands(command: str) -> "list[tuple[str, list[str]]]":
                 for flag, value in zip(args, args[1:]):
                     if flag in ("-c", "--command") and len(value) < len(command):
                         values.add(value)
+            elif _strip_win_program_suffix(program.lower()) == "cmd":  # ``cmd /c format D:``
+                # One word is the quoted line itself; several are re-quoted, so a
+                # quoted path or quoted text stays one argument when read again.
+                # Re-quoting can lengthen the line (``'`` becomes ``'"'"'``), so these
+                # lines are bounded by nesting depth, not by length.
+                rest = _cmd_line_args(args) or []
+                line = rest[0] if len(rest) == 1 else shlex.join(rest)
+                if line and cmd_depth < _CMD_NESTING_LIMIT:
+                    cmd_lines.add(line)
     for value in values:  # each strictly shorter than *command*, so the recursion ends
-        out.extend(_commands(value))
+        out.extend(_commands(value, cmd_depth))
+    for line in cmd_lines:
+        out.extend(_commands(line, cmd_depth + 1))
     return out
 
 
@@ -811,8 +885,11 @@ def _runs_aws_handout_helper(_program: str, args: "list[str]") -> bool:
 
 
 def _program_name(program: str) -> str:
-    """The name a rule names *program* by: ``python3`` and ``python3.12`` are ``python``."""
-    name = _strip_win_program_suffix(program.lower())
+    """The name a rule names *program* by: ``python3`` and ``python3.12`` are ``python``.
+
+    ``format.com`` is read as ``format`` too, as Windows runs it.
+    """
+    name = _strip_win_program_suffix(program.lower()).removesuffix(".com")
     return "python" if _PYTHON.fullmatch(name) else name
 
 
@@ -828,6 +905,7 @@ _PREDICATES: dict[str, tuple[str, Callable[[str, list[str]], bool]]] = {
     "credential-exfil-aws-configure-get-secret": ("aws", _gets_a_secret),
     "credential-exfil-ada-credentials-print": ("ada", _runs_subcommand("credentials", "print")),
     "credential-exfil-aws-handout-helper": ("python", _runs_aws_handout_helper),
+    **WINDOWS_PREDICATES,
     **{
         f"local-destructive-{verb}-{root.strip('/')}": (verb, _changes_system_dir(root))
         for verb in ("chmod", "chown")
@@ -846,6 +924,7 @@ def _could_name(program: str) -> "re.Pattern[str]":
 
 
 _COULD_NAME = {program: _could_name(program) for program, _ in _PREDICATES.values()}
+_WINDOWS_PROGRAMS = frozenset(program for program, _ in WINDOWS_PREDICATES.values())
 
 #: rule id -> catalog pattern, for every rule matched here.
 ARGV_RULE_BY_ID: dict[str, str] = {
@@ -888,12 +967,23 @@ def argv_rule_hit(command: str, enabled_patterns: "set[str] | frozenset[str]") -
         commands = [
             (name, a) for p, a in _commands(command) if (name := _program_name(p)) in wanted
         ]
+        # The Windows rows read a path's backslashes as separators, as their tools do.
+        slashed = with_path_backslashes_as_slashes(command)
+        win_commands = commands
+        if slashed != command and wanted & _WINDOWS_PROGRAMS:
+            win_commands = [
+                (name, a) for p, a in _commands(slashed) if (name := _program_name(p)) in wanted
+            ]
     except Exception:  # noqa: BLE001 - an unreadable command is not refused here
         return None
     for rule_id, pattern in ARGV_RULE_BY_ID.items():
         if pattern not in enabled_patterns:
             continue
         program, test = _PREDICATES[rule_id]
-        if any(p == program and test(p, args) for p, args in commands):
+        pool = win_commands if rule_id in WINDOWS_PREDICATES else commands
+        line_test = WINDOWS_LINE_TESTS.get(rule_id)
+        if any(p == program and test(p, args) for p, args in pool) and (
+            line_test is None or line_test(command)
+        ):
             return rule_id
     return None

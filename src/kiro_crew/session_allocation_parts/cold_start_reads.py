@@ -46,16 +46,40 @@ def _held_to_parent_denies(owner: Any, key: str, agent: str | None) -> bool:
     return on_kas and run_is_held(key, agent or owner._pool_agent or "", owner._pool_cwd or "")
 
 
+def _claude_spawn_ask_needs_cold_start(
+    owner: Any, key: str, agent: str | None, app: str = ""
+) -> bool:
+    """Whether *key*'s session under *app* on a claude pool asks for its sub-agent tool where
+    a pooled one does not. The caller asks it only when the pool's backend is claude.
+
+    A pooled claude process built its session envelope for no session, so the profile it
+    asked was not *key*'s (``claude_worker_tools.claude_spawn_ask_rules``). An answer that
+    cannot be read counts as asking, so it cold-starts the session unless the no-session
+    answer asks too (refused, or unreadable). Blocking.
+    """
+    from kiro_crew.agent_sdk.claude_worker_tools import claude_spawn_ask_rules
+
+    name = agent or owner._pool_agent or ""
+    asks = claude_spawn_ask_rules(key, name, app)
+    return bool(asks) and asks != claude_spawn_ask_rules("", name)
+
+
 def _session_masks_need_cold_start(key: str) -> bool:
-    """Whether the edition hides anything from *key*'s agent, which a pooled process lacks.
+    """Whether *key*'s agent has masks or a folder of its own, which a pooled process
+    lacks: the edition's masks, or its conversation's working directory.
 
     A pooled process was spawned for no session, so its masks were resolved for none. A
     failed answer cold-starts too, where the spawn's own resolution refuses it; a
     companion without the method has asked for nothing. Blocking.
     """
+    from kiro_crew import session_mounts
     from kiro_crew.platform.context import PlatformCompositionError, current_context
     from kiro_crew.platform.interfaces import SpawnIdentity
 
+    # A conversation's own working directory (``session_mounts``): a pooled process
+    # was spawned in another folder.
+    if session_mounts.confined(key):
+        return True
     try:
         ask = getattr(current_context().sandbox, "session_masks", None)
         return bool(ask(SpawnIdentity(key)).hidden_dirs) if ask is not None else False

@@ -13,7 +13,8 @@ this module only shapes the result for the renderer and the index:
   why the screenshot is withheld.
 * **Dense indices in pre-order.** Index ``i`` of the snapshot is entry ``i`` of
   the :class:`WalkRefs`, which is how a later action finds the same accessible
-  and re-checks it by role and name.
+  and re-checks it by role and name. Its surface is web when the node or any
+  ancestor is a ``document web``, whose readback echoes a write (``effect``).
 * **A secure node shows nothing of itself** but its kind: no name, no value, no
   actions, no geometry. It keeps ``focused`` and ``enabled``, which say where
   typing would go without saying what is there.
@@ -98,6 +99,8 @@ from kiro_crew.computer_use.atspi_tree import (
     extents_are_window_relative,
 )
 from kiro_crew.computer_use.types import (
+    SURFACE_NATIVE,
+    SURFACE_WEB,
     TRAIT_EDITABLE,
     TRAIT_EXPANDED,
     TRAIT_SELECTED,
@@ -341,7 +344,9 @@ def build_snapshot(
     nodes = walk.nodes
     depths: list[int] = []
     dropped: list[bool] = []
+    webs: list[bool] = []
     kept: list[tuple[Node, int]] = []
+    surfaces: list[str] = []
     for i, node in enumerate(nodes):
         parent = node.parent
         if 0 <= parent < i:
@@ -349,10 +354,13 @@ def build_snapshot(
         else:
             depth = 0
         depths.append(depth)
+        web = node.role == ROLE_DOCUMENT_WEB or (0 <= parent < i and webs[parent])
+        webs.append(web)
         drop = i > 0 and _elidable(node)
         dropped.append(drop)
         if not drop:
             kept.append((node, depth))
+            surfaces.append(SURFACE_WEB if web else SURFACE_NATIVE)
     # At most one record is the focused one; the deepest focused node is the
     # specific control, where a container may also report FOCUSED.
     focus_at = -1
@@ -383,6 +391,7 @@ def build_snapshot(
         refs=tuple(node.ref for node, _depth in kept),
         roles=tuple(node.role for node, _depth in kept),
         names=tuple(node.name for node, _depth in kept),
+        surfaces=tuple(surfaces),
         toolkit=walk.toolkit,
         captured_at=captured_at,
     )

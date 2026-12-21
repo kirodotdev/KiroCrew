@@ -13,7 +13,7 @@ const path = require("path");
 const Module = require("module");
 
 /** Minimal Electron stand-in — enough to observe what the modules do. */
-function stubElectron() {
+function stubElectron({ finishLoad = true } = {}) {
   const created = [];
   const ipcHandlers = {};
   /** `ipcMain.handle` channels — the ones that answer, kept apart from `on`. */
@@ -37,15 +37,19 @@ function stubElectron() {
       // did-finish-load fires synchronously so the activation handshake in
       // createOverlayFor runs and its set-active sends are observable. Other
       // navigation events stay controllable for the error-document tests.
+      // `finishLoad: false` leaves did-finish-load to the test, so a first load
+      // can fail before anything reveals the window.
       this.webContents = {
         on: (ev, cb) => {
           this._webContentsEvents[ev] = cb;
-          if (ev === "did-finish-load") cb();
+          if (ev === "did-finish-load" && finishLoad) cb();
         },
         emit: (ev, ...args) => this._webContentsEvents[ev]?.(...args),
         send: (ch, ...args) => this.sent.push({ ch, args }),
         zoomFactor: 1,
         getZoomFactor() { return this.zoomFactor; },
+        loading: true,
+        isLoading() { return this.loading; },
       };
       created.push(this);
     }
@@ -54,7 +58,12 @@ function stubElectron() {
     blur() { this.blurCalls += 1; }
     setContentProtection(v) { this.contentProtection = v; }
     setIgnoreMouseEvents(ignore, opts) { this.ignoreMouse = { ignore, opts }; }
-    setVisibleOnAllWorkspaces(v, opts) { this.workspaces = { v, opts }; }
+    setVisibleOnAllWorkspaces(v, opts) {
+      this.workspaces = { v, opts };
+      // As Electron on macOS: over full screen without skipTransformProcessType,
+      // the app becomes an accessory and its Dock tile goes.
+      if (v && opts?.visibleOnFullScreen && !opts.skipTransformProcessType) dockCalls.visible = false;
+    }
     loadURL(u) { this.loadedUrl = u; }
     once(ev, cb) { this._events[ev] = cb; }
     on(ev, cb) { this._events[ev] = cb; }
@@ -65,7 +74,7 @@ function stubElectron() {
     destroy() { this.destroyed = true; }
   }
 
-  const dockCalls = { setActivationPolicy: [], dockShow: 0 };
+  const dockCalls = { setActivationPolicy: [], dockShow: 0, visible: true };
 
   const displays = [
     { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } },
@@ -84,8 +93,14 @@ function stubElectron() {
     app: {
       getPath: () => userDataDir,
       on() {},
-      setActivationPolicy: (p) => dockCalls.setActivationPolicy.push(p),
-      dock: { show: () => { dockCalls.dockShow += 1; } },
+      setActivationPolicy: (p) => {
+        dockCalls.setActivationPolicy.push(p);
+        if (p === "regular") dockCalls.visible = true;
+      },
+      dock: {
+        show: () => { dockCalls.dockShow += 1; dockCalls.visible = true; },
+        isVisible: () => dockCalls.visible,
+      },
     },
     BrowserWindow: FakeWindow,
     screen: {
@@ -239,6 +254,35 @@ test("the overlay is excluded from screen capture", () => {
     for (const win of stub.created) {
       assert.strictEqual(win.contentProtection, true);
     }
+  } finally {
+    stub.restore();
+  }
+});
+
+test("turning content protection off reaches the open overlays and later ones, not the brain window", () => {
+  const stub = stubElectron();
+  try {
+    const { overlay, index } = loadModules();
+    // main.js reaches the setter through index.js, the only module it may require.
+    assert.strictEqual(index.setCrewCompanionContentProtection, overlay.setOverlayContentProtection);
+    overlay.setOverlayTarget("http://localhost:5476", "");
+    overlay.openPetWindow();
+    const displayOverlays = () => stub.created.filter((w) => !w.destroyed && w.opts.transparent === true);
+    const brains = () => stub.created.filter((w) => !w.destroyed && w.opts.transparent !== true);
+    assert.strictEqual(displayOverlays().length, 2);
+    assert.strictEqual(brains().length, 1);
+
+    index.setCrewCompanionContentProtection(false);
+    assert.deepStrictEqual(displayOverlays().map((w) => w.contentProtection), [false, false]);
+    assert.strictEqual(brains()[0].contentProtection, true);
+
+    overlay.closePetWindow();
+    overlay.openPetWindow();
+    assert.deepStrictEqual(displayOverlays().map((w) => w.contentProtection), [false, false]);
+    assert.strictEqual(brains()[0].contentProtection, true);
+
+    overlay.setOverlayContentProtection(true);
+    assert.deepStrictEqual(displayOverlays().map((w) => w.contentProtection), [true, true]);
   } finally {
     stub.restore();
   }
@@ -831,6 +875,151 @@ test("showing an overlay re-asserts the host's Dock presence on macOS", () => {
       "activation policy re-asserted to regular after showing the overlay",
     );
     assert.ok(stub.dockCalls.dockShow >= 1, "app.dock.show() called after showing the overlay");
+  } finally {
+    stub.restore();
+  }
+});
+
+const PET_URL = "http://localhost:5476/app-windows/crew-companion/pet.html";
+
+/** Fail an overlay's load the way the gateway does: a transport error or an error body. */
+function failLoad(win, shape) {
+  if (shape === "transport") {
+    win.webContents.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", PET_URL, true);
+  } else {
+    win.webContents.emit("did-navigate", {}, PET_URL, 503);
+  }
+  win.webContents.emit("did-finish-load");
+}
+
+for (const shape of ["transport", "error-body"]) {
+  test(`an overlay whose first load fails (${shape}) puts the host back in the Dock`, (t) => {
+    forcePlatform(t, "darwin");
+    const stub = stubElectron({ finishLoad: false });
+    try {
+      const { overlay } = loadModules();
+      overlay.setOverlayTarget("http://localhost:5476", "cred");
+      overlay.openPetWindow();
+      assert.strictEqual(stub.dockCalls.visible, false, "the overlay on every Space took the Dock tile");
+
+      // A display plugged in while the gateway is down: the overlay never shows.
+      failLoad(stub.created[0], shape);
+      assert.strictEqual(stub.created[0].shown, false, "the error document stays hidden");
+      assert.strictEqual(stub.dockCalls.visible, true, "the Dock tile is back");
+      assert.deepStrictEqual(stub.dockCalls.setActivationPolicy, ["regular"]);
+      assert.strictEqual(stub.dockCalls.dockShow, 1);
+    } finally {
+      stub.restore();
+    }
+  });
+}
+
+test("failed retries do not show the Dock again while it is already there", (t) => {
+  forcePlatform(t, "darwin");
+  const stub = stubElectron({ finishLoad: false });
+  try {
+    const { overlay } = loadModules();
+    overlay.setOverlayTarget("http://localhost:5476", "cred");
+    overlay.openPetWindow();
+    const [a, b] = stub.created;
+    failLoad(a, "transport");
+    failLoad(b, "transport");
+    assert.strictEqual(stub.dockCalls.dockShow, 1, "the second failed overlay finds the tile back");
+
+    // Each reconcile tick reloads both; a Dock show while active moves activation.
+    assert.strictEqual(overlay.rearmBlankedCompanionWindows(), 2);
+    failLoad(a, "error-body");
+    failLoad(b, "transport");
+    assert.strictEqual(stub.dockCalls.dockShow, 1, "a failed reload leaves the Dock alone");
+  } finally {
+    stub.restore();
+  }
+});
+
+test("off macOS a failed overlay load leaves the Dock calls alone", (t) => {
+  forcePlatform(t, "win32");
+  const stub = stubElectron({ finishLoad: false });
+  try {
+    const { overlay } = loadModules();
+    overlay.setOverlayTarget("http://localhost:5476", "cred");
+    overlay.openPetWindow();
+    failLoad(stub.created[0], "transport");
+    assert.deepStrictEqual(stub.dockCalls.setActivationPolicy, []);
+    assert.strictEqual(stub.dockCalls.dockShow, 0);
+  } finally {
+    stub.restore();
+  }
+});
+
+/** Open both display overlays as on macOS; `finishLoad: false` keeps them loading. */
+function openOverlaysOnMac(t, opts) {
+  forcePlatform(t, "darwin");
+  const stub = stubElectron(opts);
+  const { overlay } = loadModules();
+  overlay.setOverlayTarget("http://localhost:5476", "cred");
+  overlay.openPetWindow();
+  return { stub, overlay, overlays: stub.created.filter((w) => w.opts.transparent === true) };
+}
+
+/** closePetWindow, then the 'closed' Electron emits for each destroyed overlay. */
+function closeOverlays(overlay, overlays) {
+  overlay.closePetWindow();
+  for (const w of overlays) w._events.closed();
+}
+
+test("overlays closed before their load finishes give the Dock tile back once", (t) => {
+  const { stub, overlay, overlays } = openOverlaysOnMac(t, { finishLoad: false });
+  try {
+    assert.strictEqual(stub.dockCalls.visible, false, "the overlays on every Space took the Dock tile");
+    // Turned off, or read as disabled by a reconcile, while both still load.
+    closeOverlays(overlay, overlays);
+    assert.strictEqual(stub.dockCalls.visible, true, "the Dock tile is back");
+    assert.deepStrictEqual(stub.dockCalls.setActivationPolicy, ["regular"]);
+    assert.strictEqual(stub.dockCalls.dockShow, 1, "the second overlay finds the tile back");
+  } finally {
+    stub.restore();
+  }
+});
+
+test("an overlay closed before its load finishes makes no Dock call when the tile is already back", (t) => {
+  const { stub, overlay, overlays } = openOverlaysOnMac(t, { finishLoad: false });
+  try {
+    stub.dockCalls.visible = true; // the panel's put-back ran meanwhile
+    closeOverlays(overlay, overlays);
+    assert.deepStrictEqual(stub.dockCalls.setActivationPolicy, []);
+    assert.strictEqual(stub.dockCalls.dockShow, 0);
+  } finally {
+    stub.restore();
+  }
+});
+
+test("an overlay that loaded puts the tile back once, and closing it adds no Dock call", (t) => {
+  const { stub, overlay, overlays } = openOverlaysOnMac(t);
+  try {
+    assert.strictEqual(stub.dockCalls.dockShow, 2, "each overlay shows and puts the tile back");
+    // Another window took the tile: that window gives it back, not these overlays.
+    stub.dockCalls.visible = false;
+    closeOverlays(overlay, overlays);
+    assert.strictEqual(stub.dockCalls.dockShow, 2);
+  } finally {
+    stub.restore();
+  }
+});
+
+test("an overlay whose renderer dies before its load finishes gives the tile back once no load is left", (t) => {
+  const { stub, overlays } = openOverlaysOnMac(t, { finishLoad: false });
+  try {
+    const [a, b] = overlays;
+    // Gone during the navigation: Electron starts a new renderer and the load goes on.
+    a.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    assert.strictEqual(stub.dockCalls.dockShow, 0, "did-finish-load still comes");
+    // Gone with no load left: did-finish-load never comes (measured, Electron 44).
+    a.webContents.loading = false;
+    a.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    assert.strictEqual(stub.dockCalls.dockShow, 1);
+    b.webContents.loading = false;
+    b.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    assert.strictEqual(stub.dockCalls.dockShow, 1, "the second overlay finds the tile back");
   } finally {
     stub.restore();
   }

@@ -111,6 +111,8 @@ export const UI_CONDITIONS = {
   terminal_docked_right: 'the terminal panel sits to the right of the chat, side by side with it',
   // Customize > MCP Servers: the approval card above both views
   mcp_launch_awaiting_approval: "an MCP server's launch waits for approval (it was listed in a config file by hand, or its command changed), so the page shows a card naming it",
+  // Settings > Developer > Feature Previews: the Decisions card
+  model_route_derive_on: "decisions.model_route_derive is true in config.json (it is false unless someone sets it there; the Settings page does not set it), so the Model for the turn's difficulty panel draws this switch",
 } as const
 
 export type UiConditionId = keyof typeof UI_CONDITIONS

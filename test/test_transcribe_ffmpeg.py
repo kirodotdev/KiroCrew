@@ -827,11 +827,58 @@ class TestBundledFfmpeg:
         assert captured[0][:2] == (flag, "file,pipe")
         assert captured[0].index(flag) < captured[0].index("-i")
 
-    def test_an_unrecognized_suffix_forces_no_demuxer(self):
-        """Internal temp files with unrecognized names keep FFmpeg's own probe.
-        That every suffix an app's audio import admits DOES map to a forced
-        demuxer is the importing app's pin, in its own tests."""
-        assert transcribe._forced_demuxer_args("/tmp/unknown.xyz") == ()
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["memo.m3u8", "memo.pls", "memo.bin", "memo"])
+    async def test_an_unmapped_suffix_is_refused_before_any_decoder(
+        self, tmp_path, monkeypatch, name
+    ):
+        """An unmapped suffix is refused before a decoder is resolved; the
+        duration probe and the decode return their normal failure."""
+        clip = tmp_path / name
+        clip.write_bytes(b"#EXTM3U\n#EXTINF:1,\nprivate.wav\n")
+        resolved: list[bool] = []
+
+        async def record_resolve():
+            resolved.append(True)
+            return None
+
+        monkeypatch.setattr(transcribe, "_resolve_ffmpeg_for_execution", record_resolve)
+        with pytest.raises(OSError, match="no demuxer is pinned"):
+            transcribe._forced_demuxer_args(str(clip))
+        assert await transcribe.audio_exceeds_secs(str(clip), 60) is None
+        assert await transcribe._pcm_via_ffmpeg(str(clip), 1) is None
+        assert resolved == []
+
+    def test_every_suffix_the_audio_paths_take_is_pinned(self, tmp_path):
+        """Every suffix the WAV and Apple native paths take and every audio suffix a
+        channel's table assigns has a demuxer, and each added container name pins
+        its own, so the refusal reaches none of them."""
+        from kiro_crew import apple_speech, transcribe_local
+        from kiro_crew.messaging import attachments as shared
+        from kiro_crew.telegram import attachments as telegram
+        from kiro_crew.weixin import attachments as weixin
+        from kiro_crew.whatsapp import attachments as whatsapp
+
+        mp4, mkv = "mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"
+        added = {".amr": "amr", ".spx": "ogg", ".wave": "wav", ".3gp": mp4, ".3g2": mp4}
+        added |= {".m4b": mp4, ".mka": mkv, ".weba": mkv, ".caf": "caf"}
+        added |= dict.fromkeys((".aif", ".aiff", ".aifc"), "aiff")
+        tables = (
+            whatsapp._SUFFIX_OVERRIDES,
+            telegram._MIME_EXT_OVERRIDES,
+            shared._PINNED_MIME_SUFFIX,
+        )
+        taken = {*transcribe_local._WAV_SUFFIXES, *apple_speech._NATIVE_AUDIO_SUFFIXES}
+        taken |= {s for table in tables for mime, s in table.items() if mime.startswith("audio/")}
+        # Weixin's headerless PCM and ADPCM clips and its SILK clips have no demuxer.
+        voice = {f".{s}" for _mime, s in weixin._VOICE_ENCODINGS.values()}
+        taken |= voice - {".pcm", ".adpcm", ".silk"}
+        for suffix in sorted(taken):
+            pinned = transcribe._forced_demuxer_args(str(tmp_path / f"voice{suffix}"))
+            assert pinned[:1] == ("-f",), suffix
+        for suffix, demuxer in added.items():
+            pinned = transcribe._forced_demuxer_args(str(tmp_path / f"voice{suffix}"))
+            assert pinned == ("-f", demuxer), suffix
 
     @pytest.mark.skipif(os.name == "nt", reason="descriptor paths are the POSIX branch")
     def test_a_descriptor_path_resolves_the_pinned_files_real_suffix(self, tmp_path):

@@ -88,7 +88,7 @@ def validate_cron_expr(expr: str) -> bool:
     ``@`` aliases (``@daily``, ``@yearly``) stay — they carry no seconds field.
     """
     # croniter calls ``.lower()`` on its input, so a non-string (a JSON number,
-    # list or object from a PATCH body) raised instead of reading as invalid.
+    # list or object from a PATCH body) is refused here, before it can raise.
     if not isinstance(expr, str) or not croniter.is_valid(expr):
         return False
     parts = expr.split()
@@ -584,7 +584,10 @@ def parse_time_string(s: str, tz_name: str = "") -> float | str:
         tz = ZoneInfo(tz_name)
     elif tz_name:
         resolved_tz_name = host_timezone.published_host_timezone() or "UTC"
-        tz = ZoneInfo(resolved_tz_name)
+        try:
+            tz = ZoneInfo(resolved_tz_name)
+        except Exception:  # no zone data on this host: fixed UTC, as get_local_tz falls back
+            resolved_tz_name, tz = "UTC", timezone.utc
     else:
         resolved_tz_name, tz = seams.get_local_tz()
     now = seams.datetime.now(tz)
@@ -655,7 +658,7 @@ def _job_tz(job: CronJob) -> tzinfo:
     Both callers reach this from the event loop: :meth:`CronService._on_timer`
     scans EVERY cron-expression job through :meth:`_is_due` on every tick, and
     :meth:`CronJob.set_run_result` renders a completed run's stamp, so a config
-    stat/read/validate here was a recurring gateway stall
+    stat/read/validate here would be a recurring gateway stall
     (``no-blocking-call-on-event-loop``). The snapshot is refreshed by every
     successful config load, so a timezone change still reaches a running
     gateway on the following tick; the host zone is refreshed by the tick's
@@ -725,6 +728,9 @@ def _every_due_ts(last: float, every_secs: float, now: float) -> float:
 def backoff_delaying_next_run(job: CronJob, now: float | None = None) -> float | None:
     """The failure-backoff end that moved this job's next run later, or ``None``.
 
+    Failures only: a usage-limit hold also moves the next run (``compute_next_run_ts``
+    names the reset), but it is no failure, so it is not reported here.
+
     ``None`` for a disabled job, which has no next run to move, and for a job
     whose next scheduled slot already falls at or after the backoff end (an
     ``every 1d`` job five failures in), whose next run the backoff leaves
@@ -734,10 +740,12 @@ def backoff_delaying_next_run(job: CronJob, now: float | None = None) -> float |
     if not job.enabled:
         return None
     current = now if now is not None else time.time()
-    return _backoff_shift(job, _compute_next_run_ts_raw(job, current), current)
+    return _backoff_shift(job, _compute_next_run_ts_raw(job, current), current, hold=False)
 
 
-def _backoff_shift(job: CronJob, unshifted: float | None, now: float) -> float | None:
+def _backoff_shift(
+    job: CronJob, unshifted: float | None, now: float, *, hold: bool = True
+) -> float | None:
     """The backoff end when it falls after ``unshifted``, the job's next slot; else ``None``.
 
     The one copy of the backoff-shift test, shared by :func:`compute_next_run_ts`
@@ -745,7 +753,7 @@ def _backoff_shift(job: CronJob, unshifted: float | None, now: float) -> float |
     """
     if unshifted is None:
         return None
-    backoff_until = job.failure_backoff_until(now)
+    backoff_until = job.failure_backoff_until(now, hold=hold)
     if backoff_until is None or unshifted >= backoff_until:
         return None
     return backoff_until

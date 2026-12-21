@@ -55,7 +55,7 @@ function TierItem({ tier, label, detail, onSelect }: { tier: Tier; label: string
  *  write lands; if the write fails, nothing is approved. The two narrower tiers
  *  send the card's own words, which the server parses or checks again, so the
  *  stored words are the parser's. */
-export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disabled, className, onAllowOnce, onError }: {
+export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disabled, className, onAllowOnce, onAlwaysSaved, onError, modal }: {
   rule: string
   always: boolean
   /** How the exact and root tiers read (`soft_confirm_exact`, `soft_confirm_root`); empty hides them. */
@@ -66,7 +66,14 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disab
   disabled: boolean
   className: string
   onAllowOnce: () => void
+  /** Approves this call once an Always allow tier's write has landed; `onAllowOnce`
+   *  when not given. Separate so a caller can tell a saved allow from a one-off one. */
+  onAlwaysSaved?: () => void
   onError: (message: string) => void
+  /** Modal on touch too (`DropdownMenu`'s `modal`): on the approval card the
+   *  menu opens beside Allow once, so a tap that only closes it must not also
+   *  land on that button and run the command. */
+  modal?: boolean
 }) {
   const queryClient = useQueryClient()
   // The narrower tiers are the machine owner's alone (the route answers anyone
@@ -83,7 +90,8 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disab
     write
       .then(data => {
         queryClient.setQueryData(['soft-confirm'], data)
-        onAllowOnce()
+        const approve = onAlwaysSaved ?? onAllowOnce
+        approve()
       })
       .catch(() => onError(i18nT('components.softConfirm.always_failed')))
       .finally(() => setSaving(false))
@@ -94,7 +102,7 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disab
         <CheckCircle size={12} className="shrink-0" />{i18nT('components.chatInput.allow_once')}
       </Btn>
       {always && (
-        <DropdownMenu>
+        <DropdownMenu modal={modal}>
           <DropdownMenuTrigger asChild>
             <Btn type="button" disabled={disabled || saving} className={className} data-testid="soft-confirm-always">
               <ShieldCheck size={12} className="shrink-0" />{i18nT('components.softConfirm.always_allow')}

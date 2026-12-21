@@ -44,9 +44,8 @@ def selectable(monkeypatch):
         BackendInstallState,
     )
 
-    values = ["", "claude", "codex", "pi", "kas"]
+    values = ["claude", "codex", "pi", "kas"]
     installs = {
-        "": INSTALLED,
         "claude": INSTALLED,
         "codex": UNKNOWN,
         "pi": MISSING,
@@ -211,7 +210,6 @@ class TestSpawnEndpoint:
         "name, reaches",
         [
             pytest.param("claude", "claude", id="test_a_selectable_backend_reaches_spawn"),
-            pytest.param("kiro", "", id="test_kiro_is_spelled_by_name_and_reaches_spawn_as_its_id"),
             # The fixture's install probe cannot decide for codex; that must not block.
             pytest.param("codex", "codex", id="test_a_probe_that_could_not_decide_does_not_block"),
         ],
@@ -284,7 +282,7 @@ class TestSpawnEndpoint:
 
         payload = json.loads(resp.body)
         assert payload["code"] == "unknown_backend"
-        assert payload["backends"] == ["claude", "codex", "kiro"]
+        assert payload["backends"] == ["claude", "codex"]
 
     @pytest.mark.asyncio
     async def test_an_allowed_backend_that_is_not_installed_is_refused_with_its_install(
@@ -342,8 +340,7 @@ class TestKiroFollowsTheKiroCliPick:
     def kas_confirmed(self, monkeypatch):
         from kiro_crew.agent_sdk import backends
 
-        monkeypatch.setattr(backends, "_kiro_cli_offers_kas", True)
-        monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"", "kas"}))
+        monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"kas"}))
 
     async def _ran_on(self) -> tuple[str | None, dict]:
         from kiro_crew.dashboard.handlers.messaging import api_spawn
@@ -361,17 +358,22 @@ class TestKiroFollowsTheKiroCliPick:
         assert "failover_from" not in payload
 
     @pytest.mark.asyncio
-    async def test_kiro_keeps_the_v2_launch_without_kas_evidence(self, kas_startable):
+    async def test_kiro_runs_on_kas_with_no_kiro_cli_evidence(self, kas_startable):
         backend, _payload = await self._ran_on()
-        assert backend == ""
+        assert backend == "kas"
 
     @pytest.mark.asyncio
-    async def test_kiro_keeps_the_v2_launch_when_kas_cannot_start_here(
+    async def test_kiro_is_refused_naming_kas_when_kas_cannot_start_here(
         self, selectable, kas_confirmed
     ):
-        # ``selectable`` marks KAS installed after the gateway started.
-        backend, _payload = await self._ran_on()
-        assert backend == ""
+        # ``selectable`` marks KAS installed after the gateway started; no Kiro CLI
+        # takes its place.
+        from kiro_crew.dashboard.handlers.messaging import api_spawn
+
+        request, mgr = _real_request({"task": "x", "backend": "kiro"})
+        resp = await api_spawn(request)
+        assert resp.status == 400
+        assert json.loads(resp.text)["code"] == "backend_restart_required"
 
 
 class TestTheParentsCreatedHarnessIsInherited:
@@ -410,8 +412,8 @@ class TestTheParentsCreatedHarnessIsInherited:
         from kiro_crew import members
 
         members.note_session_backend_pick("w", "claude")
-        mgr = await self._spawn(monkeypatch, {"backend": "kiro"})
-        assert mgr.spawn.call_args.kwargs["backend"] == ""
+        mgr = await self._spawn(monkeypatch, {"backend": "codex"})
+        assert mgr.spawn.call_args.kwargs["backend"] == "codex"
 
     @pytest.mark.asyncio
     async def test_a_parent_with_no_pick_hands_down_nothing(self, selectable, monkeypatch):
@@ -485,13 +487,23 @@ class TestSpawnFailover:
         assert (payload["backend"], payload["failover_from"]) == ("claude", "kas")
 
     @pytest.mark.asyncio
-    async def test_kiro_is_a_chain_member_by_its_config_spelling(self, selectable, monkeypatch):
+    async def test_kiro_in_a_chain_is_kas(self, selectable, monkeypatch):
+        """A chain written with "kiro" still names a member: KAS, the harness it runs on."""
+        from kiro_crew.agent_sdk import backend_install
+        from kiro_crew.agent_sdk.backend_install import BackendInstallState
+
+        real_probe = backend_install.probe_backend
+        monkeypatch.setattr(
+            backend_install,
+            "probe_backend",
+            lambda b: BackendInstallState(b, b, "installed") if b == "kas" else real_probe(b),
+        )
         self._failover(monkeypatch, {"enabled": True, "chain": ["pi", "kiro"]})
         resp, mgr = await self._spawn({"task": "x", "backend": "pi"})
         assert resp.status == 200, resp.text
         payload = json.loads(resp.text)
-        assert payload["backend"] == "kiro"
-        assert mgr.get(payload["id"]).backend == ""
+        assert payload["backend"] == "kas"
+        assert mgr.get(payload["id"]).backend == "kas"
 
     @pytest.mark.asyncio
     async def test_a_member_that_cannot_be_selected_is_skipped(self, selectable, monkeypatch):
@@ -595,8 +607,8 @@ class TestSpawnFailover:
         from kiro_crew.dashboard.messaging_api.run_views import _failover_fields
         from kiro_crew.subagent import SubagentInfo
 
-        moved = SubagentInfo(id="a", task="t", backend="", failover_from="pi")
-        assert _failover_fields(moved) == {"failover_from": "pi", "backend": "kiro"}
+        moved = SubagentInfo(id="a", task="t", backend="kas", failover_from="pi")
+        assert _failover_fields(moved) == {"failover_from": "pi", "backend": "kas"}
         assert _failover_fields(SubagentInfo(id="b", task="t", backend="claude")) == {}
 
     def test_spawn_status_and_spawn_list_render_a_hop(self):
@@ -874,17 +886,17 @@ class TestSelectionGate:
         from kiro_crew.agent_sdk import backends
         from kiro_crew.members import select_provider_backend
 
-        monkeypatch.setattr(backends, "selectable_backends", lambda: {"", "claude", "kas"})
+        monkeypatch.setattr(backends, "selectable_backends", lambda: {"claude", "kas"})
         assert select_provider_backend("dashboard:dm-x", "kas", "", backend_override="claude") == (
             "claude"
         )
 
-    def test_kiro_is_an_override_not_unset(self, monkeypatch):
+    def test_a_kiro_override_is_kas_not_unset(self, monkeypatch):
         from kiro_crew.agent_sdk import backends
         from kiro_crew.members import select_provider_backend
 
-        monkeypatch.setattr(backends, "selectable_backends", lambda: {"", "claude"})
-        assert select_provider_backend("subagent:a", "", "claude", backend_override="") == ""
+        monkeypatch.setattr(backends, "selectable_backends", lambda: {"claude", "kas"})
+        assert select_provider_backend("subagent:a", "", "claude", backend_override="") == "kas"
 
     def test_no_override_leaves_selection_as_it_was(self):
         from kiro_crew.members import select_provider_backend

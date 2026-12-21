@@ -412,6 +412,25 @@ def _reset_user_rate_limit_pause():
 
 
 @per_test_guard
+def _reset_usage_limit_pause():
+    """No usage-limit hold and no window noticed yet: ``usage_limit_pause`` keeps both,
+    and a test that met a limit with the preview on would hold the background passes
+    and mute the cron bell of the tests after it on the worker."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.usage_limit_pause")
+        if module is not None:
+            module._hold_until = None
+            module._noticed_reset = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _stop_frame_recorder_a_test_left():
     """Start and end each test with no frame writer, no stand-down latched and no skip noted.
 

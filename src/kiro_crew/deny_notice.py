@@ -51,6 +51,16 @@ logger = logging.getLogger(__name__)
 #: Kept here rather than beside the other DENY_CAUSE_* in ``constants`` (at its line cap).
 DENY_CAUSE_HOOK_BLOCK = "hook_block"
 
+#: A desktop agent request's approval, declined because the desktop request it belongs
+#: to had ended (``computer_use.desktop_agent.approval_declined_as_ended``).
+#: Kept here for the same reason as ``DENY_CAUSE_HOOK_BLOCK``.
+DENY_CAUSE_DESKTOP_RUN_ENDED = "desktop_run_ended"
+
+#: A card in a turn a background job's end started in a Bot's chat, declined unasked:
+#: nobody typed that turn, so nobody may approve it
+#: (``dashboard.background_tasks.wake_asks_nobody``). Kept here as the two above are.
+DENY_CAUSE_BOT_WAKE_NO_ASKER = "bot_wake_no_asker"
+
 #: Why a tool call was denied, for the in-band notice's cause-specific wording.
 #: The DENY_CAUSE_* names themselves live in ``kiro_crew.constants`` (imported
 #: above and re-exported here) so the messaging core can name a cause without
@@ -92,6 +102,23 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "was blocked by a PreToolUse hook set up for this chat before any of it ran: if "
         "it chained several shell commands, none of them ran, the earlier ones included",
         POLICY_REROUTE_TEXT,
+    ),
+    DENY_CAUSE_DESKTOP_RUN_ENDED: (
+        "was auto-declined because the desktop request it belongs to had already "
+        "ended, so no approval was asked for",
+        "nobody judged the action and nobody refused it. Do not reissue it: every "
+        "call of this chat that needs an approval is declined until the person asks "
+        "again. Say that the request ended before this step and stop; the person can "
+        "ask again from the Ask Kiro Crew panel.",
+    ),
+    DENY_CAUSE_BOT_WAKE_NO_ASKER: (
+        "was auto-declined because it needed an approval in a turn a background job "
+        "started in a Bot's chat, where nobody asked for the turn, so no approval was "
+        "asked for",
+        "nobody judged the action and nobody refused it. Do not reissue it in this "
+        "turn: every call here that needs an approval is declined. Report what you "
+        "know of the job, name the step that needs an approval, and stop; a new "
+        "message in the chat runs that step under its normal approval.",
     ),
     DENY_CAUSE_INVALID_NAME: (
         "was refused because its tool name failed validation",
@@ -497,9 +524,16 @@ async def steer_notice_into_refused_turn(
     notice, a steer failure, or the bound expiring is False and swallowed at
     debug -- the caller's reject must still run -- while ``CancelledError``
     propagates to the caller, which knows how to answer the wire as it unwinds.
+
+    A refusal notice names the call (its title, the tool's own arguments), so the
+    running turn stops being a Bot's own check-in before it goes
+    (``slack.turn_requester.end_bound_goal_checkin``).
     """
     if not notice or not getattr(provider, "supports_refusal_steer", False):
         return False
+    from kiro_crew.slack.turn_requester import end_bound_goal_checkin
+
+    end_bound_goal_checkin()
     try:
         sent = await asyncio.wait_for(provider.steer(notice, origin=origin), timeout=bound_secs)
     except asyncio.CancelledError:

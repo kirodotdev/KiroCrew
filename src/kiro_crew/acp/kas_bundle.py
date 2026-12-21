@@ -349,6 +349,31 @@ def host_platform_key(system: str | None = None, machine: str | None = None) -> 
     return f"{os_name}-{_host_arch(machine or platform.machine())}"
 
 
+def require_pinned_build(system: str | None = None, machine: str | None = None) -> None:
+    """Raise :class:`KasHostUnsupported` when the release's pin publishes no build here.
+
+    The pin's build matrix (:data:`kiro_crew.acp.kas_pin.KAS_PIN_ENGINE_PLATFORMS`,
+    :data:`kiro_crew.acp.kas_pin.KAS_PIN_NODE_BUILDS`) is read without the network,
+    so a host outside it (Windows on ARM) is refused before any download. Only the
+    release's pin is judged: a version override is laid down by hand and its own
+    manifest answers for it. No IO.
+    """
+    from kiro_crew.acp import kas_pin
+
+    if pinned_version() != host_pin_version(system, machine):
+        return
+    platform_key = host_platform_key(system, machine)
+    node_key = host_node_key(system, machine)
+    if (
+        platform_key not in kas_pin.KAS_PIN_ENGINE_PLATFORMS
+        or node_key not in kas_pin.KAS_PIN_NODE_BUILDS
+    ):
+        raise KasHostUnsupported(
+            f"KAS {pinned_version()} publishes no build for this computer ({node_key}). "
+            "Nothing was installed."
+        )
+
+
 # ── manifest ───────────────────────────────────────────────────────────────────
 
 
@@ -676,6 +701,22 @@ _ONE_BYTE_SOURCES: dict[str, str] = {
     # KAS 0.66.157: 42 characters, all in 10 regex literals.
     "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec": (
         "62da5fa948489a8a435f67989588e0eab41d47d09786d89d1df225d23cb1ed09"
+    ),
+    # KAS 0.66.173: 42 characters, all in 10 regex literals.
+    "f43a5387a370ff80791000e6375bc2334de898acccb631afa73f7c235e74d042": (
+        "3b2f4b8d6a532516050d1307b60ec7373d9911d1a0cc14e11176cc2e602ef54e"
+    ),
+    # KAS 0.66.177: 42 characters, all in 10 regex literals.
+    "f065e71566332534af10579c8dcea190f3699c391b6bca76099ebfa344038773": (
+        "e520202d9bacc182c8973068428563962a998a59de6604187168d5ce60a28b5e"
+    ),
+    # KAS 0.66.178: 42 characters, all in 10 regex literals.
+    "409e646fe2c7f53b930be076bf8111f323f27ae57f18c5f3ade6dc483cc54720": (
+        "23c792d1021b7b34bdb847f553a9e885598450c81410e4ac625669f5f30e1316"
+    ),
+    # KAS 0.66.179: 42 characters, all in 10 regex literals.
+    "e1cf43edeb7051697c1d645ff358a0bf03b389be9828a75070196d8812b69d73": (
+        "4e7c9301be99c7ab5208a1ea53bf28c1fd5f08234f91f6c688af2594da23bd48"
     ),
 }
 

@@ -12,6 +12,7 @@ The Amazon companion subclasses or replaces these in its composition root.
 from __future__ import annotations
 
 import dataclasses
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -403,6 +404,12 @@ class DefaultMcpToolingProvider:
     def folder_free_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()
 
+    def extra_mcp_body_fields(self) -> Tuple[Tuple[str, str, str], ...]:
+        return ()
+
+    def per_chat_mcp_servers(self) -> FrozenSet[str]:
+        return frozenset()
+
 
 class DefaultAgentCatalogProvider:
     """No edition agent-catalog rows — discovery is the on-disk scan only."""
@@ -507,13 +514,21 @@ class DefaultExternalAccessPolicy:
     cloud deployment, so the default must stay permissive or an ordinary install
     would lose both browsers and the deploy page. A managed edition overrides this
     to allowlist its own registry and to withhold cloud deployment.
+
+    The one exception is cloud deployment on native Windows, where the deploy
+    scripts need bash. Deploy, pending confirm and verify already answered 400
+    there with a "use WSL" message, so admitting it would advertise a deploy page
+    and a Publish destination that always fail. Withholding it makes
+    ``_cloud_gated`` answer 403 ``cloud_deployment_denied`` on those routes and on
+    the deploy config save and profile add, edit and delete routes, which had no
+    Windows check. Recall, destroy and teardown stay ungated.
     """
 
     def admits_registry(self, kind: str, name: str, api_base: str) -> bool:
         return True
 
     def admits_cloud_deployment(self, target: str) -> bool:
-        return True
+        return os.name != "nt"
 
 
 class DefaultAppRegistryPolicy:

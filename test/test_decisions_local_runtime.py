@@ -180,6 +180,12 @@ def short_stop_grace(monkeypatch):
     monkeypatch.setattr(lr, "STOP_GRACE_SECS", 0.2)
 
 
+@pytest.fixture(autouse=True)
+def glibc_unread(_floor_monkeypatch):
+    """The host's own glibc decides nothing here; a test that needs one sets it."""
+    _floor_monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: None)
+
+
 @pytest.fixture
 def free_port(monkeypatch):
     monkeypatch.setattr(lr, "_port_free", lambda port: True)
@@ -304,6 +310,63 @@ class TestVerification:
         h = _Harness(tmp_path)
         h.runtime.activate(_model(), 41014)
         assert "uv" in _wait_for(h.runtime, "error")["error"]
+
+
+class TestHostGlibc:
+    """torch's Linux wheels need glibc 2.28: an older host is told so before any download."""
+
+    def test_an_older_glibc_downloads_nothing_and_names_the_floor(
+        self, tmp_path, free_port, linux, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: (2, 26))
+        h = _Harness(tmp_path)
+        h.runtime.activate(_model(), 41015)
+        assert _wait_for(h.runtime, "error")["error"] == (
+            "local models need glibc 2.28 or newer to install torch; this host has glibc 2.26"
+        )
+        assert h.downloads == [] and h.commands == [] and h.spawns == []
+        assert not (tmp_path / "laya").exists()
+
+    @pytest.mark.parametrize("glibc", [(2, 28), None])
+    def test_the_floor_itself_or_an_unread_version_installs_as_before(
+        self, tmp_path, free_port, linux, monkeypatch, glibc
+    ):
+        monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: glibc)
+        h = _Harness(tmp_path)
+        h.runtime.activate(_model(), 41016)
+        _wait_for(h.runtime, "running")
+        assert len(h.downloads) == 2
+        h.runtime.deactivate(wait=True)
+
+    def test_the_floor_follows_the_torch_pin(self):
+        """torch 2.14.1's Linux wheels are manylinux_2_28 only; a bump re-reads the floor."""
+        pins = {
+            line.strip()
+            for m in local_models.LOCAL_MODELS
+            for line in (lr.SERVERS_DIR / m.requirements).read_text(encoding="utf-8").splitlines()
+            if line.startswith("torch==")
+        }
+        assert pins == {"torch==2.14.1"}, "check the new torch's manylinux tag, then the floor"
+        assert lr.TORCH_GLIBC_FLOOR == (2, 28)
+
+
+def test_weights_whose_environment_never_built_are_downloaded_not_installed(
+    tmp_path, free_port, linux, monkeypatch
+):
+    m = _model()
+    monkeypatch.setattr(local_models, "LOCAL_MODELS", (m,))
+    h = _Harness(tmp_path)
+
+    def _install_fails(argv, *args, **kwargs):
+        if argv[1] == "pip":
+            return 1, "no wheels with a matching platform tag"
+        return h.run_command(argv, *args, **kwargs)
+
+    h.runtime._run_command = _install_fails
+    h.runtime.activate(m, 41017)
+    assert "matching platform tag" in _wait_for(h.runtime, "error")["error"]
+    assert h.runtime.downloaded_ids() == ["laya"]
+    assert h.runtime.installed_ids() == []
 
 
 class TestPlantedLinks:

@@ -305,10 +305,10 @@ def _same_repo_run_id(
     return (str(best_id), best_attempt) if best_id is not None else None
 
 
-def _fork_trigger(repo: str, head: str, head_repo: str, head_ref: str) -> str | None:
-    """``<run id>-<attempt>`` of the Fast Gate run a fork PR's lanes are bound
-    to: the newest ``fast-gate.yml`` ``pull_request`` run for ``head`` on THIS
-    pull request's head repository and branch. The same binding PR Readiness and
+def _fork_trigger_run(repo: str, head: str, head_repo: str, head_ref: str) -> dict | None:
+    """The Fast Gate run a fork PR's lanes are bound to: the newest
+    ``fast-gate.yml`` ``pull_request`` run for ``head`` on THIS pull request's
+    head repository and branch. The same binding PR Readiness and
     ``ai-review-human-override.yml``'s ``bind_fork_trigger`` use. ``None`` when
     the head repository or branch is gone (a deleted fork binds no run) or no
     such run is found."""
@@ -330,6 +330,12 @@ def _fork_trigger(repo: str, head: str, head_repo: str, head_ref: str) -> str | 
         rid = run.get("id")
         if isinstance(rid, int) and (best is None or rid > best["id"]):
             best = run
+    return best
+
+
+def _fork_trigger(repo: str, head: str, head_repo: str, head_ref: str) -> str | None:
+    """``<run id>-<attempt>`` of the run ``_fork_trigger_run`` finds."""
+    best = _fork_trigger_run(repo, head, head_repo, head_ref)
     if best is None:
         return None
     attempt = best.get("run_attempt")

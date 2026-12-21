@@ -39,6 +39,7 @@ import dataclasses
 import json
 import logging
 import os
+import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
@@ -49,6 +50,7 @@ from typing import Any, Iterable, Mapping
 # store existed at import time, which for a gateway that builds its store during
 # boot is none, and it could not be patched at its definition site either.
 from kiro_crew import hooks as hooks_mod
+from kiro_crew.acp.types import MAX_TURN_REQUEST_IDS
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
@@ -117,6 +119,8 @@ FIELD_UNIT = "unit"
 FIELD_USAGE = "usage"
 FIELD_USER_MESSAGE_ID = "userMessageId"
 FIELD_STOP_REASON = "stopReason"
+# ``turn_completion``: the backend's id for each model request the turn made.
+FIELD_REQUEST_IDS = "requestIds"
 UNIT_CREDIT = "credit"
 # ``initialize``'s ``agentCapabilities._meta.kiro`` flag that announces the
 # ``_kiro/checkpoint/*`` verbs (``METHOD_KAS_CHECKPOINT_REVERT``).
@@ -203,6 +207,51 @@ def turn_credits(kiro: dict) -> float | None:
         if value is not None:
             total += float(value)
     return total
+
+
+# One request id: the characters a backend request id is made of (a uuid is the
+# shape recorded live), bounded. Anything else is dropped, not repaired.
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+
+
+def turn_request_ids(kiro: dict) -> tuple[tuple[str, ...], int] | None:
+    """The backend request ids a ``turn_completion`` frame lists, and how many it cut.
+
+    The engine lists one id per model request whose response opened during the
+    turn, the turn's own and its native sub-agents' alike. Returned to ASSIGN,
+    like :func:`turn_credits`: a replayed frame lists the same ids. An entry that
+    is not a string of id characters is skipped, a repeat is kept once, and at
+    most ``MAX_TURN_REQUEST_IDS`` are kept; the count is every listed entry left
+    out (skipped or past the cap, repeats aside), logged once per frame so a cut
+    list is never silent. ``None`` when the field is absent or not a list, so the
+    caller leaves the prior value untouched.
+    """
+    raw = kiro.get(FIELD_REQUEST_IDS)
+    if not isinstance(raw, list):
+        return None
+    out: list[str] = []
+    seen: set[str] = set()
+    dropped = 0
+    for rid in raw:
+        if isinstance(rid, str):
+            if rid in seen:
+                continue
+            seen.add(rid)
+        if (
+            isinstance(rid, str)
+            and _REQUEST_ID_RE.fullmatch(rid)
+            and len(out) < MAX_TURN_REQUEST_IDS
+        ):
+            out.append(rid)
+        else:
+            dropped += 1
+    if dropped:
+        logger.info(
+            "KAS turn_completion listed %d request id(s) not kept (malformed or past %d)",
+            dropped,
+            MAX_TURN_REQUEST_IDS,
+        )
+    return tuple(out), dropped
 
 
 # ── The hooks surface ──

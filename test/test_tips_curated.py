@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
@@ -27,6 +28,7 @@ from kiro_crew.tips import (
     _save_state,
     _validate_tip_fields,
 )
+from kiro_crew.tips_pool import CatalogEntry
 
 
 class TestCuratedTips:
@@ -113,7 +115,7 @@ class TestCuratedTips:
             ("computer-use", ("supported macOS or Windows host", "policy allows"), ()),
             (
                 "interfaces",
-                ("terminal", "Slack", "Learn more"),
+                ("Slack", "chat app"),
                 ("phone", "Getting Started", "Discord", "Telegram"),
             ),
             (
@@ -175,7 +177,7 @@ class TestCuratedTips:
                 (
                     "For a command-based stdio MCP server",
                     "Settings > Secrets",
-                    "MCP Management",
+                    "MCP Servers",
                     "approve its launch",
                     "restart Crew",
                     "secret://KEY",
@@ -363,6 +365,7 @@ class TestCuratedTips:
             cfg.dashboard.tips_snooze_hours = 48.0
             cfg.dashboard.tips_recency_decay = 0.6
             cfg.dashboard.tips_explore_ratio = 0.0
+            cfg.dashboard.tips_generated = True
 
             async def noop_refresh(*a: object, **k: object) -> None:
                 return None
@@ -379,6 +382,171 @@ class TestCuratedTips:
                 body = json.loads(resp.body)
                 assert body["tip"] is not None
                 assert body["tip"]["id"] == "gen-1"
+
+    @pytest.mark.asyncio
+    async def test_generated_tips_are_not_served_with_the_setting_off(self, tmp_path: Path) -> None:
+        """``dashboard.tips_generated`` off (the default) keeps model-written tips out of the card.
+
+        A generated tip never wins the slot while a curated one is eligible, and
+        a pool of only generated tips serves nothing.
+        """
+        import types
+        from unittest.mock import MagicMock
+        from unittest.mock import patch as mpatch
+
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.config import KiroCrewConfig as RealConfig
+        from kiro_crew.tips import TipsCache, api_tips_next
+
+        assert RealConfig().dashboard.tips_generated is False
+
+        def tip(tid: str) -> dict:  # type: ignore[type-arg]
+            return {
+                "id": tid,
+                "feature": "F",
+                "title": "T",
+                "body": "B",
+                "why": "",
+                "doc": "",
+                "cta_prompt": "",
+            }
+
+        refreshes: list[int] = []
+        states: list[TipsState] = []
+
+        async def serve(
+            curated: list[dict],  # type: ignore[type-arg]
+            generated: list[dict],  # type: ignore[type-arg]
+            offered: dict | None = None,  # type: ignore[type-arg]
+            catalog_doc: str = "",
+        ) -> object:
+            with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+                cache = TipsCache()
+                cache.curated = curated
+                if catalog_doc:
+                    cache.catalog = [CatalogEntry("Cron", "catalog summary", catalog_doc, 0.0)]
+                cache.state = TipsState(tips=generated, offered=offered)
+                states.append(cache.state)
+                state = types.SimpleNamespace(_tips_cache=cache)
+                cfg = MagicMock()
+                cfg.dashboard.tips_enabled = True
+                cfg.dashboard.tips_cadence_hours = 0.0
+                cfg.dashboard.tips_snooze_hours = 48.0
+                cfg.dashboard.tips_recency_decay = 0.6
+                cfg.dashboard.tips_explore_ratio = 0.0
+                cfg.dashboard.tips_generated = False
+
+                async def record_refresh(*a: object, **k: object) -> None:
+                    refreshes.append(1)
+
+                with (
+                    mpatch("kiro_crew.tips.KiroCrewConfig") as mock_cfg_cls,
+                    mpatch("kiro_crew.tips.maybe_refresh", record_refresh),
+                ):
+                    mock_cfg_cls.load.return_value = cfg
+                    req = make_mocked_request("GET", "/api/tips/next")
+                    req.app["state"] = state
+                    resp = await api_tips_next(req)
+                    assert resp.status == 200
+                    return json.loads(resp.body)["tip"]
+
+        picked = await serve([tip("cur-1")], [tip("gen-1"), tip("gen-2"), tip("gen-3")])
+        assert picked["id"] == "cur-1"  # type: ignore[index]
+        assert await serve([], [tip("gen-1")]) is None
+        # A model-written tip offered before the setting went off is not served again.
+        stale = await serve([tip("cur-1")], [tip("gen-1")], offered=tip("gen-1"))
+        assert stale["id"] == "cur-1"  # type: ignore[index]
+        # The same when the stored pool has been replaced since the offer.
+        gone = await serve([tip("cur-1")], [], offered=tip("gen-old"))
+        assert gone["id"] == "cur-1"  # type: ignore[index]
+        # A saved catalog fallback tip is replayed as the catalog builds it.
+        built = {
+            "id": "cron-tip",
+            "feature": "Cron",
+            "title": "Cron",
+            "body": "catalog summary",
+            "why": "",
+            "doc": "cron.md",
+            "doc_link": "",
+            "cta_prompt": "Tell me about Cron",
+        }
+        same = await serve([], [], offered=built, catalog_doc="cron.md")
+        assert same["body"] == "catalog summary"  # type: ignore[index]
+        assert states[-1].shown == {}  # replayed, not picked again
+        # A saved offer that borrows a catalog id with other text is dropped: a new tip is picked.
+        borrowed = {**tip("cron-tip"), "body": "MODEL TEXT"}
+        fresh = await serve([tip("cur-1")], [], offered=borrowed, catalog_doc="cron.md")
+        assert fresh["id"] == "cur-1"  # type: ignore[index]
+        # A hand-written offer is replayed from the current entry: an offer saved
+        # before the entry gained a button shows the button.
+        button = {"kind": "route", "label": "Open X", "route": "/apps"}
+        current = {**tip("cur-2"), "action": button}
+        kept = await serve([tip("cur-1"), current], [], offered=tip("cur-2"))
+        assert kept["id"] == "cur-2"  # type: ignore[index]
+        assert kept["action"] == button  # type: ignore[index]
+        # The off setting also keeps the model-written generator from running.
+        assert refreshes == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("generated", [True, False])
+    async def test_the_real_config_file_decides_whether_model_written_tips_join(
+        self, tmp_path: Path, generated: bool
+    ) -> None:
+        """``{"dashboard": {"tips_generated": ...}}`` through the real loader and the real route.
+
+        With it on, the background refresh runs and a stored model-written tip is served
+        once every hand-written tip is dismissed; with it off the refresh does not run
+        and that tip is never served.
+        """
+        import types
+        from unittest.mock import patch as mpatch
+
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.tips import _load_curated_tips, _save_state, api_tips_next
+
+        refreshes: list[int] = []
+
+        async def record_refresh(*a: object, **k: object) -> None:
+            refreshes.append(1)
+
+        (tmp_path / "config.json").write_text(
+            json.dumps(
+                {
+                    "dashboard": {
+                        "tips_generated": generated,
+                        "tips_cadence_hours": 0,
+                        "tips_explore_ratio": 0,
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        gen = {
+            "id": "model-wrote-this",
+            "feature": "F",
+            "title": "T",
+            "body": "B",
+            "why": "",
+            "doc": "",
+            "cta_prompt": "",
+        }
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            assert KiroCrewConfig.load().dashboard.tips_generated is generated
+            _save_state(TipsState(tips=[gen], dismissed=[t["id"] for t in _load_curated_tips()]))
+            req = make_mocked_request("GET", "/api/tips/next")
+            req.app["state"] = types.SimpleNamespace()
+            with mpatch("kiro_crew.tips.maybe_refresh", record_refresh):
+                resp = await api_tips_next(req)
+        assert resp.status == 200
+        tip = json.loads(resp.text)["tip"]
+        assert refreshes == ([1] if generated else [])
+        if generated:
+            assert tip["id"] == "model-wrote-this"
+        else:
+            assert tip is None or tip["id"] != "model-wrote-this"
 
     def test_sanitize_tip_action_valid_and_invalid(self) -> None:
         from kiro_crew.tips import _sanitize_tip_action
@@ -444,7 +612,6 @@ class TestCuratedTips:
             "interface-cli-mode",
             "warm-pool",
             "mcp-gateway",
-            "dev-fleet",
             "app-store",
             "schedule-repeated-work",
             "reusable-workflow",
@@ -459,16 +626,80 @@ class TestCuratedTips:
             assert action is not None, f"{tid} should have an action"
             assert _sanitize_tip_action(action) == action, f"{tid} action must be valid"
             assert action["route"].startswith("/")
-        # Features with no in-dashboard destination render body only (no button).
-        # zero-token-cron is chat-only: the Schedule create form can only make
-        # agent-message jobs, so a route to it would contradict the body.
+        # The tips that point at a chat sentence or a composer control open the page
+        # that holds the thing they are about.
         for tid in (
             "steer-or-queue",
             "local-telemetry",
             "delegate-independent-work",
-            "zero-token-cron",
+            "monitor-change",
+            "remember-preference",
+            "reusable-skill",
+            "interactive-widget",
+            "interfaces",
+            "approval-modes",
         ):
-            assert "action" not in tips[tid], f"{tid} must not carry an action"
+            action = tips[tid].get("action")
+            assert action is not None, f"{tid} should have an action"
+            assert _sanitize_tip_action(action) == action, f"{tid} action must be valid"
+
+    def test_only_tips_with_no_page_to_open_have_no_button(self) -> None:
+        """A button must open what the tip teaches; these two have no such page.
+
+        zero-token-cron is chat-only: the Schedule create form can only make
+        agent-message jobs, so a route to it would contradict the body. The
+        always-on service is installed from a terminal; no dashboard page holds
+        its instructions.
+        """
+        from kiro_crew.tips import _load_curated_tips
+
+        bare = {t["id"] for t in _load_curated_tips() if not t.get("action")}
+        assert bare == {"zero-token-cron", "always-on-service"}
+
+    def test_curated_action_routes_open_a_real_page(self) -> None:
+        """Each button's route is one the dashboard serves.
+
+        The path is a top-level route in ``App.tsx``, a Settings tab (and, on the
+        Developer tab, a sub page), or a Capabilities tab. The highlight anchors
+        are pinned separately, against the settings registry.
+        """
+        from kiro_crew.tips import _load_curated_tips
+
+        site = Path(__file__).resolve().parents[1] / "website" / "src"
+        app = site / "App.tsx"
+        if not app.is_file():  # packaged install carries no website/ tree
+            pytest.skip("website sources not present in this tree")
+
+        def keys(path: Path) -> set[str]:
+            return set(re.findall(r"\bkey: '([a-z0-9-]+)'", path.read_text(encoding="utf-8")))
+
+        top = set(re.findall(r'<Route path="/([a-z0-9-]+)', app.read_text(encoding="utf-8")))
+        settings_tabs = keys(site / "pages" / "SettingsPage.tsx")
+        capability_tabs = keys(site / "pages" / "CapabilitiesPage.tsx")
+        developer_subs = set(
+            re.findall(
+                r"'([a-z0-9-]+)'",
+                (site / "pages" / "settings" / "developerSubs.ts").read_text(encoding="utf-8"),
+            )
+        )
+        assert {"settings", "capabilities", "schedule", "artifacts", "apps"} <= top
+        assert {"channels", "security", "memory", "general", "privacy"} <= settings_tabs
+
+        for tip in _load_curated_tips():
+            if not tip.get("action"):
+                continue
+            parts = urlparse(tip["action"]["route"])
+            segments = parts.path.strip("/").split("/")
+            assert segments[0] in top, f"{tip['id']}: no dashboard route /{segments[0]}"
+            if segments[0] == "settings":
+                assert (
+                    len(segments) > 1 and segments[1] in settings_tabs
+                ), f"{tip['id']}: no Settings tab {segments[1:2]}"
+                if segments[1] == "developer" and len(segments) > 2:
+                    assert segments[2] in developer_subs, f"{tip['id']}: no Developer page"
+            if segments[0] == "capabilities":
+                tab = parse_qs(parts.query).get("tab", [""])[0]
+                assert tab in capability_tabs, f"{tip['id']}: no Capabilities tab {tab!r}"
 
     def test_zero_token_cron_uses_plain_title_and_schedule_action(self) -> None:
         from kiro_crew.tips import _load_curated_tips
@@ -580,7 +811,8 @@ class TestCuratedTips:
             # A control on a sub-navigated tab (Settings -> Chat pages) is only
             # mounted when the route carries the page segment; without it the
             # tab opens on its default page and the highlight misses.
-            sub = (entry.get("params") or {}).get("sub")
+            params = entry.get("params") or {}
+            sub = params.get("sub") or params.get("section")
             if sub:
                 segments = route_path.split("/")
                 route_sub = segments[3] if len(segments) > 3 else None

@@ -47,9 +47,11 @@ export function isRelayRetrying(cause: OfflineCause | null, relayCrewWindow: boo
  *  own fetch errors (all caused by the same lost connection) are hidden and
  *  inert, and while connected they show as they always did.
  *  - `relay`: a relay Crew window still retrying (`isRelayRetrying`).
- *  - `host`: the owner's own dashboard on this machine (a loopback origin) with
- *    the gateway gone. A relay reason, a relay Crew pane and any other origin
- *    (a tailnet, a Kiro Mobile WebView) keep their current surfaces.
+ *  - `host`: a dashboard on a loopback origin that cannot reach its gateway:
+ *    the gateway on this machine stopped, or the port forward to another
+ *    machine's gateway dropped (the page cannot tell which). A relay reason, a
+ *    relay Crew pane and any other origin (a tailnet, a Kiro Mobile WebView)
+ *    keep their current surfaces.
  *  Never before the first socket has failed, and never while sign-in is the
  *  cause: the session-expired banner names the fix. */
 export type OfflineCover = 'relay' | 'host' | null

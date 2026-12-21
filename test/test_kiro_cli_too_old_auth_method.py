@@ -10,6 +10,10 @@ Before this fix the death reached the user as the generic ``process exited
 is deterministic (same argv, same binary), so it must be classified once, as a
 non-retryable error whose message names the update and the dashboard control
 that runs it, and the dashboard must then show that control.
+
+No KAS spawn runs the relay any more (every KAS spawn runs Kiro Crew's own
+engine), so the setup screen's card never holds: the classifier and the build
+sites still name the update, and the latch drops on every route.
 """
 
 from __future__ import annotations
@@ -44,26 +48,6 @@ TOO_OLD_STDERR = [
     "",
     "For more information, try '--help'.",
 ]
-
-
-@pytest.fixture(autouse=True)
-def _resolved_route(_floor_monkeypatch):
-    """Pin the route KAS resolves to on its own; the relay unless a test moves it.
-
-    The real resolver reads this host's kiro-cli and its sign-in store. Returns
-    the list of resolved routes handed out, last one current.
-    """
-    from kiro_crew.acp import kas_route
-
-    routes = [kas_route.RELAY]
-    calls: list[object] = []
-
-    def _resolve(**kwargs):
-        calls.append(kwargs)
-        return routes[-1]
-
-    _floor_monkeypatch.setattr(kas_route, "resolve_kas_route", _resolve)
-    return routes, calls
 
 
 # -- The classifier --
@@ -222,81 +206,6 @@ def _service(tmp_path: Path) -> tuple[KiroPrerequisiteService, _FakeRuntime]:
     return service, runtime
 
 
-@pytest.mark.asyncio
-async def test_mark_cli_too_old_shows_the_update_card_without_probing(tmp_path):
-    service, runtime = _service(tmp_path)
-    await service._probe()
-    before = await service.snapshot()
-    assert before["ready"] is True and before["acp_supported"] is True
-    calls_after_boot = len(runtime.calls)
-
-    service.mark_cli_too_old()
-
-    snapshot = await service.snapshot()
-    # `acp_supported === false` is what renders the gate's Update Kiro CLI card.
-    assert snapshot["acp_supported"] is False
-    assert snapshot["ready"] is False
-    # Sign-in is untouched: this is an update problem, not a sign-out.
-    assert snapshot["authenticated"] is True
-    assert snapshot["initial_setup_complete"] == before["initial_setup_complete"]
-    assert len(runtime.calls) == calls_after_boot, "latching must not spawn anything"
-
-
-@pytest.mark.asyncio
-async def test_a_real_probe_clears_the_latch(tmp_path):
-    """The card's Update re-probes; a fixed CLI must not stay behind the card."""
-    service, _runtime = _service(tmp_path)
-    await service._probe()
-    service.mark_cli_too_old()
-    refreshed = await service.snapshot(force=True)
-    assert refreshed["acp_supported"] is True
-    assert refreshed["ready"] is True
-
-
-@pytest.mark.asyncio
-async def test_a_machine_probe_keeps_the_latch(tmp_path):
-    """A stale-status poll or the gate's auto-poll must not clear the card first.
-
-    ``acp --help`` still answers on the too-old CLI, so a probe that recomputed
-    ``acp_supported`` from scratch would undo the latch before the user saw it.
-    """
-    service, runtime = _service(tmp_path)
-    await service._probe()
-    service.mark_cli_too_old()
-    calls_before = len(runtime.calls)
-
-    assert await service.verified_ready(max_age_secs=0) is False
-    assert len(runtime.calls) > calls_before, "verified_ready must really probe here"
-    auto = await service.snapshot(force=True, coalesce=True)
-    assert auto["acp_supported"] is False
-    assert auto["ready"] is False
-
-
-@pytest.mark.asyncio
-async def test_a_probe_that_fails_keeps_the_latch(tmp_path):
-    """A probe that never reaches ``acp --help`` (a ``--version`` timeout) builds a
-    default status; the too-old verdict must still reach the card."""
-    from kiro_crew.dashboard.handlers.kiro_prerequisite import _not_ready_snapshot
-
-    service, runtime = _service(tmp_path)
-    fake_run = runtime.run
-    await service._probe()
-    service.mark_cli_too_old()
-
-    async def run(command, args, **kwargs):
-        if args == ["--version"]:
-            return ProcessResult(ok=False, timed_out=True)
-        return await fake_run(command, args, **kwargs)
-
-    service._run = run
-    # The dashboard's automatic poll (a human Check again clears the latch).
-    failed = await service.snapshot(force=True, coalesce=True)
-    assert failed["acp_supported"] is False
-    assert failed["ready"] is False
-    # The handler's last-resort snapshot, for a probe that raised, carries it too.
-    assert _not_ready_snapshot(True, cli_too_old=service.cli_too_old)["acp_supported"] is False
-
-
 def _route(monkeypatch, backend: str, bundle: bool) -> None:
     """Make every config load answer *backend* and *bundle*, as a live edit would."""
     from types import SimpleNamespace
@@ -307,97 +216,49 @@ def _route(monkeypatch, backend: str, bundle: bool) -> None:
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: loaded))
 
 
-@pytest.mark.parametrize(
-    ("backend", "bundle", "relay"),
-    [("kas", False, True), ("kiro", False, False), ("kas", True, False)],
-)
-def test_only_the_kas_relay_route_counts(monkeypatch, backend, bundle, relay):
-    from kiro_crew.kiro_prerequisite_probe import _relay_route_configured
-
-    _route(monkeypatch, backend, bundle)
-    assert _relay_route_configured() is relay
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("backend", "bundle"), [("kiro", False), ("kas", True)])
-async def test_switching_off_the_relay_lifts_the_card_without_a_restart(
+@pytest.mark.parametrize(
+    ("backend", "bundle"),
+    [("kas", False), ("kas", True), ("kiro", False)],
+    ids=["kas-saved-bundle-off", "kas-saved-bundle-on", "kiro-cli"],
+)
+async def test_no_route_keeps_the_card_since_no_kas_spawn_runs_the_relay(
     tmp_path, monkeypatch, backend, bundle
 ):
-    """The card is about the relay's ``--auth-method``; the Kiro CLI harness and the
-    bundled engine do not pass it, so a live switch to either must not stay blocked."""
-    _route(monkeypatch, "kas", False)
-    service, _runtime = _service(tmp_path)
-    await service._probe()
-    service.mark_cli_too_old()
-    assert (await service.snapshot())["acp_supported"] is False
-
+    """The card is about the relay's ``--auth-method``. No KAS spawn runs the relay
+    (whatever a saved ``agent.kas_bundle`` says) and the Kiro CLI harness never
+    passes the option, so a latch never hides a harness that runs."""
     _route(monkeypatch, backend, bundle)
-    # An ordinary poll, as the dashboard makes, with the same binary installed.
-    after = await service.snapshot()
-    assert after["acp_supported"] is True
-    assert after["ready"] is True
+    service, _runtime = _service(tmp_path)
+    await service._probe()
+    # Readiness on an established install is not kiro-cli's answer (nothing runs
+    # it, so the probe reports no install); the latch must leave it as it was.
+    await service._probe(force=True)
+    before = await service.snapshot(force=True, coalesce=True)
+    service.mark_cli_too_old()
+    for snapshot in (await service.snapshot(), await service.snapshot(force=True, coalesce=True)):
+        assert snapshot["acp_supported"] is True
+        assert snapshot["ready"] is before["ready"]
     assert service.cli_too_old is False
 
 
 @pytest.mark.asyncio
-async def test_a_still_kas_relay_route_keeps_the_card(tmp_path, monkeypatch):
-    _route(monkeypatch, "kas", False)
-    service, _runtime = _service(tmp_path)
-    await service._probe()
-    service.mark_cli_too_old()
-
-    polled = await service.snapshot()
-    auto = await service.snapshot(force=True, coalesce=True)
-    for snapshot in (polled, auto):
-        assert snapshot["acp_supported"] is False
-        assert snapshot["ready"] is False
-    assert service.cli_too_old is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["no_kiro_cli", "kiro_cli_signed_out"])
-async def test_kas_moving_to_the_bundle_on_its_own_lifts_the_card_within_the_bound(
-    tmp_path, monkeypatch, _resolved_route, reason
+@pytest.mark.parametrize("backend", ["kas", "kiro"])
+async def test_the_update_button_runs_no_kiro_cli_and_leaves_no_latch(
+    tmp_path, monkeypatch, backend
 ):
-    """Config still names the relay, but the next KAS session starts on the bundle,
-    so the card must lift; the route is resolved at most once per bound."""
-    from kiro_crew import kiro_prerequisite_probe as probe_module
-    from kiro_crew.acp.kas_route import KasRoute
+    """Nothing Kiro Crew runs is kiro-cli, so Update names the refusal, runs no
+    ``kiro-cli update`` and leaves no latch behind on any route."""
+    from kiro_crew.kiro_prerequisite_status import KAS_BUNDLE_CLI_UPDATE_REFUSAL
 
-    # The bound, read off the module so the test still collects without it.
-    bound = getattr(probe_module, "_RESOLVED_ROUTE_RECHECK_SECS", 60.0)
-
-    routes, calls = _resolved_route
-    _route(monkeypatch, "kas", False)
-    service, _runtime = _service(tmp_path)
-    now = [1000.0]
-    service._clock = lambda: now[0]
-    await service._probe()
-    service.mark_cli_too_old()
-    assert (await service.snapshot())["acp_supported"] is False
-    assert len(calls) == 1
-    assert calls[0]["home"] == service._home
-
-    routes.append(KasRoute(bundle=True, reason=reason))
-    for _ in range(3):
-        assert (await service.snapshot())["acp_supported"] is False
-    assert len(calls) == 1
-
-    now[0] += bound
-    after = await service.snapshot()
-    assert after["acp_supported"] is True
-    assert service.cli_too_old is False
-    assert len(calls) == 2
-
-
-@pytest.mark.asyncio
-async def test_a_successful_update_clears_the_latch(tmp_path):
+    _route(monkeypatch, backend, False)
     service, runtime = _service(tmp_path)
     fake_run = runtime.run
+    updates: list[list[str]] = []
 
     async def run(command, args, **kwargs):
         if args == ["update"]:
-            runtime.calls.append((command, args))
+            updates.append(args)
             return ProcessResult(ok=True)
         return await fake_run(command, args, **kwargs)
 
@@ -406,9 +267,11 @@ async def test_a_successful_update_clears_the_latch(tmp_path):
     service.mark_cli_too_old()
 
     result = await service.update_cli()
-    assert result["cli_update_error"] == ""
-    assert result["acp_supported"] is True
-    assert result["ready"] is True
+    assert result["cli_update_error"] == KAS_BUNDLE_CLI_UPDATE_REFUSAL
+    assert updates == []
+    # The next poll drops the latch: no harness Kiro Crew runs passes --auth-method.
+    assert (await service.snapshot())["acp_supported"] is True
+    assert service.cli_too_old is False
 
 
 # -- Every surface latches: the error's build site, not only the dashboard turn --
@@ -491,60 +354,3 @@ async def test_a_gateway_configured_for_kiro_cli_does_not_latch(_registered_serv
 def test_the_terminal_message_names_the_command_and_no_button():
     assert "kiro-cli update" in KIRO_CLI_TOO_OLD_TERMINAL_MESSAGE
     assert "button" not in KIRO_CLI_TOO_OLD_TERMINAL_MESSAGE
-
-
-@pytest.mark.asyncio
-async def test_a_cli_replaced_after_the_latch_clears_it_on_a_machine_probe(tmp_path):
-    """An update run in a terminal: the gate's auto-poll must let the page continue."""
-    service, _runtime = _service(tmp_path)
-    await service._probe()
-    service.mark_cli_too_old()
-    stamped = await service.snapshot(force=True, coalesce=True)
-    assert stamped["acp_supported"] is False
-
-    executable = tmp_path / ".local" / "bin" / "kiro-cli"
-    executable.write_text(
-        executable.read_text(encoding="utf-8") + "\n# updated\n", encoding="utf-8"
-    )
-    service._last_probe_at = 0.0
-    after = await service.snapshot(force=True, coalesce=True)
-
-    assert after["acp_supported"] is True
-    assert after["ready"] is True
-
-
-@pytest.mark.asyncio
-async def test_a_latch_set_before_any_binary_resolves_survives_the_next_probe(
-    tmp_path, monkeypatch
-):
-    """No binary resolved yet: the next probe stamps the baseline and keeps the card."""
-    import kiro_crew.kiro_prerequisite_service as service_module
-
-    service, _runtime = _service(tmp_path)
-    service._viable_binary = ""
-    monkeypatch.setattr(service_module, "_turn_auth_service", lambda: service)
-    monkeypatch.setattr(service_module, "_configured_backend_is_kas", lambda: True)
-    assert await service_module.mark_registered_cli_too_old() is True
-    assert service._cli_too_old_stamp is None
-
-    after = await service.snapshot(force=True, coalesce=True)
-    assert after["acp_supported"] is False
-
-
-@pytest.mark.asyncio
-async def test_a_cli_updated_before_the_next_probe_still_clears_the_latch(tmp_path):
-    """The latch stamps the binary when it is set, not at the next probe."""
-    from kiro_crew.kiro_prerequisite_probe import _binary_stamp
-
-    service, _runtime = _service(tmp_path)
-    await service._probe()
-    executable = tmp_path / ".local" / "bin" / "kiro-cli"
-    service.mark_cli_too_old(_binary_stamp(str(executable)))
-
-    executable.write_text(
-        executable.read_text(encoding="utf-8") + "\n# updated\n", encoding="utf-8"
-    )
-    after = await service.snapshot(force=True, coalesce=True)
-
-    assert after["acp_supported"] is True
-    assert after["ready"] is True

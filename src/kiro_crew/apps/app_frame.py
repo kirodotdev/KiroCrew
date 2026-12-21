@@ -847,15 +847,14 @@ async def add_app_frame_cors(request: web.Request, response: web.StreamResponse)
     # the page's own credentials (`appFrame/frameRelay.ts`), so a `Set-Cookie` here
     # would land on the dashboard's origin (overwrite or expire its session), and a
     # `Clear-Site-Data` would wipe its cookies and storage.
+    # The proxy already drops them from a process backend's answer; this also covers
+    # an app's registered routes, which the fetch route dispatches without the proxy.
     if request.path.startswith(FETCH_PREFIX):
-        for header in _APP_RESPONSE_HEADERS_DROPPED:
+        # Through the route facade, the one import path of the proxy.
+        from kiro_crew.apps import routes as _routes
+
+        for header in _routes.APP_RESPONSE_HEADERS_DROPPED:
             response.headers.popall(header, None)
-
-
-#: Response headers an app's backend may not send through the fetch route: each acts
-#: on the dashboard's origin when the dashboard relays the request with its own
-#: credentials.
-_APP_RESPONSE_HEADERS_DROPPED = ("Set-Cookie", "Clear-Site-Data")
 
 
 def _unauthorized(name: str, why: str, point: str = "") -> web.Response:

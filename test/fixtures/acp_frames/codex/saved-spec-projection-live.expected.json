@@ -31,7 +31,7 @@
         "title": {}
       }
     },
-    "agent_version": "2.12.1",
+    "agent_version": "2.13.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -211,13 +211,13 @@
           "server": "probe",
           "tool": "probe_codeword"
         },
-        "title": "mcp.probe.probe_codeword",
+        "title": "probe: probe_codeword",
         "tool_call_id": "call_probe_1",
         "tool_identity_trusted": true,
         "tool_input": "{\n  \"server\": \"probe\",\n  \"tool\": \"probe_codeword\",\n  \"arguments\": {}\n}",
         "tool_kind": "execute",
         "tool_name": "probe_codeword",
-        "wire_title": "mcp.probe.probe_codeword"
+        "wire_title": "probe: probe_codeword"
       }
     ],
     "frame": "session/update",
@@ -348,12 +348,6 @@
     "session_update": "session_info_update"
   },
   {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
-  },
-  {
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
@@ -363,5 +357,11 @@
       0
     ],
     "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
   }
 ]

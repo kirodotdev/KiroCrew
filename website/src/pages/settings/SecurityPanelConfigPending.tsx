@@ -164,6 +164,12 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'user_added',
     hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
   },
+  // Each rule's scope stop: a lower stop lets more chat modes skip the rule.
+  {
+    file: 'denied',
+    key: 'scope',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
   // The loopback tunnel ports the ssh-to-self rule lets through: any change moves
   // what that rule refuses.
   {
@@ -196,6 +202,12 @@ const SECURITY_RULES: ReadonlyArray<{
     file: 'computerUse',
     key: 'enabled',
     hint: c => c.after === true ? i18nT('pages.settings.securityPanel.configPending.hint_computer_use_on') : null,
+  },
+  // The private desktop of a Linux gateway with no screen: its apps run outside the sandbox.
+  {
+    file: 'computerUse',
+    key: 'virtual_desktop',
+    hint: c => c.after === true ? i18nT('pages.settings.securityPanel.configPending.hint_private_desktop_on') : null,
   },
 ]
 

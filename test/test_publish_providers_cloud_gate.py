@@ -8,13 +8,32 @@ only an internal destination shows only that one.
 from __future__ import annotations
 
 import dataclasses
+import os
 
 import pytest
 
 from kiro_crew.apps import routes as app_routes
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.platform import context as ctx_mod
+from kiro_crew.platform import defaults as defaults_mod
 from kiro_crew.platform.bootstrap import build_default_context
+from kiro_crew.platform.defaults import DefaultExternalAccessPolicy
+
+
+def _report_os_name(monkeypatch, name: str) -> None:
+    """Make the default policy see *name*, leaving the real ``os`` alone.
+
+    A global ``os.name`` spoof breaks ``pathlib`` on the other OS (the SEL audit
+    builds a ``Path``), so only the policy module's ``os`` binding is replaced.
+    """
+
+    class _Os:
+        def __getattr__(self, attr):  # pragma: no cover - delegation
+            return getattr(os, attr)
+
+    proxy = _Os()
+    proxy.name = name
+    monkeypatch.setattr(defaults_mod, "os", proxy)
 
 
 class _NoCloud:
@@ -73,6 +92,15 @@ async def test_aws_row_is_omitted_when_cloud_deployment_is_withheld(monkeypatch)
     """Otherwise the panel offers a destination whose every route refuses."""
     _with_policy(monkeypatch, _NoCloud())
     assert "deploy-web-aws" not in await _provider_ids(monkeypatch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("os_name", "listed"), [("nt", False), ("posix", True)])
+async def test_public_default_lists_aws_row_only_off_native_windows(monkeypatch, os_name, listed):
+    """Every deploy route refuses on native Windows, so Publish must not offer AWS there."""
+    _with_policy(monkeypatch, DefaultExternalAccessPolicy())
+    _report_os_name(monkeypatch, os_name)
+    assert ("deploy-web-aws" in await _provider_ids(monkeypatch)) is listed
 
 
 @pytest.mark.asyncio

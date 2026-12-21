@@ -70,6 +70,13 @@ export interface LocalRowIndex {
   /** The chat open in the main pane, or null. The `OPEN_CHAT_CHIPS` let it through
    *  while it is open instead of dropping the row the person is working in. */
   openKey: string | null
+  /** The unread rows "Unread, then newest" draws first: `unread` plus the open chat
+   *  that was unread when it was opened, held while the list is hovered or pressed
+   *  (`unreadSort.ts`). Absent reads as `unread`. */
+  unreadFirst?: ReadonlySet<string>
+  /** The chat open in the main pane while "Unread, then newest" is on, else null:
+   *  the one row the held ring (`SessionRowView.heldUnread`) can mark. */
+  unreadOpenKey?: string | null
 }
 
 export interface SidebarRowFilters {
@@ -203,6 +210,8 @@ export interface RowPlacement {
  *  row and nothing else does. */
 export interface RowShell {
   connected: boolean
+  /** `useGatewayConnecting()`: the page's first socket is still opening. */
+  gatewayConnecting: boolean
   mode: string | undefined
   /** A phone-width viewport or any touch screen: the single ⋯ menu instead of the
    *  hover-revealed action cluster. */
@@ -306,6 +315,9 @@ export interface SessionRowView {
   isPinned: boolean
   /** A peer row reports its own `running`; a local row the widened running set. */
   isRunning: boolean
+  /** "Unread, then newest" keeps this open chat in the unread part though it is
+   *  read: the row shows a hollow ring. */
+  heldUnread: boolean
   recent: number | undefined
   subagentCount: number
   subagentApprovalCount: number
@@ -438,6 +450,9 @@ export interface SidebarRows {
   isPinned: (slot: Slot) => boolean
   /** A peer row's own `running`, else the widened local running set. */
   isRunning: (slot: Slot) => boolean
+  /** A row the sort draws above the dated rest: running under "In progress, then
+   *  newest", unread under "Unread, then newest"; false under every other sort. */
+  isLifted: (slot: Slot) => boolean
   /** The dormant-session split of one container's rows. Inert while the list is
    *  narrowed (a filter must reach every match) and under any sort but newest-first,
    *  which is the only order whose stale rows form a truthful contiguous tail. */
@@ -462,6 +477,7 @@ interface BuildMemos {
   folderOf: Memo<SidebarRows['folderOf']>
   isPinned: Memo<SidebarRows['isPinned']>
   isRunning: Memo<SidebarRows['isRunning']>
+  isLifted: Memo<SidebarRows['isLifted']>
   laneOrder: Memo<SidebarRows['laneOrder']>
   statusMatches: Memo<Record<SessionFilterKey, (slot: Slot) => boolean>>
   isRowStatusHidden: Memo<SidebarRows['isRowStatusHidden']>
@@ -521,7 +537,7 @@ function makeLaneOrder(
   pinnedRank: ReadonlyMap<string, number>,
   isPinned: SidebarRows['isPinned'],
   manualRank: ReadonlyMap<string, number>,
-  isRunning: SidebarRows['isRunning'],
+  isLifted: SidebarRows['isLifted'],
 ): SidebarRows['laneOrder'] {
   // Search relevance, not the sort: pinning is a reachability promise for browsing,
   // not a ranking hint inside explicit search results. A peer row is never ranked,
@@ -553,8 +569,17 @@ function makeLaneOrder(
       if ((aLocal === null) !== (bLocal === null)) return aLocal === null ? 1 : -1
       return compareManual(a, b, slot => (localKeyOf(slot) === null ? undefined : manualRank.get(slot.key)))
     }
-    return compareBySort(a, b, sortKey, isRunning)
+    return compareBySort(a, b, sortKey, isLifted)
   }
+}
+
+const NEVER_LIFTED: SidebarRows['isLifted'] = () => false
+
+/** The rows a `liftsRows` sort draws first. Unread is local-only: a peer row is never unread. */
+function makeIsLifted(sortKey: SortKey, isRunning: SidebarRows['isRunning'], unreadFirst: ReadonlySet<string>): SidebarRows['isLifted'] {
+  if (sortKey === 'active-then-date') return isRunning
+  if (sortKey === 'unread-then-date') return slot => { const key = localKeyOf(slot); return key !== null && unreadFirst.has(key) }
+  return NEVER_LIFTED
 }
 
 /** A scheduled job's tab (`cron-<job id>`, a run-stamped one `cron-<job id>-<run>`)
@@ -945,6 +970,18 @@ interface ViewModel {
   isRunning: (slot: Slot) => boolean
   searchRanks: ReadonlyMap<string, number> | null
   drawnIndex: ReadonlyMap<string, number>
+  /** The read open chat "Unread, then newest" still draws in the unread part. */
+  heldUnread: ReadonlySet<string>
+}
+
+const NO_KEYS: ReadonlySet<string> = new Set()
+
+/** The open chat "Unread, then newest" still draws in the unread part though it
+ *  is read. A row kept there only because the list is held still gets no mark:
+ *  it moves once the pointer or keyboard leaves, not when another chat opens. */
+function heldUnreadKeys(sortKey: SortKey, unreadFirst: ReadonlySet<string>, unread: ReadonlySet<string>, openKey: string | null): ReadonlySet<string> {
+  if (sortKey !== 'unread-then-date' || openKey === null || unread.has(openKey) || !unreadFirst.has(openKey)) return NO_KEYS
+  return new Set([openKey])
 }
 
 function makeViews(model: ViewModel): SidebarRows['views'] {
@@ -988,9 +1025,14 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
   const isPinned = isPinnedMemo.value
   const isRunning = isRunningMemo.value
 
-  // The running set re-sorts only `active-then-date`, the one sort that reads it.
-  const laneOrder = reuse(prev?.laneOrder, [searchRanks, sortKey, pinned, pinnedRank, manualRank, sortKey === 'active-then-date' ? running : null], () =>
-    makeLaneOrder(searchRanks, sortKey, pinned, pinnedRank, isPinned, manualRank, isRunning))
+  // The running set re-sorts only `active-then-date` and the unread one only
+  // `unread-then-date`, the sorts that read them.
+  const unreadFirst = local.unreadFirst ?? unread
+  const liftedSet = sortKey === 'active-then-date' ? running : sortKey === 'unread-then-date' ? unreadFirst : null
+  const isLiftedMemo = reuse(prev?.isLifted, [sortKey, isRunning, liftedSet], () => makeIsLifted(sortKey, isRunning, unreadFirst))
+  const isLifted = isLiftedMemo.value
+  const laneOrder = reuse(prev?.laneOrder, [searchRanks, sortKey, pinned, pinnedRank, manualRank, liftedSet], () =>
+    makeLaneOrder(searchRanks, sortKey, pinned, pinnedRank, isPinned, manualRank, isLifted))
   const statusMatches = reuse(prev?.statusMatches, [unread, running, recent, status.recentWindowMs, clock], () =>
     makeStatusMatches(unread, isRunning, recent, status.recentWindowMs, clock))
   const pinsFollowStatus = pinnedFollowsStatus(status)
@@ -1069,11 +1111,12 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
     folderOf,
     isPinned,
     isRunning,
+    isLifted,
     staleSplit: makeStaleSplit(listNarrowed, sortKey, clock),
-    views: makeViews({ pinned, pinnedRank, isRunning, searchRanks, drawnIndex }),
+    views: makeViews({ pinned, pinnedRank, isRunning, searchRanks, drawnIndex, heldUnread: heldUnreadKeys(sortKey, unreadFirst, unread, local.unreadOpenKey ?? null) }),
   }
   memosOf.set(result, {
-    folderOf: folderOfMemo, isPinned: isPinnedMemo, isRunning: isRunningMemo,
+    folderOf: folderOfMemo, isPinned: isPinnedMemo, isRunning: isRunningMemo, isLifted: isLiftedMemo,
     laneOrder, statusMatches, isRowStatusHidden, dimensions, statusCounts, creatorCounts, filteredSlots, revealBlockingFilters,
     isRowFolderHidden, crewRows, main, crew, crewRowCount, flat, ungrouped, board, boardPeerCount, folderTree,
   })
@@ -1111,6 +1154,7 @@ function rowView(slot: Slot, placement: RowPlacement, scene: RowScene, model: Vi
     isOut: local !== null && scene.local.poppedOut.has(local),
     isPinned: local !== null && model.pinned.has(local),
     isRunning: model.isRunning(slot),
+    heldUnread: local !== null && model.heldUnread.has(local),
     recent: local === null ? undefined : scene.local.recentRank.get(local),
     subagentCount: local === null ? 0 : (scene.local.subagentCounts[local] || 0),
     subagentApprovalCount: local === null ? 0 : (scene.local.subagentApprovalCounts[local] || 0),
@@ -1148,7 +1192,7 @@ const VIEW_FIELDS: Record<keyof SessionRowView, true> = {
   slot: true, identity: true, localKey: true, peerId: true, peerName: true, scope: true, navScope: true,
   holdContainer: true, dividerNext: true, rowAnimEnabled: true, rowMotionHeld: true, conductor: true,
   folderConductor: true, crew: true,
-  crewWindowCovers: true, isOut: true, isPinned: true, isRunning: true, recent: true,
+  crewWindowCovers: true, isOut: true, isPinned: true, isRunning: true, heldUnread: true, recent: true,
   subagentCount: true, subagentApprovalCount: true, digitBadge: true, isRenaming: true, renamingHere: true,
   renameValue: true, revealFlash: true, pinnedOrderIndex: true, drawnOrderIndex: true, pinnedReorderEnabled: true,
   opensElsewhere: true, shell: true,

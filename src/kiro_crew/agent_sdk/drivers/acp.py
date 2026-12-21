@@ -92,6 +92,7 @@ __all__ = [
     "run_kiro_native_commands",
     "settings_default_model",
     "strands_model_is_foreign",
+    "strands_provider_request_shape",
     "drain_skill_view_aliases",
     "prune_skill_view_aliases_at_stop",
     "skill_view_alias_census",
@@ -455,6 +456,45 @@ def advertised_model_ids(entries: object) -> list[str]:
     return _impl(entries)
 
 
+def strands_provider_request_shape(entry: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """``(shape, key)`` for a Test connection on one ``agent.strands_providers`` entry.
+
+    *shape* is what the entry's preset flags change on the wire: ``bearer`` (the
+    Anthropic auth flag), ``chat_thinking`` (the Chat ``thinking`` field or ``None``)
+    and ``responses_drop`` (Responses fields left out), plus ``headers``: the entry's
+    extra headers with their values read from the vault. *key* is the entry's key read
+    from the vault, ``""`` for none. Raises :exc:`ValueError` when the key's vault
+    entry is missing, and ``StrandsHeaderUnusable`` (a :exc:`ValueError`) when a
+    header's value is missing or cannot be sent. Blocking. Delegates to the Strands harness so the route reaches
+    it through the SDK surface, function-local as :func:`strands_model_is_foreign`.
+    """
+    import json
+
+    from kiro_crew.acp.harness import strands_presets as presets
+    from kiro_crew.acp.harness.strands import _strands_entry_env, strands_entry_flags
+
+    flags = strands_entry_flags(entry)
+    thinking = flags.get(presets.CHAT_THINKING_FLAG)
+    shape = {
+        "bearer": flags.get(presets.ANTHROPIC_AUTH_FLAG) == "bearer",
+        "chat_thinking": json.loads(thinking) if thinking else None,
+        "responses_drop": [f for f in flags.get(presets.RESPONSES_DROP_FLAG, "").split(",") if f],
+    }
+    key_ref = entry.get("key", "")
+    key = _strands_entry_env({"key": key_ref}).pop("key", "") if key_ref else ""
+    # The entry's extra headers, read from the vault as a launch reads them; the
+    # caller sends them on its one request and clears them.
+    from kiro_crew.config.strands_providers import HEADER_VALUE_PREFIX
+
+    names = list(entry.get("headers") or {})
+    refs = {f"{HEADER_VALUE_PREFIX}{n}": entry["headers"][name] for n, name in enumerate(names, 1)}
+    values = _strands_entry_env(refs, names, entry.get("id", "")) if refs else {}
+    shape["headers"] = {
+        name: values.pop(f"{HEADER_VALUE_PREFIX}{n}", "") for n, name in enumerate(names, 1)
+    }
+    return shape, key
+
+
 def strands_model_is_foreign(model_id: str) -> bool:
     """Whether the Strands launch drops *model_id* as another harness's id.
 
@@ -813,6 +853,28 @@ def spec_with_default_crew_servers(agent: str, spec: dict[str, Any]) -> dict[str
     return _with_default_crew_servers(agent, spec)
 
 
+def crew_added_server_entries(agent: str, spec: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    """The entries Crew adds to custom agent *agent*'s *spec* at spawn, and its ``tools``.
+
+    For the overlay rewrite, which wraps them as broker stubs under *agent*'s own
+    identity: only :data:`~kiro_crew.acp.default_crew_servers.DEFAULT_CREW_SERVERS`
+    entries that :func:`~kiro_crew.acp.default_crew_servers.crew_added_servers`
+    reports for the spec as the KAS projection hands it, which are the only ones a
+    session mounts from such a stub. Never raises: unreadable answers ``({}, None)``,
+    and the session then starts them itself, as before.
+    """
+    from kiro_crew.acp.default_crew_servers import crew_added_servers, with_default_crew_servers
+
+    try:
+        session = with_default_crew_servers(agent, spec, audit=False, edition_ask_rules=True)
+        names = crew_added_servers(agent, session)
+        servers = session.get("mcpServers") or {}
+        return {name: servers[name] for name in names}, session.get("tools")
+    except Exception:
+        logger.debug("Crew's added servers for %r could not be resolved", agent, exc_info=True)
+        return {}, None
+
+
 def kas_session_spec(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
     """*agent*'s user-level *spec* as a KAS spawn hands it to the session.
 
@@ -1025,8 +1087,7 @@ def kas_engine_start_verdict(
     (:func:`kas_engine_verdict`) cannot tell those hosts apart. ``starts`` is
     ``False``, with the refusal as *reason*, when the start printed that refusal;
     ``True`` when it exited without it; ``None`` for every unknown (no pinned
-    binary, a failed spawn, a start that never exited). Read by the gateway's KAS
-    floor, by ``ensure_kiro_cli_kas_verdict`` and by ``kirocrew doctor``. *binary*
+    binary, a failed spawn, a start that never exited). Read by ``kirocrew doctor``. *binary*
     is the one :func:`kas_engine_verdict` probes when omitted
     (:func:`kas_engine_start_binary`); doctor passes the binary its help probe read.
     The start runs outside the sandbox, so only the pinned install is started. For
@@ -1250,10 +1311,10 @@ def claude_adapter_honours_session_options() -> bool:
     logger.warning(
         "claude-agent-acp %r is not verified to honour session options (needs %s or "
         "newer), so Side Chat and thread replies run without tools. Upgrade with "
-        "'npm i -g %s'.",
+        "'%s'.",
         _client._scrub_observed(version),
         ".".join(str(part) for part in _client.CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION),
-        _client.CLAUDE_ACP_NPM_PKG,
+        claude_adapter_install_command(),
     )
     return False
 
@@ -1270,6 +1331,19 @@ def codex_adapter_resolves() -> bool:
 
     adapter_argv, _searched_path = _resolve_codex_acp_bin()
     return bool(adapter_argv)
+
+
+def host_codex_resolves() -> bool:
+    """Whether the host's own ``codex`` CLI resolves, through the spawn's resolver.
+
+    For the install row only, which names it when the adapter is what is missing.
+    It says nothing about which Codex a session runs: the spawn decides that against
+    the adapter's bundled version (``acp/harness/codex.py``). Blocking (one bounded
+    ``mise`` call and a PATH walk).
+    """
+    from kiro_crew.acp.harness.codex import _resolve_host_codex
+
+    return bool(_resolve_host_codex())
 
 
 def codex_adapter_disk_install() -> tuple[str, str]:
@@ -1327,15 +1401,15 @@ def codex_adapter_cached_negative() -> bool:
 
 
 def codex_adapter_install_command() -> str:
-    """``npm i -g <adapter package>``, with the package name read from the repo.
+    """``npm i -g <adapter package>@<tested major>``, the tested-range notice's command.
 
     A global install of the SCOPED package puts the UNSCOPED ``codex-acp`` binary
     on PATH, which is what the resolution ladder looks for -- so this command and
     that ladder agree by construction rather than by coincidence.
     """
-    from kiro_crew.acp.client import CODEX_ACP_NPM_PKG
+    from kiro_crew.acp.client_turn_control import CODEX_ACP_TESTED_INSTALL
 
-    return f"npm i -g {CODEX_ACP_NPM_PKG}"
+    return CODEX_ACP_TESTED_INSTALL
 
 
 def self_served_resolves(backend: str) -> bool:
@@ -1643,14 +1717,14 @@ def claude_adapter_min_version() -> str:
 
 
 def claude_adapter_install_command() -> str:
-    """``npm i -g <adapter package>`` -- the adapter's remedy, from the repo.
+    """``npm i -g <adapter package>@<tested release>`` -- the adapter's remedy.
 
-    The package name is imported rather than restated so it cannot drift from
-    the constant the resolver's own docstring points at.
+    The tested-range notice's own command, imported rather than restated, so the
+    command before an install and the one after it cannot drift apart.
     """
-    from kiro_crew.acp.client import CLAUDE_ACP_NPM_PKG
+    from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
 
-    return f"npm i -g {CLAUDE_ACP_NPM_PKG}"
+    return CLAUDE_ACP_TESTED_INSTALL
 
 
 def _native_command_client_factory():

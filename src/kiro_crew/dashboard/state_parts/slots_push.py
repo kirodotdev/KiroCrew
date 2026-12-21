@@ -496,7 +496,11 @@ def _do_slots_broadcast(self: DashboardState) -> None:
         self._emit_member_slot_transitions()
         return
 
-    yolo_active = self.is_yolo_active()  # expire first if needed
+    from kiro_crew.safety_override import safety_override
+
+    # The gateway grant only (expired first if needed): the frame's ``yolo`` is
+    # the app-wide switch, and a chat's own YOLO rides on its row (``chat_yolo``).
+    yolo_active = safety_override().is_active()
     # PUBLIC-repo chip status rides the general frame so any authenticated
     # dashboard user (SSE and WS both run on dashboard-user tokens) sees the
     # merged/closed/CI glyph for a repo whose lifecycle is already
@@ -1159,7 +1163,8 @@ def push_refresh(self: DashboardState, *kinds: str) -> None:
     client guessing on a timer.
 
     Supported kinds: ``crons``, ``lessons``, ``agents``, ``history``,
-    ``turn_end``, ``taskrunner``, ``mcp_servers``, ``artifact_folders``.
+    ``turn_end``, ``taskrunner``, ``mcp_servers``, ``artifact_folders``,
+    ``voice``.
 
     A lone ``turn_end`` goes through ``refresh_coalesce``, at most one frame per window.
     """
@@ -1376,6 +1381,11 @@ def _send_ws_owners(
 
 def broadcast_ws(self: DashboardState, msg_type: str, data: WsPayload) -> None:
     _websocket_for(self).broadcast_ws(msg_type, data)
+    # A chat's own Crew API stream reads its tool and plan frames here, after the
+    # frame is sent: a type check first, no await and nothing raised.
+    from kiro_crew.dashboard import crew_api_chat_events
+
+    crew_api_chat_events.on_frame(self, msg_type, data)
 
 
 def broadcast_context_usage(self: DashboardState, slot_key: str, payload: dict) -> None:

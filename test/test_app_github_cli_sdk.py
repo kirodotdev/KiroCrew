@@ -15,6 +15,7 @@ copy at adoption.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from typing import Any
@@ -25,6 +26,7 @@ from kiro_crew import github_runner
 from kiro_crew.apps import github_cli_commands as catalog
 from kiro_crew.apps import github_cli_sdk as gh_sdk
 from kiro_crew.apps import host_exec_grants, manager
+from kiro_crew.apps.app_redaction import redacted_for_app
 from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 from kiro_crew.apps.builtin_adoption_checks import widening_refusal
 from kiro_crew.apps.context import build_app_context
@@ -33,7 +35,7 @@ from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
 from kiro_crew.apps.permissions import format_permissions_summary
 from kiro_crew.apps.point_grants import grant_source, point_grant_families
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 APP = "review-app"
@@ -170,6 +172,34 @@ def test_the_catalog_matches_the_shapes_the_copies_ran() -> None:
         matched = catalog.match(args, catalog.COMMAND_IDS)
         assert matched is not None, args
         assert (matched[0].id, matched[1]) == (command_id, host)
+
+
+def test_the_issue_list_takes_a_labels_filter_of_encoded_names_only() -> None:
+    issues = "GET repos/{owner}/{repo}/issues"
+    updated = "repos/o/r/issues?state=open&sort=updated&direction=desc&per_page=100"
+    created = "repos/o/r/issues?state=open&sort=created&direction=desc&per_page=30"
+    for args in (
+        ["api", updated + "&labels=bug", "--jq", catalog._ISSUE_LIST_JQ, "--paginate"],
+        ["api", updated + "&labels=tier%3AT1,bug"],
+        ["api", created + "&labels=area%2Fui%20x", "--jq", catalog._ISSUE_POLL_JQ],
+        ["api", updated + "&labels=" + "%E6%A0%87" * 50 + ",bug"],
+    ):
+        matched = catalog.match(args, catalog.COMMAND_IDS)
+        assert matched is not None and matched.command.id == issues, args
+        assert not matched.command.writes
+    for endpoint in (
+        updated + "&labels=",
+        updated + "&labels=tier:T1",
+        updated + "&labels=:owner",
+        updated + "&labels={owner}",
+        updated + "&labels=a+b",
+        updated + "&labels=%2",
+        updated + "&labels=bug&assignee=me",
+        updated + "&labels=bug&per_page=5",
+        updated + "&labels=bug;per_page=5",
+        "repos/o/r/issues?labels=bug&state=open&sort=updated&direction=desc&per_page=100",
+    ):
+        assert catalog.match(["api", endpoint], catalog.COMMAND_IDS) is None, endpoint
 
 
 def test_a_declaration_keeps_only_catalog_ids_once_in_catalog_order() -> None:
@@ -337,6 +367,83 @@ def test_an_admitted_call_runs_through_the_chokepoint_and_hides_the_token(
         assert row["source"] == "app_context"
         assert row["resources"] == f"{COMMENT} host=github.com"
         assert "repos/o/r" not in row["resources"] and _TOKEN not in str(row)
+
+
+_COOKIE_SECRET = synth(40, seed=8)
+#: A body quoting a curl command: the masked cookie value sits just before an escaped quote.
+_CURL = f'curl -H "Cookie: session={_COOKIE_SECRET}" https://example.test'
+#: A quoted cookie whose value reads as a placeholder on its own.
+_PLACEHOLDER_COOKIE = 'x "Cookie: session=placeholder" y'
+
+
+def _gh_prints(monkeypatch, stdout: str) -> None:
+    monkeypatch.setattr(github_runner, "resolve_gh", lambda **_: _FAKE_GH)
+    monkeypatch.setattr(
+        github_runner.subprocess,
+        "run",
+        lambda argv, **_: subprocess.CompletedProcess(argv, 0, stdout=stdout.encode(), stderr=b""),
+    )
+
+
+def _json_lines(*items: Any) -> str:
+    return "".join(json.dumps(item) + "\n" for item in items)
+
+
+def _gh_json(item: Any) -> str:
+    """*item* as ``gh ... --jq`` prints it: Go's encoder writes ``<``, ``>`` and ``&`` escaped."""
+    line = json.dumps(item)
+    for char, escape in (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026")):
+        line = line.replace(char, escape)
+    return line + "\n"
+
+
+def _decoded(text: str) -> list[Any]:
+    """Each line of *text* decoded, ``None`` for a line that is not JSON."""
+    out: list[Any] = []
+    for line in text.splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            out.append(None)
+    return out
+
+
+def test_json_lines_still_decode_once_a_value_in_them_is_masked(granted, rows, monkeypatch) -> None:
+    html = f"<b>see</b> & {_CURL}"
+    stdout = _json_lines({"number": 1, "body": _CURL})
+    stdout += _gh_json({"number": 2, "body": html}) + _json_lines({"number": 3, "body": "b"})
+    stdout += _json_lines({"number": 4, "body": _PLACEHOLDER_COOKIE})
+    _gh_prints(monkeypatch, stdout)
+    result = _sdk().run(["api", "repos/o/r/pulls/7"])
+    assert result.ok and _COOKIE_SECRET not in result.stdout
+    *decoded, placeholder = _decoded(result.stdout)
+    assert decoded == [
+        {"number": 1, "body": redacted_for_app(_CURL)},
+        {"number": 2, "body": redacted_for_app(html)},
+        {"number": 3, "body": "b"},
+    ]
+    # Read inside the JSON line, the value runs up to the backslash of the escaped quote,
+    # so it is not a placeholder and is masked; the backslash stays, so the line decodes.
+    assert placeholder == {"number": 4, "body": 'x "Cookie: session=[REDACTED: credential]" y'}
+    # The text around the masked value stays as gh printed it, Go's escapes included.
+    assert "\\u003cb\\u003esee\\u003c/b\\u003e \\u0026 curl" in result.stdout
+
+
+def test_one_indented_document_still_decodes_once_a_value_in_it_is_masked(
+    granted, rows, monkeypatch
+) -> None:
+    _gh_prints(monkeypatch, json.dumps({"number": 1, "body": _CURL, "labels": ["a"]}, indent=2))
+    result = _sdk().run(["api", "repos/o/r/pulls/7"])
+    assert result.ok and _COOKIE_SECRET not in result.stdout
+    try:
+        decoded = json.loads(result.stdout)
+    except ValueError:
+        decoded = None
+    assert decoded == {
+        "number": 1,
+        "body": redacted_for_app(_CURL),
+        "labels": ["a"],
+    }
 
 
 def test_a_hostname_pins_the_child_host(granted, rows, spawned) -> None:

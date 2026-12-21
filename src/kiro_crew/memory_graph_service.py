@@ -757,12 +757,16 @@ class StoreGraph:
         _close_pipe(build.proc)
         # Only exit 0 on this gateway's own process handle is adopted: a watcher
         # that sees the gateway gone exits OWNER_GONE_EXIT, so a half-written file
-        # is never served.
-        if rc == 0 and build.out.exists():
+        # is never served. Nor is a file whose meta this process cannot read: the
+        # child imports the package from disk, so one started after an update that
+        # changed LAYOUT_VERSION writes a version this gateway reads as stale.
+        # Adopted, it would replace a file that serves, and every read would start
+        # another build.
+        built_file = LayoutSidecar(build.out) if rc == 0 and build.out.exists() else None
+        built = built_file.meta() if built_file is not None else None
+        if built_file is not None and built is not None:
             # The child files its own time in the built file's meta
             # (kiro_crew.memory_graph_build_child).
-            built_file = LayoutSidecar(build.out)
-            built = built_file.meta() or {}
             timed = gl.BUILD_SECONDS in built
             # The built file's size, read before the reconcile writes to it.
             size = build.out.stat().st_size if timed else 0
@@ -808,7 +812,14 @@ class StoreGraph:
             self._stamp = stamp
         else:
             self._build = None
-            logger.warning("memory graph build for store %s exited %s", self.name, rc)
+            if built_file is None:
+                logger.warning("memory graph build for store %s exited %s", self.name, rc)
+            else:
+                logger.warning(
+                    "memory graph build for store %s wrote a layout this process cannot read; "
+                    "if kirocrew was updated since the gateway started, restart it",
+                    self.name,
+                )
             self._failed_at = time.monotonic()
             _remove_output(build.out)
         return True

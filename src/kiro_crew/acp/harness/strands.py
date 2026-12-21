@@ -44,6 +44,7 @@ import stat
 import subprocess as subprocess_mod
 import tempfile
 import time
+import urllib.parse
 import uuid
 from contextlib import suppress
 from importlib import metadata as importlib_metadata
@@ -63,9 +64,15 @@ from kiro_crew.acp.harness.strands_keys import (
     remove_keys_dir,
     write_keys_file,
 )
-from kiro_crew.acp.harness.strands_presets import strands_chat_wire
+from kiro_crew.acp.harness.strands_presets import (
+    ANTHROPIC_AUTH_FLAG,
+    OPENAI_WIRE_CHAT,
+    OPENAI_WIRE_FLAG,
+    strands_chat_wire,
+    strands_preset_flags,
+)
 from kiro_crew.acp.harness.strands_project_pin import project_pin_issue
-from kiro_crew.acp.mcp_startable import prune_unstartable
+from kiro_crew.acp.mcp_startable import PrunedServer, prune_unstartable
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import write_frames_blocking
 from kiro_crew.agent_sdk.backends import (
@@ -86,6 +93,7 @@ from kiro_crew.config.sections_agent_env import (
     STRANDS_ENV_NAMES,
     STRANDS_ENV_URL_NAMES,
     STRANDS_PROVIDER_CHOICES,
+    _is_loopback_host,
     strands_base_url_issue,
 )
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX, resolve_secret_uris
@@ -115,7 +123,7 @@ __all__ = [
 
 #: The SHA-256 of the shipped gate module, LF line endings. A copy with other bytes is
 #: never loaded.
-STRANDS_GATE_SHA256 = "882a7a614f2546a778e11f90f0764ee6b015d629321927c7d2410ad34d1ab68c"
+STRANDS_GATE_SHA256 = "663a4a5d13e156b73e29ac93f3bdd6b707db43976c5fb9372e8a299ba240f1d1"
 
 #: What the gate module names itself in its load marker; the routing table's probe.
 STRANDS_GATE_NAME = "kiro-crew-strands-gate"
@@ -314,8 +322,14 @@ def strands_python_env_issue(project_dir: str) -> str:
             f"with Python {need} or newer, in a terminal on the gateway host. "
             f"{HOST_TERMINAL_NOTE} Then run: {_pip_install_command(python)}"
         )
+    if strands_venv_base_missing(project_dir):
+        return (
+            f"the Python environment at {venv} was made with a Python that is no longer "
+            f"installed. Delete {venv} and create it again, in a terminal on the gateway "
+            f"host. {HOST_TERMINAL_NOTE} Run: {strands_python_setup_command(project_dir)}"
+        )
     sites = [site for site in _site_packages(project_dir) if (site / "strands_harness").is_dir()]
-    releases = _strands_harness_releases(sites)
+    releases = strands_dist_releases(sites)
     if not sites or (
         _STRANDS_HARNESS_RELEASE and releases and _STRANDS_HARNESS_RELEASE not in releases
     ):
@@ -337,6 +351,18 @@ def strands_venv_too_old(project_dir: str) -> tuple[int, int] | None:
     :data:`STRANDS_PYTHON_FLOOR`, else ``None`` (also when ``pyvenv.cfg`` is unreadable)."""
     found = _venv_python_version(os.path.join(project_dir, ".venv"))
     return found if found is not None and found < STRANDS_PYTHON_FLOOR else None
+
+
+def strands_venv_base_missing(project_dir: str) -> bool:
+    """Whether the project ``.venv``'s base Python is gone: Windows only, where the
+    venv's ``python.exe`` is a launcher for the interpreter ``pyvenv.cfg`` names as
+    ``home``. The rule is the browser-harness installer's own
+    (``venv_home_python_present``). A file read."""
+    if not platform_compat.IS_WINDOWS:
+        return False
+    from kiro_crew.browser_harness.install import venv_home_python_present
+
+    return not venv_home_python_present(Path(project_dir, ".venv"))
 
 
 def _venv_python_version(venv: str) -> tuple[int, int] | None:
@@ -367,8 +393,8 @@ _STRANDS_HARNESS_RELEASE = (
 )
 
 
-def _strands_harness_releases(sites: list[Path]) -> set[str]:
-    """The strands-harness releases the ``dist-info`` metadata in *sites* names.
+def strands_dist_releases(sites: list[Path], name: str = "strands-harness") -> set[str]:
+    """The releases of distribution *name* the ``dist-info`` metadata in *sites* names.
 
     Read from the metadata files, never by running the environment's Python. Empty
     when none is readable, which is no issue, as for the CLI check
@@ -380,7 +406,7 @@ def _strands_harness_releases(sites: list[Path]) -> set[str]:
     releases: set[str] = set()
     for site in sites:
         try:
-            dists = list(importlib_metadata.distributions(name="strands-harness", path=[str(site)]))
+            dists = list(importlib_metadata.distributions(name=name, path=[str(site)]))
         except (OSError, ValueError):
             continue
         for dist in dists:
@@ -638,6 +664,116 @@ def _strands_configured_model() -> str:
     return strands_configured_model(agent.strands_provider, agent.strands_model)
 
 
+# ── agent.strands_providers: the user's own provider list ──
+
+
+def _strands_provider_entry_for(model: str) -> dict[str, Any] | None:
+    """The ``agent.strands_providers`` entry a ``<id>/<model>`` launch names. Blocking.
+
+    ``None`` for a built-in ``<provider>/<model>`` id and for no model. A prefix that
+    is neither a built-in provider nor a listed entry -- an entry removed since the
+    chat picked it -- raises :exc:`ValueError` naming the entry, as does an entry
+    the rules refuse, so the session is refused rather than started elsewhere.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.strands_providers import (
+        strands_provider_entry,
+        strands_provider_entry_issue,
+    )
+
+    prefix, sep, rest = model.partition("/")
+    if not sep or not rest or prefix in STRANDS_PROVIDERS:
+        return None
+    entry = strands_provider_entry(KiroCrewConfig.load().agent.strands_providers, prefix)
+    if entry is None:
+        raise ValueError(
+            f"This chat runs on the Strands provider {prefix!r}, which "
+            "agent.strands_providers no longer lists. Pick another model for this chat, "
+            "or add the provider again under Settings > Agent Harness > Strands > Your "
+            "providers."
+        )
+    issue = strands_provider_entry_issue(entry)
+    if issue:
+        raise ValueError(f"agent.strands_providers entry {prefix!r} {issue}.")
+    return entry
+
+
+def strands_entry_flags(entry: dict[str, Any]) -> dict[str, str]:
+    """The key-file flags an entry launches with: its preset's, then its own wire's.
+
+    The entry's wire wins over the preset's row: ``openai-chat`` always writes the
+    Chat flag, and every other wire drops it.
+    """
+    from kiro_crew.config.strands_providers import HEADER_NAMES_FLAG, strands_entry_header_names
+
+    flags = strands_preset_flags(entry.get("preset", ""))
+    if entry["wire"] == "openai-chat":
+        flags[OPENAI_WIRE_FLAG] = OPENAI_WIRE_CHAT
+    else:
+        flags.pop(OPENAI_WIRE_FLAG, None)
+    # The header names are no secret; their values travel as vault values.
+    header_names = strands_entry_header_names(entry)
+    if header_names:
+        flags[HEADER_NAMES_FLAG] = json.dumps(header_names)
+    return flags
+
+
+def strands_flag_header_names(flags: dict[str, str]) -> list[str]:
+    """The header names *flags* carry, in key-file order; none for no headers."""
+    from kiro_crew.config.strands_providers import HEADER_NAMES_FLAG
+
+    raw = flags.get(HEADER_NAMES_FLAG)
+    return list(json.loads(raw)) if raw else []
+
+
+def strands_entry_names(entry: dict[str, Any], flags: dict[str, str]) -> dict[str, str]:
+    """The entry's settings by key-file name: the key a reference, the rest plain."""
+    from kiro_crew.config.strands_providers import strands_entry_key_names
+
+    return strands_entry_key_names(entry, bearer=flags.get(ANTHROPIC_AUTH_FLAG) == "bearer")
+
+
+class StrandsHeaderUnusable(ValueError):
+    """An entry's extra header has no vault value, or one that cannot be sent."""
+
+
+def _strands_entry_env(
+    names: dict[str, str], header_names: list[str] | None = None, entry_id: str = ""
+) -> dict[str, str]:
+    """An entry's settings resolved from the vault. Blocking.
+
+    *header_names* are the entry's extra headers, whose values sit under
+    ``KIROCREW_STRANDS_HEADER_<n>``; each resolved value must be one that can be
+    sent, and a failure on one is :exc:`StrandsHeaderUnusable`. Every failure is a
+    :exc:`ValueError` naming the setting, or the entry and the header, never the value.
+    """
+    from kiro_crew.config.strands_providers import HEADER_VALUE_PREFIX, strands_header_value_issue
+
+    headers = list(header_names or [])
+    where = f"entry {entry_id!r} " if entry_id else ""
+    try:
+        resolved, _secret_keys = resolve_secret_uris(
+            names, Path(config_dir()), subject="agent.strands_providers"
+        )
+    except ValueError as exc:
+        message = str(exc)
+        for n, name in enumerate(headers, start=1):
+            spelled = repr(f"{HEADER_VALUE_PREFIX}{n}")
+            if spelled in message:
+                raise StrandsHeaderUnusable(
+                    message.replace(spelled, f"{where}header {name!r}")
+                ) from None
+        raise ValueError(message) from None
+    for n, name in enumerate(headers, start=1):
+        issue = strands_header_value_issue(resolved.get(f"{HEADER_VALUE_PREFIX}{n}", ""))
+        if issue:
+            resolved.clear()
+            raise StrandsHeaderUnusable(
+                f"agent.strands_providers {where}header {name!r} has a value that {issue}"
+            )
+    return resolved
+
+
 def _state_dir(home: Path) -> str:
     """Where the CLI stores this harness's sessions: under its own ``~/.strands/cli``.
 
@@ -749,7 +885,26 @@ def strands_model_is_foreign(model: str) -> bool:
     provider, sep, rest = model.partition("/")
     if sep and rest and provider in STRANDS_PROVIDERS:
         return False
+    # A user's own provider entry is Strands' own too, even when another harness's
+    # catalog happens to list the same ``<id>/<model>`` spelling.
+    if sep and rest and provider in _strands_provider_entry_ids():
+        return False
     return bool(model_scope.foreign_namespaces(model, "strands"))
+
+
+def _strands_provider_entry_ids() -> frozenset[str]:
+    """The ids of ``agent.strands_providers``; empty when the config cannot be read.
+
+    Blocking: reads the config. Async callers run it off the loop.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    try:
+        entries = KiroCrewConfig.load().agent.strands_providers
+    except Exception:  # noqa: BLE001 -- an unreadable config names no entry
+        logger.debug("Strands: provider list unreadable for the model check", exc_info=True)
+        return frozenset()
+    return frozenset(str(e.get("id", "")) for e in entries)
 
 
 def strands_model_args(model: str | None) -> list[str]:
@@ -918,6 +1073,19 @@ def _read_marker(marker_path: str) -> object:
         return None
 
 
+def _same_file_marker(marker: object) -> object:
+    """The marker with its module path in the same spelling as the sealed file.
+
+    Strands reports ``os.path.realpath(__file__)`` with the on-disk case, while
+    the sealed path was folded with :func:`os.path.normcase`. Only the case is
+    folded here: the string is the child's, and resolving it would let the child
+    make the gateway open a path it chose (on Windows a UNC path reaches the network).
+    """
+    if isinstance(marker, dict) and isinstance(marker.get("module"), str):
+        return {**marker, "module": os.path.normcase(marker["module"])}
+    return marker
+
+
 def _readback_requests(cwd: str) -> list[dict[str, Any]]:
     """The handshake and one ``session/new`` the read-back sends."""
     return [
@@ -971,8 +1139,9 @@ def _verify_strands_gate(
     # The canaries take the session's own route, the one-time key file, so the
     # marker proves that route: loaded, gone from every launch environment, and
     # withheld from the gate's shells.
-    for name in (*child_scrub_names, *STRANDS_HOST_PROVIDER_NAMES):
-        env.pop(name, None)
+    dropped = (*child_scrub_names, *STRANDS_HOST_PROVIDER_NAMES)
+    for key in [k for k in env if platform_compat.env_key_allowed(k, dropped)]:
+        del env[key]
     flags = key_flags or {}
     if child_scrub_names or flags:
         try:
@@ -1065,7 +1234,7 @@ def _verify_strands_gate(
             exited, _READBACK_TIMEOUT_S, stdout, stderr, _READBACK_SESSION_ID
         )
         return issue, remedy
-    marker = _read_marker(marker_path)
+    marker = _same_file_marker(_read_marker(marker_path))
     issue = acp_tool_gate.gate_marker_issue(
         ACP_BACKEND_STRANDS,
         marker,
@@ -1091,6 +1260,61 @@ def _refuse(issue: str, remedy: str = "") -> None:
     raise AcpToolGateUnroutable(issue)
 
 
+#: Provider settings that carry no credential: where the server is, and its region.
+_NO_CREDENTIAL_NAMES = STRANDS_ENV_URL_NAMES | {"AWS_REGION", "AWS_DEFAULT_REGION"}
+
+
+def _url_carries_credential(value: str, name: str = "") -> bool:
+    """True unless *value* is a plain address on this machine.
+
+    Read as ``strands_base_url_issue`` reads it: a bare ``host:port`` under
+    ``OLLAMA_HOST`` is ``http``.
+
+    A user, a password, a query or a fragment can carry a token, and so can the
+    path of a remote server, which nothing here can read; a loopback server is the
+    owner's own. Fail-closed on a bad URL.
+    """
+    value = value.strip()
+    if name == "OLLAMA_HOST" and "://" not in value:
+        value = f"http://{value}"
+    try:
+        parts = urllib.parse.urlsplit(value)
+        if parts.username or parts.password or parts.query or parts.fragment:
+            return True
+        return not _is_loopback_host(parts.hostname or "")
+    except ValueError:
+        return True
+
+
+def _refuse_windows_provider_keys(settings: dict[str, str]) -> None:
+    """Refuse on Windows when *settings* (key-file name -> value) carry a credential.
+
+    Every name counts but a server address, a region, and the placeholder key a
+    keyless local server launches with, so an unknown name fails closed. An address
+    with a user, password, query or fragment counts too. Preset
+    flags are never passed here: they name a wire or a header, not a secret.
+    """
+    from kiro_crew.config.strands_providers import NO_KEY_PLACEHOLDER
+
+    if not platform_compat.IS_WINDOWS:
+        return
+    if not any(
+        (name not in _NO_CREDENTIAL_NAMES and value != NO_KEY_PLACEHOLDER)
+        or (name in STRANDS_ENV_URL_NAMES and _url_carries_credential(value, name))
+        for name, value in settings.items()
+    ):
+        return
+    # shortcut: the Windows mask has one integrity level, so another masked session
+    # could read the key file in this session's Low scratch window; lift once a
+    # worker-only key handoff exists (the refusal links it).
+    _refuse(
+        "on Windows a Strands chat cannot be given provider keys yet: another masked "
+        "session could read the file that carries them. Use a provider that needs no "
+        "key (such as a local model) until "
+        "https://github.com/kirodotdev/KiroCrew/issues/56055 adds a private key handoff"
+    )
+
+
 async def launch_mcp_servers(session: ProcessSession) -> list[Any]:
     """The session's projected MCP array this launch mounts, startable entries only.
 
@@ -1106,6 +1330,46 @@ async def launch_mcp_servers(session: ProcessSession) -> list[Any]:
         return []
     kept, _pruned = await asyncio.to_thread(prune_unstartable, session._session_mcp_servers())
     return kept
+
+
+#: Why a server is left out of a Windows launch file, as the session MCP report shows it.
+WINDOWS_MCP_LEFT_OUT_REASON = (
+    "left out on Windows: it is a remote server or its headers or env carry values, and "
+    "another masked session "
+    "could read the launch file that carries them "
+    "(https://github.com/kirodotdev/KiroCrew/issues/56055)"
+)
+
+
+def windows_mcp_split(elements: list[Any]) -> tuple[list[Any], tuple[PrunedServer, ...]]:
+    """*elements* the Windows launch file may carry, and the servers left out.
+
+    On Windows the launch file is exposed to the masked child, and an exposed file
+    is readable by every masked session of the user while that one runs, so a
+    remote server (any ``url``: its path may hold a token) and a server whose
+    ``headers`` or ``env`` carry any value are left out. Its ``args`` are not judged: they are the
+    server process's own command line, which other same-user processes at its
+    level can read whether or not the file names them. Everywhere
+    else the file is this child's alone, and every element is kept.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return list(elements), ()
+    kept: list[Any] = []
+    left_out: list[PrunedServer] = []
+    for element in elements:
+        pairs = [
+            *((element.get("headers") or []) if isinstance(element, dict) else []),
+            *((element.get("env") or []) if isinstance(element, dict) else []),
+        ]
+        url = element.get("url") if isinstance(element, dict) else None
+        if (isinstance(url, str) and url) or any(
+            isinstance(pair, dict) and str(pair.get("value") or "") for pair in pairs
+        ):
+            name = element.get("name")
+            left_out.append(PrunedServer(str(name or ""), WINDOWS_MCP_LEFT_OUT_REASON))
+        else:
+            kept.append(element)
+    return kept, tuple(left_out)
 
 
 class StrandsLaunch(ProcessAdapter):
@@ -1124,6 +1388,10 @@ class StrandsLaunch(ProcessAdapter):
         # (``strands_presets.strands_preset_flags``). The built-in agent.strands_env
         # names no preset, so it has none.
         self._preset_flags: dict[str, str] = {}
+        # The agent.strands_providers entry this launch runs on, by key-file name
+        # (the key still a ``secret://`` reference). Empty: the built-in settings.
+        self._entry_names: dict[str, str] = {}
+        self._entry_id = ""
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Resolve the CLI, check its Node, seal the gate, write MCP, then prove the gate."""
@@ -1155,7 +1423,6 @@ class StrandsLaunch(ProcessAdapter):
             )
         try:
             self._project, self._project_pin = await asyncio.to_thread(_strands_user_project)
-            vault_env_names = await asyncio.to_thread(_strands_vault_env_names)
         except ValueError as exc:
             raise AcpError(str(exc), transient=False, user_worded=True) from None
         self._state_dir = _state_dir(ctx.home)
@@ -1164,8 +1431,37 @@ class StrandsLaunch(ProcessAdapter):
             model_args = await asyncio.to_thread(
                 strands_launch_model_args, ctx.model or session._model, _strands_configured_model
             )
+            picked = strands_launched_model(model_args)
+            entry = await asyncio.to_thread(_strands_provider_entry_for, picked)
+            if entry is None:
+                self._preset_flags, self._entry_names, self._entry_id = {}, {}, ""
+                vault_env_names = await asyncio.to_thread(_strands_vault_env_names)
+            else:
+                # The CLI knows only its built-in prefixes: run the entry's model on
+                # its wire's, with only the entry's own settings in the key file.
+                from kiro_crew.config.strands_providers import STRANDS_PROVIDER_WIRE_PREFIX
+
+                self._preset_flags = strands_entry_flags(entry)
+                self._entry_names = strands_entry_names(entry, self._preset_flags)
+                self._entry_id = entry["id"]
+                vault_env_names = tuple(sorted(self._entry_names))
+                wire_prefix = STRANDS_PROVIDER_WIRE_PREFIX[entry["wire"]]
+                model_args = ["--model", f"{wire_prefix}/{picked.partition('/')[2]}"]
         except ValueError as exc:
             raise AcpError(str(exc), transient=False, user_worded=True) from None
+        # Before the masked read-back, which labels the project writable: a launch
+        # that is refused for its keys starts no masked child at all.
+        settings = dict(self._entry_names)
+        if not settings and vault_env_names and platform_compat.IS_WINDOWS:
+            # A vault-held base URL is judged by its value, so it is read here too.
+            try:
+                settings = await asyncio.to_thread(_strands_vault_env)
+            except ValueError as exc:
+                raise AcpError(str(exc), transient=False, user_worded=True) from None
+        try:
+            _refuse_windows_provider_keys(settings or dict.fromkeys(vault_env_names, ""))
+        finally:
+            settings.clear()
         sdk_issue = await asyncio.to_thread(
             _strands_provider_sdk_issue, project_dir, strands_launched_model(model_args)
         )
@@ -1182,7 +1478,7 @@ class StrandsLaunch(ProcessAdapter):
         ]
         # What the session reports as its model is what it launched with: a pin
         # this harness left out (another harness's) never ran, so it is not kept.
-        session._model = strands_launched_model(model_args) or DEFAULT_MODEL
+        session._model = picked or DEFAULT_MODEL
         # The session's projected array, translated into the launch file. The wire
         # array stays empty: the CLI refuses a non-empty one in project mode. This
         # launch reads the spec as it is now, so an MCP change marked before this
@@ -1190,7 +1486,9 @@ class StrandsLaunch(ProcessAdapter):
         # (``acp/relaunch_reload.py``).
         session._mcp_relaunch_pending = False
         await session._prepare_session_mcp()
-        kept = await launch_mcp_servers(session)
+        kept, left_out = windows_mcp_split(await launch_mcp_servers(session))
+        # Named on every attempt's session MCP report as servers Crew left out.
+        session._mcp_launch_left_out = left_out
         document = strands_mcp_config(kept)
         # What the session report and the unresolved-ref guard judge: the wire array
         # stays empty for this harness, so they would otherwise call every spec
@@ -1247,6 +1545,7 @@ class StrandsLaunch(ProcessAdapter):
                 if session._copilot_mcp_config_path
                 else expose
             ),
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, ACP_BACKEND_STRANDS),
         )
 
     async def _prove_gate(
@@ -1295,7 +1594,10 @@ class StrandsLaunch(ProcessAdapter):
             env[_ENV_PROJECT_SHA256] = self._project_pin
         cleanup: str | None = None
         try:
-            probe_argv, cleanup = await wrap_argv_async(
+            project = str(session._spawn_work_dir or "")
+            probe_argv, cleanup = await launch_mod.wrap_harness_child(
+                wrap_argv_async,
+                self.backend,
                 argv,
                 mode=ctx.sandbox_mode,
                 strip_python_env=True,
@@ -1303,6 +1605,9 @@ class StrandsLaunch(ProcessAdapter):
                 extra_private_dirs=(str(probe_dir),),
                 extra_expose_files=expose,
                 _prepare=wrap_argv,
+                write=tuple(p for p in (project, str(probe_dir)) if p),
+                grant=(str(probe_dir),),
+                project=project,
             )
             issue, remedy = await asyncio.to_thread(
                 functools.partial(
@@ -1351,16 +1656,27 @@ class StrandsLaunch(ProcessAdapter):
         descendants run. They go to an owner-only one-time file in this session's
         private scratch window, which the gate module reads and removes before any
         tool can run (``acp/harness/strands_keys.py``). No private window means
-        nowhere safe to put them, so the session is refused.
+        nowhere safe to put them, so the session is refused. On Windows the scratch
+        window is not private from other masked sessions, so a launch that needs
+        provider settings is refused there too.
         """
         self.apply_spawn_env(env)
         try:
-            vault_env = await to_thread(_strands_vault_env)
+            if self._entry_names:
+                vault_env = await to_thread(
+                    _strands_entry_env,
+                    self._entry_names,
+                    strands_flag_header_names(self._preset_flags),
+                    self._entry_id,
+                )
+            else:
+                vault_env = await to_thread(_strands_vault_env)
         except ValueError as exc:
             _refuse(str(exc))
         withheld = sorted({*vault_env, *STRANDS_CREDENTIAL_NAMES, *STRANDS_HOST_PROVIDER_NAMES})
-        for name in withheld:
-            env.pop(name, None)
+        # Exact on POSIX, case-folded on Windows, where any spelling reaches the child.
+        for key in [k for k in env if platform_compat.env_key_allowed(k, tuple(withheld))]:
+            del env[key]
         env[_ENV_WITHHELD] = ":".join(withheld)
         try:
             scratch = getattr(self._session, "_scratch_dir", None)
@@ -1385,6 +1701,9 @@ class StrandsLaunch(ProcessAdapter):
                     "directories and start a new chat"
                 )
             if vault_env or self._preset_flags:
+                # resolve_spawn refused the same names before the read-back; this is
+                # the check on the values actually resolved.
+                _refuse_windows_provider_keys(vault_env)
                 if scratch is None:
                     _refuse(
                         "the provider keys in agent.strands_env have nowhere private to "

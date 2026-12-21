@@ -19,7 +19,7 @@ inferred (``test/test_codex_session_mcp.py::test_real_codex_acp_accepts_the_crew
 1. **One element the adapter will not take costs the whole session, and
    which elements those are is measured.** ``codex-acp`` advertises
    ``agentCapabilities.mcpCapabilities`` as ``{"acp": false, "http": true,
-   "sse": false}`` (1.11.0 through 2.3.0; 2.12.1 answers ``"acp": true``). An
+   "sse": false}`` (1.11.0 through 2.3.0; 2.12.1 and 2.13.0 answer ``"acp": true``). An
    ``sse`` element that parses as its transport -- one carrying the
    schema-required ``headers`` array, which is the shape Crew's translation
    emits -- is refused (``Codex doesn't support MCP SSE transport protocol``,

@@ -240,6 +240,13 @@ async def _teams_config_save(request: web.Request) -> web.Response:
         _audit_denial(msg)
         return web.json_response({"error": msg, "code": code}, status=400)
 
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "teams.config.update")
+    if owner_denied is not None:
+        return owner_denied
+
     # Remote sessions are read-only: a remote/tunneled session cannot alter
     # channel access or plant the Azure Bot secret.
     if not is_direct_local_request(request):
@@ -308,6 +315,21 @@ async def _teams_config_save(request: web.Request) -> web.Response:
             staged["session_folder"] = clean_session_folder(body.get("session_folder"))
         except ValueError as exc:
             return _deny(str(exc))
+
+    # 409, nothing verified or written, when config.local.json sets a key this
+    # save changes to another value: the overlay would keep its own in force.
+    # The credential and access fields are not checked here.
+    from kiro_crew.dashboard.channel_overlay import overlay_owned_key, overlay_owned_response
+
+    checked = ("enabled", "soft_threshold_pct", "hard_threshold_pct", "session_folder")
+    owned = await asyncio.to_thread(
+        overlay_owned_key,
+        "teams",
+        {key: staged[key] for key in checked if key in staged},
+    )
+    if owned:
+        _audit_denial(f"teams.{owned}=overlay_owned")
+        return overlay_owned_response(f"teams.{owned}")
 
     # ── Phase 1.5: verify the app credentials against Azure AD before storing.
     # Runs whenever any part of the credential triple changes: a mistyped App ID

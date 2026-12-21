@@ -497,14 +497,11 @@ describe('IME Enter claim ratchet', () => {
   })
 
   it('never moves focus on a Tab the branch did not claim', () => {
-    // The boundary-Tab twin of the rule above: `DevFleetPage` carried exactly
-    // this — a hand-rolled focus trap on a document-capture listener, copied
-    // from the same pre-latch shape six dialogs shared — and no rule in this
-    // file could see it, because every one of them requires the site to have
-    // named a composition signal it consulted no part of. Both of that trap's
-    // ring boundaries are buttons today, so the defect was unreachable; this
-    // rule is what pins that a layout change (or the next copy of the shape)
-    // cannot make it reachable silently.
+    // The boundary-Tab twin of the rule above: a hand-rolled focus trap on a
+    // document-capture listener, in the pre-latch shape six dialogs shared, is
+    // invisible to every other rule in this file, because each of them requires
+    // the site to have named a composition signal it consulted no part of. This
+    // rule pins that the next copy of the shape cannot ship that trap silently.
     const offenders: string[] = []
     for (const rel of sourceFiles()) {
       if (rel === 'hooks/useImeGuard.ts') continue
@@ -819,10 +816,9 @@ describe('ratchet rule fixtures', () => {
   })
 
   it('flags a boundary-Tab trap that does not claim the key', () => {
-    // The pre-latch shape all six converted dialogs shared, and the one
-    // DevFleetPage carried after them: two boundary branches, each
-    // preventDefault() + a focus wrap, no claim anywhere. Both branches flag —
-    // each is independently a place the defect re-enters.
+    // The pre-latch shape all six converted dialogs shared: two boundary
+    // branches, each preventDefault() + a focus wrap, no claim anywhere. Both
+    // branches flag — each is independently a place the defect re-enters.
     expect(scanUnguardedTabFocusTraps(jsx(`
       const onKey = (e: KeyboardEvent) => {
         if (e.key === 'Tab' && e.shiftKey && document.activeElement === cancelRef.current) {

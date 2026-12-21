@@ -25,7 +25,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
 ``_question_pending``, ``_queue``, ``_queue_persist_inflight``, ``_queue_persist_owed``,
 ``_queue_persisted_sig``, ``_queue_repository``, ``_regenerate_target``,
-``_rejection_reasons``, ``_responsive``, ``_side``,
+``_rejection_reasons``, ``_replaced_turn_started_wall``, ``_responsive``, ``_side``,
 ``_restored_turn_marker``, ``_run_started_at``, ``_run_started_turns``, ``_run_started_wall``,
 ``_stop_declined_at``, ``_stop_escalated_card_id``, ``_stop_event_id``,
 ``_stop_generation``, ``_stop_state_raw``, ``_subagent_delivery_pending``, ``_swap_in_flight``,
@@ -276,6 +276,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._task_started_at = None
     # ``run_clock.wall_now()`` read with that stamp; None while none is.
     self._task_started_wall = None
+    # The start of the turn the task the ``task`` setter last replaced ran, which
+    # that turn's own retry keeps (``_ChatSlot.turn_started_wall``).
+    self._replaced_turn_started_wall = None
     # ``(generation, first generation)`` of the latest dispatch that was a turn's
     # own retry (``queue_drain``), so it counts as that turn, not a new one.
     self._turn_lineage = (0, 0)
@@ -373,10 +376,13 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._trust_card_scoped = False
     # True only while ``_trust`` is the one the machine owner set from their own
     # dashboard (mode picker or a card's Trust press). Every other writer of
-    # ``_trust`` (an app, a cron, a teammate, inheritance, a restart restore)
-    # leaves it False, and only it lets Trust stand in for the owner's click on
-    # an override card (``grant_answers.grant_answering``).
+    # ``_trust`` (an app, a cron, a teammate, inheritance) leaves it False, and
+    # only it lets Trust stand in for the owner's click on an override card
+    # (``grant_answers.grant_answering``). A restart restore of the owner's own
+    # Trust keeps it (``chat_trust_restart``).
     self._trust_owner_set = False
+    # The mode is the chat's own pick, not All chats (the chats record keeps an own Normal).
+    self._mode_own_pick = False
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
     # "trust this session". Empty on an ordinary session, and empty is what
@@ -414,7 +420,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # refusal is owed (``chat_turn.tool_approval._fold_host_refusals``).
     self._refusal_recovery_depth = 0
     # Callback for broadcasting messages via global SSE
-    self._on_message = None  # Callable[[str, dict], None] | None
+    self._on_message = None
     # Every appended row, RECORDED rather than rendered: Callable[[str,
     # dict], None] | None, wired by DashboardState like _on_message. Kept
     # apart from it deliberately — _on_message is the SSE delivery hook and
@@ -896,7 +902,10 @@ def enqueue_or_run_prompt(
     ADMISSION for the drain to read later -- ``session_control.send_to_target``
     stamps the sending session there (``send_origin_meta``) so a drop can be
     reported back to it. Ignored on the run arm: a prompt that starts its turn
-    immediately has no queue entry and no later drain to tell anything to. The
+    immediately has no queue entry and no later drain to tell anything to. The one
+    exception is the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
+    user row carries it on either arm, so a regenerate or continue of that row stays
+    an untrusted turn. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
 
@@ -998,6 +1007,11 @@ def enqueue_or_run_prompt(
         # The run arm has no queue entry, so the relay facts are applied directly
         # to the user row it appends (``extra_meta`` is queue-only).
         row_meta: dict[str, Any] = {}
+        # Function-local, as this function's other dashboard imports are.
+        from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+        if (extra_meta or {}).get(CARD_ORIGIN_META_KEY) is True:
+            row_meta[CARD_ORIGIN_META_KEY] = True
         if relay_meta:
             row_meta["relay"] = dict(relay_meta)
         if author:

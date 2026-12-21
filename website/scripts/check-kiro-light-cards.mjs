@@ -91,7 +91,6 @@ const ROUTES = [
   { path: '/auto-improvement', name: 'app-auto-improvement', ready: 'Measures a repository before it changes it' },
   { path: '/aws-control', name: 'app-aws-control', ready: 'sandbox-dev' },
   { path: '/workflows', name: 'app-workflows', ready: 'Run a workflow to see its phases' },
-  { path: '/dev-fleet', name: 'app-dev-fleet', ready: 'Manage the git worktrees' },
   { path: '/projects', name: 'app-task-runner', ready: 'No runs yet' },
 ]
 

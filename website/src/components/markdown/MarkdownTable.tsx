@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Check, Copy, FileSpreadsheet, FoldHorizontal, UnfoldHorizontal } from 'lucide-react'
 import type { Element as HastElement } from 'hast'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -11,6 +11,7 @@ import { i18nT } from '../../i18n/t'
 import { loadChatConfig, saveChatConfig } from '../../pages/chat/ChatSettings'
 import { sp } from './elements'
 import { useMarkdownTableColumns } from './useMarkdownTableColumns'
+import { hastLayoutText, offscreenKeyOf, useOffscreenSkip } from '../offscreenSkip'
 
 /** 5u above the table (one step past a paragraph, so the grid reads as its own
  *  block) and nothing below: under the table sits the action row, and the
@@ -106,6 +107,14 @@ export function MarkdownTable({ node, children }: { node?: HastElement; children
   // refused changes nothing and says so, as every chat setting does: showing
   // the width would promise a choice a reload discards.
   const expanded = useSyncExternalStore(subscribeChatConfig, readWidenTables)
+  // Off screen, a table whose laid-out size is known is skipped by the
+  // browser's style and layout until it nears the viewport (offscreenSkip).
+  // A resized column changes the height, so a table the reader resized opts out.
+  const offscreenKey = useMemo(
+    () => (node && !columns.resized ? offscreenKeyOf(`tbl:${expanded ? 'wide' : ''}`, hastLayoutText(node)) : undefined),
+    [node, columns.resized, expanded],
+  )
+  const offscreen = useOffscreenSkip(offscreenKey)
   const [widthSaveFailed, setWidthSaveFailed] = useState(false)
   const toggleExpanded = () => {
     setWidthSaveFailed(!saveChatConfig({ ...loadChatConfig(), widenTables: !expanded }))
@@ -143,8 +152,10 @@ export function MarkdownTable({ node, children }: { node?: HastElement; children
     ? <Check size={13} className="text-ok" aria-hidden="true" />
     : <Icon size={13} aria-hidden="true" />
 
+  // Keep the default column order inside RTL prose. The native table still
+  // takes an authored direction from sp(node).
   return (
-    <div className={`markdown-table ${TABLE_WRAPPER_CLS} group/table`} data-testid="markdown-table" data-expanded={expanded ? '' : undefined}>
+    <div ref={offscreen.ref} style={offscreen.style} dir="ltr" className={`markdown-table ${TABLE_WRAPPER_CLS} group/table`} data-testid="markdown-table" data-expanded={expanded ? '' : undefined}>
       {/* A hidden scrollbar leaves no sign that columns sit past an edge, so
           fade whichever edge still clips. The fade is a `mask-image` on the
           scroller itself (the proven edge-fade pattern — ThinkingBlock,

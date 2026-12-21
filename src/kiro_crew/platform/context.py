@@ -1146,6 +1146,28 @@ _SCAN_VERDICTS_LOCK = threading.Lock()
 #: scan, on the same thread. Never acquired while :data:`_SCAN_VERDICTS_LOCK` is held.
 _SCAN_LOCK = threading.RLock()
 
+#: True inside :func:`scan_verdicts_not_kept`: scans still read the kept verdicts
+#: and still run in full, but store none.
+_VERDICTS_NOT_KEPT: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "scan_verdicts_not_kept", default=False
+)
+
+
+@contextlib.contextmanager
+def scan_verdicts_not_kept() -> Iterator[None]:
+    """Store no verdict of the content scans run in this block.
+
+    For a caller that scans many one-off windows of one large buffer (the file
+    diff's vet of a media side): each window is bytes no gate will scan again, so
+    keeping its verdict would only evict the :data:`_SCAN_VERDICTS_MAX` verdicts
+    other callers reuse. Nothing about the scan itself changes.
+    """
+    token = _VERDICTS_NOT_KEPT.set(True)
+    try:
+        yield
+    finally:
+        _VERDICTS_NOT_KEPT.reset(token)
+
 
 def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> bool:
     """``scan(raw)``, answered from :data:`_SCAN_VERDICTS` when it can be.
@@ -1197,7 +1219,8 @@ def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> boo
         with always_scan():
             verdict = scan(raw)
         if (
-            _redact_degrades() == degrades
+            not _VERDICTS_NOT_KEPT.get()
+            and _redact_degrades() == degrades
             and governance_generation() == generation
             and redaction_seams.generation() == setting
         ):

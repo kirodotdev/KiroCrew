@@ -64,9 +64,10 @@ item, for its own worker, when **all three** hold:
    deliberately no "run this command" kind; never invent a condition. Read
    `<this skill's dir>/references/work-items.md` before you write an
    acceptance, and `references/acceptance-kinds.md` before a kind new to this goal.
-3. **Long-running** — judged per line, after the count: long enough that the
-   user would plausibly want to open it and steer it while it runs. A shorter
-   line rides in its closest line's seed; two long lines never merge.
+3. **Long-running** — judged per line, after the count: long enough that
+   running it in parallel saves more than a worker costs. A shorter
+   line rides in its closest line's seed, except a check (your prompt's
+   check-item rule); two long lines never merge.
 
 One line is one item (the short path below); more lines are one item each.
 This session cannot write the work itself.
@@ -78,12 +79,12 @@ line with `budget: <N>m`) unless your first step already did, then
 acceptance and "report with `work_report`". **A seed is a short summary.**
 Details that exist as a file (a report, a plan, the person's saved ask) go in
 by path, never typed again. Write only what you alone know, kept short, and
-nothing the worker's prompt, memory and lessons carry (how to code, test, open
-a pull request or report). About 500 characters does most tasks; each 100
-more cost the worker a second. Arm the patrol (Patrol). On the `done` wake,
-`accept_eval`: a `git_commit` pass lists the commit's and the untracked
-files, so run no git of your own. Then send the close write and `session_close` in one block, and the
-final report. Read the rest first for a second item, a `blocked` or
+nothing the worker's prompt, memory and lessons carry
+(Seed details says how short). Arm the patrol (Patrol). On the
+`done` wake, `accept_eval`. A result nothing else exercises first gets the
+check item of your prompt's check-item rule; keep the author's item open
+until its `verdict: pass`. Then send each close write and `session_close` in
+one block, and the final report. Read the rest first for a second item, a `blocked` or
 `question`, any other wake, or an answer or seed that Seed details names.
 
 ### The boundary rule
@@ -116,7 +117,7 @@ that produces it, a report and the read that proves it, a `session_send` and the
 **Look before you plan.** In the same turn: `resource_status`, your lessons
 (`session_ledger_read`), and at most ~8K characters of how the goal's repo
 builds and tests. Read `<this skill's dir>/references/round-0.md` when that does
-not fit or you hold no lesson about the repo. A scout never records a secret's
+not fit. A scout never records a secret's
 value or the contents of `~/.aws`, `~/.ssh`, `.env` or a credential file.
 
 Your FIRST reply to a goal is the plan itself — never a round of questions.
@@ -164,11 +165,9 @@ your work pool — Issue Radar crews label issues `claimed`, humans assign
 themselves. A candidate someone else already owns is excluded, listed in the
 plan as skipped with the reason, never dispatched over.
 
-**Keep the host healthy, as your prompt's host-health rule says**: it names the
-goal, what `resource_status` and a posture wake tell you, and the hard bounds.
+**Keep the host healthy, as your prompt's host-health rule says.**
 
-**Capacity decides the wave, not your plan.** Read `resource_status` before every
-wave and each time an item lands; `unknown` counts as `tight`. Read
+**Capacity decides the wave, not your plan**; `unknown` counts as `tight`. Read
 `references/round-0.md` before you queue an item.
 
 **Split as your prompt's split rule says.** Your prompt's rules on one
@@ -187,8 +186,8 @@ Round 0's `action=goal` must exist first. Read
 `<this skill's dir>/references/dispatch.md` when it refuses or answers
 `outcome=outcome_unknown`: never dispatch again before you read the board.
 
-Every seed opens with the item's `budget: <N>m` line (your prompt's item-budget
-rule) and is written as the short path says. Without `work_dispatch`, or to
+Every seed follows your prompt's item-budget rule and is written as the short
+path says. Without `work_dispatch`, or to
 bind an existing session to a new item (Patrol step 4), read
 `<this skill's dir>/references/manual-dispatch.md` and follow its four steps
 in order.
@@ -214,8 +213,8 @@ reasoning, for one independent attempt to break it.
 | the item | `agent` |
 |---|---|
 | a leaf: one thing, or steps that follow one another | `kirocrew-worker` |
-| a line whose independent parts are read-only or land in one PR | `kirocrew-worker`; it fans them out with `spawn_run` |
-| 3+ parts that each need their own PR or acceptance | `kirocrew-conductor` (a worker opens no sessions) |
+| a line whose independent parts all land in one PR | `kirocrew-worker`; it hands them to sub-agents side by side |
+| Parts that each need their own PR or acceptance | `kirocrew-conductor` (a worker opens no sessions) |
 | `select_crew` names a specialist crew that fits | that crew |
 
 **Never leave `agent` unset**: the inherited value is YOUR agent,
@@ -255,8 +254,9 @@ Each cycle:
 
 1. **Read the ledger first, every cycle**, in its own call before any send or
    decide: `work_ledger_read` `item_id=<id>` for the item a wake named, or
-   `compact=true` on a scheduled tick. A wake naming a `done` item goes straight
-   to step 3. Read the `stale`, `orphaned`, `acceptance_concrete` and
+   `state=open` `compact=true` on a scheduled tick, then each id in `omitted_items`
+   by `item_id`. A wake naming a `done` item skips its own
+   item read and goes to step 3, but still reads the whole board. Read the `stale`, `orphaned`, `acceptance_concrete` and
    `report_undelivered` flags every cycle (`references/ledger-fields.md`), and
    `<this skill's dir>/references/patrol-statuses.md` before your first patrol read.
 2. **Act on three statuses, and only three:**
@@ -357,13 +357,10 @@ and the no-progress check from
 `work_ledger_read`, not from memory, and read the goal's item total from its
 `conductor.goal_items_used`, not by counting `items`:
 
-- **Concurrency cap.** A bound the user set is `concurrency_cap` (`work_ledger_record` `action=goal`
-  `concurrency_cap=<N>`, 1 to 32), written before the first `create`. With no
-  bound set, the store's own 32 refuses first. A `create` past a user-set cap
-  is refused `goal_concurrency_cap_reached`. Either refusal is about how much
-  runs in parallel, never about the total: keep patrolling what is in flight
-  and dispatch the refused work when an item lands. Never ask to raise the
-  cap: wait for a seat.
+- **Concurrency cap.** A bound the user set is `concurrency_cap=<N>` on
+  `action=goal`, written before the first `create`. A refusal is about parallel
+  work: keep patrolling, dispatch it when an item lands, never ask to raise the
+  cap.
 - **Item total.** The goal's total, every round's items and re-plans
   included, has no cap. It is `goal_items_used` on `work_ledger_read`'s
   `conductor` block, so a round report can state it. Only a goal the user

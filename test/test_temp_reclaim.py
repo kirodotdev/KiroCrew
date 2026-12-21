@@ -276,11 +276,16 @@ def test_a_tree_holding_a_socket_file_is_kept_and_one_without_is_not(tmp_path):
     assert _run(plain, tmp_path).outcome == tr.REMOVED
 
 
+def _kernel_escaped(path: object) -> str:
+    """*path* as a ``mountinfo`` field: space, tab, LF and backslash as octal escapes."""
+    return "".join(f"\\{ord(c):03o}" if c in " \t\n\\" else c for c in str(path))
+
+
 def _mountinfo(tmp_path: Path, monkeypatch, *points: str) -> Path:
     """Point the module at a fake mount table listing *points* (escaped as the kernel does)."""
     table = tmp_path / "mountinfo"
     lines = [
-        f"{n} 1 0:{n} / {p.replace(' ', chr(92) + '040')} rw - fuse.rclone remote: rw"
+        f"{n} 1 0:{n} / {_kernel_escaped(p)} rw - fuse.rclone remote: rw"
         for n, p in enumerate(points, start=30)
     ]
     table.write_text("".join(f"{line}\n" for line in lines))
@@ -288,10 +293,11 @@ def _mountinfo(tmp_path: Path, monkeypatch, *points: str) -> Path:
     return table
 
 
+@pytest.mark.parametrize("name", ["cloud drive", "cloud\tdrive", "cloud\\drive"])
 @pytest.mark.parametrize("where", ["", "/inner"])
-def test_a_mount_point_at_or_below_the_target_is_kept(tmp_path, monkeypatch, where):
+def test_a_mount_point_at_or_below_the_target_is_kept(tmp_path, monkeypatch, where, name):
     # An rclone or sshfs mount owned by you passes every other check.
-    tree = _home(tmp_path, "cloud drive")
+    tree = _home(tmp_path, name)
     _mountinfo(tmp_path, monkeypatch, "/", f"{tree}{where}")
     outcome = _run(tree, tmp_path)
     assert (outcome.outcome, outcome.reason.split(" ")[0]) == (tr.KEPT, "outside-scope:")
@@ -341,7 +347,8 @@ def test_a_bind_mount_made_during_the_removal_keeps_the_tree(tmp_path, monkeypat
 
     def _mount_then_read() -> tr.ProcessView:
         table.write_text(
-            table.read_text() + f"40 1 8:1 /data {tree}/.cache rw - ext4 /dev/sda1 rw\n"
+            table.read_text()
+            + f"40 1 8:1 /data {_kernel_escaped(tree / '.cache')} rw - ext4 /dev/sda1 rw\n"
         )
         return QUIET
 
@@ -660,7 +667,7 @@ def test_a_mount_of_the_tree_in_another_namespace_is_use(tmp_path):
     # names or holds is a path here, but its mount table shows the tree's source.
     tree = _home(tmp_path, "site")
     device, inside = tr._where(str(tree))
-    line = f"700 600 {device} {inside} /site rw - ext4 /dev/x rw\n".encode()
+    line = f"700 600 {device} {_kernel_escaped(inside)} /site rw - ext4 /dev/x rw\n".encode()
     view = _one_process(tmp_path, b"", namespace="mnt:[1]", mountinfo=line)
     assert _run(tree, tmp_path, view).reason == f"in-use: pid {_FAKE_PIDS[0]} (worker)"
     assert tree.is_dir()
@@ -673,7 +680,7 @@ def test_a_mount_of_the_tree_by_another_uid_is_use(tmp_path):
     device, inside = tr._where(str(tree))
     proc = tmp_path / "proc"
     (proc / "self").mkdir(parents=True)
-    line = f"700 600 {device} {inside} /models ro - ext4 /dev/x ro\n".encode()
+    line = f"700 600 {device} {_kernel_escaped(inside)} /models ro - ext4 /dev/x ro\n".encode()
     _fake_proc(proc, _FAKE_PIDS[0], uid=os.getuid() + 1, comm="server", mountinfo=line)
     view = tr.read_processes(proc, uid=os.getuid())
     assert _run(tree, tmp_path, view).reason == f"in-use: pid {_FAKE_PIDS[0]} (server)"
@@ -732,7 +739,7 @@ def test_a_mount_of_the_tree_in_a_threads_own_namespace_is_use(tmp_path):
     # Only that thread's mount table shows the bind; the leader's shows nothing.
     tree = _home(tmp_path, "site")
     device, inside = tr._where(str(tree))
-    line = f"700 600 {device} {inside} /site rw - ext4 /dev/x rw\n".encode()
+    line = f"700 600 {device} {_kernel_escaped(inside)} /site rw - ext4 /dev/x rw\n".encode()
     away = _Thread(namespace="mnt:[1]", mountinfo=line)
     view = _one_process(tmp_path, b"", threads={_FAKE_PIDS[1]: away})
     assert _run(tree, tmp_path, view).reason == f"in-use: pid {_FAKE_PIDS[0]} (worker)"
@@ -981,7 +988,7 @@ def test_a_namespace_that_can_see_the_temp_root_keeps_every_tree(tmp_path, seen)
         table = Path("/proc/self/mountinfo").read_bytes()
     else:
         root = {"temp root": inside, "above it": "/", "elsewhere": f"{inside}/other"}[seen]
-        table = f"700 600 {device} {root} /work rw - ext4 /dev/x rw\n".encode()
+        table = f"700 600 {device} {_kernel_escaped(root)} /work rw - ext4 /dev/x rw\n".encode()
     view = _one_process(tmp_path, b"", namespace="mnt:[1]", mountinfo=table)
     outcome = _run(tree, tmp_path, view)
     if seen in ("elsewhere", "own table"):
@@ -1002,7 +1009,7 @@ def test_a_mount_shared_with_this_namespace_counts_only_under_another_root(
     # -v /tmp:/tmp line identical to this one's (a tmpfs /tmp) does not.
     tree = _home(tmp_path, "site")
     rootfs = "1 0 259:1 / / rw - ext4 /dev/x rw"
-    temp = f"2 1 0:33 / {str(tmp_path).replace(' ', chr(92) + '040')} rw - tmpfs tmpfs rw"
+    temp = f"2 1 0:33 / {_kernel_escaped(tmp_path)} rw - tmpfs tmpfs rw"
     own = tmp_path / "mountinfo"
     own.write_text(f"{rootfs}\n{temp}\n")
     monkeypatch.setattr(tr, "_MOUNTINFO", own)
@@ -1035,7 +1042,7 @@ def test_a_second_mount_of_the_temp_root_here_is_a_second_name(
     # A CIS bind of /tmp on /var/tmp, either way round: a process working in
     # /var/tmp/site prints that name for /tmp/site.
     tree = _home(tmp_path, "site")
-    here = str(tmp_path).replace(" ", chr(92) + "040")
+    here = _kernel_escaped(tmp_path)
     lines = ["1 0 259:1 / / rw - ext4 /dev/x rw"]
     if layout == "tmpfs bound on /var/alias":
         lines += [f"2 1 0:33 / {here} rw - tmpfs t rw", "3 1 0:33 / /var/alias rw - tmpfs t rw"]
@@ -1092,11 +1099,11 @@ def test_a_lookup_directory_walked_through_by_dot_dot_is_kept(tmp_path, spelling
 )
 def test_a_proc_that_hides_other_users_processes_proves_nothing(tmp_path, monkeypatch, option):
     # hidepid=2: a rootful container's processes, and their mount of the tree,
-    # are not listed at all.
-    proc = tmp_path / "proc"
+    # are not listed at all. The space shows the mount point is matched decoded.
+    proc = tmp_path / "pod proc"
     (proc / "self").mkdir(parents=True)
     table = tmp_path / "mountinfo"
-    table.write_text(f"22 1 0:21 / {proc} rw,nosuid - proc proc rw,{option}\n")
+    table.write_text(f"22 1 0:21 / {_kernel_escaped(proc)} rw,nosuid - proc proc rw,{option}\n")
     monkeypatch.setattr(tr, "_MOUNTINFO", table)
     view = tr.read_processes(proc, uid=os.getuid())
     tree = _home(tmp_path)

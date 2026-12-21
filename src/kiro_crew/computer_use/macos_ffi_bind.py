@@ -111,6 +111,10 @@ AX_ERR_ACTION_UNSUPPORTED = -25206
 # on this macOS answers it for ``AXBundleIdentifier`` (see ``apps_macos``).
 AX_ERR_ATTRIBUTE_UNSUPPORTED = -25205
 AX_ERR_NO_VALUE = -25212
+# kAXErrorAPIDisabled. What macOS answers every element request from a process that
+# does not hold the Accessibility grant, and what an element ``macos_ffi_ax`` handed
+# out without the grant answers in its place, so that no request is sent.
+AX_ERR_API_DISABLED = -25211
 
 # The Electron accessibility opt-in, plus its bounded wait. Measured: Obsidian
 # exposed a 13-node stub before the opt-in and 574 nodes after it; a cold-started
@@ -444,6 +448,11 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # whatever process asks, which from a background sidecar is an unexplained
     # prompt the operator cannot attribute — never called anywhere.
     (LIB_CG, "CGPreflightScreenCaptureAccess", c_bool, []),
+    # Seconds since the last event of one type on a source state, for the desktop
+    # agent's takeover poll. Read only, and it needs no Input Monitoring grant. The
+    # state is a ``CGEventSourceStateID`` (int32) and the type a ``CGEventType``
+    # (uint32); the desktop agent never asks for the any-event type.
+    (LIB_CG, "CGEventSourceSecondsSinceLastEventType", c_double, [c_int32, c_uint32]),
     # ── CoreGraphics: displays, for the real-pointer guard ──
     # ``CGPoint`` by value, as everywhere else in this table. ``CGDisplayBounds``
     # RETURNS a ``CGRect`` by value, so its restype is the struct itself.

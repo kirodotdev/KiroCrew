@@ -64,6 +64,47 @@ class TestConfigDir:
 
         assert seen == [0o777 if sys.platform == "win32" else 0o700]
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes; Windows uses ACLs")
+    def test_a_missing_dot_kiro_is_born_owner_only_under_a_group_umask(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # Under umask 002 a leaf-only mode would leave ``~/.kiro`` 0775, open to
+        # the group for the agents, settings and steering folders made in it.
+        monkeypatch.delenv("KIROCREW_HOME", raising=False)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        old = os.umask(0o002)
+        try:
+            paths.ensure_data_home()
+        finally:
+            os.umask(old)
+        assert (tmp_path / ".kiro").stat().st_mode & 0o777 == 0o700
+        assert (tmp_path / ".kiro" / "crew").stat().st_mode & 0o777 == 0o700
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes; Windows uses ACLs")
+    def test_an_existing_dot_kiro_keeps_its_mode(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        kiro = tmp_path / ".kiro"
+        kiro.mkdir()
+        kiro.chmod(0o755)
+        monkeypatch.delenv("KIROCREW_HOME", raising=False)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        paths.ensure_data_home()
+        assert kiro.stat().st_mode & 0o777 == 0o755
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes; Windows uses ACLs")
+    def test_override_home_parents_keep_the_umask_default(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        home = tmp_path / "ops" / "crew-home"
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        old = os.umask(0o022)
+        try:
+            paths.config_dir()
+        finally:
+            os.umask(old)
+        assert (tmp_path / "ops").stat().st_mode & 0o777 == 0o755
+
     def test_kirocrew_home_system_dir_is_ignored(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -82,6 +123,57 @@ class TestConfigDir:
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
         result = paths.config_dir()
         assert result == tmp_path / ".kiro" / "crew"
+
+
+class TestWindowsSystemFolderHome:
+    """On Windows each data-home override refuses a system folder itself, not a folder in it."""
+
+    @pytest.mark.parametrize(
+        "folder", ["SystemRoot", "System32", "ProgramData", "ProgramFiles", "ProgramFiles(x86)"]
+    )
+    def test_each_override_refuses_the_folder_and_keeps_one_inside_it(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        folder: str,
+    ) -> None:
+        # Stand-in folders: the rule reads them from the environment, so the same test runs on a
+        # POSIX runner (sys.platform pinned) and on Windows without naming the real ones.
+        stand_ins = {
+            name: tmp_path / name for name in ("SystemRoot", "ProgramData", "ProgramFiles")
+        }
+        stand_ins["ProgramFiles(x86)"] = tmp_path / "ProgramFiles (x86)"
+        for name, value in stand_ins.items():
+            monkeypatch.setenv(name, str(value))
+        # Windows often spells %SystemRoot% C:\WINDOWS while the resolved path reads C:\Windows.
+        monkeypatch.setenv("SystemRoot", str(stand_ins["SystemRoot"]).upper())
+        monkeypatch.delenv("WINDIR", raising=False)
+        monkeypatch.setattr(sys, "platform", "win32")
+        user_home = tmp_path / "user"
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: user_home))
+        for cache in ("_resolved_home", "_config_dir_memo", "_override_home_pin"):
+            monkeypatch.setattr(paths, cache, None)
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        target = stand_ins["SystemRoot"] / "System32" if folder == "System32" else stand_ins[folder]
+        overrides = (
+            ("KIROCREW_HOME", paths.config_dir, user_home / ".kiro" / "crew"),
+            ("KIRO_HOME", paths.kiro_home, user_home / ".kiro"),
+            ("KIROCREW_OS_HOME", paths.kiro_oauth_cache_home, user_home),
+        )
+        for var, resolve, default in overrides:
+            caplog.clear()
+            monkeypatch.setenv(var, str(target))
+            with caplog.at_level(logging.WARNING, logger=paths.__name__):
+                assert resolve() == default, var
+            assert f"{var}={target} is a system directory, ignoring" in caplog.text, var
+            inside = target / "KiroCrew"  # brand-ok: a Windows app-data folder name
+            monkeypatch.setenv(var, str(inside))
+            assert resolve() == inside.resolve(), var
+        # Off Windows the same folder is an ordinary directory.
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setenv("KIRO_HOME", str(target))
+        assert paths.kiro_home() == target.resolve()
 
 
 class TestScratchRootOverride:

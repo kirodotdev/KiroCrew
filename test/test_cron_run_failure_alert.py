@@ -11,13 +11,16 @@ looked idle rather than broken.
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from cron_gate_pool_stub import inline_cron_gate_pool
 
+from kiro_crew import work_holders
 from kiro_crew.cron import CronJob, CronSchedule
+from kiro_crew.executors import CronQueueTimeout
 from kiro_crew.slack.gateway import _FAILURE_REMINDER_SECS
 
 # The reason from the issue: a startup guard raising before the script body runs.
@@ -97,7 +100,9 @@ def _message_job(**overrides):
     return CronJob(**defaults)
 
 
-async def _run_script(gw, job, script_result=None, *, vet_reason=None, side_effect=None):
+async def _run_script(
+    gw, job, script_result=None, *, vet_reason=None, side_effect=None, configure_svc=None
+):
     captured = None
     mock_kw = (
         {"side_effect": side_effect} if side_effect is not None else {"return_value": script_result}
@@ -116,6 +121,8 @@ async def _run_script(gw, job, script_result=None, *, vet_reason=None, side_effe
             svc = MagicMock()
             svc.start = AsyncMock()
             svc.remove_job_async = AsyncMock(return_value=True)
+            if configure_svc is not None:
+                configure_svc(svc)
             return svc
 
         mock_cron_cls.create = AsyncMock(side_effect=capture_cron)
@@ -124,7 +131,9 @@ async def _run_script(gw, job, script_result=None, *, vet_reason=None, side_effe
         return await captured(job)
 
 
-async def _run_command(gw, job, cmd_result=None, *, vet_reason=None, side_effect=None):
+async def _run_command(
+    gw, job, cmd_result=None, *, vet_reason=None, side_effect=None, configure_svc=None
+):
     captured = None
     mock_kw = (
         {"side_effect": side_effect} if side_effect is not None else {"return_value": cmd_result}
@@ -148,6 +157,8 @@ async def _run_command(gw, job, cmd_result=None, *, vet_reason=None, side_effect
             svc = MagicMock()
             svc.start = AsyncMock()
             svc.remove_job_async = AsyncMock(return_value=True)
+            if configure_svc is not None:
+                configure_svc(svc)
             return svc
 
         mock_cron_cls.create = AsyncMock(side_effect=capture_cron)
@@ -414,6 +425,92 @@ class TestFireTimeDenialIsNotSilent:
         job = _script_job()
         await _run_script(gw, job, {"status": "ok"}, vet_reason="cron capability disabled")
         assert job.consecutive_failures == 0
+
+
+_STARVED = {"script": _script_job, "command": _command_job}
+
+
+async def _starve(gw, job, **kw):
+    """Run *job* as a run that waited the whole queue budget for a cron worker."""
+    run = _run_script if job.script else _run_command
+    return await run(gw, job, side_effect=CronQueueTimeout(900.0), **kw)
+
+
+@pytest.mark.parametrize("kind", sorted(_STARVED))
+class TestStarvedRunIsNotSilent:
+    """A run that never got a cron worker lost its tick: the job's failure notice says so.
+
+    It still counts no failure, so starvation cannot auto-pause a healthy job.
+    """
+
+    @pytest.mark.asyncio
+    async def test_it_alerts_and_counts_nothing(self, kind: str) -> None:
+        gw = _make_gw()
+        job = _STARVED[kind]()
+        await _starve(gw, job)
+        assert job.last_error == "queued 900s, never ran"
+        assert any("never ran: every cron worker stayed busy" in b for b in _bodies(gw))
+        channel, text = gw.slack.post_message.await_args.args
+        assert channel == "C123" and "queued 900s, never ran" in text
+        assert job.consecutive_failures == 0 and not job.auto_paused
+
+    @pytest.mark.asyncio
+    async def test_a_silent_job_is_told_nothing(self, kind: str) -> None:
+        gw = _make_gw()
+        await _starve(gw, _STARVED[kind](silent=True))
+        gw.slack.post_message.assert_not_awaited()
+        gw.dashboard_state.notify.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_raised_threshold_holds_it_on_the_bell(self, kind: str) -> None:
+        gw = _make_gw()
+        job = _STARVED[kind](alert_after_failures=3)
+        await _starve(gw, job)
+        gw.slack.post_message.assert_not_awaited()
+        gw.dashboard_state.notify.assert_not_called()
+        (held,) = [c.args[0] for c in gw.dashboard_state.notification_bus.push.call_args_list]
+        assert "alert held until failure 3" in held.body and held.no_sound is True
+        # Counted as one failure, as the threshold read it, never "failure 0 of 3".
+        assert held.title == f"Cron: {job.name} (failure 1 of 3)"
+
+    @pytest.mark.asyncio
+    async def test_a_repeat_inside_the_window_is_suppressed(self, kind: str) -> None:
+        gw = _make_gw()
+        job = _STARVED[kind]()
+        await _starve(gw, job)
+        await _starve(gw, job)
+        gw.slack.post_message.assert_awaited_once()
+        (repeat,) = [c.args[0] for c in gw.dashboard_state.notification_bus.push.call_args_list]
+        assert "suppressed" in repeat.body
+
+    @pytest.mark.asyncio
+    async def test_the_warning_names_the_runs_in_flight(
+        self, kind: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other runs are listed longest running first, with how long each has run."""
+        gw = _make_gw()
+        job = _STARVED[kind](name=f"census-{kind}")
+        started = {"b1": ("nightly-backup", 1000.0 - 1260), "r2": ("report-sync", 1000.0 - 45)}
+        gw._running_script_ids.update(started)
+        monkeypatch.setattr(work_holders, "_now", lambda: 1000.0)
+
+        def configure(svc: MagicMock) -> None:
+            svc.get_job.side_effect = lambda jid: (
+                _script_job(id=jid, name=started[jid][0]) if jid in started else None
+            )
+            svc.running_since.side_effect = lambda jid: started.get(jid, ("", None))[1]
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.slack.gateway"):
+            await _starve(gw, job, configure_svc=configure)
+        head = f"{kind.capitalize()} cron '{job.name}' never got a worker slot"
+        (line,) = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.slack.gateway" and r.getMessage().startswith(head)
+        ]
+        assert line.endswith(
+            "runs in flight: nightly-backup script (21 min), report-sync script (45 s)"
+        )
 
 
 class TestAlertNoiseControl:

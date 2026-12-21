@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import session_handle
 from kiro_crew.acp.liveness import VERDICT_DEAD, VERDICT_UNKNOWN, VERDICT_WORKING
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
@@ -43,6 +44,7 @@ _BUSY = (VERDICT_WORKING, "backend activity (cpu +5t)")
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     fake = ManualClock()
     fake.install(monkeypatch, session_handle)
+    monkeypatch.setattr(platform_compat, "awake_now", fake.monotonic)
     return fake
 
 

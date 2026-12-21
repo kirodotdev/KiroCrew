@@ -852,6 +852,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             _platform_extra[_k] = _v
     env = minimal_env(
         PORT=str(port),
+        # A backend that listens on PORT alone (Node's ``listen(port)``) binds the
+        # wildcard address; frameworks that read HOST bind loopback instead.
+        HOST="127.0.0.1",
         KIROCREW_APP_NAME=app_name,
         KIROCREW_HOME=str(config_dir()),
         **_platform_extra,
@@ -1371,9 +1374,13 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         # both flags explicitly (NOT via **dict unpack — that breaks mypy's Popen
         # overload resolution on the build fleet): start_new_session=True is a
         # no-op on Windows, creationflags resolves to 0 (no-op) on POSIX.
+        # Imported here, as the gateway's MCP backend start does, so this module binds no new name.
+        from kiro_crew.deploy.engine import aws_spawn_command
+
         try:
             proc = popen_limited(
-                sandboxed_cmd,
+                # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+                aws_spawn_command(sandboxed_cmd),
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
@@ -1771,6 +1778,7 @@ if _typing.TYPE_CHECKING:
     from kiro_crew.apps.backend_runtime.startup import (  # noqa: F401
         _BOOT_SPAWN_MAX_WORKERS,
         _preclaim_fixed_ports,
+        _rederive_stale_worker_spec,
         _start_backends_concurrently,
         concurrent,
         list_apps,

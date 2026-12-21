@@ -53,13 +53,14 @@ every route it serves carries a per-start capability (:attr:`CdpRelay.url` is
 ``http://127.0.0.1:<port>/<secret>``). The sandbox does not fence loopback, so a
 process the agent runs can find the port by probing; without the secret it gets a
 404 from ``/json/version`` and from the websocket path alike, and the secret is
-given to the daemon's environment and to nothing else. Harness resolves
+given to the daemon alone: on Linux on its stdin (``daemon_launch``), never in an
+exec environment, which a process of the same user can read. Harness resolves
 ``BU_CDP_URL`` with ``GET <base>/json/version``, so the prefix rides along unchanged.
 
 Two upstreams: a websocket URL (the user's own Chrome, its ``DevToolsActivePort``
-file; Kiro's Chromium on Windows) or a :class:`PipeUpstream` over Chromium's
-``--remote-debugging-pipe`` (fds 3 and 4, ``\\0``-terminated JSON), which opens no
-port at all.
+file; Kiro's Chromium where its Windows pipe launch failed) or a :class:`PipeUpstream`
+over Chromium's ``--remote-debugging-pipe`` (``\\0``-terminated JSON; fds 3 and 4 on
+POSIX, two inherited handles on Windows), which opens no port at all.
 """
 
 from __future__ import annotations
@@ -173,7 +174,7 @@ class Upstream(Protocol):
 
 
 class _WsUpstream:
-    """A CDP websocket (the user's Chrome; Kiro's Chromium on Windows)."""
+    """A CDP websocket (the user's Chrome; Kiro's Chromium after a Windows pipe failure)."""
 
     def __init__(self, ws: aiohttp.ClientWebSocketResponse, session: aiohttp.ClientSession):
         self._ws = ws
@@ -193,15 +194,23 @@ class _WsUpstream:
 
 
 class PipeUpstream:
-    """Chromium's ``--remote-debugging-pipe``: fd 3 into the browser, fd 4 out of it.
+    """Chromium's ``--remote-debugging-pipe``: one pipe into the browser, one out of it.
 
     Each message is JSON followed by one ``\\0``. *reader* and *writer* are the
-    gateway's ends of the two pipes; the browser holds the other two.
+    gateway's ends of the two pipes; the browser holds the other two. *read_transport*,
+    when given, is closed with the writer: the Windows proactor loop keeps a read pipe
+    open after its end of file, where the POSIX loops close it themselves.
     """
 
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        read_transport: asyncio.BaseTransport | None = None,
+    ) -> None:
         self._reader = reader
         self._writer = writer
+        self._read_transport = read_transport
 
     async def send(self, raw: str) -> None:
         self._writer.write(raw.encode("utf-8") + _PIPE_TERMINATOR)
@@ -222,6 +231,8 @@ class PipeUpstream:
 
     async def close(self) -> None:
         self._writer.close()
+        if self._read_transport is not None:
+            self._read_transport.close()
         try:
             await asyncio.wait_for(self._writer.wait_closed(), _CLOSE_TIMEOUT_SECS)
         except Exception:  # noqa: BLE001 - the browser end may already be gone
@@ -236,8 +247,6 @@ async def pipe_upstream_from_fds(read_fd: int, write_fd: int) -> PipeUpstream:
     """
     import os
 
-    loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader(limit=PIPE_MESSAGE_LIMIT)
     # Wrapped before the first await, so each fd has exactly one owner from here:
     # its file object, then the transport that adopts that same object. Closing the
     # objects on failure is idempotent and never closes a reused fd number.
@@ -245,25 +254,46 @@ async def pipe_upstream_from_fds(read_fd: int, write_fd: int) -> PipeUpstream:
     try:
         files.append(os.fdopen(read_fd, "rb", buffering=0))
         files.append(os.fdopen(write_fd, "wb", buffering=0))
-        read_transport, _ = await loop.connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(reader), files[0]
-        )
-        files.append(read_transport)
-        write_transport, write_protocol = await loop.connect_write_pipe(
-            asyncio.streams.FlowControlMixin, files[1]
-        )
     except BaseException:
-        for owned in reversed(files):
+        for owned in files:
             with contextlib.suppress(Exception):
                 owned.close()
-        if len(files) < 2:
-            # fdopen itself failed: close the raw fds nothing wrapped yet.
-            for fd in (read_fd, write_fd)[len(files) :]:
-                with contextlib.suppress(OSError):
-                    os.close(fd)
+        # fdopen itself failed: close the raw fds nothing wrapped yet.
+        for fd in (read_fd, write_fd)[len(files) :]:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        raise
+    return await pipe_upstream_from_pipes(files[0], files[1])
+
+
+async def pipe_upstream_from_pipes(
+    read_pipe: Any, write_pipe: Any, *, close_read_end: bool = False
+) -> PipeUpstream:
+    """Wrap the gateway's ends of the two debugging pipes as the event loop adopts them.
+
+    File objects on POSIX; on Windows ``asyncio.windows_utils.PipeHandle`` of two
+    overlapped handles, which the proactor loop reads and writes, with
+    *close_read_end* (see :class:`PipeUpstream`). Both are owned by the returned
+    upstream from here on, and closed when this raises.
+    """
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=PIPE_MESSAGE_LIMIT)
+    owned: list[Any] = [read_pipe, write_pipe]
+    try:
+        read_transport, _ = await loop.connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader), read_pipe
+        )
+        owned.append(read_transport)
+        write_transport, write_protocol = await loop.connect_write_pipe(
+            asyncio.streams.FlowControlMixin, write_pipe
+        )
+    except BaseException:
+        for item in reversed(owned):
+            with contextlib.suppress(Exception):
+                item.close()
         raise
     writer = asyncio.StreamWriter(write_transport, write_protocol, None, loop)
-    return PipeUpstream(reader, writer)
+    return PipeUpstream(reader, writer, read_transport if close_read_end else None)
 
 
 class CdpRelay:
@@ -357,8 +387,8 @@ class CdpRelay:
         purpose: a deadline would drop the sheet and the retry would raise a
         second one.
 
-        The returned URL carries the per-start secret; it goes into the daemon's
-        environment and nowhere else.
+        The returned URL carries the per-start secret; it goes to the daemon and
+        nowhere else.
         """
         self._up_lock = asyncio.Lock()
         if isinstance(upstream, str):

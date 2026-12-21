@@ -509,6 +509,82 @@ def coerce_discussion(raw: Any) -> dict[str, Any] | None:
     return out
 
 
+#: Paths or URLs one ``work_report`` may name in ``deliverables``, and the most rows
+#: an item keeps, newest first. A report naming any wakes its conductor whatever its
+#: status (the reported-deliverable entry under ``docs/decisions/``).
+WORK_MAX_DELIVERABLES: int = 10
+#: The longest one deliverable path or URL may be.
+WORK_MAX_DELIVERABLE_CHARS: int = 1024
+
+
+def coerce_deliverables(raw: Any) -> list[dict[str, Any]]:
+    """An item's stored ``deliverables``: ``{seq, ref, at}`` rows, newest first. NEVER raises.
+
+    ``seq`` counts up per item, so a reader tells new rows from ones it has seen by
+    number; a row the hub took from a remote worker also names that worker's crew
+    (``worker_instance_id``). A row of the wrong shape is dropped rather than failing
+    the read.
+    """
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        seq, ref, at = row.get("seq"), row.get("ref"), row.get("at")
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+            continue
+        if not isinstance(ref, str) or not ref or len(ref) > WORK_MAX_DELIVERABLE_CHARS:
+            continue
+        if not isinstance(at, str) or len(at) > WORK_MAX_STAMP_CHARS:
+            continue
+        kept: dict[str, Any] = {"seq": seq, "ref": ref, "at": at}
+        crew = row.get("worker_instance_id")
+        if isinstance(crew, str) and 0 < len(crew) <= WORK_MAX_INSTANCE_ID_CHARS:
+            kept["worker_instance_id"] = crew
+        out.append(kept)
+        if len(out) >= WORK_MAX_DELIVERABLES:
+            break
+    return out
+
+
+def merge_deliverables(held: Any, refs: Sequence[str], at: str) -> list[dict[str, Any]]:
+    """*held* with one report's *refs* added at the front, numbered on, capped.
+
+    A ref already held moves to the front under a new ``seq``: a file saved again is
+    a new version the conductor has not seen. A row a remote worker reported (one
+    that names a crew) stays, since its file is on another machine. The oldest rows
+    fall off past :data:`WORK_MAX_DELIVERABLES`.
+    """
+    rows = coerce_deliverables(held)
+    if not refs:
+        return rows
+    seq = max((row["seq"] for row in rows), default=0)
+    fresh: list[dict[str, Any]] = []
+    for ref in refs:
+        seq += 1
+        fresh.insert(0, {"seq": seq, "ref": ref, "at": at})
+    named = set(refs)
+    kept = [row for row in rows if row["ref"] not in named or "worker_instance_id" in row]
+    return (fresh + kept)[:WORK_MAX_DELIVERABLES]
+
+
+def merge_peer_deliverables(held: Any, peer_rows: Any, crew: str) -> list[dict[str, Any]]:
+    """*held* with each of *peer_rows* added at the front, oldest first, numbered on, capped.
+
+    The caller passes only rows the item has not taken. Each keeps its own ``ref`` and
+    ``at``, takes the hub's next ``seq`` and names *crew*, the crew that saved it. It
+    replaces a held row only when that row has the same ``ref`` and the same crew.
+    """
+    rows = coerce_deliverables(held)
+    for row in reversed(coerce_deliverables(peer_rows)):
+        seq = max((r["seq"] for r in rows), default=0) + 1
+        kept = [r for r in rows if r["ref"] != row["ref"] or r.get("worker_instance_id") != crew]
+        fresh = {"seq": seq, "ref": row["ref"], "at": row["at"], "worker_instance_id": crew}
+        rows = [fresh, *kept][:WORK_MAX_DELIVERABLES]
+    return rows
+
+
 def worker_statuses(remote_dispatch: bool) -> tuple[str, ...]:
     """The statuses a ``work_report`` may be written with, in declaration order."""
     if remote_dispatch:
@@ -579,6 +655,8 @@ class WorkBoardItem(TypedDict):
     ask: NotRequired[dict[str, Any]]
     #: The worker's last ``discussion`` (:func:`coerce_discussion`); present only while set.
     discussion: NotRequired[dict[str, Any]]
+    #: The worker's reported files (:func:`coerce_deliverables`); present only while set.
+    deliverables: NotRequired[list[dict[str, Any]]]
     events: list[WorkBoardEvent]
 
 

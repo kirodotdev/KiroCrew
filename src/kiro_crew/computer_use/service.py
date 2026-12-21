@@ -251,9 +251,35 @@ class ComputerUseService:
         """Whether computer use can run here, and why not if it can't."""
         return self.backend.status()
 
-    def session_refusal(self) -> "str | None":
-        """The backend's refusal for this desktop session, or ``None`` when it has none."""
+    def session_refusal(self, state: "dict | None" = None) -> "str | None":
+        """Why no call can run in this desktop session, or ``None`` when nothing refuses.
+
+        A read that never starts or changes anything, so :meth:`live_frame` asks it. On
+        a Linux gateway with no desktop session the native driver can use, while the
+        keystone *state* (read here when omitted) leaves the private desktop off, that is
+        the offer to start one (``private_desktop.offer_refusal``). Otherwise, and always
+        under the open-source driver, it is the backend's own read
+        (``backend.session_refusal``).
+        """
+        from kiro_crew.computer_use import private_desktop
+
+        offer = private_desktop.offer_refusal(state, self.backend)
+        if offer is not None:
+            return offer
         return self.backend.session_refusal()
+
+    def session_refusal_for_call(self, state: "dict | None" = None) -> "str | None":
+        """:meth:`session_refusal` for the tool call about to run; only dispatch asks it.
+
+        The same offer first, then the backend's answer for a call
+        (``backend.session_refusal_for_call``), which may start the private desktop.
+        """
+        from kiro_crew.computer_use import private_desktop
+
+        offer = private_desktop.offer_refusal(state, self.backend)
+        if offer is not None:
+            return offer
+        return self.backend.session_refusal_for_call()
 
     def point_click_roles(self) -> frozenset[str]:
         """The roles the backend lets a coordinate ``auto`` click press by element."""

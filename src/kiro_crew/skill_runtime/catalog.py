@@ -45,17 +45,30 @@ def _disabled_app_names() -> frozenset[str]:
     flat link), so the first path segment names the owning app.
 
     Read once per matching pass rather than per skill: this runs on every
-    message, and ``is_app_enabled`` reads a JSON file per call. Failures return
+    message, and ``is_app_enabled`` reads a JSON file per call. Only each
+    installed record is read, as ``list_apps`` reads it (the owner's disable
+    applies, a damaged record is left out), and no ``app.json``. Failures return
     an EMPTY set on purpose — the gate then hides nothing, which keeps a
     transient read error from silently stripping an enabled app's skills.
     Deferred import: ``apps.manager`` is a higher layer than this module.
     """
     try:
-        from kiro_crew.apps.manager import list_apps
-
-        return frozenset(
-            str(a.get("name")) for a in list_apps() if a.get("name") and not a.get("enabled")
+        from kiro_crew.apps.manager import (
+            InstalledRecordShapeError,
+            _read_installed,
+            _recorded_app_names,
+            apps_dir,
         )
+
+        disabled: set[str] = set()
+        for name in _recorded_app_names(apps_dir()):
+            try:
+                meta = _read_installed(name, check_consent=False)
+            except InstalledRecordShapeError:
+                continue
+            if meta is not None and meta.name and not meta.enabled:
+                disabled.add(meta.name)
+        return frozenset(disabled)
     except Exception:
         logger.debug("skills: could not read app enablement", exc_info=True)
         return frozenset()
@@ -846,6 +859,11 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
             # handover exists to prevent.
             index = loader._search_index
             loader._catalog_building = True
+        # An edition root replaced since the last walk retires this generation, so
+        # this walk has nothing to publish: queue this scope over the new roots.
+        if loader._refresh_edition_paths():
+            loader._request_catalog_refresh(project_key)
+            return
         # Both captured BEFORE the walk. The epoch is the cross-process half of
         # the generation check: `store_catalog` refuses a write whose epoch has
         # moved. The scope is captured because `skills.extra_paths` can be

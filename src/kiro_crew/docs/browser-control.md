@@ -222,7 +222,10 @@ public web address as plain HTTP, without the browser's cookies, and returns the
 page (a redirect comes back as its new address, which takes another step). Each one asks you on its own card in the chat with
 **Allow** and **Deny**, even on the default agent, which runs other browser steps
 without asking. All three run without a card when you trust all tools or YOLO
-is on. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
+is on. A sub-agent run (started with `spawn_run`, `spawn_sub_agents` or by an
+app) can never run `js`, `cdp`, `http_get` or `upload`, whatever mode the chat
+that started it is in: the step is refused, and the run is told not to retry it
+and to report it to whoever started the run. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
 and `js` also runs without a card in the agent's current tab on a site you trusted
 for reading, clicking, typing and uploading; a page that tells the agent to run a
 script or a DevTools command can then make it run one without asking. A `js` card
@@ -280,9 +283,17 @@ tailnet name or a `KIROCREW_CORS_ORIGINS` entry. An address that reaches the
 dashboard without being one of those (a private DNS alias, say) is not
 recognised.
 
-The gate does not resolve DNS names. A hostname that later resolves to a private
-address can therefore pass this check, so a successful navigation is not proof
-that the destination is public.
+A host name is also looked up before it opens, and refused when an answer is
+loopback, unspecified (`0.0.0.0/8`, `::`), IPv4 link-local (`169.254.0.0/16`) or
+one of the cloud metadata addresses outside that range (`fd00:ec2::254`,
+`fd20:ce::254`, `100.100.100.200`), including the IPv4 address inside an
+IPv4-mapped or NAT64 answer. A listed local preview origin is not looked up.
+Other private, CGNAT, ULA, IPv6 link-local, `198.18.0.0/15` (fake-ip) and NAT64
+answers are admitted, so this is not an intranet fence, and a successful
+navigation is not proof that the destination is public. Through a proxy, the
+proxy looks the name up itself, so the rule holds only as far as the proxy's own
+destination rules: if the browser or `http_get` goes through one, set it to
+refuse those same destinations.
 
 ## The live view
 

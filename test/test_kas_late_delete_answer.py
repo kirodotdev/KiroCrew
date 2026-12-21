@@ -57,7 +57,7 @@ def _deletes_sent(proc) -> list[int]:
 
 def _answer(reader, req_id: int, *, error: dict | None = None) -> None:
     frame: dict = {"jsonrpc": "2.0", "id": req_id}
-    frame.update({"error": error} if error else {"result": {}})
+    frame.update({"error": error} if error else {"result": {"success": True}})
     _feed(reader, frame)
 
 

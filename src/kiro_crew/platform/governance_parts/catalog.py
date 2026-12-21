@@ -232,7 +232,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # that is available unless a policy explicitly sets
     # ``{"capabilities": {"browse": {"enabled": false}}}``. One deny turns the whole
     # browser off: the gateway asks this row again at every browser route and in the
-    # engine itself (``browser_harness/governance.py``), and
+    # engine itself (``browser_harness/governance.py``; an agent's own ``task``
+    # profile only at an op's start, ending that op), and
     # ``GET /api/dashboard/config`` reports it as ``browse_enabled``.
     "capabilities.browse": ScopeSpec(CAPABILITY, capability_default=True),
     # Inner ``events`` ruleset (``identifier`` matcher): which hook trigger events
@@ -309,6 +310,12 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # standalone single-user owner; a governing policy can pin it off. Data row only —
     # CONTRACT_VERSION and the evaluator are untouched (mirrors theme_persona).
     "capabilities.theme_install": ScopeSpec(CAPABILITY, capability_default=True),
+    # A Bot's own goal and milestone changes applied without the owner's card,
+    # for the Bots whose owner listed them in ``agents.<name>.self_apply``
+    # (``dashboard.handlers.member_self_apply``). Default True: the owner's
+    # per-Bot list is the opt-in; a governing policy can pin it off, and every
+    # Bot's change is then a card again. Data row only (mirrors theme_install).
+    "capabilities.bot_self_apply": ScopeSpec(CAPABILITY, capability_default=True),
     # The anonymous heartbeat (``beacon.py``) and official-app install receipt
     # (``apps/install_receipt.py``) are the repo's only default-on egress family.
     # Both use fixed anonymous payloads and the same effective consent gate. A
@@ -453,6 +460,18 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     "capabilities.social_share": ScopeSpec(
         CAPABILITY, capability_default=True, scope_matchers={"sites": "identifier"}
     ),
+    # Bot export and import. A ``.kirobot`` file carries a Bot's rules, goals, cron
+    # jobs with their scripts and the skills its sender wrote: exporting one moves
+    # that off the machine in a download, importing one creates an agent from a file
+    # the organisation did not author. Both are owner-only dashboard actions with no
+    # other control, so a managed fleet may forbid them wholesale. Default True:
+    # naming the row without ``enabled`` keeps both for the standalone user; a
+    # governing ceiling withdraws them (``dashboard/bot_share.py``: evaluated on the
+    # pinned ``dashboard:ui`` surface through ``vet_and_audit``, fail-closed, in
+    # front of ``POST /api/members/{slug}/export``, ``POST /api/members/import``, the
+    # press of the ``crewmate.import`` card and ``CrewmateSDK.propose``).
+    # Data row only -- CONTRACT_VERSION and the evaluator are untouched.
+    "capabilities.bot_share": ScopeSpec(CAPABILITY, capability_default=True),
     # Hosted feature-video clips: the gateway fetches a signed manifest from a
     # vendor CDN and then downloads media from it into the data home
     # (``feature_videos_manifest`` / ``feature_videos_cache``). That is outbound
@@ -468,10 +487,10 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # unnamed row is ungoverned and permitted regardless of this default — see the
     # CAPABILITY-DEFAULT CONTRACT above.) An enterprise that wants no vendor fetch
     # says so, and unlike the config switches this row is read from the trust-root
-    # ``security_policy.json``, which the agent cannot REWRITE from any surface:
-    # its file tools refuse the path (``security._SENSITIVE_HOME_DIRS``, the
-    # read+write fence, so those tools cannot read it either) and the OS sandbox
-    # mounts the keystone read-only in every mode. A shell READ of it is permitted
+    # ``security_policy.json``, which the agent cannot REWRITE through its file
+    # tools (``security._SENSITIVE_HOME_DIRS``, the read+write fence, so those
+    # tools cannot read it either) or from a shell the OS sandbox confines, which
+    # mounts the keystone read-only. A shell READ of it is permitted
     # by design (see ``security/paths.py``) — the ceiling is not a secret, it is a
     # bound — and ``kirocrew policy show`` prints the same posture summary.
     # Consulted at THREE chokepoints, because any one alone is a half-control:

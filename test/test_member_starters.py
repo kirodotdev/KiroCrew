@@ -66,10 +66,10 @@ class TestCleanStarters:
         kept = clean_starters(["Summarize my inbox", raw]).kept
         assert kept == ["Summarize my inbox", clean_display_name(raw)]
 
-    def test_a_newer_emoji_is_kept_where_a_display_name_loses_it(self):
-        """This Python's Unicode table calls an emoji added since unassigned, so the display
-        name's cleaner takes it out; a starter keeps it and saves as typed. An unassigned
-        code point past the emoji blocks still goes, without a word."""
+    def test_a_newer_emoji_is_kept_as_a_display_name_keeps_it(self):
+        """This Python's Unicode table calls an emoji added since unassigned; a starter
+        keeps it and saves as typed, as a display name does. An unassigned code point past
+        the emoji blocks still goes, without a word."""
         emoji = _unassigned_here()
         # The blocks' first and last unassigned code points stay; the nearest ones outside go.
         first = _unassigned(range(0x1F000, 0x1FB00))
@@ -81,7 +81,9 @@ class TestCleanStarters:
             [],
             [],
         )
-        assert clean_display_name(f"{emoji} Help me sleep better") == "Help me sleep better"
+        assert (
+            clean_display_name(f"{emoji} Help me sleep better") == f"{emoji} Help me sleep better"
+        )
 
     def test_a_control_a_joiner_or_a_bidi_control_taken_out_is_named_by_its_code_point(self):
         """The owner cannot see these go, so each is named, from a starter that saved and

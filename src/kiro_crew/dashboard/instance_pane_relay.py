@@ -21,11 +21,12 @@ a store dump never reveals a live capability.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aiohttp import web
 
@@ -35,6 +36,7 @@ from kiro_crew.dashboard.handlers_instances_gate import (
     _guard,
     _manager_unavailable_response,
 )
+from kiro_crew.dashboard.instance_pane_bounds import CapabilityBounds
 from kiro_crew.dashboard.instance_pane_doc_capability import DocCapabilityStore
 from kiro_crew.dashboard.instance_pane_store_slot import PANE_STORE_SLOT_KEY
 from kiro_crew.dashboard.origin import is_entry_request
@@ -86,6 +88,9 @@ class PaneCapability:
     minted_at: float
     expires_at: float
     hard_expires_at: float
+    #: The request rate and open-socket count this capability may spend, kept for
+    #: its whole life: a renewal extends the entry in place and keeps them.
+    bounds: CapabilityBounds = field(default_factory=CapabilityBounds)
 
     def is_live(self, now: float) -> bool:
         """Whether the capability has neither lapsed nor hit its hard cap."""
@@ -199,6 +204,14 @@ class PaneCapabilityStore:
             return None
         return entry
 
+    def bounds_for_digest(self, digest: str) -> CapabilityBounds | None:
+        """The bounds of the pane capability with this hash, or ``None`` when no
+        entry has it. A doc capability spends from its pane capability's bounds.
+        No clock is read: liveness is the caller's check (:meth:`is_live_digest`),
+        and this only finds the bucket to spend from."""
+        entry = self._by_hash.get(digest)
+        return entry.bounds if entry is not None else None
+
     def __len__(self) -> int:
         return len(self._by_hash)
 
@@ -262,12 +275,12 @@ async def api_instances_pane_relay(request: web.Request) -> web.Response:
     lifetime to the owner's browser only; the capability is never logged.
     """
     instance_id = request.match_info.get("id", "")
-    denied = _guard(request, "pane_relay_mint")
+    denied = await _guard(request, "pane_relay_mint")
     if denied is not None:
         # _guard audits its own owner/enabled denials; nothing more to add here.
         return denied
 
-    cfg = KiroCrewConfig.load()
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if not cfg.instances.pane_relay:
         # Default-off: while the relay is off nothing is minted. A dedicated code
         # so the dashboard can word it without parsing prose, like the
@@ -381,11 +394,11 @@ async def api_instances_pane_relay_renew(request: web.Request) -> web.Response:
     lapsed or past its hard deadline is refused 404 (the same answer the relay
     gives an invalid capability), so this is no oracle either."""
     instance_id = request.match_info.get("id", "")
-    denied = _guard(request, "pane_relay_mint")
+    denied = await _guard(request, "pane_relay_mint")
     if denied is not None:
         return denied
 
-    cfg = KiroCrewConfig.load()
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if not cfg.instances.pane_relay:
         _audit("pane_relay_renew", "denied", request_id=instance_id, error="pane_relay disabled")
         return web.json_response(

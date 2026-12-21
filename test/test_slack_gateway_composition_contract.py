@@ -206,7 +206,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_cron_stream_with_posttoken_resume",
             "async function",
-            "(client: 'Any', message: 'str', *, job_name: 'str', directive_refusals: 'list[str]', directives_completed: 'set[str] | None' = None, on_resume: 'Callable[[], None] | None' = None, **stream_kwargs: 'Any') -> 'tuple[str, float | None]'",
+            "(client: 'Any', message: 'str', *, job_name: 'str', directive_refusals: 'list[str]', directives_completed: 'set[str] | None' = None, mcp_servers_called: 'set[str] | None' = None, on_resume: 'Callable[[], None] | None' = None, live_tab: 'tuple[Any, str] | None' = None, **stream_kwargs: 'Any') -> 'tuple[str, float | None]'",
         ),
     ),
     "cron_verdict": (
@@ -315,6 +315,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_refresh_mcp_overlays",
             "async method",
             "(self, register: 'Callable[[], Awaitable[bool]] | None' = None) -> 'dict'",
+        ),
+        (
+            "_replace_mcp_targets",
+            "async method",
+            "(self, servers: 'Collection[str]') -> 'dict'",
         ),
         ("_apply_mcp_gateway_enabled", "async method", "(self, enabled: 'bool') -> 'dict'"),
         (
@@ -442,6 +447,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, loop: 'NudgeLoop', wake_message: 'str | None') -> 'bool'",
         ),
         ("_work_ledger_wake_text", "async method", "(self, loop: 'NudgeLoop') -> 'str'"),
+        (
+            "_work_ledger_needs_you",
+            "async method",
+            "(self, loop: 'NudgeLoop', wake_message: 'str | None' = None) -> 'str'",
+        ),
         (
             "_steer_work_ledger_wake",
             "async method",
@@ -599,7 +609,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(timeout: 'float | None' = None) -> 'None'",
         ),
         ("signing_key_preflight", "function", "() -> 'None'"),
-        ("_start_kas_cli_floor", "function", "(cfg: 'KiroCrewConfig') -> \"'asyncio.Task[None]'\""),
         (
             "run_gateway",
             "async function",
@@ -644,6 +653,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_start_cron_after_memory_ready", "async method", "(self) -> 'None'"),
     ),
     "cron_exec": (
+        ("_cron_runs_in_flight", "method", "(self, job: 'CronJob') -> 'str'"),
         ("_cron_run_command", "async method", "(self, job: 'CronJob') -> 'str | None'"),
         (
             "_deliver_script_result",
@@ -1364,7 +1374,7 @@ _GUARDED_TOKEN_HOMES: dict[str, frozenset[str]] = {
     ),
     "VectorMemoryStore": frozenset({"gateway", "service_boot"}),
     "configure_default_ladder": frozenset({"subagent_wiring"}),
-    "eventlog_hooks": frozenset({"exit_path", "nudge_wiring", "service_boot"}),
+    "eventlog_hooks": frozenset({"nudge_wiring", "service_boot"}),
     "autonudge_state": frozenset({"nudge_wiring"}),
     "_run_chat": frozenset(
         {

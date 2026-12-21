@@ -313,6 +313,8 @@ class ChannelCase:
     dm_scope_probe: Callable[[Any], tuple[Callable[[], Any], Callable[[], Any]]] | None = None
     #: An inbound message for the ``_maybe_notice`` compaction path.
     inbound: Callable[[], Any] | None = None
+    #: ``conv_key(d, inbound)``: the ``ConversationState`` key *inbound*'s chat is under.
+    conv_key: Callable[[Any, Any], Any] | None = None
 
     @property
     def transport_module(self) -> str:
@@ -687,6 +689,7 @@ def channel_cases() -> tuple[ChannelCase, ...]:
         inbound=lambda: WeComInbound(
             userid="Wei", text="hi", response_url="", req_id="r1", chatid=""
         ),
+        conv_key=lambda d, inbound: inbound.userid,
     )
 
     weixin = ChannelCase(
@@ -758,6 +761,7 @@ def channel_cases() -> tuple[ChannelCase, ...]:
         inbound=lambda: LarkInbound(
             open_id="ou_abc", text="hi", message_id="m1", chat_type=CHAT_P2P, chat_id=""
         ),
+        conv_key=lambda d, inbound: d._route(inbound),
     )
 
     return (telegram, discord, webex, teams, imessage, whatsapp, wecom, weixin, feishu)

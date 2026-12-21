@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -41,6 +42,8 @@ _ALERT_AFTER_DEFAULT = 1
 # What the job's own ``cron-<id>`` tab shows when a run re-creates it after the
 # person closed it: its history (``resume``) or none of it (``fresh``).
 ON_TAB_CLOSE_VALUES = ("resume", "fresh")
+#: The ``created_by`` of a Crew API schedule starts with this (``crew_api_schedule_runs``).
+CREW_API_TAG_PREFIX = "crew-api:"
 
 #: What :meth:`CronJob.health` reports for a job that needs attention.
 JobHealth = Literal["auto_paused", "error"]
@@ -51,6 +54,32 @@ def validate_on_tab_close(value: object) -> str:
     if value not in ON_TAB_CLOSE_VALUES:
         raise ValueError(f"on_tab_close must be 'resume' or 'fresh', got {value!r}")
     return str(value)
+
+
+#: How many of a job's runs a server it called stays needed for: a server the job
+#: stopped calling drops out after this many runs without a call.
+USED_RUN_WINDOW = 20
+
+
+def used_servers_field(value: Any) -> dict[str, int]:
+    """A stored ``mcp_servers_used``: server name to the runs since one called it.
+
+    Anything else a record holds there reads as nothing, and an age outside the
+    window is dropped. Lives beside the field, not in ``mcp_check``, so a reader
+    of the store does not load the check.
+    """
+    if not isinstance(value, Mapping):
+        return {}
+    kept = [
+        (name, age)
+        for name, age in value.items()
+        if isinstance(name, str)
+        and name
+        and isinstance(age, int)
+        and not isinstance(age, bool)
+        and 0 <= age < USED_RUN_WINDOW
+    ]
+    return dict(sorted(kept, key=lambda pair: (pair[1], pair[0])))
 
 
 def parked_by_its_run(
@@ -181,7 +210,8 @@ class CronJob:
     # Which kind of failure ``last_error`` is, never read from its text: from the
     # error's own transport tags, "throttle" or "capacity" (the model was
     # unavailable on the backend); "never_started" when the job callback returned
-    # with ``run_never_started`` set; "" for any other failure and for a success.
+    # with ``run_never_started`` set ("host_sign_in_held" for an expired host
+    # sign-in); "" for any other failure and for a success.
     last_error_kind: str = ""
     created_ts: float = 0.0
     delete_after_run: bool = False
@@ -332,6 +362,19 @@ class CronJob:
     # CLI update forwards the key, so a hand edit cannot forge "already applied"
     # and make the next manifest change skip the job.
     app_manifest_digest: str = ""
+    # A Crew API schedule's (``created_by`` ``crew-api:``, ``crew_api_schedules``):
+    # the ``conv_`` id each run continues, ``""`` for a new conversation each run.
+    # Create-only: no update path forwards it.
+    crew_api_conversation: str = ""
+    # The ``resp_`` id of the Crew API schedule's last run. Only its run path writes it.
+    crew_api_response: str = ""
+    # The last Crew API outcome's time, 0 for none. Only its run path writes it;
+    # no update path forwards it, and scheduler skips leave it unchanged.
+    crew_api_run_at: float = 0.0
+    # That outcome's status, ``"ok"`` or ``"error"``, ``""`` for none. Written with
+    # ``crew_api_response`` and ``crew_api_run_at`` every time, so the three name one
+    # run; ``last_status`` does not, as a stopped run hands back the previous one's.
+    crew_api_status: str = ""
     silent: bool = False  # suppress auto-delivery; agent sends via send_message
     # The caption a result post in Slack or a chat channel starts with, used as
     # written in place of the default ``Cron: <name>`` line: ``None`` keeps that
@@ -357,6 +400,10 @@ class CronJob:
     last_failure_hash: str = ""  # hash of last failure notification (dedup crashes)
     last_failure_at: float = 0.0  # epoch of last failure Slack alert (dedup reminder)
     consecutive_failures: int = 0  # consecutive failed runs (any error); drives auto-pause
+    # Epoch a spent usage limit opens again: an agent job's runs wait for it, as for a
+    # failure backoff, and the run that met the limit counts toward no auto-pause
+    # (``kiro_crew.usage_limit_pause``; set only with its preview on). 0.0 = none.
+    limit_hold_until: float = 0.0
     # How many consecutive failed runs auto-pause this job. 0 = never auto-pause
     # (the job keeps running however often it fails, on the failure backoff of
     # :meth:`failure_backoff_until` from the default threshold on). Read it through
@@ -437,6 +484,10 @@ class CronJob:
     #: so two claims can tie. 0 = a job that never ran.
     run_generation: int = 0
 
+    # The MCP servers the job's agent runs called: name -> runs since the last
+    # call. Written by each agent run (``mcp_check.after_agent_run``) and read by
+    # the job's MCP check (``cron_service/mcp_check``).
+    mcp_servers_used: dict[str, int] = field(default_factory=dict)
     # A sequence of MORE THAN ONE agent takes precedence over agent_id: the
     # gateway runs those agents in order, each on its own session key. A
     # one-element sequence does NOT, and falls through to agent_id.
@@ -444,6 +495,11 @@ class CronJob:
     env: dict[str, str] = field(default_factory=dict)  # per-job environment variables
     timeout_secs: int = _JOB_TIMEOUT_SECS
     strict_schedule: bool = False  # when True, skip jitter and fire exactly on schedule
+    # Whether a scheduled agent run waits while the host's own sign-in has
+    # expired (cron_fire._awaits_host_sign_in). True, the default and every
+    # existing job, waits; the agent that creates the job sets it False when
+    # the job calls no tool that needs that sign-in, and a person can change it.
+    wait_for_host_sign_in: bool = True
     script: str = ""  # Script file "<config_dir>/crons/x.py:func"; bypasses LLM dispatch
     command: str = ""  # Shell command for direct execution; bypasses LLM dispatch
     timeout: int = (
@@ -612,8 +668,36 @@ class CronJob:
             return _ALERT_AFTER_DEFAULT
         return limit
 
-    def failure_backoff_until(self, now: float | None = None) -> float | None:
+    def failure_backoff_until(self, now: float | None = None, *, hold: bool = True) -> float | None:
         """Epoch before which a failing job must not fire, or ``None``.
+
+        The later of the failure-streak backoff (:meth:`_streak_backoff_until`) and,
+        with *hold*, a usage-limit hold still ahead (``limit_hold_until``), so every
+        schedule reader (``is_due``, ``next_wake_secs``, ``compute_next_run_ts``)
+        waits for a spent limit's reset too. The hold is read only while the
+        ``usage_limit_pause`` preview is on: turned off, a held job runs on its
+        schedule again. A disabled job waits for neither. *hold* False is the
+        streak alone, which the Schedule board reports as failures.
+        """
+        streak = self._streak_backoff_until(now)
+        held = self.limit_hold_until
+        if (
+            not hold
+            or isinstance(held, bool)
+            or not isinstance(held, (int, float))
+            or not held
+            or not self.enabled
+            or held <= (time.time() if now is None else now)
+        ):
+            return streak
+        from kiro_crew.usage_limit_pause import usage_limit_pause_on
+
+        if not usage_limit_pause_on():
+            return streak
+        return float(held) if streak is None else max(streak, float(held))
+
+    def _streak_backoff_until(self, now: float | None = None) -> float | None:
+        """Epoch before which a job failing run after run must not fire, or ``None``.
 
         Every job still enabled once its streak reaches the default limit backs
         off, whatever limit it carries: 0 and any limit above the default alike,
@@ -761,6 +845,7 @@ class CronJob:
         """
         self.auto_paused_at_start = None
         self.consecutive_failures = 0
+        self.limit_hold_until = 0.0
         self.last_failure_hash = ""
         self.last_failure_at = 0.0
         if self.auto_paused:

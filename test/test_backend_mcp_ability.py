@@ -49,6 +49,9 @@ MODULE = Path(mcp_mod.__file__)
 #: A backend id no declaration names, standing in for the next harness onboarded.
 STRANGER = "a-harness-nobody-declared"
 
+#: What a broker-only harness (pi) is handed by no route, in card order.
+_BROKER_ONLY_LOSSES = ("auto_approve", "permission_mode", "model_allowlist", "hooks")
+
 
 # ── 1. every selectable harness answers, and a stranger answers nothing ─────
 
@@ -353,9 +356,14 @@ def test_an_unreadable_rulings_read_is_told_apart_from_a_kind_with_no_rulings() 
     for backend, declared in PROJECTIONS.items():
         if declared.kind is ProjectionKind.MIRROR:
             continue
-        # A broker-only harness is handed no spec, so it rules autoApprove and hooks.
+        # A broker-only harness is handed no spec, so it rules what no route carries.
         expected = (
-            {"auto_approve": "withheld", "hooks": "withheld"}
+            {
+                "auto_approve": "withheld",
+                "permission_mode": "withheld",
+                "model_allowlist": "withheld",
+                "hooks": "withheld",
+            }
             if declared.kind is ProjectionKind.BROKER_ONLY
             else {}
         )
@@ -558,15 +566,15 @@ def test_a_kind_with_no_mirror_carries_no_per_concern_ruling() -> None:
     A ``native`` harness reads the spec itself and an ``external`` projection lives
     outside this folder; neither has rulings to read, and inventing a list for them
     would be the card claiming a loss where there is none. A ``broker-only``
-    harness is the one exception, for ``autoApprove`` and ``hooks``: it is handed no
-    spec, so those losses are facts (see the broker-only test below).
+    harness is the one exception, for the fields no route carries to it: it is
+    handed no spec, so those losses are facts (see the broker-only test below).
     """
     for backend, declared in PROJECTIONS.items():
         if declared.kind is ProjectionKind.MIRROR:
             continue
         ability = mcp_mod.ability_for(backend)
         broker_only = declared.kind is ProjectionKind.BROKER_ONLY
-        expected = ("auto_approve", "hooks") if broker_only else ()
+        expected = _BROKER_ONLY_LOSSES if broker_only else ()
         assert ability.withheld == expected, backend
         assert ability.no_channel == (), backend
         assert ability.per_tool_deny == "", backend
@@ -693,16 +701,23 @@ def test_the_reason_prose_never_reaches_the_wire() -> None:
         assert declared.reason[:40] not in blob, backend
 
 
-def test_a_broker_only_harness_lists_spec_auto_approve_and_hooks_as_not_applied() -> None:
-    """pi gets no spec: no auto-approval reaches it and Crew does not fire its hooks.
+def test_a_broker_only_harness_lists_every_spec_field_it_never_receives() -> None:
+    """pi gets no spec, so none of these four reaches it and the card must say so.
 
     pi's gate extension asks Crew for every call and no approval value is projected,
-    so a saved ``autoApprove`` does not take effect there -- the card must say so.
+    so a saved ``autoApprove`` does not take effect; no definition is handed over in
+    any shape, so ``permissions.defaultMode`` and ``availableModels`` do not either
+    (the strands, deepseek and copilot mirrors rule both withheld); and Crew does
+    not fire its hooks. ``kirocrew doctor`` names them by the keys the file spells.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_PI
 
-    assert mcp_mod.ability_for(ACP_BACKEND_PI).withheld == ("auto_approve", "hooks")
-    assert mcp_mod.ability_payload(ACP_BACKEND_PI)["ineffective"] == ["auto_approve", "hooks"]
+    assert mcp_mod.ability_for(ACP_BACKEND_PI).withheld == _BROKER_ONLY_LOSSES
+    assert mcp_mod.ability_payload(ACP_BACKEND_PI)["ineffective"] == list(_BROKER_ONLY_LOSSES)
+    assert (
+        "not sent from your agent file: autoApprove, permissions.defaultMode, "
+        "availableModels, hooks"
+    ) in _doctor_ability_output(ACP_BACKEND_PI)
     for backend, declared in PROJECTIONS.items():
         if declared.kind in (ProjectionKind.NATIVE, ProjectionKind.EXTERNAL):
             assert mcp_mod.ability_payload(backend)["ineffective"] == [], backend

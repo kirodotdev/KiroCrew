@@ -207,20 +207,11 @@ def search_episodic(
         )
     if recall_query is not None:
         # The V1 search takes the store lock itself around each read, so only the
-        # space check runs under it here, as on V2 above.
+        # space check runs under it here, as on V2 above. The search below then
+        # runs by the query's vector, inside the one timed call that reached here.
         with store._db_lock:
             store._check_recall_query(recall_query)
-        return store.search_episodic(
-            recall_query.vector,
-            query_text,
-            limit,
-            mmr,
-            tag_filter,
-            relevance_filter,
-            conversation_id=conversation_id,
-            session_affinity=session_affinity,
-            recency_boost=recency_boost,
-        )
+        query_embedding = recall_query.vector
     if store.algorithm_version == "v2":
         return store._search_episodic_v2(
             query_embedding,

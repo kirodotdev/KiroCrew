@@ -114,8 +114,10 @@ BASELINE: dict[str, tuple[int, str]] = {
     "slack/gateway_runtime/service_boot.py": (1, "owner DM with a boot notice"),
     "slack/gateway_runtime/subagent_wiring.py": (1, "owner DM with a subagent notice"),
     "slack/handler_runtime/commands.py": (
-        93,
+        86,
         "slash and text command replies: fixed status and help text, the"
+        " !jobs list and stop reply (descriptions redacted and escaped in"
+        " slack/thread_jobs.py), the"
         " channel-agent link refusal, the !channel and !voice global"
         " config-save refusals, the !voice global usage reply, the !bot"
         " list and its refusals, the !ta memory-binding refusals, the"
@@ -124,6 +126,11 @@ BASELINE: dict[str, tuple[int, str]] = {
         " !bot join, leave and refusal notices for a Bot's own chat, its"
         " failed-leave notice, the refusal of another Bot in it and its fixed"
         " owner-only refusal, and the fixed reply to a shared user's !channel agent",
+    ),
+    "slack/handler_runtime/commands_yolo.py": (
+        12,
+        "the !yolo command's fixed on, off, renew, status, policy-refusal and off-in-Settings replies,"
+        " gateway-wide or for this channel's own YOLO",
     ),
     "slack/handler_runtime/delivery.py": (
         5,
@@ -184,10 +191,18 @@ BASELINE: dict[str, tuple[int, str]] = {
         1,
         "the renderer's Thinking reply, posted above the answer before it opens",
     ),
+    "slack/roles_notice.py": (
+        1,
+        "the owner's one fixed notice that the people they share Slack access with are guests",
+    ),
     "slack/transport.py": (1, "the Slack transport adapter: forwards content the caller rendered"),
     "slack/transport_dispatch.py": (
         5,
         "hook reply, stats, ping, transport error text and the shared-user refusal",
+    ),
+    "slack/wake_turns.py": (
+        1,
+        "_post_notice: the job-end turn's fixed notices (wake cap, turn ceiling, resend)",
     ),
 }
 

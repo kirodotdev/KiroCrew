@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_RETRY_KIND,
     _sync_dashboard_slots,
 )
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.kiro_readiness import (
     KAS_TURN_REFUSED_CODE,
     reject_if_kiro_unverified,
@@ -81,7 +82,7 @@ logger = logging.getLogger(__name__)
 _OPENAI_OBJECT_CHAT = "chat.completion"
 _OPENAI_OBJECT_CHUNK = "chat.completion.chunk"
 _MAX_MESSAGES = 200
-_MAX_PROMPT_BYTES = 100 * 1024  # 100 KiB
+_MAX_PROMPT_BYTES = 100 * 1024
 _REDACT_MARGIN = 256  # hold back chars >= max redactable pattern length
 _UNSUPPORTED_ROLES = frozenset(("tool", "function"))
 
@@ -399,7 +400,20 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             {"error": {"message": "no user message found", "type": "invalid_request_error"}},
             status=400,
         )
-    if len(prompt.encode("utf-8")) > _MAX_PROMPT_BYTES:
+    encoded = _utf8_or_none(prompt)
+    if encoded is None:
+        return web.json_response(
+            {
+                "error": {
+                    "message": "prompt must be valid Unicode text",
+                    "type": "invalid_request_error",
+                    "code": "content_not_encodable",
+                },
+                "code": "content_not_encodable",
+            },
+            status=400,
+        )
+    if len(encoded) > _MAX_PROMPT_BYTES:
         return web.json_response(
             {"error": {"message": "prompt too large", "type": "invalid_request_error"}},
             status=413,

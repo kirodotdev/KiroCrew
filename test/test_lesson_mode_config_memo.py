@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import pytest
 from member_memory_helpers import env as _member_env
 
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import load_memo, memory_sections, paths
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
 
@@ -64,7 +65,7 @@ def _write_memory_field(home: Path, field: str, value: object) -> None:
     data.setdefault("memory", {})[field] = value
     staged = home / "config.json.tmp"
     staged.write_text(json.dumps(data))
-    staged.replace(config)
+    replace_with_retry(staged, config)
 
 
 def _loads_from(monkeypatch: pytest.MonkeyPatch, files: tuple[str, ...] | None = None) -> list[str]:

@@ -12,6 +12,7 @@ import asyncio
 import time
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,9 +20,16 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import platform_compat
 from kiro_crew.cron import CronJob, CronSchedule, CronService, _RunClaim
 from kiro_crew.dashboard.handlers.cron import api_cron_run
+from kiro_crew.shared_crew import admission_gate, identity, internal_caller
+from kiro_crew.shared_crew.contracts import ACTOR_REQUEST_KEY, ActorContext, Principal, Transport
 from kiro_crew.testing.wait import async_wait_until
+
+#: The budget a run is admitted under: the caller's. This app publishes no actor, so
+#: the caller is the Unknown one.
+_CALLER = Principal.unknown().id
 
 
 def _make_job(job_id: str = "j1", name: str = "etl job") -> CronJob:
@@ -72,7 +80,7 @@ class TestApiCronRun:
             data = await resp.json()
         assert data["ok"] is True
         # A run was started and its task handed to the claim run_job took.
-        state.crons.run_job.assert_called_once_with("j1", expected_owner=None)
+        state.crons.run_job.assert_called_once_with("j1", expected_owner=None, initiator=_CALLER)
         state.crons.attach_run_task.assert_called_once()
         assert state.crons.attach_run_task.call_args.args[0] == "j1"
 
@@ -119,7 +127,9 @@ class TestApiCronRun:
             resp = await client.post("/api/crons/just-created/run")
             assert resp.status == 200
         state.crons.get_job_async.assert_awaited_once_with("just-created")
-        state.crons.run_job.assert_called_once_with("just-created", expected_owner=None)
+        state.crons.run_job.assert_called_once_with(
+            "just-created", expected_owner=None, initiator=_CALLER
+        )
 
     @pytest.mark.asyncio
     async def test_concurrent_runs_still_yield_one_200_and_one_409(self) -> None:
@@ -137,7 +147,7 @@ class TestApiCronRun:
 
         state = _make_state(_make_job("j1"))
 
-        def _claiming_run_job(job_id: str, *, expected_owner: str | None):
+        def _claiming_run_job(job_id: str, *, expected_owner: str | None, initiator: str):
             # The real run_job claims the job synchronously while the call is
             # evaluated, so the next guard read answers "running".
             state.crons.is_running.return_value = True
@@ -154,7 +164,68 @@ class TestApiCronRun:
         finally:
             gate.set()
         # Exactly one run was started despite both requests passing the lookup.
-        state.crons.run_job.assert_called_once_with("j1", expected_owner=None)
+        state.crons.run_job.assert_called_once_with("j1", expected_owner=None, initiator=_CALLER)
+
+    @pytest.mark.asyncio
+    async def test_an_agents_run_is_admitted_under_the_person_whose_turn_asked(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An agent's ``cron_trigger`` arrives on the internal transport: its run is the
+        person's whose proven calling session asked, not one internal budget all share."""
+        admission = SimpleNamespace(
+            enabled=True, budget_for_session={"dashboard:alice-tab": "p_alice"}.get
+        )
+        monkeypatch.setattr(admission_gate, "_SERVICE", admission)
+        monkeypatch.setattr(
+            internal_caller,
+            "_verify_token",
+            lambda token: {"tok-alice": "dashboard:alice-tab"}.get(token, ""),
+        )
+
+        @web.middleware
+        async def _internal(request: web.Request, handler):
+            request["internal_auth"] = True
+            request[ACTOR_REQUEST_KEY] = ActorContext(
+                principal=Principal.system("internal"),
+                request_id="r",
+                transport=Transport.INTERNAL,
+            )
+            return await handler(request)
+
+        state = _make_state(_make_job("j1"))
+        app = _make_app(state)
+        app.middlewares.append(_internal)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/crons/j1/run", headers={"X-Session-Token": "tok-alice"})
+            assert resp.status == 200
+        state.crons.run_job.assert_called_once_with("j1", expected_owner=None, initiator="p_alice")
+
+    @pytest.mark.asyncio
+    async def test_an_apps_run_stays_on_automation(self) -> None:
+        """An app's own token starts no person's work: its run has no initiator, so it is
+        charged as the app SDK's run of the same job is."""
+
+        @web.middleware
+        async def _app_token(request: web.Request, handler):
+            request["app"] = "demo"
+            request[ACTOR_REQUEST_KEY] = ActorContext(
+                principal=identity.app_principal("demo"),
+                request_id="r",
+                transport=Transport.HTTP,
+            )
+            return await handler(request)
+
+        job = _make_job("j1")
+        job.created_by = "app:demo"
+        state = _make_state(job)
+        # The route lets an app run only a job it owns, read from the cache.
+        state.crons.get_job.return_value = job
+        app = _make_app(state)
+        app.middlewares.append(_app_token)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/crons/j1/run")
+            assert resp.status == 200
+        state.crons.run_job.assert_called_once_with("j1", expected_owner=None, initiator="")
 
 
 async def _wait_until(predicate: Callable[[], bool], *, timeout: float = 5.0) -> None:
@@ -205,7 +276,7 @@ class TestApiCronRunStaleFinishedTask:
         svc._claims[job.id] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - 60,
-            started_monotonic=time.monotonic() - 60,
+            started_monotonic=platform_compat.awake_now() - 60,
             task=stale,
         )
         assert svc.is_running(job.id)

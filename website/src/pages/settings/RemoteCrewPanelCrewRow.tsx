@@ -52,7 +52,7 @@ import { getCrewRowActions } from '../../components/remoteCrewRowActions'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { copyToClipboard } from '../../utils/clipboard'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { i18nT } from '../../i18n/t'
 import { guideCaution } from '../../guide/trustRoot'
@@ -375,7 +375,8 @@ export function CrewRow({
   // naming why on the control. Arming a confirm and opening the editor write
   // nothing, so they stay live.
   const online = useConnected()
-  const offline = (label: string) => offlineProps(online, i18nT('utils.offline.manage_crews'), label)
+  const connecting = useGatewayConnecting()
+  const offline = (label: string) => offlineProps(online, i18nT('utils.offline.manage_crews'), label, connecting)
   const switchLabel = i18nT('pages.settings.remoteCrewPanel.crew_enabled_named', { name: inst.name })
   const switchOffline = offline(switchLabel)
   // One main action for the row's state. Every other action is in the details.

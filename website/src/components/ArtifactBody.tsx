@@ -26,6 +26,7 @@ import type { PierreEditorHandle } from '../pierre'
 import MarkdownOutlineRail from './MarkdownToc'
 
 import { i18nT } from '../i18n/t'
+import { saveBlob } from '../utils/download'
 import { dispatchLightbox } from './markdown/Lightbox'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 // Shared renderer for the full-page route and the chat side-panel Artifacts
@@ -357,7 +358,21 @@ function ArtifactDocumentFrame({
   // acknowledges the click.
   // See hooks/useSandboxDoc.ts for why each rule
   // exists.
-  const { url: blobUrl, failed, pending, retry } = useSandboxDoc(srcdoc)
+  const { url: blobUrl, failed, tooLarge, pending, retry } = useSandboxDoc(srcdoc)
+  // A document the gateway refused as too large fails the same way on every
+  // retry, so the notice offers the file itself instead. It is the toolbar's
+  // export (useArtifactDetailPageDocument): a downloaded report keeps the CSP it
+  // opens with. Built on the click, not memoized: the document is the large one.
+  const [downloadFailed, setDownloadFailed] = useState(false)
+  const downloadContent = () => {
+    setDownloadFailed(false)
+    const html = buildSrcdoc({
+      html: artifact.content ?? '', themeVars, mode: theme,
+      offlineScripts: frame.offlineScripts, pageScripts: frame.pageScripts,
+    })
+    saveBlob(new Blob([html], { type: 'text/html' }), `${slug}.html`)
+      .catch(() => setDownloadFailed(true))
+  }
   // Later documents replace the first in place: an attribute change would leave
   // the spent url in the page's history for Back to 404 on (hooks/useFrameSrc.ts).
   const frameSrc = useFrameSrc(iframeRef, blobUrl)
@@ -458,7 +473,17 @@ function ArtifactDocumentFrame({
               is in flight it carries the existing "Rendering…" string so a
               screen-reader user who pressed the action hears that something
               happened — the visual disabled state alone is silent to AT. */}
-          {failed && !pending ? (
+          {failed && tooLarge && !pending ? (
+            <ErrorNotice
+              variant="inline"
+              askAgent
+              testId="artifact-body-too-large"
+              className="min-w-0"
+              message={i18nT(downloadFailed
+                ? 'components.markdownPanel.download_failed'
+                : 'components.artifactBody.too_large')}
+            />
+          ) : failed && !pending ? (
             // The mint request itself was rejected — a read failure with nothing
             // in this subtree to lose, so the hand-off is on. `docSilent` is a
             // status about a frame that did not report, not a failure, and keeps
@@ -493,17 +518,24 @@ function ArtifactDocumentFrame({
               ignores a second press; the class repeats the default disabled look
               (opacity-30) so busy looks unchanged. The click is still
               acknowledged by the busy state, per the note above. */}
-          <Btn
-            aria-disabled={pending || undefined}
-            aria-busy={pending || undefined}
-            className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
-            onClick={() => { if (!pending) retry() }}
-          >
-            {failed ? <RotateCw className="lucide-inline" /> : <Eye className="lucide-inline" />}
-            {i18nT(failed
-              ? 'components.artifactBody.retry'
-              : 'components.artifactBody.show_artifact')}
-          </Btn>
+          {failed && tooLarge && !pending ? (
+            <Btn onClick={downloadContent}>
+              <Download className="lucide-inline" />
+              {i18nT('pages.artifactDetailPage.download')}
+            </Btn>
+          ) : (
+            <Btn
+              aria-disabled={pending || undefined}
+              aria-busy={pending || undefined}
+              className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
+              onClick={() => { if (!pending) retry() }}
+            >
+              {failed ? <RotateCw className="lucide-inline" /> : <Eye className="lucide-inline" />}
+              {i18nT(failed
+                ? 'components.artifactBody.retry'
+                : 'components.artifactBody.show_artifact')}
+            </Btn>
+          )}
         </div>
       )}
       {blobUrl ? (

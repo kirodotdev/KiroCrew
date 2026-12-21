@@ -677,11 +677,13 @@ class SessionAgentRunner:
     assistant text + cost, and honors stop/timeout — then tears the provider down.
 
     SAFETY / PERMISSIONS: the subagent runs UNATTENDED, so it AUTO-APPROVES every tool/MCP
-    the provider requests — blocking on a permission prompt would stall the loop (and there
-    is no human to answer). This is safe because the blast radius is already contained: the
-    agent works ONLY inside the throwaway, push-disabled worktree, and the spine's edit
-    allowlist + RED→GREEN / A-B gate decide what actually ships. It is the session-layer
-    equivalent of the subprocess path's ``--dangerously-skip-permissions``."""
+    the provider requests that no gate refuses — blocking on a permission prompt would stall
+    the loop (and there is no human to answer). This is safe because the blast radius is
+    already contained: the agent works ONLY inside the throwaway, push-disabled worktree,
+    and the spine's edit allowlist + RED→GREEN / A-B gate decide what actually ships. On a
+    backend where Crew fires the agent spec's own hooks (KAS, goose, opencode, strands),
+    the running agent's spec PreToolUse hooks are asked first, as on the other unattended
+    turns."""
 
     def __init__(
         self,
@@ -890,6 +892,7 @@ class SessionAgentRunner:
         # ``spawn_sub_agents``. (The previous call passed the agent NAME as the
         # session_key and the MODEL as ``agent``, so no scoped agent was selected
         # and the session inherited the default agent's full kirocrew-core toolset.)
+        from kiro_crew import channel_spec_hooks
         from kiro_crew.acp.types import (
             EVENT_COMPLETE,
             EVENT_PERMISSION_REQUEST,
@@ -898,6 +901,7 @@ class SessionAgentRunner:
             EVENT_TOOL_CALL_UPDATE,
             STOP_REASON_STALE_RECOVER,
         )
+        from kiro_crew.agent_sdk.capabilities import capabilities_of
 
         # Stable across processes (Python's builtin hash() is per-run salted): the
         # session key only needs to be unique per worktree, not secret.
@@ -921,6 +925,8 @@ class SessionAgentRunner:
                 # under the same app (an allocated session gets it from ``owning_app``).
                 provider.owning_app = "auto-improvement"
                 await provider.start()
+            # Where Crew, not the harness, fires the agent spec's own hooks.
+            spec_gated = capabilities_of(provider).crew_fires_spec_hooks
             text_parts: list[str] = []
             # Streamed assistant text arrives as MANY tiny provider chunks (often sub-word
             # token slivers like "ismatched-" / "ncation would"). Emitting one activity
@@ -1003,13 +1009,11 @@ class SessionAgentRunner:
                 if reported_cost:
                     cost = float(reported_cost) or cost
                 if kind == EVENT_PERMISSION_REQUEST:
-                    # AUTO-APPROVE EVERY tool/MCP the provider asks for — never block on a
-                    # permission prompt (the subagent runs unattended; a blocked tool would
+                    # AUTO-APPROVE every tool/MCP call no gate below refuses — never block on
+                    # a permission prompt (the subagent runs unattended; a blocked tool would
                     # stall the whole loop). The blast radius is already contained: the
                     # agent works ONLY inside the throwaway, push-disabled worktree, and the
                     # spine's edit-allowlist + RED→GREEN/A-B gate decide what actually ships.
-                    # This is the session-layer equivalent of the old subprocess path's
-                    # ``--dangerously-skip-permissions``.
                     #
                     # Approve INLINE (await), exactly as the production task-executor /
                     # channel consumers do (``async for event in client.stream(): await
@@ -1029,13 +1033,48 @@ class SessionAgentRunner:
                         getattr(ev, "tool_call_id", ""), ""
                     )
                     rid = getattr(ev, "request_id", "")
+                    # FIRST gate, where Crew fires the agent spec's own hooks: the running
+                    # agent's spec PreToolUse hooks (on KAS the user's ~/.kiro/hooks files
+                    # too), as on the other unattended turns. The spec is read on each
+                    # request; ``self.agent_name`` names the agent when the session records
+                    # none, since a turn whose agent cannot be named refuses every call.
+                    if spec_gated:
+                        policy_refused: list[bool] = []
+                        hook_reason = await channel_spec_hooks.pre_tool_refusal(
+                            await channel_spec_hooks.turn_spec(provider, self.agent_name),
+                            provider,
+                            ev,
+                            session_key,
+                            on_policy_refused=lambda: policy_refused.append(True),
+                        )
+                        if hook_reason:
+                            logger.warning("refusing tool %r — spec hook: %s", tool, hook_reason)
+                            # The agent spec's own PreToolUse hook judged the call.
+                            await self._reject(
+                                provider,
+                                rid,
+                                tool=tool,
+                                session_key=session_key,
+                                event=ev,
+                                cause=DENY_CAUSE_POLICY,
+                                reason=hook_reason,
+                                error="spec_hook_refused" if policy_refused else "spec_hook",
+                            )
+                            self._emit_activity(
+                                {
+                                    "kind": "tool",
+                                    "tool": tool or "tool",
+                                    "detail": f"refused: {hook_reason}",
+                                }
+                            )
+                            continue
                     # ENFORCE the caller's allowlist. `allowed_tools` was accepted by `run`
                     # and never forwarded here, so every request was granted whatever it
                     # asked for. That matters most for a WATCHER: it reads PR comments
                     # through `gh`, so a malicious comment could ask for a shell and get it,
                     # against an authenticated GitHub session. Deny-by-default applies only
                     # when a caller supplied a list — an absent list imposes no allowlist.
-                    # FIRST gate: the platform governance chokepoint (`hooks.on_tool_call`)
+                    # Then the platform governance chokepoint (`hooks.on_tool_call`)
                     # — the enterprise ceiling, builtin denied rules, and sensitive-path
                     # (~/.aws/~/.ssh) blocks that the dashboard/Slack paths honor. This
                     # unattended runner must not rely only on the app-local checks below.
@@ -1210,8 +1249,8 @@ class SessionAgentRunner:
         every deny on this unattended surface is a host deny (no person is attached to
         say no), so without a notice the model reads a refusal that never happened and
         abandons or routes around a call nobody objected to. A host cause
-        (``DENY_CAUSE_POLICY`` for a hook's or the shell denylist's verdict on the call
-        itself, ``DENY_CAUSE_HOOK_ERROR`` for a governance hook layer that raised,
+        (``DENY_CAUSE_POLICY`` for a hook's, a spec hook's or the shell denylist's verdict
+        on the call itself, ``DENY_CAUSE_HOOK_ERROR`` for a governance hook layer that raised,
         ``DENY_CAUSE_SURFACE_POLICY`` for the caller's allowlist refusing a tool it
         does not permit) steers the in-band notice through
         ``llm_helpers._steer_host_deny`` BEFORE the reject -- while the permission
@@ -1220,7 +1259,8 @@ class SessionAgentRunner:
         is the explicit verdict that no notice is owed; no caller in this module writes
         it today, and one that does has to say so rather than inherit a default.
         *reason* is the host's own wording for the notice; *error* is the SEL row's
-        closed-enum tag for WHICH gate refused (``governance_deny``,
+        closed-enum tag for WHICH gate refused (``spec_hook``, ``spec_hook_refused`` when
+        a policy refused to run that hook, ``governance_deny``,
         ``governance_hook_unavailable``, ``shell_denylist``, or the allowlist
         default), so an operator reading the ledger can tell a hook outage from a
         policy refusal. *event* is the permission event (its title names the

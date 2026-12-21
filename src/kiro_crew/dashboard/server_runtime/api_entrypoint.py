@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         _kick_config_watch,
         _kick_connections_warm_scavenge,
         _kick_display_verdicts,
+        _kick_kiro_cli_carry_over,
         _kick_local_decision_model,
         _kick_owner_only_sweep,
         _kick_pinned_order_load,
@@ -61,11 +62,11 @@ if TYPE_CHECKING:
         _register_stt_hooks,
         _register_unix_socket_cleanup,
         _register_workflow_lifecycle,
+        _reserve_dashboard_port,
         _resolve_tailnet_trust,
         _resolved_bound_host,
         _resolved_bound_port,
         _start_secondary_loopback_site,
-        _start_site,
         _start_unix_site,
         _tailnet_origin_enabled,
         _write_instance_credentials,
@@ -409,10 +410,10 @@ async def start_api_server(
     # The headless gateway serves the ``browser`` tool too, so its browser plane
     # stops with it and a stray daemon is reclaimed at its start, as on the dashboard.
     _register_browser_harness_lifecycle(app, state)
-    # The computer-use driver child stops with the gateway and before a restart.
-    from kiro_crew.computer_use.driver_runtime import lifecycle as _cu_driver_lifecycle
+    # Computer Use's driver child and private desktop stop with the gateway.
+    from kiro_crew.computer_use import lifecycle_hooks as _cu_lifecycle_hooks
 
-    _cu_driver_lifecycle.register(app)
+    _cu_lifecycle_hooks.register(app)
     _register_connections_warm_lifecycle(app, state)
     _register_workflow_lifecycle(app, state)
     # Slack KAS sessions reach the registry loopback site too, as on the dashboard.
@@ -436,8 +437,16 @@ async def start_api_server(
     # documented `gateway --slack-only` container path would silently bind
     # loopback and be unreachable through a published Docker port.
     bind_addr = state._bind_asked = bind_address_for(local_only)
-    site = web.TCPSite(runner, bind_addr, port)
-    await _start_site(site, port)
+    # Same reserved socket as start_dashboard: on Windows it holds the port
+    # exclusively, so no other process can bind 127.0.0.1 on it beside a
+    # widened bind.
+    _api_sock = await _reserve_dashboard_port(bind_addr, port)
+    try:
+        site = web.SockSite(runner, _api_sock)
+        await site.start()
+    except BaseException:
+        _api_sock.close()
+        raise
     # After the bind, never on the boot path (no-new-work-on-gateway-boot-path):
     # from here an app cron naming a missing folder creates it through the
     # dashboard's own folder service. Boot-time registration stays read-only.
@@ -526,6 +535,7 @@ async def start_api_server(
     _kick_local_decision_model(state)
     _kick_owner_only_sweep(state)
     _kick_display_verdicts(state)
+    _kick_kiro_cli_carry_over(state)
     # Parity with start_dashboard: a start with no engine for this pin installs it.
     from kiro_crew.agent_sdk import kas_bundle as _kas_bundle
 

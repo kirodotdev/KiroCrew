@@ -220,7 +220,7 @@ describe('ArtifactsPage keeps the axis on the page at one column', () => {
     // `PageHeader` carries the page gutter itself, so the scroll host must not:
     // nested paddings put the title 32px in while the cards it labels stay at 16.
     expect(host.className).not.toMatch(/px-4/)
-    expect(header.className).toMatch(/px-4/)
+    expect(header).toHaveClass('pl-rail-offset-4', 'pr-rail-offset-4')
   })
 
   it('reserves the cached height for a thumbnail instead of the ceiling', async () => {

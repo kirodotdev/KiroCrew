@@ -148,7 +148,7 @@ export function resumeAllSkipText(code: ResumeAllBenignSkipCode): string {
 }
 
 /** One session a run did not resume for a reason the owner must act on. */
-export type ResumeAllProblem = { slot: string; reason: 'start_repeat' | 'approval' | 'error' | 'other' }
+export type ResumeAllProblem = { slot: string; reason: 'start_repeat' | 'approval' | 'empty' | 'error' | 'other' }
 
 /** The sessions in *res* that need the owner: every failure, and every skip
  *  outside `RESUME_ALL_BENIGN_SKIPS`, in the order the server listed them. */
@@ -158,7 +158,10 @@ export function resumeAllProblems(res: ResumeAllResult): ResumeAllProblem[] {
     if (RESUME_ALL_BENIGN_SKIPS.has(code)) continue
     out.push({
       slot,
-      reason: code === 'session_start_repeat' ? 'start_repeat' : code === 'slot_approval_pending' ? 'approval' : 'other',
+      reason: code === 'session_start_repeat' ? 'start_repeat'
+        : code === 'slot_approval_pending' ? 'approval'
+        : code === 'slot_empty' ? 'empty'
+        : 'other',
     })
   }
   for (const { slot } of res.failed) out.push({ slot, reason: 'error' })
@@ -177,6 +180,7 @@ export function resumeAllProblemText(problems: ResumeAllProblem[], titleOf: (key
     switch (reason) {
       case 'start_repeat': return i18nT('pages.chatSidebar.resume_all_reason_start_repeat')
       case 'approval': return i18nT('pages.chatSidebar.resume_all_reason_approval')
+      case 'empty': return i18nT('pages.chatSidebar.resume_all_reason_slot_empty')
       case 'error': return i18nT('pages.chatSidebar.resume_all_reason_error')
       default: return i18nT('pages.chatSidebar.resume_all_reason_other')
     }

@@ -1,0 +1,380 @@
+/**
+ * The panel document as the transparent panel window needs it
+ * (`useIslandWindow.ts`): the document marked clear while the page is
+ * mounted, and the surface's size and the window's told in the order that
+ * keeps the surface whole. The window grows before the surface does, and it
+ * shrinks only once the surface has: a surface never draws past the window.
+ * A face larger than the room is held while the window answers, and kept to
+ * the room when the window says no or does not answer in time.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, render, renderHook } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
+import { ISLAND_DOCUMENT_ATTR, WINDOW_GROW_WAIT_MS, roomStyle, useIslandDocument, useIslandFit, type IslandFit, type IslandReport, type IslandSize } from './useIslandWindow'
+
+/** A ResizeObserver whose callback the test fires. */
+const observers: { fire: () => void; disconnected: boolean }[] = []
+class FakeResizeObserver {
+  private readonly entry: { fire: () => void; disconnected: boolean }
+  constructor(cb: () => void) {
+    this.entry = { fire: cb, disconnected: false }
+    observers.push(this.entry)
+  }
+  observe() {}
+  unobserve() {}
+  disconnect() { this.entry.disconnected = true }
+}
+
+let content = { width: 0, height: 0 }
+let fit: IslandFit
+
+/** The content, kept to the room the fit names, as the surface keeps its face. */
+function Content({ report }: { report?: IslandReport }) {
+  const value = useIslandFit(report)
+  useLayoutEffect(() => { fit = value })
+  return <div ref={value.contentRef} style={value.clamp ? roomStyle(value.clamp) : undefined} />
+}
+
+/** The content takes *size*, as a ResizeObserver reports it. */
+const resize = (size: IslandSize) => {
+  content = size
+  act(() => observers.at(-1)!.fire())
+}
+/** The surface reached *size*. */
+const settle = (size: IslandSize) => act(() => fit.settled(size))
+/** Lets every promise already settled run its handlers. */
+const drain = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve() }
+/** A window that answers each size when the test says so. */
+function windowAnswers() {
+  const answers: ((value: boolean) => void)[] = []
+  const report = vi.fn<IslandReport>(() => new Promise<boolean>(resolve => { answers.push(resolve) }))
+  const answer = async (value = true) => { await act(async () => { answers.shift()?.(value); await drain() }) }
+  return { report, answer }
+}
+
+const PILL = { width: 480, height: 56 }
+const MARK = { width: 160, height: 54 }
+const ISLAND = { width: 480, height: 300 }
+
+/** Mounted with the content at *first*, the surface there and the window told. */
+async function mounted(first: IslandSize, report: ReturnType<typeof vi.fn<IslandReport>>, answer: (value?: boolean) => Promise<void>) {
+  content = first
+  render(<Content report={report} />)
+  settle(first)
+  await answer()
+  report.mockClear()
+}
+
+beforeEach(() => {
+  observers.length = 0
+  content = { width: 0, height: 0 }
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+  // The content lays out at its size, no larger than the limits its style sets.
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const maxWidth = Number.parseFloat(this.style.maxWidth)
+    const maxHeight = Number.parseFloat(this.style.maxHeight)
+    const width = Number.isFinite(maxWidth) ? Math.min(content.width, maxWidth) : content.width
+    const height = Number.isFinite(maxHeight) ? Math.min(content.height, maxHeight) : content.height
+    return { width, height, x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, toJSON: () => ({}) } as DOMRect
+  })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe('useIslandFit', () => {
+  it('gives the surface its first size at once, rounded up, and tells the window once the surface is there', async () => {
+    const report = vi.fn()
+    content = { width: 479.5, height: 55.2 }
+    render(<Content report={report} />)
+    expect(fit.box).toEqual(PILL)
+    expect(report).not.toHaveBeenCalled()
+    settle(PILL)
+    expect(report.mock.calls).toEqual([[PILL]])
+    await act(async () => { await drain() })
+    expect(fit.placed).toBe(true)
+  })
+
+  it('never takes a content with no size', () => {
+    const report = vi.fn()
+    render(<Content report={report} />)
+    resize({ width: 160, height: 0 })
+    resize({ width: 0, height: 140 })
+    expect(fit.box).toBeNull()
+    expect(report).not.toHaveBeenCalled()
+  })
+
+  it('a larger content: the window takes the room first, and the surface grows only once it answered', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    resize(ISLAND)
+    expect(report.mock.calls).toEqual([[ISLAND]])
+    expect(fit.box).toEqual(MARK)
+    await answer()
+    expect(fit.box).toEqual(ISLAND)
+    settle(ISLAND)
+    expect(report).toHaveBeenLastCalledWith(ISLAND)
+  })
+
+  it('wider and shorter: the window takes the larger of each first, then the content\'s size once the surface is there', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(PILL, report, answer)
+    resize({ width: 200, height: 300 })
+    expect(report.mock.calls).toEqual([[{ width: 480, height: 300 }]])
+    await answer()
+    expect(fit.box).toEqual({ width: 200, height: 300 })
+    settle({ width: 200, height: 300 })
+    expect(report).toHaveBeenLastCalledWith({ width: 200, height: 300 })
+  })
+
+  it('a smaller content: the surface shrinks first, and the window only once the surface got there', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(ISLAND, report, answer)
+    resize(MARK)
+    expect(fit.box).toEqual(MARK)
+    expect(report).not.toHaveBeenCalled()
+    settle(MARK)
+    expect(report.mock.calls).toEqual([[MARK]])
+  })
+
+  it('a larger content is held while the window answers, and shows once it said yes', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    resize(ISLAND)
+    expect(fit.held).toBe(true)
+    expect(fit.clamp).toBeNull()
+    expect(fit.check()).toEqual({ held: true, clamp: null, box: MARK })
+    await answer()
+    expect(fit.held).toBe(false)
+    expect(fit.clamp).toBeNull()
+  })
+
+  it('a window that never answers holds the face for WINDOW_GROW_WAIT_MS at most, then shows it kept to the room, and a late yes still grows it', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    vi.useFakeTimers()
+    resize(ISLAND)
+    await act(async () => { await vi.advanceTimersByTimeAsync(WINDOW_GROW_WAIT_MS - 1) })
+    expect(fit.held).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(fit.held).toBe(false)
+    expect(fit.clamp).toEqual(MARK)
+    expect(fit.box).toEqual(MARK)
+    // The room the window has is all the face keeps to: the window is told
+    // nothing smaller, which would take the place of the size still waiting.
+    settle(MARK)
+    expect(report.mock.calls).toEqual([[ISLAND]])
+    await answer()
+    expect(fit.clamp).toBeNull()
+    expect(fit.box).toEqual(ISLAND)
+  })
+
+  it('a slow window: the surface waits past 250 ms for the answer, and grows once it comes', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    vi.useFakeTimers()
+    resize(ISLAND)
+    await act(async () => { await vi.advanceTimersByTimeAsync(900) })
+    expect(fit.box).toEqual(MARK)
+    await answer()
+    expect(fit.box).toEqual(ISLAND)
+  })
+
+  it('a content that grew is held in the task its ResizeObserver reports it, before a paint', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    content = ISLAND
+    // Outside act, as a browser runs the observer between layout and paint.
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const was = env.IS_REACT_ACT_ENVIRONMENT
+    env.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      observers.at(-1)!.fire()
+      expect(fit.held).toBe(true)
+    } finally {
+      env.IS_REACT_ACT_ENVIRONMENT = was
+    }
+    await answer()
+  })
+
+  it('a window that says no leaves the surface where it is, and the face shows kept to the room', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    resize(ISLAND)
+    await answer(false)
+    expect(fit.box).toEqual(MARK)
+    expect(fit.held).toBe(false)
+    expect(fit.clamp).toEqual(MARK)
+  })
+
+  it('a face kept to the room is measured as it lays out on its own, so it asks for nothing new', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    resize(ISLAND)
+    await answer(false)
+    // Kept to the room, the face lays out at the mark's size; it still wants the island.
+    resize(ISLAND)
+    act(() => { fit.check() })
+    expect(report.mock.calls).toEqual([[ISLAND]])
+    expect(fit.clamp).toEqual(MARK)
+    // Its limits are back on it once read.
+    const el = document.querySelector<HTMLElement>('div[style]')!
+    expect(el.style.maxWidth).toBe('160px')
+  })
+
+  it('a wider, shorter content the window would not take shows no wider than the room', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    resize({ width: 200, height: 30 })
+    expect(report.mock.calls).toEqual([[{ width: 200, height: 54 }]])
+    await answer(false)
+    expect(fit.box).toEqual({ width: 160, height: 30 })
+    expect(fit.clamp).toEqual(MARK)
+  })
+
+  it('a content that changes while a growth waits grows only into room the window answered for', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    const tall = { width: 480, height: 280 }
+    resize(ISLAND)
+    // No larger than the size asked for, but the window has not taken that yet.
+    resize(tall)
+    expect(fit.box).toEqual(MARK)
+    expect(report.mock.calls).toEqual([[ISLAND], [tall]])
+    // The answer for the older size says nothing of the room now.
+    await answer()
+    expect(fit.box).toEqual(MARK)
+    resize(ISLAND)
+    expect(fit.box).toEqual(MARK)
+    await answer()
+    expect(fit.box).toEqual(MARK)
+    await answer()
+    expect(fit.box).toEqual(ISLAND)
+  })
+
+  it('a size the window was told to shrink to is the room at once, before it answers', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(ISLAND, report, answer)
+    resize(MARK)
+    settle(MARK)
+    expect(report.mock.calls).toEqual([[MARK]])
+    const tall = { width: 480, height: 280 }
+    resize(tall)
+    expect(fit.box).toEqual(MARK)
+    expect(report).toHaveBeenLastCalledWith(tall)
+  })
+
+  it('before the window answered anything, the surface grows only into the size it shows', async () => {
+    const { report, answer } = windowAnswers()
+    content = PILL
+    render(<Content report={report} />)
+    settle(PILL)
+    expect(report.mock.calls).toEqual([[PILL]])
+    resize(ISLAND)
+    expect(fit.box).toEqual(PILL)
+    resize(MARK)
+    expect(fit.box).toEqual(MARK)
+    await answer()
+  })
+
+  it('a report that throws counts as taken, so the surface still grows', async () => {
+    let calls = 0
+    const report = vi.fn<IslandReport>(() => {
+      calls += 1
+      if (calls > 1) throw new Error('bridge gone')
+      return true
+    })
+    content = MARK
+    render(<Content report={report} />)
+    settle(MARK)
+    resize(ISLAND)
+    await act(drain)
+    expect(fit.box).toEqual(ISLAND)
+  })
+
+  it('a newer content wins over a growth still waiting on the window', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    resize(ISLAND)
+    resize(MARK)
+    // The surface never left the mark, so the window gives the room back now.
+    expect(report.mock.calls).toEqual([[ISLAND], [MARK]])
+    await answer()
+    expect(fit.box).toEqual(MARK)
+  })
+
+  it('a surface that arrives on its way to a newer, larger size leaves the window the room it was given', async () => {
+    const { report, answer } = windowAnswers()
+    await mounted(MARK, report, answer)
+    const smaller = { width: 120, height: 54 }
+    resize(smaller)
+    expect(fit.box).toEqual(smaller)
+    resize(ISLAND)
+    expect(report.mock.calls).toEqual([[ISLAND]])
+    // The shrink lands after the content asked for more: the window keeps its room.
+    settle(smaller)
+    expect(report.mock.calls).toEqual([[ISLAND]])
+    await answer()
+    expect(fit.box).toEqual(ISLAND)
+  })
+
+  it('sizes the surface without a bridge, and stops observing on unmount', () => {
+    content = PILL
+    const view = render(<Content />)
+    expect(fit.box).toEqual(PILL)
+    expect(() => settle(PILL)).not.toThrow()
+    view.unmount()
+    expect(observers.at(-1)?.disconnected).toBe(true)
+  })
+})
+
+describe('useIslandFit: nothing shows until the window took a size', () => {
+  it('a new document shows once the window took the size it told, and not before', async () => {
+    const { report, answer } = windowAnswers()
+    content = PILL
+    render(<Content report={report} />)
+    expect(fit.placed).toBe(false)
+    settle(PILL)
+    expect(report.mock.calls).toEqual([[PILL]])
+    expect(fit.placed).toBe(false)
+    await answer()
+    expect(fit.placed).toBe(true)
+  })
+
+  it('a no keeps it out of view, and a later yes shows it', async () => {
+    const { report, answer } = windowAnswers()
+    content = PILL
+    render(<Content report={report} />)
+    settle(PILL)
+    await answer(false)
+    expect(fit.placed).toBe(false)
+    resize(MARK)
+    settle(MARK)
+    await answer()
+    expect(fit.placed).toBe(true)
+  })
+
+  it('a window that never answers shows it after WINDOW_GROW_WAIT_MS, not before', async () => {
+    vi.useFakeTimers()
+    const { report } = windowAnswers()
+    content = PILL
+    render(<Content report={report} />)
+    settle(PILL)
+    await act(async () => { await vi.advanceTimersByTimeAsync(WINDOW_GROW_WAIT_MS - 1) })
+    expect(fit.placed).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(fit.placed).toBe(true)
+  })
+})
+
+describe('useIslandDocument', () => {
+  it('marks the document clear while mounted', () => {
+    const hook = renderHook(() => useIslandDocument())
+    expect(document.documentElement.hasAttribute(ISLAND_DOCUMENT_ATTR)).toBe(true)
+    hook.unmount()
+    expect(document.documentElement.hasAttribute(ISLAND_DOCUMENT_ATTR)).toBe(false)
+  })
+})

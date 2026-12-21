@@ -72,6 +72,10 @@ export interface CloudPreflight {
   session_manager_plugin_refused_owner?: string
   /** For 'other_owner': the owning account's uid; otherwise null. */
   session_manager_plugin_refused_owner_uid?: number | null
+  /** For 'other_owner': every file and folder the check refuses on the way to
+   *  the plugin, each with its path and the check's English reason; empty when
+   *  the reason above names the only one. */
+  session_manager_plugin_refused_components?: { path: string; reason: string }[]
   /** An installed plugin the gateway's aws and ssh children still do not find by
    *  name: where it was found, the folder the gateway leaves off their PATH, and the
    *  check's English reason; each "" otherwise. `session_manager_plugin` stays true. */
@@ -80,13 +84,14 @@ export interface CloudPreflight {
   session_manager_plugin_left_off_reason?: string
   /** 'strict_policy' when the strict check is on (its step names that check's rules), else "". */
   session_manager_plugin_left_off_code?: string
-  /** The same five fields for an `aws` CLI the gateway found and refused, set
+  /** The same six fields for an `aws` CLI the gateway found and refused, set
    *  only when credentials did not resolve. No command: none is known to clear it. */
   aws_cli_refused_path?: string
   aws_cli_refused_reason?: string
   aws_cli_refused_code?: string
   aws_cli_refused_owner?: string
   aws_cli_refused_owner_uid?: number | null
+  aws_cli_refused_components?: { path: string; reason: string }[]
 }
 
 /** One remote-instance provisioner the gateway offers, from

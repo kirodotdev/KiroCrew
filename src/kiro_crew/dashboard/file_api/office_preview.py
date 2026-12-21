@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         extract_blocks,
         extract_slides,
         extract_text,
+        join_laid,
         join_slides,
         logger,
         redact,
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
     )
 
 
-def _redact_value(value: object) -> object:
+def _redact_value(value: object, budget: list[int] | None = None) -> object:
     """Redact every string reachable from a block value, walking containers.
 
     The default is REDACT, not pass-through. Enumerating the keys that hold text
@@ -48,15 +49,15 @@ def _redact_value(value: object) -> object:
     no-op ``redact`` call on strings that never held a secret.
     """
     if isinstance(value, str):
-        return redact(value)
+        return _lay_out(value, redact(value), budget)
     if isinstance(value, list):
-        return [_redact_value(v) for v in value]
+        return [_redact_value(v, budget) for v in value]
     if isinstance(value, dict):
-        return _redact_block(value)
+        return _redact_block(value, budget)
     return value
 
 
-def _redact_block(block: object) -> object:
+def _redact_block(block: object, budget: list[int] | None = None) -> object:
     """Redact one block, every string by default, with one carve-out.
 
     **A paragraph is redacted on its JOINED runs**, never run by run. Word splits
@@ -68,16 +69,20 @@ def _redact_block(block: object) -> object:
     which is why this case is spelled out rather than left to the generic walk.
     When redaction changes a paragraph its runs collapse into one: the redacted
     string carries no run boundaries to map back onto, and losing bold on a
-    paragraph that contained a secret is much the cheaper loss.
+    paragraph that contained a secret is much the cheaper loss. A .docx text's line
+    breaks and tabs go in after redaction, on the request's *budget* (:func:`_lay_out`).
     """
     if not isinstance(block, dict):
         return block
     if block.get("type") == "paragraph" and isinstance(block.get("runs"), list):
         runs = [r for r in block["runs"] if isinstance(r, dict)]
-        joined = "".join(str(r.get("text", "")) for r in runs)
+        texts = [t if isinstance(t := r.get("text", ""), str) else str(t) for r in runs]
+        joined = "".join(texts)
         cleaned = redact(joined)
         if cleaned == joined:
-            return block
+            laid = [{**r, "text": _lay_out(t, t)} for r, t in zip(runs, texts, strict=True)]
+            return {**block, "runs": laid}
+        cleaned = _lay_out(join_laid(texts), cleaned, budget)
         return {
             "type": "paragraph",
             "runs": [{"text": cleaned, "bold": False, "italic": False}],
@@ -87,15 +92,104 @@ def _redact_block(block: object) -> object:
         if key in _BLOCK_STRUCTURAL_KEYS:
             out[key] = value
         else:
-            out[key] = _redact_value(value)
+            out[key] = _redact_value(value, budget)
     return out
 
 
 def _redact_blocks(blocks: object) -> object:
-    """Redact every block in a payload list. See :func:`_redact_block`."""
+    """Redact every block in a payload list (:func:`_redact_block`), leaving out a paragraph,
+    heading or list item the walk read all in a tracked move's old place."""
     if not isinstance(blocks, list):
         return blocks
-    return [_redact_block(block) for block in blocks]
+
+    def moved_away(text: object) -> bool:  # the walk's mark, never what redaction left
+        return isinstance(text, str) and getattr(text, "removed", ()) == ((0, len(text)),)
+
+    budget = [256]  # one layout budget for the whole payload (:func:`_groups`)
+    out: list[object] = []
+    for block in blocks:
+        laid = _redact_block(block, budget)  # every block's text reaches the redactor
+        if isinstance(block, dict) and isinstance(laid, dict):
+            kind, runs, items = block.get("type"), block.get("runs"), block.get("items")
+            if kind == "list" and isinstance(items, list) and any(map(moved_away, items)):
+                pairs = zip(items, laid["items"], strict=True)
+                laid = {**laid, "items": [shown for raw, shown in pairs if not moved_away(raw)]}
+                if not laid["items"]:
+                    continue  # every item moved away
+            texts = (
+                [r.get("text") for r in runs if isinstance(r, dict)]
+                if kind == "paragraph" and isinstance(runs, list)
+                else []
+            )
+            if (texts and all(map(moved_away, texts))) or (
+                kind == "heading" and moved_away(block.get("text"))
+            ):
+                continue  # all of it a tracked move's old place
+        out.append(laid)
+    return out
+
+
+def _lay_out(raw: str, shown: str, budget: list[int] | None = None) -> str:
+    """*shown*, which is *raw* redacted, laid out as the ``LaidText`` *raw* may be.
+
+    *shown* masks what the glued text always had masked: a break or tab goes in, and a part
+    removed comes out, only at a cut :func:`_groups` finds outside every mask, on *budget*.
+    """
+    breaks, removed = getattr(raw, "breaks", ()), getattr(raw, "removed", ())
+    if not breaks and not removed:
+        return shown
+    edges = sorted({0, len(raw), *(k for k, _ in breaks), *(k for part in removed for k in part)})
+    spans = list(zip(edges, edges[1:]))
+    groups = _groups(raw, shown, spans, [256] if budget is None else budget)
+    seps, out, n = dict(breaks), [], 0
+    for start, end, text in groups:
+        while n < len(removed) and removed[n][1] <= start:
+            n += 1
+        if n < len(removed) and removed[n][0] <= start and end <= removed[n][1]:
+            continue  # a group inside a removed part: no mask reaches past it
+        out.append(seps.get(start, "") + text)
+    return "".join(out)
+
+
+def _groups(
+    raw: str, shown: str, spans: list[tuple[int, int]], budget: list[int]
+) -> list[tuple[int, int, str]]:
+    """Join the *spans* of *raw* into groups, each standing for the next part of *shown*:
+    its text where *shown* carries it verbatim, else its redaction where that is the next
+    part. A span that fits neither way joins the spans after it, or the group before it,
+    until it fits (a token a break cut in two is masked whole only together). Past the
+    request's *budget*, the rest is one group if its redaction is the rest of *shown*, else
+    the whole text is one, laid out as before.
+    """
+    groups: list[tuple[int, int, str]] = []
+    pos = n = 0
+    budget[0] += 2 * len(raw)  # 64 a call: at most 3 redactions of the request's texts
+    while n < len(spans):
+        found = None
+        tries = [(spans[n][0], pos)] + [(g[0], pos - len(g[2])) for g in groups[-1:]]
+        for start, at in tries:
+            for m in range(n, min(n + 33, len(spans))):
+                text = raw[start : spans[m][1]]
+                if not shown.startswith(text, at):
+                    if len(text) + 64 > budget[0]:
+                        break
+                    budget[0] -= len(text) + 64
+                    text = redact(text)
+                if shown.startswith(text, at):
+                    found = (start, m, at, text)
+                    break
+            if found:
+                break
+        if found is None:
+            rest, start = shown[pos:], spans[n][0]
+            whole = redact(raw[start:]) != rest
+            return [(0, len(raw), shown)] if whole else [*groups, (start, len(raw), rest)]
+        start, m, at, text = found
+        if start != spans[n][0]:
+            groups.pop()
+        groups.append((start, spans[m][1], text))
+        pos, n = at + len(text), m + 1
+    return groups if pos == len(shown) else [(0, len(raw), shown)]
 
 
 class _PreviewUnsupported(Exception):
@@ -296,6 +390,7 @@ async def api_file_office_preview(request: web.Request) -> web.Response:
                     checked.path,
                     filename=os.path.basename(checked.path),
                     fileobj=fobj,
+                    layout=True,
                 )
                 return {
                     "blocks": _redact_blocks(blocks),
@@ -326,13 +421,15 @@ async def api_file_office_preview(request: web.Request) -> web.Response:
                     filename=os.path.basename(checked.path),
                     max_chars=_OFFICE_PREVIEW_CAP + 1,
                     fileobj=fobj,
+                    layout=True,
                 )
         truncated = len(text) > _OFFICE_PREVIEW_CAP
         # Redact BEFORE truncating: slicing first could cut a credential
         # across the cap boundary, leaving an unmatched prefix the redactor
         # does not recognize. Redaction may change the length, so the
-        # truncation flag is computed from the raw extraction above.
-        text = redact(text)
+        # truncation flag is computed from the raw extraction above. The
+        # .docx layout goes in after it, outside every masked span.
+        text = _lay_out(text, redact(text))
         if truncated:
             text = text[:_OFFICE_PREVIEW_CAP]
         payload: dict[str, object] = {

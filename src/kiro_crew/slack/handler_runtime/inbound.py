@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         SlackClientOps,
         _dashboard_state,
         _hydrated_sessions,
+        _is_jobs_command,
         _is_sessions_keyword,
         _thread_agents,
         _thread_projects,
@@ -691,6 +692,7 @@ async def closed_dashboard_owner_refused(
         if interpret_commands and (
             _first_word in _BANG_TO_SLASH
             or _first_word in _NATIVE_BANG_COMMANDS
+            or _is_jobs_command(text)
             or _is_sessions_keyword(text)
         ):
             return False
@@ -792,6 +794,7 @@ async def route_linked_thread(
     interpret_commands: bool = True,
     admit: Callable[[], Awaitable[bool]] | None = None,
     had_voice_input: bool | None = None,
+    team_id: str = "",
 ) -> LinkedRoute:
     """:func:`_route_linked_thread`, after a channel's Bot or Conductor claims the thread.
 
@@ -812,6 +815,7 @@ async def route_linked_thread(
         "interpret_commands": interpret_commands,
         "admit": admit,
         "had_voice_input": had_voice_input,
+        "team_id": team_id,
     }
     args = (text, session_key, user_id, channel, slack, reply_ts)
     if route_pinned and (
@@ -847,6 +851,7 @@ async def _route_linked_thread(
     interpret_commands: bool = True,
     admit: Callable[[], Awaitable[bool]] | None = None,
     had_voice_input: bool | None = None,
+    team_id: str = "",
 ) -> LinkedRoute:
     """Route a Slack message to a linked dashboard slot, if one is linked.
 
@@ -978,6 +983,7 @@ async def _route_linked_thread(
             interpret_commands=interpret_commands,
             admit=admit,
             had_voice_input=had_voice_input,
+            team_id=team_id,
         )
     # A thread linked to a code channel's session (or a bound or revoked channel's
     # anchor) leads into that owner-only session wherever the thread lives, live
@@ -1052,7 +1058,10 @@ async def _route_linked_thread(
     # dropping it into the picker would strand that conversation forever.
     _first_word = text.strip().split(maxsplit=1)[0].lower() if text.strip() else ""
     if interpret_commands and (
-        _first_word in _BANG_TO_SLASH or _first_word in _NATIVE_BANG_COMMANDS
+        _first_word in _BANG_TO_SLASH
+        or _first_word in _NATIVE_BANG_COMMANDS
+        # ``!jobs`` answers here with the linked chat's pointer.
+        or _is_jobs_command(text)
     ):
         return LinkedRoute.UNROUTED
     if interpret_commands and not route_pinned and _is_sessions_keyword(text):
@@ -1106,6 +1115,7 @@ async def _route_linked_thread(
                 interpret_commands=interpret_commands,
                 admit=admit,
                 had_voice_input=had_voice_input,
+                team_id=team_id,
             )
 
     # A channel pinned to an agent is served only by that agent. A slot on any
@@ -1202,6 +1212,7 @@ async def _route_linked_thread(
             interpret_commands=interpret_commands,
             admit=admit,
             had_voice_input=had_voice_input,
+            team_id=team_id,
         )
     text = _stored
 
@@ -1280,6 +1291,16 @@ async def _route_linked_thread(
         owner=is_owner(user_id),
     )
     user_meta = {**(user_meta or {}), SENDER_META_KEY: _sender}
+    # The sender's raw ids, under the key a code channel's rows carry, for the code
+    # that must know who wrote a row (``turn_requester.row_sender_id``). A caller's
+    # own value stays as it is; with no usable team id the key is left off, and the
+    # sender line above is what names the sender.
+    if "slack_sender" not in user_meta:
+        from kiro_crew.slack.code_channels.creation import _validated_sender
+
+        _ids = _validated_sender(team_id, "", user_id)
+        if _ids:
+            user_meta["slack_sender"] = _ids
     # A typed reply that names the bot nowhere, in a Conductor thread someone besides
     # the owner has written in, may be people talking to each other. Its turn tells the
     # agent to judge that first, mirrors only a reply (no placeholder, no step list) and
@@ -1446,7 +1467,7 @@ async def _route_linked_thread(
             # run as their own task and are not stamped, so they fail closed.
             from kiro_crew.slack.turn_requester import note_turn_requester
 
-            note_turn_requester(_chat_task, user_id)
+            note_turn_requester(_chat_task, user_id, typed=interpret_commands and not turn_context)
         # The same opening, for the ``permissions`` tool: it answers a card request
         # only while this task runs a turn the owner's own typed message opened.
         from kiro_crew.slack.code_channels.binding import mirror_post_thread
@@ -1548,6 +1569,7 @@ async def maybe_route_linked_thread(
     turn_context: str | None = None,
     interpret_commands: bool = True,
     had_voice_input: bool | None = None,
+    team_id: str = "",
 ) -> bool:
     """:func:`route_linked_thread` for callers that only need to know whether
     the message was handled: True when routed OR refused (return without
@@ -1566,5 +1588,6 @@ async def maybe_route_linked_thread(
         turn_context=turn_context,
         interpret_commands=interpret_commands,
         had_voice_input=had_voice_input,
+        team_id=team_id,
     )
     return outcome is not LinkedRoute.UNROUTED

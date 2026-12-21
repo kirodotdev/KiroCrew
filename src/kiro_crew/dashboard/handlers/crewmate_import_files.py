@@ -38,7 +38,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import crewmate_stage
+from kiro_crew import crewmate_stage, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.owner_only_files import mkdirs_owner_only
 
@@ -212,7 +212,7 @@ def _write_files(slug: str, member: str, sha: str) -> dict[str, Any]:
             root.mkdir(parents=True, exist_ok=True)
             for name, folder in sorted(files.skills.items()):
                 skill_dir = root / name
-                skill_dir.mkdir(mode=0o700)
+                platform_compat.mkdir_with_user_entry(skill_dir)
                 digests: dict[str, str] = {}
                 record["skills"].append({"dir": str(skill_dir), "files": digests})
                 for path, blob in sorted(folder.items()):

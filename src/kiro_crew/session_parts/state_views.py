@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from kiro_crew.messaging.link import ChannelLink
     from kiro_crew.runtime_ownership import PidRefcount
     from kiro_crew.session import AcpRuntime, LLMProvider, SessionManager
+    from kiro_crew.session_compaction_kas_budget import TimeoutBackoff
     from kiro_crew.session_parts.policy import _CompactCallback, _RecycleCallback
     from kiro_crew.session_parts.record import _Session
     from kiro_crew.watchdog import SessionWatchdog
@@ -443,6 +444,17 @@ def _set_compact_cooldown_until(self: SessionManager, value: dict[str, float]) -
 
 
 _compact_cooldown_until = StateProperty(_get_compact_cooldown_until, _set_compact_cooldown_until)
+
+
+def _get_compact_timeout_backoff(self: SessionManager) -> dict[str, TimeoutBackoff]:
+    return self._compaction_state.timeout_backoff
+
+
+def _set_compact_timeout_backoff(self: SessionManager, value: dict[str, TimeoutBackoff]) -> None:
+    self._compaction_state.timeout_backoff = value
+
+
+_compact_timeout_backoff = StateProperty(_get_compact_timeout_backoff, _set_compact_timeout_backoff)
 
 
 def _get_compact_pending_verdict(self: SessionManager) -> dict[str, float]:

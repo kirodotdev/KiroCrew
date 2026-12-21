@@ -129,9 +129,11 @@ def _detect_userspace_oom_killer() -> str | bool | None:
     """Which userspace OOM killer is active, if any.
 
     Returns the unit name (``"systemd-oomd"`` / ``"earlyoom"``) when one is
-    active, ``False`` when every probe completed and none is active, and
-    ``None`` when it cannot be determined (no ``systemctl``, probe timeout or
-    failure) so the caller reports "unknown" rather than guessing. ``True`` is
+    active, ``False`` when every probe printed a unit state and none is
+    active, and ``None`` when it cannot be determined (no ``systemctl``, a
+    probe timeout or failure, or a probe that printed no state because
+    ``systemctl`` had no manager to ask) so the caller reports "unknown"
+    rather than guessing. ``True`` is
     never returned — the truthy arm carries the unit name.
 
     Non-privileged and bounded: ``systemctl is-active`` needs no root and each
@@ -154,8 +156,14 @@ def _detect_userspace_oom_killer() -> str | bool | None:
         except (OSError, subprocess.SubprocessError):
             determined = False
             continue
-        if res.returncode == 0 and res.stdout.strip() == "active":
+        state = res.stdout.strip()
+        if res.returncode == 0 and state == "active":
             return unit
+        if not state:
+            # No unit state printed: systemctl could not ask a manager (systemd
+            # is not PID 1 in a container or on WSL, or a chroot), which says
+            # nothing about whether a killer runs.
+            determined = False
     return False if determined else None
 
 
@@ -396,8 +404,11 @@ def _report_node(
     """Print the ``node:`` line, judging the full version against ``MIN_NODE_VERSION``.
 
     A Node below the floor is a failure recorded in *issues*: it lacks APIs the
-    code needs. The same constant drives the startup warning in ``cli.py``. An
-    unreadable version is shown as present rather than guessed at.
+    code needs. The same constant drives the startup warning in ``cli.py``. A
+    ``node -v`` that runs and prints a version that does not parse is shown as
+    present rather than guessed at. One that does not run (a non-zero exit, a
+    hang past the timeout, a launch failure) is a ``⚠️`` naming the failure in
+    the kiro-cli row's wording, and stays advisory, as a missing ``node`` is.
 
     *bundle_route* means every selected role (main and Bot) runs KAS on its
     bundle, whose engine runs the Node the bundle ships. Then a missing ``node`` on
@@ -408,17 +419,37 @@ def _report_node(
     node = shutil.which("node")
     if node:
         try:
-            node_ver_result = platform_compat.run_killing_tree_on_timeout(
-                # The RESOLVED path, as ``cli._node_ok`` does: on Windows ``which``
-                # can answer ``node.CMD``, which a bare ``node`` cannot spawn, and
-                # the timeout then also ends the .CMD's child.
-                [node, "-v"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5,
-            )
+            try:
+                node_ver_result = platform_compat.run_killing_tree_on_timeout(
+                    # The RESOLVED path, as ``cli._node_ok`` does: on Windows ``which``
+                    # can answer ``node.CMD``, which a bare ``node`` cannot spawn, and
+                    # the timeout then also ends the .CMD's child.
+                    [node, "-v"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=5,
+                )
+            except subprocess.TimeoutExpired:
+                failure = "did not answer in 5s"
+            except OSError as exc:
+                failure = f"cannot be launched ({exc.strerror or type(exc).__name__})"
+            else:
+                # A Node that fails to load (an official build on a glibc below
+                # its floor exits 1 with no version: "GLIBC_2.28 not found") is
+                # not a working one; ``cli._node_ok`` reads that run the same way.
+                failure = "exits with error" if node_ver_result.returncode != 0 else ""
+            if failure:
+                if bundle_route:
+                    own = f"Node {bundle_node_version}" if bundle_node_version else "Node"
+                    print(
+                        f"  node:        ⚠️  {node} {failure}; "
+                        f"KAS runs its engine bundle's own {own}"
+                    )
+                else:
+                    print(f"  node:        ⚠️  {node} {failure}")
+                return
             version = parse_node_version(node_ver_result.stdout)
             if version is None:
                 print(f"  node:        ✅ {node}")

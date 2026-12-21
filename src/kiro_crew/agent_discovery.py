@@ -167,6 +167,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_head,
         _read_spec_bytes,
         _SpecReadRefused,
+        _through_drive,
         _unc_refused,
         _warn_on_systematic_scan_failure,
         agent_spec_stems,

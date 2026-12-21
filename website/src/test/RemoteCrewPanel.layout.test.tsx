@@ -319,8 +319,8 @@ describe('Crew rows', () => {
     // Disconnected with nothing wrong: Connect.
     expect(within(header('idle-box')).getByRole('button', { name: /^Connect$/ })).toBeInTheDocument()
 
-    // Needs sign-in: tagged, and Sign in.
-    expect(within(header('Cloud crew')).getByText('Needs sign-in')).toBeInTheDocument()
+    // Needs sign-in, once the box has answered: tagged, and Sign in.
+    expect(await within(header('Cloud crew')).findByText('Needs sign-in')).toBeInTheDocument()
     expect(within(header('Cloud crew')).getByRole('button', { name: 'Sign in on Cloud crew' })).toBeInTheDocument()
     expect(within(header('Cloud crew')).getByText('EC2')).toBeInTheDocument()
     expect(within(header('Cloud crew')).getByText('SSM')).toBeInTheDocument()

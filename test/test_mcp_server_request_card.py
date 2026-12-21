@@ -948,6 +948,39 @@ def test_sh_exec_of_a_fixed_path_is_read_as_that_launch(entry, uses_folder):
     assert detects_chat_folder("x", {"command": "sh", **entry}) is uses_folder
 
 
+@pytest.mark.parametrize("field", ["args", "env"])
+@pytest.mark.parametrize(
+    "value,uses_folder",
+    [
+        pytest.param(
+            '["/usr/bin/python3", "-m", "pkg.helper", "--data-home", "/var/lib/x"]',
+            False,
+            id="argv-of-absolute-paths",
+        ),
+        pytest.param('{"root": "/var/lib/x", "retries": 3}', False, id="object-of-absolutes"),
+        pytest.param("[]", False, id="empty-array"),
+        pytest.param('{"root": {"retries": "/var/lib/x"}}', False, id="plain-keys-are-names"),
+        pytest.param('{"./src": "/app"}', True, id="relative-path-as-a-key"),
+        pytest.param('["python3", "./helper.py"]', True, id="relative-script-in-argv"),
+        pytest.param('{"root": "data/db.sqlite"}', True, id="relative-path-in-object"),
+        pytest.param('{"a": {"argv": ["node", ["../tool.js"]]}}', True, id="nested-relative"),
+        pytest.param('["${workspaceFolder}/x"]', True, id="placeholder-in-array"),
+        pytest.param("[not json]/data", True, id="not-json-keeps-the-path-rule"),
+        pytest.param("[" * 100_000 + "/x", True, id="too-deep-keeps-the-path-rule"),
+        pytest.param(
+            '["/opt/x"' + ', "/opt/x"' * 2_000 + "]",
+            True,
+            id="past-the-size-bound-keeps-the-path-rule",
+        ),
+    ],
+)
+def test_a_json_value_is_read_by_the_strings_it_holds(field, value, uses_folder):
+    from kiro_crew.change_card_mcp_server import detects_chat_folder
+
+    entry = {"command": "node", field: [value] if field == "args" else {"HELPER": value}}
+    assert detects_chat_folder("helper", entry) is uses_folder
+
+
 def test_the_bracket_class_search_never_scans_a_run_of_open_brackets(monkeypatch):
     """A long run of ``[`` with no ``]`` is quadratic to scan, so the class search must see none of it.
 

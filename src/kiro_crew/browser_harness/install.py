@@ -743,7 +743,12 @@ def _venv_built_by_this_minor(prefix: Path) -> bool:
 
 
 def _venv_base_python_present(prefix: Path) -> bool:
-    """Whether the folder ``pyvenv.cfg`` names as ``home`` still holds ``python.exe`` (no spawn).
+    """Whether the prefix's venv still has its base Python (:func:`venv_home_python_present`)."""
+    return venv_home_python_present(venv_dir(prefix))
+
+
+def venv_home_python_present(venv: Path) -> bool:
+    """Whether the folder *venv*'s ``pyvenv.cfg`` names as ``home`` still holds ``python.exe`` (no spawn).
 
     Windows only: there the venv's launcher starts that interpreter. A ``home`` that
     cannot be read or checked is taken as present, as before this check existed.
@@ -752,7 +757,7 @@ def _venv_base_python_present(prefix: Path) -> bool:
     a plain file, and it must still read as present.
     """
     try:
-        text = (venv_dir(prefix) / "pyvenv.cfg").read_text(encoding="utf-8")
+        text = (Path(venv) / "pyvenv.cfg").read_text(encoding="utf-8")
     except (OSError, ValueError):
         return True
     for line in text.splitlines():

@@ -15,6 +15,7 @@
           "autoMoveToBackground": true,
           "checkpoints": true,
           "codeReview": false,
+          "codeReviewDecisions": true,
           "executionTargets": [
             "local"
           ],
@@ -31,6 +32,8 @@
             "_kiro/memory/getImportPrompt",
             "_kiro/memory/getSyncStatus",
             "_kiro/memory/sync",
+            "_kiro/codeReview/list",
+            "_kiro/codeReview/get",
             "_kiro/codeIntelligence",
             "_kiro/environment/start_ssh_session",
             "_kiro/environment/get_network_configuration",
@@ -45,6 +48,7 @@
             "_kiro/job/cancel",
             "_kiro/job/output",
             "_kiro/job/moveToBackground",
+            "_kiro/events/unsubscribe",
             "_kiro/config/template",
             "_kiro/permissions/presets/list",
             "_kiro/permissions/presets/stores",
@@ -72,19 +76,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "~/.kiro/logs/20261207T184657848-1111500/kiro.log",
+                "filePath": "~/.kiro/logs/20261217T124044680-3696044/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "~/.kiro/logs/20261207T184657848-1111500/mcp.log",
+                "filePath": "~/.kiro/logs/20261217T124044680-3696044/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "~/.kiro/logs/20261207T184657848-1111500/powers.log",
+                "filePath": "~/.kiro/logs/20261217T124044680-3696044/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "~/.kiro/logs/20261207T184657848-1111500"
+            "logDir": "~/.kiro/logs/20261217T124044680-3696044"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -93,6 +97,7 @@
           "sessionListScopes": [
             "workspace"
           ],
+          "sessionSandbox": true,
           "sessionSources": [
             "local"
           ],
@@ -214,8 +219,7 @@
                     "origin": "bundled"
                   }
                 },
-                "source": "bundled",
-                "welcomeMessage": "Transform any idea into fully working code. What do you want to build today?"
+                "source": "bundled"
               }
             },
             "description": "Plan-only mode that helps break ideas down into an implementation plan without making any changes",
@@ -319,6 +323,57 @@
         "description": "Let other sessions message this session, and let it message them",
         "id": "sessionToolsMessaging",
         "name": "Session messaging",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "currentValue": "off",
+        "description": "Let this session list, search and read your other sessions",
+        "id": "sessionToolsAwareness",
+        "name": "Session awareness",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "currentValue": "off",
+        "description": "Let this session create sessions on this machine and message them",
+        "id": "sessionToolsLocal",
+        "name": "Local sessions",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "currentValue": "off",
+        "description": "Offer this session the bundled conductor skill for coordinating your other sessions",
+        "id": "sessionToolsConductor",
+        "name": "Conductor skill",
         "options": [
           {
             "name": "On",

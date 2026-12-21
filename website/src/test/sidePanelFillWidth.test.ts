@@ -7,7 +7,8 @@
  * which is the whole point of the rule.
  */
 import { describe, it, expect } from 'vitest'
-import { SIDE_PANEL_MIN_W, CHAT_PANE_MIN_W, sidePanelFillWidth, sidePanelEffectiveWidth } from '../pages/chat/SidePanel'
+import { SIDE_PANEL_MIN_W, CHAT_PANE_MIN_W, sidePanelDefaultWidth, sidePanelFillWidth, sidePanelEffectiveWidth } from '../pages/chat/SidePanel'
+import { CHAT_PANE_DEFAULT_MIN_W, SIDE_PANEL_DEFAULT_MAX_W } from '../pages/chat/useSidePanelSize'
 
 const THRESHOLD = SIDE_PANEL_MIN_W + CHAT_PANE_MIN_W // 640
 const RAIL_EXPANDED = 236
@@ -65,6 +66,20 @@ describe('sidePanelFillWidth', () => {
     // …but never below the panel floor.
     expect(fill({ winW: 280, railW: 0, sidebarW: 0, isMobile: true })).toBe(SIDE_PANEL_MIN_W)
   })
+
+  it('on mobile subtracts the full side insets when the panel fits its overlay', () => {
+    // An iPhone in landscape: 59px each side. The overlay is 844 - 118 = 726 wide,
+    // and a 844px panel right-aligned in it would lose its first 118px.
+    expect(fill({ winW: 844, railW: 0, sidebarW: 0, isMobile: true, insetX: 118 })).toBe(726)
+    // Off the phone the insets are not this function's input.
+    expect(fill({ winW: 800, insetX: 118 })).toBe(SIDE_PANEL_MIN_W)
+  })
+
+  it('fits the padded overlay on the Duo outer display with a one-sided rail', () => {
+    // The overlay reserves the 69px rail, leaving 313px; a 320px panel would
+    // push its first 7px off the left edge.
+    expect(fill({ winW: 382, railW: 0, sidebarW: 0, isMobile: true, insetX: 69 })).toBe(313)
+  })
 })
 
 /**
@@ -98,5 +113,31 @@ describe('sidePanelEffectiveWidth', () => {
   it('takes the maximum in preview-expand mode', () => {
     expect(sidePanelEffectiveWidth({ ...base, expanded: true, maxW: 800 })).toBe(800)
     expect(sidePanelEffectiveWidth({ ...base, expanded: true, maxW: 100 })).toBe(SIDE_PANEL_MIN_W)
+  })
+})
+
+/**
+ * The resting width before any drag: a share of the row, capped, and yielding
+ * before the chat does, so a laptop-sized window keeps the chat readable.
+ */
+describe('sidePanelDefaultWidth', () => {
+  it('keeps the cap on a wide row', () => {
+    // 1920 - 236 - 260 = 1424; 40% = 570 -> capped
+    expect(sidePanelDefaultWidth(1424)).toBe(SIDE_PANEL_DEFAULT_MAX_W)
+  })
+
+  it('takes a share of the row on a laptop-sized window', () => {
+    // 1440 - 236 - 260 = 944; 40% = 378, leaving the chat 566
+    expect(sidePanelDefaultWidth(944)).toBe(378)
+    expect(944 - sidePanelDefaultWidth(944)).toBeGreaterThanOrEqual(CHAT_PANE_DEFAULT_MIN_W)
+  })
+
+  it('gives way before the chat drops under its resting minimum', () => {
+    // 40% of 920 = 368, but the chat keeps 560 -> 360
+    expect(sidePanelDefaultWidth(920)).toBe(920 - CHAT_PANE_DEFAULT_MIN_W)
+  })
+
+  it('never goes under the panel minimum', () => {
+    expect(sidePanelDefaultWidth(700)).toBe(SIDE_PANEL_MIN_W)
   })
 })

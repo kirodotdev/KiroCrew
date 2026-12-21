@@ -16,6 +16,9 @@ Whether one chooses the prompt-cache TTL: the claude launch asks before it sets
 Whether one keeps commands in Claude Code's own sandbox: the claude session asks
 before it turns that sandbox off inside Crew's Linux launcher
 (:func:`a_source_keeps_commands_in_its_sandbox`).
+
+Whether one picks the starting permission mode: the seed writer names ``default``
+only when none does (:func:`a_source_chooses_default_mode`).
 """
 
 from __future__ import annotations
@@ -180,6 +183,70 @@ def other_sources_define_available_models(
     if _defines_available_models(project, follow_links=False):
         return True
     return any(_defines_available_models(path) for path in _managed_settings_files(managed))
+
+
+#: The ``permissions.defaultMode`` values a project file keeps (the SDK's
+#: ``filterEscalatingDefaultMode`` drops the escalating ones from that tier), in the
+#: lower-case spelling claude-agent-acp reads a mode in (``dist/permissions/modes.js``).
+#: Any other value, misspelled, ``null`` or not a string, is not counted as the project
+#: picking a mode, so the session still gets Crew's ``default``.
+_KEPT_PROJECT_DEFAULT_MODES = frozenset({"default", "plan", "dontask"})
+
+
+def _names_default_mode(path: Path, *, follow_links: bool = True) -> bool:
+    """Whether the settings file at *path* names ``permissions.defaultMode``.
+
+    Any failure to read or parse the file counts as naming none.
+    """
+    data = _settings_object(path, follow_links=follow_links)
+    permissions = data.get("permissions") if data is not None else None
+    return isinstance(permissions, dict) and "defaultMode" in permissions
+
+
+def project_file_keeps_its_mode(path: Path) -> bool:
+    """Whether the project settings file at *path* names a mode known not to escalate.
+
+    The project's checked-in ``settings.json``, or a ``settings.local.json`` the project
+    owns. Only :data:`_KEPT_PROJECT_DEFAULT_MODES` count, case-insensitive. A link is
+    refused, as for every file a cloned repository controls, and any failure to read or
+    parse the file counts as keeping none.
+    """
+    data = _settings_object(path, follow_links=False)
+    permissions = data.get("permissions") if data is not None else None
+    mode = permissions.get("defaultMode") if isinstance(permissions, dict) else None
+    return isinstance(mode, str) and mode.strip().lower() in _KEPT_PROJECT_DEFAULT_MODES
+
+
+def a_source_chooses_default_mode(
+    work_dir: Path,
+    *,
+    config_dir: Path | None = None,
+    managed_dir: Path | None = None,
+) -> bool:
+    """Whether a settings file other than the project's ``settings.local.json`` picks the
+    starting permission mode.
+
+    claude-agent-acp 0.101.0 and later start a session in ``auto`` when no file names
+    ``permissions.defaultMode`` (``dist/session-mode.js``,
+    ``resolveInitialPermissionMode``). The user file and the managed file plus its
+    drop-ins pick it whenever they name one. The project's checked-in ``settings.json``
+    picks it only with a mode known not to escalate
+    (:func:`project_file_keeps_its_mode`). The project's ``settings.local.json`` is
+    Crew's own seed, or on the exclusion path the caller reads it. The flag tier is
+    Crew's own inline settings, and the adapter's starting-mode read leaves it out.
+    Never raises: a missing, unreadable or malformed file picks nothing.
+    """
+    user_dir = config_dir if config_dir is not None else claude_config_dir()
+    managed = (
+        managed_dir
+        if managed_dir is not None
+        else platform_compat.claude_code_managed_settings_dir()
+    )
+    if user_dir is not None and _names_default_mode(user_dir / "settings.json"):
+        return True
+    if project_file_keeps_its_mode(Path(work_dir) / ".claude" / "settings.json"):
+        return True
+    return any(_names_default_mode(path) for path in _managed_settings_files(managed))
 
 
 #: The ``env`` names in a settings file that decide Claude Code's thinking: its budget

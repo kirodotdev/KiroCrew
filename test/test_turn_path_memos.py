@@ -22,6 +22,7 @@ from redaction_structured_cases import github_classic
 from skills_helpers import _settled
 
 from kiro_crew import skill_trust
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import paths
 from kiro_crew.config.loader import KiroCrewConfig
 
@@ -49,7 +50,7 @@ def _write_switch(home: Path, enabled: bool) -> None:
     data.setdefault("skills", {})["project_skills_enabled"] = enabled
     staged = home / "config.json.tmp"
     staged.write_text(json.dumps(data))
-    staged.replace(config)
+    replace_with_retry(staged, config)
 
 
 def _count_rebuilds(monkeypatch: pytest.MonkeyPatch) -> list[int]:
@@ -136,7 +137,7 @@ def _write_agent(home: Path, **fields: float) -> None:
     data.setdefault("agent", {}).update(fields)
     staged = home / "config.json.tmp"
     staged.write_text(json.dumps(data))
-    staged.replace(config)
+    replace_with_retry(staged, config)
 
 
 class TestTurnTimeouts:
@@ -227,7 +228,7 @@ class TestRemoteDispatchSwitch:
 def _write_file(path: Path, data: dict) -> None:
     staged = path.with_name(path.name + ".tmp")
     staged.write_text(json.dumps(data))
-    staged.replace(path)
+    replace_with_retry(staged, path)
 
 
 def _marker(state: str) -> dict:

@@ -14,6 +14,7 @@ import { store as globalStore } from '../store'
 import { api } from '../api/client'
 import { setActiveSlot, clearSlotState } from '../store/chatSlice'
 import { setViewedThreadSlot, _resetViewedThreadForTests } from '../lib/viewedThread'
+import { SESSION_CONTROL_STATUS_KEY } from '../hooks/useSessionControls'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -90,6 +91,31 @@ describe('turn end in an on-screen pane that is not the active slot', () => {
     act(() => { ws.simulateMessage({ type: 'chat_done', data: { slot: MEMBER } }) })
     await act(async () => { await Promise.resolve() })
     expect(detailCalls(MEMBER)).toBe(1)
+  })
+
+  // The Bot thread's composer shows app session-control chips; the Bots page
+  // never moves `chat.activeSlot`, so the turn end must refetch them anyway.
+  const statusRefresh = (spy: ReturnType<typeof vi.spyOn>, slot: string) =>
+    spy.mock.calls.find(c => {
+      const key = (c[0] as { queryKey?: unknown[] } | undefined)?.queryKey
+      return key?.[0] === SESSION_CONTROL_STATUS_KEY && key[1] === `dashboard:${slot}`
+    })?.[0] as { refetchType?: string } | undefined
+
+  it("refetches the watched member thread's session-control statuses when its turn ends", async () => {
+    const ws = mount()
+    const spy = vi.spyOn(queryClient, 'invalidateQueries')
+    setViewedThreadSlot(MEMBER)
+    act(() => { ws.simulateMessage({ type: 'chat_done', data: { slot: MEMBER } }) })
+    await act(async () => { await Promise.resolve() })
+    expect(statusRefresh(spy, MEMBER)?.refetchType).toBe('active')
+  })
+
+  it('only marks an off-screen member thread\'s session-control statuses stale', async () => {
+    const ws = mount()
+    const spy = vi.spyOn(queryClient, 'invalidateQueries')
+    act(() => { ws.simulateMessage({ type: 'chat_done', data: { slot: MEMBER } }) })
+    await act(async () => { await Promise.resolve() })
+    expect(statusRefresh(spy, MEMBER)?.refetchType).toBe('none')
   })
 
   it('does not re-read the active slot through the warm path', async () => {

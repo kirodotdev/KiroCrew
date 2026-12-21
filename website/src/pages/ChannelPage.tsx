@@ -27,6 +27,7 @@ import { useListDetailView } from '../hooks/useListDetailView'
 import { useAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import ListDetailBack from '../components/ListDetailBack'
 import { fmtDateFields, fmtList } from '../i18n/format'
+import { showInvisible } from '../utils/invisibleText'
 // ── Types ──
 
 interface ChannelAgent {
@@ -253,7 +254,7 @@ export function MessageBubble({ msg, agents, onReply, onOpenThread, onApprove }:
             crash (an unmodeled nesting spelling past the depth bound, an
             unknown HTML element) degrades this one message instead of
             escalating to the app-level ErrorBoundary and replacing the view. */}
-        <div className="text-sm text-text">{msg.msgType === 'approval' ? <span className="whitespace-pre-wrap">{msg.content}</span> : <MessageErrorBoundary rawContent={msg.content}><MarkdownRenderer content={msg.content} softBreaks /></MessageErrorBoundary>}</div>
+        <div className="text-sm text-text">{msg.msgType === 'approval' ? <span className="whitespace-pre-wrap">{showInvisible(msg.content)}</span> : <MessageErrorBoundary rawContent={msg.content}><MarkdownRenderer content={msg.content} softBreaks /></MessageErrorBoundary>}</div>
         {/* Approval card. The title is the tool name the backend embedded in
             the message — the TrustDropdown derives its trust_command /
             trust_base patterns from it, so the agent ROLE (fromRole) is only
@@ -1185,7 +1186,7 @@ export default function ChannelPage() {
 
       {/* Channel list sidebar */}
       <div className={`flex flex-col ${showList ? '' : 'hidden'} ${isMobile ? 'w-full' : 'w-64 shrink-0 border-r border-border'}`}>
-        <div className="px-3 py-3 border-b border-border flex items-center justify-between">
+        <div className="pl-rail-offset-3 pr-rail-offset-3 py-3 border-b border-border flex items-center justify-between">
           <span className="text-sm font-semibold text-text-strong">{i18nT('pages.channelPage.channels')}</span>
           <Btn onClick={() => setShowNew(true)} primary title={i18nT('pages.channelPage.new_channel_2')}>{i18nT('pages.channelPage.new')}</Btn>
         </div>
@@ -1202,14 +1203,14 @@ export default function ChannelPage() {
       {/* Channel content */}
       {channel ? (
         <div className={`flex-1 flex-col min-w-0 ${showDetail ? 'flex' : 'hidden'}`}>
-          <div className="border-b border-border px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div className="border-b border-border pl-rail-offset-4 pr-rail-offset-4 py-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
             <div className="flex flex-1 items-center gap-1 min-w-0 basis-full sm:basis-auto">
               {isMobile && (
                 <ListDetailBack label={i18nT('pages.channelPage.channels')} onBack={closeDetail} />
               )}
               <h2 className="text-base font-semibold text-text-strong truncate min-w-0">{channel.topic}</h2>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full shrink-0">
               <Btn onClick={() => { setShowAgents(v => !v); if (isMobile) setThreadId(null) }}>
                 <Users className="lucide-inline" /> {i18nT('pages.channelPage.agent_2', { count: channel.agents.filter(a => !a.departed).length })}
                 {channel.agents.some(a => a.state === 'working' || a.state === 'tool_running') && <Badge variant="ok"><Circle className="lucide-inline scale-75" fill="currentColor" strokeWidth={0} aria-label={i18nT('pages.channelPage.state_working')} /></Badge>}

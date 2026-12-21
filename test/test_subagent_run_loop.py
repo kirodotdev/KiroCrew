@@ -1308,6 +1308,93 @@ class TestIdentityTrustedChildParentPolicyAuto:
         provider.reject_tool.assert_awaited_once_with(7001)
 
 
+class TestANestedSubAgentAnswersToItsChatsYolo:
+    """With ``trust`` denied, a chat's own YOLO keeps the inherited ``"auto"`` for every
+    run under that chat: a sub-agent of a sub-agent answers to the lineage's root chat,
+    not to its immediate parent (which holds no grant). A root with no YOLO of its own
+    (a cron- or teammate-started chain) gains nothing."""
+
+    CHAT = "dashboard:default"
+
+    def _run(self, monkeypatch: pytest.MonkeyPatch, root: str):
+        from kiro_crew import approval_mode_policy
+        from kiro_crew.dashboard import chat_yolo
+        from kiro_crew.subagent import SubagentInfo
+
+        monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: False)
+        monkeypatch.setattr(chat_yolo, "live", lambda s: s == self.CHAT)
+        event = TestIdentityTrustedChildParentPolicyAuto._child_mcp_event()
+        manager, info, provider = TestIdentityTrustedChildParentPolicyAuto()._manager_and_stream(
+            event
+        )
+
+        def _store(key: str, *, yolo_session: str = "") -> str:
+            # The store as session_allocation masks it: the first sub-agent's session
+            # holds the "auto" it inherited; only a live grant keeps it.
+            stored = "auto" if key == "subagent:parent01" else ""
+            keep = approval_mode_policy.stored_auto_permitted(key) or (
+                bool(yolo_session) and approval_mode_policy.stored_auto_permitted(yolo_session)
+            )
+            return stored if keep else ""
+
+        manager._sessions.get_approval_policy = MagicMock(side_effect=_store)
+        manager._sessions.approval_revocation = MagicMock(return_value=0)
+        parent = SubagentInfo(
+            execution_context=execution_for_store(""),
+            id="parent01",
+            task="t",
+            parent_session_key=root,
+        )
+        parent._approval_lineage = ((root, 0),)
+        manager._agents["parent01"] = parent
+        info.parent_session_key = "subagent:parent01"
+        return manager, info, provider
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("root", "approved"), [(CHAT, True), ("cron:nightly", False)])
+    async def test_a_depth_two_sub_agent_takes_the_root_chats_yolo(
+        self, monkeypatch: pytest.MonkeyPatch, root: str, approved: bool
+    ) -> None:
+        manager, info, provider = self._run(monkeypatch, root)
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.subagent.update_state"),
+            patch("kiro_crew.subagent.create_agent_folder", MagicMock(), create=True),
+        ):
+            await manager._run_inner(info, "subagent:idmcp01")
+        if approved:
+            provider.approve_tool.assert_awaited_once_with(7001)
+            assert info._approval_lineage == ((root, 0), ("subagent:parent01", 0))
+        else:
+            provider.approve_tool.assert_not_awaited()
+            provider.reject_tool.assert_awaited_once_with(7001)
+
+    def test_the_store_keeps_a_sub_agents_auto_for_its_root_chats_yolo_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import SimpleNamespace
+
+        from kiro_crew import approval_mode_policy
+        from kiro_crew.dashboard import chat_yolo
+        from kiro_crew.session_allocation import SessionAllocationService
+        from kiro_crew.subagent_manager.turn_session import yolo_session_of
+
+        monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: False)
+        monkeypatch.setattr(chat_yolo, "live", lambda s: s == self.CHAT)
+        store = SimpleNamespace(
+            _owner=SimpleNamespace(_fold_key=lambda k: k),
+            _sessions={"subagent:b": SimpleNamespace(approval_policy="auto")},
+        )
+        read = SessionAllocationService.get_approval_policy
+        chain = ((self.CHAT, 0), ("subagent:a", 0))
+        assert read(store, "subagent:b", yolo_session=yolo_session_of(chain, "")) == "auto"
+        assert read(store, "subagent:b") == ""
+        # A root that is itself a sub-agent cannot be resolved: nothing keeps it.
+        assert yolo_session_of((("subagent:a", 0),), self.CHAT) == ""
+        assert read(store, "subagent:b", yolo_session="cron:nightly") == ""
+
+
 class TestIdentityTrustedChildHookIdentityGrant:
     """A low-fidelity child MCP event with a VERIFIED canonical identity honors
     a hook auto-approve that was decided by that identity

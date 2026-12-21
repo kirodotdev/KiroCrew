@@ -1306,14 +1306,11 @@ class _PumpMixin(ManagerComponent):
 
         try:
             try:
-                from kiro_crew.security import (
-                    redact_credentials,
-                    redact_exfiltration_urls,
+                from kiro_crew.subagent_manager.admission.spawn_preview import (
+                    spawn_approval_reason,
                 )
 
-                task_safe, _ = redact_exfiltration_urls(info.task)
-                task_safe, _ = redact_credentials(task_safe)
-                task_preview: str = task_safe[:80]
+                spawn_reason = spawn_approval_reason(info.task)
                 # Mark the pre-execution spawn gate as a human-wait so the reaper
                 # does not misreport it. This is the SAME lifecycle the mid-run TOOL
                 # approvals use in run.py: set before the await, cleared in a
@@ -1340,7 +1337,7 @@ class _PumpMixin(ManagerComponent):
                 # Before the await, so a fold read while the prompt is still open
                 # shows it as pending -- which is the whole point of recording it.
                 _log_origin = self._record_crew_log_spawn_approval_requested(
-                    info, approval_id=request_id, reason=f"spawn_run({task_preview})"
+                    info, approval_id=request_id, reason=spawn_reason
                 )
                 # Its span, under the parent's spawn tool span (tracing/steps.py).
                 _trace_approval = trace_steps.approval_opened(
@@ -1351,7 +1348,7 @@ class _PumpMixin(ManagerComponent):
 
                 from kiro_crew import mate_held_rules
 
-                prompt = guards.with_hold_sentence(f"spawn_run({task_preview})", held)
+                prompt = guards.with_hold_sentence(spawn_reason, held)
                 try:
                     # The prompt alone is marked held, never the run it starts.
                     with mate_held_rules.held_call(list(held)) if held else nullcontext():

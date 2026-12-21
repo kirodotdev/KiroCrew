@@ -471,6 +471,34 @@ class TestProcessArgvMatchesExact:
         assert result is False
 
 
+class TestWindowsCommandLineProbeEnvironment:
+    def test_the_probe_starts_windows_powershell_without_the_gateway_s_module_path(
+        self, monkeypatch
+    ):
+        """A gateway started from a PowerShell 7 window holds 7's ``PSModulePath``.
+        The probe's Windows PowerShell 5.1 gets the rest of the gateway environment
+        without it, so 5.1 builds its own module path."""
+        monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
+        monkeypatch.setenv("KC_PROBE_KEPT", "kept")
+        seen: dict[str, object] = {}
+
+        def _check_output(argv, **kwargs):
+            seen.update(kwargs)
+            return " ".join(str(ord(c)) for c in "python.exe -m kiro_crew")
+
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(pc.sys, "platform", "win32")
+        monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: r"C:\ps.exe")
+        monkeypatch.setattr(pc.subprocess, "check_output", _check_output)
+
+        assert pc.process_command_line(UNALLOCATABLE_PID) == "python.exe -m kiro_crew"
+        assert "env" in seen, "the probe inherited the gateway environment"
+        env = seen["env"]
+        assert isinstance(env, dict)
+        assert [key for key in env if key.upper() == "PSMODULEPATH"] == []
+        assert env["KC_PROBE_KEPT"] == "kept"
+
+
 class TestProcessStartTime:
     """The identity source every PID-reuse guard compares before signalling.
 

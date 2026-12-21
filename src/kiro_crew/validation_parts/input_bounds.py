@@ -321,12 +321,13 @@ _MODEL_NAME_RE = re.compile(
     rf"|(?=.{{1,{_QUALIFIED_MODEL_MAX_CHARS}}}\Z)"
     rf"(?:{QUALIFIED_MODEL_PATTERN}|{BEDROCK_MODEL_ARN_PATTERN}))\Z"
 )
-#: The shape ``_MODEL_NAME_RE`` admits, in words, for a CLI refusal. The
-#: refusal names the shape and never echoes the rejected value.
+#: The shape ``_MODEL_NAME_RE`` admits, in words, and where the names are listed,
+#: for a CLI or tool refusal. The refusal never echoes the rejected value.
 MODEL_NAME_HINT = (
     "expected a model id of letters, digits, '.', '_' and '-' that starts with a "
     "letter or digit (optionally with one [qualifier]), a provider/model id or a "
-    f"Bedrock model ARN of at most {_QUALIFIED_MODEL_MAX_CHARS} characters, or 'auto'"
+    f"Bedrock model ARN of at most {_QUALIFIED_MODEL_MAX_CHARS} characters, or 'auto'; "
+    "`kirocrew models` lists the available names"
 )
 
 # Content-bound theme-persona consent hash: sha256 rendered as EXACTLY 64

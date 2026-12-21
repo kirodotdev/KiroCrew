@@ -115,7 +115,9 @@ async def _persist_partial_reply(turn, reason: str = "") -> None:
     #
     # A run the live stream held at the turn's last display boundary is
     # settled first: back on its row, or into this text when it is part of it.
-    rows_changed = _drop_wire_tail(turn)
+    rows_changed = _drop_wire_tail(
+        turn, keep_for_stream=bool(turn.assistant_text) and not turn._reply_flushed
+    )
     if turn.assistant_text and not turn._reply_flushed:
         slot.purge_chunks()
         # Same glued-marker repair and whole-text redaction as
@@ -413,6 +415,10 @@ def _emit_wire(turn, wire: str) -> None:
     row = slot.append("chunk", wire, "chunk")
     row["seq"] = turn.chunk_seq
     row["gen"] = chunk_generation()
+    # Imported here: this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.note_text(state, slot.key, wire)
     state.broadcast_ws(
         "chat_chunk",
         {"slot": slot.key, "content": wire, "seq": turn.chunk_seq, "gen": chunk_generation()},
@@ -543,18 +549,26 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
     _reset_segment_text(turn)
 
 
-def _drop_wire_tail(turn) -> bool:
-    """Discard what _wsred withholds without streaming it, settling a run it
+def _drop_wire_tail(turn, *, keep_for_stream: bool = False) -> bool:
+    """Discard what _wsred withholds without broadcasting it, settling a run it
     holds for a boundary first. Call it BEFORE the segment it drops is
     cleared, so a run that belongs to that segment is dropped with it.
+
+    ``keep_for_stream`` gives the redacted remainder only to the Crew API stream
+    when the segment is kept. Settling already feeds any run given back to its row.
 
     True when it settled such a run: back on its row, which changes a row
     already in the window, or into the current segment's text."""
     _wsred = turn._wsred
     settled = bool(turn._held_runs)
-    if settled:
+    if settled or keep_for_stream:
         continued = _held_continued(turn)
-        _settle_held(turn, _wsred.flush(), continued=continued)
+        wire = _settle_held(turn, _wsred.flush(), continued=continued)
+        if keep_for_stream:
+            # Imported here: this function runs on chat_runner's globals.
+            from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+            _live_stream.note_text(turn.state, turn.slot.key, wire)
     _wsred.reset()
     return settled
 
@@ -608,9 +622,10 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
     # streaming message at the steer boundary, opening a phantom streaming
     # bubble below the steer card. No text is lost — assistant_text
     # accumulates the full segment independently of the wire buffer, and
-    # _flush_segment persists (and re-redacts) that full text. A run held at
+    # _flush_segment persists (and re-redacts) the full text. A run held at
     # an earlier tool call is settled into its row or into this segment.
-    _drop_wire_tail(turn)
+    # The Crew API stream has no turn-end refresh, so it alone gets the tail.
+    _drop_wire_tail(turn, keep_for_stream=True)
     if turn.assistant_text.strip():
         # The persisted row may hold text the redactor never broadcast (a
         # fully withheld first chunk). It is published quietly, so it is
@@ -762,6 +777,11 @@ def _turn_reply_segments(turn: "_ChatTurn") -> list[str]:
 
     The row ids and why they come from the snapshot: :func:`_turn_full_reply_text`.
     """
+    return [_mirror_row_text(p) for _, p in _turn_reply_rows(turn) if p]
+
+
+def _turn_reply_rows(turn: "_ChatTurn") -> list[tuple[str | None, str]]:
+    """``(row id, text as written)`` for each of THIS turn's reply rows, in window order."""
     slot = turn.slot
     snapshot = turn._reply_mids_snapshot
     mids = snapshot if isinstance(snapshot, list) else getattr(slot, "_turn_reply_mids", None)
@@ -771,12 +791,42 @@ def _turn_reply_segments(turn: "_ChatTurn") -> list[str]:
     # A saved row names the session's stored copy of each picture. The mirror may
     # send a picture only from where the agent works, so it reads the paths the
     # agent wrote; its gates then judge those.
-    parts = [
-        text_as_written(row_mid(row), row.get("content", ""))
+    return [
+        (row_mid(row), text_as_written(row_mid(row), row.get("content", "")))
         for row in slot.messages
         if row_mid(row) in wanted and row.get("role") == "assistant"
     ]
-    return [_mirror_row_text(p) for p in parts if p]
+
+
+def _turn_transcript_entries(turn: "_ChatTurn") -> list[dict]:
+    """THIS turn's reply text and its own tool calls, in order and as written.
+
+    What a Stop hook reads as ``turn_transcript`` before its redaction. The rows
+    between two calls are one ``text`` entry, joined as :func:`_turn_full_reply_text`
+    joins them; a call comes after the last reply row saved when it finished
+    (``turn._stop_hook_calls``), and an ``omitted`` entry after the kept calls
+    counts the calls past the list's bound. A turn that names no row has
+    ``turn.assistant_text`` as its text, as there.
+    """
+    rows = _turn_reply_rows(turn)
+    ids = [mid for mid, _ in rows]
+    entries: list[dict] = []
+
+    def add_text(texts: list[str]) -> None:
+        joined = "\n\n".join(t for t in (_mirror_row_text(p) for p in texts if p) if t)
+        if joined:
+            entries.append({"type": "text", "text": joined})
+
+    start = 0
+    for before, call in turn._stop_hook_calls:
+        end = max(start, ids.index(before) + 1 if before in ids else 0)
+        add_text([p for _, p in rows[start:end]])
+        start = end
+        entries.append(dict(call))
+    if turn._stop_hook_calls_left_out:
+        entries.append({"type": "omitted", "tool_calls": turn._stop_hook_calls_left_out})
+    add_text([p for _, p in rows[start:]] if rows else [turn.assistant_text])
+    return entries
 
 
 def _mirror_row_text(text: str) -> str:

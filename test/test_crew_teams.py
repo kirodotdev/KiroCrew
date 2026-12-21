@@ -9,7 +9,9 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
+import stat
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -63,6 +65,31 @@ class TestTeamsStore:
             teams.create_team("Docs\ud800", [], known=lambda: KNOWN)
         # A refused write leaves no file behind.
         assert teams.read_teams() == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+    def test_document_is_owner_only_when_the_home_is_a_symlink(self, tmp_path, monkeypatch):
+        """``teams_path()`` resolves the home, so under a linked home it misses
+        the lexical owner-only check; the store still writes ``0600``."""
+        from kiro_crew.config import paths
+
+        real = tmp_path / "real"
+        real.mkdir()
+        link = tmp_path / "link"
+        link.symlink_to(real, target_is_directory=True)
+        # The default home is the unresolved ``$HOME/.kiro/crew``; an override is
+        # resolved on read, so only the default path reaches the lexical miss.
+        monkeypatch.delenv("KIROCREW_HOME", raising=False)
+        monkeypatch.setenv("HOME", str(link))
+        monkeypatch.setattr(paths, "_resolved_home", None)
+        monkeypatch.setattr(paths, "_config_dir_memo", None)
+        previous = os.umask(0o022)
+        try:
+            teams.write_teams([])
+        finally:
+            os.umask(previous)
+        path = teams.teams_path()
+        assert path.is_relative_to(real)
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
     def test_format_characters_and_no_break_space_are_names(self):
         """A ZWJ emoji sequence and a pasted no-break space are legitimate in a

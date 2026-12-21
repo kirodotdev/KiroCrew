@@ -4,9 +4,11 @@ deploy-backend.sh uploads the Lambda code zip to ``_backends/<slug>/`` in the
 base stack's bucket, the same bucket the shared CloudFront distribution serves
 under ``/<slug>/``. The base-stack bucket policy denies CloudFront that prefix,
 and deploy-backend.sh uploads only when the live bucket policy carries that deny.
+An app's ``api/`` folder is its backend, so deploy-app.sh never publishes it as
+static content, even when the app folder itself is the static root.
 
-The script tests run the real deploy-backend.sh with a recording ``aws`` stub on
-PATH, so the gate is checked on the path an operator runs.
+The script tests run the real deploy scripts with a recording ``aws`` stub on
+PATH, so each gate is checked on the path an operator runs.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ SKILL = (
 TEMPLATE = SKILL / "templates" / "base-stack.yaml"
 DEPLOY_BACKEND = SKILL / "scripts" / "deploy-backend.sh"
 DEPLOY_SITE = SKILL / "scripts" / "deploy.sh"
+DEPLOY_APP = SKILL / "scripts" / "deploy-app.sh"
 
 BUCKET = "kirocrew-deploy-123456789012-us-west-2"
 BUCKET_ARN = f"arn:aws:s3:::{BUCKET}"
@@ -124,6 +127,8 @@ if cmd == ["cloudformation", "describe-stacks"] and "kirocrew-deploy-base" in ar
         {"OutputKey": "DistributionId", "OutputValue": "EDIST"},
         {"OutputKey": "DistributionDomainName", "OutputValue": "d111.cloudfront.net"},
     ]))
+elif cmd == ["cloudformation", "describe-stacks"] and "kirocrew-deploy-reaper" in args:
+    print("[]")
 elif cmd == ["sts", "get-caller-identity"]:
     print("123456789012")
 elif cmd == ["iam", "get-policy"]:
@@ -134,7 +139,16 @@ elif cmd == ["s3api", "get-bucket-policy"]:
         sys.stderr.write("NoSuchBucketPolicy\n")
         sys.exit(254)
     print(open(path).read())
-elif cmd == ["s3", "cp"] or cmd == ["s3", "sync"]:
+elif cmd == ["s3", "sync"]:
+    src = args[2]
+    files = sorted(
+        os.path.relpath(os.path.join(d, f), src).replace(os.sep, "/")
+        for d, _, names in os.walk(src)
+        for f in names
+    )
+    with open(os.environ["AWS_STUB_LOG"] + ".synced", "a") as fh:
+        fh.write(json.dumps(files) + "\n")
+elif cmd == ["s3", "cp"]:
     pass
 elif cmd == ["cloudformation", "deploy"] and os.environ.get("AWS_STUB_STACK_DEPLOY_OK"):
     pass
@@ -226,23 +240,29 @@ def test_deploy_backend_refuses_when_the_policy_cannot_be_read(tmp_path):
     assert _uploads(calls) == []
 
 
-def _run_deploy_site(tmp_path: Path, *, wait_fails: bool = False) -> subprocess.CompletedProcess:
+def _write_tree(root: Path, files: dict[str, str]) -> Path:
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+def _run_script(
+    tmp_path: Path, script: Path, app: Path, *args: str, wait_fails: bool = False
+) -> subprocess.CompletedProcess:
     env = _stub_env(tmp_path)
     env["AWS_STUB_STACK_DEPLOY_OK"] = "1"
     if wait_fails:
         env["AWS_STUB_WAIT_FAILS"] = "1"
-    site = tmp_path / "public"
-    site.mkdir()
-    (site / "index.html").write_text("<p>hello</p>\n", encoding="utf-8")
     return subprocess.run(
         [
             shutil.which("bash") or "bash",
-            str(DEPLOY_SITE),
-            str(site),
+            str(script),
+            str(app),
             "--slug",
             "my-app",
-            "--ttl",
-            "0",
+            *args,
             "--region",
             "us-west-2",
         ],
@@ -255,20 +275,30 @@ def _run_deploy_site(tmp_path: Path, *, wait_fails: bool = False) -> subprocess.
     )
 
 
+def _run_deploy_site(tmp_path: Path, *, wait_fails: bool = False) -> subprocess.CompletedProcess:
+    site = _write_tree(tmp_path / "public", {"index.html": "<p>hello</p>\n"})
+    return _run_script(tmp_path, DEPLOY_SITE, site, "--ttl", "0", wait_fails=wait_fails)
+
+
+def _synced_files(tmp_path: Path) -> list[list[str]]:
+    log = tmp_path / "aws.log.synced"
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
 def test_deploy_site_purges_cached_code_archives_after_applying_the_template(tmp_path):
     result = _run_deploy_site(tmp_path)
     assert result.returncode == 0, result.stderr
     assert "deployed: https://d111.cloudfront.net/my-app/" in result.stdout
     calls = _logged_calls(tmp_path)
     heads = [c[:2] for c in calls]
-    purge = [
-        i
-        for i, c in enumerate(calls)
-        if c[:2] == ["cloudfront", "create-invalidation"] and "/_backends/*" in c
+    invalidations = [
+        i for i, c in enumerate(calls) if c[:2] == ["cloudfront", "create-invalidation"]
     ]
-    assert len(purge) == 1, calls
-    assert "/_reaper/*" in calls[purge[0]]
-    assert purge[0] > heads.index(["cloudformation", "deploy"])
+    assert [calls[i][4:] for i in invalidations] == [
+        ["--paths", "/*", "--query", "Invalidation.Id", "--output", "text"],
+        ["--paths", "/my-app/*"],
+    ], calls
+    assert invalidations[0] > heads.index(["cloudformation", "deploy"])
     waits = [c for c in calls if c[:2] == ["cloudfront", "wait"]]
     assert waits == [
         [
@@ -287,3 +317,35 @@ def test_deploy_site_does_not_report_success_before_the_purge_completes(tmp_path
     result = _run_deploy_site(tmp_path, wait_fails=True)
     assert result.returncode != 0
     assert "deployed:" not in result.stdout
+
+
+_HANDLER = "def handler(event, context):\n    return {}\n"
+
+
+def test_deploy_app_without_public_keeps_api_out_of_the_static_site(tmp_path):
+    app = _write_tree(tmp_path / "app", {"index.html": "<p>hello</p>\n", "api/index.py": _HANDLER})
+    # deploy-backend.sh then stops at its bucket-policy read: this covers the static step.
+    result = _run_script(tmp_path, DEPLOY_APP, app)
+    assert "deployed: https://d111.cloudfront.net/my-app/" in result.stdout, result.stderr
+    assert _synced_files(tmp_path) == [["index.html"]]
+    (sync,) = [c for c in _logged_calls(tmp_path) if c[:2] == ["s3", "sync"]]
+    # --delete removes every key under the slug that the upload lacks, unless an
+    # --exclude covers it: so the api/ copy an earlier deploy left goes too.
+    assert sync[3] == f"s3://{BUCKET}/my-app/" and "--delete" in sync
+    excludes = [sync[i + 1] for i, arg in enumerate(sync) if arg == "--exclude"]
+    assert not [e for e in excludes if fnmatch.fnmatchcase("api/index.py", e)]
+
+
+@pytest.mark.parametrize("script", ["deploy-app.sh", "deploy.sh"])
+def test_a_static_api_folder_is_still_published(tmp_path, script):
+    site = {"index.html": "<p>hello</p>\n", "api/data.json": "{}\n"}
+    if script == "deploy-app.sh":
+        files = {f"public/{rel}": text for rel, text in site.items()}
+        app = _write_tree(tmp_path / "app", {**files, "api/index.py": _HANDLER})
+        result = _run_script(tmp_path, DEPLOY_APP, app)
+    else:
+        result = _run_script(
+            tmp_path, DEPLOY_SITE, _write_tree(tmp_path / "site", site), "--ttl", "0"
+        )
+    assert "deployed: https://d111.cloudfront.net/my-app/" in result.stdout, result.stderr
+    assert _synced_files(tmp_path) == [["api/data.json", "index.html"]]

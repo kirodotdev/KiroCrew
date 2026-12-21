@@ -12,8 +12,12 @@ standing row each time. ``memory.member_lesson_dedup`` picks the mode:
      steps 1-2) is not written; the stored row is left as it is.
   2. When the embedding backfill gives a lesson this consolidation wrote its vector,
      and no dashboard turn's injection receipt names that lesson yet, a stored
-     vector match (step 3) retires the NEW row with a saved revision. The stored
-     row is untouched.
+     vector match (step 3) retires the NEW row with a saved revision, but only when
+     the leader of the matched group comes first in leader order (a lesson a person
+     taught, or one updated after the new row). A match with an older
+     inferred lesson keeps both: the new row may correct it (a reversed rule, a
+     changed number), and the rule block's fold already shows the newer one. The
+     stored row is untouched.
 
 Any other stored value, a retired ``shadow`` included, reads as the default.
 
@@ -64,6 +68,7 @@ from kiro_crew import jsonl_util
 from kiro_crew import memory_kind_routing as _kind_log
 from kiro_crew.config.memory_sections import member_lesson_dedup_mode_from
 from kiro_crew.lesson_validation import LESSON_APPLIES_ON_TOPIC, authored_lesson_applies
+from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.memory_item_identity import (
     SAME_ITEM_COSINE,
     TIER_FINDINGS,
@@ -138,10 +143,10 @@ def automatic_writes_off() -> bool:
 
 
 def _decode(value_json: object) -> object:
-    try:
-        return json.loads(value_json) if isinstance(value_json, str) else None
-    except ValueError:
+    if not isinstance(value_json, str):
         return None
+    value = decode_lesson_value(value_json)
+    return None if value is UNREADABLE else value
 
 
 def lesson_item(
@@ -290,7 +295,9 @@ def record_in_transaction(
 ) -> bool:
     """Write *log* inside the caller's open transaction, under its own savepoint.
 
-    Never raises: a log that cannot be written leaves the caller's writes as they were.
+    A log that cannot be written leaves the caller's writes as they were and answers
+    False. It raises in one case: SQLite has ended the transaction itself (a full
+    disk, an I/O error), and the caller's writes went with it.
     """
     if not log.loggable:
         return False
@@ -299,11 +306,14 @@ def record_in_transaction(
     try:
         _bump_counts(db, log, instant)
     except Exception:
+        if not db.in_transaction:
+            raise
         db.execute("ROLLBACK TO memory_dedup_log")
         logger.warning("Could not record the lesson dedup log", exc_info=True)
         return False
     finally:
-        db.execute("RELEASE memory_dedup_log")
+        if db.in_transaction:
+            db.execute("RELEASE memory_dedup_log")
     return True
 
 
@@ -353,8 +363,10 @@ def remember_pending_in_transaction(
 ) -> None:
     """Add new lesson *keys* to the pending list, inside the caller's transaction.
 
-    Under its own savepoint and never raises: a lost entry only means that row
-    is not checked by the vector step, which is today's behavior.
+    Under its own savepoint: a lost entry only means that row is not checked by
+    the vector step, which is today's behavior. It raises in one case: SQLite has
+    ended the transaction itself (a full disk, an I/O error), and the caller's
+    writes went with it.
     """
     if not keys:
         return
@@ -370,10 +382,13 @@ def remember_pending_in_transaction(
         pending += [{"key": k, "at": stamp} for k in keys if k not in known]
         _kind_log._upsert(db, PENDING_KEY, json.dumps(pending[-PENDING_CAP:]), stamp)
     except Exception:
+        if not db.in_transaction:
+            raise
         db.execute("ROLLBACK TO memory_dedup_pending")
         logger.warning("Could not queue new private lessons for the copy check", exc_info=True)
     finally:
-        db.execute("RELEASE memory_dedup_pending")
+        if db.in_transaction:
+            db.execute("RELEASE memory_dedup_pending")
 
 
 def _served_keys(store_name: str, keys: set[str], since: datetime) -> set[str] | None:
@@ -505,6 +520,7 @@ def _resolve_pending(store: "VectorMemoryStore", now: datetime) -> int:
             space = (signature, store._space_generation) if signature is not None else None
             rows = _live_lessons(store)
             stored = {row["key"]: row for row in rows}
+            order = {row["key"]: index for index, row in enumerate(rows)}
             items = {
                 row["key"]: lesson_item(
                     row["key"],
@@ -526,7 +542,9 @@ def _resolve_pending(store: "VectorMemoryStore", now: datetime) -> int:
             # textual copy of the leader stands in for it, so an older member
             # that matches the new row but not that row is never compared with it.
             # Each new row, oldest first, then joins a group or starts one for
-            # the new rows after it.
+            # the new rows after it. A match retires the new row only when the
+            # group's leader comes before it in leader order, the order the rule
+            # block's fold visits rows in.
             pool = [i for k, i in items.items() if i is not None and k not in by_key]
             groups = [[leader, *folded] for leader, folded in leader_fold(pool)]
 
@@ -576,6 +594,12 @@ def _resolve_pending(store: "VectorMemoryStore", now: datetime) -> int:
                     continue
                 leader = leader_of(item, candidates_before(created(item)))
                 if leader is None:
+                    groups.append([item])
+                    continue
+                head = next(group[0] for group in groups if any(m is leader for m in group))
+                if order[head.key] > order[key]:
+                    # An older inferred lesson: the new row may correct it.
+                    log.count("kept_newer")
                     groups.append([item])
                     continue
                 if adds_clause(

@@ -1,0 +1,2 @@
++2
+`denied_rules._redos_prone.read_quantifier` reads a brace whose body holds a non-ASCII character as literal text, as `re` does, instead of handing a Unicode digit to `int()`: one guard line and its return.

@@ -28,6 +28,7 @@ from external_registry_helpers import cache_dir_fixture  # noqa: F401
 
 from kiro_crew.apps.registry import (
     _EXTERNAL_REGISTRY_CACHE_TTL,
+    _clone_failure_path,
     _clone_sandbox_mode,
     _external_registry_cache_identity,
     _external_registry_cache_path,
@@ -41,6 +42,7 @@ from kiro_crew.apps.registry import (
     _read_external_registry_cache,
     _read_manifest_negative_cache,
     _safe_cache_stem,
+    _write_clone_failure,
     _write_external_registry_cache,
     _write_manifest_negative_cache,
     get_registry_app,
@@ -1153,6 +1155,54 @@ class TestRefreshRegistries:
         assert result["refreshed"] == ["acme"]
         assert _read_manifest_negative_cache(prior_row) is False
         assert _read_manifest_negative_cache(fresh_row) is False
+
+    @pytest.mark.asyncio
+    async def test_success_removes_clone_failure_records(self, cache_dir, monkeypatch):
+        # Sync retries a row whose last owner-tier clone failed: the record goes for
+        # the prior index's coordinates, the fresh index's and a row the new index
+        # dropped, whatever its body, and a registry not refreshed keeps its own.
+        regs = []
+        for name in ("acme", "other"):
+            reg = MagicMock()
+            reg.name = name
+            reg.repo = f"https://github.com/{name}/apps"
+            reg.branch = "main"
+            regs.append(reg)
+        git_url = "https://github.com/acme/cool-app"
+        prior_row = {"name": "cool-app", "repo": "R", "branch": "main", "gitUrl": git_url}
+        fresh_row = {**prior_row, "branch": "dev"}
+        dropped_row = {"name": "gone-app", "repo": "G", "branch": "main"}
+        other_row = {"name": "other-app", "repo": "O", "branch": "main"}
+        index = {regs[0].repo: [fresh_row], regs[1].repo: [other_row]}
+        _write_external_registry_cache(
+            _external_registry_cache_identity(regs[0]), [prior_row, dropped_row]
+        )
+        _write_external_registry_cache(_external_registry_cache_identity(regs[1]), [other_row])
+        _write_clone_failure(prior_row, "clone failed")
+        _write_clone_failure(other_row, "clone failed")
+        _clone_failure_path(fresh_row).write_text("", encoding="utf-8")
+        _clone_failure_path(dropped_row).write_text("not json", encoding="utf-8")
+        acme_records = [_clone_failure_path(row) for row in (prior_row, fresh_row, dropped_row)]
+
+        mock_config = MagicMock()
+        mock_config.registries = regs
+        monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda: mock_config)
+        monkeypatch.setattr(
+            "kiro_crew.apps.registry._fetch_external_registry_index",
+            AsyncMock(side_effect=lambda repo, branch: [dict(row) for row in index[repo]]),
+        )
+        monkeypatch.setattr("kiro_crew.apps.registry.list_registry", AsyncMock(return_value=[]))
+
+        result = await refresh_registries(repo=regs[0].repo)
+
+        assert result["refreshed"] == ["acme"]
+        assert not any(record.exists() for record in acme_records)
+        assert _clone_failure_path(other_row).is_file()
+
+        result = await refresh_registries()
+
+        assert result["refreshed"] == ["acme", "other"]
+        assert not _clone_failure_path(other_row).exists()
 
     @pytest.mark.asyncio
     async def test_fetch_failure_preserves_stale_and_reports_failed(self, cache_dir, monkeypatch):

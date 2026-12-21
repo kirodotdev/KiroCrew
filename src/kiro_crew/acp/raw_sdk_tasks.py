@@ -100,6 +100,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
     JsonRpcMessage,
 )
+from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_RAW_SDK_TASKS
 
 if TYPE_CHECKING:
@@ -205,6 +206,9 @@ class TaskRecord:
     ended: str = ""
     notified: bool = False
     workflow: cards.WorkflowRun | None = None
+    #: This run reached the background-task record (``_publish``); its first
+    #: publication opens a new run there, whichever frame it came from.
+    published: bool = False
 
 
 @dataclass
@@ -228,6 +232,9 @@ class RawSdkState:
     #: :data:`MAX_TRACKED_TASKS`, since the last drain said them.
     dropped: int = 0
     untracked: int = 0
+    #: The session whose shells this state put in the background-task record
+    #: (``_publish``), so they end under it even after the client's id moved on.
+    record_session: str = ""
 
 
 def session_meta_filter(backend: str) -> list[dict[str, str]] | None:
@@ -260,8 +267,74 @@ def take(client: AcpClient, msg: JsonRpcMessage) -> bool:
     own = bool(client._session_id) and params.get("sessionId") == client._session_id
     message = sdk_message(params) if own else None
     if message is not None:
+        # A frame of an earlier run of the task is read as nothing (``_late``), so
+        # it must not reach the background-task record either.
+        task_id = _task_id(message)
+        late = task_id is not None and _late(client._raw_sdk.tasks.get(task_id), _run_id(message))
         _read(client._raw_sdk, message)
+        if not late:
+            _publish(str(client._session_id), client._raw_sdk, message)
     return True
+
+
+#: The exit code that ends a shell's summary (``... completed (exit code 0)``,
+#: ``... failed with exit code 1``, ``... (exit 1)``); a longer summary gives none.
+_EXIT_TAIL = re.compile(r"\bexit(?: code)? (-?\d{1,6})\)?\.?\s*\Z")
+_SUMMARY_READ_MAX = 4096
+
+#: How a shell task's end reads in the background-task record.
+_RECORD_ENDS = {
+    END_COMPLETED: background_tasks.STATUS_COMPLETED,
+    END_FAILED: background_tasks.STATUS_FAILED,
+    END_STOPPED: background_tasks.STATUS_STOPPED,
+}
+
+
+def _publish(session_id: str, state: RawSdkState, message: dict[str, Any]) -> None:
+    """Put a backgrounded shell task of *session_id* into the background-task record.
+
+    The Claude adapter of ``agent_sdk.background_tasks``: a shell the main thread ran
+    in the background (not housekeeping, not an agent's) is ``launched`` from its
+    start or the patch that moved it, and ends with its ``task_notification``. Claude
+    Code offers a client no cancel, move or output call, so the record offers none.
+    """
+    task_id = _task_id(message)
+    record = state.tasks.get(task_id) if task_id else None
+    if (
+        task_id is None
+        or record is None
+        or record.task_type != TASK_TYPE_SHELL
+        or not record.backgrounded
+        or record.housekeeping
+    ):
+        return
+    fields: dict[str, Any] = {
+        "kind": background_tasks.KIND_SHELL,
+        "description": background_tasks.one_line(
+            record.description, background_tasks.DESCRIPTION_MAX
+        )
+        or None,
+        "tool_call_id": background_tasks.plain_id(message.get("tool_use_id")),
+    }
+    ended = _RECORD_ENDS.get(record.ended) if record.notified else None
+    # A run's first publication opens it in the record, whichever frame carried it:
+    # a resumed run may start in the foreground and move to the background later.
+    fields["resumed"] = not record.published
+    record.published = True
+    if ended is not None:
+        fields["status"] = ended
+        # Only the clause that ends the whole summary: a task name, quoted before it
+        # and maybe longer than the one kept, can hold words such as "exit 7" itself.
+        # One past the bound tells a cut summary: its true end is gone, so no code.
+        summary = _plain(message.get("summary"), _SUMMARY_READ_MAX + 1)
+        cut = len(summary) > _SUMMARY_READ_MAX
+        code = None if cut else _EXIT_TAIL.search(summary)
+        if code is not None:
+            fields["exit_code"] = int(code.group(1))
+    else:
+        fields["status"] = background_tasks.STATUS_LAUNCHED
+    state.record_session = session_id
+    background_tasks.STORE.upsert(session_id, background_tasks.BACKEND_CLAUDE, task_id, **fields)
 
 
 def _read(state: RawSdkState, message: dict[str, Any]) -> None:
@@ -330,6 +403,12 @@ def forget_tasks(client: Any) -> None:
     if not isinstance(lost, RawSdkState):
         return
     client._raw_sdk = RawSdkState(dashboard_turn=lost.dashboard_turn, seen_cards=lost.seen_cards)
+    if lost.record_session:
+        # Its background shells died with it, unreported. Named by the session they
+        # were recorded under: a fresh conversation sets the new id first.
+        background_tasks.STORE.end_running(
+            lost.record_session, background_tasks.STATUS_OUTCOME_UNKNOWN
+        )
     if lost.on_lost is None:
         return
     try:

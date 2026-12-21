@@ -384,7 +384,7 @@ Four paths reach a session from outside it.
 | | MCP App message | Auto-nudge fire | Cron `session="origin"` | Inbound webhook |
 |---|---|---|---|---|
 | Entry | `api_mcp_apps_message` (`dashboard/handlers/mcp_apps.py`) | `AutoNudgeService.fire_now` (`autonudge_service/firing.py`), delivered by `_fire_dashboard_nudge` (`slack/gateway_runtime/nudge_dashboard_fire.py`) | `api_send_message` (`dashboard/handlers/messaging.py`) | `api_hooks_agent` (`dashboard/handlers/hooks.py`), intake in `handlers/hooks_webhook_intake.py`, token and run stores in `webhooks.py`, management routes in `handlers/hooks_webhooks.py` |
-| Which session | The one that rendered the app, from the spool record's `session_key` through `dashboard_slot_key` | The session the loop is bound to. One automation per session | The cron's origin session | A `hook:*` session only. Never an operator's dashboard session |
+| Which session | The one that rendered the app, from the spool record's `session_key` through the open tab showing it (`_displaying_slot`, so a Task Runner result chat and a workflow result tab are found; else `dashboard_slot_key`) | The session the loop is bound to. One automation per session | The cron's origin session | A `hook:*` session only. Never an operator's dashboard session |
 | Busy turn | Queued behind it with a `queued` card (`session_deliver.deliver`, `_deliver_running`). A full queue (`MAX_LIVE_QUEUE_ENTRIES`, 50) refuses the newest with `queue_full` | Declined as `BUSY` and fired again once the turn ends. Only a work-ledger wake is steered into the running turn (`_steer_work_ledger_wake`) | Queued. A full queue evicts the oldest unedited cron notification (`evict_oldest=True`) | Refused, 409 `session_busy` (`_hook_inflight_sessions`) |
 | Stopped kiro-cli | Started. The turn claims its process through `state.sessions.get_or_create` (`_turn_admit`, `dashboard/chat_turn/turn_admission.py`). A slot not loaded is rehydrated from history | Started the same way. The slot is rehydrated if needed | Started the same way. An unreachable slot falls back to the owner's Slack DM | Starts or resumes the `hook:*` session's own process |
 | Framing | `[MCP app message from "<server>/<tool>"]` banner (`APP_MESSAGE_PREFIX`). Text redacted. Banner delimiters inside the body neutralized (`_extract_message_text`). Label bounded and stripped of banner syntax (`_bounded_label`) | `[auto-nudge cycle N]` around the loop's own armed text. No outside content | `[Cron notification from "<label>"]` (`CRON_NOTIFY_PREFIX`). Text and label redacted | The caller's `message` is the turn's text, raw |
@@ -510,7 +510,7 @@ caller with `mcp_core.require_strict_session_key` and acts only on that key.
 |---|---|
 | `disabled` | `mcp_gateway.resource_subscriptions.enabled` is false |
 | `identity` | No strict session key |
-| `no_dashboard_slot` | `dashboard_slot_key` is empty for the caller (§3) |
+| `no_dashboard_slot` | The caller is not a `dashboard:` session with a slot: `dashboard_slot_key` is empty, or the key is a Task Runner result chat (whose close does not yet retire its records), a channel or a cron session (§3) |
 | `server_not_attached` | The session has no live stub for that server, so `describe-session` has nothing to return |
 | `not_subscribable` | The server's `initialize` result does not declare `resources.subscribe` |
 | `session_limit` | The session already has 20 resource subscriptions (§4.6) |

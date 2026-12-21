@@ -60,11 +60,13 @@ def isolated_home(tmp_path, monkeypatch):
     managers — so every layout assertion below saw an empty result on Windows CI
     while passing on POSIX. ``ProgramFiles`` is cleared too, because a Windows
     runner can hold a real nodejs.org install in ``C:\\Program Files\\nodejs``.
+    ``LOCALAPPDATA`` points inside the home: on Windows it holds mise's data dir.
     """
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
     monkeypatch.delenv("HOMEDRIVE", raising=False)
     monkeypatch.delenv("HOMEPATH", raising=False)
     monkeypatch.delenv("ProgramFiles", raising=False)
@@ -613,6 +615,10 @@ def test_windows_roots_are_not_scanned_off_windows(windows_roots, monkeypatch):
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     _fake_windows_node_bin(windows_roots["APPDATA"] / "fnm" / "node-versions" / "v22.1.0" / "installation")
     _fake_windows_node_bin(windows_roots["LOCALAPPDATA"] / "Volta" / "bin")
+    _windows_mise_version(windows_roots["LOCALAPPDATA"] / "mise", "22.1.0")
+    _fake_windows_node_bin(windows_roots["LOCALAPPDATA"] / "mise" / "shims")
+    home = os.path.expanduser("~")
+    assert env_mod.mise_data_dir(home) == os.path.join(home, ".local", "share", "mise")
     assert env_mod.node_bin_dirs() == ()
     assert env_mod.node_all_bin_dirs() == ()
     assert env_mod.find_node_tool("node", "") is None
@@ -625,3 +631,158 @@ def test_windows_root_carrying_a_path_separator_is_dropped(windows_roots, monkey
     entries = env_mod.augmented_path("").split(os.pathsep)
     assert "/evil" not in entries and not any(e.endswith("evil/Volta/bin") for e in entries)
     assert env_mod.node_bin_dirs() == ()
+
+
+def _windows_mise_version(data: Path, version: str) -> Path:
+    """mise on Windows: ``node.exe`` in ``<data>\\installs\\node\\<v>`` itself, no ``bin``."""
+    return _fake_windows_node_bin(data / "installs" / "node" / version)
+
+
+def test_windows_mise_default_root_is_found(windows_roots, nvm_home):
+    """mise's Windows data dir is ``%LOCALAPPDATA%\\mise``: its version folder and
+    its shims are found, by every consumer."""
+    data = windows_roots["LOCALAPPDATA"] / "mise"
+    version = _windows_mise_version(data, "20.0.0")
+    shims = _fake_windows_node_bin(data / "shims")
+    assert env_mod.mise_data_dir(str(nvm_home)) == str(data)
+    dirs = env_mod.node_bin_dirs()
+    assert dirs.index(str(version)) < dirs.index(str(shims))
+    found = env_mod.find_node_tool("node", "")
+    assert found is not None
+    assert Path(found).parent == version
+    assert str(version) in env_mod.node_all_bin_dirs()
+    entries = env_mod.augmented_path("").split(os.pathsep)
+    assert entries.index(str(shims)) < entries.index(str(version))
+
+
+@pytest.mark.parametrize("var", ["MISE_DATA_DIR", "XDG_DATA_HOME"])
+def test_windows_mise_data_dir_variables_still_win(
+    windows_roots, nvm_home, tmp_path, monkeypatch, var
+):
+    """``MISE_DATA_DIR``, then ``XDG_DATA_HOME``, outrank both Windows defaults,
+    ``%LOCALAPPDATA%\\mise`` and the older ``~\\.local\\share\\mise``."""
+    monkeypatch.setenv(var, str(tmp_path / "moved"))
+    data = tmp_path / "moved" if var == "MISE_DATA_DIR" else tmp_path / "moved" / "mise"
+    moved = _windows_mise_version(data, "22.1.0")
+    default = _windows_mise_version(windows_roots["LOCALAPPDATA"] / "mise", "20.0.0")
+    older = _windows_mise_version(nvm_home / ".local" / "share" / "mise", "21.0.0")
+    dirs = env_mod.node_bin_dirs()
+    assert str(moved) in dirs
+    assert str(default) not in dirs
+    assert str(older) not in dirs
+
+
+def test_windows_mise_alias_and_empty_version_folders(windows_roots):
+    """An alias folder ranks below the real version, and a folder with no
+    ``node.exe`` is skipped by the build tier but kept for discovery."""
+    data = windows_roots["LOCALAPPDATA"] / "mise"
+    real = _windows_mise_version(data, "22.1.0")
+    alias = _windows_mise_version(data, "lts")
+    empty = data / "installs" / "node" / "24.0.0"
+    empty.mkdir()
+    assert [d for d in env_mod.node_bin_dirs() if str(data) in d] == [str(real)]
+    discovery = env_mod.node_all_bin_dirs()
+    assert discovery.index(str(empty)) < discovery.index(str(real)) < discovery.index(str(alias))
+
+
+def test_windows_mise_falls_back_to_the_profile_folder(windows_roots, nvm_home, monkeypatch):
+    """With ``LOCALAPPDATA`` unset, mise's data dir is ``<profile>\\AppData\\Local\\mise``."""
+    monkeypatch.delenv("LOCALAPPDATA")
+    d = _windows_mise_version(nvm_home / "AppData" / "Local" / "mise", "22.1.0")
+    assert str(d) in env_mod.node_bin_dirs()
+
+
+def test_windows_mise_ranks_as_on_posix_beside_the_other_managers(windows_roots):
+    """mise's version folder leads fnm's and nvm's, and its shims lead Volta's
+    dirs, as mise leads them on POSIX; their own order is unchanged."""
+    local, roaming = windows_roots["LOCALAPPDATA"], windows_roots["APPDATA"]
+    mise = _windows_mise_version(local / "mise", "22.1.0")
+    shims = _fake_windows_node_bin(local / "mise" / "shims")
+    fnm = _fake_windows_node_bin(roaming / "fnm" / "node-versions" / "v22.1.0" / "installation")
+    nvm = _fake_windows_node_bin(roaming / "nvm" / "v22.1.0")
+    volta = _fake_windows_node_bin(local / "Volta" / "bin")
+    order = [str(d) for d in (mise, fnm, nvm, shims, volta)]
+    assert [d for d in env_mod.node_bin_dirs() if d in order] == order
+
+
+def test_windows_mise_follows_a_pinned_home(windows_roots, tmp_path):
+    """A pinned *home* reads that home's ``AppData\\Local``, as the other Windows
+    roots do, never this process's ``LOCALAPPDATA``."""
+    other = tmp_path / "other"
+    pinned = _fake_windows_node_bin(other / "AppData" / "Local" / "mise" / "shims")
+    own = _fake_windows_node_bin(windows_roots["LOCALAPPDATA"] / "mise" / "shims")
+    entries = env_mod.augmented_path("", home=str(other)).split(os.pathsep)
+    assert str(pinned) in entries
+    assert str(own) not in entries
+
+
+def test_windows_mise_older_root_is_still_found(windows_roots, nvm_home):
+    """mise kept its data in ``~\\.local\\share\\mise`` on Windows too, until it
+    moved to ``%LOCALAPPDATA%\\mise`` in 2024: what main finds there, a ``bin``
+    version folder (the layout its glob reads) and the shims, is still found."""
+    older = nvm_home / ".local" / "share" / "mise"
+    version = _fake_windows_node_bin(older / "installs" / "node" / "20.0.0" / "bin")
+    shims = _fake_windows_node_bin(older / "shims")
+    dirs = env_mod.node_bin_dirs()
+    assert dirs.index(str(version)) < dirs.index(str(shims))
+    found = env_mod.find_node_tool("node", "")
+    assert found is not None
+    assert Path(found).parent == version
+    assert str(version) in env_mod.node_all_bin_dirs()
+    assert str(shims) in env_mod.augmented_path("").split(os.pathsep)
+
+
+def test_windows_mise_reads_localappdata_before_the_older_root(windows_roots, nvm_home):
+    """With both roots present ``%LOCALAPPDATA%\\mise`` comes first at each tier,
+    ahead of a newer Node in ``~\\.local\\share\\mise``, whichever layout that holds."""
+    local = windows_roots["LOCALAPPDATA"] / "mise"
+    older = nvm_home / ".local" / "share" / "mise"
+    new = _windows_mise_version(local, "20.0.0")
+    old_bin = _fake_windows_node_bin(older / "installs" / "node" / "22.0.0" / "bin")
+    old = _windows_mise_version(older, "24.0.0")
+    new_shims = _fake_windows_node_bin(local / "shims")
+    old_shims = _fake_windows_node_bin(older / "shims")
+    order = [str(d) for d in (new, old_bin, old, new_shims, old_shims)]
+    assert [d for d in env_mod.node_bin_dirs() if d in order] == order
+    found = env_mod.find_node_tool("node", "")
+    assert found is not None
+    assert Path(found).parent == new
+    discovery = env_mod.node_all_bin_dirs()
+    assert discovery.index(str(new)) < discovery.index(str(old_bin)) < discovery.index(str(old))
+    entries = env_mod.augmented_path("").split(os.pathsep)
+    assert entries.index(str(new_shims)) < entries.index(str(old_shims))
+
+
+def test_windows_mise_root_carrying_a_path_separator_is_not_used(
+    windows_roots, nvm_home, monkeypatch
+):
+    """A ``LOCALAPPDATA`` holding ``os.pathsep`` would split into two PATH entries,
+    so mise's default falls back to the profile's ``AppData\\Local``, even with a
+    Node in the folder that value names."""
+    bad = Path(f"{windows_roots['LOCALAPPDATA']}{os.pathsep}{os.sep}evil")
+    _windows_mise_version(bad / "mise", "22.0.0")
+    _fake_windows_node_bin(bad / "mise" / "shims")
+    monkeypatch.setenv("LOCALAPPDATA", str(bad))
+    assert env_mod.mise_data_dir(str(nvm_home)) == str(nvm_home / "AppData" / "Local" / "mise")
+    for entries in (
+        env_mod.node_bin_dirs(),
+        env_mod.node_all_bin_dirs(),
+        env_mod.augmented_path("").split(os.pathsep),
+        env_mod.node_augmented_path("").split(os.pathsep),
+    ):
+        assert not any("evil" in e for e in entries)
+
+
+@pytest.mark.parametrize("var", ["MISE_DATA_DIR", "XDG_DATA_HOME"])
+@pytest.mark.parametrize("kind", ["relative", "split"])
+def test_windows_mise_version_folders_need_one_absolute_data_dir(
+    windows_roots, tmp_path, monkeypatch, var, kind
+):
+    """mise's Windows version folders come only from one absolute data dir: a
+    relative or PATH-splitting ``MISE_DATA_DIR`` / ``XDG_DATA_HOME`` adds none."""
+    monkeypatch.chdir(tmp_path)
+    value = "rel" if kind == "relative" else f"{tmp_path / 'a'}{os.pathsep}b"
+    monkeypatch.setenv(var, value)
+    data = Path(value) if var == "MISE_DATA_DIR" else Path(value) / "mise"
+    version = _windows_mise_version(data, "22.0.0")
+    assert str(version) not in (*env_mod.node_bin_dirs(), *env_mod.node_all_bin_dirs())

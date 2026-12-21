@@ -29,7 +29,10 @@ from kiro_crew.dashboard.chat_delivery import (
 from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
-from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+from kiro_crew.dashboard.handlers.source_providers import (
+    is_host_owner_dashboard_request,
+    is_owner_dashboard_request,
+)
 from kiro_crew.dashboard.slot_queue_repository import (
     PUT_BACK_KEY,
     RESTORED_QUEUE_KEY,
@@ -62,9 +65,15 @@ QUEUED_ROW_META_KEY = "queuedEntryId"
 
 RESPONSE_GUIDANCE = (
     "For this turn, the person is waiting in your Bot conversation. "
-    "Start with a brief text reply to the person before calling tools: give the useful "
-    "answer when it is already known, or acknowledge their message when it needs work. "
-    "Tool checks and other substantial work follow that first reply. "
+    "They see nothing until you write, so write your first sentence to them within your "
+    "first few lines of thought. If a tool will check or find the answer this turn, the "
+    "first sentence says only what you will check, not the answer; give the answer once, "
+    "after the tools. A tool whose own instructions ask for no text before it keeps that rule. "
+    "Otherwise, give the useful answer. Do not plan tool calls, "
+    "notes, lessons or the full answer before that sentence; plan them after it. "
+    "Tool checks and other substantial work follow that first reply. After tools, do not "
+    "restate an answer you already gave; add only what is new, or one short line saying "
+    "the check changed nothing. "
     "Keep this conversation available by delegating substantial remaining work through "
     "the existing background tools when available, within the current approvals and scope. "
     "Messages sent close together read as one conversation, so one reply can cover all of "
@@ -604,14 +613,13 @@ def note_person_steer(request: web.Request, slot: Any, *, person: bool = True) -
 
 
 def _owner_sent(request: web.Request) -> bool:
-    """Whether this send is the OWNER's, the mark its turn needs for a crew read.
+    """Whether this send is the machine OWNER's, the mark its turn needs for a crew read.
 
-    :func:`eligible` already requires it, so this is True on every path that
-    reaches here today; it is re-read rather than assumed so the mark the turn
-    inherits is always the request's own and never a consequence of the gate's
-    ordering.
+    :func:`eligible` admits a Shared Crew teammate too, so the mark is the
+    host-owner check, re-read from the request itself: a teammate's send is
+    never an owner turn.
     """
-    return is_owner_dashboard_request(request)
+    return is_host_owner_dashboard_request(request)
 
 
 def observe_user_message(request: web.Request, message: str) -> None:

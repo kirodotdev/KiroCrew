@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.platform import feed_trust
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,12 +88,14 @@ class TestOneTrustRoot:
 def signing_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A fresh RSA key pair, with the module's pins repointed at it so the
     positive path is testable without the production private key. The openssl
-    resolution is pinned to the harness's own (absolute) binary too: on hosts
-    whose openssl lives outside the fixed system directories (Windows CI's
-    Git-bundled copy), production resolution would return None and every
-    positive case would fail for a reason unrelated to what it tests."""
+    resolution is pinned to the harness's own (absolute) binary too, with no
+    Git for Windows root to look in: production resolution would return None on
+    a host whose openssl lives outside the fixed directories (a Homebrew or
+    conda copy), so every positive case would fail, or Git for Windows' copy on
+    a Windows host, so a positive case would test a binary it did not choose."""
     openssl = _openssl_or_skip()
     monkeypatch.setattr(feed_trust, "trusted_system_bin", lambda _n: openssl)
+    monkeypatch.setattr(platform_compat, "_WINDOWS_GIT_DIRS", ())
     private = tmp_path / "private.pem"
     public = tmp_path / "public.pem"
     _openssl(
@@ -171,6 +174,44 @@ class TestVerification:
         # No trusted system openssl (the module never falls back to PATH).
         monkeypatch.setattr(feed_trust, "trusted_system_bin", lambda _n: None)
         assert feed_trust.verify_manifest_signature(manifest) is False
+
+    def test_windows_verifies_with_the_git_for_windows_openssl(
+        self, signing_key, tmp_path, monkeypatch
+    ) -> None:
+        """Windows has no openssl in its system directories, so a stock host
+        verifies with the copy in Git for Windows' ``usr\\bin``, found under the
+        fixed install root and nowhere else."""
+        manifest = _signed_manifest(signing_key, tmp_path)
+        git_root = tmp_path / "Git"
+        (git_root / "cmd").mkdir(parents=True)
+        bundled = git_root / "usr" / "bin" / "openssl.exe"
+        bundled.parent.mkdir(parents=True)
+        bundled.write_bytes(b"")
+        bundled.chmod(0o755)
+        monkeypatch.setattr(feed_trust, "trusted_system_bin", lambda _n: None)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(platform_compat, "_WINDOWS_GIT_DIRS", (str(git_root / "cmd"),))
+        seen: list[str] = []
+        real_run = feed_trust.subprocess.run
+        harness_openssl = _openssl_or_skip()
+
+        def _run(argv, *a, **k):
+            # The stand-in file only marks where Git for Windows keeps openssl;
+            # the harness's real binary does the verifying.
+            seen.append(argv[0])
+            files.append([argv[4], argv[6], argv[7]])
+            flags.append(k.get("creationflags"))
+            return real_run([harness_openssl, *argv[1:]], *a, **k)
+
+        files: list[list[str]] = []
+        flags: list[object] = []
+        monkeypatch.setattr(feed_trust.subprocess, "run", _run)
+        assert feed_trust.verify_manifest_signature(manifest) is True
+        assert seen == [str(bundled)]
+        # That openssl parses its own command line, so the files go by bare
+        # name, and a windowless gateway must not open a console for it.
+        assert files == [["public.pem", "signature.bin", "payload.json"]]
+        assert flags == [platform_compat._SUBPROCESS_NO_WINDOW]
 
     def test_path_is_never_consulted_for_openssl(self, signing_key, tmp_path, monkeypatch) -> None:
         """The binary comes from trusted_system_bin, not a bare argv name: a

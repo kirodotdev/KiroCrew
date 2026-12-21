@@ -1,0 +1,2 @@
++21
+`reviewed_rows` in `security/mcp_body_fields.py`: the reviewed defaults plus the valid `(server, tool, field)` rows an edition adds through `McpToolingProvider.extra_mcp_body_fields` for the MCP servers it ships, read by the gate's key set and the dashboard listing, so an edition's mail server body is read as a document like the public mail tools' bodies; and the module note naming that source.

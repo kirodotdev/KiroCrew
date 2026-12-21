@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
-from kiro_crew import session_compaction_mark
+from kiro_crew import background_compaction_scope, session_compaction_mark
 from kiro_crew.agent_sdk import stale_compaction
 from kiro_crew.agent_sdk.capabilities import UNKNOWN_BACKEND_CAPABILITIES, capabilities_of
 from kiro_crew.messaging.commands import compact_unsupported_backend as _compact_unsupported_backend
@@ -35,6 +35,13 @@ from kiro_crew.metrics.sessions import (
     record_session_ended,
     record_session_started,
     started_trigger_of,
+)
+from kiro_crew.session_compaction_kas_budget import (
+    TimeoutBackoff,
+    arm_timeout_backoff,
+    compact_run_budget_secs,
+    failed_by_timeout,
+    timeout_backoff_declines,
 )
 from kiro_crew.session_idle_compaction import (
     COMPACT_TRIGGER_IDLE,
@@ -125,6 +132,10 @@ class CompactionState:
     #: holds at most the handful of keys recycling right now.
     uncompactable_recycles: set[str] = field(default_factory=set)
     cooldown_until: dict[str, float] = field(default_factory=dict)
+    #: The long hold after a KAS ``/compact`` ran out of time
+    #: (``session_compaction_kas_budget``), apart from ``cooldown_until`` so the
+    #: 60 s failure cooldown every other path arms keeps its meaning.
+    timeout_backoff: dict[str, TimeoutBackoff] = field(default_factory=dict)
     pending_verdict: dict[str, float] = field(default_factory=dict)
     #: Per-session threshold overrides (folded key -> pct). A key absent here
     #: falls back to the default its agent declares, then to the published
@@ -820,6 +831,9 @@ class CompactionCoordinator:
             # later turn's growth and is only safe for cooldown damping.
             self._owner._judge_compact_effect(key, baseline, pct)
 
+        if timeout_backoff_declines(self.state.timeout_backoff, key, provider, pct) is None:
+            # Run out, outgrown, or armed on a predecessor: it holds nothing now.
+            self.state.timeout_backoff.pop(key, None)
         return self._gate_rung(key, provider, pct, log=True)
 
     def _gate_rung(
@@ -848,6 +862,21 @@ class CompactionCoordinator:
         if not skip_threshold and pct < self.effective_autocompact_pct(key):
             return "below_threshold"
         harness_managed = _harness_managed_backend(provider)
+        if harness_managed is not None and background_compaction_scope.applies(
+            key, provider, self.effective_autocompact_pct(key)
+        ):
+            # The background_compaction preview covers this chat: its summary is
+            # written in the background and the chat switches between two turns
+            # (``dashboard/chat_turn/background_compaction.py``), so neither the
+            # threshold nor the idle trigger compacts it here.
+            if log:
+                self._deps.logger.info(
+                    "Session %s context at %.0f%% -- background compaction covers it; "
+                    "skipping Crew's threshold compaction",
+                    key,
+                    pct,
+                )
+            return "background_compaction"
         if harness_managed is not None and self.crew_compacts_harness_managed(key, provider):
             # An explicit threshold on a harness-managed backend that serves
             # ``/compact``: Crew compacts it here, so this is not a decline and
@@ -922,6 +951,16 @@ class CompactionCoordinator:
                     "Session %s compaction skipped — cooldown active for %.0fs more",
                     key,
                     cooldown_until - time.monotonic(),
+                )
+            return "cooldown"
+        backoff_left = timeout_backoff_declines(self.state.timeout_backoff, key, provider, pct)
+        if backoff_left is not None:
+            if log:
+                self._deps.logger.info(
+                    "Session %s compaction skipped — the last /compact ran out of time; "
+                    "waiting %.0fs more or for the context to grow",
+                    key,
+                    backoff_left,
                 )
             return "cooldown"
         return None
@@ -1111,6 +1150,10 @@ class CompactionCoordinator:
                             # frames only after that turn's prompt was built.
                             claude_session.needs_context_reinjection = True
                             await self._persist_reinjection_mark(key)
+                            # The write yields: a Stop that lands during it ends
+                            # this compaction as the guard above does.
+                            if self._stop_generation(key) > stop_gen:
+                                return await self._settle_cancelled(key, pct)
                     else:
                         self._deps.logger.exception("Compact failed for %s", key)
                     self.state.cooldown_until[key] = (
@@ -1461,6 +1504,10 @@ class CompactionCoordinator:
         # wait, so a live ``session.compact_wait_secs`` change mid-compaction
         # cannot split one compaction across two deadlines.
         timeout = self._deps.compact_wait_timeout_secs()
+        # The compaction itself may run longer than the permit wait: on KAS it gets
+        # the engine's own limit plus its session load, so a summary the engine
+        # finishes is not cut first and counted as a failure.
+        run_budget = compact_run_budget_secs(session.provider, timeout)
         idle = self._is_idle_trigger(key)
         if idle and session.semaphore.locked():
             # An idle compaction never parks ahead of a turn that took the permit.
@@ -1511,7 +1558,7 @@ class CompactionCoordinator:
                     # site instead would have left the same strand at every
                     # other site that awaits a compaction.
                     result_wait_used = self._deps.compact_result_wait_secs(
-                        time.monotonic() - started, timeout
+                        time.monotonic() - started, run_budget
                     )
                     result = await session.provider.wait_for_compaction(timeout=result_wait_used)
                     status = result.get("type") if isinstance(result, dict) else None
@@ -1523,7 +1570,7 @@ class CompactionCoordinator:
             # The inner status wait spends the full remainder; margin keeps its
             # graceful no-result diagnostic ahead of the outer backstop.
             await asyncio.wait_for(
-                _run_compaction(), timeout=timeout + self._deps.compact_result_wait_margin_secs
+                _run_compaction(), timeout=run_budget + self._deps.compact_result_wait_margin_secs
             )
         except (Exception, asyncio.TimeoutError):
             if self._stop_generation(key) > stop_gen:
@@ -1559,6 +1606,10 @@ class CompactionCoordinator:
                     # and its fresh claim drops the persisted copy.
                     session.needs_context_reinjection = True
                     await self._persist_reinjection_mark(key)
+                    # The write yields: a Stop that lands during it ends this compaction
+                    # as the guard above does, before either arm below acts on it.
+                    if self._stop_generation(key) > stop_gen:
+                        return await self._settle_cancelled(key, pct)
                 if (
                     _harness_managed_backend(session.provider) is not None
                     and self._owner._sessions.get(key) is session
@@ -1573,16 +1624,23 @@ class CompactionCoordinator:
                     # failed verdict, not a recycle that would end the conversation.
                     # An engine without the verb is declined at the gate
                     # (``crew_compacts_harness_managed``) and does not get here.
+                    elapsed = time.monotonic() - started
+                    timed_out = failed_by_timeout(session.provider, elapsed)
                     self._deps.logger.warning(
                         "Session %s in-place /compact failed after %.0fs on a backend that "
-                        "compacts on its own — cooldown, no recycle",
+                        "compacts on its own — %s, no recycle",
                         key,
-                        time.monotonic() - started,
+                        elapsed,
+                        "ran out of time, long backoff" if timed_out else "cooldown",
                         exc_info=True,
                     )
                     self.state.cooldown_until[key] = (
                         time.monotonic() + self._deps.compact_failure_cooldown_secs
                     )
+                    if timed_out:
+                        # The next turn end would send the same call on a larger
+                        # context and run out the same clock.
+                        arm_timeout_backoff(self.state.timeout_backoff, key, session.provider, pct)
                     await self._owner._fire_compact_callback(key, pct, success=False)
                     return "failed"
                 return await self._restart_after_failure(
@@ -1705,6 +1763,7 @@ class CompactionCoordinator:
             )
             return still_critical
         self.state.cooldown_until.pop(key, None)
+        self.state.timeout_backoff.pop(key, None)
         return False
 
     async def _reset_still_critical(

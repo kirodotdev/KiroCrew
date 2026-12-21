@@ -14,7 +14,7 @@
  *  peer has: the proxied reads, the peer's event feed, and the peer routes
  *  every action posts to (see `crewWindowRenderers.tsx` for the rows a hub
  *  must not draw from its own state). */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from 'react'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Server, X } from 'lucide-react'
@@ -68,6 +68,8 @@ import { useStopPress } from '../../../chat-core/stop/useStopPress'
 import { sendEmbedStop } from '../../../app-sdk/embedStopTransport'
 import { apiErrorCode } from '../../../api/apiError'
 import { useMessageQuote } from '../../../chat-core/composer/useMessageQuote'
+import { useSelectionQuoteAsk } from '../../../chat-core/composer/selectionActions'
+import FlyingQuote from '../../../components/FlyingQuote'
 import { revealComposerIn } from '../composerFocus'
 import type { MessageQuote } from '../../../chat-core/composer/messageQuote'
 import { clearDictated, isDictated, markDictated, noteComposerEdit, takeDictated, wantsDictationNote, withDictationNote } from '../../../chat-core/composer/dictationProvenance'
@@ -327,7 +329,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // chat's own measurement.
   const scrollerRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
-  const { dockH, dockGutter, dockRef } = useComposerDockMetrics(scrollerRef)
+  const { inputAreaRef, dockH, dockGutter, dockRef } = useComposerDockMetrics(scrollerRef)
   // The strip the dock covers: the scroller's bottom padding and scroll
   // padding, so a `scrollIntoView` centres a row in what stays visible.
   const dockInset = dockH + DOCK_CLEARANCE_PX
@@ -413,6 +415,25 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // message starts unmarked.
   const editDraft = useCallback((value: string) => { noteComposerEdit(draftVoiceKey, value); setDraft(value) }, [draftVoiceKey, setDraft])
   const editRewind = useCallback((value: string) => { noteComposerEdit(rewindVoiceKey, value); setRewindText(value) }, [rewindVoiceKey])
+  // Quote on selected reply text, as in the local chat: the words land as `>`
+  // lines in the box on screen (the rewind edit while one is open). No Ask:
+  // the Side Chat would run on this machine, not on the crew. Neither Quote is
+  // offered offline: the composer is disabled then, so the words would land
+  // in a box the person cannot edit.
+  // Each box is read as of now, not as of the last render: the draft from its
+  // store (a recovered send may have written it since), the rewind edit from
+  // its held copy, which is updated here so a second quote in the same tick
+  // and a refusal both see this one.
+  const setShownBox = useCallback((next: SetStateAction<string>) => {
+    const held = heldRewind.current
+    const text = held.ts ? held.text : readCrewDraft(target)
+    const value = typeof next === 'function' ? next(text) : next
+    if (held.ts) {
+      heldRewind.current = { ts: held.ts, text: value }
+      editRewind(value)
+    } else editDraft(value)
+  }, [target, editDraft, editRewind])
+  const { onQuote, quoteFlight, endQuoteFlight } = useSelectionQuoteAsk({ slot: crewWindowSlot(instanceId, key), setInput: setShownBox, revealComposer: revealCrewComposer })
 
   const running = slotQ.data?.running ?? detailQ.data?.running ?? false
   // When the crew cannot be reached, its last-known running state is stale:
@@ -785,7 +806,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
         )}
         <ReadOnlyCodeCtx.Provider value={true}>
         <JumpRevealContext.Provider value={quoteJump.reveal}>
-          <ChatMessageList messages={messages} running={displayRunning} renderers={renderers} onApprove={approve} onQuoteMessage={messageQuote.quoteMessage} collapseAllSteps={collapseAllSteps} onJumpToQuote={quoteJump.onJumpToQuote} onJumpToQuotedText={quoteJump.quoteJumpFor} onDisplayItems={onDisplayItems} />
+          <ChatMessageList messages={messages} running={displayRunning} renderers={renderers} onApprove={approve} onQuote={connected ? onQuote : undefined} onQuoteMessage={connected ? messageQuote.quoteMessage : undefined} collapseAllSteps={collapseAllSteps} onJumpToQuote={quoteJump.onJumpToQuote} onJumpToQuotedText={quoteJump.quoteJumpFor} onDisplayItems={onDisplayItems} />
         </JumpRevealContext.Provider>
         </ReadOnlyCodeCtx.Provider>
         {/* The footer reads the peer's turn phase from `state` and its stop
@@ -901,8 +922,10 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
         </div>
         {/* `relative z-10 dock-inert`, the same wrapper the local dock gives its
             input area: the composer's glass shelf fade (`.glass-shelf::before`,
-            liquid-glass.css) is drawn in this stacking context, behind the pane. */}
-        <div className="relative z-10 dock-inert">
+            liquid-glass.css) is drawn in this stacking context, behind the pane.
+            It is also where a selection quote's flight lands. */}
+        {quoteFlight && <FlyingQuote text={quoteFlight.text} from={quoteFlight.from} targetRef={inputAreaRef} onComplete={endQuoteFlight} />}
+        <div ref={inputAreaRef} className="relative z-10 dock-inert">
         {/* The shared composer, under a slot key no local session can carry:
             its store reads (approvals, tool log, busy mode) then find nothing
             of the hub's own sessions. Menus, the optimizer and the approval

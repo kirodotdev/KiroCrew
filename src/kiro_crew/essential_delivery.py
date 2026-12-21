@@ -10,6 +10,7 @@ import hashlib
 import json
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -47,6 +48,25 @@ RULES_SLOT = "reply-format-rules"
 RUNTIME_SLOT = "runtime"
 #: The slot of the ``[PROJECT]`` line, which names the turn's project.
 PROJECT_SLOT = "project"
+
+#: What each native conversation has acknowledged, by (session key, native session
+#: id): per slot, the digest and the volatile digest. Written as a receipt commits
+#: and dropped when one is voided, so a provider that resumes the same native
+#: session after the one that earned them ended (an idle expiry, then
+#: ``session/load``) can adopt them (:meth:`EssentialDelivery.adopt_retained`)
+#: instead of re-sending what the restored history holds. Digests only.
+#: shortcut: in-process only, so the first resume after a gateway restart sends
+#: the blocks once more; keep them in the session map if that resume matters.
+_RETAINED: OrderedDict[tuple[str, str], dict[str, tuple[str, str]]] = OrderedDict()
+_RETAINED_LOCK = threading.Lock()
+#: Conversations kept; the oldest goes first, and its next resume sends in full.
+_RETAINED_MAX = 512
+
+
+def reset_retained_for_tests() -> None:
+    """Forget every retained conversation (the per-test floor's reset)."""
+    with _RETAINED_LOCK:
+        _RETAINED.clear()
 
 
 @asynccontextmanager
@@ -125,6 +145,64 @@ class EssentialDelivery:
         self._report: tuple[str, Callable[[str], None]] | None = None
         #: Per scope part: the value bind scopes name, and the last known reading.
         self._settled: dict[str, tuple[object, object]] = {}
+        #: The ``_RETAINED`` key of the native conversation this delivery serves.
+        self._conversation: tuple[str, str] | None = None
+
+    def name_conversation(self, session_key: str | None, native_session_id: object) -> None:
+        """Name the native conversation whose receipts this delivery keeps in ``_RETAINED``.
+
+        Nothing is kept while either part is empty, so an unnamed conversation is
+        never adopted by another.
+        """
+        sid = native_session_id if isinstance(native_session_id, str) else ""
+        with self._lock:
+            self._conversation = (session_key, sid) if session_key and sid else None
+
+    def adopt_retained(self, incarnation: object) -> bool:
+        """Take the receipts this named conversation kept when its last provider ended.
+
+        For a resume of the same native session whose restored history nothing
+        compacted since those receipts were earned: each slot this delivery has not
+        acknowledged itself takes the kept digest for *incarnation*, so a send whose
+        content is unchanged carries none of it, and a changed one goes out as a
+        warm turn's would. The ``[RUNTIME]`` line's receipt is not taken (below).
+        Returns whether anything was adopted.
+        """
+        with self._lock:
+            if self._conversation is None:
+                return False
+            with _RETAINED_LOCK:
+                kept = dict(_RETAINED.get(self._conversation) or {})
+            adopted = False
+            for slot, (digest, volatile_digest) in kept.items():
+                # A resume builds no [RUNTIME] follow-up line, while its session
+                # header names the resume's own surface: an adopted digest from the
+                # earlier provider would strip the next turn's line when that turn
+                # is back on the earlier surface.
+                if slot == RUNTIME_SLOT:
+                    continue
+                if slot not in self._acknowledged:
+                    self._acknowledged[slot] = (incarnation, digest, self._epoch, volatile_digest)
+                    adopted = True
+            return adopted
+
+    def _retain(self, slot: str, digest: str, volatile_digest: str) -> None:
+        """Keep *slot*'s new receipt for the next provider of this conversation."""
+        if self._conversation is None:
+            return
+        with _RETAINED_LOCK:
+            kept = _RETAINED.pop(self._conversation, None) or {}
+            kept[slot] = (digest, volatile_digest)
+            _RETAINED[self._conversation] = kept
+            while len(_RETAINED) > _RETAINED_MAX:
+                _RETAINED.popitem(last=False)
+
+    def _forget_retained(self) -> None:
+        """Drop this conversation's kept receipts, once its history may lack what they name."""
+        if self._conversation is None:
+            return
+        with _RETAINED_LOCK:
+            _RETAINED.pop(self._conversation, None)
 
     def settled(self, part: str, value: object) -> object:
         """The value a bind scope names for *part*, a reading that is unknown (falsy) at first.
@@ -187,6 +265,9 @@ class EssentialDelivery:
         with self._lock:
             if force:
                 self._acknowledged.pop(slot, None)
+                if self._conversation is not None:
+                    with _RETAINED_LOCK:
+                        (_RETAINED.get(self._conversation) or {}).pop(slot, None)
             self._pending[slot] = receipt
 
     def withdraw(self, *slots: str) -> None:
@@ -204,6 +285,7 @@ class EssentialDelivery:
             self._epoch += 1
             self._acknowledged.clear()
             self._settled.clear()
+            self._forget_retained()
 
     def prepare_command(self, command: str) -> bool:
         """Invalidate before a history-discarding slash command reaches the wire.
@@ -222,6 +304,7 @@ class EssentialDelivery:
             if self._epoch == epoch and any(self._pending.get(s) is c for s, c in attempt):
                 self._epoch += 1
                 self._acknowledged.clear()
+                self._forget_retained()
 
     async def stream(
         self,
@@ -231,6 +314,7 @@ class EssentialDelivery:
         *,
         requests_model: bool = True,
         cancel_keeps_history: Callable[[], bool] | None = None,
+        unanswered_failure_keeps_history: Callable[[], bool] | None = None,
     ) -> AsyncGenerator[EventT, None]:
         """Deduplicate only trusted, byte-matched builder content on the wire.
 
@@ -244,6 +328,14 @@ class EssentialDelivery:
         once the engine has ended the turn ``cancelled``, and a True answer
         leaves the earlier acknowledgments standing.
         What the cancelled message carried itself is still not acknowledged.
+
+        *unanswered_failure_keeps_history* answers the same for a turn that failed
+        before any model output, by an error stop or an exception
+        (``SessionCapabilities.keeps_history_on_unanswered_failure``); it is asked
+        only for a message that carried a bound block and ended or raised with no
+        text and no tool call, and not for a cancel or a completed turn. Without a True answer such a failure voids
+        every receipt, as any failed turn does. What the failed message carried is
+        not acknowledged either way.
         """
         from kiro_crew.agent_sdk import CONTEXT_EVENT_COMPLETED as EVENT_COMPLETE
         from kiro_crew.agent_sdk import CONTEXT_EVENT_TEXT as EVENT_TEXT_CHUNK
@@ -315,28 +407,61 @@ class EssentialDelivery:
                             event.stop_reason == STOP_REASON_CANCELLED
                             and not event.synthetic_completion
                         )
-                        if attempt and completed and productive and incarnation() == identity:
-                            with self._lock:
-                                if self._epoch == epoch:
-                                    for slot, candidate in attempt:
-                                        if (
-                                            candidate.incarnation == identity
-                                            and self._pending.get(slot) is candidate
-                                        ):
-                                            self._acknowledged[slot] = (
-                                                identity,
-                                                candidate.digest,
-                                                epoch,
-                                                candidate.volatile_digest,
-                                            )
+                        # A cancel the harness keeps leaves an answered prompt in
+                        # the conversation: what it carried is held like a
+                        # completed turn's.
+                        landed = completed or (
+                            cancelled
+                            and cancel_keeps_history is not None
+                            and cancel_keeps_history()
+                        )
+                        if attempt and landed and productive and incarnation() == identity:
+                            self._acknowledge(attempt, identity, epoch)
                     yield event
         except GeneratorExit:
             # Collectors may close immediately after consuming a raw terminal.
             raise
-        except BaseException:
-            self._invalidate_attempt(attempt, epoch)
+        except BaseException as exc:
+            # An exception before any model output is judged in ``finally``, with
+            # the error stops.
+            if productive or not isinstance(exc, Exception):
+                self._invalidate_attempt(attempt, epoch)
             raise
         finally:
             kept = cancelled and cancel_keeps_history is not None and cancel_keeps_history()
-            if not (completed and productive) and not kept:
+            # A failure before any model output, on a harness that keeps the
+            # conversation across it (*unanswered_failure_keeps_history*), leaves
+            # the conversation the earlier receipts describe: the model never
+            # answered, and the harness holds or drops only this prompt. A replaced
+            # process has another incarnation, which voids them anyway. A cancel is
+            # judged by ``kept`` alone.
+            # Asked only when this message carried a bound block: with none there is
+            # nothing to void, and a provider is not read for a turn that needs no
+            # answer.
+            unanswered = (
+                bool(attempt)
+                and not productive
+                and not cancelled
+                and not completed
+                and unanswered_failure_keeps_history is not None
+                and unanswered_failure_keeps_history()
+            )
+            if not (completed and productive) and not kept and not unanswered:
                 self._invalidate_attempt(attempt, epoch)
+
+    def _acknowledge(
+        self, attempt: list[tuple[str, EssentialReceipt]], identity: object, epoch: int
+    ) -> None:
+        """Acknowledge the candidates *attempt* carried, in the conversation *identity* names."""
+        with self._lock:
+            if self._epoch != epoch:
+                return
+            for slot, candidate in attempt:
+                if candidate.incarnation == identity and self._pending.get(slot) is candidate:
+                    self._acknowledged[slot] = (
+                        identity,
+                        candidate.digest,
+                        epoch,
+                        candidate.volatile_digest,
+                    )
+                    self._retain(slot, candidate.digest, candidate.volatile_digest)

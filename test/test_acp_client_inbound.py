@@ -721,6 +721,7 @@ class TestStreamEventsExtension:
         # Text chunk yielded to caller, then synthesized EVENT_COMPLETE.
         assert [e.kind for e in events] == [EVENT_TEXT_CHUNK, EVENT_COMPLETE]
         assert "Tool uses were interrupted" in events[0].text
+        assert events[1].tool_interrupted is True
         client._emit_tool_interrupted_sel.assert_called_once_with("_dispatch_events")
 
     @pytest.mark.asyncio

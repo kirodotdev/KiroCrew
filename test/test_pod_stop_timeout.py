@@ -9,9 +9,6 @@ pod that is still stopping is never reported as a failed stop.
 from __future__ import annotations
 
 import subprocess
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
 
 import pytest
 from pod_helpers import (  # noqa: F401 -- the fixtures register by import
@@ -22,11 +19,7 @@ from pod_helpers import (  # noqa: F401 -- the fixtures register by import
     requires_posix_pod_lifecycle,
 )
 
-from kiro_crew.apps.builtins.dev_fleet import pod_cli
-from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
-from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
-from kiro_crew.apps.builtins.dev_fleet import worktree_ops_pods
-from kiro_crew.apps.manifest import AppManifest
+from kiro_crew.apps import app_agent_tools
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod import unit as unit_mod
 from kiro_crew.pod.config import POD_STOP_TIMEOUT_SECS, SYSTEMCTL_STOP_WAIT_SECS, PodConfig
@@ -119,37 +112,12 @@ def test_halt_refreshes_a_stale_hookless_unit_before_stopping(
 
 
 def test_each_wait_above_the_stop_is_longer() -> None:
-    cli_bound = worktree_ops_pods._POD_DOWN_TIMEOUT_SECS
-    assert cli_bound > SYSTEMCTL_STOP_WAIT_SECS + DRAIN_TIMEOUT_SECS
     # The gateway's bound must fire first: it is the one that names the cause. The
-    # pod_down tool's wait is the one Dev Fleet's shipped manifest declares.
-    manifest = AppManifest.from_json_file(Path(worktree_ops_pods.__file__).parent / "app.json")
-    waits = {t.name: t.timeout_seconds for t in manifest.agentTools.tools}
-    assert waits["pod_down"] > cli_bound
-
-
-@pytest.mark.asyncio
-async def test_dev_fleet_gives_pod_down_its_whole_bound(tmp_path) -> None:
-    # The CLI's ``pod down --json`` answer for a stop: the stop runs through
-    # ``pod_cli.down``, which reads that object and spawns through ``runtime._run_cmd``.
-    run_cmd = AsyncMock(return_value=(0, '{"outcome": "stopped"}', ""))
-    with (
-        patch.object(
-            repository_mod,
-            "_find_worktree",
-            new_callable=AsyncMock,
-            return_value=({"path": str(tmp_path)}, None),
-        ),
-        patch.object(worktree_ops_pods, "_pod_checkout_guard", AsyncMock(return_value=None)),
-        patch.object(pod_cli, "pod_env", return_value={}),
-        patch.object(repository_mod, "_repo", return_value=str(tmp_path)),
-        patch.object(runtime_mod, "_warm_build_path", AsyncMock()),
-        patch.object(runtime_mod, "_find_cli", return_value=["kirocrew"]),
-        patch.object(runtime_mod, "_run_cmd", run_cmd),
-        patch.object(runtime_mod, "_load_cfg", return_value=SimpleNamespace()),
-        patch.object(runtime_mod, "_POD_AVAILABLE", False),
-    ):
-        result = await worktree_ops_pods._pod_down("demo")
-    assert result == {"ok": True, "error": None}
-    assert run_cmd.await_args is not None
-    assert run_cmd.await_args.kwargs["timeout"] == worktree_ops_pods._POD_DOWN_TIMEOUT_SECS
+    # pod_down tool's wait is the one Dev Fleet's pin row froze; the app's own
+    # ``kirocrew pod down`` bound, between the two, lives in the app's repository.
+    waits = {
+        t.name: t.decl.timeout_seconds
+        for t in app_agent_tools.shipped_tools.__wrapped__()
+        if t.app == "dev-fleet"
+    }
+    assert waits["pod_down"] > SYSTEMCTL_STOP_WAIT_SECS + DRAIN_TIMEOUT_SECS

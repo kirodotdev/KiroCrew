@@ -31,7 +31,7 @@
         "title": {}
       }
     },
-    "agent_version": "2.12.1",
+    "agent_version": "2.13.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -215,13 +215,13 @@
           "server": "github",
           "tool": "get_issue"
         },
-        "title": "mcp.github.get_issue",
+        "title": "github: get_issue",
         "tool_call_id": "call_probe_1",
         "tool_identity_trusted": true,
         "tool_input": "{\n  \"server\": \"github\",\n  \"tool\": \"get_issue\",\n  \"arguments\": {\n    \"owner\": \"octo\",\n    \"repo\": \"hello\",\n    \"issue_number\": 7\n  }\n}",
         "tool_kind": "execute",
         "tool_name": "get_issue",
-        "wire_title": "mcp.github.get_issue"
+        "wire_title": "github: get_issue"
       }
     ],
     "frame": "session/update",
@@ -356,12 +356,6 @@
     "session_update": "session_info_update"
   },
   {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
-  },
-  {
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
@@ -371,5 +365,11 @@
       0
     ],
     "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
   }
 ]

@@ -14,11 +14,13 @@ import ctypes
 import gc
 import os
 import stat
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from computer_use_scripted_win32 import (
+    SE_CHANGE_NOTIFY,
     SE_PRIVILEGE_ENABLED,
     STATUS_SUCCESS,
     ScriptedFileSecurity,
@@ -29,7 +31,7 @@ from computer_use_scripted_win32 import (
 from windows_descriptor_paths import OWNER_FULL_CONTROL, READ_ONLY, descriptor_folder
 from windows_token_privileges import enabled_privilege_names
 
-from kiro_crew.computer_use import launch_windows
+from kiro_crew.computer_use import launch_windows, windows_rights_by_open
 from kiro_crew.computer_use.launch_windows import (
     VERDICT_CHANGEABLE,
     VERDICT_OUTSIDE_ROOTS,
@@ -61,10 +63,12 @@ FILE_ALL_ACCESS = 0x001F01FF
 #: anything.
 READ_EXECUTE = 0x001200A9
 
-#: The real owner and rights readers, kept before the ``layout`` fixture stages them, for
-#: the tests that read through them against a scripted Windows.
+#: The real owner, rights and privilege readers, kept before the ``layout`` fixture stages
+#: them, for the tests that read through them against a scripted Windows. ``getattr``, so a
+#: tree without the privilege read still collects and its tests fail on their assertions.
 _READ_OWNER = launch_windows._owned_by_current_user
 _READ_RIGHTS = launch_windows._change_rights_granted
+_READ_PRIVILEGES = getattr(windows_rights_by_open, "held_privileges", None)
 
 
 @pytest.fixture
@@ -73,7 +77,8 @@ def layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     Nothing is writable or owned by this account until a test says so, and every file's
     and folder's security descriptor grants this account :data:`READ_EXECUTE` only, unless
-    a test stages more. ``rights`` maps a path to the access mask ``AccessCheck`` grants
+    a test stages more. The token holds no privilege that changes a file whatever its DACL
+    says. ``rights`` maps a path to the access mask ``AccessCheck`` grants
     (``True`` or ``False`` stands for the answer itself, ``None`` for a read that failed);
     ``reads`` records every owner and rights read, in order.
     """
@@ -116,6 +121,9 @@ def layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
     monkeypatch.setattr(launch_windows, "_owned_by_current_user", owned)
     monkeypatch.setattr(launch_windows, "_change_rights_granted", granted)
+    monkeypatch.setattr(
+        windows_rights_by_open, "held_privileges", lambda: frozenset(), raising=False
+    )
     return staged
 
 
@@ -749,6 +757,7 @@ def kernel(layout, monkeypatch: pytest.MonkeyPatch) -> ScriptedFileSecurity:
     """The layout's paths read by the real owner and rights readers, on a scripted Windows."""
     monkeypatch.setattr(launch_windows, "_owned_by_current_user", _READ_OWNER)
     monkeypatch.setattr(launch_windows, "_change_rights_granted", _READ_RIGHTS)
+    monkeypatch.setattr(windows_rights_by_open, "held_privileges", _READ_PRIVILEGES, raising=False)
     return ScriptedFileSecurity().install(monkeypatch)
 
 
@@ -809,11 +818,13 @@ class TestADescriptorThisAccountMayNotReadIsAskedOfTheKernel:
     def test_an_enabled_backup_or_restore_privilege_leaves_it_unknown(
         self, layout, kernel, level: str, privilege: int
     ) -> None:
+        """Restore changes any file, so the program's own folder is named before any read."""
         app, paths = _store_program(layout)
         kernel.privileges = token_privileges((privilege, SE_PRIVILEGE_ENABLED))
         kernel.descriptor_errors[paths[level]] = _ERROR_ACCESS_DENIED
         verdict = launch_windows.installed_program_verdict(app, identity=True)
-        assert verdict == ProgramVerdict(VERDICT_CHANGEABLE, paths[level])
+        expected = paths[level] if privilege == _SE_BACKUP else paths["package"]
+        assert verdict == ProgramVerdict(VERDICT_CHANGEABLE, expected)
         assert kernel.asked == []
         kernel.assert_released()
 
@@ -842,6 +853,68 @@ class TestADescriptorThisAccountMayNotReadIsAskedOfTheKernel:
         assert [path for _kind, path in kernel.reads] == [
             path for level in _STORE_LEVELS for path in (paths[level], paths[level])
         ]
+        kernel.assert_released()
+
+
+#: ``SeTakeOwnershipPrivilege`` and ``SeRelabelPrivilege``, by their fixed LUIDs.
+_SE_TAKE_OWNERSHIP = 9
+_SE_RELABEL = 32
+_STANDARD_PRIVILEGE = (SE_CHANGE_NOTIFY, SE_PRIVILEGE_ENABLED)
+
+
+class TestAPrivilegeThatPassesEveryDaclMakesEveryProgramChangeable:
+    """A token holding take-ownership, relabel or restore can change any installed program.
+
+    Take-ownership and relabel give ``WRITE_OWNER`` and restore gives write, delete and
+    ``WRITE_DAC`` to an open with backup intent, whatever a file's DACL says, and
+    ``AccessCheck`` asked for ``MAXIMUM_ALLOWED`` counts none of them. A process may enable
+    any privilege its token holds, so a disabled one counts too.
+    """
+
+    @pytest.mark.parametrize(
+        "privilege",
+        [_SE_TAKE_OWNERSHIP, _SE_RELABEL, _SE_RESTORE],
+        ids=["take-ownership", "relabel", "restore"],
+    )
+    @pytest.mark.parametrize("attributes", [0, SE_PRIVILEGE_ENABLED], ids=["held", "enabled"])
+    def test_a_held_privilege_makes_the_program_changeable(
+        self, layout, kernel, privilege: int, attributes: int
+    ) -> None:
+        """The program's own folder is named, with no descriptor read.
+
+        The file's own answer, which also decides how a hosted window is named, still
+        follows its descriptor.
+        """
+        app = _program(layout.program_files, "Vendor", "App", "App.exe")
+        kernel.privileges = token_privileges(_STANDARD_PRIVILEGE, (privilege, attributes))
+        for identity in (False, True):
+            verdict = launch_windows.installed_program_verdict(app, identity=identity)
+            assert verdict == ProgramVerdict(VERDICT_CHANGEABLE, os.path.dirname(app))
+        assert kernel.reads == []
+        assert launch_windows._file_is_replaceable(app) is False
+        kernel.assert_released()
+
+    def test_a_backup_privilege_alone_leaves_the_program_installed(self, layout, kernel) -> None:
+        """Backup gives read rights only."""
+        app = _program(layout.program_files, "Vendor", "App", "App.exe")
+        kernel.privileges = token_privileges(
+            _STANDARD_PRIVILEGE, (_SE_BACKUP, SE_PRIVILEGE_ENABLED)
+        )
+        assert launch_windows.installed_program_verdict(app) is None
+        kernel.assert_released()
+
+    @pytest.mark.parametrize("case", ["token-unopened", "list-cut-short"])
+    def test_a_privilege_list_that_cannot_be_read_makes_the_program_changeable(
+        self, layout, kernel, case: str
+    ) -> None:
+        app = _program(layout.program_files, "Vendor", "App", "App.exe")
+        if case == "token-unopened":
+            kernel.win32.script["OpenProcessToken"] = lambda *_a: 0
+        else:
+            kernel.privileges = struct.pack("<I", 3) + struct.pack("<IiI", *_STANDARD_PRIVILEGE, 0)
+        verdict = launch_windows.installed_program_verdict(app)
+        assert verdict == ProgramVerdict(VERDICT_CHANGEABLE, os.path.dirname(app))
+        assert kernel.reads == []
         kernel.assert_released()
 
 

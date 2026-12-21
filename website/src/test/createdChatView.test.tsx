@@ -64,6 +64,7 @@ import { useShellKeyboard } from '../shell/shortcuts/shellKeyboard'
 import { setAgentSwitchNotice } from '../store/chatSlice'
 import EmbedTabStrip from '../components/EmbedTabStrip'
 import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
+import { showCreatedChat, type CreatedChatView } from '../lib/createdChatView'
 
 const ORIGIN = 'chat-a'
 const OTHER = 'chat-b'
@@ -492,5 +493,21 @@ describe('a page that starts holding a draft during the create', () => {
     await act(async () => { held.resolve({ key: NEW }) })
     await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/chat'))
     expect(guard).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a create shown in a frame', () => {
+  const view = (from: string): CreatedChatView => ({ slot: { key: NEW } as ChatSlot, shown: true, opened: true, from, prefillStaged: false })
+
+  it.each(['/popout/terminal', '/embed/sessions', '/desktop-agent'])('leaves the %s frame where it is', from => {
+    const navigate = vi.fn()
+    expect(showCreatedChat(view(from), navigate)).toBe(true)
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('brings a dashboard page to the chat', () => {
+    const navigate = vi.fn()
+    expect(showCreatedChat(view('/settings'), navigate)).toBe(true)
+    expect(navigate).toHaveBeenCalledWith('/chat')
   })
 })

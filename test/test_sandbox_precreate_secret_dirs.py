@@ -273,3 +273,29 @@ def test_no_code_names_a_no_writer_file_leaf() -> None:
         "unbound; code that reads or writes one must give it a mask target before every "
         "namespace spawn and move it out of that table:\n  " + "\n  ".join(hits)
     )
+
+
+# ── The private desktop root ──────────────────────────────────────────────────
+
+
+def test_the_private_desktop_root_is_hidden_fenced_and_precreated(fresh_home: Path) -> None:
+    """The root holds the apps' X cookie copy, the bus sockets and the apps' home, which
+    run outside the sandbox: masked in every mode, off the file tools, and present before
+    the first spawn. It is a leaf no sandbox can read, so no foreign child is offered it."""
+    from kiro_crew import security
+
+    leaf = "computer-use-desktop"
+    assert leaf in sandbox._CREW_HIDDEN_LEAVES
+    assert leaf in security._CREW_SECRET_LEAVES
+    assert leaf in sandbox._CREW_PRECREATE_HIDDEN_DIR_LEAVES
+    assert leaf not in sandbox._CREW_CHILD_WITHHELD_LEAVES
+    for prefix in (".kiro/crew", ".kirocrew"):
+        assert security.is_sensitive_path(f"~/{prefix}/{leaf}/g0123abcd/xauthority")
+
+    created = sandbox._materialize_maskable_dirs()
+
+    target = fresh_home / leaf
+    assert target.is_dir() and not target.is_symlink()
+    assert not any(target.iterdir())
+    _assert_mode(target, 0o700)
+    assert str(target) in created

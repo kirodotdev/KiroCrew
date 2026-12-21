@@ -43,6 +43,8 @@ class TestOrphanHomes:
             (c.pod_root / n).mkdir(parents=True)
         (c.pod_root / ".e2e-artifacts").mkdir()  # dot dirs are not pods
         monkeypatch.setattr(rt, "active_names", lambda cc: {"running"})
+        # systemd shows the orphan's unit gone, so the text `ls` offers its reclaim line.
+        monkeypatch.setattr(rt, "unit_state", lambda cc, n: ("inactive", 0))
         return c
 
     def test_reported_on_linux(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -710,9 +712,12 @@ class TestOrphanSymlinkSafety:
         c = PodConfig.load()
         (c.pod_root / "demo").mkdir()
         seen: list[Path] = []
-        monkeypatch.setattr(
-            rt.shutil, "rmtree", lambda p, ignore_errors=False: seen.append(Path(p))
-        )
+
+        # rmtree_force hands Windows paths over in their extended-length spelling.
+        def _record(p, **_k):
+            seen.append(Path(platform_compat.strip_extended_length_prefix(os.fspath(p))))
+
+        monkeypatch.setattr(rt.shutil, "rmtree", _record)
         monkeypatch.setattr(rt, "_HOME_RECLAIM_PAUSE_SECS", 0.0)
         rt.cleanup_home(c, "demo")
         # Asserted over EVERY call rather than as a one-element list. The reclaim
@@ -730,7 +735,7 @@ class TestOrphanSymlinkSafety:
     def test_a_dangling_symlink_swap_is_reported_not_swallowed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
     ) -> None:
-        """rmtree refuses a symlink SILENTLY under ignore_errors, and a
+        """rmtree refuses a symlink SILENTLY (rmtree_force never raises), and a
         DANGLING link's resolved target does not exist — so verifying by
         target existence would report a clean reclaim while the link remains
         as residue the orphan scan (which skips symlinks) can never surface
@@ -740,10 +745,10 @@ class TestOrphanSymlinkSafety:
         entry = c.pod_root / "swapped"
         entry.mkdir(parents=True)  # a real dir at pre-check time
 
-        def _swap_then_refuse(p, ignore_errors=False):
+        def _swap_then_refuse(p, **_k):
             # Net effect of the worst-case interleaving: by the time rmtree
             # runs, the entry is a dangling symlink, which rmtree refuses
-            # (silently, under ignore_errors).
+            # (silently: rmtree_force never raises).
             entry.rmdir()
             entry.symlink_to(c.pod_root / "gone")
 
@@ -818,9 +823,7 @@ class TestOrphanJunctionSafety:
         c = self._plane(tmp_path, monkeypatch)
         entry = c.pod_root / "alias"
         self._fake_junction(monkeypatch, entry)
-        monkeypatch.setattr(
-            rt.shutil, "rmtree", lambda p, ignore_errors=False: pytest.fail("deleted a link")
-        )
+        monkeypatch.setattr(rt.shutil, "rmtree", lambda p, **_k: pytest.fail("deleted a link"))
 
         assert rt.cleanup_home(c, "alias") == 2
 
@@ -831,8 +834,8 @@ class TestOrphanJunctionSafety:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
     ) -> None:
         """The post-delete residue check. An entry swapped to a junction between
-        the pre-check and the delete survives rmtree (refused, silently under
-        ignore_errors); the old ``is_symlink()`` residue test then spun the whole
+        the pre-check and the delete survives rmtree (refused, silently: the
+        removal never raises); the old ``is_symlink()`` residue test then spun the whole
         retry window and reported the entry's contents as survivors instead of
         naming the link. Simulated so every platform pins it: the swap happens
         inside the faked rmtree, and the oracle recognises the swapped entry."""
@@ -841,7 +844,7 @@ class TestOrphanJunctionSafety:
         entry.mkdir()  # a real dir at pre-check time
         calls: list[int] = []
 
-        def _swap_then_refuse(p, ignore_errors=False):
+        def _swap_then_refuse(p, **_k):
             calls.append(1)
             # Net effect of the interleaving: the entry is now a junction, which
             # rmtree refuses. Teach the oracle that from here on.

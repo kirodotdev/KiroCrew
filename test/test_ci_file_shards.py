@@ -622,11 +622,16 @@ class TestFileShards(unittest.TestCase):
     # keeps it on one worker beside no other child of this test.
     @pytest.mark.xdist_group(name="ci_file_shards_targets_child")
     def test_real_collection_obeys_the_placement_and_refuses_what_it_cannot_trust(self):
-        names, _twin, targets, weights = self.seed_targets()
+        names, twin, targets, weights = self.seed_targets()
         digest = targets_digest(names)
-        expected = balance(names, read_weights(weights), 3)
+        measured = read_weights(weights)
+        expected = balance(names, measured, 3)
         by_default = balance(names, read_weights(default_weights_path()), 3)
+        # With no targets list the weights place every file they list; the rest hash.
+        planned = balance(measured, measured, 3)
+        self.assertNotEqual(planned["test/test_heavy_a.py"], planned[twin])
         self.write("test/test_ok.py", "def test_ok(): pass\n")
+        collected = [*names, "test/test_ok.py"]
         one = self.write("one.txt", "test/test_ok.py\n")
         pins = self.write_pins("pins.txt", 3, dict.fromkeys(names, 1))
         bad_weights = {
@@ -641,7 +646,9 @@ class TestFileShards(unittest.TestCase):
         good = self.write("good.txt", "# a comment\n\n0 test/test_ok.py\n")
         self.assertEqual(read_weights(good), {"test/test_ok.py": 0})
         blank = self.write("blank.txt", "\n\n")
-        scenarios = {}
+        # Without targets the whole suite is collected, so the not-a-target tripwire is ignored.
+        unlisted = "--ignore=test/test_unlisted.py"
+        scenarios = {"unsharded": [unlisted]}
         for index in (1, 2, 3):
             shard = ["--file-shards=3", f"--file-shard={index}", f"--file-shard-targets={targets}"]
             scenarios[f"weights {index}"] = [*shard, f"--file-shard-weights={weights}"]
@@ -651,6 +658,16 @@ class TestFileShards(unittest.TestCase):
             ]
             scenarios[f"default {index}"] = shard
             scenarios[f"digest {index}"] = [*shard, f"--file-shard-targets-sha256={digest.upper()}"]
+            scenarios[f"no targets {index}"] = [
+                *shard[:2],
+                f"--file-shard-weights={weights}",
+                unlisted,
+            ]
+        # Weights alone already decide every measured owner; a pin file as well is ambiguous.
+        scenarios["refused: weights and pins"] = [
+            *scenarios["no targets 1"],
+            f"--file-shard-pins={pins}",
+        ]
         shard = ["--file-shards=2", "--file-shard=1"]
         for label, path in bad_weights.items():
             scenarios[f"refused: {label}"] = [
@@ -664,8 +681,7 @@ class TestFileShards(unittest.TestCase):
             f"--file-shard-targets={one}",
             f"--file-shard-targets-sha256={digest}",
         ]
-        # Weights and a digest describe a targets list; without one they are a mistake.
-        scenarios["refused: weights, no targets"] = [*shard, f"--file-shard-weights={good}"]
+        # A digest describes a targets list; without one it is a mistake.
         scenarios["refused: digest, no targets"] = [*shard, f"--file-shard-targets-sha256={digest}"]
         scenarios["refused: weights, no shards"] = [f"--file-shard-weights={good}"]
         scenarios["refused: digest, no shards"] = [f"--file-shard-targets-sha256={digest}"]
@@ -683,6 +699,7 @@ class TestFileShards(unittest.TestCase):
             return {item.split("::")[0] for item in got[label]["items"]}
 
         seen = []
+        spread = []
         for index in (1, 2, 3):
             owned = {name for name, owner in expected.items() if owner == index}
             self.assertEqual(files(f"weights {index}"), owned)
@@ -692,7 +709,13 @@ class TestFileShards(unittest.TestCase):
             )
             self.assertEqual(got[f"digest {index}"], got[f"default {index}"])
             seen.extend(got[f"weights {index}"]["items"])
+            owned = {n for n in collected if planned.get(n, hash_shard(n, 3)) == index}
+            self.assertEqual(files(f"no targets {index}"), owned)
+            spread.extend(got[f"no targets {index}"]["items"])
         self.assertCountEqual(seen, [f"{name}::test_{t}" for name in names for t in "ab"])
+        self.assertEqual(got["unsharded"]["rc"], 0)
+        self.assertCountEqual(spread, got["unsharded"]["items"])
+        self.assertEqual(len(spread), 2 * len(names) + 1)
         for label in scenarios:
             if label.startswith("refused"):
                 self.assertEqual(got[label], {"rc": 4, "items": []}, label)

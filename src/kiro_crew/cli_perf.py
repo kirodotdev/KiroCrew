@@ -58,12 +58,20 @@ def _read_gateway_pid() -> int | None:
     since profiling a dead pid is worse than refusing. An indeterminate probe
     (:class:`gateway_lock.LockProbeError`) reads as "cannot confirm" and
     returns None -- fail closed, since the failure mode is profiling the wrong
-    process.
+    process. A lock positively held with its stamp hidden (``held``, a Windows
+    mandatory lock) is named from the gateway's own fresh run record for its
+    port instead, as ``kirocrew stop`` does; no fresh record returns None.
     """
     try:
         holder = gateway_lock.lock_holder(config_dir())
-    except gateway_lock.LockProbeError:
-        return None
+    except gateway_lock.LockProbeError as exc:
+        if not exc.held:
+            return None
+        # Deferred for import weight: every CLI command imports this module.
+        from kiro_crew.cli_server_peer import _recorded_gateway_pid
+        from kiro_crew.port_resolution import resolve_client_port
+
+        return _recorded_gateway_pid(resolve_client_port(None))
     if holder.pid is None or not holder.alive:
         return None
     return holder.pid

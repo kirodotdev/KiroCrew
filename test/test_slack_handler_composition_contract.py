@@ -158,6 +158,9 @@ _BASE_OWNERS: dict[str, tuple[str, ...]] = {
         _handle_compact_command _handle_cron_command _handle_run_command
         _handle_slash_command _handle_spawn_command _is_sessions_keyword
         """.split()),
+    "commands_yolo": tuple("""
+
+        """.split()),
     "delivery": tuple("""
 
         """.split()),
@@ -182,8 +185,11 @@ _BASE_OWNERS: dict[str, tuple[str, ...]] = {
         StatusReactionController phase_emojis refresh_phase_emojis
         """.split()),
     "stream": tuple("""
+        _safe_final_update _safe_update
+        """.split()),
+    "stream_holds": tuple("""
         _at_tag_line_start _comment_hold_is_protocol _filter_options_brackets
-        _resolve_comment_hold _safe_final_update _safe_update
+        _resolve_comment_hold
         """.split()),
     "turn": tuple("""
 
@@ -210,6 +216,8 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_bang_agent": "commands",
     "_bang_channel": "commands",
     "_bang_dashboard": "commands",
+    "_bang_jobs": "commands",
+    "_is_jobs_command": "commands",
     "_bang_link_to_dashboard": "commands",
     "_bang_project": "commands",
     "_bang_stop": "commands",
@@ -217,7 +225,7 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_bang_title": "commands",
     "_bang_trust": "commands",
     "_bang_voice": "commands",
-    "_bang_yolo": "commands",
+    "_bang_yolo": "commands_yolo",
     "_deliver_answer": "delivery",
     "_dispatch_before_turn": "dispatch",
     "_grant_late_trust": "approvals",
@@ -229,6 +237,7 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_run_turn": "turn",
     "_screen_tool_call": "permission_ladder",
     "_thread_context": "turn_context",
+    "_yolo_for": "permission_ladder",
     "_thread_meta_fallback": "turn_context",
 }
 
@@ -256,8 +265,11 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: keyword-only ``reason_sent`` on ``_steer_host_deny`` (its notice says the tool
 #: result carries Crew's own reason when the reject that follows sends one), and
 #: ``notice`` on ``_request_approval`` and keyword-only on ``_build_approval_blocks``
-#: (a held irreversible cloud command's card shows its high-risk line).
-_BASE_SHAPE_DIGEST = "a0a0547ad523ceb8744ac6e054deea8c30074dd48a59a394446ad128a42bba1a"
+#: (a held irreversible cloud command's card shows its high-risk line), and
+#: ``team_id`` on ``maybe_route_linked_thread`` (the workspace id the linked route
+#: stores with the sender's id on the row), and ``bool`` from ``_safe_update`` (a
+#: stopped wake turn's posted reply stays at the last edit that reached Slack).
+_BASE_SHAPE_DIGEST = "7d95a33b51a56d9892587f26f65592b2b92678a0b34df57f5cd94534ba2facfe"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in

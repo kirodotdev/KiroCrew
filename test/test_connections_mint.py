@@ -704,6 +704,20 @@ def test_a_relative_row_is_never_unlinked():
     assert mint._is_reapable_spec("kirocrew-mint-notion-4242-abcdef01.json") is False
 
 
+def test_a_trailing_newline_mint_spec_name_is_never_unlinked(tmp_path, monkeypatch):
+    # On POSIX a newline is a valid filename byte, so is_link_or_junction
+    # returns False and only _MINT_NAME_RE governs the trailing-newline check.
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(mint._agent, "kiro_agents_dir_path", lambda: agents_dir)
+    monkeypatch.setattr(mint.platform_compat, "is_link_or_junction", lambda _p: False)
+
+    clean = agents_dir / "kirocrew-mint-notion-4242-abcdef01.json"
+    trailing_nl = agents_dir / "kirocrew-mint-notion-4242-abcdef01.json\n"
+    assert mint._is_reapable_spec(str(clean)) is True
+    assert mint._is_reapable_spec(str(trailing_nl)) is False
+
+
 def test_a_junction_at_a_mint_spec_name_is_never_unlinked(tmp_path, monkeypatch):
     # A directory JUNCTION is the only directory link an unprivileged Windows
     # writer can plant, and it answers is_symlink() False while is_dir() True, so
@@ -856,7 +870,7 @@ async def test_a_preregistered_provider_that_asks_no_sign_in_is_not_granted(monk
         mint, "_write_mint_agent_spec", lambda slug, pinned=None: ("agent", "/tmp/spec.json")
     )
     monkeypatch.setattr(mint, "_agent_spec_entry_missing", lambda slug: False)
-    monkeypatch.setattr(mint_kas, "kas_sign_in_entry", lambda slug, pinned=None: None)
+    monkeypatch.setattr(mint_kas, "kas_connect_entry", lambda slug, pinned=None: None)
     logged: list[str] = []
     monkeypatch.setattr(
         mint,
@@ -1069,13 +1083,13 @@ async def test_post_refuses_anything_that_is_not_a_shipped_provider(
         await client.close()
 
 
-@pytest.mark.parametrize("slug", ["figma", "sentry"])
+@pytest.mark.parametrize("slug", ["canva", "sentry"])
 @pytest.mark.parametrize("route", ["/api/connections/mint", "/api/connections/test"])
 @pytest.mark.asyncio
 async def test_a_provider_the_gallery_hides_is_never_started(
     monkeypatch: pytest.MonkeyPatch, route: str, slug: str
 ):
-    # figma is vendor-blocked and sentry launch-gated: registry entries the gallery
+    # canva is vendor-blocked and sentry launch-gated: registry entries the gallery
     # never shows, so a stale tab or a hand-built request must not start a sign-in
     # or a Test session for either.
     assert registry.get_provider(slug) is not None

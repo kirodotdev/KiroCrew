@@ -14,12 +14,14 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_confirmed_capability_session``, ``_consult_future``, ``_copilot_mcp_config_path``,
 ``_crew_bridge_snapshots``, ``_fork_request``, ``_kill_sent``, ``_last_activity``,
 ``_last_stop_reason``, ``_liveness_oracle``, ``_loaded_capability_template``,
-``_mcp_json_names``, ``_mcp_lag_dropped``, ``_mcp_ref_spec``, ``_mcp_report``,
+``_mcp_json_names``, ``_mcp_lag_dropped``, ``_mcp_launch_left_out``, ``_mcp_ref_spec``,
+``_mcp_report``,
 ``_mcp_report_frame_floor``,
 ``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
 ``_mimocode_governed_stop``,
 ``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
-``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_worker_stub_names``, ``_pid``,
+``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_switched_off_tools``,
+``_pi_worker_stub_names``, ``_pid``,
 ``_process``, ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
 ``_prompt_or_tool_seen``, ``_resume_session_id``, ``_resumed``, ``_retryable_stderr_line``,
 ``_sandbox_cleanup``,
@@ -43,7 +45,6 @@ import asyncio
 import functools
 import logging
 import os
-import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
 from kiro_crew import platform_compat, process_identity
@@ -120,14 +121,14 @@ def is_responsive(self: AcpClient, stale_threshold: float = 600.0) -> bool:
     """True if process is alive AND has had I/O activity within threshold seconds."""
     if not self._is_process_alive() or getattr(self, "_stdin_stalled", False):
         return False
-    return (time.monotonic() - self._last_activity) < stale_threshold
+    return (platform_compat.awake_now() - self._last_activity) < stale_threshold
 
 
 def touch_activity(self: AcpClient) -> None:
     """Refresh _last_activity without I/O. Used by long-running MCP tools
     (e.g. the `wait` tool) to prevent is_responsive() from flagging a
     deliberately-idle session as stale and triggering SIGTERM."""
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
 
 
 def set_resume_session_id(self: AcpClient, sid: str) -> None:
@@ -170,7 +171,7 @@ def rekey(
         aws_state.forget_host(self)
     self._session_key = session_key
     self._channel_id = channel_id
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
     # The prompt stats' context fields describe whatever this runtime did
     # BEFORE the handoff — carry_over() deliberately preserves them across
     # turn boundaries, so without this reset a recycled runtime hands its
@@ -280,7 +281,17 @@ async def _session_work_dir(self: AcpClient) -> str:
     boundary cannot drift; only the error type is this front end's. Fails the
     session rather than falling back to the bind-time spelling; see the runtime's
     method for the residual limit a string cannot close.
+
+    A conversation bound to a working directory is checked again here, right
+    before its cwd goes out, so a folder put at that name during ``initialize``
+    never receives the session (``launch.refuse_moved_workspace``).
     """
+    from kiro_crew import session_mounts
+
+    if session_mounts.confined(self._session_key):
+        from kiro_crew.acp.launch import refuse_moved_workspace
+
+        await asyncio.to_thread(refuse_moved_workspace, self._session_key)
     if self._bound_workspace_fd is None:
         return self._spawn_work_dir
     try:
@@ -329,11 +340,11 @@ async def _drain_stderr(
     self: AcpClient, stderr: asyncio.StreamReader, *, label: str = KIRO_CLI_BIN
 ) -> None:
     # Count of suppressed high-frequency marker lines (see
-    # _SUPPRESSED_STDERR_MARKERS) and the monotonic timestamp of the last
-    # throttled summary, so a thinking burst is observable in the log
+    # _SUPPRESSED_STDERR_MARKERS) and the time of the last throttled summary
+    # (platform_compat.awake_now()), so a thinking burst is observable in the log
     # without re-introducing the per-delta flood it replaced.
     suppressed = 0
-    last_summary = time.monotonic()
+    last_summary = platform_compat.awake_now()
     while True:
         line = await stderr.readline()
         if not line:
@@ -344,8 +355,9 @@ async def _drain_stderr(
         # Liveness must advance for EVERY line, including suppressed ones:
         # the adapter is provably alive while emitting them, and the idle
         # watchdog (is_responsive) must not kill an actively-thinking turn.
-        # One monotonic read, reused for the throttle check below.
-        now = time.monotonic()
+        # One read of the idle clocks' clock (platform_compat.awake_now()),
+        # reused for the throttle check below.
+        now = platform_compat.awake_now()
         self._last_activity = now
         if any(marker in text for marker in _SUPPRESSED_STDERR_MARKERS):
             # Drop the line: no per-occurrence WARNING, and crucially do not
@@ -715,6 +727,7 @@ def _reset_state(self: AcpClient) -> None:
     self._pi_mcp_handoff = ("", b"")
     self._pi_mcp_server_names = ()
     self._pi_mcp_refused = ()
+    self._pi_switched_off_tools = frozenset()
     if handoff_path:
         try:
             os.remove(handoff_path)
@@ -758,6 +771,7 @@ def _reset_state(self: AcpClient) -> None:
     self._mcp_ref_spec = None
     self._mcp_json_names = ()
     self._mcp_spec_dropped = ()
+    self._mcp_launch_left_out = ()
     self._mcp_withheld = ()
     self._mcp_lag_dropped = ()
     self._mcp_stub_lost = ()

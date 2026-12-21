@@ -39,7 +39,7 @@ const RECAP: CrewWorkerRecap = {
   summary: 'Draft done; waiting on the changelog owner.', decision: 'Ship the short version first.',
   pr: 42, pr_url: 'https://github.com/kirodotdev/KiroCrew/pull/42', artifacts: {},
   last_update: '2026-11-03T05:00:00Z',
-  open_approvals: 1, approvals: [{ tool: 'Shell', requested_at: '' }], open_questions: 2, live: true,
+  open_approvals: 1, approvals: [{ tool: 'Shell', requested_at: '' }], open_questions: 2, task: '', task_at: '', live: true,
 }
 
 function mount(live: Partial<ChatSlot>[] = [], onOpen: (w: CrewWorker) => void = () => {}, onWatch?: (w: CrewWorker) => void) {
@@ -223,6 +223,14 @@ describe('RecapBody', () => {
     const qc = new QueryClient()
     return render(<QueryClientProvider client={qc}><RecapBody recap={recap} rowTitle={rowTitle} /></QueryClientProvider>)
   }
+
+  it('shows the task the Bot last gave a session with no report, never "No report yet"', () => {
+    const empty = { ...RECAP, status: '', reason: '', state: '', summary: '', decision: '', pr: null, pr_url: '', last_update: '', open_approvals: 0, approvals: [], open_questions: 0 }
+    body({ ...empty, task: 'Fix the flaky test', task_at: '2026-11-06T02:00:00Z' })
+    const r = screen.getByTestId('mate-recap')
+    expect(r.textContent).toContain('Last task givenFix the flaky test')
+    expect(within(r).queryByTestId('mate-recap-empty')).toBeNull()
+  })
 
   it('renders exactly the RFC table\'s lines', () => {
     body(RECAP)

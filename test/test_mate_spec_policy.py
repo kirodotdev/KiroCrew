@@ -644,6 +644,69 @@ def test_a_hook_past_the_runtime_cap_is_refused():
     assert len(one_short["hooks"]["preToolUse"]) == _MAX_SPEC_HOOKS
 
 
+#: A nameless ``preToolUse`` hook written as a hook document (the array form), and
+#: the object-form entry Crew fires the same way.
+ARRAY_HOOK = {
+    "trigger": "preToolUse",
+    "matcher": "*",
+    "action": {"type": "command", "command": "echo ok"},
+    "timeout": 5,
+}
+CARRIED_HOOK = {"command": "echo ok", "matcher": "*", "timeout_ms": 5000}
+
+
+@pytest.mark.parametrize(
+    ("target", "hooks"),
+    [
+        ({}, {"preToolUse": [CARRIED_HOOK]}),
+        ({"hooks": {"stop": [BASE_HOOK]}}, {"stop": [BASE_HOOK], "preToolUse": [CARRIED_HOOK]}),
+    ],
+)
+def test_an_array_form_hook_is_carried_as_the_object_form_entry_fired_alike(target, hooks):
+    """The worker spec takes the object form only; one switched off runs nowhere."""
+    from kiro_crew.mate_config_migration import dropped_restrictions
+
+    source = {"hooks": [ARRAY_HOOK, {**ARRAY_HOOK, "name": "off", "enabled": False}]}
+    mate_spec_policy.layer_policy(target, source, worker=True)
+
+    assert target["hooks"] == hooks
+    assert dropped_restrictions({}, source, target) == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "full"),
+    [
+        ({**ARRAY_HOOK, "action": {"type": "agent", "prompt": "check it"}}, False),
+        ({**ARRAY_HOOK, "trigger": "PreCompact"}, False),
+        ({**ARRAY_HOOK, "confirm": True}, False),
+        ({**ARRAY_HOOK, "name": "guard"}, False),
+        (ARRAY_HOOK, True),
+    ],
+)
+def test_an_array_form_hook_no_object_form_entry_fires_alike_is_refused(entry, full):
+    """An ``agent`` action, a trigger with no object-form event, a hook that asks to be
+    confirmed, a document with a name of its own, or one past the runtime cap stays
+    refused."""
+    from kiro_crew.agent_sdk.spec_hooks import _MAX_SPEC_HOOKS
+
+    held = [{"command": f"held-{i}.sh"} for i in range(_MAX_SPEC_HOOKS if full else 0)]
+    spec = {"hooks": {"preToolUse": held}} if held else {}
+    with pytest.raises(SpecPolicyUncarried) as caught:
+        mate_spec_policy.layer_policy(spec, {"hooks": [entry]})
+    assert caught.value.fields == ["hooks"]
+
+
+def test_an_array_form_hook_the_shared_reason_leaves_out_is_refused(monkeypatch):
+    """The carry takes its left-out call from ``hook_document_unsent_reason``, so a
+    reason that function gives reaches the carry with no copy of its field tests."""
+    from kiro_crew import agent
+
+    monkeypatch.setattr(agent, "hook_document_unsent_reason", lambda doc: "another reason")
+    with pytest.raises(SpecPolicyUncarried) as caught:
+        mate_spec_policy.layer_policy({}, {"hooks": [ARRAY_HOOK]})
+    assert caught.value.fields == ["hooks"]
+
+
 # --- the toolsSettings allowlist ---------------------------------------------------
 
 

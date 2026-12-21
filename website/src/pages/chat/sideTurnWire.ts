@@ -63,7 +63,7 @@
  */
 import { api } from '../../api/client'
 import { ApiError, AcceptedBodyUnreadable } from '../../api/apiError'
-import { indeterminate, settleUnderSignal, type SendWire } from '../../chat-core/transport/sendTurn'
+import { indeterminate, settleUnderSignal, sideConversationWire, type SendWire } from '../../chat-core/transport/sendTurn'
 import type { SendResponseLike } from '../../utils/sendDelivery'
 
 function refusal(err: ApiError): SendResponseLike {
@@ -82,7 +82,9 @@ const preTurnTimeout = () => new Error()
 /** `steer` injects into the running turn instead of queueing. It rides the
  *  wire, not the transport contract: only this endpoint family understands it. */
 export function sideTurnWire(slot: string, steer?: boolean): SendWire {
-  return (payload, signal) => {
+  // A side question, not a message in the slot's own chat (`sendTurn` keeps
+  // that chat's roster stamp and steer note for sends into it).
+  return sideConversationWire((payload, signal) => {
     let turnStarted = false
     return settleUnderSignal<SendResponseLike>(
       signal,
@@ -128,5 +130,5 @@ export function sideTurnWire(slot: string, steer?: boolean): SendWire {
       // (`response-late`).
       () => (turnStarted ? indeterminate() : preTurnTimeout()),
     )
-  }
+  })
 }

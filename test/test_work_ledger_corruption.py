@@ -183,6 +183,18 @@ def test_the_bind_guard_fails_closed_when_the_binding_itself_is_unreadable(monke
     assert wl.read_binding(WORKER) is None
 
 
+@pytest.mark.parametrize("content", ["{ torn", ""])
+def test_ensure_conductor_refuses_a_present_but_unreadable_header(content):
+    wl.ensure_conductor(CONDUCTOR, goal="keep me")
+    path = wl.conductor_dir(CONDUCTOR) / "conductor.json"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(wl.WorkLedgerError) as caught:
+        wl.ensure_conductor(CONDUCTOR, goal="other")
+    assert caught.value.code == wl.CODE_NO_LEDGER
+    assert "rebuild_from_projection" in str(caught.value)
+    assert path.read_text(encoding="utf-8") == content
+
+
 def test_a_transient_read_error_does_not_reset_the_conductor_header(monkeypatch):
     """ensure_conductor must not mint a fresh header over one it
     merely failed to read."""

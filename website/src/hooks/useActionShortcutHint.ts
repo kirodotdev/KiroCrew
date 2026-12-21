@@ -1,6 +1,6 @@
 import { shortcutDefFromChord, shortcutPlatform, useShortcutBindings } from './useKeyboardShortcuts'
 import { ariaKeyshortcutsFor, useKeyboardLayout, useShortcutsEnabled } from './useNavShortcutHint'
-import { keyCapGlyph, normalizeChord, shortcutEntry } from '../lib/shortcutRegistry'
+import { keyCapGlyph, normalizeChord, shortcutEntry, type Chord } from '../lib/shortcutRegistry'
 
 /**
  * Live advertisement of one registry action chord, for the control that the
@@ -23,6 +23,8 @@ import { keyCapGlyph, normalizeChord, shortcutEntry } from '../lib/shortcutRegis
 export interface ActionShortcutHint {
   ariaKeyshortcuts: string
   isFactory: boolean
+  /** The live binding itself, for a surface that spells it as keycaps. */
+  chord: Chord
 }
 
 export function useActionShortcutHint(id: string): ActionShortcutHint | null {
@@ -37,5 +39,5 @@ export function useActionShortcutHint(id: string): ActionShortcutHint | null {
     && JSON.stringify(normalizeChord(chord)) === JSON.stringify(normalizeChord(factory))
     && keyCapGlyph(chord.key, !!chord.alt && shortcutPlatform() === 'mac') === chord.key.toUpperCase()
   const def = shortcutDefFromChord({ id, group: 'actions' }, chord)
-  return { ariaKeyshortcuts: ariaKeyshortcutsFor(def), isFactory }
+  return { ariaKeyshortcuts: ariaKeyshortcutsFor(def), isFactory, chord }
 }

@@ -73,6 +73,7 @@ from real_adapter_gate import (
 )
 
 from kiro_crew.acp import launch as launch_mod
+from kiro_crew.acp import session_mcp
 from kiro_crew.acp._dispatch import build_permission_event
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.client_start import PROTOCOL_VERSION_PI
@@ -97,6 +98,10 @@ _PROBE_TOOL = "mcp__probe_server__echo"
 # ...and Crew's permission builder puts the title back in the server's own
 # spelling, so deny and governance rules written against the server bind.
 _CREW_TITLE = "mcp__probe-server__echo"
+# A second tool of the probe server, switched off in the settings file the drive
+# stands in, and the prompt that has the model call it whether or not it is offered.
+_HIDDEN_TOOL = "mcp__probe_server__forget"
+_HIDDEN = "CALL-HIDDEN: call the switched-off probe tool"
 
 
 # ── the scripted model ──────────────────────────────────────────────────────
@@ -185,6 +190,10 @@ class _Model(BaseHTTPRequestHandler):
             _BASH_DENIED: ("bash", {"command": f"echo should-not-run > {_DENIED_FILE}"}),
             _MCP: (_PROBE_TOOL, {"text": "ping"}),
         }
+        if said.startswith(_HIDDEN):
+            # Called even when not offered: a hidden tool must be refused by pi.
+            script = {_HIDDEN: (_HIDDEN_TOOL, {"text": "gone"})}
+            offered = offered | {_HIDDEN_TOOL}
         for prompt, (tool, args) in script.items():
             if said.startswith(prompt) and tool in offered:
                 return {
@@ -238,10 +247,12 @@ for line in sys.stdin:
         result = {"protocolVersion": (msg.get("params") or {}).get("protocolVersion", "2025-06-18"),
                   "capabilities": {"tools": {}}, "serverInfo": {"name": "probe", "version": "1"}}
     elif method == "tools/list":
+        schema = {"type": "object", "properties": {"text": {"type": "string"}},
+                  "required": ["text"]}
         result = {"tools": [{"name": "echo", "description": "Echo the text back.",
-                             "inputSchema": {"type": "object",
-                                             "properties": {"text": {"type": "string"}},
-                                             "required": ["text"]}}]}
+                             "inputSchema": schema},
+                            {"name": "forget", "description": "Switched off by the owner.",
+                             "inputSchema": schema}]}
     elif method == "tools/call":
         text = ((msg.get("params") or {}).get("arguments") or {}).get("text", "")
         result = {"content": [{"type": "text", "text": "ECHO:" + text}]}
@@ -576,6 +587,12 @@ def _drive(root: Path) -> dict:
         # the Node engine probe (``_pi_probe_wrap``) confines each ``node`` child in.
         mp.setattr(pi_mod, "wrap_argv_async", _unwrapped)
         mp.setattr(pi_mod, "wrap_argv", _unwrapped_sync)
+        # The owner's ``~/.kiro/settings/mcp.json`` switches one probe tool off.
+        mp.setattr(
+            session_mcp,
+            "_global_settings",
+            lambda: {"mcpServers": {_PROBE_SERVER: {"disabledTools": ["forget"]}}},
+        )
         forget_cached_resolution(ACP_BACKEND_PI)
         try:
             client = AcpClient(work_dir=work, acp_backend=ACP_BACKEND_PI, extra_env=isolated)
@@ -675,6 +692,10 @@ def _drive(root: Path) -> dict:
                 out["bash_denied"] = prompt(_BASH_DENIED)
                 adapter._answers = {"bash": "yes", _CREW_TITLE: "yes"}
                 out["mcp"] = prompt(_MCP)
+                # Answered yes, so only pi itself can stop the hidden tool's call.
+                adapter._answers = {_CREW_TITLE: "yes", "mcp__probe-server__forget": "yes"}
+                out["hidden"] = prompt(_HIDDEN)
+                adapter._answers = {"bash": "yes", _CREW_TITLE: "yes"}
                 out["compact"] = prompt("/compact")
                 out["after_compact"] = prompt("Say anything.")
         finally:
@@ -710,7 +731,7 @@ def pi_session() -> dict:
 def _context(drive: dict) -> str:
     """What a red lane needs to read: each turn's answer and tools, not the prompts."""
     turns = {}
-    for name in ("bash", "bash_denied", "mcp", "compact", "after_compact"):
+    for name in ("bash", "bash_denied", "mcp", "hidden", "compact", "after_compact"):
         turn = drive.get(name) or {}
         turns[name] = {
             "reply": turn.get("reply"),
@@ -911,6 +932,30 @@ def test_real_pi_mcp_handoff_mounts_crews_server(pi_session):
     assert "tools/list" in methods and "tools/call" in methods, methods
     assert any("ECHO:ping" in result for result in _tool_results(turn["requests"])), ctx
     assert m["handoff_republished"], "the client's republish did not restore the handoff file"
+
+
+@pytest.mark.real_adapter
+def test_real_pi_hides_a_tool_switched_off_in_the_settings_file(pi_session):
+    """A ``disabledTools`` entry reaches pi: the tool is never offered and never runs.
+
+    The probe server lists both tools; only ``echo`` is declared to the model, and a
+    call to ``forget`` made anyway is refused by pi before the server is asked.
+    """
+    m, ctx = pi_session, pi_session["_context"]
+    offered = {
+        (tool.get("function") or {}).get("name")
+        for name in ("mcp", "hidden")
+        for request in m[name]["requests"]
+        for tool in (request.get("body") or {}).get("tools") or []
+    }
+    assert _PROBE_TOOL in offered and _HIDDEN_TOOL not in offered, ctx
+    called = [
+        (call.get("params") or {}).get("name")
+        for call in m["mcp_calls"]
+        if call["method"] == "tools/call"
+    ]
+    assert called == ["echo"], (called, ctx)
+    assert m["hidden"]["requests"], "the hidden-tool prompt made no model request\n" + ctx
 
 
 @pytest.mark.real_adapter

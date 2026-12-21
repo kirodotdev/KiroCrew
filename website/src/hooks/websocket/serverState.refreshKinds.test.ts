@@ -7,7 +7,8 @@
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { QueryClient, QueryObserver, focusManager } from '@tanstack/react-query'
-import { invalidateRefreshQueries, refreshMayChangeRegistry, TURN_END_CRON_REFRESH_MS, __resetTurnEndCronRefreshForTests } from './serverState'
+import { invalidateRefreshQueries, refreshServerStateAfterReconnect, refreshMayChangeRegistry, TURN_END_CRON_REFRESH_MS, __resetTurnEndCronRefreshForTests } from './serverState'
+import { crewWebhooksQueryKey } from '../../components/crew/wakesCrew'
 
 const KEYS = [
   ['cron-jobs'], ['crons', 'crew-wake', 'ada'], ['cron-history-all'],
@@ -59,6 +60,27 @@ describe('invalidateRefreshQueries', () => {
     await settle()
     // The roster's `used_by` names the schedules that reference each template.
     expect(refetched(fetches)).toEqual(['agent-templates', 'cron-history-all', 'cron-jobs', 'crons/crew-wake/ada'])
+  })
+
+  it('refetches only the voice config for a voice frame', async () => {
+    const fetches = await observeAll()
+    let voiceReads = 0
+    unsubscribe.push(new QueryObserver(qc, {
+      queryKey: ['voiceConfig'], queryFn: async () => ({ autoSpeak: ++voiceReads > 0 }),
+    }).subscribe(() => {}))
+    await settle()
+    voiceReads = 0
+    invalidateRefreshQueries(qc, ['voice'])
+    await settle()
+    expect(voiceReads).toBe(1)
+    expect(refetched(fetches)).toEqual([])
+  })
+
+  it('marks the voice config stale after a reconnect, which missed any voice frame', () => {
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    qc.setQueryData(['voiceConfig'], { autoSpeak: true })
+    refreshServerStateAfterReconnect(qc)
+    expect(qc.getQueryState(['voiceConfig'])?.isInvalidated).toBe(true)
   })
 
   it('refetches only the library and its folder list for a folder frame', async () => {
@@ -143,6 +165,21 @@ describe('a turn-end history frame', () => {
     vi.useRealTimers()
     await settle()
     expect(fetches['cron-jobs']).toBe(3)
+  })
+
+  it('re-reads the Bot editor\'s webhook contexts, which a turn can register a hook into', async () => {
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    let reads = 0
+    const observer = new QueryObserver(qc, {
+      queryKey: crewWebhooksQueryKey,
+      queryFn: async () => { reads += 1; return { contexts: [] } },
+    })
+    unsubscribe.push(observer.subscribe(() => {}))
+    await settle()
+    reads = 0
+    invalidateRefreshQueries(qc, ['turn_end'])
+    await settle()
+    expect(reads).toBe(1)
   })
 
   it('still refetches a cron cache whose last read failed at once', async () => {

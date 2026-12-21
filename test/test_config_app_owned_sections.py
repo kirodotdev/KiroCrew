@@ -1,7 +1,7 @@
 """Top-level config.json sections a builtin app owns (``validation._APP_OWNED_TOP_KEYS``).
 
 ``dev_fleet.repo_path`` is read straight from ``config.json`` by the Dev Fleet app
-(``apps/builtins/dev_fleet/repository.py``), and the dashboard's "no checkout
+(its ``repository.py``), and the dashboard's "no checkout
 found" banner tells the operator to write exactly that key. The core has no
 modelled field for it, so before this set existed every launch logged
 ``Config: unrecognized top-level keys: dev_fleet`` -- scolding the operator for
@@ -13,9 +13,9 @@ Three properties hold the fix together:
   reports a genuinely unknown key beside it;
 * the section round-trips through ``load()`` -> ``to_dict()`` like any other
   unmodelled section (it is NOT a reserved key, which save() drops);
-* every member of the set names a key some app actually reads -- pinned here for
-  ``dev_fleet`` against the reader itself, so the set cannot drift into a list of
-  silenced typos.
+* every member of the set names a key some app declares it reads -- pinned here for
+  ``dev_fleet``, which the Dev Fleet pin row declares and the app's own repository
+  tests against its reader, so the set cannot drift into a list of silenced typos.
 
 The set is private to ``validation.py``: the unrecognized-key warning is its only
 consumer, so it is an exclusion at that site rather than an exported key class.
@@ -422,19 +422,9 @@ class TestAppOwnedSectionsRoundTrip:
 
 
 class TestEveryAppOwnedKeyHasAReader:
-    """The set is a claim that an app reads the key; pin the claim to the reader."""
+    """The set is a claim that an app reads the key; pin the claim to its declaration."""
 
     def test_members_are_exactly_the_documented_readers(self) -> None:
-        # Extend this frozenset together with validation._APP_OWNED_TOP_KEYS and add a
-        # reader test below; a member with no reader test is a silenced typo.
+        # Extend this frozenset together with the host grants that declare a key; a
+        # member no app declares is a silenced typo.
         assert validation._APP_OWNED_TOP_KEYS == frozenset({"dev_fleet"})
-
-    def test_dev_fleet_reads_repo_path_from_the_config_file(self, tmp_path, monkeypatch) -> None:
-        from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
-
-        (tmp_path / "config.json").write_text(json.dumps({"dev_fleet": {"repo_path": "/opt/kc"}}))
-        # The copy reads its config file under the data home its context names.
-        monkeypatch.setattr("kiro_crew.apps.builtins.dev_fleet._host.data_home", lambda: tmp_path)
-        monkeypatch.delenv("KIROCREW_DEVFLEET_REPO", raising=False)
-
-        assert repository_mod._configured_main_repo() == "/opt/kc"

@@ -30,7 +30,7 @@ import { appNavTarget } from '../../appNav'
 import { Btn, EmptyState, PageHeader, PanelSectionHeader, SearchInput } from '../../components/ui'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useRenderedLocationIsCurrent } from '../../hooks/useRenderedLocationIsCurrent'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { recordEvent } from '../../rum'
 import TrustAppModal, { isTrustDeniedError } from '../../components/appstore/TrustAppModal'
@@ -67,6 +67,7 @@ export default function LibraryPage() {
   // Every management verb below writes to the gateway, so each one is refused
   // while it is offline (offlineProps names why) instead of firing a doomed call.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const offlineVerb = i18nT('utils.offline.manage_apps')
   const {
     apps, appsLoading, appsError, registryError,
@@ -417,7 +418,7 @@ export default function LibraryPage() {
                 <Btn
                   onClick={() => handleAction(app.name, 'disable')}
                   disabled={actionLoading === `${app.name}:disable` || !connected}
-                  {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.disable'))}
+                  {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.disable'), connecting)}
                 >
                   <PowerOff size={14} /> {i18nT('components.appstore.installedAppCard.disable')}
                 </Btn>
@@ -426,7 +427,7 @@ export default function LibraryPage() {
                   danger
                   onClick={() => handleAction(app.name, 'uninstall')}
                   disabled={!connected}
-                  {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.uninstall'))}
+                  {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.uninstall'), connecting)}
                 >
                   <Trash2 size={14} /> {i18nT('components.appstore.installedAppCard.uninstall')}
                 </Btn>
@@ -439,6 +440,7 @@ export default function LibraryPage() {
             pinned={!!target && !navHidden.has(target.id)}
             pinnable={!!target}
             connected={connected}
+            connecting={connecting}
             actionLoading={updatingAll
               ? `${app.name}:update`
               : updatePending ? `${updatePending}:update` : actionLoading}

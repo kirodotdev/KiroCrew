@@ -77,6 +77,30 @@ _NETWORK = [
 # Dangerous builtins that enable arbitrary code / import at runtime, defeating
 # a static denylist (e.g. ``__import__("os").remove(...)``).
 _BANNED_CALL_NAMES = {"eval", "exec", "compile", "__import__"}
+# Names that start a program, or reach a module that sets one to start, through
+# a module this check cannot refuse by import. An attribute on any base, a bare
+# name, or a string constant naming one alone or in a dotted or colon path is
+# refused.
+_PROCESS_START_ATTRS = {
+    # _winapi.CreateProcess, the call subprocess makes on Windows. Other modules
+    # (shutil) hold _winapi, so a script can reach it without importing it.
+    "CreateProcess",
+    # asyncio's spelling of subprocess.Popen, at module and event-loop level.
+    "create_subprocess_exec",
+    "create_subprocess_shell",
+    "subprocess_exec",
+    "subprocess_shell",
+    # The event-loop method under those calls, and the transports it builds,
+    # whose constructor starts the program.
+    "_make_subprocess_transport",
+    "_UnixSubprocessTransport",
+    "_WindowsSubprocessTransport",
+    # Modules this check refuses by import, as other modules bind them (mimetypes'
+    # _winreg, asyncio's subprocess), so a script reaches them without importing them.
+    "_winreg",
+    "subprocess",
+    "winreg",
+}
 # Dangerous ``module.attr(...)`` calls (destructive fs / process exec / dynamic
 # import), keyed by attribute name — matched regardless of the module alias.
 _BANNED_ATTR_CALLS = {
@@ -112,7 +136,7 @@ _BANNED_ATTR_CALLS = {
     "open_connection", "open_unix_connection",
     "start_server", "start_unix_server",
     "create_connection", "create_server",
-}
+} | _PROCESS_START_ATTRS
 
 # Import roots that enable dynamic code / process exec (alias-proof: matched on
 # the imported module, not on the call site).
@@ -138,10 +162,12 @@ _BANNED_ATTR_CALLS = {
 #                  see. The builtins are available without the import, so a
 #                  script that reaches for the module is asking for the
 #                  qualified spelling and nothing else.
+#   _winapi        CreateProcess, the call subprocess itself makes on Windows
+#   winreg         a write to the Run key starts a program at the next sign-in
 _DANGEROUS_IMPORT_ROOTS = {
     "subprocess", "ctypes", "importlib",
     "pty", "pickle", "marshal", "multiprocessing", "runpy", "code",
-    "builtins",
+    "builtins", "_winapi", "winreg",
 }
 # Module roots whose attributes are dangerous when referenced (assigned/aliased)
 # rather than called directly (``f = os.remove``).
@@ -470,9 +496,16 @@ def _ast_findings(content: str) -> List[str]:
             # dangerous module — e.g. ``f = os.remove; f(x)`` or, via an alias,
             # ``import os as x; f = x.remove``. Resolve the base through the
             # alias map; scoped to known-dangerous roots so benign attributes
-            # (``asyncio.run``, ``app.run``) aren't flagged.
+            # (``asyncio.run``, ``app.run``) aren't flagged. A process-start
+            # member is refused on any base: ``asyncio.create_subprocess_exec``,
+            # ``loop.subprocess_shell``, ``asyncio.base_events.subprocess``.
             base = node.value
-            if isinstance(base, ast.Name) and alias_map.get(base.id, base.id) in _DANGEROUS_ATTR_ROOTS:
+            if node.attr in _PROCESS_START_ATTRS:
+                findings.append(f"process-start attribute: .{node.attr}")
+            elif (
+                isinstance(base, ast.Name)
+                and alias_map.get(base.id, base.id) in _DANGEROUS_ATTR_ROOTS
+            ):
                 findings.append(f"dangerous attribute: {base.id}.{node.attr}")
         elif isinstance(node, ast.Attribute) and node.attr in _NAMESPACE_ATTRS:
             # ``os.__dict__["execv"]`` reaches the same callable through a
@@ -513,6 +546,21 @@ def _ast_findings(content: str) -> List[str]:
                     findings.append(f"dangerous import-from: {node.module}.{a.name}")
                 elif a.name in _DANGEROUS_IMPORTED_NAMES:
                     findings.append(f"dangerous import-from: {node.module}.{a.name}")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            # A string naming a process-start member, alone or as a dotted or
+            # colon path, is read as a lookup of it by name, whatever does the
+            # lookup: getattr, a namespace subscript or ``.get``,
+            # ``object.__getattribute__``, ``operator.attrgetter('a.b')``,
+            # ``inspect.getattr_static``, ``pkgutil.resolve_name('a:b')``. Every
+            # part must be an identifier, so prose that mentions a name passes.
+            parts = node.value.replace(":", ".").split(".")
+            if all(p.isidentifier() for p in parts) and not _PROCESS_START_ATTRS.isdisjoint(parts):
+                findings.append(f"process-start name as a string: {node.value!r}")
+        elif isinstance(node, ast.Name) and node.id in _PROCESS_START_ATTRS:
+            # ``from asyncio import *`` binds create_subprocess_exec and
+            # create_subprocess_shell as plain names, which no attribute,
+            # import-from or string check above sees.
+            findings.append(f"process-start name: {node.id}")
     # De-dupe while preserving order.
     seen: set[str] = set()
     out: List[str] = []

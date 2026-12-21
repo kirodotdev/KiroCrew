@@ -388,6 +388,8 @@ def _supervisor_with_fakes(
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", launch)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", launch, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", launch)
 
     async def user_ws(_choice: Any) -> str:
@@ -734,6 +736,32 @@ def test_read_source_file_refuses_what_a_provider_must_not_read(
     os.chmod(good, 0o600)
     monkeypatch.setattr(cf.platform_compat, "effective_uid", lambda: os.getuid() + 1)
     assert code(good) == cf.SOURCE_NOT_OWNED
+
+
+def test_read_source_file_judges_what_it_opened_not_a_name_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link is refused by the open itself, so one that appears after a look at the name is
+    refused too; a plain file still reads back byte for byte."""
+    import os
+
+    from kiro_crew.browser_harness import credential_files as cf
+
+    jar = tmp_path / "jar"
+    body = b"a=1\r\nb=2\r\n\x1a after"
+    jar.write_bytes(body)
+    os.chmod(jar, 0o600)
+    other = tmp_path / "other"
+    other.write_bytes(b"other-file")
+    link = tmp_path / "link"
+    link.symlink_to(other)
+    # Every name probe says "not a link": a stand-in for the link appearing after one.
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+    monkeypatch.setattr(os.path, "islink", lambda path: False)
+    assert cf.read_source_file(jar) == body
+    with pytest.raises(cf.CredentialSourceError) as err:
+        cf.read_source_file(link)
+    assert err.value.code == cf.SOURCE_SYMLINK
 
 
 def test_source_fingerprint_moves_when_the_file_does(tmp_path: Path) -> None:

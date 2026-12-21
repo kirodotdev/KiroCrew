@@ -31,7 +31,7 @@ import { isNotFoundError } from '../../api/apiError'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import ErrorDetails from '../../components/ErrorDetails'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { activeLocale, fmtDateTime } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { reportForError } from '../../utils/errorReport'
@@ -996,9 +996,11 @@ export default function WorkflowLibraryTab() {
                 message={errorText(error)}
                 askAgent={!creating && !editorDirty && runInput.trim() === ''}
               /> : null}
-              <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}>
-                {i18nT('pages.overview.workflowLibrary.retry')}
-              </Btn>
+              <HiddenWhileWaiting message={errorText(error)}>
+                <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}>
+                  {i18nT('pages.overview.workflowLibrary.retry')}
+                </Btn>
+              </HiddenWhileWaiting>
             </div>
           ) : null}
           {mutationError ? (

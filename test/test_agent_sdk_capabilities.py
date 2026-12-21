@@ -96,6 +96,7 @@ CAPABILITY_FIELDS = (
     "loads_steering_natively",
     "keeps_prompt_on_unlanded_turn",
     "keeps_history_on_cancel",
+    "keeps_history_on_unanswered_failure",
     "ends_turn_on_permission_reject",
     "names_crew_tools_by_fused_name",
     "model_auto_switches_in_place",
@@ -104,6 +105,7 @@ CAPABILITY_FIELDS = (
     "crew_merges_user_hook_files",
     "keeps_session_across_compaction",
     "inherits_kiro_default_resources",
+    "lists_skills_natively",
     "reports_spawn_call_receipts",
 )
 

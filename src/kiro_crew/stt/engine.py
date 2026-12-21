@@ -59,6 +59,7 @@ import numpy as np
 from kiro_crew import extras
 from kiro_crew.cpu_affinity import affinity_cpu_count
 from kiro_crew.executors import stt_executor
+from kiro_crew.session_start_sizing import quota_capped_cpus
 from kiro_crew.stt import capabilities as caps_mod
 from kiro_crew.stt import models, preflight, telemetry
 from kiro_crew.stt.limits import (
@@ -156,8 +157,8 @@ def thread_count(configured: int = THREADS_AUTO, environ: Mapping[str, str] | No
     *environ* (the process environment by default) outranks it when it parses; an
     unusable value is logged once and ignored. A positive request is used as given,
     clamped to ``[1, available_cpus()]``. :data:`~kiro_crew.stt.limits.THREADS_AUTO`
-    derives the count from the host: half the available cores, bounded by
-    :data:`~kiro_crew.stt.limits.THREAD_CEILING`.
+    derives the count from the host: half the available cores, capped by a cgroup
+    ``cpu.max`` quota, bounded by :data:`~kiro_crew.stt.limits.THREAD_CEILING`.
 
     An explicit count is not capped by the ceiling: the ceiling bounds extrapolation
     on unmeasured hosts, and an operator who sets a count has measured theirs (on a
@@ -186,6 +187,10 @@ def thread_count(configured: int = THREADS_AUTO, environ: Mapping[str, str] | No
                 raw,
             )
     cpus = available_cpus()
+    if requested <= THREADS_AUTO:
+        # Auto also follows a cgroup cpu.max quota, which sets no affinity mask;
+        # an explicit count keeps its clamp to the affinity cores.
+        cpus = quota_capped_cpus(cpus) or 1
     return resolve_thread_count(requested, cpus)
 
 
@@ -576,12 +581,18 @@ class WhisperEngine:
             self._decode_lock = asyncio.Lock()
         return self._load_lock, self._decode_lock
 
-    async def ensure_loaded(self, model_name: str, language: str) -> Availability:
+    async def ensure_loaded(
+        self, model_name: str, language: str, *, restore_only: bool = False
+    ) -> Availability:
         """Load the configured model if it is not already resident.
 
         Returns an :class:`Availability` rather than raising so a websocket
         handler can turn a missing extra or an undownloaded model into a status
         frame instead of a 500.
+
+        *restore_only* (`LocalSession._reload_if_released`) loads only when NOTHING is
+        resident under the load lock and the file is on disk: it never swaps out another
+        caller's model or fetches a missing one, though the store still replaces a bad one.
         """
         # Off the loop: `probe` imports the binding, which dlopens a native library.
         # Measured at 209 ms cold, and this runs on the websocket handler's task, so
@@ -609,7 +620,8 @@ class WhisperEngine:
         # also exactly when an unverified file would take effect.
         # Off the loop: for a custom model `model_path` resolves the path on disk.
         key_path = await asyncio.to_thread(models.model_path, model)
-        key = LoadedKey(str(key_path), language, self.thread_count())
+        # Off the loop too: the first quota read of a process probes the host.
+        key = LoadedKey(str(key_path), language, await asyncio.to_thread(self.thread_count))
         load_lock, decode_lock = self._locks()
         # The LOAD lock spans the whole episode; the DECODE lock covers only the
         # context swap. `ensure` below can download 1.6 GB, and holding the decode
@@ -629,6 +641,10 @@ class WhisperEngine:
                 # `decode` re-checks `expect=key` under the decode lock.
                 self._last_used = time.monotonic()
                 return Availability(True)
+            if restore_only and (
+                self._model is not None or not await asyncio.to_thread(models.is_present, model)
+            ):
+                return Availability(False, CODE_IMPORT_FAILED, "nothing to restore")
             # TIMED: `ensure` re-verifies the pinned digest on every load (110 ms for
             # `base`, 5,480 ms for `large-v3-turbo`, more than the load itself).
             # Timed here so the store stays unaware of telemetry, and keyed by model.

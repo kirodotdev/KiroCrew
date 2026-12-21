@@ -1,0 +1,47 @@
+/**
+ * The desktop agent's state as the dashboard holds it: one React Query entry,
+ * filled by `GET /api/computer-use/desktop-agent` and replaced by the `data`
+ * of every `desktop_agent_state` frame the owner's socket receives
+ * (`hooks/websocket/desktopAgentState.ts`). A value of the wrong shape is
+ * dropped, so the panel keeps the last state it could read.
+ */
+import type { DesktopAgentRun, DesktopAgentState } from './client/browserAndComputerUse'
+
+export const DESKTOP_AGENT_STATE_QUERY_KEY = ['desktop-agent-state'] as const
+
+const RUN_STATES: ReadonlySet<string> = new Set(['idle', 'running', 'paused', 'stopped'])
+const RUN_REASONS: ReadonlySet<string> = new Set(['', 'person', 'takeover', 'computer_use_off', 'done'])
+
+const text = (value: unknown): string => (typeof value === 'string' ? value : '')
+
+function readRun(value: unknown): DesktopAgentRun | null {
+  if (!value || typeof value !== 'object') return null
+  const run = value as Record<string, unknown>
+  const state = run.state
+  if (typeof state !== 'string' || !RUN_STATES.has(state)) return null
+  const reason = typeof run.reason === 'string' && RUN_REASONS.has(run.reason) ? run.reason : ''
+  return {
+    state: state as DesktopAgentRun['state'],
+    reason: reason as DesktopAgentRun['reason'],
+    target_app: text(run.target_app),
+  }
+}
+
+/** A State from a read or a frame, or null when it is not one. Only a literal
+ *  `true` counts for the booleans, as the backend writes them. */
+export function readDesktopAgentState(value: unknown): DesktopAgentState | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  if (typeof raw.available !== 'boolean') return null
+  const run = readRun(raw.run)
+  if (!run) return null
+  return {
+    available: raw.available,
+    reason: text(raw.reason),
+    screenshots: raw.screenshots === true,
+    speak_replies: raw.speak_replies === true,
+    slot: text(raw.slot),
+    session_key: text(raw.session_key),
+    run,
+  }
+}

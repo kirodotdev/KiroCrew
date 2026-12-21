@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re as _re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -643,6 +644,7 @@ def rejection_reason_meta(reason: str) -> dict[str, Any] | None:
 # stays importable from here.
 from kiro_crew.acp.types_stop import (  # noqa: E402,F401 - re-exported for importers
     _STOP_REASON_ERROR_PREFIX,
+    LIMIT_STOP_REASONS,
     STOP_CLASS_CANCELLED,
     STOP_CLASS_FAILED,
     STOP_CLASS_RECOVERING,
@@ -705,6 +707,10 @@ class JsonRpcMessage:
     #: IS the sole owner). Not part of the wire format -- ``from_dict`` never
     #: sets it.
     fanout_no_owner: bool = False
+    #: ``time.monotonic()`` when the frame was built, which for a parsed frame is
+    #: when it arrived: a frame held until its session is known keeps its arrival
+    #: time. Not part of the wire format.
+    received_at: float = field(default_factory=time.monotonic, compare=False, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":
@@ -786,6 +792,40 @@ class TurnUsage:
     num_turns: int = 0
     duration_ms: int = 0
     context_sum_tokens: int = 0
+    #: The backend's own id for each model request the turn made, in the order
+    #: the engine listed them. Only KAS sends them (``kas_wire.turn_request_ids``);
+    #: every other backend leaves the tuple empty. Metadata, not billing.
+    request_ids: tuple[str, ...] = ()
+    #: Entries the engine listed that ``request_ids`` does not carry (malformed,
+    #: or past ``MAX_TURN_REQUEST_IDS``), so a cut list reads as cut.
+    request_ids_dropped: int = 0
+
+
+#: Bounds on the request ids one turn carries (``kas_wire.turn_request_ids``).
+MAX_TURN_REQUEST_IDS = 256
+
+
+def merge_request_ids(left: object, right: object) -> tuple[tuple[str, ...], int]:
+    """*left*'s request ids, then *right*'s new ones, capped, and how many the cap cut.
+
+    The union two attempts of one turn report: each attempt's frame lists only
+    the requests it made, and a frame replayed into a later attempt repeats ids
+    already counted. A side that is not a tuple of strings adds nothing. The
+    count is the distinct ids left out at ``MAX_TURN_REQUEST_IDS``. Never raises.
+    """
+    out: list[str] = []
+    cut: set[str] = set()
+    for side in (left, right):
+        if not isinstance(side, tuple):
+            continue
+        for rid in side:
+            if not isinstance(rid, str) or rid in out:
+                continue
+            if len(out) < MAX_TURN_REQUEST_IDS:
+                out.append(rid)
+            else:
+                cut.add(rid)
+    return tuple(out), len(cut)
 
 
 def _normalize_to_kebab(name: str) -> str:
@@ -930,6 +970,10 @@ class AcpEvent:
     #: omitted its result frame. Consumers must not treat it as raw completion
     #: evidence even when compatibility requires ``stop_reason=end_turn``.
     synthetic_completion: bool = False
+    #: True on the completion Kiro Crew synthesizes after the harness's
+    #: "Tool uses were interrupted" marker: the turn was interrupted, it did not
+    #: end the way a model ends a turn, whatever ``stop_reason`` says.
+    tool_interrupted: bool = False
     #: Idle seconds at the stale-turn watchdog cutoff; absent on other completions.
     stale_idle_secs: float | None = None
     request_id: str | int = ""
@@ -1158,6 +1202,16 @@ class AcpEvent:
     #: resolves it against its workspace root. ``""`` elsewhere: a
     #: relative target is then not covered.
     spec_write_cwd: str = ""
+    #: session_cwd: on a permission request, the folder the host started or bound
+    #: the session in (``AcpSessionHandle._bound_cwd``, ``AcpClient._work_dir``),
+    #: never the agent's text. The read-only tier keeps auto-approving a Windows read
+    #: of a share at or under it (``hooks.share_read_needs_card``). ``""`` elsewhere.
+    session_cwd: str = ""
+    #: scratch_binding: the ``KIROCREW_SCRATCH`` value the host gave this session's
+    #: process (``work_scratch_dir``), stamped by the host, never by the agent. ``""``
+    #: when it has none or another process runs the call (``runs_in_session_shell``),
+    #: and the self-kill floor then reads the variable as on main.
+    scratch_binding: str = ""
     #: spec_denied_grant: on the same requests, the grants the agent's spec gets only
     #: once Crew checks its ``deniedCommands`` / write ``deniedPaths``, with those
     #: denies (``AcpSessionHandle.kas_spec_denies``, a
@@ -1547,6 +1601,12 @@ class AcpPromptStats:
     # no call (the frame sent when a session opens) from one that does.
     # PER-TURN like ``credits``.
     metered_calls: int = 0
+    # The backend request ids a KAS ``turn_completion`` frame listed. ASSIGNED
+    # per frame like ``credits`` (a replayed frame lists the same ids), and
+    # PER-TURN: ``carry_over()`` drops them.
+    request_ids: tuple[str, ...] = ()
+    # The frame's entries ``request_ids`` does not carry; assigned with it.
+    request_ids_dropped: int = 0
 
     def carry_over(self) -> "AcpPromptStats":
         """Return fresh per-turn stats carrying this turn's context state.
@@ -1781,6 +1841,8 @@ class AcpPromptStats:
             credits=self.credits,
             num_turns=self.metered_calls or readings,
             context_sum_tokens=context_sum,
+            request_ids=self.request_ids,
+            request_ids_dropped=self.request_ids_dropped,
         )
 
     @staticmethod

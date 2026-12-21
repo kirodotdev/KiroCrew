@@ -12,7 +12,6 @@ import type { ReactNode } from 'react'
 import { createTestStore } from './helpers'
 import McpLoadingBar from '../pages/chat/McpLoadingBar'
 import TaskProgressBar from '../pages/chat/TaskProgressBar'
-import TurnClock from '../pages/chat/TurnClock'
 import { useCrewRoot } from '../components/crew/useCrewRoot'
 import { useRunInTerminalConfig } from '../pages/chat/page/panelTabs'
 import dashboardReducer from '../store/dashboardSlice'
@@ -26,7 +25,7 @@ const OPEN = 'open-chat'
 /** The open chat is the newest row, so a linear lookup walks every other row first. */
 function sessionRows(n: number): ChatSlot[] {
   const rows = Array.from({ length: n - 1 }, (_, i) => ({ key: `slot-${i}`, title: `Session ${i}`, messages: 3, running: false }) as ChatSlot)
-  rows.push({ key: OPEN, title: 'Open chat', messages: 3, running: true, run_started_ts: 1_800_000_000, project: '/repo' } as ChatSlot)
+  rows.push({ key: OPEN, title: 'Open chat', messages: 3, running: true, project: '/repo' } as ChatSlot)
   return rows
 }
 
@@ -66,7 +65,6 @@ describe('row lookups on a streamed frame', () => {
       <QueryClientProvider client={qc}><Provider store={store}>
         <McpLoadingBar slot={OPEN} />
         <TaskProgressBar slot={OPEN} />
-        <TurnClock slot={OPEN} />
         <CrewRootProbe />
       </Provider></QueryClientProvider>,
     )

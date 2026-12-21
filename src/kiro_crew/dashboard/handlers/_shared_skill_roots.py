@@ -404,6 +404,66 @@ def _path_at_or_under(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+def _unc_share(path: str) -> str | None:
+    r"""The network share a Windows *path* may reach, or ``None`` for a local path.
+
+    Judged fail-closed, as :func:`kiro_crew.hooks.is_unc_shape` judges a ``\\?\`` path and
+    here a ``\\.\`` path too: the device namespace holds aliases of a share
+    (``\\?\GLOBALROOT\Device\Mup\...``, ``\\.\Global\UNC\...``) that no list of
+    spellings covers. So a path led by two separators of either style may reach one
+    unless it is a local drive's device path (``\\?\C:\x``, ``\\.\C:\x``).
+    ``\\server\share\x``, ``//server/share/x``, ``\\?\UNC\server\share\x`` and
+    ``\\.\UNC\server\share\x`` answer ``\\server\share``, lowercased. Any other device
+    path answers ``""``, a share no root is on, and so does one whose ``..`` climbs past
+    its drive or share: Windows folds a device path's ``..`` up to the device prefix
+    (``\\.\C:\..\GLOBALROOT\...``). A drive (``C:\x``, ``C:x``), a root (``\x``,
+    ``\??\UNC\...`` included, since a join keeps the root's drive) and a relative path
+    are local.
+    """
+    spelled = path.replace("/", "\\")
+    if not spelled.startswith("\\\\"):
+        return None
+    head, *parts = spelled[2:].split("\\")
+    if head not in ("?", "."):
+        return f"\\\\{head}\\{parts[0] if parts else ''}".lower()
+    drive = parts[0] if parts else ""
+    unc = len(parts) > 2 and drive.upper() == "UNC"
+    depth = 0
+    for part in parts[3 if unc else 1 :]:
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return ""
+        elif part not in ("", "."):
+            depth += 1
+    if drive[1:] == ":" and drive[0].isascii() and drive[0].isalpha():
+        return None
+    return f"\\\\{parts[1]}\\{parts[2]}".lower() if unc else ""
+
+
+def _names_another_share(rel: str, root: Path) -> bool:
+    """Whether, on Windows, *rel* may reach a network share that *root* is not on.
+
+    Joined onto *root*, such a value replaces it, so a stat of the join would reach
+    that share's host before the containment check refuses the path. The callers
+    refuse it first, with the 404 that check gives when the share does not answer.
+    *root* is compared as given and resolved, since a mapped drive resolves to its
+    share; nothing is called on *rel*. A drive or local device value is not refused
+    here.
+    """
+    share = _unc_share(rel) if os.name == "nt" else None
+    if share is None:
+        return False
+    if not share:
+        return True
+    if share == _unc_share(str(root)):
+        return False
+    try:
+        return share != _unc_share(str(root.resolve()))
+    except (OSError, RuntimeError):
+        return True
+
+
 def _declared_app_skill_dirs(resolved: Path) -> list[Path]:
     """The skill directories the app OWNING *resolved* declares, resolved.
 
@@ -586,8 +646,16 @@ def _resolve_skill_root(name: str, state: DashboardState, session_key: str = "")
         # any filesystem probing. pathlib collapses ``Path(root) / "/etc"`` to
         # ``/etc`` (absolute RHS overrides the base), so an un-rejected absolute
         # or ``~`` prefix would let _probe() run is_dir() on arbitrary paths
-        # before the containment check.
-        if not rel or ".." in rel or rel.startswith("/") or rel.startswith("~"):
+        # before the containment check. On Windows a value that may reach a
+        # network share (_unc_share) does the same; it replaces every root alike,
+        # so it is checked against the first one.
+        if (
+            not rel
+            or ".." in rel
+            or rel.startswith("/")
+            or rel.startswith("~")
+            or _names_another_share(rel, skills_dir())
+        ):
             return None
         # Root precedence must match SkillsLoader.load_skill(): kirocrew ->
         # user extra_paths -> edition skill roots (lowest). Otherwise the tree
@@ -613,6 +681,9 @@ def _resolve_skill_root(name: str, state: DashboardState, session_key: str = "")
                 return False
 
         root = next((r for r in roots if _probe(r)), skills_dir())
+    if _names_another_share(rel, root):
+        # The prefixed remainders above, before the first stat of the join.
+        return None
     candidate = root / rel
     if not candidate.is_dir():
         return None

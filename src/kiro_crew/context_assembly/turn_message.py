@@ -21,51 +21,29 @@ New per-turn blocks belong in ``turn``; their place in the order is decided here
 from __future__ import annotations
 
 import functools
-import hashlib
 import logging
 from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import aws_access as _aws_access
+from kiro_crew.context_assembly import delivery_records as _delivery_records
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
+from kiro_crew.context_assembly import store_admission as _store_admission
 from kiro_crew.context_assembly import tool_names as _tool_names
 from kiro_crew.context_assembly import turn as _turn
+from kiro_crew.context_assembly import turn_message_skills as _turn_message_skills
 from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from kiro_crew.agent_sdk import ContextPromptProvider
     from kiro_crew.hooks import HookResult
-    from kiro_crew.skills import SkillsLoader
 
 logger = logging.getLogger("kiro_crew.context")
-
-
-#: The built-in skill that drives the ``computer_*`` tools. A turn cannot use it
-#: while the session's Computer Use reading is off (no ``kirocrew-computer``
-#: server was mounted), so the trigger path neither matches nor offers it then.
-_COMPUTER_USE_SKILL = "computer-use"
-
-
-def _mapped_trigger_keys(
-    skills: SkillsLoader, project: str | Path | None, mapped: list[str]
-) -> set[str]:
-    """The keys a mapped agent's triggers may inject.
-
-    Triggers match and load the copy that wins each key, so a key whose mapped
-    copy is not that winner (it carries its own ``mapping_root``) must not
-    trigger: it would inject the other copy's body.
-    """
-    return {
-        row["key"]
-        for row in skills.scoped_skills(project_dir=project, only=mapped)
-        if not row.get("mapping_root")
-    }
 
 
 _Build = TypeVar("_Build", bound=Callable[..., Any])
@@ -150,6 +128,8 @@ def build_message(
     sender_tags_from: int | None = None,
     auto_approves: bool = False,
     auto_reply_language: str = "",
+    slack_sender: str | None = None,
+    from_trusted_bot: bool = False,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -179,6 +159,17 @@ def build_message(
     Set *judge_reply* on a turn that runs a Slack thread reply which names the bot
     nowhere and may go unanswered: the message then tells the agent, before the
     request, to judge who it is for before it answers (``sender_label.JUDGE_NOTE``).
+
+    Pass *slack_sender*, the Slack member id of the person whose Slack message
+    opened this turn, from a Slack door only (the two plain Slack turns and a
+    linked thread's row that carries a Slack sender). While the owner shares Slack
+    access with someone, the ``[CURRENT USER]`` line then carries the sender's role
+    word, a listed person's line is followed by the rule sentence, and their
+    ``[SLACK SENDER]`` block goes ahead of it when it is due
+    (``slack.sender_label.turn_sender``, ``delivery_records.slack_sender_due``).
+    ``None``, every other caller's value, adds none of these. A sender also marks
+    the turn as one a person sent (see *directive_user_origin*), unless it is a
+    trusted bot's post. Set *from_trusted_bot* on such a post; its sender label stays.
 
     Set *auto_approves* when the chat's own grant (YOLO or "Trust all tools")
     answers this turn's tool approvals, read from the helpers the tool gate
@@ -234,6 +225,9 @@ def build_message(
     the guidance offers ``suggest_followup`` only when that applier would
     admit it. The default ``False`` matches the applier's: a cron, a wake,
     a sub-agent, a peer send or a slot-less channel turn is not offered it.
+    ``True``, or a *slack_sender* that is not a trusted bot's post, also keeps the
+    turn's request as the one the lessons re-sent after a compaction rank by
+    (``store_admission.lesson_query``). A trusted bot's post is not one a person sent.
 
     Pass *tab_notices*, a list the turn owns, from a channel turn's engine that
     settles it through ``turn_bracket.rollback_skill_bodies``: the sub-agent notices
@@ -277,6 +271,10 @@ def build_message(
     # re-sends what a compaction may have taken.
     reinjection_mark_read = needs_reinjection is not None
     needs_reinjection = bool(needs_reinjection)
+    # A slim resume whose restored history still holds what the last full send gave
+    # (set in the resume branch below): what that conversation acknowledged then is
+    # adopted, so unchanged member essentials and send-once lines are not re-sent.
+    _held_resume = False
     from kiro_crew.agent_sdk import context_provider_of
     from kiro_crew.essential_delivery import (
         PROJECT_SLOT,
@@ -453,6 +451,8 @@ def build_message(
             _trigger_text = text[user_text_range[0] : user_text_range[1]]
         else:
             _trigger_text = text
+        from kiro_crew.channel_host.bot_messaging_session import essentials_template
+
         _essentials = self._build_v2_essentials(
             memory_store,
             member=member,
@@ -464,7 +464,8 @@ def build_message(
             context_groups=store_groups,
             native_documents=essentials_native,
             native_envelope_out=_native_envelopes,
-            execution_template=agent or "kirocrew",
+            # A bot messaging channel session reads as its Bot's own chat (bot_messaging_session).
+            execution_template=essentials_template(agent, session_key),
             member_template=_private_template,
             trigger_text=_trigger_text,
             conditional_index=context_provider is not None
@@ -524,6 +525,23 @@ def build_message(
         # member re-injection below cannot drift onto a stale [PERMANENT RULES].
         slim_resume = _member_turn.lifecycle is ctx.MemberLifecycle.SLIM_RESUME
         reinject_on_resume = slim_resume and needs_reinjection
+        # Preferences, lessons, steering and the member's essentials leave a native
+        # conversation only through a compaction. On a harness that reports its
+        # compactions, each one arms ``needs_reinjection`` (in memory, and in the
+        # session map across a restart), which takes the re-injecting leg instead:
+        # with the mark read and unset here, the history still holds what the last
+        # full send gave. A caller that never read the mark, a harness Crew cannot
+        # see compact, or no provider to ask may have lost them, so they are re-sent
+        # (fail toward a second copy, never toward a lost rule).
+        # shortcut: a hard kill inside the session map's debounced flush can lose a
+        # fresh mark; the compaction paths flush it first.
+        _held_resume = (
+            slim_resume
+            and not reinject_on_resume
+            and reinjection_mark_read
+            and context_provider is not None
+            and getattr(context_provider, "reports_compaction", False) is True
+        )
         if slim_resume and session_key:
             # A resume runs on a backend spawned from the spec as it is now, and
             # switching Computer Use rebuilds that spec and resets every session.
@@ -565,16 +583,19 @@ def build_message(
             )
         )
         # Not when the harness holds this exact text as the agent's own prompt
-        # (recorded from KAS's wire definition) or as its session head; a
-        # compaction re-sends the block. A shipped conductor's block is that
-        # recorded text plus the widget pointer, so it carries only the part
-        # after the text the harness holds.
-        block_prompt = agent_prompt
-        native_prompt = native_documents.get(f"template://{agent}#prompt") or ""
-        if native_prompt and agent_prompt.startswith(native_prompt):
-            rest = agent_prompt[len(native_prompt) :]
-            if not rest or rest.startswith("\n"):
-                block_prompt = rest.strip()
+        # (recorded from KAS's wire definition) or as its session head. A shipped
+        # conductor's block is the recorded text plus the widget pointer, so it
+        # carries only the part after the text the harness holds. Claude's envelope
+        # record does not count here: a resumed claude session replays its first
+        # message and rebuilds the envelope from the spec as it is then, so the
+        # first message keeps the block for the replay to carry.
+        block_prompt = (
+            agent_prompt
+            if is_cc
+            else _agent_spec.agent_prompt_not_held(
+                agent_prompt, native_documents.get(f"template://{agent}#prompt") or ""
+            )
+        )
         if block_prompt and not _session_head.holds(
             native_documents, _session_head.AGENT_PROMPT_KEY, agent_prompt
         ):
@@ -633,7 +654,7 @@ def build_message(
             )
             # The genuine [TOOL NAMES] block sits in this tail too, and its
             # markers are in the scrub set, so it is kept by its exact text.
-            _tool_names_block = _tool_names.tool_names_block(provider_type)
+            _tool_names_block = _tool_names.tool_names_block(provider_type, agent)
             if _rules_prefix is not None:
                 session_ctx = _rules_prefix + _markers._neutralize_context_payload(
                     session_ctx[len(_rules_prefix) :], keep=_tool_names_block
@@ -676,25 +697,9 @@ def build_message(
                             "copy in the restored history above.]\n"
                             + ctx._neutralize_structural_markers(_member_section)
                         )
-                # Preferences, lessons and steering carry rules the user set; only a
-                # compaction takes them out of the restored history. On a harness
-                # that reports its compactions, each one arms ``needs_reinjection``
-                # (in memory, and in the session map across a restart), which takes
-                # the re-injecting leg instead: with the mark read and unset here,
-                # the history still holds what the last full send gave. A caller
-                # that never read the mark, a harness Crew cannot see compact, or no
-                # provider to ask may have lost them, so they are re-sent (fail
-                # toward a second copy, never toward a lost rule).
-                # shortcut: a hard kill inside the session map's debounced flush
-                # can lose a fresh mark; the compaction paths flush it first.
-                _history_holds_rules = (
-                    reinjection_mark_read
-                    and context_provider is not None
-                    and getattr(context_provider, "reports_compaction", False) is True
-                )
-                _resend_rules = (
-                    not minimal_context and not reinject_on_resume and not _history_holds_rules
-                )
+                # Preferences, lessons and steering carry rules the user set; a held
+                # resume (``_held_resume`` above) has them in its restored history.
+                _resend_rules = not minimal_context and not reinject_on_resume and not _held_resume
                 # Names no place for the session start: an engine that holds the
                 # agent prompt as its own never had it in the history, and a head
                 # re-send puts it before this note.
@@ -708,7 +713,7 @@ def build_message(
                     + (
                         "; the owner's preferences, standing lessons and steering "
                         "are still in the stored history, and still apply.]\n"
-                        if _history_holds_rules and not reinject_on_resume
+                        if _held_resume
                         else ", and the owner's preferences, standing lessons and steering, "
                         "when there are any, are re-sent after them.]\n"
                     )
@@ -871,8 +876,9 @@ def build_message(
         if _active_model:
             parts.append(_active_model)
 
-    # Every follow-up re-states the reply language: a nudge, wake or worker-report
-    # turn is all English text, and the session-start frame alone loses to it.
+    # Every follow-up re-states the reply language and the style level: a nudge,
+    # wake or worker-report turn is all English text, and the session-start frame
+    # alone loses to it.
     # A post-compaction turn re-sends the whole frame below, so it skips this.
     if (
         not is_new_session
@@ -884,6 +890,7 @@ def build_message(
         _lang = _sections.reply_language_refresh(
             load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
             auto_reply_language,
+            soul_voice=_soul_voice(),
         )
         if _lang:
             parts.append(_lang)
@@ -921,6 +928,25 @@ def build_message(
         blocks_reads=blocks_reads,
         minimal_context=minimal_context,
         context_groups=store_groups,
+    )
+
+    # A re-send after a compaction ranks by the turn's span (or a transform hook's
+    # output) on a turn that matches skills, and on one that matches none (a runner
+    # continuation) by the last request a person sent on a dashboard slot or from a
+    # Slack door. A wake, a trusted bot's Slack post or another producer's turn ranks by
+    # its own text and keeps nothing. Only a new conversation starts the record again: a
+    # resume or a replayed history continues the one it had. An incognito turn keeps no
+    # record.
+    _hook_modified = hook_result.action == ctx.HOOK_MODIFY
+    _lesson_query = _store_admission.lesson_query(
+        self,
+        None if blocks_reads else session_key,
+        hook_result.text if _hook_modified else text[user_text_range[0] : user_text_range[1]],
+        # What session start ranks by: an `@prompt` turn's empty span keeps the prompt body.
+        request=hook_result.text if _hook_modified else _turn.recall_query(text, user_text_range),
+        matches_skills=skill_trigger_text != "",
+        person_sent=directive_user_origin or (slack_sender is not None and not from_trusted_bot),
+        fresh=is_new_session and not resumed and not compressed_history,
     )
 
     # Post-compaction re-injection: the skills index was lost when the
@@ -961,13 +987,7 @@ def build_message(
                 native_launch_sources=native_launch_sources,
                 soul_voice=_soul_voice(),
                 auto_language=auto_reply_language,
-                # The user's own text (or a transform hook's output), never a
-                # dispatcher prefix, ranks the lessons -- as on the per-message path.
-                query_text=(
-                    hook_result.text
-                    if hook_result.action == ctx.HOOK_MODIFY
-                    else text[user_text_range[0] : user_text_range[1]]
-                ),
+                query_text=_lesson_query,
             )
         )
         # A conductor lost the goal-conductor body it read; the index above only
@@ -1162,218 +1182,50 @@ def build_message(
     skill_bodies_session = skill_bodies_session or session_key
     if skill_bodies_session and (is_new_session or needs_reinjection):
         self._dedup_triggered_bodies(skill_bodies_session, agent, reset=True, candidates=[])
+    if is_new_session or needs_reinjection:
+        # The same flag, for the same reason: the turn that spends it need not be
+        # the Slack sender's whose block the cut window held.
+        _delivery_records.forget_slack_senders(self, session_key)
 
-    # Triggered skills (not for custom agents). A match injects the full body; an
-    # unconfined skill with `inject_on_trigger: false` gets a pointer line instead.
-    # Confined project skills always take the body path so every read stays behind
-    # descriptor confinement.
-    #
-    # Triggers read `skill_trigger_text` when given, else the turn text. Empty
-    # means the person wrote nothing this turn, so Kiro Crew's own words
-    # ("do NOT restart from scratch") cannot load a skill.
-    trigger_text = text if skill_trigger_text is None else skill_trigger_text
-    from kiro_crew import worker_trigger_skills
-
-    # A worker's conductor-chosen list turns matching on for it, over those keys only.
-    listed = worker_trigger_skills.listed_for(agent, trigger_skills)
-    if (not is_custom or listed is not None) and not minimal_context and trigger_text:
-        # A skill for a feature the backend did not mount describes tools the turn
-        # cannot call. Same per-session reading as the prompt's Computer Use block.
-        # A fresh session re-takes it here, since a prompt without the block's
-        # token never would; a resume re-took it above.
-        unusable = (
-            ()
-            if self._session_computer_use_gate(
-                session_key or "", refresh=is_new_session and not resumed
-            )
-            else (_COMPUTER_USE_SKILL,)
-        )
-
-        # Jev (skills.select): when on, one pick REPLACES the trigger match. It is
-        # handed to the loader so its single SEL row records the set actually
-        # injected (an empty pick too), and it takes the same body/pointer,
-        # confinement and audit path. The bounded wait is paid on THIS thread:
-        # `build_message` runs only under `run_in_embed_pool`, so the captured
-        # loop runs only the `decide` await.
-        def select() -> list[str] | None:
-            from kiro_crew.decisions.points import HISTORY_ROLES, MAX_HISTORY_MESSAGES
-            from kiro_crew.decisions.points.skills_select import selected_skills
-
-            def prior_turns() -> list[dict]:
-                # A bounded tail read of the session transcript, role and
-                # content only. A callable, so `selected_skills` pays for it
-                # only after its gate check. `exclude_last_n` drops the
-                # current message if already flushed. Roles are restricted at
-                # the read, so tool output is never projected.
-                if not session_key or self.conversation_log is None:
-                    return []
-                return self.conversation_log.recent(
-                    session_key,
-                    max_messages=MAX_HISTORY_MESSAGES,
-                    roles=HISTORY_ROLES,
-                    exclude_last_n=exclude_last_n,
-                )
-
-            return selected_skills(
-                self.skills,
-                trigger_text,
-                project,
-                session_key=session_key,
-                loop=self._decisions_loop,
-                history_source=prior_turns,
-                unusable=unusable,
-                only=listed,
-            )
-
-        # The agent's spec is found where its template lives (template_dir for
-        # a sub-agent with no project); its mapping only narrows the triggered
-        # set, which, like scoped_skills, reads from *project* alone.
-        template_root = project or template_dir
-        if listed is not None:
-            # The list lives on a line the worker can write, so it is held to the
-            # session's own scope, as skill_search reads it, before the match and
-            # its audit row.
-            listed = worker_trigger_skills.in_session_scope(
-                self.skills,
-                listed,
-                session_key=session_key or "",
-                agent=agent or "",
-                project_dir=project,
-                scope_root=template_root,
-                provider_type=provider_type,
-            )
-        triggered = self.skills.get_triggered_skills(
-            trigger_text, project_dir=project, select=select, unusable=unusable, only=listed
-        )
-        mapped: list[str] = []
-        if triggered:
-            from kiro_crew.agent_discovery import SkillScopeResolutionError
-
-            try:
-                # Strict, as skill_search is: a scope that cannot be read
-                # admits no triggered skill rather than every one.
-                pinned = ctx.pinned_skill_globs(session_key, project_dir=template_root, strict=True)
-                if pinned is not None:
-                    mapped = pinned
-                elif agent:
-                    # The session key names a Bot's worker's crewmate, whose
-                    # merged spec holds the worker's mapping.
-                    mapped = ctx.agent_skill_globs(
-                        agent,
-                        project_dir=template_root,
-                        strict=True,
-                        session_key=session_key or "",
-                    )
-            except SkillScopeResolutionError as exc:
-                logger.warning(
-                    "Triggered skills dropped: the skill scope of agent %r cannot be resolved: %s",
-                    agent,
-                    exc,
-                )
-                triggered = []
-        if mapped:
-            allowed = _mapped_trigger_keys(self.skills, project, mapped)
-            triggered = [key for key in triggered if key in allowed]
-
-        if triggered:
-            enforced, pointer_only = self.skills.split_triggered(triggered, project)
-            # Log the split: a pointer the agent never reads leaves no other trace.
-            logger.info(
-                "Triggered skills: %s (bodies=%s pointers=%s)",
-                ", ".join(triggered),
-                ", ".join(enforced) or "-",
-                ", ".join(pointer_only) or "-",
-            )
-            # (skill_key, stripped_body, body_sha256), collected first so the
-            # dedup decision runs once as a single guarded transaction.
-            loadable: list[tuple[str, str, str]] = []
-            for name in enforced:
-                # Pass the project: a matched project skill loads as None
-                # without it. Its read goes through the containment-checked reader.
-                content = self.skills.load_skill(name, project)
-                if content:
-                    stripped = self.skills.strip_frontmatter(content)
-                    # Keyed by the body's hash, so an edited skill re-injects.
-                    digest = hashlib.sha256(stripped.encode("utf-8")).hexdigest()
-                    loadable.append((name, stripped, digest))
-            # Demote bodies already sent this session to a pointer and record
-            # the rest; a fresh or re-injected window resets the record.
-            # Confined project skills have no pointer form (trigger_hint omits
-            # them), so they are never demoted and always re-inject.
-            confined = self.skills.confined_triggered(
-                [name for name, _stripped, _digest in loadable], project
-            )
-            demote = self._dedup_triggered_bodies(
-                skill_bodies_session,
-                agent,
-                reset=is_new_session or needs_reinjection,
-                candidates=[
-                    (name, digest) for name, _stripped, digest in loadable if name not in confined
-                ],
-            )
-            demoted: list[str] = []
-            for name, stripped, _digest in loadable:
-                if name in demote:
-                    # Already in the window: pointer line, and no recorded use.
-                    demoted.append(name)
-                    continue
-                safe_name = ctx._neutralize_structural_markers(name)
-                safe_name = safe_name.replace("\r", " ").replace("\n", " ")
-                safe_stripped = ctx._neutralize_structural_markers(stripped)
-                parts.append(f"[Skill: {safe_name}]\n{safe_stripped}\n[End of skill]\n\n")
-                # Only a delivered body earns weight in the hotness ledger.
-                self.skills._record_use(name)
-            # A demoted body still tells the agent the skill applies: hand
-            # it the same pointer line an `inject_on_trigger: false` skill
-            # gets, preserving match order (enforced before opted-out).
-            hint = self.skills.trigger_hint(demoted + pointer_only, project)
-            if hint:
-                parts.append(ctx._neutralize_structural_markers(hint))
-            # The matcher's `skill_trigger` row is written before this dedup and
-            # still names a demoted body as delivered. When a demotion happened,
-            # add a row naming what the prompt actually carries.
-            if demoted:
-                delivered_bodies = [
-                    name for name, _stripped, _digest in loadable if name not in demote
-                ]
-                pointers = demoted + pointer_only
-                cap = self._SKILL_DELIVERY_AUDIT_NAMES
-                name_len = self._SKILL_DELIVERY_AUDIT_NAME_LEN
-
-                def _capped(names: list[str]) -> tuple[str, int]:
-                    # At most ``cap`` names of ``name_len`` chars each, plus
-                    # the dropped count so a truncated row reads as truncated.
-                    kept = [n[:name_len] for n in names[:cap]]
-                    return ",".join(kept), max(0, len(names) - cap)
-
-                bodies_s, bodies_omitted = _capped(delivered_bodies)
-                pointers_s, pointers_omitted = _capped(pointers)
-                demoted_s, demoted_omitted = _capped(demoted)
-                ctx.sel().log_tool_invocation(
-                    session_key="skills",
-                    tool_name="skill_delivery",
-                    tool_kind="permission",
-                    outcome="triggered",
-                    metadata={
-                        "bodies": bodies_s,
-                        "pointers": pointers_s,
-                        "demoted": demoted_s,
-                        "bodies_omitted": str(bodies_omitted),
-                        "pointers_omitted": str(pointers_omitted),
-                        "demoted_omitted": str(demoted_omitted),
-                    },
-                )
+    # Triggered skills: their bodies, pointer lines and delivery audit (turn_message_skills).
+    _turn_message_skills.append_triggered_skills(
+        self,
+        parts,
+        text=text,
+        skill_trigger_text=skill_trigger_text,
+        trigger_skills=trigger_skills,
+        agent=agent,
+        is_custom=is_custom,
+        minimal_context=minimal_context,
+        session_key=session_key,
+        is_new_session=is_new_session,
+        resumed=resumed,
+        needs_reinjection=needs_reinjection,
+        project=project,
+        template_dir=template_dir,
+        provider_type=provider_type,
+        exclude_last_n=exclude_last_n,
+        skill_bodies_session=skill_bodies_session,
+    )
 
     # Per-message lessons (``memory.inject_lessons_per_turn``, off by
-    # default): stored lessons that match this follow-up message and were
-    # not shown earlier in the session. For every agent, like the
-    # session-start lessons block, and never for a temporary session.
+    # default): stored lessons that match this message and were not shown
+    # earlier in the session. A first message is checked against the
+    # session-start block this build just recorded, so it gets what that
+    # block's budget left out; a slim resume still gets none.
+    # For every agent, like the session-start lessons block, and never for a
+    # temporary session.
     # Matched against the user's own text (the ``user_text_range`` slice,
     # or a transform hook's output), never the context a dispatcher
     # prefixed to the turn: every pick is recorded as shown, so a match on
     # a prefixed notice would withhold the lesson from the later turn the
     # user actually types about it.
-    if not is_new_session and not minimal_context and not blocks_reads and session_key:
+    if (
+        _member_turn.lifecycle is not ctx.MemberLifecycle.SLIM_RESUME
+        and not minimal_context
+        and not blocks_reads
+        and session_key
+    ):
         user_turn_text = (
             hook_result.text
             if hook_result.action == ctx.HOOK_MODIFY
@@ -1422,7 +1274,14 @@ def build_message(
     # natively even when this turn adds no blocks, so it counts as contextual.
     # Only a call with no session key keeps the user-text-first order.
     _has_native_history = bool(session_key and (resumed or not is_new_session))
-    _guidance_precedes_request = bool(parts) or _has_native_history
+    # The Slack sender's line and block, while the owner shares Slack access with
+    # someone. They ride the lines before the request, so such a turn always has them.
+    _slack = None
+    if slack_sender:
+        from kiro_crew.slack.sender_label import turn_sender
+
+        _slack = turn_sender(slack_sender, user_display_name)
+    _guidance_precedes_request = bool(parts) or _has_native_history or _slack is not None
     # The marked rules block as this message carries it, "" when it carries none.
     _rules_block = ""
 
@@ -1446,7 +1305,7 @@ def build_message(
                 )
             else:
                 parts.append(ctx._neutralize_structural_markers(thread_meta))
-        if user_display_name:
+        if user_display_name and _slack is None:
             parts.append(
                 f"[CURRENT USER] {ctx._neutralize_structural_markers(user_display_name)}\n"
             )
@@ -1473,6 +1332,20 @@ def build_message(
         )
         if _approval_note:
             parts.append(_approval_note)
+        if _slack is not None:
+            # Written after every scrub, like the request header, and from the two
+            # Slack records only: a copy of the block's head or end in an untrusted
+            # source was turned into ``[marker-removed]``. The block goes out when it
+            # is due; every message carries the line, and a listed person's the rule.
+            from kiro_crew.slack.sender_label import RULE_SENTENCE
+
+            if _slack.block and _delivery_records.slack_sender_due(
+                self, session_key, slack_sender or "", _slack.block
+            ):
+                parts.append(_slack.block)
+            parts.append(f"[CURRENT USER] {_slack.line}\n")
+            if _slack.block:
+                parts.append(RULE_SENTENCE)
         if judge_reply:
             # About this one message, so it sits by the request, outside the rules
             # block the engine is sent once per conversation.
@@ -1562,6 +1435,13 @@ def build_message(
             logger.debug("Crew context extents: %s", reading)
     except Exception:
         logger.debug("Context extent metric emission failed", exc_info=True)
+    if delivery is not None and context_provider is not None:
+        # Receipts outlive this provider under the native session they were earned
+        # in, so a held resume of that session takes them over instead of
+        # re-sending what its restored history holds.
+        delivery.name_conversation(session_key, getattr(context_provider, "session_id", ""))
+        if _held_resume:
+            delivery.adopt_retained(context_provider.context_incarnation)
     if delivery is not None and _essentials and context_provider is not None:
         lifecycle = ctx.member_lifecycle(
             is_new_session=is_new_session,
@@ -1590,7 +1470,10 @@ def build_message(
                 delivery.settled("model_window", model_window),
                 ctx._agent_includes_crew_context(agent),
             ),
-            force=lifecycle is not ctx.MemberLifecycle.WARM,
+            # A held resume keeps the receipt it adopted: its digest still tells a
+            # changed snapshot (a rule edited while the session idled) from the
+            # one the restored history holds.
+            force=lifecycle is not ctx.MemberLifecycle.WARM and not _held_resume,
             incarnation=context_provider.context_incarnation,
             native_envelope=(
                 _native_envelopes[0].translate(ctx._MULTIBYTE_TABLE) if essentials_native else None

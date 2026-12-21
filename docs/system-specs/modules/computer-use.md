@@ -64,7 +64,7 @@ kiro-cli
        └─ computer_use/tools.py  ── the ONE dispatch chokepoint
             1. MCP_COMPUTER_SCHEMAS validation
             2. enable_state.is_enabled()                  keystone primary enable
-               then backend.session_refusal()             no desktop in this session
+               then service.session_refusal_for_call(state)  no desktop in this session
             3. OS identity + cached element/pointer-shape resolution
             4. gate.require_computer_use / require_pointer_move  SEL audit (no decision)
             5. policy.check_app                           target policy
@@ -238,9 +238,9 @@ all, so the spec is byte-for-byte unchanged there. Pinned by
 block first (the shim advertises `kirocrew.caller-identity`, so gatewayd injects
 one whenever it can name the caller — the only source that holds on a pooled
 backend serving many sessions), else the env `KIROCREW_SESSION_KEY`, else
-`KIROCREW_HOST_PID` plus the HMAC sidecar signed with the keystone-protected
-`sel_hmac.key`. It is used for the audit record and for the live-view relay's
-attribution, **not** as an authorization input: an unresolved key does not refuse the
+`KIROCREW_HOST_PID` plus the HMAC sidecar signed with `sel_hmac.key` (refused
+to the file tools, `VISIBLE` to a sandboxed shell). It is used for the audit
+record and for the live-view relay's attribution, **not** as an authorization input: an unresolved key does not refuse the
 call, because there is no per-surface ceiling left for it to select.
 
 That is enforced in the SHIM as well as the gateway, and it has to be: neither
@@ -367,17 +367,28 @@ walked at (`None` when the caller has none, and the driver picks its own; see
 [Index lifecycle](#index-lifecycle-and-its-honest-limit)). `UnsupportedBackend` is a concrete shared base whose every method
 returns the same typed refusal, so a new unsupported platform is ~10 lines and
 cannot accidentally implement half a driver (the fallback `select_default_backend` returns for an unknown OS or a driver that failed to import).
-`session_refusal()` is the chokepoint's desktop-session check: a concrete
-method whose default answers `None`, which the chokepoint asks of every backend for
-every tool but `computer_end_turn`, after the keystone enable and before the app is
-resolved; it never raises, and any other answer is the whole refusal, returned as
-final model prose, so a session with no desktop is refused by the backend that
-knows it rather than by a platform test elsewhere. The native Windows driver
-answers it (see [The Windows driver](#the-windows-driver)), and so does the native
-macOS driver (see [The macOS desktop session](#the-macos-desktop-session)). The native Linux driver
-and the upstream driver keep the default and refuse a session they cannot drive
-inside each of their own calls, before they list a window (see
-[The native Linux driver](#the-native-linux-driver)).
+`session_refusal()` is the desktop-session check, a read: a concrete method whose
+default answers `None`, that never starts or changes anything, so a caller that only
+observes, such as the live view, asks it. `session_refusal_for_call()` is the same
+check for the tool call about to run, and the only one the chokepoint asks, of every
+backend for every tool but `computer_end_turn`, after the keystone enable and before
+the app is resolved; its default is `session_refusal()`. Neither raises, and any other
+answer than `None` is the whole refusal, returned as final model prose, so a session
+with no desktop is refused by the backend that knows it rather than by a platform test
+elsewhere. The native Windows driver answers it (see
+[The Windows driver](#the-windows-driver)), and so does the native macOS driver (see
+[The macOS desktop session](#the-macos-desktop-session)). The native Linux driver
+answers it only while the keystone asks for the private desktop, and only its answer
+for a call starts that desktop
+([What the drivers ask of it](#what-the-drivers-ask-of-it)). Otherwise the native
+Linux driver and the upstream driver refuse a session they cannot drive inside each of
+their own calls, before they list a window (see
+[The native Linux driver](#the-native-linux-driver)). The chokepoint asks
+`service.session_refusal_for_call(state)` and the live view
+`service.session_refusal(state)`; under the native Linux driver, on a gateway with
+no desktop session it can use, both answer the private desktop's offer before the
+backend. Under the upstream driver neither offers anything: its own calls answer, as
+they did before the private desktop.
 
 **The seam carries data only.** Every argument and every result of a
 `ComputerUseBackend` member is a scalar, a tuple, a frozenset, or a frozen
@@ -414,7 +425,11 @@ file read, no platform branch until `get_shared_backend()` is called.
 `select_default_backend()` is the ONLY platform branch in the package and it asks
 `platform_compat.IS_MACOS` / `IS_WINDOWS` / `IS_LINUX`, never `sys.platform` —
 which is also what lets a Linux runner exercise the Windows degradation path by
-flipping one flag.
+flipping one flag. A Linux-only part (the private desktop and the doctor's report on
+it) asks the selector's own answer, `backend.platform_id_for_current_os()`, and reads
+no flag itself. A POSIX call asks for the call itself (`getattr(select, "poll", None)`);
+the sealed memfd's guard is the one `sys.platform` read, because mypy types the
+Linux-only calls after it by that read.
 
 ---
 
@@ -662,7 +677,7 @@ data only and the line cannot be written twice.
 | Reason | When | `<next>` |
 |---|---|---|
 | `no readback for this action` | no fact, or a read through another handle | check the refreshed state below |
-| `web content echoes writes` | the element sits under an `AXWebArea`: a web field's accessibility value echoes a write whether or not the page's script took it | the page can show a value it did not take, so look for its response in a screenshot |
+| `web content echoes writes` | the element sits under an `AXWebArea`, or on Linux is or sits under an AT-SPI `document web`: a web field's accessibility value echoes a write whether or not the page's script took it | the page can show a value it did not take, so look for its response in a screenshot |
 | `the document edit is not registered` | the element's window holds an `AXDocument`: the readback shows whether the value changed, but an accessibility write leaves the edit outside the app's undo and save | the refreshed state below can show a change the app does not save |
 | `the value cannot be read back` | a read failed, ran past its budget, or answered neither the old state nor the written one | check the refreshed state below |
 | `the app did not answer in time; the action may have landed` | `timed_out`: the action itself got no answer before its timeout, so nothing was read back and the app may still have done it. On Windows, where the system's client supports it, a pattern call or `SetValue` that returns `UIA_E_TIMEOUT` (see [A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)); on macOS a click-ladder action the timeout classifier calls timed out (see "A macOS click that times out" below) | check the refreshed state below before you repeat it |
@@ -776,6 +791,24 @@ The text gives what was sent and the positions, never the verdict.
 `test_computer_use_windows_scroll.py` pins each reading's fact and that no text
 repeats an Effect word.
 
+**The Linux readbacks** run over AT-SPI through the element the action addressed, on
+the surface its walk recorded (`WalkRefs.surfaces`, from `snapshot_linux.build_snapshot`:
+web when the node or an ancestor is a `document web`, native otherwise). A text
+`set_value` that reads back exactly the text written reports `matched`; one that reads
+back anything else already refuses. A numeric `set_value` reads `CurrentValue` back:
+the number written reports `matched`, and any other number (an app that clamped or
+rounded it) `inconclusive`, while the text still gives the number read. Typing through
+`EditableText` reports `matched` when the field's character count grew by exactly the
+typed text; a short or miscounted insert already refuses. A scroll-bar `scroll` reports
+`matched` when the bar's value moved toward the requested end and `inconclusive` when it
+moved the other way (`atspi_actions.ScrollResult.readback`), on a web surface when a
+`document web` lies on the path from the element down to the bar it wrote
+(`ScrollResult.web`). A named scroll action, a press, a posted or `global` click or
+drag, XTest typing and a key press read nothing back and report no fact, so a posted
+event's line is `could not confirm (no readback for this action)` and its note
+(`POSTED_NOTE`) says only that the pointer did not move and that some apps ignore
+posted clicks. `test_computer_use_linux_driver.py` pins each route's fact.
+
 **A macOS click that times out.** Every action of the accessibility click ladder
 (the press rungs `AXPress`, `AXConfirm` and `AXOpen`, the primary press sent blind
 when nothing is advertised, `AXShowMenu` for a right click, and the enclosing-control
@@ -862,6 +895,11 @@ The primary enable lives at **`~/.kiro/crew/computer_use.json`**, NOT in
 { "enabled": false, "allowed_apps": [], "extra_denied_apps": [] }
 ```
 
+The same file holds `keep_screen_awake` and `desktop_agent_screenshots`, two owner
+switches that only a JSON `true` turns on (see
+[Keeping the display on during a run](#keeping-the-display-on-during-a-run) and
+[The desktop agent](#the-desktop-agent-macos)).
+
 Why not `config.json` — verified, and with a precedent in this repo:
 `is_sensitive_write_path("~/.kiro/crew/config.json")` is `True` (the tool path is
 protected) but `is_sensitive_bash_command("echo x > ~/.kiro/crew/config.json")` is
@@ -901,6 +939,20 @@ Mechanics:
 - `allowed_apps` is an optional narrowing (empty = everything not denied);
   `extra_denied_apps` can only ADD. There is deliberately no mechanism to remove
   a built-in denylist entry.
+- `virtual_desktop` turns on the private desktop of a Linux gateway with no desktop
+  session (`enable_state.virtual_desktop`, strict identity against `True`, off by
+  default). The apps Computer Use opens there run outside the agent's sandbox, so it
+  is a security key of the leaf (`loosening_provenance._SECURITY_KEYS`, listed first
+  in the Settings review of a hand edit with its own line). Only the private
+  desktop's Start and Stop setup actions write it. The PUT refuses the key in any
+  value with 400 `virtual_desktop_read_only`, keeps it through its read-modify-write,
+  and the review's Apply refuses a hand edit of it with the same reason
+  (`keystone_patch`). It adds no governance scope, no capability row and no
+  `computer_use.*` scope; `is_enabled()` does not read it. The desktop's files (the
+  apps' X cookie copy, the bus sockets, the apps' home and temp directories) live
+  under the crew-home leaf `computer-use-desktop`, which is HIDDEN in every sandbox
+  mode, fenced from the file tools and made empty at 0700 before the first spawn
+  ([security](security.md), "Private desktop").
 
 `config.json`'s `computer_use` section carries **display and limits only** —
 `max_tree_nodes`, `max_tree_depth`, `text_limit`, `attach_screenshot`,
@@ -990,7 +1042,8 @@ screen_recording, responsible{kind, name}, responsible_hint}, limits{field: [min
 allowed_apps, extra_denied_apps}` (→ keystone) and the seven display/budget fields (the five
 `_INT_LIMITS` knobs plus `attach_screenshot` and `cursor_motion` → `config.json`), and
 returns the refreshed GET payload. Everything is validated before anything is
-written.
+written. A body naming `virtual_desktop` is refused whole (400
+`virtual_desktop_read_only`); a save of other keys keeps it.
 
 **It is dashboard-browser-only and owner-only, asserted in the handler** —
 `request["app"]` must be empty, else `403` before the body is read, and then
@@ -1007,12 +1060,15 @@ automation. Same guard as `handlers/kiro_prerequisite.py` and `messaging_api/age
 notification push; the two machine routes are covered instead by their
 `request["internal_auth"]` assertion, which an app token can never satisfy.
 
-**There is no `409` and no `read_only` field**, because there is no ceiling: no
-`computer_use*` row exists in `SCOPE_CATALOG`, and there is no `status=409` in the
-module at all. Do not document either without implementing it.
+**There is no scope-ceiling `409` and no `read_only` field**, because no
+`computer_use*` row exists in `SCOPE_CATALOG`. Do not document either without
+implementing it.
 
 On `PUT`, a corrupt keystone or `config.json` is `500` and is left byte-identical
-rather than clobbered (`StateCorruptError`, the `ConfigCorruptError` precedent). Every mutation
+rather than clobbered (`StateCorruptError`, the `ConfigCorruptError` precedent). A limit
+the PUT names that `config.local.json` also sets (a `live` sub-key counted on its own)
+is `409 config_overlay_owned` and nothing is written, the keystone half of the same body
+included, since the overlay merges over `config.json`. Every mutation
 SEL-audits the decision (`enabled=…`, changed field names) — never the app patterns
 themselves, and the app-token refusal is audited too.
 
@@ -1020,13 +1076,21 @@ themselves, and the app-token refusal is audited too.
 and returns `{"text": …}` with a 200 for BOTH success and refusal, because a
 computer-use refusal is a tool result (`"Error: …"`, which the SEL layer classifies
 as failed) rather than a transport failure the model cannot reason about. Only a
-malformed request gets a 4xx. The identity fields are not an authorization claim
-this handler trusts. The shim uses a strictly resolved key when available; otherwise
-it sends an `unresolved:<pid>[#<nonce>]` namespace in the body and no
-`X-Session-Key` header. Unresolved calls proceed because unattended surfaces are
-supported; the value scopes the audit and `SnapshotIndex`, not authorization. The
-handler never infers an identity. The dispatch runs in a worker thread
-(accessibility calls block for tens of milliseconds).
+malformed request gets a 4xx. The shim uses a strictly resolved key when available,
+in the body and in the `X-Session-Key` header; otherwise it sends an
+`unresolved:<pid>[#<nonce>]` namespace in the body and no header. A request carries
+ONE caller identity: the handler refuses with 403 `session_key_mismatch`, audited,
+a body `session_key` that differs from the header and a body key other than an
+`unresolved:` placeholder with no header, before anything is dispatched. The call
+then runs under the header's key, else the body's. The key is **attested** when the
+header carried it and the Unix-socket peer check verified it
+(`request["peer_verified"] is True`); TCP loopback has no peer check, and the signed
+session token alone does not count. Attestation decides the desktop agent's
+treatment only (`desktop_agent.desktop_caller`, see "Which calls are the desktop
+agent's"). Unresolved calls proceed because unattended surfaces are supported; for
+everything outside the desktop agent the key scopes the audit and `SnapshotIndex`,
+not authorization. The handler never infers an identity. The dispatch runs in a
+worker thread (accessibility calls block for tens of milliseconds).
 
 ---
 
@@ -1045,15 +1109,23 @@ order still matters:
 
 1. **Schema validation** — `validation.MCP_COMPUTER_SCHEMAS`.
 2. **The keystone primary enable** — `enable_state.is_enabled()`; the same read also
-   supplies the operator's target lists. Then the backend's `session_refusal()`,
-   for every tool but `computer_end_turn`, so a session the native Windows driver
-   finds no desktop in, or a macOS process the window server gives no session,
-   refuses before a window is listed. The native Linux driver
-   and the upstream driver keep the default and refuse a session they cannot drive
+   supplies the operator's target lists. Then `service.session_refusal_for_call(state)`,
+   for every tool but `computer_end_turn`, from that same read: the private
+   desktop's offer under the native Linux driver on a gateway with no desktop session
+   it can use, else the backend's `session_refusal_for_call()`, so a session the native Windows driver
+   finds no desktop in,
+   or a macOS process the window server gives no session, refuses before a window
+   is listed, and the native Linux driver starts the private desktop when the key
+   asks for it. Otherwise the Linux drivers refuse a session they cannot drive
    inside their own calls (see
    [the backend seam](#the-backend-seam-and-the-shipped-fake)).
+   For a desktop agent session, a mutating tool is then refused while its run is
+   stopped or paused (`_dispatch`'s step 1c, see
+   [The desktop agent](#the-desktop-agent-macos)).
 3. **OS identity, cached-element lookup, and pointer-request shaping** — window-list
    resolution first, then an in-memory element lookup and concrete click method.
+   For a desktop agent session, a pointer-moving request is then refused while the
+   person uses the mouse or keyboard (`_dispatch`'s step 3e).
 4. **Audit-only gates** — `gate.require_computer_use` for every call and
    `gate.require_pointer_move` only for a named real-pointer gesture.
 5. **The target policy** — `policy.check_app`, including the built-in self-window
@@ -1093,6 +1165,8 @@ and gives a downstream edition one place to reintroduce a decision.
 | A macOS `app_post` or `sky_click` point outside the target window | `point_refusals_macos.outside_target_window`, in `macos_driver.click` and `macos_driver.drag` | Both routes deliver to the target (its pid, or its window id) and never ask the window server what is drawn at the point, so another application cannot receive the click. The pid alone still takes a point anywhere on screen, so a point outside the window the call names reached the app somewhere no snapshot shows (another of its windows, or nothing) while the result said it was sent. The driver reads that window's live rect by window id, checked against the pid (`apps_macos.window_bounds`), and refuses any point outside it with nothing sent (`ERR_POINT_OUTSIDE_TARGET_WINDOW`); a drag counts every point `macos_ffi.drag_path` posts, so a curved path that bows out of the window refuses, and unknown bounds refuse as `floors.ERR_POINT_UNCONFINED`, or as `ERR_POINT_ON_MODAL_DIALOG` when the window is an app-modal dialog (`point_refusals_macos.modal_dialog`). A `sky_click` whose window is gone keeps its own refusal. `global` keeps its own question (does the pixel belong to the app, `point_verdict`). Pinned by `test_computer_use_app_post_confine_macos.py`. |
 | A macOS `app_post` point under another window of the same app | `apps_macos.window_above_target` through `point_refusals_macos.under_own_window`, in `macos_driver.click` and `macos_driver.drag` | The app hands a click posted to its pid to its own topmost window at the point, so a popup it opened over the window the call names (an address-bar dropdown, a popover, a menu, a second document window) took the click while the result said it reached the target. The driver reads the on-screen window list front to back down to the target window and refuses a point that a window of the same pid above it contains, or whose bounds cannot be read, with nothing sent and the covering window named (`ERR_POINT_UNDER_OWN_WINDOW`). Another application's window there is passed over, because the event never reaches it, and a target missing from the list refuses. A sheet or an attached panel is a window of the same pid above the target, so a point on one refuses too; press its controls by `element_index`. A drag counts every point it posts. `sky_click` is not asked: it names the window in the event. Pinned by `test_computer_use_app_post_confine_macos.py` and `test_computer_use_point_guard_macos.py`. |
 | A macOS `app_post` or `sky_click` point into an app built with Tk, LibreOffice's VCL or GTK on the Quartz backend | `pointer_toolkit_macos.refusal`, in `macos_driver.click` and `macos_driver.drag` | These toolkits do not take a click delivered at a point without the real pointer: Tk acts where the real pointer is, VCL drops the event, and Quartz GDK brings its window to the front instead, while the result said the click was sent. Before either route sends a point, the driver reads which files the target process has mapped (`proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, a same-user read with no task port and no entitlement) and refuses by name with nothing sent (`ERR_POINTER_TOOLKIT`), pointing at `element_index` or a named `global`. A file marks a toolkit by its base name (`TOOLKIT_FILES`: `libtk8`, `libtcl9tk`, `_tkinter.`, `libvclplug_osx`, `libgdk-3.`, `libgdk-quartz-`) or by a `/Tk.framework/` segment. The read stops at the first match and is bounded by `MAX_REGIONS` regions and `READ_BUDGET_SECS`; a process it cannot read, a walk it cannot finish, or a toolkit loaded only from the shared system cache answers `None` and keeps today's route. Element actions and `global` are never asked. Pinned by `test_computer_use_pointer_toolkit_macos.py`. |
+| A desktop agent run the person stopped or paused, a run another desktop chat started, or no run at all | `desktop_agent.hold_refusal`, `tools` step 1c | The person at the machine pressed Stop or Pause, or took the app back; or no request from the panel is going for the caller's own desktop chat (its turn ended, the turn did not start from the panel, or New started the next request in another chat), so nothing on screen could stop the call. Only mutating tools of a desktop session refuse; reads answer. See [The desktop agent](#the-desktop-agent-macos). |
+| A desktop agent's pointer-moving call while the person uses the mouse or keyboard | `desktop_agent.pointer_refusal`, `tools` step 3e | The real pointer is the person's while they use it. Element actions, `app_post` and keys are not asked. |
 | Non-left `sky_click` | `policy.check_method_button` | The private recipe is a left-button sequence. Refused rather than downgraded, because synthesizing a left click for a right-click request performs a different gesture than the one asked for. |
 
 ### What an allowed-apps entry matches
@@ -1206,8 +1280,12 @@ over:
   it), so the cursor is never warped by accident, and every use is audited under its
   own `tool_kind`;
 * **paste** — `cmd+v` is allowed;
-* **observation channels** — `apply_observation_ceiling` is a pass-through. Window
-  titles, element values and file paths are not narrowed;
+* **observation channels**: nothing is narrowed but one channel.
+  `apply_observation_ceiling` and `permitted_observation_channels` withhold the
+  screenshot channel from a desktop agent session while the keystone
+  `desktop_agent_screenshots` leaf is not literally `true` (see
+  [The desktop agent (macOS)](#the-desktop-agent-macos)). Window titles, element
+  values and file paths are not narrowed;
 * **interactive approval** — there is no `computer_use.approval` row, so nothing
   makes the feature observation-only.
 
@@ -1463,10 +1541,14 @@ unobtainable answer as owned, so an unverifiable target refuses:
   so its answer comes from the descriptor and the token's groups alone: an enabled
   take-ownership, backup or restore privilege was measured to add no right to it, and
   Microsoft's `SeAccessCheck` reference checks no privilege unless `WRITE_OWNER` or
-  `ACCESS_SYSTEM_SECURITY` is asked for by name. A standard user's token holds none of those
-  privileges, and the allowed-apps check refuses an elevated gateway before it reads any
-  file. The launch path has no such refusal: there a right that an enabled privilege adds
-  goes uncounted, as it did with the write open this check replaced. It never uses
+  `ACCESS_SYSTEM_SECURITY` is asked for by name. So `installed_program_verdict` reads the
+  token's privileges (`windows_rights_by_open.held_privileges`) before any folder or file:
+  a token that holds take-ownership, relabel or restore, enabled or not (a process may
+  enable any privilege its token holds), can change every file and folder whatever its
+  DACL says, so every program inside a root is changeable and its own folder is named, and
+  an unreadable privilege list refuses the same way. Backup gives read rights only and
+  counts nothing. A standard user's token holds none of the three. The file's own answer,
+  which also decides how a hosted window is named, still counts its descriptor alone. It never uses
   `os.access(.., W_OK)`, which on Windows reports
   the read-only *attribute* and never consults the ACL, so it answers True for every
   `System32` binary and would refuse the whole catalog (measured from an unelevated shell:
@@ -1511,7 +1593,7 @@ the application themselves, which is recoverable — where a launch verb that ru
 the agent wrote is not.
 
 A **command interpreter is refused by name** on both platforms (`cmd`, `powershell`,
-`wt`, `Terminal.app`, …). That list is explicitly *not* a security boundary and does
+`wt`, Git for Windows' `git-bash`, `git-cmd` and `mintty`, `Terminal.app`, …). That list is explicitly *not* a security boundary and does
 not claim completeness — an IDE with an embedded terminal defeats it. It exists
 because a shell is the one target the no-arguments rule cannot bound: it takes its
 work from a subsequent keystroke, so launching one and then using
@@ -2172,8 +2254,10 @@ sentence gets.
 On macOS, "is the target frontmost" has one answer, `apps_macos.is_frontmost`: the
 app's own `AXFrontmost`, or `None` when that cannot be read (any AX error, including
 `kAXErrorCannotComplete` from a busy app past the 2 s messaging timeout, a missing or
-non-boolean value, or an exception). It never reads the window order, because the
-owner of the front layer-0 window is not always the active app. Click the desktop and
+non-boolean value, or an exception). Without the Accessibility grant it is `None`
+with no accessibility request: its application element is `macos_ffi.AX_NOT_GRANTED`
+(see "Permission probes are ADVISORY, never a gate"). It never reads the window
+order, because the owner of the front layer-0 window is not always the active app. Click the desktop and
 Finder becomes active with no normal window, so the last app's window stays first in
 the list; Cmd-Tab to an app whose windows are all closed does the same. The other way
 round, an active app can show a window owned by another process, such as a sandboxed
@@ -3733,16 +3817,19 @@ Capture and encode are **100% in-process ctypes** —
 `AddImage` / `Finalize` with exactly two option keys
 (`kCGImageDestinationImageMaxPixelSize`, `kCGImageDestinationLossyCompressionQuality`).
 No subprocess on the observation or input path, and therefore no Pillow
-dependency (Pillow is declared in neither `setup.cfg` nor `pyproject.toml`). The
-package has exactly four spawn sites outside `driver_runtime/`, each with a
-`test_spawn_audit.py::BENIGN_SPAWNS` entry and each structurally bounded: `overlay.py`
+dependency (Pillow is declared in neither `setup.cfg` nor `pyproject.toml`). Every
+spawn site in the package outside `driver_runtime/` has a
+`test_spawn_audit.py::BENIGN_SPAWNS` entry and is structurally bounded: `overlay.py`
 launches the cursor renderer (`sys.executable -m <module>`, no agent-supplied
-argument), and the three `launch_*.py::spawn_detached` sites (Windows, macOS and
+argument), the three `launch_*.py::spawn_detached` sites (Windows, macOS and
 Linux) are `computer_launch_app`'s whole purpose, because opening an application IS
-creating a process. None of the four carries an agent-supplied argv:
-`test_computer_use_unsupported.py` pins the exemptions and the Windows and macOS argv
-by source, and `test_computer_use_launch_linux.py` pins the Linux argv, the Exec line
-of a root-owned desktop entry. All of
+creating a process, `private_desktop.py` starts the private desktop's programs, and
+`ax_trust_probe.py` runs the send gate's fresh Accessibility read
+(`sys.executable -P -m <module>`, no argument). None of them carries an agent-supplied
+argv: `test_computer_use_unsupported.py` pins the exemptions, the overlay's and the
+grant read's argv, and the Windows and macOS argv by source, and
+`test_computer_use_launch_linux.py` pins the Linux argv, the Exec line of a
+root-owned desktop entry. All of
 `img`/`data`/`dest`/`opts` and every CFNumber/CFString are released in a
 `finally`, including when `Finalize` returns `False` (which degrades to a
 tree-only result rather than raising).
@@ -3902,9 +3989,10 @@ ingress handler is NOT the boundary and is not relied on as one):
    there is exactly one definition of "this window holds a password field".
 3. **A withheld `screenshot` channel emits nothing**, via
    `gate.permitted_observation_channels`: the same evaluator the tool path and the
-   Settings snapshot use. That evaluator permits every channel today, so this is
-   the seam that would hold if an observation ceiling were reintroduced, not a live
-   restriction.
+   Settings snapshot use. It withholds the screenshot channel from a desktop agent
+   session while the keystone `desktop_agent_screenshots` leaf is not literally
+   `true`, so no frame of such a session is relayed; it narrows nothing else (see
+   [The desktop agent (macOS)](#the-desktop-agent-macos)).
 
 **Wire.** `POST /api/computer-use/frame` (loopback + `X-Internal-Secret`, strict,
 both re-asserted in the handler) carries
@@ -4038,8 +4126,9 @@ executor refuse by inheritance; `select_default_backend` stays the only platform
 branch. `ComputerUseService.live_frame` asks, in order, the keystone
 (`enable_state.is_enabled`, read on every frame: Computer Use off, or kept off by a
 policy, holds it `disabled`), the screenshot channel
-(`gate.permitted_observation_channels`), the backend's `session_refusal`, and the
-target policy on the published target; then calls the backend once, applies
+(`gate.permitted_observation_channels`), `service.session_refusal` (a read, so a
+frame never starts the private desktop nor takes the stop notice the next call is
+owed), and the target policy on the published target; then calls the backend once, applies
 `floors.harden_snapshot`, maps the screenshot floor and the omitted-image code through
 `floors.live_hold_reason` (which also refuses a frame that is not a JPEG), and checks
 the target policy again on the title that walk read. It never writes the index, never
@@ -4062,6 +4151,9 @@ attached leaves on the walk after it (`floors.capture_between_walks`), so a pass
 field that appeared before the capture pauses the stream `secure_field` with that frame
 unsent, and that walk is kept as the walk before the next frame's capture. The JPEG stays in memory: no file, no index entry, no relay. Nothing on the path sends input or moves the
 pointer, and a fault in the walk or the read is a held frame, not an exception.
+Without the Accessibility grant the walk sends no request (its application element is
+`macos_ffi.AX_NOT_GRANTED`) and fails as a refused read did, so the frame is held
+`window_unavailable`.
 `MacOSBackend.live_capture_needs_consent` (from `MacOSLiveFrame`) is true, because a window capture can be the
 first one that raises the system's screen-capture question; the hub waits
 (`consent_pending`) until a model capture in this gateway run returned an image.
@@ -4695,6 +4787,10 @@ read fails closed instead of reading as a desktop.
   is `KIND_SESSION0` and an unreadable id is `KIND_NONE`, both unsupported, so setup
   reads `temporarily_unavailable` / `no_desktop_session` for both drivers and the
   upstream backend's `_call` refuses with the same reason.
+- Outside computer use, `platform_compat_trust.desktop_launcher_available` (whether the
+  dashboard offers "Show in file manager") and `cli_open.open_url` (`kirocrew open`)
+  ask `refusal_reason()` too: a Session 0 gateway offers no file manager, and
+  `kirocrew open` exits 1 with the reason instead of calling `os.startfile`.
 - **A signed-in session can still take no input.** While the screen is locked, the
   session is disconnected, or a sign-in or elevation prompt holds the secure desktop,
   `OpenInputDesktop` was measured failing with error 5 and `SendInput` inserting none
@@ -5933,9 +6029,17 @@ uses is Pillow, for the JPEG).
   listens there either, the refusal says the abstract socket belongs to another user
   (`x11_wire.X11ForeignSocket`, `linux_session.R_FOREIGN_SOCKET`), or why it was not
   used (`x11_wire.X11RefusedSocket`, `linux_session.R_REFUSED_SOCKET`). The path is
-  not checked: the root-owned sticky `/tmp/.X11-unix` keeps another user from
+  not checked here: the root-owned sticky `/tmp/.X11-unix` keeps another user from
   replacing a running display's socket, and a server another account runs, or one a
-  container's backend cannot read the namespace of, stays reachable there.
+  container's backend cannot read the namespace of, stays reachable there. A Flatpak
+  launch on an X11 session checks it before the app starts (**Launching** below).
+  A display with a peer guard (`x11_wire.register_peer_guard`, which only the
+  [private desktop](#private-desktop-linux-no-desktop-session) registers) is decided by
+  its guard alone: each socket that connects for it goes to the guard before its
+  first byte, a refusal, a non-`True` answer or a raise closes it and raises
+  `X11ForeignSocket` at once without trying the next candidate, and a pass is used
+  as it is. The returned unregister removes only its own guard. Displays with no
+  guard connect as above.
   `dbus_client.connect` reads the same uid and refuses a bus socket of another user
   before its SASL line, failing that address rather than trying its next entry. Each request is bounded by 2 s inside a 30 s dispatch deadline, and a
   timed-out or dropped connection is closed with nothing re-sent. The AT-SPI
@@ -5969,7 +6073,9 @@ uses is Pillow, for the JPEG).
   from that app would open nothing.
   `LinuxBackend._environ` and `linux_session.setup_session_info` hand that
   mapping to `classify`, `connect`, the bus probe and launched apps; nothing writes
-  `os.environ`, and an injected environment is used as it is. The display is the
+  `os.environ`, and an injected environment is used as it is. While the keystone asks
+  for the private desktop, nothing is discovered: the session is the private
+  desktop's alone ([What the drivers ask of it](#what-the-drivers-ask-of-it)). The display is the
   session `platform_compat._user_manager_desktop_session` reads from the user's
   systemd manager (checked values, and a display only while its socket exists),
   else an X server of this uid: a process whose program, and its kernel name when
@@ -6317,7 +6423,28 @@ uses is Pillow, for the JPEG).
   `spawn_env`, and that driver's child environment (`driver_runtime/env.py`)
   through the same allowlist, so neither passes it on. Residual: a gateway
   started with the switch set, from a shell or from the desktop app, is a proof
-  row no host has run yet. The launched
+  row no host has run yet. **What the app loads from the home directory.** On the
+  user's own desktop session the app runs outside the agent's sandbox with the
+  gateway's home directory as its working directory (`spawn_detached`), and the
+  allowlist passes the gateway's `HOME`, `TMPDIR` and `XDG_DATA_DIRS` but not
+  `XDG_CONFIG_HOME` or `XDG_DATA_HOME`, so the app uses `~/.config` and
+  `~/.local/share`. The launch itself hands it no variable that points a program
+  at extra code to load (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `GTK_MODULES`,
+  `GTK_PATH`, `PYTHONPATH` and the like are outside the allowlist), no program
+  but the root-owned one a system desktop entry names, and no entry from a
+  user-writable applications folder. The app then reads the home as it does when the user starts it, for
+  example the GTK 3 modules `~/.config/gtk-3.0/settings.ini` names, the GIO
+  handlers in `~/.local/share/applications`, `~/.config/mimeapps.list` and any
+  home folder `XDG_DATA_DIRS` lists, and a Python app's user site under
+  `~/.local/lib`. No sandbox tier seals those files (they are not run-later
+  folders, [security](security.md)), so the agent can write them and what such an
+  app loads can follow an agent write. The Computer Use opt-in accepts this as a
+  stated limit: `allowed_apps` and `extra_denied_apps` say which apps the agent may
+  drive, not what those apps load. An operator who wants those folders kept can
+  list them in `agent.sandbox_readonly_paths`. On the private desktop each app
+  gets that desktop's own home and XDG folders instead (`private_desktop_spawn.app_env`).
+  Pinned by `test_computer_use_launch_linux.py`
+  (`test_a_launched_app_starts_in_the_home_folder_with_no_variable_that_loads_code`). The launched
   window is matched on its executable name AND a program file only root can have
   written (`linux_driver_apps.exe_is_trusted`, through `/proc/<pid>/exe`). The name is
   the one the entry calls the program by or, for an entry that starts its program
@@ -6327,7 +6454,23 @@ uses is Pillow, for the JPEG).
   app nor reported as "already running". After the window appears, the launch
   waits up to 5 s (`LAUNCH_TREE_WAIT_SECS`) for its accessibility frame, because
   a GTK 4 app maps its window before it publishes its tree; the result is the
-  same either way.
+  same either way. Flatpak hands its app the display's socket file in
+  `/tmp/.X11-unix`, not the abstract name every other X client reaches first, so a
+  Flatpak target on an X11 session (not Wayland, by `desktop_session.env_facts`) is
+  checked before `spawn_detached` starts it (`launch_linux._flatpak_display_refusal`):
+  when the abstract name answers and something listens at the file, that listener's
+  `SO_PEERCRED` pid and uid must be the abstract name's, or the launch refuses with
+  `ERR_FLATPAK_DISPLAY`. Each connect sends nothing and never waits. The file is asked
+  first, so with nothing listening there the abstract name is not connected to: an X
+  server with no other client resets when that connection closes. Both pids are the
+  kernel's record of each `listen()`, so another process's matches only if the number
+  was reused between the two; a pid the kernel does not give (a server outside this
+  pid namespace) and any other failed connect, such as to a listener whose queue is
+  full, refuse as one that cannot be identified. With no abstract name every client
+  reaches the file, and with nothing listening at the file the app reaches no one
+  through it, so both launches go ahead as before; a Wayland session is not checked.
+  The check covers a file that is not the X server's when the launch starts, not one
+  replaced between the check and Flatpak's start.
 - **The secure rule** (`atspi_tree.secure_verdict`). Role `PASSWORD_TEXT` is
   `password text`. `unproven text` is an unreadable role, or a text-bearing node
   (a text-input role, an editable combo box or spin button, or an editable role
@@ -6346,9 +6489,10 @@ uses is Pillow, for the JPEG).
   takes keyboard focus instead, which can also raise its window, and the result
   says so. A point click or drag is a posted `SendEvent` to the app's own window,
   or to a menu or popup its client put over it (an override-redirect window),
-  inside its bounds, and the result says the pointer did not move and the click is
-  unconfirmed. A point outside the X coordinate range (signed 16 bits), or not a
-  finite number, refuses (`_ERR_POINT_RANGE`). A drag has no accessibility action,
+  inside its bounds, and the result says the pointer did not move and that some
+  apps ignore posted clicks; its Effect line says it could not be confirmed. A
+  point outside the X coordinate range (signed 16 bits), or not a finite number,
+  refuses (`_ERR_POINT_RANGE`). A drag has no accessibility action,
   so `click_method: "accessibility"` refuses it by name. Only `global`
   (`moves_pointer`) moves the real pointer through XTEST, and only onto a point
   the X server's own hit test (`TranslateCoordinates`, which honours input shapes
@@ -6538,12 +6682,528 @@ reads are built on. What they guarantee to that caller:
   handler, because a chained `UnicodeError` would keep the whole string on its
   `object`.
 
+### Private desktop (Linux, no desktop session)
+
+A Linux gateway with no desktop session (a Remote Crew, or any gateway started over
+SSH or as a service with no X server of its user) can run a private desktop for
+Computer Use: an X server, a session bus and an accessibility bus the gateway starts
+and owns, which the [native Linux driver](#the-native-linux-driver) then drives. It
+ships off; the operator turns it on with the keystone key `virtual_desktop`
+([The keystone primary enable](#the-keystone-primary-enable)), and its files live
+under the HIDDEN crew-home leaf `computer-use-desktop`.
+
+#### What the host must have (`private_desktop_host`)
+
+The apps on the private desktop run outside the agent's sandbox, so it starts only
+where `private_desktop_host.availability()` passes. Every call reads the host again
+(nothing is cached), never raises and starts no process. The checks, in order, and
+the refusal each one gives:
+
+- Linux at all (`not_linux`), then a gateway that is not root and whose uid can be
+  read (`root`; the text says to start the gateway as a regular user), then a
+  process-group supervisor that can pin a member before it signals one, which is
+  `supervised_tree.can_stop_a_tree()` (`no_pidfd`, kernel 5.3 or later).
+- The agent sandbox in effect (`no_sandbox`): Kiro Crew's own hidden-directory mask
+  applies to the next spawn (`sandbox_spawn.credential_mask_applies` of the
+  configured `agent.sandbox` tier), masking is not delegated to the harness, and
+  `agent.sandbox_allow_unsandboxed_exec` is off. A probe that raises counts as not
+  in effect.
+- `Xvfb` and `dbus-daemon` through `platform_compat.trusted_system_bin_quiet`, the
+  accessibility bus launcher from a fixed list of distribution paths, and the
+  compiled GSettings schemas the launcher aborts without. Each one present must
+  resolve to a root-owned regular file on a root-owned chain
+  (`launch_linux.secure_chain`, the same walk the launch path uses), or the start is
+  refused (`unsafe_program`) naming the file.
+- Each accessibility bus config the stock launcher may read (`/etc/at-spi2/` first,
+  then `/usr/share/defaults/at-spi2/`) is scanned whenever present, not only the one
+  the launcher would pick (`unsafe_a11y_config`): a bounded read (64 KiB) of a
+  root-owned file on a root-owned chain, parsed with `defusedxml` (an entity
+  declaration does not parse), whose root is `busconfig`, with no `include`, `includedir` or `standard_session_servicedirs`
+  anywhere, and every `servicedir` (a relative one is read beside the file) a
+  directory on a root-owned chain.
+- No launcher this process found keeping its bus outside the folder
+  (`a11y_bus_outside`): the owner passes the `file_identity` (device, inode, size and
+  mtime) of a launcher one of its starts refused, that file is refused from then on,
+  and a launcher replaced since is checked again.
+- The longest socket path below the leaf, the accessibility bus of display 65535 in
+  one start's `g<8 hex>` directory, fits 100 bytes (`path_too_long`, which names
+  the length and says to use a shorter `KIROCREW_HOME`); `sun_path` holds 108.
+- Nothing required missing (`missing`), then no live agent process the caller names
+  running unconfined (`unconfined_session`: a session started while the sandbox was
+  off keeps running so; a read that fails counts as unconfined, and an empty list
+  asks nothing), then the leaf still the directory recorded when the desktop was
+  registered in this process, read with `lstat` as this account's own directory
+  with no group or other bits, compared by `(st_dev, st_ino)` (`folder_changed`).
+
+`not_linux`, `root`, `no_pidfd`, `no_sandbox`, `unsafe_program`,
+`unsafe_a11y_config`, `a11y_bus_outside` and `path_too_long` are permanent
+(`Availability.permanent`): only a change to the host or the gateway clears them.
+`missing` clears after an install; `unconfined_session` and `folder_changed` clear
+after a restart of the gateway. A restart of the chat sessions (`POST
+/api/sessions/restart`) does not clear `unconfined_session`: the agent processes it
+counts include the gateway's shared background runtime (chat suggestions, auto
+titles), which that restart leaves running, while the gateway's restart closes it with
+every other session before it execs.
+
+The package table lives once, in `private_desktop_host.REQUIRED` (`Xvfb`,
+`dbus-daemon`, the accessibility bus launcher and the GSettings schemas) and
+`RECOMMENDED` (the GTK 3 accessibility bridge and a DejaVu font), with the dnf and
+apt names of each. Every result carries `missing` and `install_hint` whatever the
+refusal, so a status can name what to install while another check refuses. The hint
+reads `/etc/os-release` (bounded, no regex): `ID` or `ID_LIKE` naming debian or
+ubuntu gives `sudo apt install -y ...`, fedora, rhel, centos or amzn gives
+`sudo dnf install -y ...`, and any other system, Amazon Linux 2 included, gets the
+program names to install with its own package manager. Nothing here installs
+anything.
+
+#### How its programs start (`private_desktop_spawn`)
+
+`private_desktop_spawn` builds what each program of the private desktop starts with
+and reads what each one answers; it starts no process itself. One start's files live
+in `<leaf>/g<8 hex>/` (`Generation`): `run/` (the runtime folder holding the session
+bus socket `bus` and the accessibility bus folder), `home/`, `tmp/`, `session.conf`
+and the apps' cookie copy `Xauthority`.
+
+- **Xvfb.** The whole argv is `-displayfd <w> -auth /proc/self/fd/<n> -nolisten tcp
+  -noreset -s 0 -dpms -extension MIT-SHM -screen 0 3200x2000x24`. It names no `:N`,
+  because another gateway's discovery adopts only a server whose command line names
+  one, and never `-ac`, `-listen tcp` or a host access. MIT-SHM stays off: the agent's
+  sandbox shares the host's IPC namespace, so shared-memory pixels would be readable
+  from it.
+- **The cookie.** 16 bytes from `secrets`. Xvfb reads it from a memfd sealed with
+  SHRINK, GROW, WRITE and SEAL (`sealed_cookie_fd`, Linux only), never from a file: a
+  server re-reads its authority file, and one with no entries lets every local client
+  in. A Python built against older headers may lack `os.memfd_create` or name no seal
+  or memfd flag: the memfd then comes from libc's own `memfd_create` (an `OSError`
+  with `ENOTSUP` when libc has none or cannot be loaded), and each name this one lacks
+  takes the kernel's fixed value. The apps' copy is one FamilyWild entry for the
+  display, created new (`O_EXCL`, no-follow) at 0600 once Xvfb has answered with its
+  number. The cookie is in no argument,
+  environment value, error or log; only the paths that hold it are.
+- **The session bus.** `dbus-daemon --nofork --nopidfile --config-file=<gen>/session.conf
+  --print-address=<w>`. The config is a `session` bus listening only on
+  `unix:path=<gen>/run/bus`, EXTERNAL auth, a policy that allows every send, receive
+  and name but no eavesdropping (with no receive rule the daemon drops every reply to
+  its clients, `Hello`'s included), and no `servicedir` or
+  `standard_session_servicedirs`, so it activates nothing. The path is D-Bus-escaped
+  (`dbus_client.escape_address_value`), which leaves nothing XML reads as markup. The
+  printed address, up to its first `,`, must be exactly that one (`read_bus_address`).
+- **The accessibility bus.** The stock launcher with `--launch-immediately`. The
+  address it answers must be one `unix:path=` whose plain path lies below `<gen>/run/`
+  (`a11y_address`): a list, another transport or an abstract name fails the start
+  with `A11yBusOutside`. The launcher chose that address, not the start: an older
+  at-spi2-core launcher ignores `XDG_RUNTIME_DIR` and listens where its bus config
+  says (Amazon Linux 2's on an abstract name), so the owner refuses that launcher
+  file for good and the desktop reads `unavailable` with `a11y_bus_outside`'s text,
+  which no retry clears.
+- **Environments** are allowlists built here, never a copy of the gateway's own:
+  - every helper and app gets `HOME=<gen>/home`, the XDG base directories under it,
+    `TMPDIR=<gen>/tmp` and `XDG_RUNTIME_DIR=<gen>/run`, and `PATH`, `XDG_DATA_DIRS`
+    and `XDG_CONFIG_DIRS` reduced to the system folders on a root-owned chain
+    (`pinned_paths`; none at all fails the start). So no helper and no app reads a
+    module, a handler or a settings file the agent's sandbox can write in the real
+    home;
+  - Xvfb and the session bus (`helper_env`) keep only `USER`, `LOGNAME`, `LANG`,
+    `LANGUAGE`, `TZ` and `LC_*` besides; the launcher (`launcher_env`) adds the overlay
+    and `GSETTINGS_BACKEND=memory`;
+  - an app (`app_env`) gets the launch allowlist (`launch_linux.spawn_env`) over the
+    gateway's environment with its session dropped (`without_session`: `DISPLAY`,
+    `WAYLAND_DISPLAY`, `XAUTHORITY`, both bus addresses, the compositor sockets and
+    every `XDG_*` name), then the overlay (`DISPLAY`, `XAUTHORITY` naming the apps'
+    copy, `DBUS_SESSION_BUS_ADDRESS`, the checked `AT_SPI_BUS_ADDRESS`,
+    `XDG_RUNTIME_DIR`, `XDG_SESSION_TYPE=x11`, `GSK_RENDERER=cairo`,
+    `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`), the pinned paths and
+    `GSETTINGS_BACKEND=memory`.
+- **Readers.** `read_line` waits with `poll`, so neither the pipe nor a watched pidfd
+  is limited to descriptors below 1024 (the gateway raises its own limit far past
+  that). A watched pidfd turning readable first, end of file, an answer longer than
+  its bound or a passed deadline fails the start (`StartFailed`, a fixed phrase).
+  `-displayfd` answers at most 8 bytes, digits and a newline, up to 65535.
+- **The X requests it adds.** `x11_wire.admits_without_auth` connects through
+  `connect_socket` (so the guard holds) and sends a setup with no cookie: Failed or
+  Authenticate is `False`, a completed setup is `True`, and anything else raises. An
+  X server that could not read its authority keeps running and lets every local
+  client in, so a start whose server admits this setup fails before the display is
+  published. `X11Connection.move_window` is a ConfigureWindow carrying only x and y
+  (16-bit), so a placed window changes no size, border or stacking order and nothing
+  about the pointer.
+- **The group census** (`census`) is one `/proc` pass listing the processes a
+  supervisor stands for: its process group, its session, and everything whose parent
+  chain reaches it, because the accessibility registry re-parents to pid 1 but keeps
+  the launcher's group and session. `strays` are the members whose group or session is
+  not the supervisor's, which a group stop would not reach. A zombie (state `Z`, `X`
+  or `x`) is left out, as the supervisor leaves it out of its group: it runs nothing
+  and holds no file, and a PID 1 that does not reap keeps it for good. A pass that
+  cannot list `/proc` or stops at its entry cap is unknown (`None`).
+
+#### Who starts and stops it (`private_desktop`)
+
+`private_desktop.get_shared()` is the one `Owner` of the gateway process.
+`lifecycle_hooks.register(app)`, which both entrypoints call once and which also
+registers the driver child's stop, adds the private desktop's hooks on Linux only, and
+they are in-memory wiring that never imports `private_desktop`: startup marks the process
+as the gateway (`lifecycle_hooks.in_gateway()`) and adds the pre-exec stop, the keystone
+save listener and the sandbox config subscription, each of which reaches an owner only
+once one was made. The owner opens the leaf, records its identity and starts its thread
+on its first use in the gateway (`Owner.ensure`, `request_start`, `availability`, or an
+offer read where no desktop session is found), so a gateway that never uses the private
+desktop makes no folder and no thread for it. In any other process, and once the gateway
+stops (the pre-exec stop and the cleanup both end the mark first), no owner thread
+starts. Only the owner's own thread starts, stops or changes the desktop; any other
+thread posts a request or waits for an answer, and a read never raises.
+
+- **Who starts it.** An owner action, a dispatch or the desktop check (`STARTERS`). A
+  status read, a keystone save and the monitor never start it, and each may stop it.
+  Requests made while a start is pending join that start, so calls at once make one.
+  `ensure(deadline, trigger)` waits at most 10 s and past that answers that it is still
+  starting.
+- **The running predicate.** Each start, each save of `computer_use.json`
+  (`enable_state.add_save_listener`), each change of `agent.sandbox` or
+  `agent.sandbox_allow_unsandboxed_exec` (a live config subscription,
+  `SANDBOX_CONFIG_PATHS`) and a monitor tick every 5 s read `wanted()`
+  (Computer Use on and `virtual_desktop` strictly `true`) and
+  `private_desktop_host.availability()` again, given the agent runtimes this gateway recorded
+  (`session_pid_tracking.recorded_session_pids`; a ledger that cannot be read refuses as
+  an unconfined session). Either failing stops the desktop. The tick also takes each
+  helper's census, and a stray fails it.
+- **The state it reports** (`Owner.status`) is never `off`, which is the saved key's
+  alone (see "In Settings"). While `wanted()` fails and nothing runs it is `idle`,
+  with "Computer Use is off." as its reason while Computer Use itself is off
+  (`Ports.computer_use_on`), read at each status read and never kept: a start refused
+  because nothing asks for it is kept as `idle` with no reason, so turning Computer
+  Use on leaves no stale state, and the next call or the check starts it.
+- **A start.** Any earlier start's folder whose lock it can take is removed, then a new
+  `g<8 hex>/` is made through a descriptor of the leaf (`O_EXCL`, 0700) and locked before
+  anything is put in it; the leaf is never removed or
+  renamed, and one whose identity changed since the owner first ran refuses the start. Xvfb, the
+  session bus and the launcher each run under their own process-group supervisor tied
+  to the gateway (`spawn_supervised(..., parent_death=True, cwd="/")`). The supervisor
+  runs as `python -I -S -c`, so no `.pth` file of the gateway's site folders runs outside
+  the sandbox when a call starts the desktop, and its `python` is `/proc/self/exe`
+  (`supervised_tree.supervisor_interpreter`): the program the gateway runs, never the
+  path the gateway was started from, which in a virtual environment is that
+  environment's `bin/python`, writable to the sandbox, so nothing put at that path runs
+  as the supervisor, and no environment's `pyvenv.cfg`, writable too, names the
+  standard library it reads. A Python runtime the account owns (a standalone or
+  uv-managed one) keeps its standard library and shared library writable to the
+  sandbox, as for every start of the gateway (`sandbox_tiers.install_root_targets_for`).
+  Each one's main process is pinned by a pidfd opened between two reads of its `/proc`
+  stat. Every pidfd the owner holds is opened by the supervisor's own opener
+  (`_process_group_supervisor._pidfd_open`), the one the host check tries, so an interpreter without `os.pidfd_open` makes the raw
+  call in both, and a host the check accepts can pin. The
+  display gets its peer guard (the pinned Xvfb, while it runs), then the start check: a
+  setup with no cookie is refused, the root visual is 24-bit TrueColor, XTEST is there,
+  and the owner channel can be proved. The accessibility bus daemon must read the
+  config the host check scanned, and the registry is started on the accessibility
+  bus, the only one with its service folder. The desktop is published, and `start` recorded, only if
+  the key is still on and the gateway is not stopping.
+- **Whose folder it is** (`private_desktop_host.lock_folder`). The owner holds an
+  exclusive `flock` on each start folder it keeps, taken without waiting through a
+  close-on-exec descriptor of the folder itself (`platform_compat.try_acquire_lock`),
+  from the moment it makes the folder until it has removed it. The kernel drops the lock
+  when the gateway ends, `kill -9` included, and no program of the desktop holds it. A
+  start removes an earlier folder only when it can take that lock and the name still
+  names the folder it locked, so a second gateway on the same data home
+  ([instances](instances.md)) never removes the folder of a desktop the first one runs
+  or keeps stuck; a folder this owner kept is removed under the lock it already holds,
+  and a folder whose lock cannot be taken is left as it is. A new folder it cannot lock
+  (another start's sweep locked it first) is given up for a new name, three tries in all.
+- **Removing a start's folder** (`_remove_folder`, at the next start and at a stop) goes
+  through the leaf's descriptor and follows no link. An entry refused because an app
+  left its folder without the owner's write bit (a Go module cache is 0555) gets that
+  bit on its parent inside the start folder and is tried once more. What still stays is
+  logged as a warning and left, and never stops a start.
+- **A stop** first publishes its state (idle with its reason, or failed for a crash),
+  so no call, status read or launch reads the desktop as running while it ends. It
+  then unregisters the guard, closes every control pipe, waits each supervisor
+  out for its grace plus 3 s (`STOP_EXTRA_SECS`), removes the folder through the leaf's
+  descriptor and resets the shared index. A supervisor still there makes the desktop
+  `stuck`, and so does one that exited while its group or session still has a process,
+  or cannot be read (`census`): a supervisor ended by parent death or a signal takes
+  only its own command, so what that command started can outlive it. A failed start
+  ends its programs the same way. A stuck stop keeps the start folder, and its lock,
+  which such a process may still use, and nothing starts while a session it recorded has members;
+  the start after they empty removes it. The record is in memory, so a gateway that
+  restarts removes an earlier folder at its first start. The owner never
+  signals a process ([runtime-ownership](runtime-ownership.md)); an in-place restart
+  stops it first (`pre_exec_stops`), and the gateway exiting closes every pipe.
+- **Deaths.** A helper's supervisor or main process ending fails the desktop and a full
+  stop runs. An app whose supervisor exits leaves it running; one ended by a signal
+  fails it. Either way the owner takes that supervisor's census, and a session that
+  still has a process, or cannot be read, is recorded as stuck, so the stop that
+  follows ends `stuck` until it empties.
+- **The latch.** Three starts in 10 minutes that no owner action began latch it, and
+  only the owner's Start clears it; owner starts never count.
+- **Apps.** `spawn_app(target, env)` runs on the owner thread. It refuses an `env` made
+  for another start (`owns` compares `DISPLAY` and `XAUTHORITY`), a Flatpak or Snap
+  target (`launch_linux.runs_own_sandbox`: either reaches the display and the bus by a
+  socket path another program of this account could take; the program, `argv[0]` and
+  the program an `env` wrapper runs are each judged by name and by a `/snap/` path, as
+  Snap's exported entries run their `/snap/bin` link through `env`), a thirteenth
+  app, and a
+  display whose guarded connect fails, which also stops the desktop. A caller that
+  waited 10 s withdraws its request, and a request the owner thread had not taken
+  then never runs, so the call's "still starting" answer is true. The app runs in
+  `<gen>/home` with `app_env` under its own tied supervisor, and the call returns the
+  emptiest of four 1600 by 1000 cells for its first window. `session_env(base)` is
+  *base* without its session plus the overlay while the desktop runs; nothing writes
+  `os.environ`.
+- **SEL.** One `computer_use.private_desktop` record for each `start`, `stop`, `crash`
+  and `stuck`, naming its trigger and the start's folder token.
+- **Against the real programs.** The last rows of
+  `test_computer_use_private_desktop_wiring.py` run the owner with Xvfb, the session
+  bus and the launcher, as a user other than root: a setup with the apps' cookie is
+  accepted and one with none is refused, a stop leaves none of the programs and no
+  start folder, and a process that owns a desktop and is killed with SIGKILL leaves
+  none of its programs running, each shown by a bounded wait on its pidfd. A start in
+  a second process on the same leaf leaves the first one's start folder whole, cookie
+  copy, bus socket and home included, until that process is killed, and its next start
+  then removes it. They skip
+  where the required programs are missing; no CI job installs them yet.
+
+#### What the drivers ask of it
+
+- **The session.** While `wanted()`, `LinuxBackend._environ()` and
+  `linux_session.setup_session_info()` use only `Owner.session_env(os.environ)`:
+  `x11_discovery` is never called, so no other X server or bus of this account is
+  adopted, and before a start the session names no display at all. An injected
+  environment is used as it is.
+- **The start a call makes.** `LinuxBackend.session_refusal_for_call()` calls
+  `dispatch_refusal()` while the key is on: `ensure` with the dispatch trigger,
+  answering `None` once the desktop runs, else the fixed text of its state (still
+  starting, latched, stuck) or why it cannot start. The first dispatch after a stop
+  of a start that a dispatch ran on answers the stopped text and starts nothing, so
+  the agent learns its apps closed; the next one starts it. With the key off it
+  answers `None`, as before. Only `tools._dispatch` asks it. The read,
+  `LinuxBackend.session_refusal()`, answers from `Owner.status()` (`None` while the
+  desktop runs, else its state's text or the not-started one, and the not-running text
+  when the owner cannot be read), so the live view polling it never starts the desktop,
+  never counts toward the three starts that latch it, and never takes the stop notice
+  from the agent's next call. Only a gateway's owner starts its thread
+  (`Ports.gateway`, `lifecycle_hooks.in_gateway`), so in
+  any other process, such as `kirocrew computer call` and `apps`, the call is
+  refused with "The private desktop belongs to the gateway; run this call through
+  the gateway." and nothing starts there.
+- **The offer.** `Owner.offer()` is open when no desktop session is found here and
+  the host is not refused for good (`Availability.permanent`). No desktop means the
+  environment's display and discovery both find none: classify's verdict is
+  unsupported with kind `none`. That read is the native driver's: a display forwarded
+  over the network (`localhost:10.0`) names no desktop it can use on this computer, so
+  discovery then runs as if none were named; a local desktop with a problem is not
+  offered. One read serves 30 s (`OFFER_CACHE_SECS`), on the owner's clock.
+  `service.session_refusal(state)` returns the offer's text before the backend's own
+  refusal while the key in that same keystone read is off, under the native Linux
+  driver only (`private_desktop.offer_refusal`): "No screen is attached to this
+  computer. The owner can start a private desktop in Settings > Computer Use.", or,
+  with programs missing, that it needs programs the owner can install first. Nothing
+  is offered under the upstream driver, which finds and drives sessions itself: with
+  the key off its calls keep that driver's own answer, and Settings and
+  `kirocrew computer doctor` show no private desktop
+  (`private_desktop_setup.offer_withheld`), as before the private desktop.
+- **Status.** When classify finds no desktop, `LinuxBackend.status()` asks
+  `status_answer()`: supported while the key is on, in any state, with the state's
+  text as the reason until it runs; supported while the offer is open, with its text;
+  unsupported with the host's reason when no desktop is found and the host is refused
+  for good; otherwise classify's verdict stands. It never starts anything.
+- **Launches.** While the key is on, or when the owner `owns` the launch's
+  environment, the app is started by `Owner.spawn_app` instead of a detached spawn,
+  so its refusals (not running, an earlier start) are the launch's answer and
+  nothing starts detached, and once `run_launch` finds the app's first window it is moved to the cell
+  the owner named (`move_window`, x and y only); a move that fails leaves the window
+  where it opened and the launch a success.
+- **The AT-SPI client** is reopened when the owner's start number
+  (`Owner.start_number`) differs from the one it was opened on, so a client of a bus
+  that ended is never reused.
+- **What the model reads.** The computer-use skill's `references/linux.md` says what
+  the private desktop is and that only the owner starts and stops it, and
+  `references/refusals.md` quotes each answer a call can get from it (the offer, still
+  starting, stopped, latched, stuck, the 12-app cap, Flatpak and Snap, an earlier start,
+  Kiro Crew stopping, the gateway-only text) with the model's next step;
+  `test_the_skill_quotes_every_answer_a_call_gets_from_the_private_desktop` holds each
+  quote to the constant it names.
+- **The desktop check.** The private desktop's `check_identity` names nothing only a
+  running desktop can say, so setup names it while the desktop waits too: no display
+  number, which may change with each start, and no X server vendor, which the Xvfb
+  file fixes. It is `private=1`, the screen, the Xvfb file's
+  `(st_dev, st_ino, st_size, st_mtime_ns)` and the uid
+  (`private_desktop.check_identity`). A passed check holds across starts and lapses
+  when Xvfb is replaced. While the key is on, `verify` starts the desktop first
+  (`ensure` with the verify trigger, at most 10 s), and an empty desktop fails the
+  check with its own text, "Nothing is open on the private desktop yet. Ask the agent
+  to open an app, then run the check." (problem `private_desktop_no_apps`), never a
+  pass. When the listing could not read every app, its note follows that text, as it
+  follows any check's, and the problem is `verify_failed`: an app may be open there.
+  The start's own checks gate only the start.
+
+#### In Settings (`private_desktop_setup`)
+
+- **The block.** On a Linux gateway the setup document carries `private_desktop`:
+  `offered` (the owner can press Start now), `state` (`off` exactly while the key is
+  off, set by `view` alone; else the owner's, never `off`: `unavailable`, `idle`,
+  `starting`, `running`, `failed`, `latched`, `stuck`), `display` and `size` while it
+  runs, `missing` (at most 6 programs), `install_hint`, `apps` (the count), `reason`
+  and `restart`, the restart the host check's refusal waits on
+  (`private_desktop_setup.RESTART_GATEWAY`): `gateway` for `unconfined_session` and
+  `folder_changed`, else `""`. Both name one verdict: while the host check refuses,
+  `reason` is that refusal's, so the line beside Restart Kiro Crew is the refusal the
+  restart clears and never what an earlier stop was for; only while it does not refuse
+  is `reason`, with the key on, the owner's own (a failed start's, a stop's, three
+  stops), else the host check's. There is no block off
+  Linux, in a process that is not the gateway (the CLI; `private_desktop.gateway_owner()`
+  is `None` there), while the key is off under the upstream driver, or while it is off
+  on a computer where a desktop session the native driver can use is found. With the
+  key off the block reads the offer again on every status read
+  (`Owner.offer(fresh=True)`), so Check again sees
+  programs installed a moment ago; with the key on it never looks for a desktop and
+  reads only the owner's state and `Owner.availability()`.
+- **The state.** Until the desktop runs under the native driver, the block decides the
+  document's state over the steps `verify`, `ready`: the offer is `not_configured`
+  with "Start the private desktop."; missing programs are `error`
+  (`private_desktop_missing`) with the install hint as the next step; a host refused
+  for good is `unsupported` (`private_desktop_unavailable`, the one that cannot be
+  recovered here), whose message is its reason except for a Linux too old (an
+  accessibility bus launcher that keeps its bus outside the folder, or no pidfd),
+  which Settings shows as "This Linux version is too old for a private desktop."
+  (`TEXT_TOO_OLD`, `private_desktop_setup.shown_reason`, which a refused Start's text
+  follows too) while the reason stays the `user_action` and the block's `reason`; a refusal that can clear, and a failed start, are `error`
+  (`private_desktop_failed`); latched is `private_desktop_crash_loop` and stuck is
+  `private_desktop_stuck`; idle is `not_configured` with the state's text, since the
+  next call or the check starts it, unless a check on this version passed for the
+  private desktop's identity (`setup._native_check` names it by
+  `private_desktop_setup.check_identity` while no session does), which holds across
+  starts: idle is then `ready` with the same text, and an earlier failed check is not
+  shown again. Starting is `not_configured` with no next step,
+  and the page reads the document again until it ends: the owner reports starting
+  from the moment a start is asked for, before its thread takes it, and a start that
+  raises ends `failed`. Each problem says one next step:
+  a reason that names its own (a host refused for good, a refusal that can clear,
+  stuck) is also the `user_action`; stuck's is its own text (`TEXT_STUCK`) even while
+  the host check refuses, since its view offers the restart that text names; latched
+  names its state alone as the message,
+  "The private desktop stopped three times in ten minutes and no longer starts by
+  itself." (`TEXT_LATCHED_STOPS`, without the agent's pointer to Settings), and leaves
+  the step to the Start beside it
+  (`user_action` "Start the private desktop."); a desktop that runs while the session check refuses
+  it is `private_desktop_failed` with its own reason (`ERR_SESSION_FAILED`), since the
+  session's reason advises a desktop session, and that reason stays in `limitations`. The organization's policy answers
+  before the block. The keystone enable answers once the key is on (`disabled`, Turn
+  on Computer Use); while the key is off, the offer and the host check's refusals come
+  first and Turn on comes after Start, as a missing desktop comes before it on native
+  Linux. While a desktop check runs, a document the block decides is `validating` with
+  the verify step current instead, so the dialog shows the check and offers no Start
+  until it ends. Once it runs, the desktop check decides as on any desktop, and `ready`
+  needs a passed check for the private desktop's identity. The offer, every problem
+  (a host refused for good included) and a desktop that waits or starts sit on
+  `verify` (current, or failed for a problem), the step a start leaves current, so
+  the steps never go back after Start and every problem marks the same step.
+- **Start and Stop.** `start_private_desktop` and `stop_private_desktop` are setup
+  actions, refused for an app token and a non-owner like every other one and audited
+  under `computer_use.setup_action`. Start reads the native driver's offer again (Start
+  sets that driver) and refuses unless no desktop session is found and the host check
+  passes; then one keystone save writes
+  `{driver: native, virtual_desktop: true}`, keeping every other key, and the owner is
+  asked for a start with the owner trigger, which also clears a latch. While the key is
+  already on it only sets the native driver and asks for that start. During a running
+  check it writes nothing and answers the document as it is, which is the check's.
+  Stop writes `virtual_desktop: false`, leaves `driver` alone and runs under the
+  organization's policy as `reset` does; the owner's save listener then
+  stops the desktop. A keystone that cannot be read is never overwritten
+  (`keystone_unreadable`). While a hand edit of `computer_use.json` is pending, both are
+  refused with the shared pending-edit sentence (`PendingEditBlocksSave`) and write
+  nothing, as every other save of that file is, so the desktop keeps running until the
+  owner applies or discards the edit. A refusal, or a save that fails, replaces only
+  the text of a problem the private desktop decided (`OUTCOME_PROBLEMS`) and keeps its
+  code; over any other document it is `action_failed` (`keystone_unreadable` for that
+  file). That text is the whole answer, its next step included, so the document then
+  carries no `user_action`.
+- **The page.** The dialog gives the offer and the five problems above their own view
+  (in `ComputerUseSetupDialog.tsx`), never the driver's error view, whose Reset removes
+  the open-source driver's install. The offer keeps that view under a refused Start's
+  problem, never the driver's Install view, which would download the open-source
+  driver. Its copy follows the setup copy rule (short titles and buttons, no text
+  explaining a button): the offer is the title "Start a private desktop", with what
+  it is in the title's tip ("A hidden screen on this computer where the agent opens
+  apps."), one line, the consequence, that only this computer account can reach it
+  and that the apps the agent opens there can use this account's files and network
+  until the owner turns off Private desktop in Settings › Computer Use, which names
+  the way back, the card's switch and where it is, by the labels the page shows,
+  inside that one sentence rather than in a line or tip of its own, and Start private
+  desktop. Every catalog's line names its own Settings, Computer Use tab and switch
+  labels (`ComputerUsePrivateDesktop.test.tsx`).
+  The dialog opens on that title, not on the tip's glyph, so the tip stays closed
+  until it is asked for. Each problem has a short title over the document's own reason (missing programs "Install the missing programs", stuck
+  "Restart Kiro Crew"; latched shares a failed start's "Private desktop is not running",
+  since its reason already leads with Start again). The dialog never adds the
+  document's `user_action` (`problemText`), so missing programs show the block's
+  `install_hint` under the reason that names them.
+  A Linux too old shows that one plain line and no tip: what is too old (the
+  launcher's path, the kernel feature) stays the document's `user_action` and the
+  block's `reason`, for support, and is not shown.
+  Missing programs and a refusal with the key off have Check again, a host refused
+  for good has Close, and a failed start with the key on and latched have Start
+  alone: a stopped desktop stays stopped until Start, which checks the host itself,
+  so a read would show the same view. A `private_desktop_failed` whose block names a
+  `restart` (`gateway`) offers, before that action, the restart its reason asks for:
+  the same Restart Kiro Crew a stuck desktop has, a route the dashboard already
+  serves. It is never the chat sessions' Apply & Restart, which leaves the gateway's
+  shared background runtime running. The restart is then the one primary, and Start
+  beside it is not: Start is refused again until the restart ran. Stuck has the
+  restart its title names, the
+  About tab's two-step `RestartGatewayButton` posting `POST /api/restart`, beside
+  Check again, since it also clears once its programs end; a restart that fails says
+  so on the dialog's error line.
+  An empty private desktop keeps the error view, whose Run check posts `verify`.
+  Wherever the document carries the block, key on or off, the card shows the
+  setting's own switch, "Private desktop", at the saved setting. With the key on, the
+  state is its line: "Running." while it runs, "Starts on the agent's next Computer
+  Use action." while it waits, "Starting." while it starts, and "On, but not
+  running." for a desktop that failed, stopped three times, could not stop its
+  programs or cannot run here, with the cause in the card's problem line under the
+  row (a failed start's reason, three stops, a program that did not stop). While
+  Computer Use is off (the document `disabled`), a waiting desktop reads "Starts once
+  Computer Use is on.", since no call can start it until then, and so does a start
+  the owner took just before, which it stops rather than runs (`Owner.status` reports
+  idle with Computer Use off unless a desktop is still set up); neither is a fault,
+  so neither reads as one. The switch stays on, so the owner can still switch it off
+  there. With the
+  key off the row has no line and the switch no `aria-describedby`, since the switch
+  already says off.
+  Switching it on posts nothing: it opens the setup dialog (`onOpenSetup`) on the
+  private desktop's own view, where the consequence line sits above Start, and the
+  switch stays off until a Start goes through and the shared document reads on.
+  Switching it off posts `stop_private_desktop` in every state, which closes the apps
+  of a running desktop and cancels a start; the switch holds (`busy`) until that
+  answers, and the document it answers with is what the card shows next, so a refused
+  stop keeps the switch on, and a stop that went through leaves the row, off. Off, the
+  switch turns on only where the block offers Start (`offered`) and the
+  organization's policy does not lock Computer Use. Settings search finds the row as
+  `computer-use.private-desktop` (`ComputerUseSetupStatus.tsx` in `PANEL_TAB_MAP`),
+  which opens the Computer Use tab, where the row is drawn only on such a host.
+  While it starts (`privateDesktopStarting`), the card
+  shows no Continue setup and no Run check, so the switch is the only control that
+  acts on the private desktop. The
+  dialog's verify view then offers no Run check, only Check again once the wait
+  outlasts its bound, and its private desktop view offers Check again in place of
+  Start, so nothing races the start that runs. The
+  private desktop's starting and stuck states change with no user action, so while
+  one holds both the dialog and the card read the document again on the dialog's
+  bound (`privateDesktopPollInterval`): every 2 s for at most 2 minutes from when
+  that state began, after which the dialog says it is taking longer than expected
+  and the card stops reading; latched never ends on its own and is not read again. Where
+  the private desktop stands in for the session (its block, not running yet, not
+  refused for good), the card's diagnostics list no limitation, so nothing says to
+  start Kiro Crew inside a desktop session.
+  With the key off there is a block only where no desktop session is found, a display
+  forwarded over the network included, whose session still reads `x11`; with the key
+  on the session is the private desktop's own once it runs. A host refused for good
+  and a running private desktop list them.
+
 ### Setup: the setup document and the first-use dialog
 
 `GET /api/computer-use/setup` returns the setup document; `POST` with
 `{"action": "install" | "verify" | "restart_driver" | "reset" |
-"use_builtin_driver"}` runs one step and returns the document that step
-left behind. The work is `kiro_crew.computer_use.setup`
+"use_builtin_driver" | "start_private_desktop" | "stop_private_desktop"}` runs one
+step and returns the document that step left behind. The work is `kiro_crew.computer_use.setup`
 (`get_setup_status()`, `run_setup_action(action)`); the handler owns only three
 things:
 
@@ -6562,13 +7222,22 @@ things:
   response is the current status (an install that outlasts its 30 s reads
   `installing`, and the dialog polls from there). A pool thread cannot be
   cancelled, so the handler keeps the running action in one slot and a second
-  POST while it runs reads status instead of starting another install. A wedged
+  POST while it runs reads status instead of starting another install. The keystone
+  actions (`use_builtin_driver` and the private desktop's Start and Stop) run under
+  the shared config lock and are awaited to the end. Start and Stop only save and post
+  to the owner, so they take no slot: a running action never holds Stop back, and a
+  Start during a running check gets the setup module's answer for that. A wedged
   status read becomes `temporarily_unavailable`.
 - **What leaves.** `shape_document` keeps only the documented keys, maps every
   enumeration outside its vocabulary to a neutral value (an invented `state`
   becomes `error`), whitespace-collapses and caps every string, and keeps a step
   as its `id` and `status` only. The session leaves as `kind`, `detail` and
-  `cause` (a key of `session_macos.CAUSE_TEXT`, else `""`). A raised exception, including a missing setup module, becomes a
+  `cause` (a key of `session_macos.CAUSE_TEXT`, else `""`). The `private_desktop`
+  block, present only when the setup module sent one, keeps its nine fields: its
+  `state` within the owner's vocabulary, `display` only as `:<digits>`, `size` only
+  as `<digits>x<digits>`, `missing` at most 6 names of at most 32 characters,
+  `install_hint` at most 300 characters, `apps` an integer from 0 to 12, `offered`
+  true only for a JSON `true`, and `restart` within `""` and `gateway`. A raised exception, including a missing setup module, becomes a
   shaped `error` document whose sentence is the handler's own, never the
   exception text.
 
@@ -6586,7 +7255,8 @@ the same set and pins it with a parity test), `message` is the specific reason
 (the install error, the check's detail, the driver's last error, the session
 limit that blocks it) or, without one, the state's sentence, and `recoverable`
 is false only where no action here can help (no native driver, no desktop
-driver for this OS, a session the driver cannot use). `user_action` stays the
+driver for this OS, a session the driver cannot use, a host the private desktop is
+refused on for good). `user_action` stays the
 next step. `limitations` holds standing platform limits only (no uinput), and a
 session limit that is itself the failure is moved out of it so it is shown once. The card and the dialog render the problem's own
 reason through `ErrorNotice` (`problemText`); neither renders `user_action`, the
@@ -6647,9 +7317,10 @@ and the real cursor moves only for a click or drag the agent names as a
 real-cursor one. On Linux one short line says the agent's key presses take the
 keyboard focus; the guide explains the rest (`ComputerUsePanel.test.tsx`).
 Check again in the dialog re-reads the document (every read re-detects the
-session and the driver). After a desktop check that did not pass (`verify_failed`
-or `verify_waiting`, `retriesCheck`) the same button posts `verify` and is named
-Run check, so one action keeps one name.
+session and the driver). After a desktop check that did not pass (`verify_failed`,
+`verify_waiting`, or `private_desktop_no_apps` on an empty private desktop,
+`retriesCheck`) the same button posts `verify` and is named Run check, so one action
+keeps one name.
 
 None of the actions turns the feature on. The intro's Turn on Computer Use is the existing
 keystone PUT (`{"enabled": true}`), and `ready` is the setup module's verdict.
@@ -6903,7 +7574,13 @@ The UI is three pieces under `website/src/pages/settings/`:
   error document that names no driver: verify, ready on Linux and macOS, and ready
   alone on Windows, where it has no desktop check yet; the built-in driver has no
   install step anywhere, and no walk has a permission step),
-  `setupPollInterval` / `waitExpired` bound every wait, `grantPollInterval` bounds
+  `setupPollInterval` / `waitExpired` bound every wait,
+  `privateDesktopAsks(doc)` sends the private desktop's offer and its problems to
+  their own view before the state decides (the offer is a `not_configured` document
+  with the key off, or with the key on and another driver than the built-in one set:
+  the two the backend answers with Start), `waitingState(doc)` and
+  `privateDesktopPollInterval` add its starting and stuck states to those waits,
+  `grantPollInterval` bounds
   the dialog's grant re-read (`GRANT_POLL_MS` and `GRANT_POLL_MAX_MS`, pinned equal
   to the card's poll), and `openSystemSettings` is the only opener of the two panes
   (used by the card and the dialog).
@@ -6992,8 +7669,10 @@ The UI is three pieces under `website/src/pages/settings/`:
   wants the grant on that app, sits in the InfoTip beside its heading
   (`holder_hint`, `holder_hint_unknown`), not in the body. A click's
   answer names the button it means (`grant_no_click` takes the surface's own
-  label; `grant_not_owner`, which says the product was started outside the desktop
-  app, and `grant_unsupported` name Open System Settings). The why lives in the guide
+  label; `grant_not_owner` and `grant_unsupported` name Open System Settings, and
+  `grant_not_owner` then the app that started the product, which is the app macOS
+  reads the grant for when the desktop app did not start the gateway, never the
+  desktop app itself). The why lives in the guide
   ([decision](../../decisions/2026-12-13-computer-use-setup-says-only-what-to-do.md)).
   The backend's own texts (`user_action`, `problem.message`, `limitations`) keep
   their detail, since `kirocrew computer setup` and the agent read them too; the
@@ -7018,9 +7697,10 @@ The UI is three pieces under `website/src/pages/settings/`:
   dialog on its permission step; none while the page is locked by policy, where every
   setup step is refused), Restart driver, Run check (once ready or after a check
   that did not pass, where `runsDesktopCheck` holds, read from the document alone,
-  so no grant reading hides it), and a folded diagnostics list of wire values: the
-  state, the platform, the problem's code and message (`diag_problem`) and the
-  backend's `limitations`.
+  so no grant reading hides it), neither primary action nor Run check while the
+  private desktop starts, and a folded diagnostics list of wire values: the state,
+  the platform, the problem's code and message (`diag_problem`) and the backend's
+  `limitations` (none where the private desktop stands in for the session).
   No line explains a button
   or a reading: the card has no advisory note under the grant rows, no hint
   beside Restart driver, and no `user_action` line. Once the built-in macOS
@@ -7044,17 +7724,107 @@ clear therefore has to name that page, as `REFUSAL_DISABLED` does.
 system dialog from a background process. `test_computer_use_ffi_argtypes.py`
 refuses both in the binding table and as a call in any Computer Use module.
 
-Only the macOS desktop app asks, and only for Accessibility
-(`website/electron/computer-use-grant.js`). The one other place macOS may show a
+**No AX request leaves a process while its grant read says it does not hold the
+Accessibility grant, except the setup step's Run check.** A read that cannot answer
+counts as the grant held (below). A process reaches macOS's Accessibility alert
+service once, at its first trust check, whatever that check is (measured on macOS 26
+from the unified log). When that first check is an accessibility request from a
+process without the grant, macOS shows its "Accessibility Access" alert; when it is a
+plain `AXIsProcessTrusted()` read, macOS shows nothing and lists the app in System
+Settings > Accessibility, switched off. No later check in that process shows anything.
+So an ungated request is a prompt source of its own, and only the person's click on a
+setup step may raise that alert. The trust read answers for the process that would send (the gateway, or
+`kirocrew computer call`, which runs its tools in its own process; the MCP server
+sends none), never the probe child's reading on the card. `macos_ffi_ax` holds the
+one gate, at the two functions that make a root element: `ax_app_element` (and
+`ax_application` over it) and `ax_system_wide`. Each reads `accessibility_trusted()`
+once per element it makes, and without the grant each creates nothing and hands out
+`AX_NOT_GRANTED`. All AX traffic starts at a root element, and every
+`macos_ffi_ax` function answers that element `kAXErrorAPIDisabled` (`-25211`) with no
+call, the answer macOS gives each request from such a process, so every reader answers
+what it answered a refused request. A snapshot or an element action says the window
+exposed no accessible window (`AX error -25211`); `find_menu_item` and the hit test
+find nothing, so the point guard refuses; `is_frontmost` is `None`, so the desktop
+agent's summon names the first app in window order that is not Kiro Crew from the
+window list alone and its takeover poll reads the target as unknown; the live stream
+holds its frame `window_unavailable`. It adds no refusal, scope or capability, and no
+tool reply changes.
+
+`accessibility_trusted()` never asks and never raises. It reads `AXIsProcessTrusted()`
+in the process that would send first, and a true reading is the answer: HIServices
+asks TCC with this process's own audit token, which answers for the responsible app
+macOS checks each request against. A false reading is not the answer. HIServices keeps
+its first answer, true or false, for the life of the process, and clears it only when
+its `com.apple.accessibility.api` distributed notification arrives, which macOS
+delivers only while the process's main run loop runs. The gateway's main thread runs
+asyncio, never a CF run loop, so a gateway that read false before the grant would read
+false until it restarts. On a false reading, or when the read fails,
+`ax_trust_probe.fresh_reading()` asks a child spawned as the permission probe child is
+(this interpreter, `-P`, no sandbox, no disclaim), which runs only
+`AXIsProcessTrusted()` and prints one token (`granted`, `missing` or `unknown`). A
+plain child running its parent's interpreter keeps its parent's responsible process,
+so the child answers for the app macOS checks the sender's requests against, without
+the answer the sender kept (measured below). A `granted` stands for the life of the
+process, as an in-process true does; any other answer stands for 2 s. At most one
+child runs at a time, and a caller that arrives while it runs waits for that answer, at
+most 4 s. The child is stopped after 3 s, and a ctypes fault ends the child and not the
+gateway. A child result that cannot be read (a spawn error, a timeout, `unknown` or any
+other output) falls back to the behaviour before the gate existed: the gate sends for
+2 s, then asks again. So does a caller past its 4 s wait, for the root element it
+asked for. Failing closed would leave a gateway that holds the grant but kept a stale
+false refusing every request whenever the child cannot answer, until it restarts.
+So a grant made while the gateway runs opens the gate at the first root element made
+2 s or more after the last child read, and that child is the last one; without the
+grant, at most one child runs per 2 s while root elements are made; granted at start,
+no child runs.
+One in-process read costs about 0.4 µs (median, 0.6 µs p99, measured on macOS 26),
+one per root element: one per snapshot. The residual: after a revoke while the
+gateway runs, a true reading, in-process or a child's `granted`, stays until the gateway
+restarts, so its requests go out and macOS refuses them (`-25211`) with no alert,
+because that true reading was the gateway's first trust check. Measured on macOS 26, the in-process read
+and the answer to a real request agreed for the gateway under a terminal app and for
+one a disclaiming launcher made responsible for itself, and the in-process read and a
+direct TCC read agreed in the packaged app's own tree. Measured on macOS 26.7.3 with
+`AXIsProcessTrusted()` and `responsibility_get_pid_responsible_for_pid` alone: the
+reading follows the responsible process, not the program (Apple's developer Python
+read false as its own responsible process and true as a plain child of a terminal app
+holding the grant), and a plain child running its parent's interpreter kept the
+parent's responsible pid and read what the parent read, under that terminal app (true,
+true) and in a tree a disclaiming launcher made responsible for itself (false, false),
+and a reader in the other tree read the other answer.
+
+The Run check is the exception: `setup._macos_verify` runs `desktop_check.run` inside
+`macos_ffi.ax_setup_click()`, a scope local to the check's worker, so its requests go
+out whatever the grant reads, while a tool call on another thread stays gated. macOS
+shows its alert after that click only when the check's request is the gateway
+process's first trust check. Once the gate has read the grant in that process (at its
+first root element: a summon, a poll or a tool call), the app is already listed in
+System Settings > Accessibility, switched off, so the check fails `-25211` with no
+alert, and the person turns the switch on from Open System Settings. Measured on
+macOS 26 with a build never granted: the gate's first read came at a summon, and a Run
+check five minutes later sent a real request, which the target app's accessibility
+server checked and refused (`-25211`), with no alert. The desktop app's **Ask macOS
+for Accessibility** asks from the desktop app's own process and is not affected. The State read, the facts read,
+`backend.status()`, the doctor checks, the probe child, the window list (`list_apps`)
+and the setup status read send no accessibility request at all. Pinned by
+`test_computer_use_no_accessibility_prompt.py` (the read, the two creators, every
+`macos_ffi_ax` function against `AX_NOT_GRANTED`, the Run check, and a scan that fails
+an element creator outside the gate or an `AXUIElement*` call outside `macos_ffi_ax`)
+and `test_computer_use_no_accessibility_prompt_paths.py` (each tool path answers
+without the grant as it answered a refused request).
+
+Only the macOS desktop app asks, for Accessibility and Screen Recording
+(`website/electron/computer-use-grant.js`); the gateway asks for nothing, and the
+binding-table pin above is unchanged. The one other place macOS may show a
 question is its own reaction to a capture: the owner's Run check on the built-in
 macOS driver takes one direct capture (see Setup), and macOS may then ask for
 Screen Recording or whether the app may capture the screen. That capture runs only
 from the owner's `verify` POST (the handler refuses an app token and every other
 user), never from a status read or a probe. The card's **Ask macOS for
-Accessibility** button calls `window.computerUseGrantAPI.ask("accessibility")`
-from its click handler (`requestGrant` in `computerUseSetup.ts`), and the one
-IPC channel `computer-use:ask-grant` answers the first check that fails, in
-order:
+Accessibility** button and each **Allow** on the Permissions card call
+`window.computerUseGrantAPI.ask(grant)` from their click handler (`requestGrant`
+in `computerUseSetup.ts`), and the one IPC channel `computer-use:ask-grant`
+answers the first check that fails, in order:
 
 1. The sender is the local dashboard's top document: `assertLocalDashboard`, then
    the main-frame check. Either refusal throws.
@@ -7066,11 +7836,19 @@ order:
 3. `getGatewayOwnership()` is `spawned` and `ownsLocalListener()` names this
    app's child as the launch port's listener: else `not_owner`. Only then does
    the gateway run under this app's grant.
-4. macOS and the word `accessibility`: else `unsupported` (Screen Recording
-   included).
-5. `isTrustedAccessibilityClient(false)` true: `already_granted`; asked once
-   this run: `already_asked`; else `isTrustedAccessibilityClient(true)` raises
-   macOS's prompt: `asked`.
+4. macOS and the word `accessibility` or `screen_recording`: else
+   `unsupported`.
+5. Accessibility: `isTrustedAccessibilityClient(false)` true: `already_granted`;
+   asked once this run: `already_asked`; else `isTrustedAccessibilityClient(true)`
+   raises macOS's prompt: `asked`. Screen Recording:
+   `getMediaAccessStatus("screen")` reads `granted`: `already_granted`; asked once
+   this run: `already_asked`; else one `desktopCapturer.getSources({ types:
+   ["screen"], thumbnailSize: { width: 0, height: 0 } })`, whose result is dropped
+   unread, is the ask: `asked`. No pixels are requested.
+6. On `asked` and `already_asked`, main opens the grant's pane (the allowlisted
+   URL in `external-scheme.js`) and shows the permission guide for that grant
+   ([The permissions card and the guide](#the-permissions-card-and-the-guide)).
+   Neither changes the answer.
 
 The answer set is closed on both sides; the card maps each word to a catalog
 line, and anything else, a refusal included, reads as `unsupported`. The card
@@ -7084,14 +7862,29 @@ window, a terminal or service launch and an adopted gateway keep the pane button
 alone (**Open System Settings** on the card and in the dialog), which
 stays beside the ask in every mode.
 The reading before the ask is the asker's own, never the probe child's, so a
-wrong "missing" reading there cannot prompt for a grant already held. Pinned
-by `website/electron/test/computer-use-grant.test.js` and
-`ComputerUseSetupStatus.grant.test.tsx`.
+wrong "missing" reading there cannot prompt for a grant already held. The same
+readings reach the Permissions card through `computer-use:grant-state`, behind
+the same top-document gate, with no argument and no prompt: `{accessibility,
+screen_recording}`, each `granted`, `missing` or `unknown`, and Screen Recording
+`restart` once it reads granted after a reading in this run said otherwise,
+since macOS applies that grant only to an app started after it. Pinned
+by `website/electron/test/computer-use-grant.test.js`,
+`ComputerUseSetupStatus.grant.test.tsx` and `PermissionsCard.test.tsx`.
 
 macOS attributes a TCC grant to the process it holds **responsible**
-for the tree, so both probes read `missing` while a full-fidelity capture
-succeeds; that was observed live. The feature is **never** gated on the result,
-and the guide says the readings are advisory.
+for the tree, and each probe answers for the responsible process of the process that
+reads it. The live observation this rule rests on, both probes reading `missing` while
+a full-fidelity capture succeeded, was recorded with the native driver (#644), when the
+probe was `kirocrew computer doctor --json`, a command a person also runs by hand. The
+doctor reads both grants in its own process, so run from a terminal it answers for that
+terminal's app, while a gateway another app started reads and captures under that app's
+grant. The record does not name the layout it was seen in, and the mechanism it names
+gives that answer only to a reader whose responsible process is not the sender's. The
+probes stay advisory: the feature is **never** gated on them, and the guide says the
+readings are advisory. The send gate above consults none of them, neither the probe
+child's answer, the card's rows nor the doctor's: it reads the grant in the process that
+sends and, on a false, in its own child, which keeps that process's responsible
+process.
 
 The app a user should actually grant is `permissions.responsible_app(pid)`, sent
 as `responsible: {kind, name}`. It reads macOS's own responsibility record
@@ -7210,6 +8003,13 @@ Both halves are pinned by tests (`ComputerUseSetupDialog.test.tsx`,
 `electron/test/external-scheme.test.js`) because the failure mode is a silent
 dead button that only reproduces in a packaged build.
 
+The desktop agent's panel window never navigates, and its own handler
+(`runtime/desktop-agent/panel-window.js`) hands `http:`/`https:` links and the same
+`EXTERNAL_URLS`, matched on the raw string, to `shell.openExternal` and opens nothing
+else. It reads
+that one list, so the Permissions card's **Open System Settings** works in the panel
+and no second allowlist can drift (`desktop-agent-panel.test.js`).
+
 The window the handler creates for such a same-origin `blob:` loads it through
 the dashboard's navigation guard (`createNavigationGuard`, attached on `did-create-window` in
 `window-lifecycle.js`), which admits only `http:` and `https:`. So a window
@@ -7244,7 +8044,7 @@ subparsers (the parent CLI forwards `REMAINDER`). Full command reference in
 
 | Verb | For | Gated on the primary enable? |
 |---|---|---|
-| `doctor [--json]` | platform support + enable state + the advisory TCC probe, and with the feature on, whether the configured chat backend loads the tools | no: it *reports* the enable, and returns no desktop content |
+| `doctor [--json]` | platform support + enable state + the advisory TCC probe, with the feature on, whether the configured chat backend loads the tools, and on Linux the private desktop's setting and missing programs | no: it *reports* the enable, and returns no desktop content |
 | `apps` | the on-screen application list | **yes** — see below |
 | `call <tool> [k=v …]` / `call --calls '[…]'` / `call --calls-file <path>` | run one tool, or a sequence in ONE process | **yes**, and everything else too |
 
@@ -7271,6 +8071,16 @@ Crew's identity-bound servers from the spec half of its array, so a default code
 chat has no computer-use tools even though the Settings toggle is on. Reading that
 spec is the same read `kirocrew doctor` makes, so on a home with no managed agent
 spec yet it writes the managed specs first.
+
+On Linux, while the `virtual_desktop` key is on, or while it is off under the native
+driver and no desktop session that driver can use is found, `doctor` prints `Private desktop: on` or `off`, the
+missing programs and the install command from the host check
+(`private_desktop_setup.host_check`, the read Settings makes), and "The gateway owns
+the private desktop; its state is in Settings > Computer Use."; `--json` carries the
+same under `private_desktop` (`on`, `missing`, `install_hint`). The CLI process is
+not the gateway, so its owner never starts: it shows no running state and starts
+nothing, and its `call` and `apps` are refused while the key is on (see "The start a
+call makes"). Beside a desktop session, and off Linux, the line and the key are absent.
 
 That seam does not model the MCP gateway's broker stub. Codex is the one backend
 whose projection is measured to admit the stub for this server
@@ -7479,9 +8289,11 @@ computer use.
   leaked real paths, window titles and bundle ids in live probes, and a document
   path inside an `AXTitle` is not a credential so redaction will not catch it.
   `window_titles`, `file_paths` and `element_values` are **not** separately
-  governable — there is no `observations` scope, `apply_observation_ceiling` is
-  a pass-through and `permitted_observation_channels` returns every channel — so
-  there is no `computer_use.apps` (or any other) row left to narrow. A deployment
+  governable. There is no `observations` scope, and `apply_observation_ceiling`
+  and `permitted_observation_channels` narrow only the screenshot channel, for a
+  desktop agent session while its keystone switch is off
+  ([The desktop agent (macOS)](#the-desktop-agent-macos)), so there is no
+  `computer_use.apps` (or any other) row left to narrow. A deployment
   that needs a real bound on what the tree may disclose should not enable the
   feature.
 - **Nothing bounds the blast radius, and there is no undo.** Every mutating tool is
@@ -7634,6 +8446,1302 @@ runner's display.
 
 ---
 
+## The desktop agent (macOS)
+
+The desktop agent is a chat the owner starts from a small panel over the app they are
+using on a Mac. The agent runs the same eleven tools through the same chokepoint; the
+desktop agent adds a hold on its own run, a screenshot switch, a hands-free voice
+session, and nine owner-only routes. There is no Realtime path and no structured
+dispatch. Its one decision point is `voice.addressed`, on the strict `desktop_text`
+scope ([The hands-free voice session](#the-hands-free-voice-session)).
+
+**The chat.** `POST /api/computer-use/desktop-agent/ask` makes or reuses a slot of
+origin `SlotOrigin.DESKTOP_AGENT` (`"desktop_agent"`), the newest one unless the body
+says `{"new": true}`. The generic slot create cannot set that origin: it derives the
+origin from the request (`request_slot_origin`), never from the body. The ask does
+not send the person's words. It seats one pending-context entry, source
+`desktop agent`, ephemeral, ten minutes old at most, that starts with
+`[Desktop agent request]` and names the front app from the newest summon, its window
+title (redacted, one line, 120 characters at most, dropped when the credential screen
+refuses it) and `Screen: on-screen text only` or `Screen: screenshots on`. The panel
+then sends the words with the same `POST /api/chat` the composer uses, so streaming,
+approvals and History work as for any chat. An ask while the desktop chat's turn runs
+answers 409 `desktop_agent_busy`; with Computer Use off, 409 `computer_use_off`. The
+ask sets the run going before it answers, and the panel sends the words only after
+that, so the turn's first tool call finds the run going. The ask reads the hold's stop
+count (`RunState.stops`, bumped by every Stop and by Computer Use turned off) before
+its first await and hands it to `start_run(stops_seen=...)`: a stop that lands while
+the ask is answered wins, nothing is started, and the ask answers 409
+`desktop_agent_stopped`. The ask route is the only caller of `start_run`.
+
+**Which calls are the desktop agent's** (`desktop_agent/identity.py`). A session is
+a desktop session when it is the run's session, when its dashboard slot (named
+`dashboard:<slot>` or bare) has origin `desktop_agent`, or when a sub-agent lineage of
+at most 16 parents reaches one. The dashboard installs the two lookups (a slot's
+origin and a sub-agent's parent) at gateway start, so `computer_use` imports nothing
+from the dashboard. An `unresolved:` key, an empty key, a lookup that fails or answers
+unknown, and no lookups at all read as a desktop session while a desktop turn is
+live, and as not one otherwise. The check never raises. A desktop session's **root**
+(`desktop_root`) is the session it belongs to: the run's session when its lineage
+reaches it first, else the nearest slot of origin `desktop_agent` on its lineage
+(the slot itself, or a sub-agent's nearest desktop ancestor). An `unresolved:` or
+empty key, a failed or unknown lookup, no lookups, a lineage that ends without a
+desktop slot and one past 16 parents or in a cycle have no root that can be named.
+`desktop_root` never raises.
+
+Those answers take the caller's key on its word, so every desktop decision (step 1c,
+the pointer rule, the target note, the screenshot switch in the observation ceiling
+and the invoke leg's frame scope) reads them through one helper,
+`desktop_caller(key, attested=...)`, that is also told whether the transport attested
+the key. An attested key gets `is_desktop_session` and `desktop_root` as above. A key
+no transport attested is never given a root, in any state of the run, so its mutating
+verbs get `REFUSAL_NOT_RUNNING`. While a desktop turn is live (the hold's `turn_open`,
+read as live when the hold cannot be read, the same reading `is_desktop_session` uses
+for "cannot tell") it is a desktop caller, so its screenshots are withheld whenever
+the switch is off; outside a live turn it gets `is_desktop_session` like any key. That
+loses nothing: the hold lets a mutating verb through only while the run is `running`,
+and a running run always has its turn open (an ask sets both, the turn's end takes a
+running run to `idle` with the turn closed, and Resume goes back to `running` only
+while the turn is open), so outside a live turn every desktop caller's mutating verb
+is refused anyway. Withholding the root in every state also refuses an unattested
+caller when a run starts between its reading and the hold's own. So while no desktop
+turn is live, a GUI-launched kiro-cli shim that sends an `unresolved:` key with no
+header, or a Computer Use server whose peer check sets no `peer_verified`, drives the
+desktop as an ordinary chat does, also after the desktop agent was used on this
+gateway. `dispatch_tool` takes `attested` (default `False`): the invoke leg passes the
+peer check's answer, and the CLI and an app backend pass nothing, since neither can
+attest the key it names. The
+observation ceiling is asked by key alone, so `dispatch_tool` records the call's key
+and answer for its thread (`desktop_agent.calling`), and the ceiling reads it
+(`call_attested`): the record's answer for its own key, unattested for any other key,
+and attested outside a dispatch. Only the live view's re-check asks there, for a
+window whose frame scope a dispatch already opened, and its frames go to the owner's
+sockets only, never to the model. The chat runner's approval check names a session
+the gateway chose itself, so it reads that key as attested. Measured on macOS 26
+with a real model turn: a desktop chat's and an ordinary chat's Computer Use calls
+both arrive over the Unix socket with `peer_verified` set.
+
+**The hold** (`desktop_agent/hold.py`). One process-wide `Hold` keeps a frozen
+`RunState` (`idle`, `running`, `paused`, `stopped`, with a reason `person`,
+`takeover`, `computer_use_off` or `done`, the target app, and the session key of the
+desktop chat the run was started for) swapped under a lock and read without one. A
+run is that one chat's alone: a New request starts the next run for a new chat, and
+nothing the last chat or its sub-agents do acts under it. The routes move it: ask
+starts a run, Pause and Resume toggle it,
+Stop latches it until the next ask and also stops the chat's turn through the slot
+stop path, and turning Computer Use off stops a run that is going or paused. The
+turn's end (`queue_cycle._end_desktop_agent_turn`) makes a running run `idle`/`done`
+and leaves a paused or stopped one as it is. A turn that left its own retry at the
+head of the queue (a throttle or a transient error before it answered requeues it;
+`queue_drain._is_own_recovery`) does not end it there: the retry is the same request,
+so the run stays running into it. The queue cycle's end (`_finish_queue_cycle`, while
+the ending turn still holds the slot) ends the run as well, which is where a retry
+that did not start leaves it.
+
+- **Step 1c of the chokepoint.** For a desktop caller a mutating tool
+  (`MUTATING_TOOLS`) runs only while the run is `running` and the caller's root is
+  the run's own session. A caller with an unattested key has no root, and is a
+  desktop caller while a desktop turn is live. A session whose root is another
+  chat's (an earlier desktop chat and its sub-agents, after New started the next
+  one) or cannot be named is
+  refused as `REFUSAL_NOT_RUNNING` in every state of the run, without waiting on or
+  deciding the run's settling input, so starting a request never gives an ended
+  one's work permission back. For the run's own root it is refused in band
+  while the run is stopped (`Stopped by the person.`) or paused (`Paused by the
+  person.`), and while it is `idle` (`REFUSAL_NOT_RUNNING`, which carries the code
+  `desktop_agent_not_running` and tells the model the person can ask again from the
+  Ask Kiro Crew panel). Idle is every desktop session acting outside a run the person
+  started from the panel: a background sub-agent still working after its parent's
+  turn ended (it is a desktop session through its lineage, and the turn end took the
+  panel's Stop and the takeover poll away), a turn the chat page, a channel or an
+  injected event (`[Subagent completion event]`, `[Cron notification]`,
+  `[auto-nudge cycle N]`) ran on the desktop chat, and any desktop session after the
+  gateway restarted. Nothing counts outstanding descendants: the run ends with its
+  turn. Reads still answer, the screenshot switch still applies to them (it keys on
+  the broad classification, not the root), and every other session is untouched.
+  Only a call step 1c let through names the run's target, a launch's included.
+- **Approvals** (`desktop_agent.approval_declined`, read by the chat runner's
+  `_on_permission_prompt`). An approval request from a desktop session is put to the
+  person only while the run is `running` or `paused` for the session's own root; a
+  pause keeps it, since the person can Resume and answer. Once the run is stopped or
+  has ended (`idle`, which includes a turn the chat page ran on the desktop chat), or
+  the run is another chat's, the request is declined at once, as a Stop declines the
+  prompts already pending: its row is born declined, so it plays no prompt sound and
+  is not mirrored to Slack, and the decision is the host's (`by: host`), never the
+  person's. A run stopped for the session's own root (the person's Stop, Computer
+  Use turned off) gives the decline no cause, as the Stop's own rejections have
+  none. Every other decline (the run ended, there is none, it is another chat's, or
+  the hold cannot be read; `desktop_agent.approval_declined_as_ended`) has the cause
+  `desktop_run_ended` (`deny_notice.DENY_CAUSE_DESKTOP_RUN_ENDED`): the model is told
+  in band, before the reject, that the request had ended and nobody refused the call
+  ([injected-messages](../common/injected-messages.md)), and the tool row reads
+  `(declined: the desktop request had already ended)`. A hold that cannot be read
+  declines a desktop session's request, and every other session is untouched. The runner reads the answer before
+  the row and again right after it registers the prompt, with no await between the
+  two. The Stop route stops the hold, then the turn: `stop_slot_turn` rejects every
+  pending prompt (`_unblock_pending_waits`) before it waits up to 10 s for the agent
+  to answer the cancel. A request still on its way to its row then is registered
+  after the run stopped and declined by the second read. Without it the request
+  would wait the whole approval window, the agent, waiting on its own request,
+  could not answer the cancel, and the stop would fall to the hard reset about
+  11 s after the press.
+- **Takeover.** While the run is running, a daemon thread polls every 75 ms
+  `CGEventSourceSecondsSinceLastEventType` (the HID system state) for a key down,
+  a mouse button down or a scroll. Input newer than the run's start, its last
+  Resume, the moment its current target was named (`RunState.target_named_at`, the
+  hold's clock) and every input already decided is noticed at a poll and decided once
+  `PANEL_INPUT_SETTLE_SECS` (0.3 s) have passed since then. It pauses the run with
+  reason `takeover` when the target app is frontmost (or the frontmost read fails)
+  and no panel mark explains it; input decided while another app is frontmost is
+  passed over. The target is the app of the last mutating call, or the app a
+  desktop session's `computer_launch_app` just started (launch is the one mutating
+  verb with no target before it runs). Without the Accessibility grant the frontmost
+  read is `None` with no accessibility request, the answer a refused read gave.
+  Nothing pauses before a target is named, and
+  input made before it was named never does: a click from before the first mutating
+  call is not the target taken back. A call that names a different app re-arms from
+  that naming; naming the same app again changes nothing, so input still settling on
+  it is decided as before. The pause is sticky: only Resume ends it. A failed read
+  counts as input now.
+- **The panel's own input.** Showing the panel (the shortcut, the tray's Ask) does
+  not activate Kiro Crew, so the target stays frontmost and a key down typed into
+  the panel shows in the same idle times as the person's own. A click in the panel
+  does activate Kiro Crew as a rule (seen on macOS 26 with the dev bundle): the
+  target is then not frontmost, so the click is passed over as input made
+  while another app is in front. A click on a panel that was not the key window can
+  leave the target frontmost, and the marks cover that case and every key down. The
+  panel fires `POST .../panel-input` from window capture-phase
+  `pointerdown` and `keydown` listeners, and `Hold.note_panel_input` records the
+  receipt time on the injected clock. Input is the panel's, and passed over, when a
+  mark is no older than `newest - PANEL_INPUT_SETTLE_SECS`; no mark, a lost mark or
+  one that arrives after the settle time means a pause, so a missing mark fails
+  closed. Input on the target within 0.3 s of a panel mark reads as the panel's,
+  because an idle time names only the newest event of its type. Step 1c never lets
+  a mutating call through while input is settling: `refusal_for` notices new input
+  itself, waits at most the rest of the settle time for the poll to decide it, then
+  decides it itself; a decision that raises pauses the run. A mark and pending
+  input never outlive their run.
+- **The gateway's own input.** A `global` click or drag posts real events to the HID
+  event tap, and they show in the same idle times as the person's (measured on
+  macOS 26: a posted event's idle time names the moment it was posted, 0.04 to 7 ms
+  after `CGEventPost` was called, not the moment it was built). An idle time carries
+  no field that says who made its event, so the poster says it: the two global
+  gestures (`macos_ffi.post_mouse_global`, `post_mouse_drag_global`) post each event
+  through `hid_witness.Gesture`, which tells the witness of the current context just
+  before the event goes out and just after (a `ContextVar`, so it reaches the poster
+  through the synchronous driver call). A pointer-moving call of any session runs
+  inside `Hold.own_input`, which is that witness; the block itself claims nothing.
+  Only an event of a type the gateway posted (a button down or a drag) whose time
+  falls between the moment just before that post and the moment it returned, give or
+  take `OWN_POST_TOLERANCE_SECS` (0.05 s), is the agent's. So the person's click
+  while the call checks its target, between two of its events, while it reads the
+  window again after posting, or after it ended, is the person's and pauses the run.
+  Just before each post the hold also reads the newest event of that type, and one
+  that is not the agent's is kept as the person's, because the post is about to hide
+  it from the idle time. A post nobody listens for (outside `own_input`) is claimed by
+  no one, so it reads as the person's. A witness that raises is logged and ignored,
+  so a gesture never stops part way with a button held. A key down, a scroll or a
+  mouse move is always the person's. A post and a kept input stay while a read can
+  still need them (under a second old, or after the running run's start or last
+  Resume), never cut by count, because an idle time names the last event of its type
+  however old.
+- **Step 3e, the pointer rule.** For a desktop session a pointer-moving call
+  (`request.moves_pointer`) is refused with nothing sent while the person used the
+  mouse or keyboard in the last second, moves and drags included, and while another
+  pointer-moving call of any session is in flight (`REFUSAL_POINTER_BUSY`), because
+  two calls would move the one pointer at once. An element action,
+  `app_post` and a key press are never asked.
+
+**Screenshots** (the keystone's `desktop_agent_screenshots`, default off). Only a
+literal JSON `true` turns it on (`enable_state.desktop_agent_screenshots`), and
+`keystone_patch` accepts only a JSON bool. While it is off a desktop caller's
+permitted channels lack `OBS_SCREENSHOT` (`gate.permitted_observation_channels`), so
+`computer_get_state` and a launch refresh capture nothing, `apply_observation_ceiling`
+drops any image and its metadata from a payload, the result says
+`OBS_SUPPRESSED_DESKTOP_NOTE`, and `api_computer_use_invoke` opens no `frame_scope`,
+so no capture reaches a live view. A failed read withholds.
+
+**The state and its frame.** Every route answers the `State`
+(`available`, `reason` of `""`, `not_macos` or `computer_use_off`, `screenshots`,
+`speak_replies`, `slot`, `session_key`, `run`), with its disk reads off the
+loop. Each change of the run or its session pushes
+`{"type": "desktop_agent_state", "data": State}` to the host owner's sockets only
+(`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket
+gets none. The frame carries no pixels and no window text beyond the app name.
+
+**The panel** (`website/src/pages/desktop-agent/`) shows one of three faces
+(`useIslandView`) on a transparent window that takes the size of what it shows. The
+document paints nothing from its first frame: on the panel's own path a script in
+`index.html`'s head marks `<html>` (`data-desktop-agent-island`) before the body
+exists, and a head style outside every cascade layer clears the page's and the body's
+background and its ambient wash for that mark. Marked only when the page mounted, the
+window would first show the body's background and then fade it out. The
+three faces are one surface (`DesktopAgentSurface`): the surface element stays
+mounted from face to face, its width, height and corners move from one face's to the
+next (0.32 s, easing out without overshoot), a still copy of the face it leaves (no
+ids, test ids, live regions or roles, `inert`, and no pointer events on any of its
+nodes) fades out over it in 0.12 s, and the new face fades in (0.18 s) once the surface holds it. A fade the surface takes back is cancelled, never stopped
+(`DesktopAgentSurface` `Fade`): framer-motion's `stop` writes the opacity it sampled
+back to the element on the next frame, after the surface set its own, so a face put
+out of view would show again at that value; `cancel` returns a face to out of view
+and a copy to full view. The ghost and the surface's edge sit on the surface, not on a
+face, so the ghost stays in the same spot the whole way. Under reduced motion the
+surface takes each size at once and the faces swap without a fade; it is still the
+one surface. A summons (the shortcut, the tray's Ask) shows the input pill: the
+ghost, the field and the input switch, plus New once there is a last chat to leave.
+The switch shows and names what a press does, the input it switches to (a mic and
+`Switch to voice` while typing, a keyboard and `Type instead` while voice), and is
+never a pressed toggle; its tooltip is the native one (`title`, the same words as its
+name), which the system draws outside the panel's small window, where the in-page
+hint would be cut by the window's edge. New shows its word beside its icon on the
+pill and in the island's header.
+A send folds it to the mark at the top center, a capsule: the ghost in its working
+pose (floating, still under reduced motion), a chip with the state word (`Working`,
+`Paused`, `Stopping`), Stop, and Resume while paused, and under them, inside the
+capsule, a caption with the newest step's words for 4 s (`STEP_CAPTION_MS`), two lines
+at most with an ellipsis; the caption box's padding sits outside the clamped lines, so
+no part of a third line shows in it. A press anywhere on the capsule but Stop and
+Resume (and the Send control for kept words while it shows: each takes its own press), that is the
+ghost, the chip's word, the caption or the room between them, or on its
+still copy while the capsule changes face (below), opens the island on its release
+wherever the release lands (`DesktopAgentMark.tsx` `useCapsulePress`): the document
+hears the release in its capture phase, so the press still opens when the caption under
+the pointer left or the capsule changed to another face before the release; a
+cancelled press (`pointercancel`) opens nothing, and a newer press replaces one still
+held. Not on `click`, which the browser drops when what is under the pointer changed
+between the press and the release; the ghost is the capsule's keyboard control, and
+the ghost's art takes no pointer events.
+The island holds a row with the step running now (or the status words while
+no step runs, before the first, between two or while a card waits), the steps, Pause
+or Resume, Stop and the field, whose words
+steer into the running turn so the person can guide the run. The ghost or Escape close
+it back to the mark, and Escape never stops a run. An approval or question card opens
+the island by itself and holds it open until it is answered, then it closes back; an
+error during a run opens it once. A run that ends done or stopped by the person shows
+the mark with the done or stopped pose and the reply's plain words as the caption
+(`stripMd` over the reply the feed carries, which is the words the chat shows for its
+row: `desktopAgentSteps` `replyWords` runs the parsers `AssistantMessage` runs, in its
+order, so inline thinking, a choice marker such as `[OPTIONS: a | b]`, a discussion
+card's marker and steering acknowledgments never show in the caption or the island's
+reply) for 8 s (`REPLY_CAPTION_MS`), then fades and hides the panel (the view changes
+in the render the run ended in, so no frame shows the pill between); one that ended
+not done (the run's own error, its last step failed with no Stop from the person,
+Computer Use turned off) keeps the stopped pose, `Not done` and its caption until the
+person opens it; a capture's error (the voice's, the listening that stopped) shows,
+and leaves the ending as the run made it. How a run ended (`islandEnding`) is also what the status line and the opened
+island's row say and the pose its ghost takes, whatever reason the State gives: a turn
+that ended on a refused step reads `Not done`, never `Done`, and a run the person
+stopped reads `Stopped` even when its last step failed, since the Stop refuses the
+card that step waited on. The page fits the window to the surface
+(`useIslandFit`) so the surface never draws past the window's edge. A panel document
+shows nothing and takes no press until the window took a size it told
+(`IslandFit.placed`: any answer but `false`), or gave no answer within
+`WINDOW_GROW_WAIT_MS` of the mount: the frame is at no opacity and takes no pointer
+events, still in the document and not hidden, so a field that holds the focus keeps
+what is typed. A document that replaced one (its renderer died, it reloaded, it
+navigated) starts in the window at the size the one before left it, so it never draws
+into a window of another face's size. Its room is the
+size the window last answered `true` for, narrowed at once by any smaller size the
+window is told since; a size asked for and not answered yet is not room. No face is
+in view past the room or the surface. A face that
+needs more room first asks the window for the union of the new size and the sizes the
+surface was given and reached (`desktopAgentAPI.setPanelSize`, an `invoke` the shell
+answers `true` once the window has that size, `false` on a refusal or when a newer
+size replaced it). Until the window answers, the new face is held (`IslandFit.held`):
+it waits out of view (`data-away`, at no opacity, still in the document, so its field
+keeps the focus and the words typed), and what the surface showed stays over it as a
+still copy, in full, on a layer that takes the presses meant for the face. On `true`
+the surface gets its new box, and the face comes in only once the surface holds it.
+The copy stays in full the whole time the face is away, the move included, so the
+surface is never empty, and goes only as the face comes in: a face the surface changed
+to fades in after the move as the copy fades out, and a face that only grew swaps in
+at once for its own copy. A face changed to and held again before it showed keeps the
+copy of what showed over it, and a face put out of view while it fades in is covered
+by its own look in full. A press on the layer does what a press on the face the copy
+shows would do (`DesktopAgentSurface` `coverPress`): on a copy of the capsule it is
+the capsule's own press (`useCapsulePress`), so it opens the island on the release;
+a copy of the pill or the island takes the press and does nothing, so no press lands
+on a control nobody sees. A `false`, or no answer within `WINDOW_GROW_WAIT_MS` (2 s),
+shows the new face anyway, kept to the room (`IslandFit.clamp`, `roomStyle`): the face
+lays out no wider or taller than the room, the island's width and height caps and the
+mark caption's width read the room (`--da-room-w`, `--da-room-h`), so the words wrap
+inside it (the caption keeps its two lines and ellipsis, the island's step list gives
+up its height first and scrolls), and anything still larger scrolls inside the face;
+the window's edge never cuts a glyph. A face kept to the room is measured with its
+limits lifted, so it still asks for its own size, and a `true` that comes after the
+wait grows it. A face that needs less room shows and gets its box at once, and the
+window takes the smaller size once the surface has settled at it; a larger size asked
+for before then wins, and the smaller one is never told. A newer size replaces an
+older one in the page and in the shell: a size from the panel's own top document takes
+the place of the one waiting for its turn in the panel's queue, and of the one at the
+gate on its turn (the newer takes the gate's answer for the same document, with no probe of its own), and the older answers `false` and
+is never set, so a burst costs one resize and a shrink told just before a grow is
+never drawn. Under reduced motion the same holds with no fades. The shell clamps
+each size (`panel-window.js` `clampPanelSize`, width 120 to 480, height 56 to 360,
+rounded up), keeps the top edge 8 px under the menu bar and the horizontal center,
+and sets the bounds at once: the window never animates. A display added, removed or
+changed while the panel shows places it again as a show does, at the top center of the
+display under the pointer, so an undocked display never keeps it. On macOS it draws the
+window's shadow again after every fit, a size the window already has included,
+because the surface changes shape inside it. Kiro Crew keeps its Dock tile, which a
+person clicks to show the main window, and stays the active app while the panel shows
+and after it hides: on macOS the call that puts the panel on every Space and over
+full-screen apps (`setVisibleOnAllWorkspaces` with `visibleOnFullScreen`) would make
+Electron turn the app into an accessory, which takes its tile out of the Dock and makes
+an active app hand activation to the next one, so a panel summoned from the main window
+would lose the keys. The panel passes `skipTransformProcessType`, so the process type
+never changes; the `type: "panel"` style alone keeps it over full-screen apps. The
+desktop window host's overlays and anchored panels pass it too (app-kit-platform.md §35).
+The colors are the theme's tokens in light and dark,
+and a theme or mode picked in the main window repaints the panel at once (themes.md,
+*The desktop agent's panel follows the main window's pick*); the poses are `GhostPoses`. Every send receipt status has its own ruling, an
+exhaustive switch: `dispatched` confirms the row, `queued` drops it for the chat's
+queue row, `unknown` changes nothing, `refused` and `transport-error` give the words
+back with the error and release the hold through the panel's one Stop unless a Stop
+was pressed since the send. `response-late` with `unsent` (a Stop cancelled the POST)
+gives the words back and nothing else. Any other `response-late` shows the line "Not
+confirmed yet" and reads the chat's echo, its turn, the State and
+`GET /api/chat/slots`. The field's words come back at once; other words (an
+utterance's, a question card's answer), and the field's while a hands-free session is
+open, come back only once that read says no turn took them or says nothing, so an
+open session never keeps for a later utterance words a turn took. A turn that started keeps the run and the field's words leave it again;
+no turn releases a held run through the one Stop and says the send failed; nothing
+readable leaves the words, the line and Stop. A steer (the field's words while the
+turn runs, an utterance meant for the agent during a live run, a native question
+card's answer) carries a minted `sendId`, and its receipt follows chat-core's one
+steer policy (`applySteerReceipt`), as the chat's own steers do: the panel decides no
+steer's outcome itself. A `response-late` or `transport-error` whose echo with that
+`sendId` already reached the chat (`selectSendConfirmed`) stays sent, with nothing
+handed back and no line; otherwise `refused` and `transport-error` give the words back
+with the error and `response-late` gives them back with the line. The turn a steer
+goes into holds the run, so no Stop releases a hold for it. Nothing is ever sent again on
+its own; words a send or steer did not deliver come back into a focused field. A send
+that hands its words back is no run's ending, so once nothing runs they show on the pill,
+never on a mark with an earlier run's steps and reply: `useIslandView` takes a live span's
+ending only from a feed that is not the one the span started on (the request it follows,
+`DesktopAgentFeed.request`, its steps and its reply), in whatever render the span ends. The field's words are held in a ref its one writer sets, never from a render,
+so a render that skipped a pending update cannot hand back words the field already
+let go of. They outlive the panel's document: on `pagehide` (a quit, a relaunch such
+as the Permissions card's **Restart Kiro Crew** or an update's **Restart now**, a
+reload) words that are not blank are parked in `localStorage`
+(`UNSENT_WORDS_STORAGE_KEY`), and the next panel document starts with them in its
+field and removes the parked copy, so they come back once. With a hands-free session
+open the session says which words those are (`useHandsFreeSession` `draft`, a read
+with no effect): the field its `restoreField` check would leave, which is the field
+from before the utterance while the field holds exactly the voice's last write, and
+the field as it stands otherwise, with words a send handed back joined to either. So
+an utterance in progress, which no check has judged, is never parked. With no
+session open the field is parked as it is, push-to-talk dictation included, since
+only the person speaks to the field then. A page shown again from
+the back/forward cache removes it too, since its field still holds them. A send while the panel has no State yet (its first read still out or
+failed, and no frame since) keeps the chat `ask` readied and the run it set going in
+the panel itself until the first State arrives: the chat's rows show, the status
+reads `Working`, and the run keeps its Stop in the panel, the tray and the shortcut. A
+`response-late` send no turn took then counts that run as held and releases it.
+
+The step feed is the request the person sent last: what follows the newest user row
+that is not a steer (`meta.steer`), since a steer guides the running turn and starts
+no request; a steer the gateway took as a new turn starts one. Its step feed shows a check
+only for a call whose row the gateway marked done and that did what it asked; the
+step running now has a spinner and a call that did not return an open circle. A call
+that was not done has a cross with the word `Not done` for a screen reader, whatever
+`meta.done` says (`desktopAgentSteps.notDoneCalls`, by `tool_call_id`): a `Refused:`
+sibling row (a denial or a refusal before the call ran), a permission row resolved
+as a rejection or `expired`, a tool-log entry marked rejected, or an answer that
+starts with `Error: ` (`ERROR_PREFIX`, the hold's refusals and every failed call), in
+the row's `meta.output` or the live tool log. The last step of a paused run has a
+pause glyph and of a stopped run a stop glyph, each with its word (`Paused`,
+`Stopped`) for a screen reader. Consecutive steps that read the same (the same tool,
+app and key, and the same mark) are one row with a count such as `×6`
+(`desktopAgentSteps.stepRows`), which keeps its first step's id, so six clicks in
+one app take one row; a step still out is its own row until it returns. The feed
+keeps its newest row in view as steps, the
+reply and the run's end arrive, unless the person scrolled up more than 24 px from
+the bottom; it then stays put until they scroll back down, and an empty feed follows
+again. A running run reads as done once the chat's turn ended with its reply in
+(a send that is out keeps the panel live by itself): the gateway ends a running run right there (`hold.turn_ended`),
+but the State frame that says so can come after the chat's own end, so the header
+then drops `Working in`, its spinner, Pause and Stop without waiting for it. While
+the turn still runs or the reply still streams the run stays live, so Stop stays; a
+paused or stopped run stays as the State says. The status reads `Stopping` from a Stop until the run is no longer live, and
+so does a live run the State says was stopped for any reason but Computer Use turned
+off (`panelStatusKey`), whoever sent the stop (this panel, the shell, or a panel
+document before this one): while its chat's turn still winds down it reads
+`Stopping`, never `Working`, and keeps its Stop. A capture, or an open hands-free
+session, reads `Listening` only while no run is live: while one is, the status, the
+ghost and the mark's word are the run's (`Working`, `Paused`, `Stopping`), though the
+microphone stays open. While it listens and a reply is read aloud (`chat.voicePlaying`
+or `chat.voicePreparing`, from the request of its first sentence until it ends or is
+stopped, also while its next sentence loads), the status and the field's placeholder
+read `Reading aloud` instead, the words of the chat's own playback bar, with the
+ghost's listening mood.
+Stop is the danger button, not the primary one, named `Stop` throughout. The chat's own slot-scoped
+`PendingQuestionCard` and approval row render in the panel: a deny-override card
+keeps the chat's `DenyOverrideDropdown` and `DenyOverrideWarning`, every other card
+is Deny or Allow, and a failed answer shows an `ErrorNotice` while the card stays
+pending. From the person's Stop (the panel's, or one the shell sent and told the
+panel of) until the run is no longer live, every card is locked, an approval and a
+question alike: Allow, Deny, Submit and Dismiss are disabled, and a press or an Enter
+that lands before that render sends nothing (`cardsOpen`, a ref set at the press,
+which `PendingQuestionCard` reads through its optional `canAnswer` and the panel's
+`answerQuestion` reads again before it steers or sends), because the stop request is
+still on its way and an Allow or an answer that reached the gateway first would let
+the run act or resume. On the chat page neither lock prop is set and the question
+card answers as before. A stop request that failed opens
+the card again, and a stop while nothing is live locks nothing. The card is the chat's own (`selectSlotPendingApproval`), so a card the
+gateway resolved (`approval_resolved`) goes as it does in the chat, and the panel
+never shows one the gateway no longer holds: a run stopped by the person settles its
+native card as `rejected` (the stop rejected the call it waited on), and a run that is
+`idle` with no turn running settles it as `stale` (`resolveNativeApprovalRows`). A
+paused run keeps its card, and so does a stop for Computer Use turned off, which
+leaves the turn waiting; a coordinator card is never settled by the run. Once a stop
+other than Computer Use turned off has ended the run, the panel shows none of the
+cards it raised, a coordinator's and a question included (`cardsEnded`), and the
+island closes back to the mark; the chat keeps a coordinator card until its registry
+resolves it. An answer
+that resolves no wait steers into a native card's running turn or is sent like the
+field's words; one whose wait is gone comes back into the field. The panel's notices
+carry no agent hand-off, because it would load the chat page over the panel and lose
+the field's unsent words. When a voice start could not record (voice input off or
+unable to run), the panel shows the link "Set up voice input in Settings", which
+opens Settings > Voice in the main window over the pop-out channel, never by
+navigating the panel. In the setup card the Computer Use step reads "Let Kiro Crew
+click and type in your apps", with one hint line under it, "Stop it anytime, or click
+or type in the app it uses to pause it" (Stop is the panel's, the tray's and the
+shortcut's; a key or mouse button pressed in the target app while it is frontmost is a
+takeover, which pauses the run). Its **Turn on** saves `{ enabled: true }` through the
+same handler as the Computer Use switch; once the step is on, the row shows
+**Turn off** in its place, which saves `{ enabled: false }` through that handler. Each
+is disabled while that save runs or while a policy locks the setting; the shortcut
+step shows a check once the shortcut is on, `Off` and **Turn on shortcut** otherwise
+(the shortcut row in Settings > Shortcuts uses the same label), the Permissions card
+holds the two grants ([The permissions card and the guide](#the-permissions-card-and-the-guide)),
+and the screenshot switch reads
+"Screenshots from Ask Kiro Crew requests" with the tip "Ask Kiro Crew
+sends no screenshots while this is off, even with Attach screenshots on", which
+names the page's other screenshot switch by its label in every locale. A State read
+that failed through its retries leaves the screenshot and spoken-reply switches off
+and greyed out, so the card says so beside them ("Could not load the switches
+below", an inline `ErrorNotice` with no agent hand-off, because the limit fields
+under More on the same page hold drafts) with a Retry that reads the State again.
+Every
+step mark sits in one box of the same size, so each step's words start at the same
+edge. A question card takes the height it needs above the field: the step feed gives
+up its room first, and the card scrolls only when it is taller than the panel. After
+the voice link the panel steps aside unless a run is live. With no main window to
+claim the request it falls back to `window.open`, which the panel window denies and
+hands to the system browser, so the panel itself never navigates.
+
+**One Stop is one stop request.** Each Stop the person makes sends exactly one `POST
+/api/computer-use/desktop-agent/stop`, from where the Stop was made. The panel's Stop
+button is the renderer's one request. The tray's Stop, the shortcut pressed while the
+panel reports a live run, the panel going away during a run and quitting are the
+Electron shell's (`runtime/desktop-agent/index.js` `shellStop`, sent by
+`run-stop.js`). The shell sends `desktop-agent:shell-stop` to the panel, which then
+only ends its own listening, its unanswered sends and the reply being read aloud
+(`stopLocally`). The shell keeps one stop in flight: a press while it is out joins it,
+and a quit while it is out sends none. A press after it answered is another Stop; a
+second stop while the first is pending is `stop_slot_turn`'s hard kill, which only a
+second press reaches, as in the chat. A shortcut that reaches the panel while its run
+is live raced the panel's report and is the panel's stop. Escape never stops a run,
+and Computer Use turned off moves the hold itself and sends none. A send the chat
+refused stops the run `ask` set going only when no Stop was pressed since the send. A
+Stop pressed while `ask` is out is the one request: the ask answers
+`desktop_agent_stopped` when the stop reached it first, the stop ends the run the ask
+set going otherwise, and nothing is sent either way. One residual: a stop the gateway
+finished before an earlier ask reached it leaves that ask's run going with no turn;
+Stop and `Stopping` stay on screen, and the next press ends it.
+
+**The panel pays the gate once per document** (`runtime/desktop-agent/ipc.js`,
+`panel-window.js` `panelDocument`). Every desktop agent channel is behind the
+registrar's local-dashboard gate (`assertLocalDashboard`: the sender frame's origin,
+the window's local gateway, then a probe of who holds the gateway's port, about 180 to
+400 ms a call on a real Mac). The panel's own calls (its state, its size, its hide,
+its mic claim) run one at a time in arrival order, so a probe on each put up to half a
+second in front of every send and every grow. The panel window numbers its documents:
+one more for each new window (a renderer that died is replaced by one) and for each
+navigation of its top frame to another document, as it starts (`did-start-navigation`,
+not in place) and as it commits (`did-navigate`). A number is never given out again,
+and any webContents but the panel's own has none. Each panel call carries the number
+read as it arrived. The first call from a document goes through the gate. Once the
+gate admitted it, a later call takes that answer without a probe when it comes from
+the panel's top frame and the panel still shows the document the call arrived from. A
+yes is kept for the document its call arrived from, so neither a call the old document
+sent before a navigation nor a navigation while the gate ran lets the next document's
+calls skip the gate. A refusal is never kept, and every call is still checked for the
+top frame and for the panel's own contents. The panel's other channels (its settings,
+the mic status and the mic ask) and every other window still go through the gate on
+every call. This is sound because nothing the gate checks can change inside one
+document without the number changing. The document's origin changes only by a
+navigation, which starts a new number, and the panel window refuses a navigation or
+redirect to another origin (`will-navigate`, `will-redirect`). The window and its
+gateway are the same for the window's life. And the calls that skip the probe come
+from the document the gate already admitted. The residual: a change of who holds the
+gateway's port after a document's first call is not seen by that document's state,
+size, hide and mic claim until the document changes (a reload, a navigation, a new
+window). Those four only move and hide the panel window, set whether the tray shows
+Stop, and stop voice input in the other dashboard windows; every other channel still
+probes.
+
+**The shell holds a run before it starts.** The panel reports what it does (`live`,
+`listening`) to the shell on every change (`desktopAgentAPI.reportState`, the
+`desktop-agent:state` invoke), which the shell answers `true` once it applied the
+report and `false` when the gate refused it or no panel was there by its turn. A send
+reports live itself first and asks for the run (`POST .../ask`) only once that report
+answered `true` (`useDesktopAgentPanel.ts` `shellTookLive`), so every run the panel
+sets going is one the shell already holds: the panel going away right after the ask
+gets the shell's stop, and the shortcut, the tray's Stop and quit are the shell's
+stop for it. A `false`, a rejection, any answer but `true`, no answer within
+`LIVE_ACK_TIMEOUT_MS` (5 s) or no shell bridge sends nothing: the words stay in the
+field with "Could not send. Try again.". A Stop pressed while that report is out is
+the one stop request, and the send asks for nothing. Then the send waits for the
+newest summon the panel posted (`summonRef`): the ask seats the app the gateway kept,
+and two requests are not ordered at the gateway, so an ask posted while a summon is
+out would seat the app from before it. A summon that failed, or did not answer within
+`SUMMON_WAIT_TIMEOUT_MS` (10 s), sends nothing: the words stay in the field with the
+same line. The next send then posts a summon of its own and waits for that one
+(`spentSummonRef`), so a retry does not fail on the same summon again. That summon
+still names the person's app: showing the panel never activates Kiro Crew (a
+`type: 'panel'` window shown inactive), and although a click in it can, the summon's
+read passes over Kiro Crew and takes the first other app in window order. An older
+summon's answer does not matter once a newer one is out, and a
+Stop pressed during the wait is the one stop request. Only the panel posts a summon:
+the shortcut and the tray's Ask reach it as `desktop-agent:shortcut`, the Ask app's
+click as `desktop-agent:summon`. The words leave
+the field only once the ask answered: while the send waits they stay in it, and the
+island shows them once the mark is opened. Words typed there during the wait are not
+sent, and stay once the send goes (`afterSentWords`): what follows the words that went,
+or the whole field when it no longer starts with them. One residual: a
+`live: false` report the gate refused leaves the shell's `live` as it was, so Stop
+stays in the tray and the shortcut stays a stop request until the next report lands;
+it fails toward a stop.
+
+**When the panel goes away.** When the panel's document goes away during a run (its
+renderer died, it closed, or its main frame navigated), or the app quits, the
+Electron shell stops the run itself (`runtime/desktop-agent/run-stop.js`) with `POST
+/api/computer-use/desktop-agent/stop`, signed in with a freshly minted local token,
+and reads `GET /api/computer-use/desktop-agent` when that does not return a stopped
+run. The tray keeps Stop until one of those answers says the run is `idle` or
+`stopped`; any other answer, a failure or no token keeps it. The tray's Stop always
+reaches the stop route itself, and stays while a run is live even with the agent
+turned off.
+
+**When the panel window hides.** The panel never listens while its window is hidden.
+Whatever hides it (the agent turned off, which Settings' Clear shortcut does, the
+gateway no longer this app's, a run that ends with either, the panel's own hide, or
+macOS), the window's own `hide` event has the shell send `desktop-agent:panel-hidden`
+to the document it shows then (`panel-window.js` `onHidden` and `notify`, never kept
+for a document that loads later). A screen lock, which leaves the window on screen
+behind it, sends the same notice (`powerMonitor`'s `lock-screen`, emitted on macOS
+and Windows only, as for the dashboard's relay in `session-lock.js`, which reaches
+only dashboard views), and until `unlock-screen` a press or the tray's Ask starts
+nothing; a press during a run still stops it. The Ask app's Quit sends it too
+(`askAppQuit`, above), and changes nothing else. Each notice also drops a press still
+waiting for the document to load (`panel-window.js` `drop`), and the preload drops a
+press it kept for the page's first subscriber when the notice arrives first. The panel ends its listening on it
+(`onPanelHidden`, which is `stopListening`) as Stop listening ends it: the session closes as
+two Escapes close it, a plain capture stops as a draft, a start still waiting for the
+microphone status opens nothing, and one whose microphone or audio is still opening
+records nothing (`wanted`, below). A reply read aloud stops with it while a hands-free session
+listens or a start that opens one is out (`handsFreeListening`), also while its next
+sentence loads or is still on its way. With no session a reply
+plays on, as it does when a finished run's mark fades and hides the panel. A
+document that reports listening while the window is hidden or the screen is locked
+(a press it heard only after either) is told the same.
+
+**The Ask app** (`website/electron/native/ask-app/`). A small Mac app, Ask Kiro Crew
+(Ask Kiro Crew Nightly, Ask Kiro Crew LTS), nested at
+`Contents/Applications/Ask <display name>.app` in the desktop app, with the bundle id
+of the app it sits in plus `.ask`. It is a launcher on Foundation and AppKit only: it
+never captures, sends input, asks for a permission or starts a process, so every
+grant stays Kiro Crew's, and the build refuses any import outside
+`allowed-symbols.txt` (see [desktop-app](../../build/desktop-app.md)). On launch, a
+Dock click or Cmd-Tab it hides itself and gives activation back to the app the person
+was in: the last other app that was active, never its containing app, through
+`yieldActivationToApplication:` and `activateFromApplication:options:` on macOS 14 and
+later. At launch that is the app in front before the Ask app checked in with
+LaunchServices, which `main()` reads before it creates `NSApplication`: a launch that
+LaunchServices started (the Dock, Finder, Spotlight, `open`, Settings' Open) brings the
+Ask app to the front as `NSApplication` checks it in, so by
+`applicationWillFinishLaunching:` the front app is the Ask app itself and the person's
+app's deactivation was posted before its workspace observers existed. The front app
+read there still wins when it is another app, as on a launch nothing brought forward
+(`AskFrontAtLaunch`). It reads no window list, since `CGWindowList*` is a refused
+import. When no such app is known it calls `[NSApp deactivate]`, which hands the front
+to no one: macOS can keep the hidden, windowless Ask app the active app, and the link
+then opens on the fallback below. That is the case when Settings' Open starts it, since
+the app in front then is its containing app. After the hand-back it opens
+`kirocrew://ask` at its containing bundle with `activates = NO`, on resigning active or
+after a 0.5 s fallback, whichever comes first and once per activation, so that app
+stays in front and the panel's summon names it. The summon's front-app read passes over
+the Ask app even while it is still active: it has no window, so the window list does not
+name it, and its id is a Kiro Crew one (`_is_kiro_crew`). What it does on each event is
+decided in `handoff.h`, plain C that `ask-app-handoff.test.js` drives without AppKit.
+The containing bundle is the nearest `.app` above its own path, found by path alone, and
+its id is the one the build stamped into the Ask app's own Info.plist
+(`AskContainerBundleIdentifier`), taken only when it is the Ask app's id minus `.ask`.
+The Ask app reads no file outside its own bundle, so a copy in Downloads, Desktop or
+Documents raises no folder prompt, and a running app is the container only when its
+resolved path and its id both match. The link is never resolved by the scheme or a
+bundle id, which two copies of a channel share, and no Apple Event is sent, which would
+raise an Automation prompt. It quits as soon as that app exits: once the app runs (at
+launch, once the hand-off started it, or at the check below), a dispatch source watches
+its pid for the kernel's exit event, beside the workspace's termination notification,
+which can arrive late or not at all for a hidden app. A hand-off before the app runs
+arms a 60 s check: the app still absent then, the Ask app quits; running, its pid is
+watched. No path leaves the Ask app running without its containing app. The person's
+Quit (the Dock's, Cmd-Q, a quit Apple Event, a logout) quits it and first tells its
+containing app (`AskQuitAsked`): while that app runs (`runningContainer`, by its path and
+id), `applicationShouldTerminate:` opens `kirocrew://ask/quit` at it with
+`activates = NO` and answers `NSTerminateLater`, and the quit goes on once that open
+answered or after `kQuitLinkWaitSeconds` (1 s), whichever comes first, once
+(`AskQuitTold`). AppKit runs the main run loop in its modal panel mode while a quit
+waits, so that wait is scheduled in the common modes (`NSRunLoopCommonModes`, in
+`allowed-symbols.txt` for it). With the containing app not running nothing is opened,
+since the link would start it, and the Ask app's own quit once that app is gone opens
+nothing either. LaunchServices has no open that only reaches a running app except an
+Apple Event, which would raise an Automation prompt, so a containing app that exits
+between that read and the open is started by the link. A crash of the Ask app runs no
+quit and sends nothing. The panel keeps its own Stop and hide. The ids in its Info.plist are
+the ones the build uses: the `beforePack` hook `scripts/ask-app-stage.js` stages the Ask
+app at the start of every macOS pack with electron-builder's own app id
+(`packager.appInfo.id`, so a `-c.appId=` override counts).
+
+The shell takes exactly those two links (`deep-link.js`) and hands them to the owner,
+never to the dashboard (`deep-link-handler.js`). It compares the string it was handed
+with each link character by character, ignoring only ASCII case in the scheme and host,
+and never a parsed URL, whose normalization would turn a dot segment, an escape, a tab
+or newline, an empty user or port, or a trailing slash into one: every other spelling
+and every other path under `ask` is refused. `kirocrew://ask/quit` is `askAppQuit()`:
+the owner sends the panel's document `desktop-agent:panel-hidden`, as a screen lock
+does (below), whether or not the agent is usable, so a hands-free session closes, the
+reply it reads aloud stops, its capture lets the microphone go and its socket to
+`/api/ws/stt` closes, which ends the stream at the gateway as any client's close does
+([stt-streaming](stt-streaming.md)). Nothing shows, hides, opens or stops: any program
+on the Mac can open the link, and the most it does is end the listening, which a screen
+lock any program can start also ends. A run goes on, with its Stop in the panel and the
+tray. The handler applies it at once, whether or not the agent is ready, never holds
+it, opens no route and leaves a held link as it is; a launch it started is no Ask
+launch, so its window is built shown. `kirocrew://ask` is `ask()`: while the agent is usable it
+shows the panel as the tray's Ask does, and the panel hears `desktop-agent:summon`.
+It takes the keys only while the app in front as the link arrived is still in front
+when the panel shows (`runtime/desktop-agent/front-app.js`, `lsappinfo front` read
+at both points); a cold launch can show it many seconds later, so after a switch, or
+a read that fails, it shows without key focus and a click focuses it. The second
+read comes after the panel's window exists; making that window never changes the
+process type, so it never moves the front. The keys go only to the panel the latest ask showed, still on screen, and never while the panel
+reports it is listening: a check that answers after Escape, after a newer ask or
+once dictation started gives none, and a panel window that went away takes its
+listening report with it. The shortcut and the tray's Ask take the keys at once.
+Any program on the Mac can open the link, so the panel answers it by recording the
+summon and focusing its field, in voice and typing mode alike: it never opens the
+microphone, sends or stops. While the panel listens or a run is live a click only
+shows it. The shortcut and the tray's Ask still listen in voice mode; main sends them
+on `desktop-agent:shortcut`, a channel the link never reaches. Otherwise the link
+opens Settings > Computer Use in the dashboard window. A launch the link started
+(macOS hands it to `open-url` before `ready`; on Windows and Linux it is in the launch
+arguments) builds the dashboard window hidden (`createWindow({ show: false })`; a
+saved maximized or fullscreen frame waits for its first show), connects without
+revealing it (`connect(..., { hidden: true })`, so only a state that needs the person
+shows it), and saves no window state until it has shown, so a quit before then keeps
+the person's frame; the connection windows a relaunch left come back at that first
+show, not behind the person's back (`restoreConnectionWindows`). That launch
+registers the `activate` handler as soon as the window exists, so a Dock click or a reopen shows it during the boot too; every other launch
+keeps the late registration. Before the window exists (the boot first waits on an
+update apply and the move-to-Applications dialog) a Dock click (`activate`) or a
+relaunch without a link (`second-instance`) reaches no window, so the window owner
+notes it (`noteShowRequest`) and builds the window shown, an Ask launch's included.
+A bare `kirocrew://` asks for that window too: after one the launch is no longer an
+Ask launch (`askLaunch()` is false), so a window not built yet is built shown, and a
+later ask does not hide it again. A link after `ready` never hides a window. The link is held until
+the gateway serves and the owner has read whether it is offered (`desktopAgentReady`),
+so the panel shows rather than the setup page. A later ordinary link drops a held
+one.
+
+Settings > Computer Use shows **Open** at the right end of the Ask Kiro Crew
+section's heading (`DesktopAgentAskAppOpen.tsx`, through `SettingsSection`'s `action`),
+the section that sets the desktop agent up, so one heading names both the panel and
+the app that opens it. It shows in the desktop app only, once the app's config is
+read, while the desktop agent is offered and on (its on/off is the shortcut's,
+`desktopAgent.enabled`, which the shortcut step in the same section turns on). Like
+that section's other steps it does not follow Computer Use: Open is disabled only
+while a click is in flight, and with Computer Use off the panel it shows says to turn
+Computer Use on (`desktopAgent.panel.computer_use_off`). A no or a failure shows one
+line under the heading that names the app (`desktopAgent.open_ask_app_failed`). Open sends
+`desktop-agent:open-ask-app` with no argument, behind the same gate as every desktop
+agent channel; the shell checks that the desktop agent is offered and on (not the
+Computer Use switch, which the gateway owns) and opens the Ask app from its own
+bundle with `shell.openPath`, as a Dock click opens it. The Ask app is the one entry
+of `<appBundlePath>/Contents/Applications` whose name ends in `.app`, the rule both
+signing lanes sign and verify it by (`runtime/desktop-agent/ask-app.js`
+`findAskApp`), so a pack whose display name differs from `app.getName()` opens it
+too; no such entry, more than one, or a shell that runs from no `.app` refuses, with
+a log line. The answer is whether it opened; a no, or a failed call, shows one short
+line under the row (`desktopAgent.open_ask_app_failed`), which the next click clears.
+
+**The routes** (`dashboard/handlers/computer_use_desktop_agent.py`): `GET
+/api/computer-use/desktop-agent` (`desktop_agent.read`) and `POST .../summon`,
+`.../ask`, `.../stop`, `.../pause`, `.../resume`, `.../panel-input`, `.../addressed`,
+each `unstable`. Every refusal body is `{"error": code, "code": code}` with a
+lower_snake `code`. The order: 403
+`internal_secret_required` for the internal secret, 403 `dashboard_user_required`
+for an app token, then `require_owner_for_dashboard_caller` (a Shared Crew teammate
+is refused by path, `COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), then 404 off macOS.
+Summon reads, off the loop, the frontmost app in window order that is not Kiro Crew,
+else the first other app, and answers `{"front_app": {"name", "bundle_id"}}` or
+`null` while Computer Use is off, the session cannot be driven, or the target policy
+refuses the app. Without the Accessibility grant every frontmost probe answers
+unknown with no accessibility request, so the summon names the first app in window
+order that is not Kiro Crew from the window list alone and never makes macOS show
+its Accessibility alert. It keeps the app for the next ask. Two summons can read at once (the
+dispatch pool runs four calls) and the older read can finish last, so a summon drops
+the app it replaces before its read and keeps its own only while no newer summon has
+arrived (`DesktopAgent.summons`, read and written on the loop only): an ask never
+seats an app older than the newest summon that reached the gateway, and one that lands
+during a read names no app.
+
+Panel-input answers `{"ok": true}` and is not audited when it succeeds: it moves
+nothing, and the gate audits a refusal.
+
+Addressed takes `{"text", "last_line", "spoke_recently"}` (each optional; 400
+`invalid_text`, `invalid_last_line` or `invalid_spoke_recently` for a wrong type, and
+the 4 KiB body cap), answers 409 `computer_use_off` while Computer Use is off, and
+otherwise `{"answer": "act" | "reply" | "none"}` from
+`computer_use/desktop_agent/addressed.py` `judge`. Nothing of the text is logged, and
+a judged utterance is not audited: one judged none may be other people's talk.
+
+`GET /api/computer-use/desktop-agent/settings-window`
+(`desktop_agent.settings_window`, `unstable`, in
+`dashboard/handlers/computer_use_settings_window.py`) has the same gate and the same
+refusal order, so it is owner only, refuses an app token and the internal secret, and
+answers 404 off macOS. It answers `{"frame": null}` unless the Computer Use keystone
+is on, else `{"frame": {"x", "y", "width", "height"}}`, in top-left screen points, for
+System Settings' largest on-screen layer-0 window, or `{"frame": null}` with none.
+The read (`computer_use/settings_window_macos.py`, on the dispatch pool) is one
+`CGWindowListCopyWindowInfo` pass with the on-screen-only and exclude-desktop options
+that takes each window's owner pid, layer and bounds and nothing else: never a window
+name or owner name, never the accessibility tree, never pixels, and it sends no
+input. An owner is System Settings only when the `.app` that holds its executable
+(`apps_macos.bundle_of`, from `proc_pidpath`, which opens no file) is one of
+`SETTINGS_BUNDLE_PATHS`, System Settings' own bundle on the sealed system volume
+(`/System/Applications/System Settings.app`, and `System Preferences.app` before
+macOS 13). Only for that bundle is its `Info.plist` read, through
+`apps_macos.read_bundle_plist`, to confirm `com.apple.systempreferences`, once per pid.
+No other app's bundle is opened, so an app kept in a folder macOS guards raises no
+prompt. An unreadable keystone answers a null frame. A window list that could not be
+read (a framework that did not load, a NULL list, a ctypes fault, a read the stopping
+gateway never ran) answers 503 `frame_unreadable`, never a null frame, since the guide
+closes on a null frame. The route never raises. It is not audited when it succeeds: it
+is polled four times a second while the guide shows and moves nothing. Pinned by
+`test_computer_use_settings_window.py`.
+
+**Config.** `computer_use.desktop_agent.speak_replies` (default off) is a panel
+preference in `config.json`, parsed in `load()` and reported in the `State`. It
+grants no capability and applies live. While it is on and the panel shows the
+desktop chat, the panel registers that chat with `lib/autoSpeakSlots.ts`
+(`speakRepliesOf(slot, { clientFallback: true })`), and the dashboard's auto-speak path
+(`hooks/websocket/voicePlayback.ts`, voice-streaming.md "Dashboard auto-speak")
+reads its replies aloud sentence by sentence as they stream, whatever Settings >
+Voice's auto-speak says. A gateway that cannot synthesize them (`voice_unavailable`)
+has the webview's own speech read them instead, each sentence after the one before. Every Stop, the shortcut and the switch to voice end the
+reading (`stopSpeaking`, the `voice-stop` event) in either input mode, and starting
+to listen ends it too.
+
+### The hands-free voice session
+
+**Opening and closing** (`website/src/pages/desktop-agent/useHandsFreeSession.ts`,
+rules in `handsFree.ts`). With voice chosen, voice input ready, streaming in effect
+(`voice.streamEnabled`: `stt.streaming` on, with a provider and a browser that can
+stream) and Computer Use on (`State.available`), the switch to voice and the shortcut
+open a session instead of one capture; with Computer Use off they start one plain
+capture into the field, as with voice off, because a session listens to the room, and
+without streaming they do too, because only a stream's endpoints end an utterance (a
+batch capture would never end one). A session stays open across
+turns, and while it is open the panel does not hide after a run ends; it goes back to
+the listening pill. It closes on Stop, on Stop listening (a recorder's stop,
+`CircleStop` in the accent color, that takes the voice switch's place beside the field
+while it listens, so the row gains no control; the switch stays on Command+D;
+`stopListening`; outside a session it stops a plain capture as a draft; while a reply
+is read aloud, also while its next sentence loads (`voicePlaying` or `voicePreparing`),
+the same control is named Stop reading (the playback bar's Stop), shows that name next to its icon,
+widening to show it and narrowing back once the reply is over, and stops only the
+reply (`stopReply`, `stopSpeaking`): the session listens on; Stop listening itself
+also stops a reply still to come in a session, as the panel window hiding does), two Escapes
+within `DOUBLE_ESCAPE_MS` (600 ms; one Escape keeps the session and does not hide the panel; a held key's repeats are not presses, so they neither arm, close nor hide; the opened island's own
+Escape, which folds it, stands down while a session is open, so the island folds on
+the Escape after the two), the shortcut, the switch to
+typing, typing in the field (`editedDuringCapture` while the capture records),
+the panel window hiding, whatever hid it, or the notice a screen lock or the Ask app's
+Quit sends (above), Computer Use or streaming turned off, a voice error, a capture that will not start again,
+and `SESSION_IDLE_MS` (5 minutes) without an utterance meant for the agent. A bare
+name counts as one. At that idle deadline the session first waits for a decision still
+out (bounded by the panel's `ADDRESSED_DEADLINE_MS`, below; a decision a closed session
+started is not waited for) and for an utterance in progress up to
+`FOLLOW_UP_MS`, so that utterance is judged before the close; one still in progress
+after that stays in the field. An utterance in progress there is also one the last
+endpoint said had begun (`next_began`, below) whose own end has not come, though none
+of its words reached the panel yet. The shortcut also stops a reply being read, in a session as
+everywhere else, and sends the capture as a plain send, name included: it is the
+person's own act. Typing in the field stops the capture's endpoints, so it closes the
+session and keeps the field as the person made it: the capture stops as a draft
+(`stopVoice()` with no intent), which never sends. A duplex capture's span survives
+typing before or after its words (the span model's `keepsSpanOnEdit`, set by its
+`start`), so a hypothesis or the late final still replaces the utterance's words in
+place: the field holds the person's text and at most the one utterance, never a
+partial beside its final. An edit inside the words makes them the person's, as in
+the composer (stt-streaming.md, "Frozen-prefix behaviour"). A voice error keeps the field the
+same way, the words heard before it included. That close alone settles a capture that
+ended with an error (the microphone, a dropped stream, the stream's cap), even when the
+error and the capture's end come in one commit: the capture's course takes nothing out of
+the field, keeps nothing for a press and starts no capture while `voice.error` is set,
+so the error stays in the panel's voice error notice (a start would clear it).
+Every close forgets words kept for a press, which were never the field's. Every other close takes the words
+of the utterance in progress out of the field (`cancelVoice`, then `restoreField`,
+below), because nothing judged them. With
+no capture recording or draining (a next start still out, or the wait before a retry)
+no utterance is in progress, so the field holds only the person's words and keeps
+them. A close while a start is still out
+discards it at once (`cancelVoice`), which stops the tracks it opened and closes its
+socket and context while it still waits, and leaves it unwanted (`wanted`, below), so
+it records nothing and cannot become the next session's capture. A capture that will not start again (the
+voice refuses it, or it settles without recording, every `RESTART_RETRY_MS`, 100 ms,
+`RESTART_TRIES`, 20 times) closes the session with "Listening stopped" in the panel
+(`onLost`), never silently. A next start that fails with a voice error (a microphone
+that opened with no audio track) or rejects closes it that way at once, with no
+retry, and the session takes any rejection, so none reaches the page; a first start
+the voice refuses at once closes it with the setup line saying why, and a first
+start's error closes it on that error. "Listening stopped" is a notice of its own
+(`listeningEnded`, until the next listen, and only while no voice error shows, which
+already says why), apart from the panel's `error`: a
+capture's failure, it or the voice error, shows, and never decides how a run ended,
+so a run that answered still reads `Done` (`islandEnding` reads the run's own
+failure only). A start waits for macOS's microphone status (`getMicStatus`) first; a switch to typing, Stop listening, a Stop, the Escape that hides the panel, or the panel window hiding, made
+while that answer is out opens nothing (`listenAskRef`). One made while the microphone
+opens records nothing either: every start passes `wanted`, and the start asks it
+after each of its waits, before the next step is built. `useVoiceInput` (batch) waits
+only for `getUserMedia()`, and asks it before the recorder starts; `useStreamingStt`
+(stream) asks it before it opens the socket, again once the audio module loads, before
+the context resumes, and again after the resume, before the graph connects and the
+worklet starts. A false answer stops the tracks, and from the second ask on closes
+the socket and the context as a cancel does. Every close of an audio context goes
+through `closeContext` (`lib/audioContext.ts`), which handles the rejection of a
+second close, so a start let go after a cancel already closed its context leaves no
+rejection unhandled. The panel answers it with
+`listenAskRef`, the session with its `generation`, which its close bumps. A plain
+capture's start has no record in the panel until it records, so an end of listening
+leaves it unwanted and it stops at its next ask; the session's close also discards
+its start at once (above). The Ask app's Quit sends the notice the panel window's hide
+sends (above), so a start still out then opens and records nothing either.
+
+**One capture for the whole session.** The session runs one capture,
+`startVoice({ duplex: true })`, and the microphone stays open from its open to its
+close, also when the first ask with no chat, or after New chat, makes the chat it
+asks: a duplex stream follows the panel's composer to that chat (stt-streaming.md,
+`follows`). A duplex capture opens its stream with `?endpoint=vad` (stt-streaming.md, "The
+model-free endpoint"), so the server ends each utterance from the capture's own voice
+activity, with no model, whatever `stt.endpointing` says: the session works on the
+default config, and nothing it hears reaches a model before the addressee check; it
+holds the end while the audio still holds speech. A
+duplex capture also never runs AI Cleanup (`stt.polish`): its words are room talk
+until the check takes them. The endpoint (`useComposerVoice` `onAutoSubmit`) goes to
+`onEndpoint` instead of the send, which takes the utterance's words, the recognizer's
+transcript the voice wrote (below); the field goes back to what it held (`restoreField`), and `cutUtterance` (`useVoiceInput`
+`cut`, `useStreamingStt` `cut`) moves the capture's span to the field's end, so the
+same stream's next words start the next utterance with nothing lost between them.
+Words a send hands back while a session is open wait until no utterance is in
+progress, then join the field and become the next utterance's base; the shortcut's
+close adds any still waiting before it sends. Past `ROLL_AFTER_MS` (240 s) the capture
+ends at the next quiet moment, or at the next endpoint with no utterance already
+going or begun after it (`next_began`, below), and the next one starts
+(`silent`), below the server's 300 s stream cap; while the person is speaking it
+looks again every `SOUND_WITHOUT_WORDS_MS`, and at `ROLL_LATEST_MS` (280 s) it ends
+even with an utterance in progress, 20 s before the cap would end the stream with an
+error. That capture stops as a draft (`stopVoice` with no intent, which never sends
+and leaves dictation writing), so the drain's last words still land in the field, and
+the capture's end keeps them as a `none` is, as for any capture that ended with no
+error; nothing judges them. That roll, and a capture with no
+stream to cut, are the only gaps where the microphone closes between utterances. A
+capture the voice ends with an error closes the session (above); one it ends with no
+error leaves its unjudged words out of the field, kept as a `none` is (below), for a
+press to take.
+
+**Whose the field is.** Every place the session takes an utterance's words out of
+the field (an endpoint, a close, the roll with an utterance in progress, a capture
+that ended with no error, words handed back between utterances) goes through one
+call, `restoreField`, and it puts the field back only while the field still holds
+exactly what the voice last wrote. `useComposerVoice` records its writes as one run
+(`DictationWriteRun`: the value it last wrote; what the field held before the run's
+first write, or nothing once another writer came between two of them; and the words
+the last write carried, as the recognizer gave them), forgets it when a capture
+starts, at `cutUtterance` and at `disarmForSend`, and hands it out as `lastWrite`.
+The utterance's words are the run's words, the stream's transcript since the capture
+or the last cut, and they are never read off the field. Dictation writes at its
+caret, which the panel's field does not report, so a cancel leaves that caret where
+the cancelled words began, ahead of anything typed after them, and comparing the
+field with what it held cannot tell a spoken word from a typed one that reads the
+same: in an empty field, a partial, Stop listening, `Open` typed and then
+`Open Calendar` said leaves `Open Calendar Open`, which a comparison reads as
+`Calendar Open`. The comparison with the run's last value decides only whose the
+field is. Pinned by `useHandsFreeSession.words.test.tsx`, over the real composer.
+A field holding anything else was written by someone else (a send that
+emptied it, Clear, typing), so it stays as it is and no words are taken from it or
+kept for a press; words a send handed back join it either way. A send disarms the
+capture as it starts, so a send that empties the field while the capture drains
+leaves it empty; the roll with an utterance in progress does not disarm, so its words
+leave the field only when its drain has ended.
+
+**Why one stream, not a socket per utterance.** Keeping the microphone open across
+utterances had two shapes: one STT stream that carries many utterances, or a new
+socket per utterance fed from a pre-roll buffer of the frames captured while it
+connects. One stream was chosen because it needs no change to the transport's
+lifecycle: `useStreamingStt` keeps its single socket and its one `MediaStream`, and
+an utterance boundary is only a cut in the client's transcript. The socket-per-
+utterance shape would have to hand a live `MediaStream` from one socket to the next,
+buffer and replay frames across that handover, and open a second socket while the
+single-socket guard holds the first, which is more new code on the one path every
+dictation runs. The cost is the stream cap, which the roll above meets at a quiet
+moment.
+
+**Full duplex.** Every capture asks for `echoCancellation`, `noiseSuppression` and
+`autoGainControl` (`hooks/mic.ts` `CAPTURE_PROCESSING`, Chromium's defaults made
+explicit; stt-streaming.md "Capture"), and a `duplex` start does not dispatch
+`voice-stop`, so a reply keeps playing while the microphone is open. The reply plays in
+the same renderer, so the echo canceller has it as its reference. Barge-in
+(`BargeIn`): speech over a playing reply (capture level at least `BARGE_IN_LEVEL`,
+0.12, ending after `BARGE_IN_QUIET_MS` of quiet; a partial starts no stretch while the
+meter's last level is under it, it only judges the stretch in progress) that lasts `BARGE_IN_SPEECH_MS`
+(300 ms) stops the reply through `stopSpeaking` at once when a partial that is not the
+reply's own words has come, and `BARGE_IN_STOP_MS` (150 ms) later when none has. The
+self-echo guard: a partial or an utterance whose casefolded tokens (`Intl.Segmenter`
+words, no regex) are at least `ECHO_SHARE` (0.6) of the lines the agent's voice read
+aloud is the reply's own sound; a line handed to synthesis and still queued has not
+been heard, so it is not. `lib/spokenLines.ts` keeps one record of the agent's words,
+what played (`noteAudible`), and the lines handed to synthesis (`noteSpoken`, by
+`voicePlayback.ts`) only join the current reply: what the agent said last, which the
+addressee check sends as its last line, is the last of them that played (`lastHeard`).
+What played is the text the audio playing now voices (the oldest PCM chunk not yet
+ended, the audio element's, or the webview's speech once it starts: the `sentence`
+each `voice_chunk` says it voiced, markup taken out, else the request's text) and when
+each stopped. The panel registers its Speak
+replies `bySentence` (`lib/autoSpeakSlots.ts`), so `enqueueVoiceSynthesis` cuts what
+it is handed where each sentence and code fence ends (`voiceSentences`: a stop, `!` or
+`?` before a space or the end, or a CJK stop; never a line break, a clause or a mark
+inside a word, so a table's rows and a link's `?` stay one request) and joins nothing
+after it, and the live flush before it cuts at sentence ends only (`voiceBoundary`
+with `speaksRepliesBySentence`, never at the end of text still arriving): no request
+holds a second sentence or part of one, even
+when one stream flush brings several, and what played is the one sentence that plays. Every playback path notes it.
+The echo checks read only what played, `playedSince(since)`: every line that played
+at any moment from *since* on. A partial reads what played from `ECHO_TAIL_MS` before
+it, an utterance what played from `ECHO_TAIL_MS` before it began. Such a partial stops
+nothing. An utterance began when the
+capture level first reached `BARGE_IN_LEVEL` for it, or, when it never did,
+`SPEECH_ONSET_LEVEL` (0.08) (`SpeechStart`, fed every level whatever plays), never
+when its words arrived, so a voice too quiet to stop a reply is dated by its own
+sound, and the reply's own sound under `BARGE_IN_LEVEL` never dates a voice that
+reached it: a sound that stayed under its level for `SOUND_WITHOUT_WORDS_MS` (2 s)
+before any words came is forgotten, and with no such sound the utterance began at
+its boundary (the capture's start or the last endpoint). An endpoint can come after
+the next utterance began (a local decoder running behind sends a final and its
+boundary late), so at an endpoint a stretch of sound still going (under its level for
+less than `BARGE_IN_QUIET_MS`) that began after the ended utterance's onset is the
+next utterance's: it keeps the moment that stretch began, and is speech in progress
+(`SpeechStart.ended`). A stretch begins at the first level after `BARGE_IN_QUIET_MS`
+under the floor, a quiet shorter than the shortest `stt.silence_ms` (200 ms), so the
+pause that ended the last utterance parts the two. A capture's start keeps no sound
+from before it. A next utterance that had gone quiet by the endpoint is not told apart
+from the last one's own tail by the level alone, so the server says it: an endpoint sent once
+speech past the final's audio was confirmed carries `next_began` (stt-streaming.md,
+"The model-free endpoint"), passed through `useStreamingStt`, `useVoiceInput`,
+`useComposerVoice` `onAutoSubmit` and the panel to `onEndpoint`. The utterance after
+a marked endpoint takes no question window and leaves it to the next one (the
+name-only window, opened by the name's own endpoint, still takes it), and no roll
+ends the capture before that utterance's own end; a capture's start forgets the
+mark. Sound of the reply's own at
+`SPEECH_ONSET_LEVEL` can date a quiet answer before its follow-up window, which then
+waits for a press, as every quiet answer did before.
+That one time is what `voiceAt`, the follow-up windows, the addressee check's "spoke
+within 8 s" and the idle close read. Whether the person is speaking has one answer
+too, `SpeechStart.speaking`: a sound at `BARGE_IN_LEVEL` that is not forgotten, or
+words of the utterance (fed by each partial), until the utterance ends. The idle
+close's wait and the roll ask it or the mark (`inProgress`): every end of the capture
+the session makes waits for an utterance whose words can still come, so speech that
+has reached the speech level before its first words, or that a marked endpoint says
+began, counts as an utterance in progress, and a wait that runs out (`FOLLOW_UP_MS`
+for the idle close, `ROLL_LATEST_MS` for the roll) ends the capture only as a draft,
+which drains. A send's words handed back ask `speaking` alone:
+after a marked endpoint no word of the next utterance has reached the field, so putting
+the field back and cutting the capture again is what that endpoint itself just did. `voiceAt` says where an utterance
+began against the agent's voice: `over` (while it played), `tail` (within
+`ECHO_TAIL_MS`, 500 ms, after it stopped) or `clear`. Begun `over`, such an utterance
+is the agent's own voice. Begun in the `tail`, a follow-up window (below) takes it
+first, since a quick answer to "Notes or Mail?" repeats the question's words; with no
+window open it is the agent's own voice. The guard decides only that nothing sends
+the agent's own voice by itself: it may still be the person's (an answer begun over
+the end of a question repeats its words, and speech over a reply stops it before its
+words are known), so it is kept as a `none` is, below. A reply plays as several
+stretches of audio, so the guard keeps the last eight stretches (`PlaySpan`) and an
+utterance that began in any of them, or in the tail after one, counts. The guard counts once per stretch of speech; at `ECHO_STRIKES` (3)
+speech stops no reply for the rest of the session, and the shortcut and the mic still
+do. `BargeIn.dueAt` is the earlier of the stop deadline and the end of the stretch's
+quiet; a stretch that cannot stop the reply until its next level or partial (its words
+are the reply's own, or it went quiet short of `BARGE_IN_SPEECH_MS`) has only the
+quiet's end, or nothing while it goes on, so no check is scheduled at a deadline
+already past. `check` judges the stretch before a quiet that ran out ends it, so speech
+that lasted long enough and went quiet before its partial came still stops the reply
+at its deadline.
+
+**Who an utterance is for.** The core rules run first, in this order: the reply's own
+sound is none (begun in the tail, only when no follow-up window takes it); an utterance that begins with the product name (`getProductName()`, the
+edition's when it set one) or its first word as its first whole casefolded tokens,
+or as the tokens right after one greeting word (hey, hi, hello, ok, okay), is meant
+for the agent, with that address and the mark after it taken out (`leadingAddress`;
+the whole name where both match, so "Hey Kiro Crew, open Mail" sends "open Mail" and
+"Kiro, what is Kiro Crew?" sends "what is Kiro Crew?"; the name alone sends
+nothing and makes an utterance that starts within `FOLLOW_UP_MS`, 8 s, after it a
+follow-up, from where the name ended: the onset of an utterance already going at its
+endpoint, else the endpoint). The name said anywhere else is a mention, not an address: "Tell Kiro Crew
+to open Mail when you get back" and "open Mail, Kiro" keep every word and go on to
+the rules below, the follow-up windows and then the addressee check; an utterance that starts within `FOLLOW_UP_MS` after a whole reply that
+ended on a question played to its end is a follow-up. "Played to its end" is per
+reply, not per stretch of audio: `lib/spokenLines.ts` keeps a ledger per reply, and
+`onReplyPlayed` fires once the reply's stream is complete and its last sentence has
+finished playing, with the last of its lines the voice read aloud (`noteAudible`), so
+a line synthesized to no audio, as an emoji after a question, does not hide the question.
+A reply none of whose lines played opens no window.
+The window runs from when that line stopped playing, not from when the turn's
+`chat_done` arrived: a turn that ends after its audio went quiet opens no window
+later than the question ended, so one that ends more than `FOLLOW_UP_MS` after it
+leaves no window open. A barge-in, a Stop, or a sentence that failed to synthesize and that
+the webview did not read to its end instead, cuts the reply (`noteVoiceCut`) and opens
+no window, even when its last sentence then plays to its end: the cut holds until the
+next reply starts (a new turn, a replay or a Read aloud, `noteReplyStart`). A gap
+between sentences is no
+end, because nothing counts until the turn is over and nothing is still queued,
+playing or being synthesized (voice-streaming.md, "the reply ledger"). A window
+opens only while a session is open, takes one utterance, the first that began in it
+(one that began before it opened leaves it to the next), and closes with the
+session. These are all the core rules take without consent.
+Anything else goes to `POST .../addressed` with the agent's last spoken line (else its
+last written one) and whether it spoke within 8 s. `voice.addressed` is a
+`DECISION_POINT_NAMES` entry with one Choice over `act`, `reply` and `none`, on the
+strict `desktop_text` scope (decisions.md), and it asks only a provider that declares
+`latency_ms` within `REALTIME_LATENCY_MS` (500 ms) and waits at most that long. The
+route's settings reads around that wait have no bound of their own, so the panel
+gives the whole request, its answer read included, `ADDRESSED_DEADLINE_MS` (1,500 ms,
+`api/client/browserAndComputerUse.ts`). The
+Settings row reads Model too slow (`too_slow`) by the same `qualifies` while the
+selected provider does not. The
+state carries the utterance, the last line and the front app's name, each clipped to
+`computer_use.text_limit`; the panel first cuts the utterance and the last line to
+`ADDRESSED_TEXT_MAX_CHARS` (2,000) and the route's body cap fits them (decisions.md,
+section 18). An answer counts only at or above `ADDRESSED_ACT_P_MIN`
+(0.85) for `act` and `ADDRESSED_REPLY_P_MIN` (0.7) for `reply`
+(all three in `addressed.py`); no consent, a slow provider, a missed wait, no answer, a
+low score, a failure, a request past the panel's deadline and every client error read as `none`.
+
+**What each answer does.** `act` and `reply` are the person's send, as a typed send
+(there is no planner yet, so a reply is a send too), unless a later utterance's words
+went to the agent while the check was out: those words are held as a `none` is, so a
+check that answers late never sends an instruction after the correction said since.
+Each judged utterance takes the next number (`said`), each delivery records its own
+(`sent`; a press records the newest), and an answer whose number is below `sent` holds.
+While the run's turn runs they go in
+as a steer, as the field's words do, and nothing pauses the run: a pause is sticky
+and refuses every mutating verb until Resume (`hold.py`), so a spoken correction
+would leave the run unable to act on it. Otherwise they are a request through `ask`,
+as the field's words are, and the session that judged them owns them until the
+request is sent: `deliverUtterance` stamps the session's generation
+(`sameSession`) once, and `sendRequest` reads that stamp (`meant`) after each of its
+waits, the shell's live answer, the summon and `ask`. A session that ended during one
+(two Escapes, a hide, a screen lock, Computer Use turning off) sends nothing and hands
+the words back into the field; after `ask` answered, the send also releases the hold
+`ask` set going through the panel's `stop`, since no turn will end it. A Stop during a
+wait is checked first and keeps its own path (`holdIsOurs`, the Stop count, which also
+decides whether a refused send releases the hold), so a Stop and a lock together send
+one stop. A `none` is kept in the panel's memory for 8 s and
+nowhere else: it is not stored, logged or sent to the session, and no model saw it
+before the check other than the speech recognizer, because the capture's endpoint is
+model-free and it runs no AI Cleanup. The ghost pulses once
+(`GhostPulse`, scale or, under reduced motion, opacity), and for those 8 s one button,
+Send with the kept words quoted (`TakeHeard`, `take_heard_words`: the ghost's spot under
+its art, a Not sent chip (`not_sent`), and those words beside it, which are its name and its native tooltip, cut
+short on screen past 11 rem with the whole of them kept in both, so the person reads
+what a press sends; `useHandsFreeSession` `heard`), takes the utterance as meant for the agent.
+A line along its foot runs down over those 8 s, starting again with each hold
+(`pulse`), and is left out under reduced motion; the chip and the line are for the
+eye only, so the button's name stays the action. Its
+rounded end is 4 px wider than the ghost's spot on each side and centered on it, so
+the art stays inside the button while the layout keeps the spot's 32 px, and the
+working ghost rests there instead of floating. It takes
+the place of the face's own ghost control on the folded mark and the opened island's
+run row, and on the pill, of Send (Enter still sends the field), so no row gains a
+control. It is the only way to take the words: a press on the capsule only opens the
+island. The agent's own voice from the self-echo guard is kept the same
+way, begun while the voice played or in the tail.
+
+### The permissions card and the guide
+
+**The card** (`website/src/pages/desktop-agent/PermissionsCard.tsx`, its rules in
+`permissionGrants.ts`) is titled Permissions and has two rows, Accessibility and
+Screen Recording. Each label keeps the macOS name and carries an `InfoTip` with one
+line on what the grant lets the app do (`accessibility_hint`, Lets Kiro Crew click
+and type for you.; `screen_recording_hint`, Lets Kiro Crew see your screen.), so the
+row shows no paragraph. A row reads Allowed with a check, or offers **Allow**, or, for
+a grant that applies only to an app started after it, keeps Allowed beside
+**Restart Kiro Crew**, with the line on what a restart does (`restart_cost`) under
+the row. One component renders it in two
+places: in the setup card under Settings > Computer Use, in place of the
+Accessibility step and the Screen Recording step (the screenshot switch stays its own
+toggle), and in the panel above its notices, hidden there only while both rows read
+granted (`grantNeedsPerson`: a grant whose reading failed, `unknown`, keeps its Allow
+and shows too). The rows read the desktop app's own readings through
+`computer-use:grant-state`, never the probe child's, when the card mounts, on window
+focus, on each summon of the panel, after an Allow, and on each
+`computer-use:grant-changed` while a guide runs. Nothing reads them on a timer, since
+each reading runs the local-dashboard check. Screen Recording offers the restart when
+the app's reading says so, and in Settings also when the probe saw it turn on under
+the gateway that runs now (`sawScreenRecordingTurnOn`, the setup dialog's rule).
+**Restart Kiro Crew** quits and reopens the app through `update:relaunch`
+(`useAppRelaunch`, the same call as About's **Restart now**), the restart macOS needs
+to apply the grant; the driver's `restart_driver` would not, since the built-in driver
+runs in the app. An update the app holds installs on that quit, as on any quit. The
+button stays busy from the click on, since a relaunch the app accepted is the app
+quitting. A relaunch that does not run (the app refuses it, the call fails, or the
+shell has no such call) shows Could not restart Kiro Crew. Quit it and open it again.
+(`restart_failed`) under the row, through `ErrorNotice` with the host's `handoff`,
+and the button can try again. Every notice on the card and the guide gives its
+**Ask the agent** the neutral link colour (`askAgentTone="neutral"`, inline notices
+only), so the link does not read as part of the error.
+The card renders only where the bridge has both `ask` and `state` and its host shows
+it: the setup card and the panel exist only while the desktop agent is offered, which
+is only while this app runs the gateway it spawned. A plain browser tab, a remote
+window and a gateway this app did not start keep the Settings card's own step that
+names the holder, with **Open System Settings**. Where the bridge is there, a read
+that fails (a refused call, an answer with no readings: `readGrantState` rejects)
+shows Could not check permissions (`desktopAgent.permissions.read_failed`) and
+**Retry** under the title in place of the
+rows, in Settings and in the panel, since rows from an earlier read may no longer
+hold; the next focus, summon or Retry reads again. Its hand-off is the host's
+`handoff`, which both hosts turn off, each naming the draft a hand-off would lose:
+the panel's unsent request (`panel.text`) and the Settings page's limit fields, which
+commit on blur. A relaunch from either host loses neither: the limit fields commit on
+the blur the Restart click brings, and the panel parks its unsent request as its
+document goes away and starts the relaunched app with it in the field (below). **Allow** asks through
+`computer-use:ask-grant` for its own grant. Its answer line is `GrantAnswerLine`, with
+Allow as the button a `no_click` line names; after `not_owner` or `unsupported` the
+row offers **Open System Settings**, which that line names. A `not_owner` line names
+the app macOS holds responsible when its host has it (`holder`, `holderName` of the
+gateway's `permissions.responsible`): the Settings card and the setup dialog pass it,
+so it reads Click Open System Settings, then turn it on for Terminal.
+(`grant_not_owner_named`). The card's own readings name no app, so its line says the
+app that started Kiro Crew (`grant_not_owner`), as a line with no holder does. `asked`, `already_asked`
+and `already_granted` read the grants again at once.
+
+**The guide** (`website/electron/runtime/permission-guide/`) is the window main shows
+after an ask answers `asked` or `already_asked`: a `type: "panel"` `BrowserWindow`,
+frameless, transparent, not resizable, at the floating level, shown with
+`showInactive()` so System Settings keeps focus, and titled
+Kiro Crew, so the self denylist covers it. It loads `/desktop-agent/guide?grant=<word>`
+on the dashboard origin through `loadDashboardWithToken`, navigates nowhere else, and
+admits its page as a local surface while it is open. The page
+(`PermissionGuidePage.tsx`) holds a heading that names the grant (Turn on
+Accessibility, Turn on Screen Recording), one tile (this app's bundle name and Finder
+icon) with a caption that says what to do in the list above the guide, and a close
+button. By the time the guide shows, the app is usually already in that list,
+switched off: macOS adds it when the app asks, and so does Kiro Crew's first trust
+check (above). So the caption leads with the switch and keeps the drag for an app the
+list does not show. It reads Turn on its switch above. Not listed? Drag this in. One
+key per pane carries it (`turn_on_or_drag_accessibility` and
+`turn_on_or_drag_screen_recording`), in at most the two lines the window is sized for
+in every catalog. The tile reads as something to pick up and
+adds no words: a grip at its leading edge, a raised card (`bg-elevated` with a strong
+border and a shadow on the window's `bg` surface) whose border and grip take the
+accent under the pointer, never moving (the dashboard's hover only repaints), and
+whose shadow presses flatter with the grabbing cursor on a grab, and an accent arrow
+before the heading that points up at the list above the window and bobs 2 px. The
+bob is still under reduced motion (`AppMotionConfig`), and so is the tile's
+transition (its `motion-reduce:` class). The grant is the route's `?grant=`
+word (`guideGrantOf`); any other word
+shows the tile with no heading or caption. Its strings come from the catalog and its
+colors from theme tokens. A tile read that fails (a refused call, or main's null,
+which it answers only when it could not read the tile, since it shows no guide
+without a bundle) shows Could not load the icon to drag (`desktopAgent.guide.tile_failed`),
+**Ask the agent** and **Retry** in the tile's place (`readGuideTile` rejects). The icon
+is a Quick Look thumbnail at the tile's size (`nativeImage.createThumbnailFromPath`,
+72 px), else the `normal` file icon (`app.getFileIcon`; `large` is no macOS size and
+aborts the main process there), else the icon the app ships.
+
+The guide's **Ask the agent** loads nothing into its 300 by 148 window. The guide route
+renders a hard exit (`PermissionGuideHardExit`, `permissionGuideHandoff.ts`) above
+its route boundary, so the crash card's **Ask the agent** takes it too. The sink takes
+the prompts the hand-off staged in this window and sends them to main through
+`permission-guide:handoff`. Main accepts a list of 1 to 8 non-empty strings of at most
+64 KiB each, from the guide's own top document only, and only while the main window's
+view shows the dashboard's origin. It then sends the list with a request id to that
+view as `permission-guide:stage-handoff`, and shows and focuses the main window, so a
+question its page asks shows. That window's preload takes the request up before any
+listener runs (`permission-guide:handoff-take`). Main grants a take once, and only
+while that id is the hand-off it waits on: that is the one check of whether the
+hand-off came too late (no take-up within `HANDOFF_TAKE_UP_MS`, 10 s, answers no) or
+was replaced, and it runs before the page is asked to be left. From the take on, the
+hand-off is committed: no deadline runs while a question the page asks is up. The
+main window's shell (`subscribeGuideHandoff`) asks the page on screen to be left once
+(`mayLeaveForNavigation`), passing the staging as the continuation, which never
+refuses: a page whose discard dialog answers later (the artifact editor's, the
+schedule editor's) refuses while it asks and resumes it once the person discards,
+however long that takes. The staging applies the list as a pop-out's forwarded
+hand-off (`applyNavIntentInMain`), staging the prompts for a fresh chat on `/chat` and
+sending nothing, and answers yes. The shell answers no at once when the page refuses
+without asking, and otherwise once every themed confirm the page asked (`hearConfirms`,
+`ConfirmDialog.tsx`) is answered and, a task later, nothing was staged: Cancel, or a
+page that does not resume after its question, which the next **Ask the agent** then
+leaves at once. A newer hand-off while one is taken answers no at once and is sent
+nowhere, so the guide stays and the person can click again; a newer one before the
+take replaces it, and main answers the older no. The preload sends the shell's answer
+on `permission-guide:handoff-answer` with the id, answers no without a take when
+nothing listens, and sends nothing for a take main refused. Main closes the guide
+(`handed_off`) only on a yes for that id from the main window's own top document on
+the dashboard. While a hand-off is taken, a load of another document in the main
+window's view, its renderer going away or the view's end answers it no
+(`did-navigate`, `render-process-gone`, `destroyed`), so a page that can no longer
+answer never holds it. A no, no main window on the dashboard, a refused call or a list
+main does not accept leaves the guide on screen with its notice and **Retry**, and the
+next **Ask the agent** stages a new prompt. As everywhere, **Ask the agent** shows only
+while the gateway answers.
+
+Its four page channels answer only the guide's own top document
+(`permission-guide:tile`, `:drag`, `:close`, `:handoff`), and `:handoff-take` and
+`:handoff-answer` only the main window's. `:drag` takes no argument: main calls
+`startDrag({file, icon})` on the sender, where `file` is the `.app` that holds
+`app.getPath("exe")`, never anything from the page, and `icon` is the tile's icon, or
+the shipped one before the tile was read. With neither, main logs the miss and starts
+no drag, since `startDrag` needs an icon. The person does
+the drag and the switch; nothing sends anything to System Settings. One guide shows
+at a time, and a second Allow replaces it.
+
+While it shows, main reads the settings-window route at once and every 250 ms,
+through the guide window's own session, so the request carries the dashboard cookie
+the token exchange set. A frame places the guide centered under System Settings' app
+list (the right two-thirds of the window), a small gap below its bottom edge, or
+inside the window's bottom margin when the work area has no room below it. With no
+frame in the first 3 s, the guide sits at the bottom center of the display under the
+pointer, and it moves once a frame arrives. Main reads this app's own readings of both
+grants every 500 ms while the guide shows, and sends each change to the page whose
+Allow showed it, while that page is still on the dashboard origin, as
+`computer-use:grant-changed`; the bridge's `onChanged` passes no payload, and the card
+reads the grants again. The guide closes, once, on the first of: the grant reading
+granted, or Restart for Screen Recording; the gateway answering a null frame for 1 s,
+counted from its first null after a frame was seen (System Settings closed, quit,
+minimized or moved to another Space); its close button; the window going away; ten
+minutes. A read the gateway did not answer (a 503, a timeout, a refused or malformed
+answer) counts toward no close, so a stalled gateway leaves the guide in place. It
+never reopens by itself. Pinned by `website/electron/test/permission-guide.test.js`,
+`PermissionGuidePage.test.tsx`, `App.permissionGuideHandoff.test.tsx` and
+`PermissionsCard.test.tsx`.
+
+---
+
 ## Files
 
 | File | Purpose |
@@ -7648,10 +9756,16 @@ runner's display.
 | `computer_use/refresh_diff.py` | The changed-rows refresh behind `computer_use.refresh_diff`: `Shown` (the lines one session was shown of one window), `keep`, `refreshed`, the rules and the words (`REPLACED`, `ONLY_CHANGED`, `GONE_ROWS`), platform-free |
 | `computer_use/window_change.py` | Whether a mutating action closed the window it acted on or opened another one of its app, and the dialog that holds a window's input: `read`, `compare`, `with_opened`, `blocker`, `blocked_line`, `with_blocker`, the two calls `tools._run` makes (`held_notes`, `with_named`, which apply `policy.check_app`) and the words (`WINDOW_CLOSED`, `NEW_WINDOW`, `NOT_READ`, `BLOCKED_BY`), platform-free |
 | `computer_use/lookup_drift.py` | The drift a backend's own element lookup found (`DriftFact`, `DriftResult`, `refused`) and `Drifted`, which `service.drift_refusal` maps to the drift refusal |
-| `computer_use/enable_state.py` | The keystone primary enable + the operator's app allow/deny lists (read fail-soft to off) |
+| `computer_use/enable_state.py` | The keystone primary enable + the operator's app allow/deny lists + the `keep_screen_awake` and `desktop_agent_screenshots` switches (read fail-soft to off) |
 | `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`), the one exception-to-refusal seam of the native drivers (`run_guarded`) and the live stream's `live_frame` seam (`unsupported` unless a driver answers it) |
-| `computer_use/gate.py` | The SEL audit of every call, every real-pointer gesture and every keyboard focus take, plus the pass-through shims (`apply_observation_ceiling`, `permitted_observation_channels`) the renderers still route through |
-| `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, audit, target/freshness/input checks, driver dispatch and response shaping; the import path and patch surface (a `_facade_mirror` facade) of `tools_args` |
+| `computer_use/gate.py` | The SEL audit of every call, every real-pointer gesture and every keyboard focus take, plus the observation shims (`apply_observation_ceiling`, `permitted_observation_channels`, `withheld_screenshot_note`) the renderers route through, which withhold the screenshot channel from a desktop agent session while its switch is off |
+| `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, the desktop agent's hold, audit, target/freshness/input checks, driver dispatch and response shaping; the import path and patch surface (a `_facade_mirror` facade) of `tools_args` and `tools_shape` |
+| `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list and snapshot renderers, the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
+| `computer_use/desktop_agent/__init__.py` | The desktop agent's fail-closed entry points the chokepoint and the gate call: `desktop_caller`, `screenshots_withheld`, `hold_refusal`, `pointer_refusal`, `note_target`, `own_input`, and the per-thread call record (`calling`, `call_attested`) the observation ceiling reads |
+| `computer_use/desktop_agent/identity.py` | Whether a session key is a desktop agent session: the run's key, a slot of origin `desktop_agent`, or a sub-agent lineage reaching one, through lookups the dashboard installs; `desktop_caller` reads that with whether the key was attested (an unattested key never has a root, and is a desktop caller while a desktop turn is live) |
+| `computer_use/desktop_agent/addressed.py` | `voice.addressed`: the question, the request state clipped to `text_limit`, the realtime qualification, the thresholds, and `judge`, which fails closed to `none` and logs no text |
+| `computer_use/desktop_agent/hold.py` | The desktop agent run's state machine (a desktop session's mutating verb runs only while it is `running`), its stop count, its takeover poller with the panel-input settle, and the pointer rule, over `macos_ffi.seconds_since_input` |
+| `computer_use/hid_witness.py` | The seam that tells the desktop agent's hold, event by event, what a global click or drag posts to the HID event tap (`gesture`, `witnessing`), so only those events count as the gateway's own |
 | `computer_use/tools_args.py` | The tools' argument vocabulary (the `ARG_*` wire names) and the readers that turn a validated payload into values: the optional int, bool and coordinate arguments, and the click and drag requests with `auto` resolved to a concrete method |
 | `computer_use/dispatch_pool.py` | The bounded pool every dispatch runs on (`dispatch_executor`, four `mc-computer` workers), apart from the gateway's teardown pool and left out of the exit join; `run_dispatch`, the one entry, refuses a call the gateway's stop finds not yet started |
 | `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, the one place that adds the Effect line, the process-wide pointer lane a pointer-moving gesture holds (`_pointer_lane`), the point checks a coordinate gesture gets inside it right before the driver call (`_aimed`), and `live_frame`, one live-stream frame under the model's screenshot floors; no policy decisions |
@@ -7674,10 +9788,10 @@ runner's display.
 | `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode (`capture_window_frame`, in memory), with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen. A layered window is never captured |
 | `computer_use/capture_bound.py` | The capture deadline: `run_bounded` on its own pool (`capture_executor`, four `mc-capture` workers, left out of the exit join), the late-result dispose and its log line, and the capture's entry in the window gate |
 | `computer_use/stuck_windows.py` | The one gate per window, platform-free: an entry held by every call into a window until its native call returns, the refusal of a new call into a window whose earlier call was given up or has run `STUCK_AFTER_SECS`, and `ERR_NOT_RESPONDING` |
-| `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled |
+| `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled. Also which privileges the token holds |
 | `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn that asks for its window without activation; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -g -a` (pinned absolute, launched without coming forward) with no document and no arguments |
-| `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, the launched app's environment (`spawn_env`), the detached spawn, and the program file and Flatpak id a running pid is named by |
+| `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, the launched app's environment (`spawn_env`), the detached spawn, the program file and Flatpak id a running pid is named by, whether a target runs in a Flatpak or Snap sandbox of its own (`runs_own_sandbox`), and the display check before a Flatpak launch on an X11 session (`_flatpak_display_refusal`) |
 | `computer_use/desktop_env.py` | The environment a launched desktop app may inherit (`desktop_env`): display, session bus, locale, accessibility switches and the GTK renderer, by an allowlist that never holds `NO_AT_BRIDGE` and copies a switch that can also turn the bridge off only with the value that keeps it on (`BRIDGE_ON_VALUES`) |
 | `computer_use/desktop_session.py` | The desktop session facts every driver shares: `SessionInfo` and its kinds, the five named capabilities a session claims (`capability_flags`), the Linux session's kind from the environment (`env_facts`), the macOS session through `session_macos`, the Windows session check over `windows_desktop`'s facts (`detect_windows`), and `detect`, which asks the driver in use for its Linux claim |
 | `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: auto` and `native`. The import path and patch surface (a `_facade_mirror` facade over the five owners below) and the one class body, which binds the owners' members by name and keeps the session and AT-SPI client plumbing, the lane it picks by route, the X connection a raw-input verb must open (`_input_session`), `status`, `probe_permissions`, `snapshot`, `window_bounds` and `close` |
@@ -7688,7 +9802,12 @@ runner's display.
 | `computer_use/linux_driver_elements.py` | `set_value`, `scroll` and `perform_action` over AT-SPI |
 | `computer_use/linux_session.py` | Which Linux sessions the native driver works on: the Xwayland signals over `desktop_session`'s environment facts, the bounded /proc scan for this user's X server processes (`server_argvs`), the session's route, the route each X connection proved (`X11Session.route`), the capabilities each route claims, the typed refusal for each other session, and the setup session info with the identity a desktop check is kept for (`_check_identity`) |
 | `computer_use/linux_wayland.py` | Routes `wa` and `wx`: native Wayland windows as AT-SPI frames, the one bounded window-id table for frames and `wx`'s X windows (`WindowIds`), the frame listing, `wx`'s listing of X windows and frames together (`list_observed`), and the window-relative snapshot with no capture |
-| `computer_use/x11_wire.py` | The X11 protocol client: DISPLAY parsing, the cookie, the local socket, the handshake and the bounded requests the driver sends |
+| `computer_use/private_desktop_host.py` | What a Linux gateway with no desktop session needs before the private desktop starts (`availability`), the refusal codes and texts, the package table, the `/etc/os-release` install hint, and the lock on each start's folder (`lock_folder`) |
+| `computer_use/private_desktop.py` | The private desktop's owner (`Owner`, `get_shared`): one thread that starts and stops it, the running predicate, the latch and stuck states, app starts with cell placement, and the SEL records; the offer, the dispatch start, the status answer and the check identity the Linux drivers ask of it |
+| `computer_use/lifecycle_hooks.py` | Computer Use's startup, cleanup and pre-restart hooks (the driver child and the private desktop), registered once by each entrypoint; the gateway mark (`in_gateway`) the private desktop's owner starts under, and the in-memory hooks that reach it without importing it |
+| `computer_use/private_desktop_setup.py` | The private desktop in Settings: the setup document's `private_desktop` block, the state it decides until the desktop runs, and the Start and Stop actions that write the keystone key |
+| `computer_use/private_desktop_spawn.py` | What each program of the private desktop starts with (Xvfb's argv, the sealed cookie memfd and the apps' copy, the session bus config, the helper, launcher and app environments) and the `poll` readers, address checks and group census of a start |
+| `computer_use/x11_wire.py` | The X11 protocol client: DISPLAY parsing, the cookie, the local socket and its peer guards, the handshake, the no-cookie setup check and the bounded requests the driver sends |
 | `computer_use/x11_discovery.py` | The display and cookie of this user's desktop for a gateway whose environment names no display server (a service): the user manager's session, else this user's X server found in /proc, the cookie file in its fixed order, and the overlay `session_env` puts on the environment without writing `os.environ` |
 | `computer_use/desktop_peer.py` | Whether a display or bus another process names may be used: the listener's `SO_PEERCRED` credentials, another uid used with no namespace read, and for this uid a user namespace below ours, or one that cannot be read or told from the process now at its pid number, refused (`socket_refusal`, which `x11_wire.connect_socket` and `dbus_client.connect` ask before a socket's first byte); the X display and Wayland socket checks discovery runs (`x_display_refusal`, `wayland_display_refusal`); the program name of the compositor at a Wayland socket, read inside the listener's pin (`wayland_compositor`) |
 | `computer_use/unix_listener.py` | Which process listened on the unix socket a connection reached, and its user namespace (`namespace_relation`): pinned by the listener's `SO_PEERPIDFD` pidfd, or on an older kernel proven by the process at the pid number holding the listening socket, found through `NETLINK_SOCK_DIAG` (`listening_inode`), itself or through a child in our namespace; a caller's read of the listener inside that pin (`inside`) |
@@ -7715,10 +9834,10 @@ runner's display.
 | `computer_use/driver_runtime/lifecycle.py` | Stops the driver child on gateway cleanup and before an in-place restart |
 | `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
-| `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`) and the held-button read |
+| `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`), the held-button read and the seconds since the last input of a type (`seconds_since_input`) |
 | `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
-| `computer_use/macos_ffi_ax.py` | Accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
+| `computer_use/macos_ffi_ax.py` | The one send gate (the two root-element creators read `accessibility_trusted` and, without the grant, hand out `AX_NOT_GRANTED`, which every function here answers `kAXErrorAPIDisabled` with no call; `ax_setup_click`, the Run check's exception), accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
 | `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
@@ -7735,6 +9854,9 @@ runner's display.
 | `computer_use/live_source.py` | The owner's live stream rules, platform-free: the closed reason set, `DrivingRegistry` (who drives which window), `LiveSource` (start, stop, pause, rate, flow, busy, stalled), the picture rungs and the walk fingerprint |
 | `dashboard/computer_use_live_hub.py` | The live stream's thread (`computer-use-live`), its facts, the hop to the event loop, the host-owner sinks and the start and stop audit |
 | `dashboard/handlers/computer_use_live.py` | The live stream's two owner-only routes, visibility and ack, and the hub's binding to the dashboard |
+| `dashboard/handlers/computer_use_desktop_agent.py` | The desktop agent panel's eight owner-only routes, its `State`, the identity lookups it installs and the state frame it pushes |
+| `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |
+| `computer_use/settings_window_macos.py` | System Settings' largest on-screen layer-0 window, from one window-list pass that reads owner pid, layer and bounds only |
 | `computer_use/cursor_motion.py` | Cursor Motion PATH MODEL — pure geometry (Bezier + arc + progress spring), plus `drag_points` for a multi-point drag. No ctypes, no AppKit, no config |
 | `computer_use/overlay.py` | Gateway-side overlay SUPERVISOR: the `cursor_motion` opt-in (macOS and Windows), the platform's child (`OVERLAY_WIN_MODULE` on Windows) and its lifecycle, motion commands naming the target window, and the live child's own window number or handle (`overlay_window`). Never raises, never blocks the loop |
 | `computer_use/overlay_proc.py` | The AppKit overlay CHILD (`python -m …overlay_proc`). Its OWN ctypes surface, out of process on purpose; `NSWindowSharingNone` keeps it out of screenshots; draws at the normal level directly above the target window and hides while that window is not on screen. Also the children's shared half: `GlideWindow` (glide, pulse, re-pin) and `serve` (stdin, ready line, exit) |
@@ -7742,6 +9864,7 @@ runner's display.
 | `computer_use/permissions.py` | Advisory TCC probe + `responsible_app()`, the app macOS holds responsible for the grants |
 | `computer_use/responsible.py` | The responsible app's wire vocabulary: the closed kind set, the name cleaning and cap, the tolerant parse the config route applies to the probe child's answer. No native import |
 | `computer_use/permission_probe.py` | The Settings panel's permission-probe CHILD (`python -m …permission_probe`): the driver's `probe_permissions()` as one JSON line, without the CLI's start-up |
+| `computer_use/ax_trust_probe.py` | The send gate's fresh Accessibility read: the CHILD (`python -P -m …ax_trust_probe`, one token from `AXIsProcessTrusted()`) and the gateway side that spawns it when this process reads no grant (`fresh_reading`: a `granted` kept for the process life, any other answer for 2 s, one child at a time, 3 s timeout, a child that cannot answer counts as the grant held) |
 | `computer_use/macos_driver.py` | `MacOSBackend` glue, and the order in which `click` and `drag` ask a coordinate gesture's refusals: `point_refusals_macos`, and `pointer_toolkit_macos` for a toolkit that cannot take a point posted in the background |
 | `computer_use/point_refusals_macos.py` | The refusals a macOS coordinate gesture gets with nothing sent: an `app_post` or `sky_click` point outside the target window (`outside_target_window`), a point on an app-modal dialog (`modal_dialog`, also the driver's `window_bounds_refusal`), a window rect that changed across the driver's reads (`window_moved`), an `app_post` point another window of the app covers (`under_own_window`), and the wording of a `global` gesture the real-pointer guard refused, built from its verdict (`point_not_owned`) |
 | `computer_use/pointer_toolkit_macos.py` | Which toolkit that cannot take a background point click (Tk, LibreOffice's VCL, Quartz GDK) a pid has mapped (`pointer_toolkit`), read from `proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, bounded and never raising, and the refusal the driver returns for one (`refusal`) |
@@ -7755,9 +9878,22 @@ runner's display.
 | `dashboard/handlers/computer_use.py` | `/api/computer-use/{config,invoke,frame}` |
 | `dashboard/handlers/computer_use_setup.py` | `/api/computer-use/setup` (GET, POST): gate, deadline (`verify` on the dispatch pool), document shaping |
 | `website/src/pages/settings/ComputerUsePanel.tsx` | Settings → Computer Use |
-| `website/src/pages/settings/ComputerUseSetupStatus.tsx` | the Setup card on that page |
-| `website/src/pages/settings/ComputerUseSetupDialog.tsx` | the first-use setup dialog |
+| `website/src/pages/desktop-agent/DesktopAgentAskAppOpen.tsx` | Open in the Ask Kiro Crew section's heading, and its failure line |
+| `website/electron/native/ask-app/` | the Ask app: `main.m`, its decisions in plain C (`handoff.h`), its `Info.plist` and the symbols it may import (`allowed-symbols.txt`) |
+| `website/electron/scripts/ask-app-stage.js` | the `beforePack` hook that stages the Ask app for every macOS pack with the id, name, icon and version the build uses |
+| `website/electron/runtime/desktop-agent/ask-app.js` | the Ask app's path in this app's bundle and its opener for `desktop-agent:open-ask-app` |
+| `packaging/desktop-ask-app.sh` | builds the Ask app for a channel and refuses an import outside the allowlist |
+| `website/electron/scripts/mac-sign.js` | the local signing lane's hook that signs the nested app with its own entitlements, then verifies it on its own (`verifyNestedApps`) |
+| `packaging/signing/verify-nested-apps.sh` | the release lane's own check of each nested app, which `sign.sh` fails the job on |
+| `website/src/pages/settings/ComputerUseSetupStatus.tsx` | the Setup card on that page, with the private desktop's row and Stop |
+| `website/src/pages/settings/ComputerUseSetupDialog.tsx` | the first-use setup dialog, with the private desktop's view (Start, or why it cannot run) |
 | `website/src/pages/settings/computerUseSetup.ts` | state → view, step walk, bounded poll, the System Settings opener |
+| `website/src/pages/desktop-agent/PermissionsCard.tsx` | The Permissions card, in the desktop agent's setup card and in the panel: each row's label with its info tip, and Allowed kept beside Restart |
+| `website/src/pages/desktop-agent/permissionGrants.ts` | The card's rows, its reading of `computer-use:grant-state`, each row's view and the poll after an Allow |
+| `website/src/pages/desktop-agent/PermissionGuidePage.tsx` | The permission guide's page (`/desktop-agent/guide?grant=`): the grant's heading with its arrow up, the tile (a grip on a raised card) and its caption on where the tile goes, close |
+| `website/src/pages/desktop-agent/permissionGuideHandoff.ts` | The guide window's hard exit: its staged "Ask the agent" prompts go to the main window through the desktop app |
+| `website/electron/computer-use-grant.js` | `computer-use:ask-grant` and `computer-use:grant-state`: the app's own grant asks and readings |
+| `website/electron/runtime/permission-guide/` | The permission guide's window, its run (frame and grant polls, when it closes), its placement, its six channels and its hand-off to the main window, which that window takes up once before its page is asked to be left and which closes the guide only on that window's answer |
 | `website/src/pages/chat/ComputerUseSetupLink.tsx` | the chat's Set up Computer Use button under a refused call |
 | `website/src/components/ComputerUseLiveView.tsx` | The floating live view (PiP) panel |
 | `website/src/hooks/useComputerUseLive.ts` | The panel's live stream: visibility posts and heartbeats, the socket store and the frame that waits for a joining panel, painting and acks |

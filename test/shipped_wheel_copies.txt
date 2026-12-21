@@ -8,5 +8,4 @@
 # only shrinks: Kiro Crew accepts no new built-in app.
 auto-improvement
 aws-control
-dev-fleet
 workflows

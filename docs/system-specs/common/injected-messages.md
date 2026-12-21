@@ -315,6 +315,33 @@ All four are redacted before any delivery path. When the parent has no open
 dashboard surface, undelivered notices are batched into a single digest DM rather
 than N pings.
 
+## Sub-agent health notice
+
+A running sub-agent stalled with no tool call of its own stored by `toolCallId` and a
+liveness reading other than `working`, and its parent decides what to do. `subagent_manager/health_notice.py` builds it and the
+gateway delivers it (`_health_notify`, `slack/gateway_runtime/subagent_wiring.py`):
+
+```
+[Subagent health notice]
+Sub-agent `<id>` has had no output for <idle> and may be stuck.
+Running <elapsed>, idle <idle>, <n> tool calls, <c> credits.
+Liveness check at <HH:MM:SS UTC>: <verdict>
+This is an automatic notice from Kiro Crew, not a message from the user. It states what was seen at <HH:MM:SS UTC>: nothing was stopped, and the sub-agent may have resumed or finished since.
+Read spawn_status for `<id>` before you act. If it is working or has finished, do nothing: its completion event still arrives. If it is stuck or off track, correct it with spawn_steer or end it with spawn_stop (the partial result is kept and spawn_continue can resume it).
+```
+
+The `Liveness check` line is left out when no reading exists. The notice holds only what Kiro Crew measured and fixed text: no agent name,
+task, tool title or liveness evidence. The parent reads the last tool and the transcript with
+`spawn_status`; the evidence text stays in the reaper log. It is queued under `SUBAGENT_HEALTH_PROMPT_KIND` (`subagent_health_prompt`),
+one of `GATEWAY_PROMPT_INJECT_KINDS`, so it is a system injection: an idle parent chat starts a turn
+from it through the queue drain, a busy, paused or closing one is offered it again later (it never
+waits in the queue), it is drawn as an `inject` row (`injectKind: subagent_health`), it is never
+the person's bubble, never mirrored to a linked channel as the person's words, and a queued one
+is not kept across a restart. Its turn's actor is `autonudge`, and its text runs with commands and `$skill` expansions
+off, because it is an automatic prompt. Only a chat whose session key is a `dashboard:` one receives it;
+a run is limited to 12 notices, at least 10 minutes apart. The notice is dated because the turn engine retries its turn like any other gateway prompt's, so read `spawn_status` first, then act on the live state (a read that returns a finished run's whole result can settle that completion, and then no separate completion event follows); do not answer
+it as though someone is waiting.
+
 ## How an `inject` row is rendered
 
 Role `inject` covers several unrelated things, so the render side does not guess
@@ -331,6 +358,7 @@ boundary:
 | `mcp_app` | A message an MCP app authored into the chat | App-labelled row (also carries `appLabel`); see [mcp-apps.md](../modules/mcp-apps.md) |
 | `workflow` | The gateway's follow-up prompt after a workflow result lands | Collapsed one-line note |
 | `heartbeat` | A heartbeat task's prompt delivered with `deliver:prompt:dashboard:<slot>` | Collapsed one-line note |
+| `subagent_health` | A running sub-agent's health notice to its parent chat | Collapsed one-line note |
 | `resource` | An MCP resource-subscription wake (the `[Webhook wake]` turn above) | Collapsed one-line note (also carries `resourceServer`) |
 
 A recovery turn that sends an earlier prompt again, unchanged (a `user_replay`
@@ -351,7 +379,7 @@ decision point. The app-sdk default registry (`website/src/app-sdk/messageRender
 calls it, so `ChatPage`, every split-view pane and an app's `ChatEmbed` cannot
 disagree. It prefers a recognised content marker (durable, and
 carrying per-kind copy no tag reproduces), then applies a POSITIVE allowlist:
-only `recovery`, `synthesis`, `workflow`, `heartbeat` and `resource` become a note. Everything
+only `recovery`, `synthesis`, `workflow`, `heartbeat`, `resource` and `subagent_health` become a note. Everything
 else — including a row with no stamp, written by a gateway older than the field —
 keeps whatever the surface drew before, so no history changes rendering underneath
 the user.
@@ -471,6 +499,28 @@ about the decline (the timeout or no-budget card, the undeliverable notice)
 carries the cause in `meta.host_decline_cause`
 (`chat_utils.HOST_DECLINE_CAUSE_META_KEY`), so the dashboard withholds the
 reply's "Steered" chip for that turn, as it does for a tool-blocked row.
+
+**A desktop agent request's approval declined because its request had ended takes
+the same path**, with the cause `desktop_run_ended`
+(`deny_notice.DENY_CAUSE_DESKTOP_RUN_ENDED`): the run went back to idle with its
+turn, there is none, it is another desktop chat's, or the hold cannot be read
+(`desktop_agent.approval_declined_as_ended`). The agent is told the request had
+ended, that nobody judged or refused the call, not to reissue it, and that the
+person can ask again from the Ask Kiro Crew panel. The decline paints no card, so no
+row carries the cause. A run stopped for the request's own chat (the person's Stop,
+Computer Use turned off) records no cause, as the rejections a Stop sends do. See
+[computer-use](../modules/computer-use.md) (*The desktop agent (macOS)*, Approvals).
+
+**A card in a Bot's background-job wake turn takes the same path**, with the cause
+`bot_wake_no_asker` (`deny_notice.DENY_CAUSE_BOT_WAKE_NO_ASKER`): a turn KAS starts
+for a background job in a Bot's chat (its end or a check-in) was typed by nobody, so
+nobody may approve its cards, nor those of a typed turn whose stream reads such a turn
+(`dashboard/background_tasks.wake_asks_nobody`). The agent is told nobody judged or
+refused the call, not to reissue it in that turn, to report what it knows of the job
+and name the step that needs an approval, and that a new message runs it. The chat's row
+(`background_tasks.WAKE_DECLINE_NOTICE`) carries the cause in
+`meta.host_decline_cause`. See [acp-client](../modules/acp-client.md) (*KAS background
+jobs*).
 
 **The headless funnel steers the same notice.** `llm_helpers._resolve_permission`
 answers permissions for every surface without a dashboard slot — cron, Slack and
@@ -899,7 +949,9 @@ next turn into the same slot:
   a banner set, `content` carries that short stand-in instead of the message body and
   is not what the model reads — the prompt still carries the full message. The
   prompt is never shortened: re-delivering the whole instruction every cycle is the
-  guarantee the nudge exists to provide.
+  guarantee the nudge exists to provide. Since the row's text need not be the prompt,
+  a plain cycle hands its turn the row it wrote (`_current_message`), so a cold
+  start's replay leaves that row out of the turn that answers it.
 - **`banner` is optional on every arming surface** and defaults to absent.
   `POST /api/autonudge` and `PATCH /api/autonudge/{loop_id}` accept it; accepting it
   on `PATCH` is what lets a running loop be quieted without resetting its budgets. The
@@ -1063,6 +1115,34 @@ Any tool Kiro Crew gates asks the person first during this turn, even if the thr
 trusts. A tool the agent's own spec pre-allows (`allowedTools`) never reaches that gate
 and runs as usual.
 
+## Desktop agent request
+
+The desktop agent panel's ask (`POST /api/computer-use/desktop-agent/ask`) seats one
+pending-context entry on the desktop chat before the person's words are sent:
+
+```
+[Desktop agent request]
+The person's next message is a request to act on their desktop, sent from the desktop agent panel. Act on the front app below unless they name another.
+Front app: <name>
+Front window: <title, or unknown>
+Screen: on-screen text only | screenshots on
+```
+
+- Defined and built in `dashboard/handlers/computer_use_desktop_agent.py`
+  (`DESKTOP_AGENT_REQUEST_PREFIX`, `request_entry_text`).
+- It is a pending-context entry (source `desktop agent`, ephemeral, ten minutes at
+  most), not a turn: it rides the person's next message, which a person typed. It
+  starts nothing on its own and is not mirrored as user input.
+- The app name and the window title are the app's text: each is redacted, folded
+  onto one line, and the title is cut at 120 characters. A title the credential
+  screen refuses is left out and the entry is seated without it.
+
+**How to treat it:** the next message is the person's request; the entry tells you
+which app they were looking at and whether screenshots reach you. It grants nothing:
+the app is a hint the window list confirms, and the refusals of a desktop run (Stop,
+Pause, the person using the mouse or keyboard) still hold. See the `computer-use`
+skill and [computer-use](../modules/computer-use.md#the-desktop-agent-macos).
+
 ## Other injected envelopes
 
 These carry no `injected_turns.py` prefix constant, so they are classified by their own
@@ -1092,7 +1172,8 @@ speech rather than as the user.
 | `[MCP SERVERS]` | `context_assembly/mcp_servers.py` (`turn_block`), from the session's MCP report | Some of the session's MCP servers cannot be used right now. The block lists them by state inside a nonce fence (names only, screened like every rail line that carries configuration text; never a failure reason) and says what to do: for one still starting, call `mcp_server_wait` once, before any other tool, before saying anything about the server and never with another tool in its place (loading it with `tool_search` first when it is not in the tool list, since kiro-cli's Tool Search can defer Kiro Crew's own servers), and, when the server has then connected, do not mention that it was starting (what to do after the wait is the wait's own answer, which the block does not restate); for a settled state (failed, needs a sign-in, switched off, left out by a registry), say what is true, and for one that failed to start tell the user that Test on its row of the MCP Servers page shows its error if the page lists it (a server only a custom agent's spec declares has no row there) and that, in a dashboard chat, the chat menu's MCP servers list shows this session's error; never say the server or its tools do not exist. A context block on the turn's rail like `[RESOURCES]`: built into the prompt, stored in no transcript and drawn in no chat. Sent every turn while a server is still starting, once per change otherwise, plus one row, once, naming a server an earlier block listed that the report now holds as connected. A server that only stopped being listed (removed, or the session re-opened without it) is never called connected. Read again when the prompt is written (`acp/mcp_block_refresh.py`): the prompt carries the block for the session's states as its writer read them, the last step before the request is encoded and written, so a server that connected after the context was built and before that read is not named as still starting. |
 | `[AWS ACCESS]` | `context_assembly/aws_access.py` (`turn_block`), fixed text | What works for AWS in this chat, once per context window: run `aws` plainly on the owner's default setup; pass a profile flag only with a name the owner gave; what each sandbox tier shows of `~/.aws`; and, when `aws` finds no credentials or a profile could not be found, do not retry it with a profile or a credential command run in the chat's shell but ask Kiro Crew for access once with its `aws_access` tool, which a person confirms; and, when the owner must sign in to an AWS project (a profile made with `aws login`), hand them `aws login` as a `run-yourself` block and never ask for the sign-in code in a chat (`deny_guidance.AWS_PROJECT_LOGIN_LINE`). A Bot's own chat is told that its worker does AWS work. Nothing from the session or from configuration is put into the text. A sub-agent's first message carries one line with the same opener, prefixed by `subagent_manager/run_turn.py`. |
 | `[WORKER MCP]` | `context_assembly/worker_mcp.py` (`turn_block`), from the worker's agent spec | For `kirocrew-conductor`, `kirocrew-ledger-conductor` and a Bot's own chat only: the MCP servers its worker can use, by name with one description of at most 60 characters (the entry's `description`, else the cached `initialize` answer's when that cache entry was probed under the same config), Kiro Crew's own left out, fenced with a per-block nonce. It says these are the worker's, not the conductor's, and to dispatch when the ask needs one; a Bot is also told never to list the names to the user. Once per context window and again when a name or description changes; no block for an empty list. |
-| `[MCP SIGN-IN]` | `context_assembly/mcp_servers.py` (`sign_in_started_block`), put first in the prompt by `acp/session_handle_turn._tell_sign_in_started` | This turn's start began a sign-in the user's message asked for (`begin_mcp_sign_in` accepted it), so its sign-in card appears in the session's dashboard chat once the server sends its link (a channel mirror such as Slack does not carry the card); tell the user to open that card in the dashboard chat when it shows and finish the sign-in, and do not say the server is missing or cannot be signed in to from here. An accepted start only holds the runtime's sign-in slot, so the block does not claim the card is already on screen. The `[MCP SERVERS]` block of the same turn was built before the start and still lists the server as waiting. The server's name is screened and fenced like that block's rows; nothing else from configuration is said. Only the turn whose start began it carries the block; a sign-in started mid-turn, after the prompt was written, is not told. A prompt-transport block like `[MCP SERVERS]`: stored in no transcript and drawn in no chat. |
+| `[SLACK SENDER -- written by Kiro Crew, not by a person]` | `slack/sender_label.py` (`sender_block`), from the people record and the permission store | Only on a turn a Slack message from a person the owner shares Slack access with opened: that person's Slack id and role, for a guest every line the owner saved for them and for everyone, the rules that hold for the role, and the exact sentence to reply with when an ask needs a line and none covers it. A member's block holds no line. When the saved lines cannot be read the block says so and gives a "cannot check" sentence in place of the refusal. It ends with `[END SLACK SENDER]`. Sent on the sender's first message in the session, when it changed, and in a new context window; every other message from them carries only the `[CURRENT USER]` line with the role word and one rule sentence under it. |
+| `[MCP SIGN-IN]` | `context_assembly/mcp_servers.py` (`sign_in_started_block`), put first in the prompt by `acp/session_handle_turn._tell_sign_in_started` | This turn's start began a sign-in the user's message asked for (`begin_mcp_sign_in` accepted it), and the sign-in card appears in the session's dashboard chat only if the server's link is accepted (a channel mirror such as Slack does not carry the card), while the sign-in can also fail with no card and no notice; tell the user the sign-in was requested, to finish it from the card if one appears, and to follow a could-not-start notice if one appears, never say a card or a notice will appear, and do not say the server is missing. An accepted start only holds the runtime's sign-in slot: the prompt goes out before the server's link arrives, and that link can still be refused (by the chat's banner gate, or the engine ends the attempt first), so the block makes both conditional and promises neither (#52748). The `[MCP SERVERS]` block of the same turn was built before the start and still lists the server as waiting. The server's name is screened and fenced like that block's rows; nothing else from configuration is said. Only the turn whose start began it carries the block; a sign-in started mid-turn, after the prompt was written, is not told. A prompt-transport block like `[MCP SERVERS]`: stored in no transcript and drawn in no chat. |
 | `[Relevant skills for this message]` | `skill_runtime/delivery.py` pointer renderer (`trigger_hint`) | Skill candidates named by path instead of by injected body. The body must be read before use unless that skill already appears earlier in the conversation, where native history still carries its instructions. |
 | `[Kiro Crew host notice] You have made the same tool call …` | `repeat_loop.py` (`build_repeat_loop_notice`), steered by `dashboard/chat_turn/deny_chokepoints.py` (`_steer_repeat_loop_notice`) | The same tool call with the same input returned the same result `REPEAT_LOOP_THRESHOLD` times in one turn. Tools that act outside the turn are never counted, judged by tool identity and not by output text: `_EXEMPT_TOOL_IDS` holds `browser` and the `kirocrew-computer` `computer_*` tools, matched on any server-qualified spelling and through the host's `tool_call` wrapper by its `tool_id`. A frame that states no tool name is named by its wire title when that is a single tool-name token, behind the backend's own `Running: ` prefix (KAS names a resident MCP tool only there, `@kirocrew-core/browser`); failing that, by the tool an earlier frame of the call named (a `tool_call_update` re-sending the input names none), so the call keeps its exemption and its name. A wire title with whitespace is a command or a label and names nothing. A call with an empty title is named by its tool (the wrapped `tool_id` for `tool_call`). Advice only: nothing was refused or stopped, it is sent at most once per call per turn, and it never joins the refusal ledger, so it schedules no recovery turn. Sent only where `supports_refusal_steer` holds; a hint written after the turn's last tool result may go unread, which is harmless because the loop has ended. |
 | `[Kiro Crew pinned memory]` … `[End of pinned memory]` | `pinned_memory.py` (`PINNED_MEMORY_PREFIX`, re-exported by `dashboard/state_parts/injected_turns.py`); built by `context_assembly/turn.py` (`lessons_parts`) and steered by `dashboard/chat_turn/session_events.py` (`_steer_pinned_memory`) | The memories the chat pinned, read from its own store as they read now, one `- [<kind> <id>] text` line per pin, each redacted and scrubbed of structural markers, memory frames and this block's own frame (`markers.neutralize_pinned_memory_frame`); each entry whole; past 30,000 characters together only the most recently pinned that fit are sent, and one last line before the end frame names the rest by kind, id and first 40 characters and tells the agent to unpin the ones the chat no longer needs (never a row the person sees). Sent after a compaction (inside `[REINJECTED AFTER COMPACTION — pinned memory]`) and, in a dashboard turn on a backend where `supports_refusal_steer` holds, steered right after a completed mid-turn compaction with the automation origin, bounded by `STEER_NOTICE_BOUND_SECS` like the repeat-loop host notice. Never a transcript row, never mirrored to a channel, and it starts no turn. The list itself lives in the transcript's metadata line (`pinned_memories`); each pin, unpin and once-only change notice is a separate `card` row of surface `pinned` the person sees. See [memory-skills-hooks](../modules/memory-skills-hooks.md), "Pinned memory". |

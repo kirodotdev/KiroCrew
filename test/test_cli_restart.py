@@ -1484,6 +1484,29 @@ class TestRestart:
         # a detached terminal would block the new gateway.
         assert kw["stdin"] == subprocess.DEVNULL
 
+    def test_spawn_detached_gateway_drops_an_inherited_workspace_fallback(
+        self, tmp_path, monkeypatch
+    ):
+        # A restart run in a shell the fallen-back gateway started carries its
+        # exported fallback root; the new gateway must not read it as a choice.
+        from kiro_crew.cli_server import _spawn_detached_gateway
+        from kiro_crew.config.loader import fallback_workspace_root
+
+        monkeypatch.setattr("kiro_crew.cli_server.config_dir", lambda: tmp_path)
+        monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path / "home")
+        fallback = fallback_workspace_root()
+        fallback.mkdir()
+        monkeypatch.setenv("KIROCREW_WORKSPACE", str(fallback))
+        monkeypatch.setenv("KIROCREW_WORKSPACE_IS_FALLBACK", "1")
+        with (
+            patch("shutil.which", return_value="/usr/local/bin/kirocrew"),
+            patch("kiro_crew.cli_server.subprocess.Popen", return_value=MagicMock()) as mock_popen,
+        ):
+            _spawn_detached_gateway()
+        env = mock_popen.call_args.kwargs["env"]
+        assert "KIROCREW_WORKSPACE" not in env
+        assert env.get("PATH") == os.environ.get("PATH")
+
     def test_spawn_detached_gateway_prefers_own_console_script(self, tmp_path, monkeypatch):
         # Two `kirocrew` scripts can exist at once — an edition composes this
         # core behind an entry point of the same name, and a stock editable
@@ -1651,6 +1674,10 @@ class TestRestart:
             patch(
                 "kiro_crew.cli_server.platform_compat.process_command_line",
                 return_value=app_argv,
+            ),
+            patch(
+                "kiro_crew.cli_server.platform_compat.process_argv",
+                return_value=app_argv.split(),
             ),
             patch(
                 "kiro_crew.cli_server._verified_loopback_gateway_pids",

@@ -56,7 +56,7 @@ def _app(crons: _FakeCrons) -> web.Application:
 
 def _config(deepseek: dict[str, str] | None = None) -> SimpleNamespace:
     return SimpleNamespace(
-        agent=SimpleNamespace(deepseek_env=deepseek or {}, strands_env={}),
+        agent=SimpleNamespace(deepseek_env=deepseek or {}, strands_env={}, strands_providers=[]),
         tunnel=SimpleNamespace(relay_lease_credential=""),
         dashboard=SimpleNamespace(bitbucket_server_hosts=[]),
         decisions=SimpleNamespace(provider=SimpleNamespace(api_key="", endpoint="")),
@@ -326,3 +326,16 @@ async def test_a_server_in_a_crewmate_file_the_rewriter_takes_is_listed(home: Pa
     ):
         status, data = await _get(_app(_FakeCrons(_JOBS)), home, _config())
     assert "mcp_server" in data["incomplete"]
+
+
+@pytest.mark.asyncio
+async def test_a_strands_entry_header_value_counts_as_a_use(home: Path) -> None:
+    config = _config()
+    config.agent.strands_providers = [
+        {"id": "relay", "key": "secret://GH", "headers": {"X-Tenant": "secret://UNUSED"}}
+    ]
+    status, data = await _get(_app(_FakeCrons([])), home, config)
+    assert status == 200
+    row = {"kind": "setting", "name": "agent.strands_providers", "key": "relay"}
+    assert row in data["usage"]["UNUSED"]
+    assert row in data["usage"]["GH"]

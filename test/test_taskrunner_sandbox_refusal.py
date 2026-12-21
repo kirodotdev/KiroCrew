@@ -36,6 +36,9 @@ from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 from kiro_crew.taskrunner_parts.run_reporting import live_error
 from kiro_crew.testing.wait import default_timeout
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 _NO_BACKEND = "Sandbox backend unavailable and allow_unsandboxed_exec is not set. Run X."
 _UNSEALABLE = "Cannot seal computer_use.json: a dangling symlink sits there. Remove it."
 _REFUSED_MESSAGE = "the host refused a sandbox"

@@ -83,6 +83,7 @@ def read_server_entries(folder: str, path: Path, refusal: BaseException) -> dict
     import codecs
     import json
 
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import _opened_file_matches_validated_path, validate_file_path
     from kiro_crew.jsonl_util import open_regular_nofollow
 
@@ -91,7 +92,7 @@ def read_server_entries(folder: str, path: Path, refusal: BaseException) -> dict
             return None
     except OSError:
         return None
-    canonical = validate_file_path(str(path))
+    canonical = validate_file_path(_share_as_drive(str(path)))
     root = os.path.realpath(folder)
     if canonical is None:
         return None
@@ -198,8 +199,10 @@ def project_hold(
             return found
         if backend == ACP_BACKEND_KAS and registered_agents is not None:
             from kiro_crew.acp.kas_permissions import CREW_SETTINGS_MCP_KEY
+            from kiro_crew.acp.kas_settings_mcp import env_shadows
 
-            # The registered batch carries each agent's opt-in and declarations.
+            # The registered batch carries each agent's opt-in and declarations. A
+            # settings-file shadow is the file's server, so the file's hold decides it.
             readers = []
             for entry in registered_agents:
                 stamp = entry.get(CREW_SETTINGS_MCP_KEY)
@@ -207,9 +210,8 @@ def project_hold(
                     stamp.get("optedIn") is True or stamp.get("legacy") is True
                 ):
                     own = entry.get("mcpServers")
-                    readers.append(
-                        set(stamp.get("declared", ())) | set(own if isinstance(own, dict) else ())
-                    )
+                    block = set(own if isinstance(own, dict) else ()) - env_shadows(entry)
+                    readers.append(set(stamp.get("declared", ())) | block)
             return FolderCheck(
                 [s for s in found.pending if any(s.name not in own for own in readers)],
                 found.unreadable if readers else (),
@@ -479,6 +481,10 @@ def _apply_session_hold(
             params.get("mcpServers", []), hold.pending, agent or "", work_dir
         )
         return {**params, "mcpServers": servers}
+    # Whether the caller's own envelope named the stdin delivery for its settings.
+    from kiro_crew.acp.harness.claude import CLAUDE_SETTINGS_STDIN_DELIVERY
+
+    over_stdin = options.get("settingsDelivery") == CLAUDE_SETTINGS_STDIN_DELIVERY
     meta = dict(params.get("_meta") or {})
     claude = dict(meta.get("claudeCode") or {})
     options = dict(claude.get("options") or {})
@@ -492,9 +498,10 @@ def _apply_session_hold(
     if not (hold.pending or hold.unreadable):
         return params
     if "settings" in options:
-        # A probe or a parking load builds no session envelope of its own, so the
-        # settings this hold sends name their delivery here.
+        # An envelope that named stdin keeps it. Any other request's settings go in the
+        # flag, measured again with what this hold adds, as on every release before: a
+        # probe, a parking load or a fork names no delivery of its own.
         from kiro_crew.acp.harness.claude import name_settings_delivery
 
-        name_settings_delivery(options)
+        name_settings_delivery(options, over_stdin=over_stdin)
     return {**params, "_meta": {**meta, "claudeCode": {**claude, "options": options}}}

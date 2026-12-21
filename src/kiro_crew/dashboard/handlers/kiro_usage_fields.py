@@ -2,7 +2,7 @@
 
 :func:`kiro_usage_api._map_response` reads the credit pool; this module reads the
 rest of the answer: the plan name and reset date every reading carries
-(:func:`plan_fields`), and the usage windows and add-on pack the service may report
+(:func:`plan_fields`), the signed-in user's id (:func:`user_id_field`), and the usage windows and add-on pack the service may report
 (:func:`with_windows`).
 
 The wire names of the windows are assumed and live only in
@@ -24,6 +24,7 @@ client keeps its import-light boot path.
 from __future__ import annotations
 
 import math
+import re
 import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -52,20 +53,28 @@ def names_reading(usage: object) -> TypeGuard[dict[str, Any]]:
     """
     if not isinstance(usage, dict):
         return False
-    return usage.get("credits_plan") is not None or bool(usage.get("windows"))
+    return _credit_reading(usage) or bool(usage.get("windows"))
+
+
+def _credit_reading(usage: dict[str, Any]) -> bool:
+    """True when *usage* carries a credit plan, or a shared pool's used amount with no limit."""
+    return usage.get("credits_plan") is not None or (
+        usage.get("credits_no_limit") is True and usage.get("credits_used") is not None
+    )
 
 
 def has_reading(usage: object) -> TypeGuard[dict[str, Any]]:
     """True when *usage* is a reading to keep, preserve or publish.
 
-    A credit plan always is; a reading of usage windows alone is only while the
-    ``usage_limit_windows`` preview is on, so once it is off a cached windows-only
-    reading is not kept and the next refresh replaces it. Whose reading it is stays
-    :func:`names_reading`'s question.
+    A credit plan, or a shared pool's used amount with no limit, always is; a
+    reading of usage windows alone is only while the ``usage_limit_windows``
+    preview is on, so once it is off a cached windows-only reading is not kept and
+    the next refresh replaces it. Whose reading it is stays :func:`names_reading`'s
+    question.
     """
     if not names_reading(usage):
         return False
-    return usage.get("credits_plan") is not None or contract.usage_limit_windows_on()
+    return _credit_reading(usage) or contract.usage_limit_windows_on()
 
 
 def plan_fields(data: Mapping[str, Any]) -> dict[str, object]:
@@ -154,6 +163,28 @@ def with_windows(mapped: dict | None, data: object) -> dict | None:
     if mapped is None:
         return {"source": "api", **plan_fields(data), **fields}
     return {**mapped, **fields}
+
+
+#: The longest user id published; an Identity Center id is under 60 characters.
+_MAX_USER_ID_CHARS = 128
+#: The characters a published user id may hold. An Identity Center id reads
+#: ``d-<directory>.<uuid>``; anything else in the answer is not shown.
+_USER_ID_RE = re.compile(r"[A-Za-z0-9._:@+=/-]+")
+
+
+def user_id_field(data: object) -> dict[str, str]:
+    """``{"user_id": ...}`` from an answer's ``userInfo.userId``, ``{}`` when it has none.
+
+    The id the Kiro IDE shows under "User ID" on its account panel, so a user can
+    hand the same id to support from either product. It names the account, not a
+    credential. The answer is untrusted: only a short string of id characters is
+    kept.
+    """
+    info = data.get("userInfo") if isinstance(data, Mapping) else None
+    uid = info.get("userId") if isinstance(info, Mapping) else None
+    if isinstance(uid, str) and len(uid) <= _MAX_USER_ID_CHARS and _USER_ID_RE.fullmatch(uid):
+        return {"user_id": uid}
+    return {}
 
 
 #: How the chat's local ``/usage`` names each window kind this module publishes.

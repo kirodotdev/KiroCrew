@@ -5,7 +5,9 @@ the data home only for the pinned version; ``install_pinned`` downloads nothing 
 the package has it; the builder writes a platform wheel whose RECORD, tag and exec
 bits pip accepts and the gate refuses a wheel without the engine; the gateway start
 installs a missing engine and never raises; and the platform tag lists in the
-builder, the update, ``cli.sh`` and the two workflows stay one list.
+builder, the update, ``cli.sh`` and the two workflows stay one list. The Rust Slack
+channel server ships in the wheel only with its crate notices, and a crate with no
+license file fails the notices build.
 """
 
 from __future__ import annotations
@@ -317,6 +319,38 @@ class TestBuilder:
         with pytest.raises(builder.GateError, match="Node is"):
             builder.verify_wheel(out, "https://k")
 
+    def test_the_slack_server_binary_ships_with_its_notices(self, builder, tmp_path):
+        binary = tmp_path / "kirocrew-channel-slack"
+        binary.write_bytes(b"\x7fELF binary")
+        notices = tmp_path / "THIRD-PARTY-NOTICES.txt"
+        notices.write_text("crate notices\n", encoding="utf-8")
+        pure = _pure_wheel(tmp_path)
+        (tmp_path / "out").mkdir()
+        (tmp_path / "plain").mkdir()
+        out = builder.build(
+            pure, "manylinux_2_28_x86_64", tmp_path / "out", "https://k", binary, notices
+        )
+        with zipfile.ZipFile(out) as zf:
+            info = zf.getinfo(builder.CHANNEL_SLACK_BIN)
+            assert zf.read(info) == b"\x7fELF binary"
+            assert (info.external_attr >> 16) & stat.S_IXUSR
+            assert zf.read(builder.CHANNEL_SLACK_NOTICES) == b"crate notices\n"
+            record = zf.read("kirocrew-9.9.9.dist-info/RECORD").decode()
+            assert builder.CHANNEL_SLACK_BIN in record and builder.CHANNEL_SLACK_NOTICES in record
+        # The pure-wheel comparison skips the two added files; the gate needs both.
+        assert "KAS" in builder.verify_wheel(out, "https://k", pure=pure, channel_slack_bin=True)
+        plain = builder.build(pure, "manylinux_2_28_x86_64", tmp_path / "plain", "https://k")
+        with pytest.raises(builder.GateError, match="carries no kirocrew_channel_slack/bin"):
+            builder.verify_wheel(plain, "https://k", channel_slack_bin=True)
+
+    def test_the_slack_server_binary_needs_its_notices(self, builder, tmp_path):
+        binary = tmp_path / "kirocrew-channel-slack"
+        binary.write_bytes(b"x")
+        with pytest.raises(builder.GateError, match="go together"):
+            builder.build(
+                _pure_wheel(tmp_path), "manylinux_2_28_x86_64", tmp_path, "https://k", binary
+            )
+
     def test_a_link_out_of_the_engine_tree_is_refused(self, builder, tmp_path):
         tree = tmp_path / "tree"
         tree.mkdir()
@@ -433,3 +467,62 @@ def test_the_signer_accepts_exactly_the_published_wheel_names(name, ok):
     else:
         with pytest.raises(signer.ManifestError):
             signer._validate_signed_payload(payload)
+
+
+def _load_slack_notices():
+    spec = importlib.util.spec_from_file_location(
+        "slack_rs_notices", _REPO / "packaging" / "slack_rs_notices.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _crate(tmp_path: Path, name: str, files: dict[str, str]) -> dict:
+    root = tmp_path / f"{name}-1.0.0"
+    root.mkdir()
+    (root / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+    for file_name, text in files.items():
+        (root / file_name).write_text(text, encoding="utf-8")
+    return {
+        "id": name,
+        "name": name,
+        "version": "1.0.0",
+        "license": "MIT",
+        "manifest_path": str(root / "Cargo.toml"),
+    }
+
+
+def _metadata(*crates: dict) -> dict:
+    root = {"id": "self", "name": "self", "version": "0.1.0", "manifest_path": "/x/Cargo.toml"}
+    return {
+        "packages": [root, *crates],
+        "resolve": {"root": "self", "nodes": [{"id": c["id"]} for c in (root, *crates)]},
+    }
+
+
+class TestSlackServerNotices:
+    def test_each_crate_is_listed_and_a_shared_text_is_written_once(self, tmp_path):
+        notices = _load_slack_notices()
+        mit = "MIT License\n\nPermission is hereby granted..."
+        text = notices.render(
+            _metadata(
+                _crate(tmp_path, "alpha", {"LICENSE-MIT": mit, "NOTICE": "alpha notice"}),
+                _crate(tmp_path, "beta", {"LICENSE": mit}),
+            )
+        )
+        assert "- alpha 1.0.0 -- MIT" in text and "- beta 1.0.0 -- MIT" in text
+        assert "self 0.1.0" not in text, "the server's own crate is not a third party"
+        assert text.count("Permission is hereby granted") == 1
+        assert "alpha 1.0.0 (LICENSE-MIT); beta 1.0.0 (LICENSE)" in text
+        assert "alpha notice" in text
+
+    def test_a_crate_with_no_license_file_fails_the_build(self, tmp_path):
+        notices = _load_slack_notices()
+        meta = _metadata(
+            _crate(tmp_path, "alpha", {"LICENSE": "MIT"}),
+            _crate(tmp_path, "gamma", {"NOTICE": "a notice is not a license"}),
+        )
+        with pytest.raises(SystemExit, match="crates with no license file: gamma 1.0.0"):
+            notices.render(meta)

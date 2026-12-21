@@ -268,6 +268,7 @@ async def _handle_conductor(
     from kiro_crew.slack import conductor_thread, slash_context  # local: see its docstring
     from kiro_crew.slack.code_channels.binding import live_config, thread_conductor_on
     from kiro_crew.slack.features import conductor_mode_offered
+    from kiro_crew.slack.message_gate import turn_admitted
 
     goal = args.strip()
     channel, team = slash_context.room.get()
@@ -294,6 +295,10 @@ async def _handle_conductor(
     if why:
         conductor_thread._audit(caller_id, "denied", f"channel={channel}", why)
         await respond(f"❌ {why}")
+        return
+    if not turn_admitted(
+        orch, channel=channel, sender_id=caller_id, thread_ts=None, entry="conductor"
+    ):
         return
     try:
         parent = await slack.post_message(channel, f"Conductor: {published_goal(goal)}")
@@ -326,6 +331,17 @@ async def _handle_yolo(
 
     arg = args.strip().lower()
     so = safety_override()
+    from kiro_crew.slack import channel_yolo, slash_context  # local: see its docstring
+
+    if channel_yolo.applies():
+        # YOLO is per chat (Settings > Security): this channel's chat only.
+        reply = await channel_yolo.run(
+            arg, slash_context.room.get()[0], caller_id, f"/{orch.slack_command} yolo"
+        )
+        if orch.dashboard_state:
+            orch.dashboard_state.push_slots_update()
+        await respond(reply)
+        return
 
     # ``gateway --approval yolo``'s grant is the dashboard's only, so Slack reads it as off.
     slack_yolo = so.is_active() and so.is_cli_launch is not True
@@ -333,21 +349,60 @@ async def _handle_yolo(
         if slack_yolo:
             await respond(f"🟢 YOLO mode is already *ON* ({describe_grant_lifetime()}).")
             return
+        from kiro_crew.dashboard import chat_yolo
+
+        # On the loop, as every scope read is: a lapsed timed grant's expiry
+        # callback stops background jobs through this loop.
+        yolo_scope = chat_yolo.scope()
+        if yolo_scope == chat_yolo.SCOPE_CHAT:
+            # Per chat since ``applies`` was read: this channel's own YOLO only.
+            reply = await channel_yolo.run(
+                arg, slash_context.room.get()[0], caller_id, f"/{orch.slack_command} yolo"
+            )
+            if orch.dashboard_state:
+                orch.dashboard_state.push_slots_update()
+            await respond(reply)
+            return
+        # A ``--slack-only`` gateway has no Settings: there ``on`` arms the gateway grant.
+        settings = chat_yolo.settings_served()
+        if settings and chat_yolo.pick_refused_off(yolo_scope):
+            # Off in Settings: only Settings turns YOLO on, after its typed confirm.
+            await asyncio.to_thread(
+                chat_yolo.audit_off_refusal,
+                caller_id,
+                "slack.yolo_mode",
+                "yolo_on",
+                source="slack",
+            )
+            await respond(chat_yolo.YOLO_OFF_REPLY)
+            return
+        if settings and yolo_scope == chat_yolo.SCOPE_OFF:
+            # A policy deny, or a verdict still resolving, also reads as Off: never armed.
+            await asyncio.to_thread(
+                chat_yolo.audit_policy_refusal,
+                caller_id,
+                "slack.yolo_mode",
+                "yolo_on",
+                source="slack",
+            )
+            await respond("🔒 YOLO mode is disabled by your organization's policy.")
+            return
         # Off-loop: activate() writes a SEL event and consults the
         # ``approval_modes`` policy, so running it inline stalls the whole gateway
         # on a slow home. The sibling slash path in handler.py already offloads it.
         result = await asyncio.to_thread(so.activate, "slack")
         if not result.active:
-            # Arming can be REFUSED by policy, not just fail on audit. Reporting an
-            # audit fault for a policy denial sends the owner to the wrong place, so
-            # the two causes are told apart and they have two different places to
-            # look: the org's policy, or the audit system. Same split as the slash
-            # path in ``handler.py``, which must not drift from this one. The verdict
-            # is a memory read (pushed at ceiling install), so no thread.
+            # Arming can be REFUSED by policy, which the reply names. Any other
+            # refusal (the audit, the kept record's save, a newer change) gets one
+            # reply that names no cause, as the result cannot tell them apart. Same
+            # split as the bang path in ``handler.py``, which must not drift from this
+            # one. The verdict is a memory read (pushed at ceiling install), so no thread.
             if not yolo_policy_permits():
                 await respond("🔒 YOLO mode is disabled by your organization's policy.")
             else:
-                await respond("❌ Failed to activate YOLO mode (audit system unavailable).")
+                from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+                await respond(ARM_REFUSED_TEXT)
             return
         sel().log_api_access(
             caller=caller_id,
@@ -804,6 +859,24 @@ async def _handle_restart(
         from kiro_crew.dashboard.chat_persistence import wait_for_unwinding_turns
 
         await wait_for_unwinding_turns(orch.dashboard_state)
+        # close_all() leaves a sub-agent run on its parent's shared runtime running:
+        # its tenancy refuses the kill. Stopped the way the gateway's shutdown stops
+        # it; one under an open chat is left for the next start to resume.
+        subagents = getattr(orch, "subagent_mgr", None)
+        if subagents is not None:
+            # Imported here, like the other restart helpers below, so the facade
+            # manifest in slack/events.py, one line short of its line cap, needs
+            # no line for it.
+            from kiro_crew.restart_session_close import stop_subagents_for_restart
+
+            await stop_subagents_for_restart(subagents.cancel_all())
+        # os._exit() below skips the dashboard cleanup hook and atexit, so the writes
+        # still queued in memory (the session's log, trace spans, the member event
+        # log) would die with the process: drained here, bounded, before the SEL and
+        # gateway.log tails, as the exit path orders them.
+        from kiro_crew.pre_exec_stops import drain_queued_writes
+
+        await drain_queued_writes()
         # The skill-usage ledgers hold up to one debounce window (60 s) of hits in
         # memory, and os._exit() below would drop them. Bounded and off-loop, for
         # the same reason as the SEL flush that follows.

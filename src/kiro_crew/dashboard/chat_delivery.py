@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.config import live
+from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery_turn_probes import (
     _engine_has_no_prompt,
     _native_turn_running,
@@ -54,6 +55,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
 from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_superseded_by_steer
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's import path
+    DELAYED_DELIVERY_META_KEY,
     STEER_STATE_RETRACTED,
     first_run_provenance_marks,
     is_retracted_steer_row,
@@ -443,6 +445,7 @@ async def steer_into_running_turn(
     held_key: str = "",
     held_entry: object = None,
     text_injected: bool = False,
+    sender_key: str = "",
 ) -> str:
     """Inject *message* into the slot's RUNNING turn; return a ``STEER_*`` outcome.
 
@@ -494,15 +497,15 @@ async def steer_into_running_turn(
     peer path, whose text did not come through a channel.
 
     ``owner_origin`` says the text was sent by the OWNER's dashboard request
-    (``is_owner_dashboard_request``), which ``user_origin`` does not: a channel
-    user allow-listed for ``/kirocrew dashboard`` holds a dashboard token too, and
-    the composer passes ``user_origin=True`` for them. Two readers, both narrower
-    than the flags above. The running turn's ``_turn_owner_sent`` is cleared at
-    admission for a steer that is not the owner's, since the model can act on the
-    injected text before the RPC returns and a crew-scoped session read it then
-    makes would carry the owner's authority. The requeue reads it for
-    ``directive_owner_origin`` on the queue entry. Defaults to FALSE: the owner's
-    mark is the one thing a caller cannot acquire by saying nothing.
+    (``is_host_owner_dashboard_request``; a Shared Crew teammate's request is not the
+    owner's), which ``user_origin`` does not: a channel user allow-listed for
+    ``/kirocrew dashboard`` holds a dashboard token too, and the composer passes
+    ``user_origin=True`` for them. Two readers, both narrower than the flags above. The
+    running turn's ``_turn_owner_sent`` is cleared at admission for a steer that is not
+    the owner's, since the model can act on the injected text before the RPC returns and
+    a crew-scoped session read it then makes would carry the owner's authority. The
+    requeue reads it for ``directive_owner_origin`` on the queue entry. Defaults to
+    FALSE: the owner's mark is the one thing a caller cannot acquire by saying nothing.
 
     ``admission`` is the containment that held when the caller's gate cleared this
     send (``session_control.containment_meta``). It is recorded for the REQUEUE,
@@ -768,7 +771,8 @@ async def steer_into_running_turn(
         getattr(slot, "_run_automation_started", True) and automation_origin
     )
     # Any text steered in, from anyone, ends "one shared user asked for this
-    # turn": its tool prompts go back to the owner alone. Before the RPC, as below.
+    # turn": its tool prompts go back to the owner alone. It also ends "this is
+    # the Bot's own check-in" (``slot._turn_goal_checkin``). Before the RPC, as below.
     forget_turn_requester(slot)
     if channel_origin:
         # NARROW the running turn's directive provenance, at admission. The turn's
@@ -794,7 +798,8 @@ async def steer_into_running_turn(
         # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
         # make a crew-scoped read, and may end the turn's deny-rule chat mode (``note_steer``).
         slot._turn_owner_sent = False
-        note_steer(slot, loop_wake=nudge_meta is not None)
+        vouched = creator_vouches(state, slot, sender_key)
+        note_steer(slot, loop_wake=nudge_meta is not None, state=state, creator_sent=vouched)
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (
@@ -1183,13 +1188,8 @@ async def steer_into_running_turn(
     meta: dict[str, Any] = {
         "steer": True,
         "steerState": _state,
-        # The gateway-set cross-session sender, when a ``session_send`` peer was
-        # steered into the running turn: the receiver's consumed-steer row carries
-        # it so the transcript draws the incoming session-message card instead of
-        # the raw provenance prefix. Only on a peer relay (``relay_meta`` set). A
-        # steer the turn never takes is requeued with it from
-        # ``_steer_attachment_meta``, so the row that drain writes carries it too;
-        # the live ``steer_push`` below carries it for open tabs.
+        **({DELAYED_DELIVERY_META_KEY: True} if held_peer else {}),
+        # A peer steer keeps its sender so the transcript draws an incoming card.
         **({"relay": dict(relay_meta)} if relay_meta else {}),
         # The row names its delivery, as a drained row names the deliveries it
         # stands for (``steer_delivery_ids``): a caller reconciling after this
@@ -1481,11 +1481,11 @@ def queue_for_next_turn(
 
     *directive_owner_origin* marks the entry as the OWNER's words
     (``_directive_owner_origin``): the request that queued it passed
-    ``is_owner_dashboard_request``, which a dashboard token minted for a channel
-    user does not. The drain reduces the consumed entries' marks into the
-    successor turn's ``_turn_owner_sent``, the one thing a crew-scoped session
-    read accepts. Only the composer and the responsive path pass it, and only
-    for the owner; every other producer leaves it False.
+    ``is_host_owner_dashboard_request``, which a dashboard token minted for a
+    channel user or a Shared Crew teammate does not. The drain reduces the consumed
+    entries' marks into the successor turn's ``_turn_owner_sent``, the one thing a
+    crew-scoped session read accepts. Only the composer and the responsive path
+    pass it, and only for the owner; every other producer leaves it False.
 
     *send_id* is the client-minted ``meta.sendId`` the plain send path persists
     on its user row, already passed through ``normalize_send_id`` by the caller.

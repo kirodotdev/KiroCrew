@@ -11,7 +11,7 @@ import { Trans } from 'react-i18next'
 import { AlertTriangle, Check, CheckCircle, ChevronDown, Copy, ExternalLink, RefreshCw, Rocket } from 'lucide-react'
 import { ApiError, type CloudIdentity, type CloudPreflight } from '../../api/client'
 import { Card, Btn } from '../../components/ui'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
@@ -349,6 +349,7 @@ export function LaunchFormCard({
   // Launching writes to the gateway, so both launch buttons are refused while
   // the dashboard is offline. The form's own choices stay live.
   const online = useConnected()
+  const connecting = useGatewayConnecting()
   return (
     <Card>
       <div className="text-text font-medium mb-3">{i18nT('pages.settings.remoteCrewPanel.new_cloud_crew')}</div>
@@ -569,7 +570,7 @@ export function LaunchFormCard({
 
       <div className="mt-4 flex items-center gap-3 flex-wrap">
         <Btn primary onClick={launchBuiltin} disabled={!launchReady || alreadyLaunched || !online}
-          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.remoteCrewPanel.launch'))}>
+          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.remoteCrewPanel.launch'), connecting)}>
           <Rocket className="lucide-inline" /> {launching ? i18nT('pages.settings.remoteCrewPanel.launching') : i18nT('pages.settings.remoteCrewPanel.launch')}
         </Btn>
         {/* After a launch, Launch stays off for the same settings; this is

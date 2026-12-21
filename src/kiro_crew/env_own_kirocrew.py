@@ -10,11 +10,13 @@ without cmd.exe parsing them, or the ``kirocrew.cmd`` forwarder
 (:func:`windows_forwarder`) while a new launcher is proved off the start path,
 and for good when none can be written or the one written does not run. A
 ``kirocrew.cmd`` an install that knows only the ``.cmd`` writes beside the
-launcher is what the launcher runs (:data:`_BOOTSTRAP`).
+launcher is what the launcher runs (:data:`_BOOTSTRAP`). A ``kirocrew.exe.refused``
+marker beside them records a launcher Windows would not start.
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import os
@@ -154,6 +156,9 @@ _PROBE_TIMEOUT_SECONDS = 60
 #: Suffix of a launcher renamed aside because Windows was running it.
 _SET_ASIDE_SUFFIX = ".deleteme"
 
+#: Beside the entry: which launcher Windows would not start, for this version.
+_REFUSED_NAME = "kirocrew.exe.refused"
+
 
 def windows_exe_stub() -> bytes | None:
     """pip's console launcher stub from THIS interpreter's prefix, else ``None``.
@@ -249,12 +254,32 @@ def replace_windows_exe(exe: Path, payload: bytes) -> None:
     Blocking, so the gateway runs it off its start path while that ``.cmd``
     serves. The bytes are proved under a staged name first; a write error or a
     launcher that does not print this install's ``--version`` line (blocked by
-    application control or antivirus, say) leaves the ``.cmd``. Never raises.
+    application control or antivirus, say) leaves the ``.cmd``. A launcher
+    Windows refuses to start is recorded in :data:`_REFUSED_NAME` beside *exe*,
+    keyed by this version and *payload*, and is not staged or run again until
+    either changes. Never raises.
     """
+    from kiro_crew import version_line  # noqa: PLC0415  import cycle
+
+    refused = exe.with_name(_REFUSED_NAME)
+    key = hashlib.sha256(version_line().encode() + b"\n" + payload).hexdigest()
+    try:
+        refused_before = refused.read_text(encoding="ascii") == key
+    except (OSError, ValueError):
+        refused_before = False
+    if refused_before:
+        logger.info("Not starting %s: %s records this version's launcher as refused", exe, refused)
+        return
     staged = exe.with_name(f".kirocrew.{uuid.uuid4().hex}.exe")
     try:
         staged.write_bytes(payload)
-        if not _prints_this_version(staged):
+        try:
+            proved = _prints_this_version(staged)
+        except OSError as exc:
+            logger.warning("Could not start %s: %s", staged, exc)
+            refused.write_text(key, encoding="ascii")
+            return
+        if not proved:
             return
         try:
             replace_with_retry(staged, exe)

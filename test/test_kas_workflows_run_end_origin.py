@@ -57,7 +57,9 @@ async def _no_name_refusal(_command):
 
 @pytest.fixture
 def chat(tmp_path, monkeypatch):
-    """A chat on Kiro Agent in a gateway started as ``gateway --approval yolo``."""
+    """A chat on Kiro Agent with Kiro Workflows on, in a gateway started as
+    ``gateway --approval yolo``."""
+    monkeypatch.setattr(chat_runner, "kas_workflows_enabled", lambda _cfg: True)
     reset_singleton()
     state, client = _runner_state(tmp_path)
     cfg = SimpleNamespace(

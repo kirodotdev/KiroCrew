@@ -40,9 +40,10 @@ the tighter reading (``ResourceStatus.agent_ceiling``), the note says "Agent
 memory" and adds the host's own figure, which is what the dashboard's memory
 gauge shows; otherwise it says "Host memory".
 
-Thresholds are the existing ``agent.resource_pressure_gb`` /
-``agent.resource_critical_gb`` config keys (read by ``resource_status.probe``
-on every sample — config is fingerprint-cached, so this is cheap and live).
+Thresholds are the posture's tight and critical lines: ``agent.resource_pressure_gb`` /
+``agent.resource_critical_gb``, scaled by their ``_pct`` pair
+(``resource_status.resolve_memory_lines``), read by ``resource_status.probe``
+on every sample — config is fingerprint-cached, so this is cheap and live.
 The off-switch is the standard per-channel control: muting
 ``system.resources`` in Settings → Notifications silences every surface
 (badge, sound, native banner) via :class:`ChannelSettings`, the same
@@ -546,6 +547,9 @@ class ResourcePressureNotifier:
         # recovery note names the same memory the alert did. The recovery
         # reading itself is ample and carries no attribution.
         self._alerted_agent_ceiling = False
+        # Whether the gateway's own memory cap was reported low; cleared when it
+        # recovers, so one note goes out per low spell (observe_gateway_cap).
+        self._gateway_cap_alerted = False
         # Slice OOM reports captured by the worker thread, consumed (and
         # cleared) on the loop side so the bus is only touched from the loop.
         # The loop takes them only after a probe returned in time, when no
@@ -632,6 +636,10 @@ class ResourcePressureNotifier:
                         self._hint_inflight = False
             self.observe(status, now)
             self.observe_posture(status)
+            try:
+                self.observe_gateway_cap(status)
+            except Exception:
+                logger.debug("gateway memory cap note failed", exc_info=True)
             if self.prewarm_pressure is not None:
                 try:
                     self.prewarm_pressure(status)
@@ -888,6 +896,38 @@ class ResourcePressureNotifier:
                     self._push_recovery(status, agent_ceiling=agent_ceiling)
         # unknown: non-signal — keep the episode state untouched (see module
         # docstring).
+
+    def observe_gateway_cap(self, status: ResourceStatus) -> None:
+        """One note when the gateway's own memory cap turns low, re-armed when it clears.
+
+        Apart from :meth:`observe` on purpose: the cap bounds this process, not its
+        agents, so it moves no posture, wakes no guard and closes no gate.
+        """
+        cap = status.gateway_cap
+        if cap is None or not status.gateway_cap_low:
+            self._gateway_cap_alerted = False
+            return
+        if self._gateway_cap_alerted:
+            return
+        self._gateway_cap_alerted = True
+        self._bus.push(
+            NotificationPayload(
+                source="system",
+                channel=CHANNEL,
+                title="Gateway process near its own memory limit",
+                body=(
+                    f"The gateway process has {cap.reading()}; past it the kernel kills "
+                    "the gateway. Agent work runs outside that limit, so stopping agents "
+                    "frees nothing there. Restart the gateway or raise its memory limit."
+                ),
+                group_key="gateway-memory-cap",
+                meta={
+                    "kind": "gateway-memory-cap",
+                    "limit_gb": cap.limit_gb,
+                    "headroom_gb": cap.headroom_gb,
+                },
+            )
+        )
 
     def observe_posture(self, status: ResourceStatus) -> None:
         """Publish the combined memory-and-disk posture; pull conductors on a change.

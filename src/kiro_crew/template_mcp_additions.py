@@ -282,7 +282,9 @@ def merge_into(
     from :data:`ENTRY_KEYS` alone, so no trust key reaches a spec even from a
     hand-edited record, and then takes the MCP page's current tool switch-offs for
     that server (:func:`_page_switch_offs`), so an addition never brings back a tool
-    the owner turned off. *servers* is not mutated.
+    the owner turned off. A managed server's addition launches its current invocation,
+    since the stored one names an installed version's runtime (:func:`_recorded_entry`).
+    *servers* is not mutated.
     """
     merged: dict[str, Any] = dict(servers or {})
     if recorded is None:
@@ -293,14 +295,12 @@ def merge_into(
         if isinstance(existing, dict) and _restriction_only(existing):
             kept = {k: copy.deepcopy(existing[k]) for k in RESTRICTION_KEYS if k in existing}
             merged[name] = _with_switch_offs(
-                {**copy.deepcopy(dict(addition.entry)), **kept}, switched_off.get(name)
+                {**_recorded_entry(addition), **kept}, switched_off.get(name)
             )
             continue
         if name in merged:
             continue
-        merged[name] = _with_switch_offs(
-            copy.deepcopy(dict(addition.entry)), switched_off.get(name)
-        )
+        merged[name] = _with_switch_offs(_recorded_entry(addition), switched_off.get(name))
     # The engine starts servers a few at a time in map order, so an added server the
     # session's prompt waits for (``waitForReady``) goes first: at the back it would
     # connect last and hold every first prompt the longest.
@@ -317,6 +317,15 @@ def merge_into(
             **{name: entry for name, entry in merged.items() if name not in waited},
         }
     return merged
+
+
+def _recorded_entry(addition: McpAddition) -> dict[str, Any]:
+    """A copy of *addition*'s entry; a managed server launches its current invocation."""
+    from kiro_crew.agent import managed_mcp_spec_entry, with_managed_launch  # circular import
+
+    entry = copy.deepcopy(dict(addition.entry))
+    managed = managed_mcp_spec_entry(addition.server, include_opt_in=True)
+    return with_managed_launch(entry, managed)
 
 
 def _page_switch_offs(names: Any) -> dict[str, list[str]]:

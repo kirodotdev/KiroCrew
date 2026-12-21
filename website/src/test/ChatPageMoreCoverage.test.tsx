@@ -17,10 +17,6 @@
  *     auto-open the panel), and `mc:run-in-terminal` (both the non-string guard and the
  *     PTY-never-connects timeout that reports failure back to the code block).
  *
- *  3. The welcome-state "Continue a previous chat?" suggestion list and
- *     `handleResumeSession`, reached by pre-filling the composer through the
- *     widget bridge and letting the 300 ms history-query debounce fire.
- *
  * happy-dom has no layout, so the virtualizer is stubbed to mount every item
  * (the technique ChatPageCoverage.test.tsx uses). Nothing else about the page is
  * faked: grouping, the render dispatch and the handlers run for real.
@@ -309,7 +305,6 @@ afterAll(() => {
 import ChatPage from '../pages/ChatPage'
 import { readSideChatDraft } from '../chat-core/composer/sideChatDrafts'
 import { ApiError } from '../api/apiError'
-import { pressMouse } from './mousePress'
 
 // --- Fixtures ---------------------------------------------------------------
 
@@ -1861,62 +1856,6 @@ describe('ChatPage run-in-terminal reuse-current (#11641)', () => {
       stop()
       resolveCfg({ dashboard: { terminal: { reuse_current: false } } })
     }
-  })
-})
-
-describe('ChatPage welcome-state history suggestions', () => {
-  const HISTORY: HistorySession[] = [
-    { key: 'sess-a', title: 'rate limiter rollout', created: '2026-08-01T10:00:00Z', messages: 4 },
-    { key: 'sess-b', title: 'unrelated design doc', created: '2026-08-02T10:00:00Z', messages: 2 },
-  ]
-
-  /** Pre-fills the composer through the widget bridge, then lets the 300 ms
-   *  history-query debounce fire. */
-  async function typeQuery(text: string) {
-    act(() => {
-      window.dispatchEvent(new CustomEvent('mc-widget-send', { detail: { text } }))
-    })
-    await waitFor(() => expect(inputProps!.value).toContain(text))
-    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
-  }
-
-  it('offers only the matching past sessions and resumes the one clicked', async () => {
-    apiSpy('resumeChatSlot').mockResolvedValue({
-      ok: true, key: 'sess-a', messages: [], has_more: false, total: 0, mode: '',
-    })
-    const { store } = renderChatPage([], { sessions: HISTORY })
-    await waitFor(() => expect(inputProps).not.toBeNull())
-    await typeQuery('rate limiter')
-    // #765: history is seeded lazily by the typed query, not on mount.
-    await waitFor(() => expect(store.getState().chat.history).toHaveLength(2))
-    const list = await screen.findByRole('listbox', { name: 'Previous chats' }, { timeout: 5_000 })
-    const options = within(list).getAllByRole('option')
-    expect(options).toHaveLength(1)
-    await act(async () => { pressMouse(options[0]) })
-    await waitFor(() => expect(apiMocks.resumeChatSlot).toHaveBeenCalledWith('sess-a', 'rate limiter rollout'))
-    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('sess-a'))
-  })
-
-  it('dismisses the suggestions on Escape', async () => {
-    const { store } = renderChatPage([], { sessions: HISTORY })
-    await waitFor(() => expect(inputProps).not.toBeNull())
-    await typeQuery('rate limiter')
-    // #765: history is seeded lazily by the typed query, not on mount.
-    await waitFor(() => expect(store.getState().chat.history).toHaveLength(2))
-    expect(await screen.findByRole('listbox', { name: 'Previous chats' }, { timeout: 5_000 })).toBeInTheDocument()
-    act(() => { fireEvent.keyDown(document, { key: 'Escape' }) })
-    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Previous chats' })).toBeNull())
-  })
-
-  it('offers nothing when no past session matches', async () => {
-    const { store } = renderChatPage([], { sessions: HISTORY })
-    await waitFor(() => expect(inputProps).not.toBeNull())
-    await typeQuery('kubernetes migration')
-    // #765: history is seeded lazily by the typed query, not on mount — wait
-    // for the seed to land so the "no match" below is a real negative, not a
-    // not-yet-loaded false pass.
-    await waitFor(() => expect(store.getState().chat.history).toHaveLength(2))
-    expect(screen.queryByRole('listbox', { name: 'Previous chats' })).toBeNull()
   })
 })
 

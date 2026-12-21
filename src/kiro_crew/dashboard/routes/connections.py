@@ -24,7 +24,10 @@ from kiro_crew.dashboard import (
     handlers_project,
 )
 from kiro_crew.dashboard.handlers import external_terminal
-from kiro_crew.dashboard.handlers.auth_mobile import api_auth_mobile_link
+from kiro_crew.dashboard.handlers.auth_mobile import (
+    api_auth_mobile_link,
+    api_auth_mobile_link_status,
+)
 from kiro_crew.dashboard.handlers.auth_refresh import (
     api_auth_logout,
     api_auth_me,
@@ -152,6 +155,8 @@ def register(app: web.Application) -> None:
     # /api/auth/mobile-link are gated by the standard access-cookie auth.
     app.router.add_get("/api/auth/me", api_auth_me)
     app.router.add_post("/api/auth/mobile-link", api_auth_mobile_link)
+    # Read-only: whether a link this caller's credential family lent has been opened yet.
+    app.router.add_post("/api/auth/mobile-link/status", api_auth_mobile_link_status)
     # Phone-connection method listing (CPP mobile_connect seam + governance
     # filter). Same auth floor as mobile-link's read half.
     app.router.add_get("/api/mobile-connect/methods", api_mobile_connect_methods)

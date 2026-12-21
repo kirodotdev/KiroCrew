@@ -18,7 +18,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, supervised_tree
 from kiro_crew.constants import (
     KIROCREW_SANDBOX_TOOL_ENV,
     KIROCREW_SANDBOX_TOOL_VALUE,
@@ -384,7 +384,11 @@ def remember_namespace_launcher(
             _SANDBOX_ARTIFACT_PREFIX
         ):
             return
-        expected = [sys.executable, *_LAUNCHER_INTERPRETER_FLAGS, launcher_script]
+        expected = [
+            supervised_tree.running_interpreter_path(),
+            *_LAUNCHER_INTERPRETER_FLAGS,
+            launcher_script,
+        ]
         if list(wrapped_argv[: len(expected)]) != expected or len(wrapped_argv) <= len(expected):
             return
         start = platform_compat.get_process_start_id(pid)
@@ -874,8 +878,7 @@ def sandboxed_spawn_argv(
     #
     # It describes the TREE, not each process in it, and this function is not limited
     # to non-harness argv: ``is_kiro_cli`` exists precisely so a DELEGATING spawn can
-    # route here, and callers do (a pod child probe, an unattended fix-authoring
-    # agent). Since the marker is inherited, a harness can carry it without being tool
+    # route here, and callers do (an unattended fix-authoring agent). Since the marker is inherited, a harness can carry it without being tool
     # work, so the reconciler's exclusion requires this marker AND a non-harness argv0
     # -- see ``runtime_reconcile.RuntimeReconciler._unowned``. Stamping it here is
     # therefore safe for any argv: it never decides an exclusion on its own.

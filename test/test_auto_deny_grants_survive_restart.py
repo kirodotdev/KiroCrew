@@ -16,6 +16,7 @@ import json
 
 import pytest
 from mcp_merge_helpers import bundled_defaults, run_install_mcp_merge
+from windows_sim import read_sharing_violation, read_text_sharing_violation
 
 from kiro_crew import mcp_discovery_probe_state as probe_state
 from kiro_crew.mcp_discovery_server_info import McpServerInfo
@@ -154,6 +155,27 @@ def test_the_store_reads_a_damaged_file_as_empty(world) -> None:
     )
     assert store.remembered_tool_names("playwright") == ["ok"]
     assert store.remembered_tool_names("bad") == []
+
+
+def test_a_store_that_cannot_be_read_is_not_written_over(world, monkeypatch) -> None:
+    from kiro_crew import atomic_write
+    from kiro_crew import mcp_tool_names_store as store
+
+    store.record_tool_names("a", ["t"])
+    store.record_tool_names("b", ["u"])
+    path = store.store_path()
+    before = path.read_bytes()
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    # Held open by another program for longer than the read retry waits.
+    with (
+        read_sharing_violation(match=str(path), times=10_000),
+        read_text_sharing_violation(match=str(path), times=10_000),
+    ):
+        store.record_tool_names("c", ["v"])
+    assert path.read_bytes() == before
+    # Once the hold ends, the list lands beside the other servers'.
+    store.record_tool_names("c", ["v"])
+    assert [store.remembered_tool_names(s) for s in "abc"] == [["t"], ["u"], ["v"]]
 
 
 def test_the_store_keeps_the_newest_servers_within_its_bound(world, monkeypatch) -> None:

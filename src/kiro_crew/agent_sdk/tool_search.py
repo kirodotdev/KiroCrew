@@ -24,6 +24,13 @@ takes a different road to each:
   ``neverDefer`` (:func:`kas_never_defer_ids`), so those tools stay direct. ``enabled`` still goes out -- true only when the spec grants the
   loader, an explicit false otherwise -- for a host that does read it.
 
+  The pair KAS injects is its own: it gives every session ``load_resource``,
+  ``tool_load`` and ``tool_call`` whatever ``tools`` names, and only
+  ``excludedTools`` takes them away (:func:`kas_engine_loader_survives`). So a spec
+  that names no ``tool_search`` but keeps those tools can defer after all; the
+  KAS spawn decides that (``acp.kas_engine_loader``) and then sends
+  :func:`engine_loader_never_defer_ids`, still with ``enabled`` false.
+
   A whole-server grant (``@server``) names no tools, and KAS's ``neverDefer``
   has no server-level or wildcard form, so such a grant is expanded from the
   tool list Crew already holds for that server (the last probe's
@@ -71,6 +78,7 @@ from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
 __all__ = [
     "CUSTOM_AGENT_JOB_TOOLS",
     "JOB_TOOLS",
+    "KAS_ENGINE_LOADER_TOOLS",
     "TOOL_SEARCH_DEFAULT_MIN_PCT",
     "TOOL_SEARCH_DEFAULT_MIN_TOKENS",
     "TOOL_SEARCH_LOADER_TOOL",
@@ -78,9 +86,11 @@ __all__ = [
     "clamp_min_pct",
     "clamp_min_tokens",
     "custom_agent_never_defer_ids",
+    "engine_loader_never_defer_ids",
     "loaderless_never_defer_ids",
     "job_tool_ids",
     "kas_client_meta_settings",
+    "kas_engine_loader_survives",
     "kas_never_defer_ids",
     "resume_takes_tool_search_replay",
     "spec_grants_tool_search",
@@ -303,6 +313,10 @@ _MAIN_CHAT_MOST_USED = (
     "kirocrew-core::skill_search",
     "kirocrew-core::wait",
 )
+#: How a Bot's chat ends a heartbeat wake with nothing to say. Every wake's prompt
+#: tells it to (``dashboard.goal_reminder.heartbeat_prompt``); deferred, each quiet
+#: wake would pay a load first.
+_QUIET_END = ("kirocrew-core::nothing_to_do",)
 #: A dispatched worker's two calls: read its item, report on it.
 _WORK_ITEM = ("kirocrew-work::work_brief", "kirocrew-work::work_report", *_MCP_LOADING)
 #: Dispatching items to worker sessions, waiting on them, patrolling and closing them.
@@ -342,8 +356,12 @@ _DISPATCH_UNDER_A_PARENT = (*_DISPATCH, "kirocrew-work::work_brief")
 JOB_TOOLS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         "kirocrew": (*_SUB_AGENTS, *_MAIN_CHAT_MOST_USED),
-        "kirocrew-worker": _WORK_ITEM,
+        # The prompt sends a worker to hand the independent parts of its item to
+        # sub-agents without naming a tool; ``spawn_run`` is the tool that does it
+        # when the engine mounts no sub-agent tool of its own.
+        "kirocrew-worker": (*_WORK_ITEM, "kirocrew-core::spawn_run"),
         "kirocrew-mate-worker": _WORK_ITEM,
+        "kirocrew-mate-conductor": _QUIET_END,
         "kirocrew-conductor": _DISPATCH_UNDER_A_PARENT,
         "kirocrew-ledger-conductor": _DISPATCH_UNDER_A_PARENT,
         "kirocrew-team-lead": _DISPATCH_UNDER_A_PARENT,
@@ -409,6 +427,75 @@ def loaderless_never_defer_ids(
     """
     ids = set(kas_never_defer_ids(spec, server_tools))
     ids.update(_declared_ids(_MCP_LOADING, spec))
+    return sorted(ids)
+
+
+#: The loader tools KAS gives a session itself, whatever its ``tools`` names, and
+#: the tags each carries in the engine (``tool_load``, ``tool_call`` and the
+#: ``LoadResource`` class all declare these three). KAS's tool filter unions every
+#: ``@mcp-disclosure`` tool into the agent's list before it subtracts
+#: ``excludedTools``, so only an exclusion can take them away.
+KAS_ENGINE_LOADER_TOOLS: tuple[str, ...] = ("load_resource", "tool_load", "tool_call")
+_KAS_ENGINE_LOADER_TAGS: tuple[str, ...] = ("read", "@builtin", "@mcp-disclosure")
+
+
+def _kas_pattern_matches(pattern: str, tool_id: str, tags: tuple[str, ...]) -> bool:
+    """KAS's ``matchesPattern`` for one exclusion entry and one tool.
+
+    A pattern with ``*`` or ``?`` is a glob over the tool's id and each tag (``*``
+    any run, ``?`` one character, nothing else special); any other pattern must
+    equal the id or a tag. The engine's shell alias pair cannot name a loader tool,
+    so it is not modelled.
+    """
+    if "*" in pattern or "?" in pattern:
+        from kiro_crew.platform.allowed_paths import _glob_match  # noqa: PLC0415
+
+        return any(_glob_match(pattern, name) for name in (tool_id, *tags))
+    return pattern == tool_id or pattern in tags
+
+
+def kas_engine_loader_survives(excluded: object) -> bool:
+    """Whether KAS's own loader tools survive *excluded*, an ``excludedTools`` list
+    as KAS receives it (after Crew's projection, ``kas_engine_loader.kas_exclusions``).
+
+    True when no entry matches any of :data:`KAS_ENGINE_LOADER_TOOLS` by id or tag:
+    then a session of that spec can load every tool KAS defers for it, whether or
+    not its ``tools`` names ``tool_search``. Every loader tool is checked, not one:
+    the engine hands a session ``load_resource`` and ``tool_call`` (or ``tool_load``),
+    and losing either leaves it unable to reach a deferred tool.
+    """
+    entries = (
+        [e for e in excluded if isinstance(e, str) and e] if isinstance(excluded, list) else []
+    )
+    return not any(
+        _kas_pattern_matches(entry, tool_id, _KAS_ENGINE_LOADER_TAGS)
+        for entry in entries
+        for tool_id in KAS_ENGINE_LOADER_TOOLS
+    )
+
+
+def engine_loader_never_defer_ids(spec: dict[str, Any] | None) -> list[str]:
+    """``neverDefer`` for a spec that names no loader but keeps KAS's own.
+
+    Every other MCP tool it grants is deferred behind the engine's loader. Kept
+    loaded: each tool the spec names one by one (``@server/tool``, no glob), since
+    its author picked it, and the still-starting wait (:data:`_MCP_LOADING`) it
+    mounts. The agent's job tools (:func:`job_tool_ids`) are the caller's to add.
+    """
+    return sorted({*_declared_ids(_MCP_LOADING, spec), *_one_by_one_ids(spec)})
+
+
+def _one_by_one_ids(spec: dict[str, Any] | None) -> list[str]:
+    """The MCP tools *spec*'s ``tools`` names one by one (``@server/tool``, no glob),
+    as ``neverDefer`` ids, sorted."""
+    ids: set[str] = set()
+    raw = spec.get("tools") if isinstance(spec, dict) else None
+    for entry in raw if isinstance(raw, list) else ():
+        if not isinstance(entry, str) or not entry.startswith("@") or entry == "@builtin":
+            continue
+        server, sep, tool = entry[1:].partition("/")
+        if server and server != "builtin" and sep and tool and not any(ch in tool for ch in "*?["):
+            ids.add(f"{server}{_KAS_TOOL_ID_SEPARATOR}{tool}")
     return sorted(ids)
 
 

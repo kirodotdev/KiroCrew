@@ -3,7 +3,8 @@
 The installer copies `knowledge.extraction_model` into the knowledge agent's
 spec as written, and the decision gate scrubs a wake judge pin outside the
 bare-id grammar, so the CLI holds both to the Settings spec's type, length bound
-and pattern instead of storing them. The other model pins keep taking any id.
+and pattern instead of storing them. The other model pins keep taking any id,
+except the chat picker's ``auto:jev`` entry, which Settings refuses too.
 """
 
 from __future__ import annotations
@@ -156,3 +157,76 @@ def test_another_model_pin_takes_an_id_no_catalog_claims(tmp_path: Path) -> None
     _run(config_dir, "agent.model", "us.vendor.model-x-v1:0")
 
     assert _saved(config_dir)["agent"]["model"] == "us.vendor.model-x-v1:0"
+
+
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize(
+    ("key", "value", "leaf"),
+    [
+        ("agent.model", "auto:jev", "agent.model"),
+        ("agent.model", " auto:jev ", "agent.model"),
+        ("agent.model", "AUTO:JEV", "agent.model"),
+        ("agent.role_models", '{"background": "auto:jev"}', "agent.role_models.background"),
+        ("agent", '{"model": "auto:jev"}', "agent.model"),
+        ("agent", '{"role_models": {"subagent": "auto:jev"}}', "agent.role_models.subagent"),
+        ("agents.default.model", "auto:jev", "agents.default.model"),
+        ("agents", '{"default": {"model": "auto:jev"}}', "agents.default.model"),
+    ],
+)
+def test_the_decision_model_entry_is_refused_as_a_model_pin(
+    tmp_path: Path, capsys, key: str, value: str, leaf: str, local: bool
+) -> None:
+    config_dir = _config(tmp_path)
+    _run(config_dir, "agent.model", "auto")
+    before = (config_dir / "config.json").read_bytes()
+
+    with pytest.raises(SystemExit) as exc:
+        _run(config_dir, key, value, local=local)
+
+    assert exc.value.code == 1
+    assert f"{leaf}: auto:jev is the chat picker's Auto (decision model) entry" in (
+        capsys.readouterr().err
+    )
+    assert (config_dir / "config.json").read_bytes() == before
+    assert not (config_dir / "config.local.json").exists()
+
+
+def test_the_refused_entry_is_the_chat_pickers_sentinel() -> None:
+    from kiro_crew.cli_config_settings_checks import _JEV_ROUTE_MODEL
+    from kiro_crew.dashboard.chat_handlers import JEV_ROUTE_MODEL
+
+    assert _JEV_ROUTE_MODEL == JEV_ROUTE_MODEL
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "path", "stored"),
+    [
+        ("agent.model", "auto", "agent.model", "auto"),
+        ("agent.model", "model-x-1.5", "agent.model", "model-x-1.5"),
+        ("agent.model", "openrouter/model-x", "agent.model", "openrouter/model-x"),
+        (
+            "agent.role_models",
+            '{"background": "model-x-1.5"}',
+            "agent.role_models.background",
+            "model-x-1.5",
+        ),
+        (
+            "agents.default.model",
+            "openrouter/model-x",
+            "agents.default.model",
+            "openrouter/model-x",
+        ),
+    ],
+)
+def test_auto_and_real_ids_are_still_written_to_model_pins(
+    tmp_path: Path, key: str, value: str, path: str, stored: str
+) -> None:
+    config_dir = _config(tmp_path)
+
+    _run(config_dir, key, value)
+
+    leaf: object = _saved(config_dir)
+    for name in path.split("."):
+        assert isinstance(leaf, dict)
+        leaf = leaf[name]
+    assert leaf == stored

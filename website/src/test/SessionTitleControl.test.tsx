@@ -51,10 +51,10 @@ const REFUSED = (name: string) => `Couldn't rename the session to “${name}” 
 // keeps the visible title inside the name).
 const RENAME = `${TITLE} (rename session)`
 
-function makeStore(memoryMode?: string, connected = true) {
+function makeStore(memoryMode?: string, connected = true, firstSocketPending = false) {
   return createTestStore({
     dashboard: {
-      status: null, connected, slotsLoaded: true,
+      status: null, connected, firstSocketPending, slotsLoaded: true,
       slots: [
         { key: SLOT, title: TITLE, messages: 0, running: false, mode: '', ...(memoryMode ? { memory_mode: memoryMode } : {}) },
         { key: 'other', title: 'Other session', messages: 0, running: false, mode: '' },
@@ -65,8 +65,8 @@ function makeStore(memoryMode?: string, connected = true) {
   })
 }
 
-function renderControl(opts: { onError?: (m: string, t: string) => void; memoryMode?: string; compact?: boolean; connected?: boolean } = {}) {
-  const store = makeStore(opts.memoryMode, opts.connected ?? true)
+function renderControl(opts: { onError?: (m: string, t: string) => void; memoryMode?: string; compact?: boolean; connected?: boolean; firstSocketPending?: boolean } = {}) {
+  const store = makeStore(opts.memoryMode, opts.connected ?? true, opts.firstSocketPending)
   // Mirrors the real hosts: the title prop follows the store. `slot` is a
   // prop so a test can re-target the same instance like the main header does.
   // `compact` (the pane header's typography) is the default here; the main
@@ -966,6 +966,17 @@ describe('SessionTitleControl offline rename gate', () => {
     expect(api.renameSlot).not.toHaveBeenCalled()
   })
 
+  it('while the first socket opens, keeps the name, refuses, and says what the top bar says (#53269)', () => {
+    renderControl({ connected: false, firstSocketPending: true })
+    const trigger = screen.getByRole('button', { name: RENAME })
+    expect(trigger.getAttribute('aria-disabled')).toBe('true')
+    expect(trigger.getAttribute('title')).toBe(i18nT('app.gateway_connecting'))
+    act(() => { fireEvent.click(screen.getByText(TITLE)) })
+    expect(screen.queryByDisplayValue(TITLE)).toBeNull()
+    expect(screen.getByTestId('session-title-offline').textContent).toBe(i18nT('app.gateway_connecting'))
+    expect(api.renameSlot).not.toHaveBeenCalled()
+  })
+
   it('dims the trigger and names the reason while offline', () => {
     renderControl({ connected: false })
     const trigger = screen.getByRole('button', { name: `${RENAME} disabled — gateway offline` })
@@ -1089,5 +1100,23 @@ describe('SessionTitleControl offline rename gate', () => {
     renderControl({ connected: false })
     act(() => { fireEvent.click(screen.getByText(TITLE)) })
     expect(screen.getByTestId('session-title-offline').className).not.toContain('basis-full')
+  })
+})
+
+
+describe('SessionTitleControl content direction', () => {
+  it('isolates the title and auto-directs rename without directing the control row', () => {
+    const { store } = renderControl()
+    const title = 'שלום (API 42)'
+    act(() => { store.dispatch(sseSlotTitle({ key: SLOT, title })) })
+    const label = screen.getByText(title)
+    expect(label.closest('bdi')?.getAttribute('dir')).toBe('auto')
+    expect(label.closest('[role="button"]')?.hasAttribute('dir')).toBe(false)
+    const input = openEditorFor(title)
+    expect(input.getAttribute('dir')).toBe('auto')
+    expect(input.style.unicodeBidi).toBe('isolate')
+    expect(input.value).toBe(title)
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(api.renameSlot).not.toHaveBeenCalled()
   })
 })

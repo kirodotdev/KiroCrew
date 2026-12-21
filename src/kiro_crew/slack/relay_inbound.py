@@ -23,6 +23,7 @@ Slack client, or an update restart holds new work).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Optional
@@ -208,7 +209,7 @@ async def init_relay_mode(orch: GatewayOrchestrator, seen: SeenCache) -> None:
     from kiro_crew.slack import events
     from kiro_crew.slack.events_queue import _CHANNEL, _drain_slack_queue
     from kiro_crew.slack.shared_access import install as install_shared_access
-    from kiro_crew.slack.web_api import async_web_client
+    from kiro_crew.slack.web_api import async_web_client, system_proxy_off_loop
 
     if not orch._slack_enabled:
         return
@@ -217,7 +218,7 @@ async def init_relay_mode(orch: GatewayOrchestrator, seen: SeenCache) -> None:
     # As init_socket_mode does: slack.shared_access checks each listed id with this
     # client (users.info), and code channels probe the install with it. In relay
     # mode it calls the relay's answer door (install_relay_route), on no Slack token.
-    web_client = async_web_client(orch._bot_token)
+    web_client = async_web_client(orch._bot_token, proxy=await system_proxy_off_loop())
     install_shared_access(web_client)
     events._wire_slack_code_capability_probe(orch, web_client)
     orch._slack_relay_door = SlackRelayDoor(orch, seen)
@@ -285,7 +286,9 @@ def connect_relay_door(orch: GatewayOrchestrator, permitted: bool) -> bool:
         orch._slack_relay_door = None
         return False
     register_service_handler(SLACK_SOURCE, door)
-    print("👻 Kiro Crew gateway takes Slack events from the Kiro relay")
+    # Best-effort: a closed terminal must not end the boot that opened the door.
+    with contextlib.suppress(Exception):
+        print("👻 Kiro Crew gateway takes Slack events from the Kiro relay")
     return True
 
 

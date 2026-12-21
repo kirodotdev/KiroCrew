@@ -86,7 +86,7 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatSidebar from '../pages/ChatSidebar'
-import { RESUME_ALL_BENIGN_SKIPS, RESUME_ALL_CONFIRM_ABOVE, RESUME_ALL_MAX_RUNNING, RESUME_ALL_NAMES_CLASS, RESUME_ALL_RESULT_MS, interruptedIdleSlots, resumeAllResultText, resumeAllSkipText, resumeAllSkips } from '../pages/chat-sidebar/resumeAll'
+import { RESUME_ALL_BENIGN_SKIPS, RESUME_ALL_CONFIRM_ABOVE, RESUME_ALL_MAX_RUNNING, RESUME_ALL_NAMES_CLASS, RESUME_ALL_RESULT_MS, interruptedIdleSlots, resumeAllProblemText, resumeAllProblems, resumeAllResultText, resumeAllSkipText, resumeAllSkips } from '../pages/chat-sidebar/resumeAll'
 import type { ResumeAllBenignSkipCode } from '../pages/chat-sidebar/resumeAll'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { RESUME_ALL_DISMISSED_KEY } from '../lib/resumeAllDismissed'
@@ -193,6 +193,18 @@ describe('resumeAllSkips', () => {
     const texts = [...RESUME_ALL_BENIGN_SKIPS].map(code => resumeAllSkipText(code as ResumeAllBenignSkipCode))
     expect(texts.filter(t => !/^Not resumed\. [^.]+\.$/.test(t))).toEqual([])
     expect(texts.filter(t => t.slice('Not resumed. '.length).includes('Resume'))).toEqual([])
+  })
+})
+
+describe('resumeAllProblems', () => {
+  it('says a session with nothing to continue from needs a message, not a Resume press', () => {
+    const problems = resumeAllProblems({
+      ok: true, total: 1, resumed: [], failed: [], skipped: [{ slot: 'a', code: 'slot_empty' }],
+    })
+    expect(problems).toEqual([{ slot: 'a', reason: 'empty' }])
+    expect(resumeAllProblemText(problems, () => 'Audit')).toBe(
+      'Audit: It has no message to continue from. Open the session and send a message.',
+    )
   })
 })
 

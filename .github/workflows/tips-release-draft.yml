@@ -1,0 +1,293 @@
+name: Tips Release Draft
+
+# When a stable release is tagged, draft the tip-bank changes its notes call for and
+# open a pull request for people to review. scripts/tips_from_release.py owns the
+# rules (its docstring): ADD a draft tip for each new feature, UPDATE tips the release
+# renamed or moved, RETIRE tips for removed features. A model (Bedrock, the role
+# ship-report.yml already uses) only reads the CHANGELOG section and writes the draft;
+# every draft then has to pass the checks CI runs on the banks (test_tips_freshness.py,
+# test_tips_curated.py, test_tips_exploratory.py, test_tips_contextual.py).
+#
+# Nothing here merges anything. The pull request goes through the normal review: the
+# repository's CODEOWNERS (kirocrew-pr-review) are requested by the branch rules, and
+# this job never enables auto-merge.
+#
+# DEGRADATION: with no SHIP_REPORT_BEDROCK_ROLE_ARN secret, or a role whose trust
+# policy does not name this workflow, the job still runs the rule-based updates and
+# retirements and lists the notes that would have needed a draft.
+#
+# A push made with the job's token starts no CI, and GitHub Actions may not open pull
+# requests in this repository (shard-pin-refresh.yml and test-durations.yml say why), so
+# on that refusal the job files, or comments on, one issue with the compare link. A
+# person opens the pull request, which starts its CI.
+#
+# RUNNER: a standard hosted runner. The job only reads files, calls one model and runs
+# the tips tests.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release to draft tips for, X.Y.Z. Empty: the version of the tag."
+        required: false
+        type: string
+      replace:
+        description: "Replace the draft branch if it already exists (it may hold reviewer edits)."
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write # OIDC for the Bedrock role
+
+concurrency:
+  # One group per release, so queuing a second version never replaces the first one's run.
+  group: tips-release-draft-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    name: Draft tips for the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      HAS_BEDROCK: ${{ secrets.SHIP_REPORT_BEDROCK_ROLE_ARN != '' && 'true' || '' }}
+    steps:
+      # persist-credentials retained: "Push the branch and open the pull request" runs git push
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Install rate-limit-aware gh
+        uses: ./.github/actions/gh-rate-limit
+
+      - name: Resolve the release
+        id: release
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          if [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
+          elif [ "$EVENT" = "push" ]; then
+            version="${REF_NAME#v}"
+          else
+            echo "::error::workflow_dispatch needs a version"
+            exit 1
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::'$version' is not a stable X.Y.Z version"
+            exit 1
+          fi
+          # The release's own notes: the tag carries the section its release PR wrote.
+          if git cat-file -e "refs/tags/v$version:CHANGELOG.md" 2>/dev/null; then
+            git show "refs/tags/v$version:CHANGELOG.md" > "$RUNNER_TEMP/CHANGELOG.md"
+          else
+            cp CHANGELOG.md "$RUNNER_TEMP/CHANGELOG.md"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+
+      # The script imports kiro_crew (the changelog parser, the tips loaders, the config
+      # schema) and the checks run the CLI parser.
+      - name: Install Kiro Crew
+        run: uv pip install --system -e . --group dev
+
+      - name: Configure AWS credentials
+        id: creds
+        if: env.HAS_BEDROCK
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.SHIP_REPORT_BEDROCK_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Draft the changes
+        id: draft
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          TIPS_DRAFT_MODEL_IDS: ${{ vars.SHIP_REPORT_BEDROCK_MODEL_ID || 'global.anthropic.claude-opus-5-5 global.anthropic.claude-sonnet-5-5' }}
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.creds.outcome }}" != "success" ]; then
+            echo "::notice::No Bedrock credentials; only the rule-based updates and retirements will run."
+          fi
+          python scripts/tips_from_release.py run --version "$VERSION" \
+            --changelog "$RUNNER_TEMP/CHANGELOG.md" --out "$RUNNER_TEMP/tips"
+          cat "$RUNNER_TEMP/tips/report.md" >> "$GITHUB_STEP_SUMMARY"
+          if git diff --quiet; then
+            echo "changed=" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The pseudo-locale is generated from the English catalog; a changed or removed
+      # card tip row has to be carried into it.
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: steps.draft.outputs.changed
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Regenerate the pseudo-locale
+        if: steps.draft.outputs.changed
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- website/src/i18n/locales; then
+            exit 0
+          fi
+          npm --prefix website ci --ignore-scripts
+          npm --prefix website run i18n:pseudo
+
+      # A red result does not stop the pull request; it is recorded in the description.
+      - name: Run the tips tests
+        id: tests
+        if: steps.draft.outputs.changed
+        continue-on-error: true
+        run: |
+          echo "::remove-matcher owner=python::"
+          python -m pytest test/test_tips_freshness.py test/test_tips_release_draft.py \
+            test/test_tips_curated.py test/test_tips_exploratory.py test/test_tips_contextual.py \
+            -q -p no:cacheprovider -n 2
+
+      - name: Push the branch and open the pull request
+        if: steps.draft.outputs.changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          TESTS: ${{ steps.tests.outcome }}
+          REPLACE: ${{ inputs.replace }}
+        run: |
+          set -euo pipefail
+          BRANCH="bot/tips-release-$VERSION"
+          TITLE="feat(tips): draft tip-bank changes for $VERSION"
+          body="$RUNNER_TEMP/body.md"
+          {
+            cat <<'EOF'
+          ## Problem / Motivation
+
+          **Goal:** Keep the tip banks in step with each release: a tip for what is new, a fix for what was renamed or moved, no tip for what was removed.
+
+          Tips are written by hand today, and a release leaves some of them pointing at things that changed.
+
+          ## Why it matters
+
+          A tip that names a control that is gone, or never mentions a feature people now have, costs the trust the tip bank depends on.
+
+          ## Not a goal
+
+          - Merging without review. People review and merge this.
+          - Changing how tips are loaded, shown or ranked.
+
+          ## What changed (motivation → approach → change)
+
+          EOF
+            cat "$RUNNER_TEMP/tips/report.md"
+            echo
+            echo "## Backwards compatibility"
+            echo
+            echo "Compatible: only the bank files, and for a retired card tip its catalog rows and retired-id entry, change; no loader, route or schema changes."
+            echo
+            echo "Removes nothing: a retired tip is listed above with the evidence; its readers are checked by the job (a tip named by a test is left for a person)."
+            echo
+            echo "## Tests"
+            echo
+            if [ "$TESTS" = "success" ]; then
+              echo "The tips tests (freshness, release draft, curated, exploratory, contextual) passed on this branch in the drafting job."
+            else
+              echo "The tips tests FAILED in the drafting job ($TESTS). Read the run before merging: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            fi
+            cat <<'EOF'
+
+          ## Real-machine verification
+
+          N/A -- the diff changes tip text and catalog rows; no code path changes.
+
+          ## Screenshots / video
+
+          <!-- no-visual-delta -->
+          **Why no screenshot:** the change is the words of tips and the rows that translate them; no layout, component or style changes.
+
+          ## Related Issues
+
+          Part of #55635
+          EOF
+          } > "$body"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -- src/kiro_crew/data/tips_curated.json src/kiro_crew/data/tips_exploratory.json \
+            src/kiro_crew/data/tips_context.json src/kiro_crew/tips.py website/src/i18n/locales \
+            website/src/utils/curatedTips.ts
+          git commit -q -m "$TITLE" -m "Drafted from the $VERSION release notes by scripts/tips_from_release.py."
+          # An ordinary run pushes without force, so a branch that appeared in the meantime is
+          # never overwritten. A replacement is pinned to the tip it saw.
+          observed="$(git ls-remote --heads origin "$BRANCH" | cut -f1)"
+          if [ -n "$observed" ] && [ "$REPLACE" != "true" ]; then
+            echo "::notice::$BRANCH already exists and may hold reviewer edits, so it is not overwritten. Run again with replace=true to replace it."
+            exit 0
+          fi
+          if [ -n "$observed" ]; then
+            git push --force-with-lease="refs/heads/$BRANCH:$observed" origin "$BRANCH"
+          else
+            git push origin "$BRANCH"
+          fi
+          if gh pr view "$BRANCH" --json state --jq .state 2>/dev/null | grep -q OPEN; then
+            # The description keeps its frozen sections and any reviewer text; the new report
+            # and test verdict go in a comment, so nothing stale sits beside the new diff.
+            {
+              echo "The draft branch was replaced by a new run. Report for this head:"
+              echo
+              sed -n '/^## What changed/,/^## Backwards compatibility/p' "$body" | sed '$d'
+              echo "Tips tests in the drafting job: $TESTS"
+            } > "$RUNNER_TEMP/refresh-note.md"
+            gh pr comment "$BRANCH" --body-file "$RUNNER_TEMP/refresh-note.md"
+            echo "::notice::The open pull request for $BRANCH is updated; close and reopen it to test the new head."
+            exit 0
+          fi
+          rc=0
+          out="$(gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file "$body" 2>&1)" || rc=$?
+          printf '%s\n' "$out"
+          if [ "$rc" -eq 0 ]; then
+            exit 0
+          fi
+          case "$out" in
+            *"not permitted to create or approve pull requests"*) ;;
+            *) exit "$rc" ;;
+          esac
+          compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"
+          note="$RUNNER_TEMP/note.md"
+          {
+            echo "The tip drafts for $VERSION are on \`$BRANCH\`, and GitHub Actions may not open pull requests here. Open it: $compare"
+            echo
+            echo "The description below follows the pull request template; use it as is."
+            echo
+            cat "$body"
+            echo
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$note"
+          ISSUE="Tip drafts for $VERSION need a person to open their pull request"
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$ISSUE\"" \
+            --json number,title --jq "map(select(.title == \"$ISSUE\")) | .[0].number // empty")"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$note"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE" --body-file "$note"
+          fi
+          echo "::notice::$BRANCH is pushed; open it here: $compare"

@@ -39,3 +39,18 @@ Moved verbatim from the computer-use `SKILL.md` core ("Which driver runs").
   desktop display was used and why. Start apps there with `computer_launch_app`
   rather than starting a display server of your own, and do not retry a refusal
   that says so.
+- **A Linux computer with no desktop session (the private desktop)**: on a gateway
+  that runs with no screen attached, such as one reached over SSH or run as a
+  service, the owner can start a private desktop in Settings > Computer Use. Only
+  the owner turns it on or off; you never start it, and you never start a display
+  server of your own in its place. While it is off, every call through the
+  built-in driver answers that no screen is attached: tell the user once that they
+  can start it in Settings > Computer Use (or install the programs it needs
+  first), and do not retry. While it is on, every call drives apps on the private
+  desktop and on no other display. Open apps there with `computer_launch_app`:
+  they are placed in the four quarters of its screen, at most 12 at once, and a
+  Flatpak or Snap app is refused, so open one installed from the system's own
+  packages. Its apps run outside your sandbox, nobody watches its screen, and each
+  start gives them an empty home folder, so an app keeps no settings between
+  starts. When it stops, every app on it closes: call `computer_list_apps` before
+  you assume a window is still there.

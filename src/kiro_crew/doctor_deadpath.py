@@ -12,8 +12,10 @@ stats every absolute ``command`` path, absolute path-like arg, and absolute
 path-like env value. A missing env file under the live data home that the
 server has not written yet is not reported (see :func:`_not_yet_written`).
 Values that only LOOK like paths are screened out first — separator-joined
-lists, the operands of flags that take an opaque identifier (see :data:`_IDENTIFIER_FLAGS`), and every arg of the WSL launcher, whose paths
-live inside a Linux distro (see :func:`_runs_in_wsl`) — because a false
+lists, the operands of flags that take an opaque identifier (see :data:`_IDENTIFIER_FLAGS`), every arg of the WSL launcher, whose paths
+live inside a Linux distro (see :func:`_runs_in_wsl`), and the args a
+``docker run`` or ``podman run`` hands its container, whose paths live inside
+it (see :func:`_container_side_args`) — because a false
 "dead path" on a healthy install turns the whole check red and teaches
 operators to ignore it:
 
@@ -358,6 +360,13 @@ def _is_identifier_operand(args: list, i: int) -> bool:
     return isinstance(prev, str) and prev in _IDENTIFIER_FLAGS
 
 
+def _launcher(command: object) -> str:
+    """*command*'s program name as the launcher rules read it: ``...\\Docker.EXE`` is ``docker``."""
+    if not isinstance(command, str):
+        return ""
+    return ntpath.basename(command).casefold().removesuffix(".exe")
+
+
 def _runs_in_wsl(command: object) -> bool:
     """Whether *command* is the WSL launcher (``wsl``, ``wsl.EXE``, ``...\\wsl.exe``).
 
@@ -370,9 +379,68 @@ def _runs_in_wsl(command: object) -> bool:
     and are still checked. ``ntpath.basename`` splits on both separators, so the
     test reads the same on every platform.
     """
-    if not isinstance(command, str):
-        return False
-    return ntpath.basename(command).casefold().removesuffix(".exe") == "wsl"
+    return _launcher(command) == "wsl"
+
+
+#: Container launchers whose ``run`` hands the args after the image to the container.
+_CONTAINER_LAUNCHERS: frozenset[str] = frozenset({"docker", "podman"})
+
+#: ``run`` options MCP launch lines use, by whether the next arg is their value.
+_CONTAINER_RUN_SWITCHES: frozenset[str] = frozenset(
+    "-i -t -d --interactive --tty --detach --rm --init --privileged --read-only".split()
+)
+_CONTAINER_RUN_VALUE_OPTIONS: frozenset[str] = frozenset(
+    "-e --env --env-file -v --volume --mount -w --workdir -u --user -p --publish"
+    " --name --network --entrypoint --platform".split()
+)
+#: Of those, the ones whose value is a path inside the container, as a lone ``-v /data`` is.
+_CONTAINER_PATH_OPTIONS: frozenset[str] = frozenset({"-w", "--workdir", "--entrypoint"})
+
+
+def _run_option_width(arg: str) -> int:
+    """How many args the ``run`` option *arg* spans; 0 when the tables do not name it."""
+    if arg in _CONTAINER_RUN_VALUE_OPTIONS:
+        return 2
+    if arg.startswith("--"):
+        return 1 if arg in _CONTAINER_RUN_SWITCHES or "=" in arg else 0
+    # A short switch alone (-i) or in a cluster (-it).
+    return 1 if len(arg) > 1 and all(f"-{c}" in _CONTAINER_RUN_SWITCHES for c in arg[1:]) else 0
+
+
+def _container_side_args(command: object, args: list) -> set[int]:
+    """Indices of the args *command* hands a container, whose paths are never this host's.
+
+    ``docker run [OPTIONS] IMAGE [COMMAND] [ARG...]`` (``podman run`` and
+    ``container run`` alike) hands the container the args after the image
+    (``mcp/filesystem /projects``) and the values of the options that name a
+    path inside it (``-w /app``, ``--entrypoint``, a lone ``-v /data``); the
+    other options' values (``--env-file``) are this host's and are still checked.
+    The image is placed only when every option before it is in the literal
+    tables above or is one ``--name=value`` arg: any other option, a non-string
+    arg, an empty image, ``sudo docker``, ``exec`` and other runtimes leave every
+    arg checked, so a misread option never passes a host path off as the container's.
+    """
+    if _launcher(command) not in _CONTAINER_LAUNCHERS or not all(isinstance(a, str) for a in args):
+        return set()
+    if args[:1] == ["run"]:
+        i = 1
+    elif args[:2] == ["container", "run"]:
+        i = 2
+    else:
+        i = len(args)
+    container_side: set[int] = set()
+    while i < len(args):
+        arg = args[i]
+        if not arg.startswith("-"):
+            return container_side.union(range(i + 1, len(args))) if arg else set()
+        width = _run_option_width(arg)
+        if not width or i + width > len(args):
+            return set()
+        lone_volume = arg in ("-v", "--volume") and ":" not in args[i + 1]
+        if arg in _CONTAINER_PATH_OPTIONS or lone_volume:
+            container_side.add(i + 1)
+        i += width
+    return set()
 
 
 def _is_dead_candidate(where: str, path: str) -> bool:
@@ -386,12 +454,13 @@ def _is_dead_candidate(where: str, path: str) -> bool:
     return not (where.startswith("env[") and _not_yet_written(path))
 
 
-def _server_path_candidates(server: str, entry: dict) -> list[tuple[str, str, str]]:
+def _server_path_candidates(entry: dict) -> list[tuple[str, str, str]]:
     """``(where, path, shown)`` for every value of one ``mcpServers`` entry the walk would probe.
 
     The shape screens live here, so every consumer of the walk agrees on what
     counts as a path: an absolute ``command``, an absolute single-path arg that
-    is not an identifier operand (never under the WSL launcher), an absolute
+    is not an identifier operand (never under the WSL launcher, nor one a
+    container ``run`` hands its container), an absolute
     single-path env value. ``shown`` is the value as a report may print it: an
     env value under a credential-shaped key is redacted at RECORD CREATION, not
     at print time, so every consumer (section prints, the issues summary doctor
@@ -405,9 +474,11 @@ def _server_path_candidates(server: str, entry: dict) -> list[tuple[str, str, st
 
     args = entry.get("args")
     if isinstance(args, list) and not _runs_in_wsl(command):
+        container_side = _container_side_args(command, args)
         for i, arg in enumerate(args):
             if (
                 isinstance(arg, str)
+                and i not in container_side
                 and not _is_identifier_operand(args, i)
                 and _looks_like_single_absolute_path(arg)
             ):
@@ -427,7 +498,7 @@ def _walk_server_paths(server: str, entry: dict) -> list[DeadPath]:
     """Collect dead absolute paths from one ``mcpServers`` entry."""
     return [
         DeadPath(spec="", server=server, where=where, path=shown)
-        for where, path, shown in _server_path_candidates(server, entry)
+        for where, path, shown in _server_path_candidates(entry)
         if _is_dead_candidate(where, path)
     ]
 
@@ -449,7 +520,7 @@ def server_path_rows(data: dict) -> set[tuple[str, str, str]]:
         (str(server), where, path)
         for server, entry in servers.items()
         if isinstance(entry, dict)
-        for where, path, _shown in _server_path_candidates(str(server), entry)
+        for where, path, _shown in _server_path_candidates(entry)
     }
 
 

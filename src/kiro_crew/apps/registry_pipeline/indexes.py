@@ -30,7 +30,6 @@ from kiro_crew.apps.registry_pipeline.caches import (
 from kiro_crew.apps.registry_pipeline.checkout import (
     _CLONE_TIMEOUT,
     _HOOKS_NEUTRALIZER_ARGV,
-    _communicate_with_timeout,
     _git_fetch_branch,
     _local_checkout,
     _mkdtemp_settled,
@@ -58,6 +57,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _same_git_target,
     _strip_git_target_userinfo,
 )
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.sources import (
     _TRUST_OWNER,
     _context_clone_sandbox_mode,
@@ -396,7 +396,7 @@ async def _fetch_external_registry_index(
                 clone_path,
                 fetch_log,
                 credential_target=credential_target,
-                clone_env=minimal_env(),
+                clone_env=minimal_env(GIT_LFS_SKIP_SMUDGE="1"),
                 sandbox_mode=await asyncio.to_thread(_context_clone_sandbox_mode, git_url),
                 gh_path=gh_path,
                 index_originated=False,
@@ -488,8 +488,10 @@ async def _fetch_external_registry_index(
                 _sel_outcome("failed")
                 return await _retry_with_gh(text, _classify_registry_fetch_failure(text))
             # LOCAL checkout under the normal env so the index tree materialises.
+            # Git LFS downloads nothing: the listing reads only JSON.
+            env = minimal_env(GIT_LFS_SKIP_SMUDGE="1")
             co_code, _co_out = await _local_checkout(
-                git_bin, git_url, branch, Path(tmp_root), mode, minimal_env(), True
+                git_bin, git_url, branch, Path(tmp_root), mode, env, True
             )
             if co_code != 0:
                 _sel_outcome("failed")

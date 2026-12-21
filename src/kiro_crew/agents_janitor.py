@@ -14,9 +14,12 @@ when they are old enough that no in-flight operation could still own them:
 * orphaned atomic-write temps ``<base>.json.<digits>.tmp`` (foreign writers) and
   ``tmp<alnum>.tmp`` (this project's own ``mkstemp`` residue) — swept at 24h;
 * aged backups ``*.bak-<digits>`` and ``*.json.bak.<digits>`` — OPT-IN
-  (``sweep_backups=True``) and swept at a much longer 14-day window. Kiro Crew
-  authors no backups in this directory, so every backup a sweep would remove
-  belongs to a foreign writer whose retention policy is not ours to decide; and
+  (``sweep_backups=True``) and swept at a much longer 14-day window. The only
+  backups Kiro Crew writes here are the Agent templates tab's recovery copies
+  (``<name>.json.bak.<epoch>``, stamped at the delete, so the window counts from
+  it, or from the template's last edit when the stamp was refused); every other
+  backup a sweep would remove belongs to a foreign writer whose retention policy
+  is not ours to decide; and
   a backup exists precisely to outlive its write, so the millisecond "garbage by
   construction" argument that justifies 24h for a temp does not apply. The
   wired-in callers therefore leave backups alone unless
@@ -246,14 +249,15 @@ def sweep_agents_dir(
     :param now: reference time (epoch seconds) for age computation; defaults to
         :func:`time.time`. Exposed for deterministic tests.
     :param sweep_backups: when false (the default), only temps are swept and
-        recognized backups are left entirely alone. Kiro Crew authors no
-        ``*.bak-<digits>`` / ``*.json.bak.<digits>`` files in this directory, so
-        every backup a sweep would remove belongs to a foreign writer whose
-        retention policy is not ours to decide; the default therefore reaps only
+        recognized backups are left entirely alone. Apart from the Agent
+        templates tab's recovery copies (``<name>.json.bak.<epoch>``, dated by
+        the delete unless its stamp was refused), every ``*.bak-<digits>`` /
+        ``*.json.bak.<digits>`` file a sweep would remove belongs to a foreign
+        writer whose retention policy is not ours to decide; the default therefore reaps only
         the atomic-write temps, which carry the bulk of the growth at near-zero
         risk. The wired-in callers pass ``agent.sweep_agents_backups`` (also off
-        by default), so an operator must opt in twice-over before a foreign
-        backup is ever touched.
+        by default), so an operator must opt in twice-over before a backup is
+        ever touched.
     :param dry_run: when true, identify eligible files and populate
         ``removed`` / ``freed_bytes`` / ``removed_names`` exactly as a real
         sweep would, but never unlink anything. Lets a read-only caller (e.g.
@@ -283,7 +287,8 @@ def sweep_agents_dir(
             # any foreign file with an unrecognized name.
             continue
         if kind == "backup" and not sweep_backups:
-            # Backups belong to foreign writers here — skip unless opted in.
+            # Backups are opt-in: all but a deleted template's recovery copy
+            # belong to foreign writers here.
             continue
 
         try:

@@ -24,6 +24,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew.dashboard import server as srv
+from kiro_crew.instances.registry import InstanceDisabledError
 from kiro_crew.platform_compat import unlink_link_or_junction
 from kiro_crew.testing import wait
 from kiro_crew.testing.clock import ManualClock
@@ -555,7 +556,7 @@ class TestReviveIntendedInstances:
             "ok": SimpleNamespace(state=srv.TunnelState.CONNECTED, error=""),
         }
 
-        async def _connect(inst_id: str) -> Any:
+        async def _connect(inst_id: str, **_kwargs: Any) -> Any:
             outcome = results[inst_id]
             if isinstance(outcome, Exception):
                 raise outcome
@@ -579,6 +580,100 @@ class TestReviveIntendedInstances:
             "Startup auto-reconnect of degraded did not connect (error): auth required",
             "Auto-reconnected instance ok",
         ]
+
+    @staticmethod
+    def _intended(*ids: str) -> MagicMock:
+        rows = [
+            SimpleNamespace(id=i, was_connected=True, disabled=False, cloud_stopped=False)
+            for i in ids
+        ]
+        return MagicMock(list=MagicMock(return_value=rows))
+
+    @pytest.mark.asyncio
+    async def test_a_transient_failure_is_retried_after_every_other_host(self, caplog) -> None:
+        manager = MagicMock(
+            connect=AsyncMock(
+                side_effect=[
+                    SimpleNamespace(
+                        state=srv.TunnelState.ERROR, error="Permission denied (publickey)."
+                    ),
+                    SimpleNamespace(state=srv.TunnelState.CONNECTED, error=""),
+                    SimpleNamespace(state=srv.TunnelState.CONNECTED, error=""),
+                ]
+            )
+        )
+
+        with caplog.at_level(logging.INFO, logger=srv.logger.name):
+            await srv._revive_intended_instances(
+                self._intended("flaky", "ok"), manager, max_attempts=3, backoff_max_secs=0.0
+            )
+
+        assert [c.args[0] for c in manager.connect.await_args_list] == ["flaky", "ok", "flaky"]
+        assert all(c.kwargs == {"only_if_intended": True} for c in manager.connect.await_args_list)
+        assert [r.getMessage() for r in caplog.records if r.name == srv.logger.name] == [
+            "Auto-reconnecting 2 instance(s) on startup",
+            "Startup auto-reconnect of flaky did not connect (error): "
+            "Permission denied (publickey).",
+            "Auto-reconnected instance ok",
+            "Retrying startup auto-reconnect of 1 instance(s) in 0s (attempt 2 of 3)",
+            "Auto-reconnected instance flaky",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_failure_that_never_clears_stops_after_the_budget(self, caplog) -> None:
+        manager = MagicMock(
+            connect=AsyncMock(
+                return_value=SimpleNamespace(state=srv.TunnelState.ERROR, error="refused")
+            )
+        )
+
+        with caplog.at_level(logging.INFO, logger=srv.logger.name):
+            await srv._revive_intended_instances(
+                self._intended("down"), manager, max_attempts=3, backoff_max_secs=0.0
+            )
+
+        assert manager.connect.await_count == 3
+        logged = [r.getMessage() for r in caplog.records if r.name == srv.logger.name]
+        assert logged[-1] == "Startup auto-reconnect gave up after 3 attempts on: down"
+
+    @pytest.mark.parametrize(
+        "outcome",
+        [
+            InstanceDisabledError("crew 'parent', which 'child' rides, is disabled"),
+            KeyError("no instance with id 'child'"),
+            SimpleNamespace(state=srv.TunnelState.DISCONNECTED, error=""),
+        ],
+        ids=["disabled", "removed", "disconnected"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_crew_turned_off_since_the_revive_began_is_not_tried_again(
+        self, outcome: object
+    ) -> None:
+        manager = MagicMock(connect=AsyncMock(side_effect=[outcome]))
+
+        await srv._revive_intended_instances(
+            self._intended("child"), manager, max_attempts=8, backoff_max_secs=0.0
+        )
+
+        manager.connect.assert_awaited_once_with("child", only_if_intended=True)
+
+    @pytest.mark.asyncio
+    async def test_a_shutdown_during_the_backoff_stops_the_retries(self) -> None:
+        from kiro_crew import shutdown_event
+
+        async def _fail_then_stop(*_args: Any, **_kwargs: Any) -> Any:
+            shutdown_event.set()
+            return SimpleNamespace(state=srv.TunnelState.ERROR, error="refused")
+
+        manager = MagicMock(connect=AsyncMock(side_effect=_fail_then_stop))
+        try:
+            await srv._revive_intended_instances(
+                self._intended("down"), manager, max_attempts=8, backoff_max_secs=0.0
+            )
+        finally:
+            shutdown_event.clear()
+
+        manager.connect.assert_awaited_once()
 
 
 # ── _register_connections_warm_lifecycle ────────────────────────────────
@@ -653,15 +748,9 @@ class TestConnectionsWarmLifecycle:
             assert kick in source
             # The kick must run strictly AFTER the listener binds: an on_startup hook (or
             # any pre-bind call) puts the scavenge's deferred import in front of the bind,
-            # which no-new-work-on-gateway-boot-path forbids. The serving step differs per
-            # entrypoint: start_dashboard listens on its pre-reserved socket via SockSite
-            # ("await site.start()"); start_api_server binds via _start_site.
-            serving = (
-                "_start_site(site, port)"
-                if "_start_site(site, port)" in source
-                else "await site.start()"
-            )
-            assert source.index(serving) < source.index(kick)
+            # which no-new-work-on-gateway-boot-path forbids. Both entrypoints serve their
+            # pre-reserved socket via SockSite ("await site.start()").
+            assert source.index("await site.start()") < source.index(kick)
 
 
 # ── _register_prevent_sleep_shutdown ────────────────────────────────────
@@ -814,16 +903,26 @@ async def _start_api(tmp_path: Path, monkeypatch, **kwargs: Any) -> Any:
     """Start the headless API server WITHOUT binding a real listener.
 
     ``data_home``, ``state.config_dir`` and ``loader.config_dir`` point into ``tmp_path``.
-    Only ``_start_site`` is stubbed: AUTOSDE `no-test-side-effects` forbids starting a
-    service even on ``port=0``, and every other path (e.g. ``runner.cleanup()``) still runs.
+    Only the port reservation, the site serving it and the other loopback family's site
+    (unless the caller already replaced it) are stubbed: AUTOSDE `no-test-side-effects`
+    forbids starting a service even on ``port=0``, and every other path (e.g.
+    ``runner.cleanup()``) still runs.
     """
+    import test_dashboard_server_startup_coverage as startup
+
     import kiro_crew.config.loader as _loader
     import kiro_crew.dashboard.state as _st
+    from kiro_crew.dashboard.server_runtime import listener
 
     monkeypatch.setattr(srv, "data_home", lambda: tmp_path)
     monkeypatch.setattr(_st, "config_dir", lambda: tmp_path)
     monkeypatch.setattr(_loader, "config_dir", lambda: tmp_path)
-    monkeypatch.setattr(srv, "_start_site", AsyncMock())
+    monkeypatch.setattr(
+        srv, "_reserve_dashboard_port", AsyncMock(return_value=startup._fake_reserved_socket())
+    )
+    monkeypatch.setattr(srv.web, "SockSite", startup._FakeSockSite)
+    if srv._start_secondary_loopback_site is listener._start_secondary_loopback_site:
+        monkeypatch.setattr(srv, "_start_secondary_loopback_site", AsyncMock(return_value=None))
 
     return await srv.start_api_server(
         sessions=MagicMock(count=0),
@@ -839,6 +938,34 @@ async def _start_api(tmp_path: Path, monkeypatch, **kwargs: Any) -> Any:
 
 
 class TestStartApiServerResidualPaths:
+    @pytest.mark.asyncio
+    async def test_the_headless_gateway_serves_the_port_it_reserved(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The headless gateway binds through the same reservation as start_dashboard.
+
+        On Windows that reservation holds the port exclusively, so another process cannot
+        bind 127.0.0.1 on it beside a widened bind and answer loopback clients.
+        """
+        import test_dashboard_server_startup_coverage as startup
+
+        served: list[Any] = []
+
+        class _Recorded(startup._FakeSockSite):
+            def __init__(self, runner: Any, sock: Any) -> None:
+                super().__init__(runner, sock)
+                served.append(sock)
+
+        monkeypatch.setattr(startup, "_FakeSockSite", _Recorded)
+        runner, _state_obj = await _start_api(tmp_path, monkeypatch)
+        try:
+            reserve = srv._reserve_dashboard_port
+            assert isinstance(reserve, AsyncMock)
+            reserve.assert_awaited_once_with(srv.bind_address_for(True), 0)
+            assert served == [reserve.return_value]
+        finally:
+            await runner.cleanup()
+
     @pytest.mark.asyncio
     async def test_secret_persistence_failure_tears_the_listener_down(
         self, tmp_path, monkeypatch

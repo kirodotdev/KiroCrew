@@ -204,7 +204,7 @@ describe('IMessagePanel handle validator', () => {
     ]) {
       fireEvent.change(handleInput(), { target: { value: bad } })
       fireEvent.keyDown(handleInput(), { key: 'Enter' })
-      expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toBeInTheDocument()
+      await waitFor(() => expect(handleInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
     }
     // Nothing was accepted: the seeded handle is still the only tag.
     expect(screen.getAllByText(/^\+15550000001$/)).toHaveLength(1)
@@ -216,7 +216,8 @@ describe('IMessagePanel handle validator', () => {
 
     fireEvent.change(handleInput(), { target: { value: `${'a'.repeat(250)}@example.com` } })
     fireEvent.keyDown(handleInput(), { key: 'Enter' })
-    expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toBeInTheDocument()
+    await waitFor(() => expect(handleInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
 

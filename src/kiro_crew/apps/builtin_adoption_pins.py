@@ -112,6 +112,12 @@ _LEGACY_LOG_ENTRY_TYPE_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}/[a-z][a-z0-9_-]{0
 _LEGACY_LOG_ENTRY_TYPES_MAX = 4
 #: The optional keys of a shipped row that carry no limit and are written by hand.
 _LEGACY_ROW_KEYS = frozenset({LEGACY_SLOT_KEY_PREFIXES_KEY, LEGACY_LOG_ENTRY_TYPES_KEY})
+#: The optional key of a shipped row that carries what the store's trust card shows for
+#: the pinned commit: ``official_catalog.pin_disclosure`` of its ``app.json``, written by
+#: ``adoption_pin.py compute`` and checked by ``verify``. A store row takes a newer pin
+#: only from a row that has it, so the card lists what the install approves.
+DISCLOSURE_KEY = "disclosure"
+_DISCLOSURE_KEYS = frozenset({"permissions", "agentTools"})
 #: An agent-template placeholder, as ``bridges_agents`` matches one.
 PLACEHOLDER_RE = re.compile(r"\{[A-Z][A-Z0-9_]*\}")
 #: ``agent_template_values.HOST_PLACEHOLDERS``, restated because this module loads while
@@ -163,6 +169,9 @@ class AdoptionPin:
     legacy_slot_key_prefixes: tuple[str, ...] = ()
     #: The row's :data:`LEGACY_LOG_ENTRY_TYPES_KEY`; ``()`` when the row has none.
     legacy_log_entry_types: tuple[str, ...] = ()
+    #: The row's :data:`DISCLOSURE_KEY` object as canonical JSON text; ``""`` when the
+    #: row has none (an app that discloses nothing has ``"{}"``).
+    disclosure: str = ""
 
     @property
     def owner_repo(self) -> tuple[str, str]:
@@ -203,6 +212,11 @@ def _row_error(row: Any, *, harness: bool = False) -> str:
         if error:
             return error
         keys.discard(DELETED_COPY_KEY)
+    if DISCLOSURE_KEY in keys:
+        error = disclosure_error(row[DISCLOSURE_KEY])
+        if error:
+            return f"{DISCLOSURE_KEY}: {error}"
+        keys.discard(DISCLOSURE_KEY)
     legacy_keys = keys & _LEGACY_ROW_KEYS
     keys -= legacy_keys
     if keys != _ROW_KEYS:
@@ -251,6 +265,21 @@ def _row_error(row: Any, *, harness: bool = False) -> str:
     if not isinstance(level, int) or isinstance(level, bool) or level < 1:
         return "minAppSdkLevel is not an integer of at least 1"
     return legacy_nav_error(row["legacyNav"])
+
+
+def disclosure_error(value: Any) -> str:
+    """Why *value* is not a :data:`DISCLOSURE_KEY` object, or ``""``.
+
+    Only the shape: the content is what ``official_catalog.pin_disclosure`` printed for
+    the pinned ``app.json``, and ``adoption_pin.py verify`` re-derives it from the tree.
+    """
+    if not isinstance(value, dict):
+        return "is not an object"
+    if not set(value) <= _DISCLOSURE_KEYS:
+        return f"keys {sorted(set(value) - _DISCLOSURE_KEYS)} are unknown"
+    if not all(isinstance(part, dict) for part in value.values()):
+        return "a part is not an object"
+    return ""
 
 
 def legacy_nav_error(nav: Any) -> str:
@@ -553,6 +582,9 @@ def parse_adoption_pins(document: Any, *, harness: bool = False) -> PinTable:
             ),
             legacy_slot_key_prefixes=tuple(row.get(LEGACY_SLOT_KEY_PREFIXES_KEY) or ()),
             legacy_log_entry_types=tuple(row.get(LEGACY_LOG_ENTRY_TYPES_KEY) or ()),
+            disclosure=(
+                json.dumps(row[DISCLOSURE_KEY], sort_keys=True) if DISCLOSURE_KEY in row else ""
+            ),
         )
     for name in sorted(duplicated):
         logger.error("adoption pins: %r is pinned more than once; every row dropped", name)

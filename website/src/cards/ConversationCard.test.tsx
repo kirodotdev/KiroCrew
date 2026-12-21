@@ -350,6 +350,28 @@ describe('shared change card layout', () => {
     expect(screen.getByText(L('reason_label', { name: 'Kiro Crew' }))).toBeInTheDocument()
   })
 
+  // A re-read of a roster that never loaded clears `error` while it runs (the
+  // failed read re-reads every 30s): the notice and its text hold through it.
+  it('keeps the crewmate list notice up while the failed list re-reads', async () => {
+    let hang = false
+    let reads = 0
+    server.use(http.get('*/v1/crew/owner/bots', async () => {
+      reads += 1
+      if (hang) await new Promise<never>(() => {})
+      return HttpResponse.json({ error: 'roster down' }, { status: 500 })
+    }))
+    pending = [card({ reason: 'You asked for shorter replies.' })]
+    renderCards()
+    const notice = await screen.findByTestId('change-card-roster-error', {}, ROSTER_CHAIN)
+    const text = notice.textContent
+    hang = true
+    const before = reads
+    void qc.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+    await waitFor(() => expect(reads).toBe(before + 1))
+    expect(qc.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.getByTestId('change-card-roster-error').textContent).toBe(text)
+  })
+
   it('keeps the product name for a card the main assistant proposed, and while the roster is unknown', async () => {
     server.use(http.get('*/v1/crew/owner/bots', () => HttpResponse.json({ members: [
       { name: 'scout', slug: 'scout', slot_key: 'member-scout', running: false, display_name: 'Scout' },
@@ -778,6 +800,66 @@ describe('change card', () => {
           expect(staged?.text).toContain(line)
         }
       }
+    } finally {
+      release?.()
+    }
+  })
+
+  it('keeps a failed status read\'s notice and its report while the read re-reads', async () => {
+    let fail = true
+    let release: (() => void) | undefined
+    server.use(http.get('/api/connections/status', async () => {
+      if (fail) return HttpResponse.json({ detail: 'status feed down' }, { status: 503 })
+      await new Promise<void>(resolve => { release = resolve })
+      return HttpResponse.json({ schema_version: 1, connections: [] })
+    }))
+    pending = [connectFailed('mint_no_sign_in_request')]
+    renderCards()
+    try {
+      await waitFor(() => expect(screen.getByTestId('change-card-error').textContent).toContain(RECORDED), { timeout: CARD_THEN_STATUS_MS })
+      // The next read hangs, as the 30 s re-read of a failed read does while it runs.
+      fail = false
+      act(() => { void qc.refetchQueries({ queryKey: ROW_KEY }) })
+      await waitFor(() => expect(release).toBeDefined())
+      await act(async () => {})
+      expect(qc.getQueryState(ROW_KEY)?.status).toBe('pending')
+      expect(screen.getByTestId('change-card-error').textContent).toContain(RECORDED)
+      reduxStore.dispatch({ type: 'chat/stageToMainComposer', payload: null })
+      fireEvent.click(within(screen.getByTestId('change-card-error')).getByRole('button', { name: ASK }))
+      expect(reduxStore.getState().chat.mainComposerAppend?.text).toContain('HTTP 503')
+    } finally {
+      release?.()
+    }
+  })
+
+  it('holds Connect on a card shown again while its failed status read re-reads', async () => {
+    let fail = true
+    let release: (() => void) | undefined
+    server.use(http.get('/api/connections/status', async () => {
+      if (fail) return HttpResponse.json({ detail: 'status feed down' }, { status: 503 })
+      await new Promise<void>(resolve => { release = resolve })
+      return HttpResponse.json({ schema_version: 1, connections: [gmail({})] })
+    }))
+    pending = [card({
+      kind: 'connection.connect',
+      params: { slug: 'gmail' },
+      plan: { apply: [{ method: 'POST', path: '/api/connections/mint', body: { slug: 'gmail' } }], undo: null },
+    })]
+    const first = renderCards()
+    try {
+      await waitFor(() => expect(qc.getQueryState(ROW_KEY)?.status).toBe('error'), { timeout: CARD_THEN_STATUS_MS })
+      const client = qc
+      first.unmount()
+      // Shown again, the card's read re-reads at once and hangs: it never saw the error.
+      fail = false
+      renderCards(undefined, {}, client)
+      await waitFor(() => expect(release).toBeDefined())
+      await act(async () => {})
+      expect(qc.getQueryState(ROW_KEY)?.status).toBe('pending')
+      expect(qc.getQueryState(ROW_KEY)?.errorUpdateCount).toBeGreaterThan(0)
+      expect((screen.getByTestId('change-card-apply') as HTMLButtonElement).disabled).toBe(true)
+      release?.()
+      await waitFor(() => expect((screen.getByTestId('change-card-apply') as HTMLButtonElement).disabled).toBe(false), { timeout: CARD_THEN_STATUS_MS })
     } finally {
       release?.()
     }
@@ -1312,6 +1394,12 @@ describe('one-shot schedule', () => {
     expect(apply.textContent).toBe(L('primary_schedule_once'))
     expect(screen.getByTestId('change-card-due').textContent).toMatch(/2 minutes/)
     expect(screen.queryByTestId('change-card-expires')).toBeNull()
+  })
+
+  it('rounds the due line to the nearest unit from an hour up', async () => {
+    pending = [once({ next_run_at: Math.floor(NOW / 1000) + 2 * 86_400 + 23 * 3600 })]
+    renderCards()
+    expect((await screen.findByTestId('change-card-due')).textContent).toMatch(/in 3 days/)
   })
 
   it('takes the button away the moment the run time passes, says so aloud, and keeps focus on the card', async () => {

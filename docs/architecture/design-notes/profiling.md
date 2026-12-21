@@ -46,7 +46,9 @@ no file.
 ## Profiling a running gateway (needs py-spy)
 
 With no `--call`, the sampler attaches to another process: `--pid`, or the
-running gateway's PID read from `$KIROCREW_HOME/gateway.lock`.
+running gateway's PID read from `$KIROCREW_HOME/gateway.lock`. Where the lock hides
+that PID (Windows), it comes from the gateway's run record for its port, the record
+`kirocrew stop` reads.
 
 ```bash
 pip install "py-spy>=0.3,<1"

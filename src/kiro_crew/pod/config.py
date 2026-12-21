@@ -13,6 +13,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.config.paths import _default_home
 from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 
@@ -120,9 +121,9 @@ def _env_int(key: str, default: int, high: int = _MAX_PORT) -> int:
     deriving ports no socket can bind. *high* is 65535 for a port and
     :data:`_MAX_BASE_PORT` for the derivation base. Blank reads as unset.
 
-    ``pod-e2e.sh`` evaluates this same predicate, conversion and range to find
-    the live plane, and ``test_pod_e2e_harness_paths`` pins the shared
-    expressions, so a change here is carried there in the same commit.
+    ``pod-e2e.sh``, which ships in Dev Fleet's own repository, evaluates this
+    same predicate, conversion and range to find the live plane, so a change
+    here is carried there as well.
     """
     val = os.environ.get(key)
     if not val:
@@ -212,6 +213,12 @@ def environment_vars(cfg: PodConfig) -> dict[str, str]:
     # only when the plane asked for it, so a default plane is byte-identical.
     if cfg.kiro_bin is not None:
         out["KIROCREW_KIRO_BIN"] = str(cfg.kiro_bin)
+    # The same for the KAS engine a pod's KAS chats run: the gateway reads an engine
+    # root from BUNDLED_KAS_DIR_ENV, so that is the key pinned.
+    if cfg.kas_engine_dir is not None:
+        from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
+
+        out[BUNDLED_KAS_DIR_ENV] = str(cfg.kas_engine_dir)
     return out
 
 
@@ -259,6 +266,14 @@ class PodConfig:
     # call that omits it still works: this knob adds a capability and every
     # plane that does not ask for it must stay byte-identical.
     kiro_bin: Path | None = None
+    # Optional: a KAS engine root a booted pod's gateway runs its KAS chats from,
+    # pinned into the service definition as BUNDLED_KAS_DIR_ENV. Unset by default,
+    # so an ordinary pod runs the pinned engine its gateway installs. This is how
+    # `pod up` hands a pod the packaged fake engine
+    # (`kiro_crew.testing.fake_kas_engine`), since every KAS chat runs Kiro Crew's
+    # own engine and `kiro_bin` does not reach it. Defaulted for the reason
+    # `kiro_bin` is.
+    kas_engine_dir: Path | None = None
 
     @classmethod
     def load(cls) -> "PodConfig":
@@ -290,6 +305,7 @@ class PodConfig:
             repo_hint=_env_path_opt("KIROCREW_POD_REPO"),
             worktrees_root=_env_path_opt("KIROCREW_POD_WORKTREES_ROOT"),
             kiro_bin=_env_path_opt("KIROCREW_POD_KIRO_BIN"),
+            kas_engine_dir=_env_path_opt("KIROCREW_POD_KAS_ENGINE_DIR"),
         )
 
     # derived locations
@@ -300,6 +316,20 @@ class PodConfig:
     def env_file(self, name: str) -> Path:
         """Per-pod env file holding pinned ``CHECKOUT=`` / ``PORT=`` / ``SEED=``."""
         return self.pods_dir / f"{name}.env"
+
+    def make_owner_only_pods_dir(self) -> None:
+        """Create :attr:`pods_dir` and lock it to its owner before a pod file lands.
+
+        The env file and the Task Scheduler wrapper and definition in it name what
+        the pod runs and how it approves tools. ``KIROCREW_POD_ENV_DIR`` may point
+        this folder at a volume that grants another account write access; on
+        Windows a new file takes the folder's inherited ACL, so the folder itself is
+        what must carry the owner-only grant (``restrict_dir_to_owner``'s ``(OI)(CI)``
+        entries cover every file created afterwards). Fail-loud: an ``OSError``
+        stops the write rather than publishing a pod file another account can edit.
+        """
+        self.pods_dir.mkdir(parents=True, exist_ok=True)
+        platform_compat.restrict_dir_to_owner(self.pods_dir)
 
     def refusal_file(self, name: str) -> Path:
         """Where a TERMINAL boot refusal is recorded for pod *name*.

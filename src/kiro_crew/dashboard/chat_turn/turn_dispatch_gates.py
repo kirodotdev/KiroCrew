@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
     from kiro_crew.dashboard.chat_turn.turn_context import _detach_appended_context
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
+    from kiro_crew.dashboard.chat_turn.turn_kind_effort import apply_turn_kind_effort
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _prompt_hooks_ran
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _crew_fires_agent_spawn, _fire
@@ -580,6 +581,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             retried=bool(regenerate_hint),
         )
 
+    # The session's effort for this turn's kind: a Bot's thread runs a turn no
+    # person sent at the background role effort. After the fallback restore and
+    # the routing above, either of which can re-apply a stored level.
+    await apply_turn_kind_effort(turn)
+
     if _assembled_line is not None:
         # Every step after build_message is a pure prepend, so the assembled
         # prompt is the sent tail, and the runner re-applies its segments.
@@ -947,7 +953,17 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # gate; only the refusal path awaits (it records the turn as owed).
     from kiro_crew import crew_pause
 
-    if crew_pause.holds_slot(slot):
+    if (
+        turn._agent_started
+        and slot._turn_kas_wake_sid
+        and (crew_pause.holds_slot(slot) or crew_pause.resume_in_flight(slot.key))
+    ):
+        # A Bot's job wake while the Bot is paused or its Resume runs: the engine
+        # already runs it, so its stream opens only to cancel it, as a Stop pressed
+        # while it was prepared does. Nothing continues it; the job's record stays.
+        logger.info("Cancelling the job wake for %s: its Bot is paused", session_key)
+        turn._agent_cancel_owed = True
+    elif crew_pause.holds_slot(slot):
         logger.info("Aborting dispatch for %s: its conductor mode crew is paused", session_key)
         # Its prompt is already in the transcript: Resume all must continue it,
         # whatever the pause's own Stop of this session answered.
@@ -1156,9 +1172,15 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # The Crew API's ``chat.turn.started``, for the turn ``chat.turn.completed``
     # will end: queued in order, written off the loop, no suspension point. Imported
     # here: this function runs on ``chat_runner``'s globals.
-    from kiro_crew.dashboard import crew_api_chat_list_events
+    from kiro_crew.dashboard import crew_api_chat_list_events, crew_api_chat_stream
 
+    # The live turn stream's record first, so a reader told of the start finds it.
+    crew_api_chat_stream.open_turn(turn.state, slot, _crew_log_turn_no, _turn_start_mid or "")
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
+    # And the chat's own stream's ``turn.started``, when a caller opened it.
+    from kiro_crew.dashboard import crew_api_chat_events
+
+    crew_api_chat_events.turn_started(turn.state, slot, _crew_log_turn_no)
     # The turn's first model call, opened only once the turn is AUTHORIZED and
     # immediately before the stream. Written any earlier, every refused
     # dispatch would leave a step/started for a model call that never ran and

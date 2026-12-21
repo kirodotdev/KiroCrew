@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         MAX_HOLD_SECS,
         PERSISTED_SUBAGENT_REPLAY_KEEP,
         PERSISTED_SUBAGENT_REPLAY_MAX_AGE_SECS,
+        TOOL_CALLS_FILE,
         DashboardState,
         PanelRecords,
         QueuedReadUnavailable,
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
         _wait_secs,
         agent_dir_for_display,
         classify_persisted_ending,
+        grep_line_indexes,
         internal_memory_scope,
         is_sensitive_path,
         logger,
@@ -46,6 +48,7 @@ if TYPE_CHECKING:
         read_panel_records,
         read_state,
         read_tombstone,
+        read_tool_calls,
         redact_credentials,
         redact_exfiltration_urls,
         slot_owner_snapshot,
@@ -89,6 +92,35 @@ def _worktree_field(path: object, base: object) -> dict[str, object]:
     return {"worktree": {"path": _redact(path[:4096]), "base": _redact(base[:64])}}
 
 
+def _tool_calls_field(rows: object) -> dict[str, object]:
+    """``{"tool_calls": [...]}`` for a run with finished calls, else ``{}``.
+
+    The rows ``subagent_manager.card_tool_results`` keeps and records; their text is
+    redacted at the response, as the run's thinking is.
+    """
+    if not isinstance(rows, list) or not rows:
+        return {}
+    texts = ("tool", "input", "output")
+    return {
+        "tool_calls": [
+            {k: _redact(v) if k in texts and isinstance(v, str) else v for k, v in row.items()}
+            for row in rows
+            if isinstance(row, dict)
+        ]
+    }
+
+
+def _disk_tool_calls_field(run_dir: Path) -> dict[str, object]:
+    """:func:`_tool_calls_field` of the record in *run_dir*, its read and redaction in one.
+
+    Blocking: the status read calls it off the loop. A record on a sensitive path is
+    not read, as the run's ``result.txt`` is not.
+    """
+    if is_sensitive_path(str(run_dir / TOOL_CALLS_FILE)):
+        return {}
+    return _tool_calls_field(read_tool_calls(run_dir))
+
+
 def _redact(text: str) -> str:
     """Two-pass redaction for LLM-derived content on external surfaces."""
     text, _ = redact_exfiltration_urls(text)
@@ -103,8 +135,10 @@ def _spawn_result_view(text: str, offset: int, limit: int, grep: str) -> tuple[s
     caps returned lines (0 = to end, hard-capped at ``_SPAWN_STATUS_MAX_LINES``).
     When *grep* is set, lines are filtered by a case-insensitive regex first, then
     offset/limit apply to the matches. Returns ``(view_text, meta)``; on a bad
-    regex ``meta['grep_error']`` is set and *view_text* is empty. Pure CPU — run
-    via ``asyncio.to_thread`` so a pathological regex never stalls the loop.
+    regex ``meta['grep_error']`` is set and *view_text* is empty, and the same holds
+    for a match that outlasts ``grep_lines.GREP_TIMEOUT_SECS``. The match runs in a
+    killable child (:func:`grep_line_indexes`): a thread would hold the GIL for the
+    whole of a catastrophic backtrack and stall the loop with it.
     """
     lines = text.splitlines()
     total = len(lines)
@@ -113,7 +147,10 @@ def _spawn_result_view(text: str, offset: int, limit: int, grep: str) -> tuple[s
             pat = re.compile(grep[:_SPAWN_STATUS_MAX_GREP_LEN], re.IGNORECASE)
         except re.error as exc:
             return "", {"grep_error": f"invalid grep regex: {exc}"}
-        lines = [ln for ln in lines if pat.search(ln)]
+        hits, grep_error = grep_line_indexes(pat.pattern, lines)
+        if grep_error:
+            return "", {"grep_error": grep_error}
+        lines = [lines[i] for i in hits]
     meta: dict = {"total_lines": total}
     if grep:
         meta["matched_lines"] = len(lines)
@@ -131,7 +168,8 @@ async def _apply_result_view(request: web.Request, text: str) -> tuple[str, dict
 
     Returns ``(text, {})`` unchanged when no paging/filter params are present, so
     the default ``spawn_status`` contract (full transcript) is preserved. Only a
-    paged/filtered request pays the split+regex cost, offloaded to a thread.
+    paged/filtered request pays the split+regex cost, offloaded to a thread that
+    waits on the grep child rather than matching itself.
     """
 
     def _q_int(name: str) -> int:
@@ -221,6 +259,7 @@ async def api_spawn_status(request: web.Request) -> web.Response:
                 if view_meta:
                     disk_data["result_meta"] = view_meta
                 disk_data["result"] = _redact(view) if view else "_No result._"
+                disk_data.update(await asyncio.to_thread(_disk_tool_calls_field, agent_dir))
                 # One classifier, shared with the panel list. Reading the
                 # tombstone here as well let the same folder answer "completed"
                 # in a list and "Orphaned: delivered" when opened, and flattened
@@ -271,7 +310,7 @@ async def api_spawn_status(request: web.Request) -> web.Response:
                 status=400,
             )
         await wait_done(info, wait)
-    data = {"id": info.id, "task": _redact(info.task), "done": info.done}  # type: dict[str, object]
+    data: dict[str, object] = {"id": info.id, "task": _redact(info.task), "done": info.done}
     # Read in the same step as ``done``, before this handler awaits anything.
     seen_under = _parent_turn_holding(request, state, info) if info.done else None
     data["started"] = info.started
@@ -361,6 +400,11 @@ async def api_spawn_status(request: web.Request) -> web.Response:
         # separate `spawn list` or a log grep.
         if _awaiting_spawn_approval(info):
             data["awaiting_approval"] = True
+    # Present only once a call finished; outside the result view, as ``thinking`` is.
+    # Redacted off the loop: a blocking CLI run polls this read every two seconds.
+    kept = getattr(info, "tool_calls", None)
+    if isinstance(kept, list) and kept:
+        data.update(await asyncio.to_thread(_tool_calls_field, list(kept)))
     if (
         seen_under is not None
         and seen_under == getattr(info, "_spawned_under", None)

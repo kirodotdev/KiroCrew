@@ -29,7 +29,10 @@ from kiro_crew.dashboard.chat_folders import (
     chat_folder_subtree_ids,
     live_slot_names_in_folders,
 )
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
     _redact_text,
     _resolve_session_title,
@@ -316,6 +319,9 @@ async def _chat_folder_session_names(state: Any, folder_id: str) -> set[str]:
 
 
 async def api_artifacts_list(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifacts_list")
+    if denied is not None:
+        return denied
     tag = request.query.get("tag") or None
     kind = request.query.get("kind") or None
     # Bounded: q feeds a substring scan over every artifact's full content —
@@ -427,6 +433,9 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
 
 # ── Item: detail and asset ────────────────────────────────────────────────────
 async def api_artifact_detail(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_detail")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         store = get_default_store()
@@ -497,7 +506,13 @@ async def api_artifact_detail(request: web.Request) -> web.Response:
                     error=str(exc),
                     extra={"slug": slug, "via": "detail_read"},
                 )
-    return _json_response(_serialize(art, include_content=True, state=state))
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
+    # The session title reads dashboard ``state``, so it stays on the loop.
+    if state is not None:
+        title = _resolve_session_title(state, payload.get("session_key") or "")
+        if title:
+            payload["session_title"] = _redact_text(title)
+    return _json_response(payload)
 
 
 async def api_artifact_asset(request: web.Request) -> web.Response:
@@ -514,6 +529,9 @@ async def api_artifact_asset(request: web.Request) -> web.Response:
     (an asset fetch is a sub-resource load of a detail view already counted).
     404 when the slug does not resolve or is not an image artifact.
     """
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_asset")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         store = get_default_store()
@@ -550,6 +568,9 @@ async def api_artifact_docx(request: web.Request) -> web.Response:
     Built from the text the detail route shows (the same redaction), live or the
     numbered version. The redaction and the build run off the event loop.
     """
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_docx")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     version = None
     if "version" in request.query:
@@ -599,6 +620,9 @@ async def api_artifact_docx(request: web.Request) -> web.Response:
 
 # ── Versions ─────────────────────────────────────────────────────────────────
 async def api_artifact_versions(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_versions")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         # Off the loop although it only reads: it takes the store's lock, and a
@@ -612,6 +636,9 @@ async def api_artifact_versions(request: web.Request) -> web.Response:
 
 
 async def api_artifact_version_detail(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_version_detail")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     version_str = request.match_info.get("version", "")
     try:
@@ -630,7 +657,7 @@ async def api_artifact_version_detail(request: web.Request) -> web.Response:
     except (ArtifactError, OSError) as exc:
         logger.warning("artifact version read failed for %s: %s", slug, exc)
         return _err(str(exc), status=500)
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 # ── Lifecycle events ─────────────────────────────────────────────────────────
@@ -644,6 +671,9 @@ async def api_artifact_events(request: web.Request) -> web.Response:
     a real artifact (the fallback synthesizes ``created`` / ``edited`` from
     ``created_at`` / ``updated_at``).
     """
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_events")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         art = await _run_off_loop(lambda: get_default_store().get(slug))

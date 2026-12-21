@@ -32,6 +32,7 @@ from kiro_crew.skills import SkillsLoader
 
 RULE = "GLOBAL-STEERING-RULE-3b7e"
 FOLDER_RULE = "FOLDER-STEERING-RULE-9d1c"
+CLOUD_RULE = "CLOUD-STEERING-RULE-6e4f"
 
 
 @pytest.fixture(autouse=True)
@@ -392,6 +393,43 @@ async def test_a_file_crew_does_not_write_cannot_be_switched(home, monkeypatch):
     status, data = await _call(state, "PUT", {"path": path, "off": True})
     assert (status, data["code"]) == (409, "not_switchable")
     assert store.steering_off_for("dashboard:main") == frozenset()
+
+
+def _cloud_document(home: Path, monkeypatch) -> str:
+    """Plant one steering document in Kiro cloud's replica; its Steering tab path."""
+    from kiro_crew.dashboard.handlers.steering_cloud import list_cloud_steering_blocking
+
+    monkeypatch.delenv("KIRO_HOME", raising=False)
+    replica = home / ".kiro" / "cloud-cache" / "resolved" / "config"
+    doc = replica / "user" / "steering" / "cloud.md"
+    doc.parent.mkdir(parents=True)
+    doc.write_text(f"# Cloud\n{CLOUD_RULE}\n", encoding="utf-8")
+    (replica / "state.json").write_text('{"layers": []}', encoding="utf-8")
+    (row,), _ = list_cloud_steering_blocking(10)
+    return row["path"]
+
+
+@pytest.mark.asyncio
+async def test_a_kiro_cloud_document_is_not_in_a_chats_list_and_cannot_be_switched(
+    claude_chat, home, monkeypatch
+):
+    """The Steering tab lists the documents Kiro cloud syncs; a chat's list never does."""
+    path = _cloud_document(home, monkeypatch)
+
+    status, data = await _call(claude_chat, "GET")
+    assert status == 200 and [r["name"] for r in data["files"]] == ["global.md"]
+    status, data = await _call(claude_chat, "PUT", {"path": path, "off": True})
+    assert (status, data["code"]) == (409, "not_switchable")
+    assert store.steering_off_for("dashboard:main") == frozenset()
+
+
+def test_crew_never_loads_a_kiro_cloud_document_into_a_prompt(home, monkeypatch):
+    """KAS loads the replica's steering itself; Crew's own load carries none of it."""
+    _cloud_document(home, monkeypatch)
+
+    msg, _ = _builder(home).build_message("hello", True, "main", provider_type=PROVIDER_CLAUDE_CODE)
+
+    assert RULE in msg and CLOUD_RULE not in msg
 
 
 def _record(member_id: str | None, kind: str, name: str) -> SimpleNamespace:

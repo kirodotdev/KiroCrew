@@ -37,6 +37,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from kiro_crew import platform_compat
 from kiro_crew._sqlite_compat import resolve_sqlite3
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.memory_index.contract import (
@@ -353,7 +354,7 @@ def _build_generation(
     if root is not None:
         name = f"gen-{uuid.uuid4().hex}"
         path = root / name
-        path.mkdir(mode=0o700)
+        platform_compat.make_owner_only_dir(path, parents=False, exist_ok=False)
     gen = _Generation(path, space)
     try:
         for count, doc in enumerate(source, 1):
@@ -520,7 +521,7 @@ class LocalIndex:
             name = ""
         if not name:
             name = f"gen-{uuid.uuid4().hex}"
-            (self._root / name).mkdir(mode=0o700)
+            platform_compat.make_owner_only_dir(self._root / name, parents=False, exist_ok=False)
             self._point_at(name)
         try:
             return _Generation(self._root / name, self._space)
@@ -529,7 +530,7 @@ class LocalIndex:
                 "memory index generation %s is unreadable; starting empty", name, exc_info=True
             )
             fresh = f"gen-{uuid.uuid4().hex}"
-            (self._root / fresh).mkdir(mode=0o700)
+            platform_compat.make_owner_only_dir(self._root / fresh, parents=False, exist_ok=False)
             self._point_at(fresh)
             return _Generation(self._root / fresh, self._space)
 

@@ -70,7 +70,7 @@ export type McpCwdUse = 'uses_cwd' | 'not_used'
 export type McpManagedServer = {
   name: string
   stub: boolean            // effective: can_stub AND in_allowlist
-  can_stub: boolean       // the gateway's effective stubbing eligibility (stdio, not denylisted, not asking roots, not session-labelled); the reason fields below name which. A property of the server, not a choice
+  can_stub: boolean       // the gateway's effective stubbing eligibility (stdio, not denylisted, not asking roots, not session-labelled, not kept per chat by the edition); the reason fields below name which. A property of the server, not a choice
   in_allowlist: boolean    // present in config mcp_gateway.stub_servers
   entry_poolable: boolean  // some agent entry sets poolable:true — RETIRED, informational only
   agents: string[]         // agent configs that declare this server
@@ -91,6 +91,10 @@ export type McpManagedServer = {
   // The server opts into the chat's session label, which a shared backend cannot
   // carry, so it never shares. Optional: an older gateway does not send it.
   session_label?: boolean
+  // The edition keeps this server in each chat (it signs in with something only a
+  // chat's own copy can reach), so it never shares. Optional: an older gateway
+  // does not send it.
+  edition_per_chat?: boolean
   // True when stubbing this server cannot produce a SHARED backend anyway: the
   // rewriter leaves an env-declaring entry unwrapped rather than spawn a pooled
   // backend without a declared key. Optional for the same reason as

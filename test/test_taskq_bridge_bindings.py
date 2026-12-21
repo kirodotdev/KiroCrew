@@ -157,6 +157,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "taskq_refill_window": ("function", "d7d19b2d4314", "taskq_bridge_window"),
     "taskq_refill_window_async": ("coroutine", "d7d19b2d4314", "taskq_bridge_window"),
     "taskq_reopen_if_due": ("function", "a6632a57e602", "taskq_bridge"),
+    "taskq_reopen_if_wal_deleted": ("coroutine", "b60c5fea256e", "taskq_bridge"),
     "taskq_replay_owed_expiries_async": ("coroutine", "fa6cfecd5574", "taskq_bridge_expiry"),
     "taskq_report_refused_settle": ("staticmethod", "7767105a1bdf", "taskq_bridge"),
     "taskq_required_but_unavailable": ("function", "f21e39ec5ffb", "taskq_bridge"),

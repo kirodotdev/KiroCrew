@@ -219,7 +219,7 @@ class TestKasSpawnIsVettedAgainstTheSpawnPolicy:
         assert _gate(_kas_spawn_event("anything")).action != TOOL_DENY
 
     def test_a_call_with_no_spawn_target_is_not_spawn_vetted(self):
-        """Every other backend's events carry no target, so their gate is unchanged."""
+        """A title alone names no tool, so a call that only reads as a spawn is not one."""
         from kiro_crew.hooks import TOOL_DENY, HookManager
 
         _install(_SPAWN_OFF)

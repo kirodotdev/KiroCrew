@@ -13,9 +13,7 @@
  1 appearance_packs/transfer.py
  4 apps/builtins/auto_improvement/backend/clone_setup.py
  1 apps/builtins/auto_improvement/profiles/github_repo/pr_recipe.py
- 2 apps/builtins/dev_fleet/fleet_state.py
  1 apps/manager_builtins.py
- 2 apps/manifest.py
  1 apps/official_catalog.py
  2 apps/registry_pipeline/caches.py
  1 apps/registry_pipeline/indexes.py
@@ -24,7 +22,6 @@
  2 apps/registry_pipeline/store_art.py
  4 apps/routes_art.py
  3 apps/routes_registry.py
- 2 artifacts_disk.py
  1 auth/company_sign_in.py
  1 browser_harness/frames.py
  1 browser_harness/ops.py
@@ -48,7 +45,6 @@
  1 config/fields.py
  1 config/loader_config.py
  3 config/loader_credentials.py
- 1 connections/mint.py
  2 connections/warm_runtime/spec_body.py
  1 context_assembly/output_contract.py
  1 cron_service/run_residue.py
@@ -59,18 +55,10 @@
  2 dashboard/chat_utils_turn_recovery.py
  1 dashboard/file_api/git_panel.py
  1 dashboard/file_api/grep.py
- 1 dashboard/guide_observe.py
  1 dashboard/handlers/agent_templates.py
- 1 dashboard/handlers/connections.py
- 1 dashboard/handlers/core.py
- 2 dashboard/handlers/discover.py
- 1 dashboard/handlers/remote_dispatch_routes.py
  3 dashboard/handlers/updates_check.py
  2 dashboard/handlers/updates_verdict.py
- 1 dashboard/handlers/usage_spend.py
- 3 dashboard/handlers/webapp_preview.py
  1 dashboard/handlers/worktree.py
- 1 dashboard/handlers_instances_peer.py
  1 dashboard/messaging_api/discord_settings.py
  1 dashboard/messaging_api/proactive_send.py
  1 dashboard/messaging_api/slack_workspace.py
@@ -101,7 +89,6 @@
  1 knowledge/readers.py
  1 mcp_gateway/resolve_once.py
  1 member_essential_context.py
- 1 member_memory_auth.py
  1 memory_kind_routing.py
  2 messaging/driver.py
  4 messaging/link.py
@@ -127,7 +114,6 @@
  1 secrets/migrate.py
  1 service/apparmor.py
  1 session_parts/policy.py
- 3 session_work_dir.py
  2 skill_runtime/authoring.py
  3 skill_runtime/versions.py
  1 skills_review.py
@@ -146,7 +132,6 @@
  5 tool_call_title_shell_parse.py
  1 transcribe_ffmpeg.py
  1 transcribe_local.py
- 1 validation_parts/artifact_schemas.py
  2 voice_reply.py
  1 whatsapp/renderer.py
  5 widget_parse.py

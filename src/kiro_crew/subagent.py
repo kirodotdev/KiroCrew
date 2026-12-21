@@ -178,7 +178,12 @@ from kiro_crew.providers.base import (
     LLMEvent,
 )
 from kiro_crew.resource_status import pressure_level_held, read_memory_pressure_level
-from kiro_crew.sandbox import _agents_slice_cgroup_dir
+from kiro_crew.sandbox import (  # noqa: F401 - the last three read by host_memory
+    _agents_slice_cgroup_dir,
+    _agents_slice_expected_cgroup_dir,
+    _agents_slice_name,
+    _probe_cgroup_scope,
+)
 from kiro_crew.security import (
     redact_and_truncate,
     redact_credentials,
@@ -312,17 +317,27 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _LEGACY_DEFAULT_MAX,
     _MEMORY_PRICE_HOLDERS,
     _MEMORY_STAT_READ_CAP,
+    CGROUP_SCOPE_AGENTS,
+    CGROUP_SCOPE_GATEWAY,
+    CGROUP_SCOPE_OWN,
     MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
     MEMORY_CAUSE_READ_UNANSWERED,
+    _agent_spawns_wrapped,
     _agents_slice_available_gb,
+    _agents_slice_binding,
+    _agents_slice_ceiling_gb,
+    _agents_slice_levels,
     _attributed_count,
     _auto_ceiling,
     _available_memory_gb,
+    _bounds_agents,
     _cgroup_available_gb,
+    _cgroup_level_readings,
     _cgroup_memory_roots,
     _configured_max_subagents,
     _container_cgroup_available_gb,
     _container_cgroup_reading,
+    _gateway_available_memory_gb,
     _host_available_gb,
     _host_mem_term,
     _macos_available_memory_gb,
@@ -330,16 +345,20 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _memory_check_cause,
     _memory_controller_off,
     _proc_subtree_sample,
+    _read_agent_memory_total_gb,
     _read_cgroup_flags,
     _read_cgroup_text,
     _read_int_file,
     _read_reclaimable_file_bytes,
     _settled_runtime_hold_total_gb,
+    _slice_dir_headroom_gb,
     _subtree_cpu_jiffies,
     _working_set,
+    agent_memory_total_gb,
     check_memory_available,
     compute_max_subagents,
     compute_memory_sized_parallel_cap,
+    gateway_cgroup_levels,
     out_of_view_memory_pressure_file,
     out_of_view_memory_stall_us,
     pop_memory_check_cause,
@@ -350,8 +369,10 @@ from kiro_crew.subagent_parts.manager import SubagentManager
 from kiro_crew.subagent_parts.model_choice import (  # noqa: F401
     PINNED_RUNTIME_NOTE,
     _apply_shared_start_model,
+    _dedicated_start_drops_effort,
     _effort_channel,
     _effort_judged_at_session_start,
+    _kind_role_pins,
     _launch_effort_note,
     _names_one_model,
     _pinned_model_shares,
@@ -361,6 +382,7 @@ from kiro_crew.subagent_parts.model_choice import (  # noqa: F401
     _spawn_effective_model,
     _subagent_default_effort,
     _subagent_default_model,
+    _task_kind_pins_model,
     effort_applied_note,
     effort_drop_reason,
     effort_pending_note,
@@ -376,6 +398,7 @@ from kiro_crew.subagent_parts.run_limits import (  # noqa: F401
     _HOST_READ_OFF_LOOP_SECS,
     _LOW_FIDELITY_DENY_REASON,
     _MAX_CONCURRENT,
+    _MAX_CREDITS,
     _MAX_SPAWN_DEPTH,
     _ON_DONE_TIMEOUT,
     _PRESSURE_EPISODE_MAX_GAP_SECS,
@@ -470,6 +493,7 @@ from kiro_crew.subagent_parts.spawn_allowlists import (  # noqa: F401
     visible_agent_names,
 )
 from kiro_crew.subagent_parts.start_pricing import (  # noqa: F401
+    _EFFORT_PIN_REASON,
     _SETTLED_PROJECTION_CEILING_GB,
     _SHARED_START_MIN_GB,
     _SHARED_START_SAVING_GB,
@@ -532,6 +556,7 @@ from kiro_crew.subagent_wait_reasons import (  # noqa: F401 - re-exported: the g
     QUEUED_REASON_MEMORY_PRESSURE,
     QUEUED_WAIT_EXPIRED_TEXT,
 )
+from kiro_crew.unscoped_agents import unscoped_agent_running  # noqa: F401 - read by host_memory
 from kiro_crew.validation import _AGENT_NAME_RE, is_registered_agent_name
 
 # Standalone ClaudeCodeProvider removed (KiroACP-only). Name kept as None so the

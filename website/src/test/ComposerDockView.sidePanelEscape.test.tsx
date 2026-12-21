@@ -46,8 +46,9 @@ vi.mock('../chat-core/composer/Composer', () => ({ useComposerDraftText: () => n
 vi.mock('../composerActions/useComposerActionItems', () => ({ useComposerActionItems: () => [] }))
 vi.mock('../pages/chat/McpLoadingBar', () => ({ default: () => null }))
 vi.mock('../pages/chat/SubagentProgressBar', () => ({ default: () => null }))
+// Background tasks are always on now; the dock has its own tests (ActivityDock.test.tsx).
+vi.mock('../pages/chat/backgroundTasks/ActivityDock', () => ({ default: () => null }))
 vi.mock('../pages/chat/TaskProgressBar', () => ({ default: () => null }))
-vi.mock('../pages/chat/TurnClock', () => ({ default: () => null }))
 vi.mock('../pages/chat/WorkflowProgressBar', () => ({ default: () => null }))
 vi.mock('../pages/chat/KnowledgePicker', () => ({ KnowledgePicker: (p: Captured) => { seen.knowledge = p; return null } }))
 vi.mock('../app-sdk/ChatScrollChrome', async (orig) => ({ ...(await orig<typeof import('../app-sdk/ChatScrollChrome')>()), JumpToBottomButton: () => null }))
@@ -74,7 +75,7 @@ function dockProps(over: Partial<DockProps> = {}): DockProps {
   return {
     activeSlot: 'slot-a', currentSlot: { key: 'slot-a', project: '/p', folder_id: 'f1' } as never, dispatch: vi.fn() as never,
     navigate: vi.fn() as never, messages: [], embedded: false, knowledgeFetch: { results: [], loading: false, error: null } as never,
-    historySuggestions: [], sessionControls: [], composerAbove: null as never, queuedMessages: [] as never,
+    sessionControls: [], composerAbove: null as never, queuedMessages: [] as never,
     agentDropdown: false, modelDropdown: false, projectPickerOpen: false, openSessionControl: null, followUpOptions: [],
     pasteSlice: {} as never, composerChips: {} as never, chatConfig: {} as never, messageQuote: { pendingQuote: null, clearQuote: vi.fn() } as never,
     dropTargetProps: {} as never, followUpPickedRef: { current: new Set() } as never, effectiveAgents: [] as never,

@@ -569,8 +569,8 @@ def process_is_sandbox_tool(pid: int, *, proc_root: Path | None = None) -> bool:
     would let more escape those conditions on doubt.
 
     This answer alone NEVER excludes a pid: the marker is inherited by a TREE, and
-    the chokepoint accepts harness argv by design (``is_kiro_cli``, used by a pod
-    child probe and an unattended fix-authoring agent). So
+    the chokepoint accepts harness argv by design (``is_kiro_cli``, used by an
+    unattended fix-authoring agent). So
     :meth:`RuntimeReconciler._unowned` requires this AND a non-harness argv0.
     """
     return session_pid._env_is_sandbox_tool(pid, proc_root) is True
@@ -1381,8 +1381,8 @@ def _mcp_backend_pids() -> set[int]:
 
     An ABSENT or empty file means nothing is hosted: no broker runs under the
     default stub config, gatewayd unlinks the file on clean shutdown, and it
-    appears only a heartbeat after start. Treating absence as a refusal would
-    leave both directions and the liveness SLI silently inert.
+    appears with the first backend or a heartbeat after start. Treating absence
+    as a refusal would leave both directions and the liveness SLI silently inert.
     """
     path = Path(f"{configured_socket_path()}.backends")
     try:

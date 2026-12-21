@@ -8,6 +8,8 @@ importing this one costs nothing.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 
 def kiro_cli_tested_range_label() -> str:
     """The tested kiro-cli range, in the words the untested-release notice uses."""
@@ -29,24 +31,17 @@ def kiro_cli_untested_version_notice(version: str) -> str:
     return untested_version_issue(ACP_BACKEND_KIRO, version)
 
 
-def kas_relay_engine_version(cli: tuple[int, int, int]) -> tuple[int, int, int] | None:
-    """The KAS engine kiro-cli *cli* unpacked for its relay, ``None`` when unread.
+def kiro_cli_update_step(binary: str, environ: Mapping[str, str]) -> str:
+    """The step that updates the kiro-cli at *binary*, as the chat notices give it.
 
-    Its parsed numbers, not the manifest's own text: that is a file on disk, and a
-    caller that prints it must not hand a terminal what it holds. Blocking (reads
-    kiro-cli's engine extract); never raises.
+    Blocking: reads the binary's real path.
     """
-    from kiro_crew.acp import chat_runtime_sharing
-    from kiro_crew.mcp_hot_reload import parse_kiro_cli_version
+    from kiro_crew.acp.harness.kas_version_floors import kiro_cli_update_step as step
 
-    try:
-        return parse_kiro_cli_version(chat_runtime_sharing.relay_engine_version(cli) or "")
-    except Exception:  # noqa: BLE001 - an unreadable extract is an unknown engine
-        return None
+    return step(binary, environ)
 
 
 __all__ = [
-    "kas_relay_engine_version",
     "kiro_cli_tested_range_label",
     "kiro_cli_untested_version_notice",
 ]

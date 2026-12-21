@@ -1,0 +1,244 @@
+/**
+ * The desktop agent panel's feed: which rows are steps, what each step says,
+ * where the current request starts, which steps were not done, and which steps
+ * in a row read the same and show as one row with a count.
+ */
+import { describe, expect, it } from 'vitest'
+import type { ChatMessage, ToolActivity } from '../../types'
+import { computerToolIn, desktopAgentFeed, isToolErrorOutput, stepFromRow, stepLabel, stepRows, type DesktopAgentStep } from './desktopAgentSteps'
+
+const tool = (title: string, meta: Record<string, unknown> = {}): ChatMessage =>
+  ({ role: 'tool', content: `Tool: ${title}`, cls: 'msg msg-t', meta })
+const user = (content: string): ChatMessage => ({ role: 'user', content, cls: 'msg msg-u' })
+const assistant = (content: string, role = 'assistant'): ChatMessage => ({ role, content, cls: 'msg msg-a' })
+
+describe('computerToolIn', () => {
+  it('reads a bare or a qualified tool name', () => {
+    expect(computerToolIn('computer_click')).toBe('computer_click')
+    expect(computerToolIn('mcp__kirocrew__computer_press_key')).toBe('computer_press_key')
+    expect(computerToolIn('@kirocrew/computer_get_state')).toBe('computer_get_state')
+    expect(computerToolIn('server.computer_scroll')).toBe('computer_scroll')
+    expect(computerToolIn('Running computer_type_text')).toBe('computer_type_text')
+  })
+
+  it('refuses a name glued to another word, or one the gateway does not ship', () => {
+    expect(computerToolIn('mycomputer_click')).toBeNull()
+    expect(computerToolIn('computer_clicks')).toBeNull()
+    expect(computerToolIn('computer_')).toBeNull()
+    expect(computerToolIn('shell')).toBeNull()
+    expect(computerToolIn('')).toBeNull()
+  })
+
+  it('takes the last tool name when a title holds two', () => {
+    expect(computerToolIn('computer_click then computer_scroll')).toBe('computer_scroll')
+    expect(computerToolIn('computer_click then xcomputer_scroll')).toBe('computer_click')
+  })
+})
+
+describe('stepFromRow', () => {
+  it('names the tool, the app and, for a key press, the key', () => {
+    const row = tool('computer_press_key', { tool_name: 'computer_press_key', tool_call_id: 'c1', input: { app: 'Calculator', key: '3' } })
+    expect(stepFromRow(row, 4)).toEqual({ id: 'c1', tool: 'computer_press_key', app: 'Calculator', key: '3', done: false, failed: false })
+  })
+
+  it('trusts meta.tool_name over the title', () => {
+    const row = tool('computer_click', { tool_name: 'computer_scroll', input: '{"app":"Notes"}' })
+    expect(stepFromRow(row, 2)).toEqual({ id: '2', tool: 'computer_scroll', app: 'Notes', key: '', done: false, failed: false })
+  })
+
+  it('is no step when the row names another tool, whatever its title says', () => {
+    expect(stepFromRow(tool('Running: grep computer_click src', { tool_name: 'shell' }), 0)).toBeNull()
+    expect(stepFromRow(tool('Spawn: then computer_click in Notes', { tool_name: 'spawn_run' }), 0)).toBeNull()
+  })
+
+  it('reads the title when the row names no tool', () => {
+    expect(stepFromRow(tool('computer_click', { tool_name: '' }), 1)?.tool).toBe('computer_click')
+    expect(stepFromRow(tool('computer_click', { tool_name: 42 }), 1)?.tool).toBe('computer_click')
+  })
+
+  it('never carries typed text, and keeps a key only on a key press', () => {
+    const row = tool('computer_type_text', { input: { app: 'Notes', text: 'a secret', key: 'x' } })
+    expect(stepFromRow(row, 0)).toEqual({ id: '0', tool: 'computer_type_text', app: 'Notes', key: '', done: false, failed: false })
+  })
+
+  it('is done only once the gateway marked the call returned', () => {
+    expect(stepFromRow(tool('computer_click', { done: true }), 0)?.done).toBe(true)
+    expect(stepFromRow(tool('computer_click', { done: 'yes' }), 0)?.done).toBe(false)
+    expect(stepFromRow(tool('computer_click'), 0)?.done).toBe(false)
+  })
+
+  it('cuts a long app name', () => {
+    const step = stepFromRow(tool('computer_click', { input: { app: 'A'.repeat(80) } }), 0)
+    expect(step?.app).toHaveLength(40)
+    expect(step?.app.endsWith('…')).toBe(true)
+  })
+
+  it('skips the end-turn call, other tools and rows that are not calls', () => {
+    expect(stepFromRow(tool('computer_end_turn'), 0)).toBeNull()
+    expect(stepFromRow(tool('shell'), 0)).toBeNull()
+    expect(stepFromRow({ role: 'tool', content: 'Approved: computer_click', cls: '' }, 0)).toBeNull()
+    expect(stepFromRow(assistant('computer_click'), 0)).toBeNull()
+  })
+})
+
+describe('desktopAgentFeed', () => {
+  it('reads only the request sent last, and its reply', () => {
+    const feed = desktopAgentFeed([
+      user('first'),
+      tool('computer_click', { tool_call_id: 'old', input: { app: 'Mail' } }),
+      assistant('old reply'),
+      user('press 3'),
+      tool('computer_launch_app', { tool_call_id: 'a', input: { app: 'Calculator' } }),
+      tool('computer_press_key', { tool_call_id: 'b', input: { app: 'Calculator', key: '3' } }),
+      tool('computer_end_turn', { tool_call_id: 'c' }),
+      assistant('Pressed 3.'),
+    ])
+    expect(feed.steps.map(s => s.id)).toEqual(['a', 'b'])
+    expect(feed.reply).toBe('Pressed 3.')
+    expect(feed.streaming).toBe(false)
+  })
+
+  it('marks a reply that is still streaming', () => {
+    const feed = desktopAgentFeed([user('hi'), assistant('Work', 'streaming')])
+    expect(feed).toEqual({ steps: [], reply: 'Work', streaming: true, request: '\u0000hi' })
+  })
+
+  it('a reply carries the words the chat shows, with none of its choice or card markup', () => {
+    expect(desktopAgentFeed([user('hi'), assistant('Calculator shows 84. Want me to clear it?\n\n[OPTIONS: Yes | No]')]).reply)
+      .toBe('Calculator shows 84. Want me to clear it?')
+    expect(desktopAgentFeed([user('hi'), assistant('Done. Next? [OPTION: Save | Discard]')]).reply).toBe('Done. Next?')
+    // While it streams, a marker still being written shows no part of itself.
+    expect(desktopAgentFeed([user('hi'), assistant('Pick one\n[OPTIONS: Ye', 'streaming')]).reply).toBe('Pick one')
+  })
+
+  it('a reply that is only a marker offering choices has no words to show', () => {
+    expect(desktopAgentFeed([user('hi'), assistant('[OPTIONS: Yes | No]')]).reply).toBe('')
+  })
+
+  it('is empty before anything was asked', () => {
+    expect(desktopAgentFeed([])).toEqual({ steps: [], reply: '', streaming: false, request: '' })
+  })
+
+  // A steer guides the running request; it starts none, so the request's steps
+  // and the reply after the steer stay one feed.
+  it.each([
+    ['echoed into the turn', { steer: true, steerState: 'injected' }],
+    ['still unconfirmed', { steer: true, optimistic: true, sendId: 'steer-1' }],
+  ])('keeps the request\'s steps past a steer %s', (_how, meta) => {
+    const feed = desktopAgentFeed([
+      user('press 3'),
+      tool('computer_launch_app', { tool_call_id: 'a', input: { app: 'Calculator' } }),
+      { role: 'user', content: 'use the second window', cls: 'msg msg-u', meta },
+      tool('computer_press_key', { tool_call_id: 'b', input: { app: 'Calculator', key: '3' } }),
+      assistant('Pressed 3.'),
+    ])
+    expect(feed.steps.map(s => s.id)).toEqual(['a', 'b'])
+    expect(feed.reply).toBe('Pressed 3.')
+  })
+
+  it('a steer the gateway took as a new turn starts a new request', () => {
+    const feed = desktopAgentFeed([
+      user('press 3'),
+      tool('computer_launch_app', { tool_call_id: 'a', input: { app: 'Calculator' } }),
+      { role: 'user', content: 'now press 4', cls: 'msg msg-u', meta: { sendId: 'steer-1' } },
+      tool('computer_press_key', { tool_call_id: 'b', input: { app: 'Calculator', key: '4' } }),
+    ])
+    expect(feed.steps.map(s => s.id)).toEqual(['b'])
+  })
+})
+
+describe('a step that was not done', () => {
+  const call = (id: string, meta: Record<string, unknown> = {}) => tool('computer_click', { tool_call_id: id, input: { app: 'Notes' }, done: true, ...meta })
+  const permission = (id: string, resolved: string): ChatMessage =>
+    ({ role: 'permission', content: 'Click in Notes', cls: 'msg msg-p', meta: { approval_id: `ap-${id}`, tool_call_id: id, resolved } })
+  const logEntry = (id: string, extra: Partial<ToolActivity>): ToolActivity =>
+    ({ type: 'tool', text: 'computer_click', tool_call_id: id, ts: 0, ...extra })
+  const failed = (messages: ChatMessage[], log: ToolActivity[] = []) =>
+    desktopAgentFeed([user('go'), ...messages], log).steps.map(s => [s.id, s.failed])
+
+  it('reads an error answer, and only one', () => {
+    expect(isToolErrorOutput('Error: Paused by the person.')).toBe(true)
+    expect(isToolErrorOutput('  Error: Stopped by the person.')).toBe(true)
+    expect(isToolErrorOutput('Clicked. Error: none')).toBe(false)
+    expect(isToolErrorOutput('error: lower case is not the wire value')).toBe(false)
+    expect(isToolErrorOutput(undefined)).toBe(false)
+  })
+
+  it('an approval denied, rejected for the session or expired', () => {
+    expect(failed([permission('a', 'rejected'), call('a'), permission('b', 'rejected_once'), call('b'), permission('c', 'expired'), call('c')]))
+      .toEqual([['a', true], ['b', true], ['c', true]])
+  })
+
+  it('an approval allowed, or still waiting, is not a denial', () => {
+    expect(failed([permission('a', 'approved'), call('a'), permission('b', ''), call('b', { done: false })]))
+      .toEqual([['a', false], ['b', false]])
+  })
+
+  it('a refused sibling row, an error answer on the row or in the live log', () => {
+    const rows = [call('a'), { role: 'tool', content: 'Refused: computer_click', cls: 'msg msg-t', meta: { tool_call_id: 'a' } } as ChatMessage, call('b', { output: 'Error: Notes is not running.' }), call('c'), call('d')]
+    const log = [logEntry('c', { output: 'Error: Paused by the person.' }), logEntry('d', { rejected: true })]
+    expect(failed(rows, log)).toEqual([['a', true], ['b', true], ['c', true], ['d', true]])
+  })
+
+  it('an answer that did what it asked keeps the step done', () => {
+    expect(failed([call('a', { output: 'Clicked.' })], [logEntry('a', { output: 'Clicked.' })])).toEqual([['a', false]])
+  })
+
+  it('a denial from an earlier request does not mark this one', () => {
+    const feed = desktopAgentFeed([user('first'), permission('a', 'rejected'), call('a'), user('again'), call('b')])
+    expect(feed.steps.map(s => [s.id, s.failed])).toEqual([['b', false]])
+  })
+})
+
+describe('stepLabel', () => {
+  it('says the verb, the app and the key', () => {
+    expect(stepLabel({ id: '1', tool: 'computer_press_key', app: 'Calculator', key: '3' })).toBe('Press 3 in Calculator')
+    expect(stepLabel({ id: '1', tool: 'computer_launch_app', app: 'Notes', key: '' })).toBe('Open Notes')
+    expect(stepLabel({ id: '1', tool: 'computer_list_apps', app: '', key: '' })).toBe('Look at open apps')
+  })
+
+  it('falls back when the step named no app or key', () => {
+    expect(stepLabel({ id: '1', tool: 'computer_click', app: '', key: '' })).toBe('Click in an app')
+    expect(stepLabel({ id: '1', tool: 'computer_press_key', app: 'Notes', key: '' })).toBe('Press a key in Notes')
+  })
+})
+
+describe('stepRows', () => {
+  const step = (id: string, extra: Partial<DesktopAgentStep> = {}): DesktopAgentStep =>
+    ({ id, tool: 'computer_click', app: 'Notes', key: '', done: true, failed: false, ...extra })
+
+  it('makes steps in a row that read the same one row with their count, keeping the first one\'s id', () => {
+    const rows = stepRows([step('a'), step('b'), step('c')])
+    expect(rows).toEqual([{ ...step('a'), count: 3 }])
+  })
+
+  it('starts a new row on another tool, app, key or mark', () => {
+    const steps = [
+      step('a'),
+      step('b', { tool: 'computer_scroll' }),
+      step('c', { tool: 'computer_scroll', app: 'Safari' }),
+      step('d', { tool: 'computer_press_key', app: 'Safari', key: '3' }),
+      step('e', { tool: 'computer_press_key', app: 'Safari', key: '4' }),
+      step('f', { tool: 'computer_press_key', app: 'Safari', key: '4', failed: true }),
+      step('g', { tool: 'computer_press_key', app: 'Safari', key: '4', failed: true, done: false }),
+    ]
+    expect(stepRows(steps).map(row => [row.id, row.count])).toEqual([['a', 1], ['b', 1], ['c', 1], ['d', 1], ['e', 1], ['f', 1], ['g', 1]])
+  })
+
+  it('folds only steps next to each other', () => {
+    const rows = stepRows([step('a'), step('b'), step('c', { app: 'Safari' }), step('d'), step('e')])
+    expect(rows.map(row => [row.id, row.app, row.count])).toEqual([['a', 'Notes', 2], ['c', 'Safari', 1], ['d', 'Notes', 2]])
+  })
+
+  it('keeps a step still out as its own row until it returns', () => {
+    expect(stepRows([step('a'), step('b'), step('c', { done: false })]).map(row => [row.id, row.count, row.done]))
+      .toEqual([['a', 2, true], ['c', 1, false]])
+  })
+
+  it('is empty for no steps, and leaves the steps it read as they were', () => {
+    expect(stepRows([])).toEqual([])
+    const steps = [step('a'), step('b')]
+    stepRows(steps)
+    expect(steps).toEqual([step('a'), step('b')])
+  })
+})

@@ -434,6 +434,14 @@ def build_preview(
                 f"{risk_key} is set in Settings > Agent Harness > "
                 f"{DASHBOARD_KEYED_ENV_MAPS[risk_key]}, one key at a time",
             )
+        if risk_key == "agent.strands_providers":
+            # Keyed by entry id the same way, and an entry's base URL is where its
+            # vault key is sent, so an agent cannot propose one: a person adds it.
+            raise _fail(
+                "setting_not_editable",
+                f"{risk_key} is set in Settings > Agent Harness > Strands > Your "
+                "providers, one entry at a time",
+            )
         if before == p["value"]:
             raise _fail("no_change", f"'{label}' already has that value")
         out["title"] = f"Change {label}"
@@ -456,6 +464,11 @@ def build_preview(
             {"label": "Message", "after": _display(p["message"])},
         ]
         body = {"name": p["name"], "message": p["message"], "timezone": tz, "at": int(at_ts)}
+        if context.get("fixed_utc"):
+            # The card was read in fixed UTC because the host cannot load UTC,
+            # so the route would refuse the name; with none it takes the epoch
+            # ``at`` as is and stores the default zone.
+            del body["timezone"]
         out["apply"] = [step("POST", "/api/crons", body)]
     elif kind == KIND_SCHEDULE_CREATE:
         out["title"] = f"Create schedule “{p['name']}”"
@@ -945,10 +958,12 @@ def build_preview(
     elif kind == KIND_CONNECTION_CONNECT:
         if not snapshot.get("known"):
             raise _fail("not_found", f"no connection provider '{p['slug']}'")
-        if snapshot.get("granted"):
+        reconnect = bool(snapshot.get("granted") and snapshot.get("needs_auth"))
+        if snapshot.get("granted") and not reconnect:
             raise _fail("no_change", f"'{p['slug']}' is already connected")
-        out["title"] = f"Connect {p['slug']}"
-        out["changes"] = [{"label": "Account", "before": "not connected", "after": "connected"}]
+        out["title"] = f"{'Reconnect' if reconnect else 'Connect'} {p['slug']}"
+        before = "sign-in no longer works" if reconnect else "not connected"
+        out["changes"] = [{"label": "Account", "before": before, "after": "connected"}]
         out["apply"] = [
             step("POST", "/api/connections/mint", {"slug": p["slug"]}),
             step(

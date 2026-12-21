@@ -59,7 +59,7 @@ export function labelTailSplit(label: string): [head: string, tail: string] | nu
 
 /** The tile's name line, ellipsized in the MIDDLE so its tail stays readable.
  *  The test id sits on the element whose text is the whole label. */
-function TileLabel({ label }: { label: string }) {
+export function TileLabel({ label }: { label: string }) {
   const split = labelTailSplit(label)
   if (!split) return <span data-testid="attach-tile-label" className="font-medium truncate">{label}</span>
   return (

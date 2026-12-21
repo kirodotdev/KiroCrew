@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 from external_registry_helpers import _catalog_absent  # noqa: F401
 from external_registry_helpers import _explicit_registry_execution_admission  # noqa: F401
 
@@ -62,7 +63,7 @@ class TestStaleCloneOriginVerification:
 
     @staticmethod
     def _make_fake_exec(captured, origin_url):
-        class _FakeProc:
+        class _FakeProc(CommunicatedProc):
             returncode = 0
 
             def __init__(self, out=b""):
@@ -395,7 +396,7 @@ class TestOriginMismatchDeleteOrder:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _FailProc:
+        class _FailProc(CommunicatedProc):
             returncode = 128  # simulate git clone failure
 
             async def communicate(self):
@@ -461,7 +462,7 @@ class TestOriginMismatchDeleteOrder:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -601,7 +602,7 @@ class TestOriginMismatchDeleteOrder:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _HangingProc:
+        class _HangingProc(CommunicatedProc):
             returncode = None
             pid = 99999
 
@@ -833,7 +834,7 @@ class TestOriginMismatchDeleteOrder:
             async def communicate(self):
                 return (stale_url.encode() + b"\n", None)
 
-        class _CloneProc:
+        class _CloneProc(CommunicatedProc):
             """Simulates a running clone process that gets cancelled."""
 
             pid = 99999
@@ -965,7 +966,7 @@ class TestUnreadableOriginAbort:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -1029,7 +1030,7 @@ class TestOriginMismatchLogsBeforeMoveAside:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):

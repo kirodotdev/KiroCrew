@@ -87,6 +87,14 @@ _GITLAB_MERGE_STATE_MAP = {
     "policies_denied": "blocked",
     "security_policy_violations": "blocked",
     "merge_request_blocked": "blocked",
+    # Further documented reasons an open MR cannot merge. An unmapped value reads as
+    # "unknown" (still computing), which re-reads the MR and shows no banner.
+    "commits_status": "blocked",
+    "merge_time": "blocked",
+    "locked_paths": "blocked",
+    "locked_lfs_files": "blocked",
+    "title_regex": "blocked",
+    "security_policy_pipeline_check": "blocked",
     "draft_status": "draft",
 }
 
@@ -484,7 +492,11 @@ async def _fetch_gitlab_issue(ref: SourceRef) -> dict[str, Any]:
         runner._run_json(
             "glab",
             "api",
-            f"{issue_api}/notes?per_page={projection._SECONDARY_PAGE_SIZE}",
+            # GitLab lists notes newest first (`sort` defaults to desc). Ask for that
+            # order explicitly so the page holds the newest notes, then turn it around
+            # below: the panel renders comments oldest first, as the other providers send them.
+            f"{issue_api}/notes?order_by=created_at&sort=desc"
+            f"&per_page={projection._SECONDARY_PAGE_SIZE}",
             max_output_bytes=runner._DISCUSSION_OUTPUT_BYTES,
             host=ref.host,
         ),
@@ -505,6 +517,7 @@ async def _fetch_gitlab_issue(ref: SourceRef) -> dict[str, Any]:
     note_rows = projection._as_list(projection._or_empty(notes_raw))
     if len(note_rows) >= projection._SECONDARY_PAGE_SIZE:
         projection._mark_partial(partial_sections, "comments")
+    note_rows.reverse()
 
     comments = []
     for note in note_rows:

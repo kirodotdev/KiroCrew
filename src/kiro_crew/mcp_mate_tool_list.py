@@ -77,13 +77,23 @@ _STALE_CARD_NOTE = (
 )
 
 _CARD_NOTE = (
-    "Nothing changes when you call this: the user sees a card with a button in "
-    "this chat and decides. Write ONE reply that refers to the card and end your "
-    "turn; the outcome is given to you at the start of your next turn. " + _STALE_CARD_NOTE
+    "It puts one card in this chat for the user to decide. Reply with one short "
+    "line saying what you proposed, then end your turn. The outcome is given to "
+    "you at the start of your next turn. " + _STALE_CARD_NOTE
 )
 
 
+#: The first sentence of every description here: each tool refuses outside the
+#: calling Bot's own dashboard chat (``mcp_mate._off_dashboard``), and an agent that
+#: learns that only from the refusal calls it again and again.
+OWN_CHAT_ONLY = "Only in a Bot's own dashboard chat. "
+
+
 def _tool_definitions() -> list[dict[str, Any]]:
+    return [{**t, "description": OWN_CHAT_ONLY + t["description"]} for t in _bare_definitions()]
+
+
+def _bare_definitions() -> list[dict[str, Any]]:
     vocab = "; ".join(f"{axis}: {', '.join(vals)}" for axis, vals in GHOST_TRAIT_VOCABULARY.items())
     return [
         {
@@ -348,9 +358,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "Offer, once, to build a Dashboard page around your goal: this raises one "
                 "card and writes nothing. Call it only when a Kiro Crew note in your turn "
                 "says you can offer one. If the user says yes you are woken to write the "
-                "page; if they say no, or let the card expire, nothing changes and you do "
-                "not ask again. A page the user asks for in chat needs no card: write it. "
-                + _CARD_NOTE
+                "page; if they say no, or let the card expire, you do not ask again. A "
+                "page the user asks for in chat needs no card: write it. " + _CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",

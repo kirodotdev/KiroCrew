@@ -22,6 +22,7 @@ from webhooks_api_helpers import _bearer, _payload, _req
 
 from kiro_crew import webhooks
 from kiro_crew.dashboard.handlers import hooks as H
+from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 
@@ -135,6 +136,30 @@ class TestWebhooksRead:
         assert by_id["old:job"]["freshness"] == "expired"
         # Newest registration first.
         assert data["contexts"][0]["hook_id"] == "review:pr-1"
+
+    @pytest.mark.asyncio
+    async def test_contexts_carry_the_store_each_registration_runs_on(self, wired):
+        # A V1 store's register_hook keeps the bare id, so only the recorded
+        # execution says which memory the hook runs on.
+        execution = ExecutionContext(None, MemoryStoreRef("radar"), "template", "kirocrew")
+        (wired / "hooks.json").write_text(
+            json.dumps(
+                {
+                    "review-pr": {
+                        "context_summary": "x",
+                        "execution_context": execution.to_record(),
+                    },
+                    "legacy": {"context_summary": "y"},
+                    "bad": {"context_summary": "z", "execution_context": "x"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        data = await _payload(await H.api_webhooks(_req("GET", "/api/webhooks")))
+        by_id = {c["hook_id"]: c for c in data["contexts"]}
+        assert by_id["review-pr"].get("store_id") == "radar"
+        assert by_id["legacy"].get("store_id") == ""
+        assert by_id["bad"].get("store_id") == ""
 
     @pytest.mark.asyncio
     async def test_runs_included_newest_first(self, wired):

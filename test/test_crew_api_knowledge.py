@@ -181,7 +181,7 @@ def test_the_owner_is_told_a_remote_search_can_cost_money_before_answering(store
     assert list(shown["scope_notices"]) == [SCOPE]
     notice = shown["scope_notices"][SCOPE]
     assert notice == knowledge_terms.NOTICE
-    for words in ("remote source", "billed", "does not yet limit how often"):
+    for words in ("remote source", "billed", "search at most 600 times a minute"):
         assert words in notice
 
 

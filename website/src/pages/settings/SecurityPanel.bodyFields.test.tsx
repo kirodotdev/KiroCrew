@@ -80,7 +80,7 @@ describe('SecurityPanel - message body fields', () => {
     await renderFields({ defaults: DEFAULTS, owner: [], refused: [] })
     // The explanation sits in the section's info button, not in the body.
     const desc = screen.getByTitle(/can be up to 256 KB/).getAttribute('title') ?? ''
-    expect(desc).toMatch(/Over 20 KB, it also refuses a known credential, in plain text or in a link\. Known credentials are GitHub, npm and DigitalOcean tokens, labelled AWS secret keys and private keys\./)
+    expect(desc).toMatch(/Over 20 KB, it also refuses a known credential, in plain text or in a link\. Known credentials are access tokens of services such as GitHub, Slack, Stripe or Anthropic, labelled AWS secret keys and private keys\./)
     expect(desc).toMatch(/only logged as a warning/)
     expect(desc).not.toMatch(/checked for sensitive paths, credentials/)
   })

@@ -192,4 +192,29 @@ describe('terminal font picker — bundled fonts are always selectable', () => {
     await openFontPicker()
     expect(screen.getByRole('option', { name: /OpenDyslexicMono/ })).toBeInTheDocument()
   })
+
+  it('lists Atkinson Hyperlegible Mono as a selectable option regardless of OS-detected list', async () => {
+    // The parallel bundled a11y mono face. The OS detection mock returns only
+    // INSTALLED ('Hack'), NOT the Atkinson mono — this proves the bundled row is
+    // prepended independently of detection, so a user who picks Atkinson for the
+    // dashboard can apply its mono face to the terminal without typing it.
+    await openFontPicker()
+    expect(screen.getByRole('option', { name: /Atkinson Hyperlegible Mono/ })).toBeInTheDocument()
+  })
+})
+
+describe('terminal font picker — a detected bundled face shows once, not twice', () => {
+  beforeEach(() => { vi.clearAllMocks() })
+
+  it('collapses a detected Atkinson Hyperlegible Mono into the single bundled row', async () => {
+    // F1 regression: a user who has the bundled a11y mono face installed AND
+    // granted Detect Fonts would otherwise get two indistinguishable rows in the
+    // single-select listbox — the inlined bundled row and an OS-detected row of
+    // the same name, BOTH marked aria-selected. The picker must drop the detected
+    // copy and keep only the inlined row.
+    detect.detectInstalledFonts.mockReturnValue([INSTALLED, 'Atkinson Hyperlegible Mono'])
+    await openFontPicker()
+    // No search, so both rows would render if the dedup were missing.
+    expect(screen.queryAllByRole('option', { name: /Atkinson Hyperlegible Mono/ })).toHaveLength(1)
+  })
 })

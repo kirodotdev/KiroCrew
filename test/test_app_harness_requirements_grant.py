@@ -72,6 +72,19 @@ def test_the_family_is_registered_explicit_only() -> None:
     assert harness_requirements.GRANT_KEY in explicit_only_grant_families()
 
 
+def test_the_catalog_discloses_the_known_names_before_install() -> None:
+    from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
+
+    disclosed = _disclosed_permissions_manifest(
+        {"permissions": {"harnessRequirements": ["not_a_guarantee", *REQ, *REQ]}}
+    )
+    assert disclosed == {"permissions": {"harnessRequirements": REQ}}
+    for bad in ("tools_allowlist", ["not_a_guarantee"], [1]):
+        assert (
+            _disclosed_permissions_manifest({"permissions": {"harnessRequirements": bad}}) is None
+        )
+
+
 def test_the_key_round_trips_and_an_unknown_name_is_kept() -> None:
     perms = Permissions.from_dict({"harnessRequirements": ["tools_allowlist", "later_thing"]})
     assert perms.harnessRequirements == ["tools_allowlist", "later_thing"]
@@ -161,3 +174,34 @@ def test_an_unreadable_grant_approves_nothing(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(manager, "is_app_enabled", _boom)
     assert harness_requirements.approved_requirements(APP) == frozenset()
+
+
+@pytest.mark.usefixtures("home")
+def test_the_waiting_signal_and_the_app_page_approval_agree(tmp_path: Path) -> None:
+    """What the bell note, ``permissionsWaiting`` and the CLI column read as waiting is
+    exactly what the app's page stages and its approval sends, and that approval ends it."""
+    from kiro_crew.apps import permissions_waiting_note as waiting
+
+    _install(tmp_path, REQ)
+    row = get_app(APP)["harnessRequirementsGrant"]
+    assert waiting.waiting_permissions(APP) == {"harnessRequirements": REQ}
+    assert waiting.has_permissions_waiting(APP) is True
+    # The page sends back the staged entries it shows (``AppDetailPage`` approve).
+    assert enable_app(APP, grants_consent={"harnessRequirements": row["staged"]}).ok
+    assert waiting.waiting_permissions(APP) == {}
+    assert waiting.has_permissions_waiting(APP) is False
+    assert get_app(APP)["harnessRequirementsGrant"] == {"approved": REQ, "staged": []}
+
+
+@pytest.mark.usefixtures("home")
+def test_an_update_that_adds_it_waits_on_the_page_that_stages_it(tmp_path: Path) -> None:
+    from kiro_crew.apps import permissions_waiting_note as waiting
+
+    _install(tmp_path, None)
+    assert enable_app(APP, grants_consent={}).ok
+    assert waiting.waiting_permissions(APP) == {}
+    assert update_app(_source(tmp_path, REQ, "1.1.0")).ok
+    assert waiting.waiting_permissions(APP) == {
+        "harnessRequirements": get_app(APP)["harnessRequirementsGrant"]["staged"]
+    }
+    assert waiting.waiting_permissions(APP) == {"harnessRequirements": REQ}

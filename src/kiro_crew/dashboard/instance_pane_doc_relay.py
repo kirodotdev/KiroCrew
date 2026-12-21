@@ -12,9 +12,14 @@ route fetches that one document over the instance's forward and nothing else:
 * the pane capability it came from, its forward (port and generation) and its
   peer must all still hold, and the doc capability lives 5 minutes;
 * the remote's own CSP is kept (the document's restrictive policy), never the
-  pane CSP, and there is no ``Access-Control-Allow-Origin``.
+  pane CSP, and there is no ``Access-Control-Allow-Origin``;
+* every GET spends one request from the pane capability's bucket
+  (``instance_pane_bounds``), so a document is no way around the pane's request
+  bound; past it the answer is a plain ``429`` with ``Retry-After: 1``.
 
-Every failure is the same plain 404, as at the pane relay.
+A doc capability that does not hold, a WebSocket and a path it does not cover
+all get the same plain 404, so the status is no oracle for which; a cross-site
+``Origin`` gets ``403`` and the request bound ``429``.
 """
 
 from __future__ import annotations
@@ -103,8 +108,9 @@ async def _valid_doc(request: web.Request, doc_cap: str) -> tuple[DocCapability 
     """The live doc entry for *doc_cap* and this exact request, or ``(None, why)``.
 
     Reads the setting itself, like the pane check, so the body watchdog closes an
-    open document stream once ``instances.pane_relay`` is turned off."""
-    if not KiroCrewConfig.load().instances.pane_relay:
+    open document stream once ``instances.pane_relay`` is turned off. Loaded in a
+    thread: a load stats the config files, which can block on a slow disk."""
+    if not (await asyncio.to_thread(KiroCrewConfig.load)).instances.pane_relay:
         return None, "relay disabled"
     store = get_store(request.app)
     entry = store.docs.lookup(doc_cap)
@@ -132,7 +138,7 @@ async def _valid_doc(request: web.Request, doc_cap: str) -> tuple[DocCapability 
 
 async def api_instance_doc_relay(request: web.Request) -> web.StreamResponse:
     """GET /instance-doc/{doc_capability}/{path} -- one relayed document."""
-    if not KiroCrewConfig.load().instances.pane_relay:
+    if not (await asyncio.to_thread(KiroCrewConfig.load)).instances.pane_relay:
         return web.Response(status=404)
     doc_cap, raw_tail = _doc_capability_and_tail(request)
     entry, reason = await _valid_doc(request, doc_cap)
@@ -147,6 +153,28 @@ async def api_instance_doc_relay(request: web.Request) -> web.StreamResponse:
     if origin is not None and origin != "null":
         _audit("pane_relay_doc_serve", "denied", request_id=entry.instance_id, error="origin")
         return web.Response(status=403)
+    # A document a pane capability hands out spends from that pane's bucket, so the
+    # redirect is no way around the pane's request bound. A request the checks
+    # above refuse spends nothing.
+    bounds = get_store(request.app).bounds_for_digest(entry.pane_digest)
+    if bounds is None:
+        logger.debug("pane doc relay: refused (pane capability gone)")
+        _audit(
+            "pane_relay_doc_serve",
+            "denied",
+            request_id=entry.instance_id,
+            error="pane capability gone",
+        )
+        return web.Response(status=404)
+    if not bounds.take_request():
+        # Only the first refusal of a spell is audited, so a flood writes no audit
+        # line per request.
+        if bounds.first_refusal():
+            _audit(
+                "pane_relay_doc_serve", "denied", request_id=entry.instance_id, error="rate bound"
+            )
+        logger.debug("pane doc relay: request rate bound reached")
+        return web.Response(status=429, headers={"Retry-After": "1", "Cache-Control": "no-store"})
 
     mgr = request.app["state"].instances_manager
     extra = _relay_forwarded_header()

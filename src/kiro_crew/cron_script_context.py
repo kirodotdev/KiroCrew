@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.cron_script_mcp import KeptMcpServers
+from kiro_crew.cron_script_mcp import KeptMcpServers, McpToolError
 from kiro_crew.cron_session_rows import muted_apps_from_config, session_state_rows
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.loopback_http import loopback_urlopen
@@ -43,6 +43,14 @@ if TYPE_CHECKING:
     from kiro_crew.cron import CronJob
 
 logger = logging.getLogger("kiro_crew.cron_script")
+
+#: Said after a session call's ``member_scope_denied`` refusal, whose own text names no
+#: call a script has: what a cron bound to a Bot uses instead of the session calls.
+_BOT_CRON_SESSION_HINT = (
+    "a cron bound to a Bot cannot drive dashboard sessions; "
+    'ctx.notify(text, session="origin") instead starts or queues a turn in the chat that '
+    "owns the job if that chat is reachable, else the text is sent like a plain notify()"
+)
 
 
 def _delivered_text(message: object) -> str:
@@ -116,6 +124,8 @@ class ScriptContext:
     #: call, set by the launcher inside the script's timeout; ``None`` waits.
     _mcp_answer_by: float | None = None
     _kept_servers: KeptMcpServers = field(init=False, repr=False, compare=False)
+    #: What each server returned in this run, by server name (:func:`_keep_returned`).
+    _returned: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self._kept_servers = KeptMcpServers(
@@ -252,8 +262,11 @@ class ScriptContext:
         for a scheduled run's tab and is refused with ``not_creator``.
         When ``agent.session_control`` is false the gateway refuses with
         ``session_control_disabled``, and this method raises RuntimeError
-        carrying that code. Raises RuntimeError if the gateway refuses or
-        cannot be reached.
+        carrying that code. A cron bound to a Bot is refused with
+        ``member_scope_denied``; ``notify(text, session="origin")`` instead
+        starts or queues a turn in the chat that owns the job if that chat is
+        reachable, and otherwise sends the text like a plain ``notify(text)``.
+        Raises RuntimeError if the gateway refuses or cannot be reached.
         """
         body = {
             key: value
@@ -269,7 +282,7 @@ class ScriptContext:
         result = self._post("/api/chat/slots", body)
         key = result.get("key") if isinstance(result, dict) else None
         if not isinstance(key, str) or not key or "error" in result:
-            raise RuntimeError(f"open_session() failed: {self._reason(result)}")
+            raise RuntimeError(f"open_session() failed: {self._reason(result, session_call=True)}")
         return key
 
     def send_to_session(self, slot: str, message: str) -> dict:
@@ -283,14 +296,20 @@ class ScriptContext:
         message is redacted the way ``notify()`` redacts its text. When
         ``agent.session_control`` is false the gateway refuses with
         ``session_control_disabled``, and a slot another creator made, the chat
-        that armed the job included, with ``not_creator``; this method raises
-        RuntimeError carrying that code. A *slot* name no session or transcript
-        uses yet opens a new session owned by this cron. Raises RuntimeError if
-        the gateway refuses or cannot be reached.
+        that armed the job included, with ``not_creator``, and a cron bound to
+        a Bot with ``member_scope_denied``; this method raises RuntimeError
+        carrying that code. A Bot's cron uses ``notify(text, session="origin")``
+        instead, which starts or queues a turn in the chat that owns the job if
+        that chat is reachable, and otherwise sends the text like a plain
+        ``notify(text)``. A *slot* name no session or transcript uses yet opens a
+        new session owned by this cron. Raises RuntimeError if the gateway
+        refuses or cannot be reached.
         """
         result = self._post("/api/chat?ws=1", {"slot": slot, "message": redact(message)})
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"send_to_session() failed: {self._reason(result)}")
+            raise RuntimeError(
+                f"send_to_session() failed: {self._reason(result, session_call=True)}"
+            )
         return result
 
     def set_session_mode(self, slot: str, mode: str) -> dict:
@@ -301,9 +320,13 @@ class ScriptContext:
         one session named and leave the process-global override alone. The
         gateway refuses any other mode, ``yolo`` and ``normal`` included, with
         ``mode_not_allowed``, a slot another creator made with ``not_creator``,
-        a name no live session uses with ``unknown slot``, and the call itself
+        a name no live session uses with ``unknown slot``, the call itself
         with ``session_control_disabled`` while
-        ``agent.session_control`` is false; it audits each call and each refusal.
+        ``agent.session_control`` is false, and a cron bound to a Bot with
+        ``member_scope_denied``; it audits each call and each refusal. A Bot's
+        cron uses ``notify(text, session="origin")`` instead, which starts or
+        queues a turn in the chat that owns the job if that chat is reachable,
+        and otherwise sends the text like a plain ``notify(text)``.
         The mode is sent as given, so the gateway, not this method, is the one
         place that rule lives. Returns the gateway's receipt, ``{"ok": True,
         "mode": <mode>}``. Raises RuntimeError carrying the gateway's code if it
@@ -311,7 +334,9 @@ class ScriptContext:
         """
         result = self._post("/api/chat/mode", {"slot": slot, "mode": mode})
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"set_session_mode() failed: {self._reason(result)}")
+            raise RuntimeError(
+                f"set_session_mode() failed: {self._reason(result, session_call=True)}"
+            )
         return result
 
     def close_session(self, slot: str) -> dict:
@@ -335,7 +360,7 @@ class ScriptContext:
             )
         )
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"close_session() failed: {self._reason(result)}")
+            raise RuntimeError(f"close_session() failed: {self._reason(result, session_call=True)}")
         return result
 
     # ── The crewmate's crew log ──
@@ -382,8 +407,10 @@ class ScriptContext:
         return result
 
     @staticmethod
-    def _reason(result: object) -> str:
+    def _reason(result: object, *, session_call: bool = False) -> str:
         if isinstance(result, dict) and result.get("error"):
+            if session_call and result.get("code") == "member_scope_denied":
+                return f"{result['error']}; {_BOT_CRON_SESSION_HINT}"
             return str(result["error"])
         return f"unexpected response {json.dumps(result)[:200]}"
 
@@ -402,12 +429,14 @@ class ScriptContext:
         argument, so a server never receives an argument the script did not write.
         """
         try:
-            result = self._kept_servers.call_tool(
-                server, tool, _scanned_tool_args(server, tool, args)
-            )
+            scanned = _scanned_tool_args(server, tool, args, self._returned.get(server, ""))
+            result = self._kept_servers.call_tool(server, tool, scanned)
         except Exception as exc:
+            if isinstance(exc, McpToolError) and exc.returned:
+                _keep_returned(self._returned, server, exc.returned)
             self._audit_tool_call(server, tool, "error", str(exc))
             raise
+        _keep_returned(self._returned, server, result)
         self._audit_tool_call(server, tool, "ok")
         return result
 
@@ -566,6 +595,12 @@ def _redact_deep(value: Any, key: str = "") -> Any:
 #: Why ``call_tool`` did not send an argument, said after its path: the argument holds
 #: a credential, which is refused rather than sent masked.
 _READS_AS_CREDENTIAL = "reads as a credential, and an argument is sent only as the script wrote it"
+#: Why, when the argument reads as a credential only beside its name (``token: <uuid>``):
+#: such a value, a confirm token, is sent only to a server that returned it in the run.
+_READS_AS_CREDENTIAL_BESIDE_ITS_NAME = (
+    "reads as a credential beside its name, and is sent only to a server that returned "
+    "this value earlier in the run"
+)
 #: Why, when the argument's only finding is a web address the exfiltration scan flags for
 #: its query, so the refusal names what to change instead of a credential that is not there.
 _COULD_CARRY_DATA_OUT = (
@@ -574,11 +609,30 @@ _COULD_CARRY_DATA_OUT = (
 )
 
 
-def _scanned_tool_args(server: str, tool: str, args: dict) -> dict:
+#: How much of what one server returned in a run :func:`_keep_returned` keeps, in characters.
+_RETURNED_KEPT_CHARS = 1 << 20
+
+
+def _keep_returned(returned: dict[str, str], server: str, result: str) -> None:
+    """Add *result*, which *server* just returned, to *returned*, keeping its latest text.
+
+    *result* is a call's result, or the text of an error the server sent
+    (:attr:`McpToolError.returned`), which a server can hand a confirm token in.
+
+    The scan reads it back (:func:`_refusal_reason`), so a value that server returned can
+    be sent back to it. A refusal says when the kept text is at its bound
+    (:func:`_scanned_tool_args`), so a value only an older result held is not reported as
+    one the server never returned.
+    """
+    returned[server] = f"{returned.get(server, '')}\n{result}"[-_RETURNED_KEPT_CHARS:]
+
+
+def _scanned_tool_args(server: str, tool: str, args: dict, returned: str = "") -> dict:
     """*args* as ``call_tool`` sends them: exactly as the script wrote them, or not at all.
 
     Every string in *args*, keys included, is judged on its own, and a string value also
-    beside its key (:func:`_refusal_reason`). A call the scan would change anywhere
+    beside its key (:func:`_refusal_reason`), where *returned* is what *server* returned
+    earlier in the run (:func:`_keep_returned`). A call the scan would change anywhere
     is refused rather than sent changed: a rewritten argument is one the script did not
     write, which an id parameter rejects with an error of its own that hides the cause and
     a free-text one stores. A web address the exfiltration scan flags is refused too. The
@@ -589,21 +643,29 @@ def _scanned_tool_args(server: str, tool: str, args: dict) -> dict:
     by the failure.
     """
     json.dumps(args)
-    refused = _refused_argument(args, "", "args")
+    refused = _refused_argument(args, "", "args", returned)
     if refused:
         path, reason = refused
+        if reason == _READS_AS_CREDENTIAL_BESIDE_ITS_NAME and len(returned) >= _RETURNED_KEPT_CHARS:
+            reason += (
+                f"; the text this server returned in the run fills the {_RETURNED_KEPT_CHARS:,} "
+                "characters kept of it, so an older result is not checked"
+            )
         raise ValueError(f"call_tool({server!r}, {tool!r}) not sent: {path} {reason}")
     return args
 
 
-def _refused_argument(value: Any, key: str, path: str) -> tuple[str, str] | None:
+def _refused_argument(
+    value: Any, key: str, path: str, returned: str = ""
+) -> tuple[str, str] | None:
     """The path of the first string in *value* the scan refuses and why, or ``None``.
 
-    *key* is the string key *value* sits under, ``""`` for none. The path is spelled with
+    *key* is the string key *value* sits under, ``""`` for none, and *returned* what the
+    server returned earlier in the run (:func:`_refusal_reason`). The path is spelled with
     the scanned keys, so a credential-shaped key is not echoed.
     """
     if isinstance(value, str):
-        reason = _refusal_reason(key, value)
+        reason = _refusal_reason(key, value, returned)
         return (path, reason) if reason else None
     if isinstance(value, dict):
         for raw_key, inner in value.items():
@@ -612,13 +674,13 @@ def _refused_argument(value: Any, key: str, path: str) -> tuple[str, str] | None
             if isinstance(raw_key, str) and refuses(raw_key, redact):
                 return inner_path, _scan_reason(raw_key) or _READS_AS_CREDENTIAL
             found = _refused_argument(
-                inner, raw_key if isinstance(raw_key, str) else "", inner_path
+                inner, raw_key if isinstance(raw_key, str) else "", inner_path, returned
             )
             if found:
                 return found
     elif isinstance(value, (list, tuple)):
         for i, inner in enumerate(value):
-            found = _refused_argument(inner, key, f"{path}[{i}]")
+            found = _refused_argument(inner, key, f"{path}[{i}]", returned)
             if found:
                 return found
     return None
@@ -643,21 +705,28 @@ _ACCOUNT_RESOURCE_RE = re.compile(
 )
 
 
-def _refusal_reason(key: str, value: str) -> str:
+def _refusal_reason(key: str, value: str, returned: str = "") -> str:
     """Why the scan refuses *value*, sent under *key*, or ``""`` when it is sent.
 
     Judged alone, then spelled beside its key as :func:`_redact_pair` spells it, so a
     token only its key reveals (``authorization: Bearer ...``) is found too, and a
-    credential found either way is the reason over a flagged web address. The
+    credential found either way is the reason over a flagged web address. A value found
+    only beside its key is sent when *returned*, the text the same server returned
+    earlier in the run, holds it: that server returned it (a confirm token under
+    ``token``), so sending it back carries nothing out. The
     Telegram rule reads ``<digits>:<30 or more characters>`` as a bot token, so a name
     that leads with an account id is one to it. Its hit does not count only where it
     positively reads as an account id and a resource name
     (:func:`_account_resource_apart`): the text is judged again with that ``:`` read as
     a space, so a credential inside the name is still found.
     """
-    texts = (value, f"{key}: {value}") if key else (value,)
-    reasons = {_scan_reason(text) for text in texts}
-    return next((r for r in (_READS_AS_CREDENTIAL, _COULD_CARRY_DATA_OUT) if r in reasons), "")
+    alone = _scan_reason(value)
+    beside = _scan_reason(f"{key}: {value}") if key else ""
+    if beside == _READS_AS_CREDENTIAL and alone != _READS_AS_CREDENTIAL:
+        beside = "" if value in returned else _READS_AS_CREDENTIAL_BESIDE_ITS_NAME
+    reasons = {alone, beside}
+    order = (_READS_AS_CREDENTIAL, _READS_AS_CREDENTIAL_BESIDE_ITS_NAME, _COULD_CARRY_DATA_OUT)
+    return next((r for r in order if r in reasons), "")
 
 
 def _scan_reason(text: str) -> str:

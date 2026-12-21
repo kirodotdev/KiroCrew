@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 
+from conftest import requires_symlinks
 from kiro_crew import agent_scratch as sc
 from kiro_crew import platform_compat
 from kiro_crew.config import paths
@@ -488,8 +489,8 @@ class TestScratchRootOverride:
         # The Windows system directories (%SystemRoot%/%WINDIR%, %ProgramData%,
         # %ProgramFiles%, %ProgramFiles(x86)%) are owned by SYSTEM/Administrators/
         # TrustedInstaller; the validator must refuse each one (and anything under it) BEFORE
-        # any adopt or lock, so an elevated gateway never rewrites its ACL. _is_unsafe_home is
-        # POSIX-shaped and misses them.
+        # any adopt or lock, so an elevated gateway never rewrites its ACL. _is_unsafe_home
+        # refuses only each folder itself; this tree check refuses what is under it.
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setenv("SystemRoot", "C:\\Windows")
         monkeypatch.setenv("ProgramData", "C:\\ProgramData")
@@ -876,6 +877,23 @@ class TestLivenessSweep:
         assert f"moved {path.name} to {moved} instead of deleting it" in line
         assert "it has no owner record" in line
 
+    def test_the_scratch_and_its_quarantine_are_made_naming_the_user(
+        self, scratch_root: Path, monkeypatch
+    ) -> None:
+        made: list[Path] = []
+
+        def record(path):
+            made.append(Path(path))
+            os.mkdir(path, 0o700)
+
+        monkeypatch.setattr(platform_compat, "mkdir_with_user_entry", record, raising=False)
+        path = sc.allocate_scratch("unowned")
+        (path / sc.OWNER_FILENAME).unlink()
+        later = time.time() + sc._UNOWNED_IDLE_SECONDS + sc._UNOWNED_GRACE_SECONDS
+
+        assert sc.sweep_dead_scratch(now=later) == 0
+        assert made == [path, sc.quarantine_dir()]
+
     def test_an_ownerless_dir_without_an_allocator_name_is_never_moved(
         self, scratch_root: Path
     ) -> None:
@@ -993,7 +1011,7 @@ class TestLivenessSweep:
     def test_missing_root_returns_zero(self, scratch_root: Path) -> None:
         assert sc.sweep_dead_scratch() == 0
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privilege")
+    @requires_symlinks
     def test_symlink_child_is_never_followed(self, scratch_root: Path, tmp_path: Path) -> None:
         victim = tmp_path / "victim"
         victim.mkdir()

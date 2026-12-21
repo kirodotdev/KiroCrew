@@ -4,6 +4,7 @@ import { autoOpenRows, runsConductor } from '../../lib/crewMode'
 import { yieldToMain } from '../../lib/yieldToMain'
 import { unwrapResult } from '@reduxjs/toolkit'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { shallowEqual } from 'react-redux'
 import { matchPath, type NavigateFunction, type NavigationType } from 'react-router-dom'
 
 import { api } from '../../api/client'
@@ -15,8 +16,6 @@ import { useAppSelector, useAppStore, type AppDispatch } from '../../store'
 import {
   clearSwitchSlotGone,
   createSlot,
-  deleteSlot,
-  fetchHistory,
   resumeFromHistory,
   setActiveSlot,
   dropActiveSlot,
@@ -24,12 +23,12 @@ import {
   setSwitchSlotGone,
   switchSlot,
 } from '../../store/chatSlice'
-import type { ChatSlot, SessionInfo } from '../../types'
+import type { ChatSlot } from '../../types'
 import { isChatPageSurface } from '../../utils/channelOrigin'
-import type { PasteBlock } from '../../utils/pasteTokens'
 import { isSafeReload } from '../../lib/safeReload'
 import { useFeaturePreviewLockSettled } from '../../utils/editionLocks'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import { stageExternalPendingInput } from '../../utils/externalPrefill'
 import { PANE_SLOT_HINT_PARAM, relayActiveSlotToParent } from '../../lib/paneLastSlot'
 import { withoutSpentCrewLink } from '../../lib/crewDeepLink'
 import { shouldReplaceSessionUrl, popMaySwitchSession } from '../../utils/sessionUrlHistory'
@@ -70,18 +69,12 @@ interface UseChatPageSessionControllerArgs {
   activeSlotRef: MutableRefObject<string | null>
   connected: boolean
   dispatch: AppDispatch
-  drafts: MutableRefObject<Record<string, string>>
   embedMode?: 'chat' | 'sessions'
   embedded?: boolean
-  fileDrafts: MutableRefObject<Record<string, string[]>>
   filteredSlots: ChatSlot[]
   filteredSlotsRef: MutableRefObject<ChatSlot[]>
-  history: SessionInfo[]
   /** "Open Sessions in Their Own Tab": a new chat opens its own tab too. */
   createdChatOpensTab: boolean
-  /** Whether the composer holds any non-whitespace text. A boolean, not the
-   *  text: the page must not re-render per keystroke to feed this hook. */
-  inputNonBlank: boolean
   isMobile: boolean
   locationKey: string
   locationPathname: string
@@ -91,10 +84,7 @@ interface UseChatPageSessionControllerArgs {
   navigationType: NavigationType
   newSessionRef: MutableRefObject<boolean>
   noUrlSync?: boolean
-  pasteDrafts: MutableRefObject<Record<string, PasteBlock[]>>
   popout?: boolean
-  prevSlot: MutableRefObject<string | null>
-  saveDrafts: () => void
   searchParams: URLSearchParams
   slots: ChatSlot[]
   /** Whether split view is showing (an app's draft launch shown there is kept). */
@@ -105,8 +95,8 @@ interface UseChatPageSessionControllerArgs {
 }
 
 /**
- * Owns ChatPage's session-entry state machine: history seeding, the tab working
- * set, URL/deep-link activation, active-slot recovery, and history resume.
+ * Owns ChatPage's session-entry state machine: the tab working set,
+ * URL/deep-link activation, active-slot recovery, and history resume.
  *
  * Keep the effect order in this hook aligned with the former inline ChatPage
  * block. Several URL paths intentionally hand ownership to the next effect by
@@ -117,15 +107,11 @@ export function useChatPageSessionController({
   activeSlotRef,
   connected,
   dispatch,
-  drafts,
   embedMode,
   embedded,
-  fileDrafts,
   filteredSlots,
   filteredSlotsRef,
-  history,
   createdChatOpensTab,
-  inputNonBlank,
   isMobile,
   locationKey,
   locationPathname,
@@ -135,38 +121,13 @@ export function useChatPageSessionController({
   navigationType,
   newSessionRef,
   noUrlSync,
-  pasteDrafts,
   popout,
-  prevSlot,
-  saveDrafts,
   searchParams,
   slots,
   splitMode,
   tokenConsumingRef,
   tokenReleaseTick,
 }: UseChatPageSessionControllerArgs) {
-  // Older-sessions history is fetched lazily, not on mount: the
-  // sidebar's "Older sessions" section self-fetches when expanded (see
-  // chat-sidebar/HistoryPane.tsx's footer toggle -- the section starts collapsed and its open
-  // state is not persisted, so it can never be open at mount), which leaves
-  // the welcome-screen "Continue a previous chat?" suggestions as the only
-  // consumer that can need the payload before that. They need it only once
-  // the user has typed something, so seed on the FIRST keystroke (raw input,
-  // not the 300ms-debounced historyQuery -- keying off the debounce would
-  // stack a round-trip after it, and on the high-RTT tunnels this targets
-  // the suggestions could land after the user already hit Enter; this way
-  // the fetch rides inside the debounce window at the same request cost).
-  // An unconditional mount fetch cost one round-trip on every warm reload
-  // for a list that is usually never shown. Once-only: the ref latches even
-  // when the list is already populated (the sidebar fetched first), so
-  // typing never re-fetches.
-  const historySeededRef = useRef(false)
-  useEffect(() => {
-    if (historySeededRef.current || !inputNonBlank) return
-    historySeededRef.current = true
-    if (history.length === 0) dispatch(fetchHistory(false))
-  }, [inputNonBlank, history.length, dispatch])
-
   // Persist active slot to localStorage for refresh recovery (per-mode)
   const slotStorageKey = `mc-active-slot-${mode || 'chat'}`
   const slotStorageKeyRef = useRef(slotStorageKey); slotStorageKeyRef.current = slotStorageKey
@@ -207,8 +168,12 @@ export function useChatPageSessionController({
   // gateway can drop between renders.
   const connectedRef = useRef(connected)
   connectedRef.current = connected
-  const lastCreatedActivation = useAppSelector(s => s.chat.lastCreatedActivation)
-  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab)
+  // One subscription for both: every mounted selector runs on every dispatch.
+  const { lastCreatedActivation, lastOwnTabOpen } = useAppSelector(s => ({
+    lastCreatedActivation: s.chat.lastCreatedActivation,
+    lastOwnTabOpen: s.chat.lastOwnTabOpen ?? null,
+  }), shallowEqual)
+  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab, lastOwnTabOpen)
   /**
    * Every tab path that activates a session is gated on `connected`, for the
    * reason the sidebar row's own click already documents: an offline
@@ -538,7 +503,7 @@ export function useChatPageSessionController({
       const linkAgent = bot
         ? { agent: bot, agent_kind: 'member' as const }
         : { agent: appDraftAgentRef.current, ...(linkConductorRef.current ? { conductor: true } : {}) }
-      const action = await dispatch(createSlot({ mode, ...linkAgent, ...appDraftSlotOptionsRef.current, prefill: prompt || undefined }))
+      const action = await dispatch(createSlot({ mode, ...linkAgent, ...appDraftSlotOptionsRef.current, prefill: prompt || undefined, prefillExternal: !appDraftLaunch }))
       // A rejected create throws here and keeps the prompt for the retry.
       const slot = unwrapResult(action)
       conductorFailedRef.current = createSlot.fulfilled.match(action) && action.meta.conductorFailed === true
@@ -555,7 +520,10 @@ export function useChatPageSessionController({
         // That is the new slot unless the user switched chats during the create:
         // the fulfilled reducer then leaves their choice active, and the prompt
         // seeds that chat instead.
-        if (!(createSlot.fulfilled.match(action) && action.meta.prefillStaged)) dispatch(setPendingInput(prompt))
+        if (!(createSlot.fulfilled.match(action) && action.meta.prefillStaged)) {
+          if (!appDraftLaunch) stageExternalPendingInput(prompt)
+          dispatch(setPendingInput(prompt))
+        }
         // Cleared only after the prompt is staged SOMEWHERE, so neither branch can
         // drop it: this is what makes the seed spent-once rather than lost-once.
         initialPrefillRef.current = ''
@@ -1127,8 +1095,7 @@ export function useChatPageSessionController({
         // A refused, renamed or off-surface resume never reaches `?sid=`
         // (the reducer leaves activeSlot alone off-surface); release URL sync.
         // Nor does one the reducer declined to open because the user moved
-        // while it ran, so the live active slot decides, as it does in
-        // handleResumeSession.
+        // while it ran, so the live active slot decides.
         const resumed = resumeFromHistory.fulfilled.match(result) && result.payload.ok
           && result.payload.key === target.key && isChatPageSurface(result.payload.surface)
           && store.getState().chat.activeSlot === target.key
@@ -1533,41 +1500,10 @@ export function useChatPageSessionController({
   // "at bottom" on switch used to yank a restored mid-history reader the moment
   // a tip band or a running-state tick fired.
 
-  const handleResumeSession = useCallback(async (key: string, title: string) => {
-    try {
-      const resuming = dispatch(resumeFromHistory({ key, title }))
-      const result = await resuming.unwrap()
-      // The cleanup below is the SECOND half of a swap: it retires the tab the
-      // resumed session is replacing. A resume that answered with a surface
-      // this page cannot display never performs the first half — the reducer
-      // short-circuits, so `activeSlot` still names the tab the user is in and
-      // the history row is still in the list. Running the cleanup anyway
-      // deleted that tab and discarded the text just typed into it, while the
-      // session the user asked for never opened. `ok` alone cannot tell the two
-      // apart: the wire request succeeds either way, which is why the thunk
-      // returns `surface` at all.
-      if (!result.ok || !isChatPageSurface(result.surface)) return
-      // Nor when the resume did not take the view: the user opened another
-      // session (or clicked a newer row) while it was pending, so the tab it
-      // would retire is not being replaced.
-      if (store.getState().chat.activeSlot !== result.key) return
-      // Nor when it took the view from another session than the tab captured
-      // here: a repeated click from a session the user opened since, or a
-      // create that opened first, is what the resume replaced.
-      const opened = store.getState().chat.lastResumeActivation
-      if (opened?.requestId !== resuming.requestId || opened.replaced !== activeSlot) return
-      if (activeSlot && activeSlot !== key) {
-        delete drafts.current[activeSlot]; delete fileDrafts.current[activeSlot]; delete pasteDrafts.current[activeSlot]; prevSlot.current = null; saveDrafts()
-        dispatch(deleteSlot(activeSlot)).unwrap().catch(() => {})
-      }
-    } catch { /* resume failed — keep current slot */ }
-  }, [activeSlot, dispatch, drafts, fileDrafts, pasteDrafts, prevSlot, saveDrafts, store])
-
   return {
     closeSessionTab,
     drawerPopRef,
     ensureSlotTab,
-    handleResumeSession,
     appSlotLaunch,
     setAppSlotLaunch,
     highlightTs,

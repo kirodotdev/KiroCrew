@@ -1303,48 +1303,14 @@ class SessionCatalogProjection:
     def index_session(self, key: str) -> bool:
         """Index *key*'s current text, returning ``True`` when a row was written.
 
-        Runs under the session's own ``_locked(key)`` for the whole stat → read →
-        write, which is what orders it against deletion. Without the lock a delete
-        landing between the read and the write re-inserts the text of a session
-        that was just deleted: the transcript is gone, the row is gone, and then
-        this writes the copy back — reachable, and it survives until some later
-        backfill pass happens to evict it.
-
-        The lock is not new cost. ``_build_folded`` — the scan path this replaces —
-        already took it once per session PER QUERY, so moving the read behind the
-        same lock in a background pass strictly reduces how long it is held.
-
-        The stat is taken inside the lock and before the read, so the row records
-        the revision its text actually came from.
+        See :func:`kiro_crew.history_index_hold.index_session`: the read and the
+        row's derivation take no lock, the write takes it.
         """
-        index = self.search_index
-        if not index.available:
-            return False
-        try:
-            with self._log._locked(key):
-                try:
-                    st = self._log._path(key).stat()
-                except OSError:
-                    # The file is gone; make sure no row keeps claiming it.
-                    index.drop([key])
-                    return False
-                try:
-                    texts = list(self._log._iter_message_texts(key))
-                except OSError:
-                    return False
-                index.sync(
-                    key,
-                    mtime_ns=st.st_mtime_ns,
-                    size=st.st_size,
-                    dev=st.st_dev,
-                    ino=st.st_ino,
-                    texts=texts,
-                )
-        except _history_lock_timeout():
-            # A writer holds this session; the next pass picks it up. Reporting
-            # False keeps the backfill's "remaining" count honest.
-            return False
-        return True
+        # Imported here: only the index worker indexes, and the MCP servers that
+        # load this module for search never need it.
+        from kiro_crew.history_index_hold import index_session
+
+        return index_session(self, key)
 
     def backfill_index(self, *, budget_secs: float = 5.0) -> dict[str, int]:
         """Index window sessions no row vouches for, within *budget_secs*.

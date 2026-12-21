@@ -37,6 +37,8 @@ import pytest
 from kiro_crew import platform_compat
 from kiro_crew.mcp_gateway import stub
 
+pytestmark = pytest.mark.usefixtures("keep_interpreter_signals")
+
 
 class _FakeProc:
     """Stands in for the spawned backend. ``wait`` is the only call the code makes."""

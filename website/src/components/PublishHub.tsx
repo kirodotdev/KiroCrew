@@ -8,15 +8,16 @@
 // Webapp artifacts have their own deploy flow (Artifact Deploy page).
 
 import { useRef, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { AlertCircle, AlertTriangle, Check, ExternalLink, Globe, Settings, Upload, X } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Check, CloudOff, ExternalLink, Globe, Settings, Upload, X } from 'lucide-react'
 import { api, type AppPublishProvider, type DeploySitesResponse } from '../api/client'
 import type { Site } from '../hooks/useDirectDeploy'
 import { Card, Btn, ContentSkeleton } from './ui'
 import PublicPublishAckModal from './PublicPublishAckModal'
 import ErrorDetails from './ErrorDetails'
 import ErrorNotice from './ErrorNotice'
+import { useConfirm } from './ConfirmDialog'
 import SimpleSelect from './SimpleSelect'
 import type { Artifact, PublishProviderDescriptor } from '../types'
 import { safeHttpUrl } from '../lib/safeUrl'
@@ -338,9 +339,120 @@ export function PublishHub({
       ? (errMessage(sitesQuery.error) || i18nT('components.errorBoundary.something_went_wrong'))
       : listingErrors.join('; ')
 
+  // Withdrawing the published copy (#54400). The route refuses a publish to another
+  // destination while a publication exists, so this is also the way to move an
+  // artifact. Hide only the withdrawn publication until the refetch lands, not
+  // another artifact or a later publication shown by this same mounted panel.
+  //
+  // The withdrawal lives in the app's mutation cache, keyed by slug, not in this
+  // panel: closing the panel while the DELETE is in flight unmounts it, and the
+  // reopened panel must still show the withdrawal pending, or its refusal.
+  const { confirm, confirmDialog } = useConfirm()
+  /** Every cached view a change of this artifact's publication can make stale: the
+   *  record and the library list (the publication block), the sync banner's upstream
+   *  status (it compares against the published copy), the comments (they merge the
+   *  published copy's remote comments), the side panel's record for its source file,
+   *  and the destinations' remote listings. */
+  const invalidatePublicationViews = (slug: string) => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['artifact', slug] }),
+    queryClient.invalidateQueries({ queryKey: ['artifacts'] }),
+    queryClient.invalidateQueries({ queryKey: ['upstream-status', slug] }),
+    queryClient.invalidateQueries({ queryKey: ['artifact-comments', slug] }),
+    queryClient.invalidateQueries({ queryKey: ['artifact-by-source-path'] }),
+    queryClient.invalidateQueries({ queryKey: ['remote-artifacts'] }),
+  ])
+  const unpublishKey = ['artifact-unpublish', artifact.slug]
+  const unpublishMutation = useMutation({
+    mutationKey: unpublishKey,
+    // `provider` is only for the refusal's next step, which may outlive the record.
+    mutationFn: ({ artifact_id, published_at }: { artifact_id: string; published_at: string; provider: string }) =>
+      api.unpublishArtifact(artifact.slug, { artifact_id, published_at }),
+    // Options-level, so they run even when the panel closed meanwhile. A refusal can
+    // mean the publication changed; either way, show the one that exists now.
+    // Not returned: a returned promise would hold the withdrawal pending until every
+    // refetch (and its retries) finished, long after the DELETE answered.
+    onSettled: (_data, _error, confirmed) => {
+      void invalidatePublicationViews(artifact.slug)
+      // The remote viewer caches the withdrawn copy under its own keys, which never go
+      // stale on their own; refresh them so a revisit asks the destination again.
+      void queryClient.invalidateQueries({ queryKey: ['remote-artifact', confirmed.provider, confirmed.artifact_id] })
+      void queryClient.invalidateQueries({ queryKey: ['remote-artifact-comments', confirmed.provider, confirmed.artifact_id] })
+    },
+  })
+  // Filtered by slug here, not in `filters`: useMutationState re-reads on a cache
+  // change only, so a filter naming the previous artifact would stick after the
+  // same mounted panel is handed another one.
+  const withdrawals = useMutationState({
+    filters: { mutationKey: ['artifact-unpublish'] },
+    select: m => ({
+      slug: m.options.mutationKey?.[1],
+      status: m.state.status,
+      error: m.state.error,
+      artifactId: (m.state.variables as { artifact_id: string } | undefined)?.artifact_id,
+      provider: (m.state.variables as { provider: string } | undefined)?.provider ?? '',
+      httpStatus: (m.state.error as { status?: number } | null)?.status,
+    }),
+  })
+  const lastWithdrawal = withdrawals.filter(w => w.slug === artifact.slug).at(-1)
+  const unpublishing = lastWithdrawal?.status === 'pending'
+  const unpublishMessage = lastWithdrawal?.status === 'error'
+    ? (errMessage(lastWithdrawal.error) || i18nT('components.errorBoundary.something_went_wrong'))
+    : null
+  const unpublishedId = lastWithdrawal?.status === 'success' ? lastWithdrawal.artifactId : undefined
+  const publication = unpublishedId && unpublishedId === artifact.publication?.artifact_id
+    ? null
+    : artifact.publication
+  const publicationLabel = coreProviders.find(p => p.name === publication?.provider)?.display_name
+    || publication?.provider || ''
+  const publicationUrl = publication && !publication.expired ? safeHttpUrl(publication.view_url || '') : null
+  // An expired copy is already gone; the action removes its record.
+  const unpublishLabel = publication?.expired
+    ? i18nT('components.publishHub.unpublish_expired')
+    : i18nT('components.publishHub.unpublish')
+  const requestUnpublish = async () => {
+    if (!publication || unpublishing || busy) return
+    const ok = await confirm({
+      title: publication.expired
+        ? i18nT('components.publishHub.unpublish_expired_confirm_title')
+        : i18nT('components.publishHub.unpublish_confirm_title'),
+      body: publicationUrl
+        ? i18nT('components.publishHub.unpublish_confirm_body', { link: publicationUrl })
+        : i18nT('components.publishHub.unpublish_confirm_body_no_link', { provider: publicationLabel }),
+      confirmLabel: unpublishLabel,
+    })
+    if (!ok) return
+    // The confirmed publication rides along: if the artifact was published again since
+    // (another tab), the gateway refuses rather than deleting a copy not shown here.
+    // The outcome is read back through `useMutationState` above.
+    unpublishMutation.mutate({
+      artifact_id: publication.artifact_id,
+      published_at: publication.published_at,
+      provider: publication.provider ?? '',
+    }, {
+      // An open preview was built for the withdrawn publication (its visibility is
+      // kept, not chosen); drop it so the destination's own choices are offered again.
+      // Per-call, so it runs only while this panel is mounted and holds that preview.
+      onSuccess: () => {
+        setPreview(null)
+        setScanBlocked(null)
+        setContentDigest('')
+        // A failed publish's error (for example "unpublish first") no longer applies.
+        setResult(null)
+      },
+      // A 409 means the publication changed under the panel, so an open preview was
+      // built for one that no longer exists.
+      onError: (error: unknown) => {
+        if ((error as { status?: number } | null)?.status !== 409) return
+        setPreview(null)
+        setScanBlocked(null)
+        setContentDigest('')
+      },
+    })
+  }
+
   // An expired publication is published afresh, and only on its own destination
   // (the route refuses a switch), so the panel opens on that destination.
-  const expiredPublication = artifact.publication?.expired ? artifact.publication : null
+  const expiredPublication = publication?.expired ? publication : null
   const [selectedId, setSelectedId] = useState<string>(expiredPublication?.provider ?? '')
   const [preview, setPreview] = useState<Record<string, unknown> | null>(null)
   const [contentDigest, setContentDigest] = useState<string>('')
@@ -385,7 +497,7 @@ export function PublishHub({
   const selectedTtlHours = () => effectiveTtlHours(ttlHours, selected)
   const [visibilityChoice, setVisibilityChoice] = useState<PublishVisibility>('PUBLIC')
   // An expired publication counts as not yet published: it gets a first publish's choices.
-  const existingVisibility = artifact.publication && !expiredPublication ? (artifact.publication.visibility ?? 'PUBLIC') : null
+  const existingVisibility = publication && !expiredPublication ? (publication.visibility ?? 'PUBLIC') : null
   const alreadyPublished = existingVisibility != null
   const visibilityOptions = visibilityOptionsFor(selected, alreadyPublished)
   const selectedVisibility = effectiveVisibility(visibilityChoice, selected, existingVisibility)
@@ -405,7 +517,8 @@ export function PublishHub({
 
   /** First call: no confirm → get preview or scan-blocked. */
   const requestPreview = async () => {
-    if (!selected) return
+    // Not while a withdrawal is pending: the publish would race the DELETE.
+    if (!selected || unpublishing) return
     setBusy(true)
     setScanBlocked(null)
     setPreview(null)
@@ -460,7 +573,7 @@ export function PublishHub({
 
   /** Second call: confirm=true to proceed (+ optional override_scan). */
   const confirmPublish = async (overrideScan = false) => {
-    if (!selected) return
+    if (!selected || unpublishing) return
     // A confirmed publish must happen AT MOST ONCE per acknowledgment. `busy`
     // alone cannot enforce that: the acknowledgment lives inside `Modal`'s
     // <AnimatePresence>, so on close framer-motion keeps rendering the exiting
@@ -479,11 +592,19 @@ export function PublishHub({
         // go through the deploy endpoint below: with no app endpoint that path falls back
         // to `/api/deploy/deploy`, the per-artifact deploy machinery this destination
         // exists to replace.
+        //
+        // The withdrawal outcomes this publish supersedes are the ones already settled
+        // when it is sent. Captured now, because the response can land after a newer
+        // withdrawal began (from a reopened panel), and that one must stay.
+        const mutations = queryClient.getMutationCache()
+        const supersededWithdrawals = mutations
+          .findAll({ mutationKey: ['artifact-unpublish', artifact.slug] })
+          .filter(m => m.state.status !== 'pending')
         const resp = await api.publishArtifactToCoreProvider(
           artifact.slug,
           selected.id,
           selectedVisibility,
-          selectedVisibility === 'SHARED' ? (artifact.publication?.shared_with ?? []) : [],
+          selectedVisibility === 'SHARED' ? (publication?.shared_with ?? []) : [],
           selectedExpiry,
         )
         const outcome = readPublishOutcome(resp)
@@ -493,6 +614,12 @@ export function PublishHub({
           setResult({ error: typeof resp?.error === 'string' ? resp.error : i18nT('components.publishHub.unexpected_response') })
         } else {
           setResult('error' in outcome ? { error: outcome.error } : { url: outcome.url, notice: outcome.notice, notice_code: outcome.notice_code })
+          // The publish wrote the artifact's publication record, and nothing else tells
+          // the cached views: refetch them, so a reopened panel shows the card and Unpublish.
+          void invalidatePublicationViews(artifact.slug)
+          // An earlier withdrawal's outcome (a refusal) is about the copy this publish
+          // replaced; drop it so a reopened panel does not show it beside the new one.
+          if (!('error' in outcome)) supersededWithdrawals.forEach(m => mutations.remove(m))
         }
         return
       }
@@ -568,6 +695,7 @@ export function PublishHub({
    *  the same `scanBlocked` reset the acknowledgment performs is done here so the
    *  override path settles identically whichever way it went. */
   const commitPublish = (overrideScan: boolean) => {
+    if (unpublishing) return
     if (exposesPublicly) {
       setAck({ overrideScan })
       return
@@ -575,6 +703,53 @@ export function PublishHub({
     if (overrideScan) setScanBlocked(null)
     void confirmPublish(overrideScan)
   }
+
+  // The artifact's own publication, with the way to withdraw it. Shown for an expired one
+  // too: its record still blocks a publish elsewhere. Rendered outside destination
+  // discovery, so a failed or empty listing never hides the way to withdraw the copy.
+  const publicationCard = publication && (
+    <div data-testid="publish-hub-publication" className="px-3 py-2.5 rounded-md border border-border space-y-2">
+      <div className="flex items-center gap-2 text-sm font-medium text-text">
+        <Globe size={16} className="text-accent shrink-0" />
+        {/* An expired card names only its destination: the line below carries the date. */}
+        {publication.expired
+          ? publicationLabel
+          : i18nT('pages.artifactDetailPage.published_to_provider', { provider: publicationLabel })}
+      </div>
+      {publication.expired && (
+        <p className="text-[12px] text-warn-text">
+          {i18nT('components.publishHub.previous_link_expired', { date: fmtDate(publication.expires_at) })}
+        </p>
+      )}
+      {publicationUrl && (
+        <div className="text-[12px] font-mono text-text break-all">{publicationUrl}</div>
+      )}
+      <Btn danger onClick={() => { void requestUnpublish() }} disabled={unpublishing || busy}>
+        <CloudOff size={12} /> {unpublishing ? i18nT('components.publishHub.unpublishing') : unpublishLabel}
+      </Btn>
+    </div>
+  )
+
+  // A refused withdrawal's notice stands on its own: the refetch after a refusal can
+  // remove the publication, and with it the card, while the reason still applies.
+  const withdrawal = (publicationCard || unpublishMessage) && (
+    <div className="space-y-2">
+      {/* No hand-off: navigating away could lose unsaved edits in the artifact editor buffer. */}
+      <ErrorNotice
+        title={i18nT('components.publishHub.unpublish_failed')}
+        message={unpublishMessage}
+        messagePlacement="below"
+        // Only a 502/503 is the destination failing to confirm or being unreachable. A
+        // 409 (publication changed) or a failure that never reached the gateway did not
+        // contact the destination, so the reason alone says what to do.
+        footer={lastWithdrawal?.httpStatus !== 502 && lastWithdrawal?.httpStatus !== 503 ? undefined : <p>{i18nT('components.publishHub.unpublish_failed_next_step', {
+          provider: coreProviders.find(p => p.name === lastWithdrawal?.provider)?.display_name
+            || lastWithdrawal?.provider || '',
+        })}</p>}
+      />
+      {publicationCard}
+    </div>
+  )
 
   // While EITHER provider source is still loading, hold a skeleton rather than the
   // empty state. `unified.length === 0` is true during that window too, so without
@@ -587,7 +762,9 @@ export function PublishHub({
           <span className="text-sm font-semibold text-text-strong">{i18nT('components.publishHub.publish')}</span>
           {onClose && <Btn onClick={onClose} aria-label={i18nT('components.publishHub.close_publish_panel')}><X size={12} /></Btn>}
         </div>
+        {withdrawal && <div className="mb-3">{withdrawal}</div>}
         <ContentSkeleton rows={2} />
+        {confirmDialog}
       </Card>
     )
   }
@@ -599,7 +776,9 @@ export function PublishHub({
           <span className="text-sm font-semibold text-text-strong">{i18nT('components.publishHub.publish')}</span>
           {onClose && <Btn onClick={onClose} aria-label={i18nT('components.publishHub.close_publish_panel')}><X size={12} /></Btn>}
         </div>
+        {withdrawal && <div className="mb-3">{withdrawal}</div>}
         <p className="text-sm text-muted">{i18nT('components.publishHub.no_publish_providers_available_for_this_artifact')}</p>
+        {confirmDialog}
       </Card>
     )
   }
@@ -611,14 +790,16 @@ export function PublishHub({
         {onClose && <Btn onClick={onClose} aria-label={i18nT('components.publishHub.close_publish_panel')}><X size={12} /></Btn>}
       </div>
 
-      {expiredPublication && (
-        <p className="mb-3 text-[12px] text-warn-text">
-          {i18nT('components.publishHub.previous_link_expired', { date: fmtDate(expiredPublication.expires_at) })}
-        </p>
-      )}
+      {/* Above the list / destination switch, so every view shows the publication and a
+          pending or refused withdrawal: an expired publication opens on its own
+          destination, and a reopened panel lands there again. */}
+      {/* Also on a failed publish: a switch to another destination is refused with
+          "unpublish first", and this is where that is done. */}
+      {(!result || result.error) && withdrawal && <div className="mb-3">{withdrawal}</div>}
 
-      {/* Provider list */}
-      {!selectedId && (
+      {/* Provider list. Also shown when the preselected destination (an expired
+          publication's own) is not among those listed. */}
+      {!selected && (
         <div className="space-y-2">
           {/* The lookup never holds the list back: the destinations stay usable
               while it runs, and a failed lookup leaves them as they are. */}
@@ -668,7 +849,7 @@ export function PublishHub({
                     <ExternalLink size={12} /> {i18nT('components.publishHub.open_published_page')}
                   </a>
                 )}
-                <Btn primary onClick={() => setSelectedId(publicWebRow.id)}>
+                <Btn primary onClick={() => setSelectedId(publicWebRow.id)} disabled={unpublishing}>
                   <Upload size={12} /> {i18nT('components.publishHub.update_same_url')}
                 </Btn>
               </div>
@@ -681,7 +862,8 @@ export function PublishHub({
               <button
                 key={p.id}
                 type="button"
-                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md border border-border hover:border-accent/40 hover:bg-accent-subtle transition-all text-left cursor-pointer"
+                disabled={unpublishing}
+                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md border border-border hover:border-accent/40 hover:bg-accent-subtle transition-all text-left cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 onClick={() => {
                   if (p.configured) {
                     setSelectedId(p.id)
@@ -752,7 +934,7 @@ export function PublishHub({
             </div>
           )}
           <div className="flex gap-2">
-            <Btn primary onClick={() => commitPublish(false)} disabled={busy}>
+            <Btn primary onClick={() => commitPublish(false)} disabled={busy || unpublishing}>
               {busy ? busyPublishingLabel : <><Upload size={12} /> {updatingLiveSite
                 ? i18nT('components.publishHub.confirm_update')
                 : selected.core && selectedVisibility === 'PRIVATE'
@@ -794,7 +976,7 @@ export function PublishHub({
                 </div>
               )}
               <div className="flex gap-2">
-                <Btn danger onClick={() => commitPublish(true)} disabled={busy}>
+                <Btn danger onClick={() => commitPublish(true)} disabled={busy || unpublishing}>
                   {busy ? busyPublishingLabel : i18nT('components.publishHub.override_publish_anyway')}
                 </Btn>
                 <Btn onClick={() => { setScanBlocked(null); setSelectedId('') }}>{i18nT('components.publishHub.cancel')}</Btn>
@@ -892,7 +1074,7 @@ export function PublishHub({
           </div>
           )}
           <div className="flex gap-2">
-            <Btn primary onClick={requestPreview} disabled={busy}>
+            <Btn primary onClick={requestPreview} disabled={busy || unpublishing}>
               {busy ? i18nT('components.publishHub.checking') : <><Upload size={12} /> {updatingLiveSite
                 ? i18nT('components.publishHub.review_update')
                 : i18nT('components.publishHub.publish')}</>}
@@ -980,6 +1162,7 @@ export function PublishHub({
           void confirmPublish(overrideScan).finally(() => setAck(null))
         }}
       />
+      {confirmDialog}
     </Card>
   )
 }

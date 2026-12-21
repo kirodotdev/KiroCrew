@@ -64,10 +64,13 @@ describe('a migrated bare-fetch write (#40178)', () => {
     expect(fetchMock.mock.calls).toEqual([['/api/knowledge/sources/src-1', init]])
   })
 
-  it('request keeps a one-argument call one argument', async () => {
-    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }))
+  it('request keeps a one-argument call to its URL, adding no method, header or body', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response('{}', { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
     await apiTransport.request('/api/knowledge/config')
-    expect(fetchMock.mock.calls[0]).toEqual(['/api/knowledge/config'])
+    // A read carries only the transport's own abort signal (`api/readResend`), never wire fields.
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/knowledge/config')
+    expect(Object.keys(init ?? {})).toEqual(['signal'])
   })
 })

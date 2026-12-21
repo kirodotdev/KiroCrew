@@ -171,6 +171,7 @@ class AcpSessionHandle:
     # What KAS speaks beyond ACP on a session: ``kiro_crew.acp.session_handle_kas``.
     discard_unanswered_prompt = _sh_kas.discard_unanswered_prompt
     kas_command_call = _sh_kas.kas_command_call
+    kas_job_call = _sh_kas.kas_job_call
     _is_kas_hooks_request = _sh_kas._is_kas_hooks_request
     _answer_kas_hooks_request = _sh_kas._answer_kas_hooks_request
     _answer_kas_hook_execute = _sh_kas._answer_kas_hook_execute
@@ -674,25 +675,28 @@ class AcpSessionHandle:
         # during the oracle await voids one verdict without restarting the
         # tool-stall window.
         self._own_ingress_seq: int = 0
-        # Consumer-park accounting, read by the idle clocks in _dispatch_events
-        # and by external observers via parked_for_secs(). `_parked_total` is
-        # cumulative for the turn; `_parked_since` is set only while suspended at
-        # a yield in prompt().
+        # Consumer-park accounting, on platform_compat.awake_now(), read by the
+        # idle clocks in _dispatch_events and by external observers via
+        # parked_for_secs(). `_parked_total` is cumulative for the turn;
+        # `_parked_since` is set only while suspended at a yield in prompt().
         self._parked_total: float = 0.0
         self._parked_since: float | None = None
-        # When this turn's prompt went out, until its first own event arrives;
-        # None otherwise. Read from outside via first_event_wait_secs().
+        # When this turn's prompt went out (on platform_compat.awake_now()), until
+        # its first own event arrives; None otherwise. Read from outside via
+        # first_event_wait_secs().
         self._first_event_due_since: float | None = None
-        # Last /api/session-keepalive touch addressed to THIS session (monotonic,
-        # 0.0 for none), and `_parked_total` when it landed. Written by
-        # note_keepalive(); folded into both idle clocks in _dispatch_events.
+        # Last /api/session-keepalive touch addressed to THIS session (on
+        # platform_compat.awake_now(), 0.0 for none), and `_parked_total` when
+        # it landed. Written by note_keepalive(); folded into both idle clocks
+        # in _dispatch_events.
         # Never reset per turn: a touch from an earlier turn is older than this
         # turn's own frames, so the fold can never pick it up.
         self._keepalive_ts: float = 0.0
         self._keepalive_parked: float = 0.0
-        # Monotonic timestamp of a `failed` compaction status seen this turn
-        # (None otherwise). Arms the post-failure budget in _dispatch_events,
-        # which ends an abandoned turn instead of draining to the ceiling.
+        # When a `failed` compaction status was seen this turn, on
+        # platform_compat.awake_now() (None otherwise). Arms the post-failure
+        # budget in _dispatch_events, which ends an abandoned turn instead of
+        # draining to the ceiling.
         self._compaction_failed_at: float | None = None
         # The request id of a prompt whose consumer left before its turn ended
         # (a cancelled or closed stream), or None. The backend may still be
@@ -972,20 +976,14 @@ class AcpSessionHandle:
         # (``KasHarness.agent_prompt_applied``); False without that evidence.
         self.kas_agent_prompt_applied: bool = False
         # The engine version when Crew knows it, i.e. its own bundle's
-        # (``KasHarness.bundle_engine_version``); "" on the relay.
+        # (``KasHarness.bundle_engine_version``); "" when unread.
         self.kas_bundle_engine_version: str = ""
-        # The engine version a relay KAS runs, read from kiro-cli's unpacked
-        # engine (``KasHarness.relay_engine_version``); "" when unread.
-        self.kas_relay_engine_version: str = ""
         # The notice when the kiro-cli a relay KAS runs under is outside its tested
         # range (``KasHarness.untested_version_notice``); "" otherwise.
         self.kas_untested_version_notice: str = ""
         # The notice when the kiro-cli a relay KAS runs under ships a KAS that does
         # not name Kiro Crew as its client (``KasHarness.client_origin_notice``).
         self.kas_client_origin_notice: str = ""
-        # The notice that this chat runs on kiro-cli because the build default's
-        # first move to Crew's engine failed (``KasHarness.engine_fallback_notice``).
-        self.kas_engine_fallback_notice: str = ""
         # The notice naming the MCP servers this session's projection sent without
         # part of their env or headers, by key name only
         # (``kas_agents.withheld_credentials_notice``); "" otherwise.
@@ -1007,6 +1005,9 @@ class AcpSessionHandle:
         # this set to hand it back promptly (vs. dropping / holding to turn end).
         self._awaited_responses: set[int] = set()
         self.last_prompt_stats = AcpPromptStats()
+        # The tool_call ids ``last_prompt_stats.tool_calls`` already counts this
+        # turn; cleared with that list at the turn's start.
+        self._counted_tool_call_ids: set[str] = set()
         # State tracking (populated from session/new response via store_session_config)
         self._model: str = ""
         self.active_agent: str = ""
@@ -1124,7 +1125,7 @@ class AcpSessionHandle:
 
     @property
     def session_activity_at(self) -> float | None:
-        """Monotonic time the runtime last routed a frame for this session."""
+        """Monotonic time the runtime last routed a frame for this session, re-sent state aside."""
         return self._runtime.session_activity_at(self._session_id)
 
     @property
@@ -1188,7 +1189,7 @@ class AcpSessionHandle:
 
     @property
     def parked_since(self) -> float | None:
-        """Monotonic timestamp the current park began, or None if not parked.
+        """When the current park began (``platform_compat.awake_now()``), or None if not parked.
 
         Exposed so an observer can latch on a park's IDENTITY rather than its
         duration: a park that outlives the observer's tick would otherwise be
@@ -1198,7 +1199,7 @@ class AcpSessionHandle:
 
     @property
     def first_event_due_since(self) -> float | None:
-        """Monotonic timestamp this turn's prompt went out, until its first own event.
+        """When this turn's prompt went out (``awake_now()``), until its first own event.
 
         The identity an observer latches on, like :attr:`parked_since`.
         """
@@ -1248,6 +1249,19 @@ class AcpSessionHandle:
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None
+    #: Whether a KAS job's wake turn is open in this queue (its ``turn_start`` queued,
+    #: its ``turn_end`` not yet), and the permission requests it raised, newest last:
+    #: a channel refuses those asks whoever reads them (``slack.wake_turns``).
+    _job_wake_open: bool = False
+    wake_request_ids: tuple[str | int, ...] = ()
+    #: Job wake turns started in this queue, and the number of the last one whose
+    #: ``turn_end`` was queued: a reader cancels a wake only while it still runs.
+    job_wake_seq: int = 0
+    job_wake_ended_seq: int = 0
+    #: ``(start frame, its number)`` of recent job wakes: a frame put back in the queue
+    #: (``_rearm_agent_turn``) keeps its number instead of taking a new one.
+    job_wake_starts: tuple[tuple[object, int], ...] = ()
+    _job_wake_open_seq: int = 0
 
     # The command list a KAS session's ``available_commands_update`` last listed,
     # bounded and scrubbed (``session_handle_kas._handle_kas_update``). Replaced, never

@@ -451,10 +451,10 @@ class TestCjkKeywordRecall:
         finally:
             store.close()
 
-    def test_migration_declares_segmented_before_reinserting(self, tmp_path):
+    def test_migration_reinserts_segmented_terms(self, tmp_path):
         """The rebuild writes through _fts_index while user_version is still old.
 
-        If the declaration were flipped only after the commit, the rebuild would
+        Without segmented=True on those writes, the rebuild would
         re-insert RAW terms and the migration would be a no-op that still bumped
         the marker -- leaving CJK permanently unsearchable on every upgraded
         database, with nothing to retry it.

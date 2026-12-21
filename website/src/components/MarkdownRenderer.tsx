@@ -13,7 +13,6 @@ import { capWhitespaceRuns, rehypeBoundRawDepth } from '../utils/markdownDepthBo
 import { REMARK_BASE_PLUGINS } from './markdown/remarkBase'
 import { canonicalChatHref, chatHrefSid, namesASession, rosterKeyFrom } from '../utils/sessionKeys'
 import { propsEqualExceptRoster } from '../utils/sessionRoster'
-import ReactMarkdown from 'react-markdown'
 import type { Components, ExtraProps } from 'react-markdown'
 import remarkAutolinkRules from '../utils/remarkAutolinkRules'
 import remarkLinkPreviewText from '../linkPreview/remarkLinkPreviewText'
@@ -37,7 +36,8 @@ import { useLinkMeta, type LinkMeta } from '../lib/linkMeta'
 import { LinkChip, LinkCard } from './LinkPreview'
 import { parseSourceLinkUrl, forgeChipLabel, type PullRequestLink } from '../utils/pullRequestLinks'
 import { JiraHostsCtx } from '../lib/jiraHosts'
-import { rearmConfigScanBudget } from '../utils/autolinkRules'
+import { autolinkRulesGeneration, configScanBudgetExhausted, rearmConfigScanBudget } from '../utils/autolinkRules'
+import { parseMarkdown } from './markdown/parseCache'
 import JiraLogo from './icons/JiraLogo'
 import SourceProviderMark from './SourceProviderMark'
 import DiffBlock from './DiffBlock'
@@ -113,6 +113,7 @@ import { FormattedPayloadCard } from '../pages/chat/ToolDetails'
 import { isGenericLang, looksLikeMarkdown } from './markdown/markdownSniff'
 import { ALLOWED_TAGS, VERBATIM_CONTENT_TAGS, rehypeSanitize, remarkVerbatimUnknownTags } from './markdown/sanitize'
 import { rehypeMarkSvgWithoutWidth } from './markdown/markSvgWithoutWidth'
+import { directionProps, rehypeContentDirection } from './markdown/contentDirection'
 import { holdsSessionRef, rehypeMarkFencedCode, rehypeSessionRefPunctuation, rehypeSourcepos, rehypeStableRootKeys, rehypeUnwrapBlocks, remarkSoftBreaks, SESSION_REF_TRAILING } from './markdown/treeTransforms'
 import { GLOW_TAIL_CHARS, REVEAL_IDLE_SETTLE_MS, rehypeStreamingCaret, rehypeStreamingGlow, rehypeStreamingReveal } from './markdown/streamingEffects'
 import { deferIncompleteStreamingTable, holdPartialTableRow } from './markdown/streamingTable'
@@ -170,7 +171,7 @@ function MdAnchor(props: MdAnchorProps) {
   const claimed = href && override ? override({ href, children }) : null
   // `InsideLinkCtx`: a code span in the label renders as text, so the press
   // reaches the link instead of copying the label.
-  if (!claimed && isGuideLinkHref(href)) return <GoLink href={href as string}><InsideLinkCtx.Provider value="local">{children}</InsideLinkCtx.Provider></GoLink>
+  if (!claimed && isGuideLinkHref(href)) return <GoLink href={href as string} {...directionProps(props.node)}><InsideLinkCtx.Provider value="local">{children}</InsideLinkCtx.Provider></GoLink>
   return <MdAnchorBody {...props} />
 }
 
@@ -791,7 +792,7 @@ const MD_COMPONENTS = {
     // block-relative sourcepos does not map to a document line without the
     // block-offset dance — so these stay non-commentable rather than growing a
     // gutter that can't anchor.
-    const block = <CodeBlock code={codeStr} lang={lang} complete={true} {...sp(props.node)} />
+    const block = <CodeBlock code={codeStr} lang={lang} complete={true} data-sourcepos={sp(props.node)['data-sourcepos']} />
     return lang === 'plantuml' ? <PlantUmlBlock code={codeStr}>{block}</PlantUmlBlock> : block
   },
   pre({ children }) { return <>{children}</> },
@@ -1050,16 +1051,19 @@ const STREAMING_LINK_HOLD: RedactionMarkers = Object.freeze({
  * One parse of a block's prepared text. react-markdown parses again on every
  * render, and the streaming tail block renders on every animation frame, so
  * this is memoized on what the parse reads: the text, the plugin switches and
- * the redaction records. A frame that leaves all of them alone skips the parse.
+ * the redaction records. A frame that leaves all of them alone skips the parse,
+ * and a block that mounts again reuses it through `parseMarkdown` (./markdown/parseCache).
  * The gates that change without the text (`live`, `typing`, link unfurl) reach
  * the rendered elements through the contexts MarkdownBlock provides.
  */
 const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smooth, softBreaks, markers }: { text: string; sourcePos?: boolean; glow?: boolean; smooth?: boolean; softBreaks?: boolean; markers?: RedactionMarkers }) {
-  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  const languageGen = useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Parse again once KaTeX lands, only where the text may hold math.
-  useSyncExternalStore(mayHoldMath(text) ? subscribeKatex : noSubscribe, katexGeneration, katexGeneration)
+  const math = mayHoldMath(text)
+  const katexGen = useSyncExternalStore(math ? subscribeKatex : noSubscribe, katexGeneration, katexGeneration)
   // A change to an app's text patterns moves this context, which re-parses.
-  const textPreviews = useContext(TextPreviewsCtx) > 0 && !sourcePos
+  const previewsGen = useContext(TextPreviewsCtx)
+  const textPreviews = previewsGen > 0 && !sourcePos
   const baseRehype = sourcePos ? REHYPE_PLUGINS_WITH_SOURCEPOS : REHYPE_PLUGINS
   // Streaming tail block only (see MarkdownRenderer's `glow` prop):
   //   - in immediate mode: append the glow plugin for trailing-word shimmer;
@@ -1084,12 +1088,24 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smo
   // Last, so it wraps the root shape every other plugin has finished producing:
   // an earlier position would let a later plugin read `div` where it expects the
   // block itself.
-  rehypePlugins = [...rehypePlugins, rehypeStableRootKeys]
-  return (
-    <ReactMarkdown remarkPlugins={textPreviews ? (softBreaks ? REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS : REMARK_PLUGINS_TEXT_PREVIEWS) : (softBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS)} rehypePlugins={rehypePlugins} urlTransform={urlTransform} components={MD_COMPONENTS}>
-      {text}
-    </ReactMarkdown>
-  )
+  rehypePlugins = [...rehypePlugins, rehypeContentDirection, rehypeStableRootKeys]
+  // Only blocks that can mount again with the same text are shared. Not the
+  // streaming tail (new text every frame), not a block with redaction records
+  // (per-message records), and not a source-position document (the file panel,
+  // where every keystroke of an edit is a new text and nothing remounts).
+  const cacheKey = glow || markers || sourcePos
+    ? null
+    : `${languageGen}:${math ? katexGen : 0}:${textPreviews ? previewsGen : 0}:${autolinkRulesGeneration()}:${softBreaks ? 1 : 0}:${text}`
+  // Not kept: a parse that ran out of the operator link rules' scan budget
+  // (some text left unlinked), and math parsed before KaTeX loaded (that parse
+  // is what starts a KaTeX retry, so the next mount must run it again).
+  return parseMarkdown(cacheKey, () => !configScanBudgetExhausted() && !(math && katexGen === 0), {
+    remarkPlugins: textPreviews ? (softBreaks ? REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS : REMARK_PLUGINS_TEXT_PREVIEWS) : (softBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS),
+    rehypePlugins,
+    urlTransform,
+    components: MD_COMPONENTS,
+    children: text,
+  })
 })
 
 const MarkdownBlock = memo(function MarkdownBlock({ content, sourcePos, startLine, glow, smooth, softBreaks, live, typing, unfurl, markers }: { content: string; sourcePos?: boolean; startLine?: number; glow?: boolean; smooth?: boolean; softBreaks?: boolean; live?: boolean; typing?: boolean; unfurl?: boolean; markers?: RedactionMarkers }) {
@@ -1469,19 +1485,9 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
   // Repeated headings get GitHub's -1/-2 suffixes so each `#` link has one target.
   // `ids` remembers each heading's [own slug, id written here]: an id that still
   // equals what we wrote keeps its slug; anything else is React's fresh slug.
+  // The pass itself runs below, once the values that decide the rendered tree exist.
   const rootRef = useRef<HTMLDivElement>(null)
   const ids = useRef(new WeakMap<Element, [string, string]>())
-  useLayoutEffect(() => {
-    const seen = new Map<string, number>()
-    rootRef.current?.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]').forEach(h => {
-      const prev = ids.current.get(h)
-      const slug = prev && prev[1] === h.id ? prev[0] : h.id
-      const n = seen.get(slug) ?? 0
-      seen.set(slug, n + 1)
-      h.id = n ? `${slug}-${n}` : slug
-      ids.current.set(h, [slug, h.id])
-    })
-  })
 
   /** Stable identity so every chip in a long transcript doesn't re-render when
    *  this component does. */
@@ -1597,6 +1603,34 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
     })
   }, [blocks, credentialOrdinals, ownBlocked, heldDomains, credentialMap, streaming])
 
+  // The heading-id pass declared above. It is keyed on what can move a
+  // heading's id, because the scan is one full-document `querySelectorAll` plus
+  // one write per heading (571 of them on a 200 KB document) and a render that
+  // cannot have changed a heading has nothing for it to redo: React writes an
+  // `id` attribute only when its OWN slug prop changes, so the suffixes written
+  // here survive any commit that leaves the markdown alone.
+  // Two values cover every re-parse this component drives. `blockMarkers` moves
+  // with the block list — so with `content`, `streaming` and the streaming
+  // split — and with the redaction records. `textPatternGen` moves with an
+  // app's text patterns, which re-parse through `TextPreviewsCtx` and can
+  // change a heading's own text. A late KaTeX or Mermaid parse is outside both:
+  // `ParsedMarkdown` holds that subscription, so it re-renders inside a
+  // memoized block without re-rendering this component at all. `rawMode`
+  // swaps the rendered tree for the source and back, and the tree that
+  // mounts again carries only React's own slugs, so a return to the
+  // rendered view needs the pass too.
+  useLayoutEffect(() => {
+    const seen = new Map<string, number>()
+    rootRef.current?.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]').forEach(h => {
+      const prev = ids.current.get(h)
+      const slug = prev && prev[1] === h.id ? prev[0] : h.id
+      const n = seen.get(slug) ?? 0
+      seen.set(slug, n + 1)
+      h.id = n ? `${slug}-${n}` : slug
+      ids.current.set(h, [slug, h.id])
+    })
+  }, [blockMarkers, textPatternGen, rawMode])
+
   // Settle the reveal edge once the content stops changing, and NEVER un-settle
   // it. One-way is the whole point: `.ft-word` spans persist across chunks
   // (hast-util-to-jsx-runtime keys element children by per-parent ordinal, and
@@ -1624,7 +1658,7 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
 
   if (rawMode) {
     // The raw view is the message's content too: its source is what a message action reads.
-    return <pre data-message-body="" className="text-[13px] font-mono whitespace-pre-wrap break-words leading-relaxed text-muted">{content}</pre>
+    return <pre dir="auto" data-message-body="" className="text-[13px] font-mono whitespace-pre-wrap break-words leading-relaxed text-muted text-start [unicode-bidi:plaintext]">{content}</pre>
   }
 
   // Root class drives the per-char entrance keyframe (.ft-word descendants

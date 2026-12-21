@@ -99,6 +99,10 @@ LESSON_TRIGGERS_MODES = ("off", "shadow", "enforce")
 #: ``memory.dream`` values; :mod:`kiro_crew.memory_dream` says what each does.
 DREAM_MODES = ("off", "propose")
 
+#: ``memory.consolidation_selection`` values; :mod:`kiro_crew.history_consolidation_selection`
+#: says what each does.
+CONSOLIDATION_SELECTION_MODES = ("newest", "relevance")
+
 #: ``memory.embedding_provider`` values. ``ollama_http`` selects the Ollama server
 #: backend in :mod:`kiro_crew.embeddings_ollama`.
 OLLAMA_HTTP_PROVIDER = "ollama_http"
@@ -353,9 +357,9 @@ class MemoryConfig:
             "so 4 cannot be pinned where the process may use 4 or fewer, or 12 or "
             "more CPUs (there a 4 runs 6; set 3 or 5 to stay low). Any other "
             "setting is honoured up to that count, which a CPU-set restriction "
-            "(--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) sets "
-            "no mask and is not seen, while a limit a scheduler turns into an "
-            "exclusive cpuset is. All memory stores share one "
+            "(--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) "
+            "lowers the default the same way but not a value you set. "
+            "All memory stores share one "
             "model and inference worker. "
             "V2 message context does not run an embedding search; V1 retains "
             "its session-start retrieval.",
@@ -407,9 +411,11 @@ class MemoryConfig:
         metadata=_meta(
             "Repack Embedding Model Weights",
             "Keep a CPU-optimised second copy of the embedding model's weights, which "
-            "makes background embedding faster. Turning it off saves about 450 MB while "
-            "the model is loaded; background embedding gets slower, and new vectors differ "
-            "very slightly from ones already stored. Applies the next time the model loads.",
+            "makes background embedding faster. Where that copy is made, as on Apple "
+            "Silicon Macs, turning it off saves about 450 MB while the model is loaded; "
+            "background embedding gets slower, and new vectors differ very slightly from "
+            "ones already stored. On x86_64 Linux the shipped model gets no second copy, "
+            "so this changes nothing there. Applies the next time the model loads.",
         ),
     )
     embedding_child_process: bool = field(
@@ -780,13 +786,13 @@ class MemoryConfig:
         ),
     )
     pinned_memory: str = field(
-        default="off",
+        default="enforce",
         metadata=_meta(
             "Pinned Memory",
             "Keeps the memories pinned to a chat in front of its agent for the "
-            "whole chat; ask the agent in a chat to pin one. 'off' (default) "
-            "sends and changes none; the pins already kept in each chat stay. "
-            "'enforce' keeps and sends them.",
+            "whole chat; ask the agent in a chat to pin one. 'enforce' (default) "
+            "keeps and sends them. 'off' sends and changes none; the pins "
+            "already kept in each chat stay.",
             enum=list(PINNED_MEMORY_MODES),
         ),
     )
@@ -826,9 +832,11 @@ class MemoryConfig:
             "stored copy of the same rule (same scope and tier, the same text, or "
             "stored vectors at cosine 0.95 or more). 'enforce' (default) skips a "
             "textual copy and retires a new near-copy with a saved revision before a "
-            "dashboard turn has been given it. 'off' writes every lesson as before, "
-            "and turning the flag off restores the rows it retired. A stored "
-            "'shadow' reads as 'enforce'. Lessons you taught are never folded.",
+            "dashboard turn has been given it, when the stored rule it copies is "
+            "yours or newer; a near-copy of an older inferred rule is kept. 'off' "
+            "writes every lesson as before, and turning the flag off restores the "
+            "rows it retired. A stored 'shadow' reads as 'enforce'. Lessons you "
+            "taught are never folded.",
             enum=list(MEMBER_LESSON_DEDUP_MODES),
         ),
     )
@@ -860,6 +868,18 @@ class MemoryConfig:
             enum=list(DREAM_MODES),
         ),
     )
+    consolidation_selection: str = field(
+        default="newest",
+        metadata=_meta(
+            "Consolidation Row Selection",
+            "Which stored facts consolidation shows the model when they are too many "
+            "for its table. 'newest' (default) shows the most recently updated ones, as "
+            "before. 'relevance' shows the facts that match the conversation, the "
+            "newest, recent lessons and a slice that rotates through the rest, so old "
+            "facts can be updated or retired too.",
+            enum=list(CONSOLIDATION_SELECTION_MODES),
+        ),
+    )
     inject_memory: bool = field(
         default=True,
         metadata=_meta(
@@ -880,8 +900,8 @@ class MemoryConfig:
         default="off",
         metadata=_meta(
             "Lessons Per Message",
-            "On each follow-up message, add up to three stored lessons that match it "
-            "and have not been shown in the session yet. The session-start block "
+            "On each message, a new session's first included, add up to three stored lessons "
+            "that match it and have not been shown in the session yet. The session-start block "
             "holds only what fits its budget; this adds the rest as the topic "
             "reaches them. 'off' (default) adds nothing. 'shadow' adds nothing "
             "either and records, in the local injection receipts, which lessons "
@@ -1131,6 +1151,13 @@ def dream_mode_from(raw: object) -> str:
     if isinstance(raw, str) and raw in DREAM_MODES:
         return raw
     return str(field_default(MemoryConfig, "dream"))
+
+
+def consolidation_selection_mode_from(raw: object) -> str:
+    """A stored ``memory.consolidation_selection``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in CONSOLIDATION_SELECTION_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "consolidation_selection"))
 
 
 def lesson_extraction_enabled(memory: object) -> bool:
@@ -1616,7 +1643,7 @@ class SkillsConfig:
             "Extra Skill Paths",
             "Additional directories to scan for skills. Supports ~ expansion. "
             "Skills from extra_paths are read-only (trigger matching + loading). "
-            "Local ~/.kiro/crew/skills/ takes precedence for duplicate names. "
+            "Local skills (~/.kiro/crew/skills/ by default) take precedence on a duplicate name. "
             "A skill folder linked into the skills directory from an outside "
             "location is not followed through the link; to load it, add the "
             "target's parent directory here. Otherwise it is skipped and a "

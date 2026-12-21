@@ -288,6 +288,26 @@ class TestDashboardLink:
 
         assert "Could not generate" in client.sent[-1]
 
+    @pytest.mark.asyncio
+    async def test_the_local_fallback_names_the_held_loopback_literal(self, monkeypatch) -> None:
+        # While another process holds the loopback family the gateway could not
+        # bind, ``localhost`` reaches it on that family, so the fallback link
+        # names the literal the gateway holds.
+        from kiro_crew.dashboard.urls import parse_dashboard_url
+        from kiro_crew.instances import run_marker
+
+        monkeypatch.delenv("KIROCREW_PORT", raising=False)
+        _, port = parse_dashboard_url("")
+        # ``getattr``: prove.py runs this against the base, which has no writer.
+        getattr(run_marker, "write_login_host", lambda *_a: None)(port, "127.0.0.1")
+        client = _Client()
+        d = _dispatcher(client)
+
+        await d.handle_message(_inbound("/dashboard"))
+
+        assert f"http://127.0.0.1:{port}/?token=" in client.sent[-1]
+        assert f"localhost:{port}" not in client.sent[-1]
+
 
 class TestMirrorCommands:
     @pytest.mark.asyncio

@@ -20,10 +20,12 @@ from pathlib import Path
 from kiro_crew import platform_compat
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.checkout import (
-    _communicate_with_timeout,
+    _HOOKS_NEUTRALIZER_ARGV,
     _rmtree_force_settled,
 )
+from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
 from kiro_crew.apps.registry_pipeline.manifests import _contained_join
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.recovery import (
     _STALE_CHECKOUT_RETENTION_DAYS,
     _restore_moved_aside,
@@ -46,6 +48,7 @@ async def _unpoison_rejected_checkout(
     pkg_dir: Path,
     log_lines: list[str],
     *,
+    git_url: str,
     checkout_preexisted: bool,
     pre_pull_commit: str,
     manifest_relpath: str = "app.json",
@@ -75,6 +78,11 @@ async def _unpoison_rejected_checkout(
     parsed as pathspec magic). Best-effort throughout: a cleanup failure is
     logged, never raised — the refusal it follows must stand regardless.
 
+    *git_url* is the credential-free URL the checkout was cloned or pulled from.
+    Both git commands carry what every registry spawn that fills a work tree
+    carries: the hooks/fsmonitor neutralizer and the Git LFS endpoint pin for
+    *git_url*, so no repository hook runs and an LFS smudge stays on that host.
+
     *manifest_relpath* is the untrusted registry-declared manifest path the
     caller built (``f"{subdirectory}/app.json"``, or plain ``app.json`` when
     no subdirectory was declared). A build step or ``onInstall`` script runs
@@ -100,6 +108,9 @@ async def _unpoison_rejected_checkout(
         return
 
     async def _run_git(argv: list[str]) -> int:
+        # The overrides go right after the executable, before the subcommand, as
+        # in the checkout runner.
+        argv = [argv[0], *_HOOKS_NEUTRALIZER_ARGV, *_lfs_endpoint_pin_argv(git_url), *argv[1:]]
         cmd, _cleanup = await wrap_argv_async(
             argv,
             mode="standard",
@@ -377,6 +388,7 @@ async def _roll_back_post_script_refusal(
     clone_root: Path,
     log_lines: list[str],
     *,
+    git_url: str,
     layout_before: frozenset[str],
     checkout_preexisted: bool,
     pre_pull_commit: str,
@@ -404,7 +416,7 @@ async def _roll_back_post_script_refusal(
     a :class:`StreamingLogLines` feeding a loop-owned queue, appended to here, on
     the loop thread, never from the worker. *app_source* is the containment-checked
     package directory the layout is judged under; *clone_root* is the checkout the
-    rollback acts on.
+    rollback acts on, and *git_url* the URL it was cloned or pulled from.
 
     A PRE-EXISTING checkout has its appeared files set aside
     (:func:`_set_aside_new_layout_files`: a ``.stale-*`` sibling the retention
@@ -428,6 +440,7 @@ async def _roll_back_post_script_refusal(
         name,
         clone_root,
         log_lines,
+        git_url=git_url,
         checkout_preexisted=checkout_preexisted,
         pre_pull_commit=pre_pull_commit,
         manifest_relpath=manifest_relpath,

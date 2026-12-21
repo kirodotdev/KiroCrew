@@ -102,6 +102,21 @@ describe('task dashboard host controls', () => {
     expect(screen.queryByTestId('session-dynamic-dashboard')).not.toBeInTheDocument()
   })
 
+  it('keeps the roster notice up while the failed roster re-reads', async () => {
+    // A failed roster read with nothing cached re-reads every 30s, and the
+    // re-read clears `error` while it runs: the notice holds through it.
+    vi.mocked(api.members).mockRejectedValue(new Error('roster down'))
+    const { queryClient } = renderWithProviders(<CommandCenterPanel slot="mate-dm" active />, { store: taskStore() })
+    expect(await screen.findByTestId('command-center-roster-error', {}, LAZY_DASHBOARD_WAIT)).toHaveTextContent('This dashboard could not be loaded.')
+    vi.mocked(api.members).mockImplementation(() => new Promise<never>(() => {}))
+    const calls = vi.mocked(api.members).mock.calls.length
+    void queryClient.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+    await waitFor(() => expect(vi.mocked(api.members).mock.calls.length).toBe(calls + 1))
+    expect(queryClient.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.getByTestId('command-center-roster-error')).toHaveTextContent('This dashboard could not be loaded.')
+    expect(screen.queryByTestId('session-dynamic-dashboard')).not.toBeInTheDocument()
+  })
+
   it('says a refresh failed while keeping the cached DM dashboard mounted', async () => {
     // A good read followed by a failed refresh: react-query serves the cached DM
     // row (so the member page stays) AND reports isError. The notice must still

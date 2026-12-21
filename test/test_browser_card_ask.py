@@ -65,6 +65,10 @@ class _State:
         question = ask["questions"][0]["question"]
         ask["future"].set_result({question: label} if label else None)
 
+    def get_slot(self, name: str) -> None:
+        """No open tab runs as an agent here, so no agent's own profile is asked."""
+        return None
+
 
 def _raw(sup: _Supervisor) -> list[str]:
     return [h for h, _kw in sup.calls if h == "cdp"]
@@ -152,6 +156,34 @@ async def test_where_nobody_can_answer_it_is_refused(
     _no_stream(monkeypatch)
     answer, _ = await mod.run_browser_op(session, "cdp", _CDP, state=_State(clients=clients))
     assert answer["code"] == "needs_person" and _raw(sup) == []
+
+
+@pytest.mark.asyncio
+async def test_a_spawned_run_is_told_no_mode_lifts_it_and_where_to_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    answer, _ = await mod.run_browser_op("subagent:run-1", "cdp", _CDP, state=_State())
+    other, _ = await mod.run_browser_op("slack:123", "cdp", _CDP, state=_State())
+    assert answer["error"] != card.NOBODY_TEXT
+    assert answer == {"ok": False, "code": "needs_person", "error": card.RUN_TEXT}
+    assert other["error"] == card.NOBODY_TEXT and _raw(sup) == []
+
+
+@pytest.mark.asyncio
+async def test_a_spawned_run_is_told_no_mode_lifts_it_before_it_is_told_to_shorten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    args = {"method": "Runtime.evaluate", "params": {"expression": "x" * card.SHOWN_MAX}}
+    answer, _ = await mod.run_browser_op("subagent:run-1", "cdp", args, state=_State())
+    assert answer["code"] == "needs_person"
+    assert answer == {"ok": False, "code": "needs_person", "error": card.RUN_TEXT}
+    assert _raw(sup) == []
 
 
 def test_the_card_shows_the_whole_call() -> None:

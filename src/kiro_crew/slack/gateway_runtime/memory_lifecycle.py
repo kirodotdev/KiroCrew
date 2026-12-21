@@ -452,10 +452,12 @@ def _repair_store_once(self: GatewayOrchestrator, name: str, store: Any, *, fres
         load = resource_status._read_load_per_cpu(os.cpu_count() or 1)
         return load is not None and load < 0.5 and not person_turn_running(self)
 
+    # The embedder loads in this process or a plain child of it, so a low cap
+    # on the gateway's own cgroup holds the backlog as well as agent pressure.
     def memory_ample() -> bool:
         status = resource_status.probe()
         return status.decision_posture == resource_status.POSTURE_AMPLE and not (
-            status.memory_pressure_held
+            status.memory_pressure_held or status.gateway_cap_low
         )
 
     loaded_at = getattr(self, "_memory_backlog_loaded_at", None)
@@ -544,7 +546,7 @@ def _repair_store_once(self: GatewayOrchestrator, name: str, store: Any, *, fres
         if fresh:
             return False
         status = resource_status.probe()
-        if status.under_pressure or status.memory_pressure_held:
+        if status.under_pressure or status.memory_pressure_held or status.gateway_cap_low:
             return True
         return owned and not host_idle()
 
@@ -675,11 +677,18 @@ async def _start_embeddings(self: GatewayOrchestrator) -> None:
     recall embeds only through a bound embed_fn and never reaches that lazy
     rebind, and the repair loop binds a store only when it has a row with no
     vector, so a fresh install would rank session-start memory by keyword.
+    Without the file, an Ollama server backend is bound at once too: it uses no
+    model file.
     """
+    from kiro_crew.embeddings import ollama_backend_selected
+
     self.vector_memory.embed_fn_factory = make_sync_embed_fn
     if model_file_present():
         self.vector_memory.embed_fn = make_sync_embed_fn()
         logger.info("In-process embeddings ready (model already present)")
+    elif ollama_backend_selected():
+        # The download below declines this provider and logs that it does.
+        self.vector_memory.embed_fn = make_sync_embed_fn()
     elif embedding_model_is_custom():
         # No download will fix this — the operator has to correct the path.
         # resolve_custom_model() already logged the specific reason.

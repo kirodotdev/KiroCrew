@@ -9,6 +9,7 @@ import errno
 import importlib.util
 import json
 import os
+import re
 import socket
 import stat
 import sys
@@ -89,6 +90,11 @@ def test_kernel_lock_home_is_scoped_and_cleaned(tmp_path, monkeypatch, designate
     assert root.is_dir()
 
 
+def _kernel_escaped(path: object) -> str:
+    """*path* as a ``mountinfo`` field: space, tab, LF and backslash as octal escapes."""
+    return "".join(f"\\{ord(c):03o}" if c in " \t\n\\" else c for c in str(path))
+
+
 def _collect_lock_evidence(path, pids):
     """Read only this test's inode and explicitly supplied holder processes."""
     evidence = {"pids": list(pids), "fdinfo": [], "proc_locks": [], "errors": []}
@@ -113,7 +119,7 @@ def _collect_lock_evidence(path, pids):
         fields = row.split()
         if len(fields) < 7 or "-" not in fields:
             continue
-        mount = fields[4].replace(r"\040", " ").replace(r"\134", "\\")
+        mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
         if path.resolve().is_relative_to(mount):
             mounts.append((len(mount), fields[0], fields[2], mount, fields[fields.index("-") + 1]))
     if mounts:
@@ -202,7 +208,7 @@ def test_lock_evidence_keeps_fdinfo_device_mismatch_but_not_other_locks(tmp_path
     sources = {
         "/proc/self/mountinfo": (
             "1 0 8:0 / / rw - ext4 ignored rw\n"
-            f"2 1 0:9 / {tmp_path.as_posix()} rw - overlay private-source secret-options\n"
+            f"2 1 0:9 / {_kernel_escaped(tmp_path)} rw - overlay private-source secret-options\n"
         ),
         "/proc/43/fdinfo/7": "lock:\t" + own_row + "\n",
         "/proc/locks": (
@@ -342,7 +348,7 @@ def test_posix_dead_holder_contention_is_retried(tmp_path, monkeypatch):
         return attempts > 1
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
-    monkeypatch.setattr(platform_compat, "try_acquire_lock", acquire_after_teardown)
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", acquire_after_teardown)
     monkeypatch.setattr(
         platform_compat,
         "pid_liveness",
@@ -376,7 +382,7 @@ def test_posix_contention_without_confirmed_dead_holder_is_not_retried(
         return False
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
-    monkeypatch.setattr(platform_compat, "try_acquire_lock", always_busy)
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", always_busy)
     monkeypatch.setattr(platform_compat, "pid_liveness", lambda _pid: liveness)
 
     with pytest.raises(GatewayLockError):
@@ -400,7 +406,7 @@ def test_posix_out_of_range_holder_is_refused_without_retry(tmp_path, monkeypatc
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(platform_compat, "IS_POSIX", True)
-    monkeypatch.setattr(platform_compat, "try_acquire_lock", always_busy)
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", always_busy)
 
     with pytest.raises(GatewayLockError) as excinfo:
         GatewayLock(tmp_path).acquire()

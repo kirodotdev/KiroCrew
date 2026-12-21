@@ -45,6 +45,7 @@ from kiro_crew.embeddings_rest import (
     drop_weight_pages,
     map_weight_pages_soon,
     populate_weight_pages,
+    read_only_mappings,
 )
 from kiro_crew.embeddings_rest_buffers import drop_context_buffers, locate_kv
 from kiro_crew.embeddings_settings import (
@@ -193,6 +194,8 @@ class _ChildState:
         self.respawn_thread: threading.Thread | None = None
         self.threads: tuple[int, int] | None = None
         self.n_embd: int | None = None
+        # The child's model maps file pages a rest can give back (its ready line says).
+        self.maps_pages = False
         self.spawns = 0
 
     @property
@@ -260,6 +263,7 @@ class _ChildState:
                 published = True
                 self.conn = conn
                 self.n_embd = n_embd
+                self.maps_pages = msg.get("maps_pages") is True
                 self.spawns += 1
                 if self.threads != sent_threads and self.threads is not None:
                     # set_threads ran while this child was loading; under the
@@ -564,6 +568,11 @@ class ChildLlama:
         self._state.send_op("wake")
 
     @property
+    def maps_pages(self) -> bool:
+        """Whether the child's model maps file pages that :meth:`rest` can give back."""
+        return self._state.maps_pages
+
+    @property
     def pid(self) -> int | None:
         proc = self._state.proc
         return proc.pid if proc is not None else None
@@ -704,7 +713,9 @@ def _serve(stdin: IO[bytes], out: IO[bytes]) -> int:
     except Exception as exc:  # noqa: BLE001 - reported to the parent
         _write_msg(out, {"op": "error", "error": f"{type(exc).__name__}: {exc}"})
         return 1
-    _write_msg(out, {"op": "ready", "n_embd": n_embd, "pid": os.getpid()})
+    path = (request.get("kwargs") or {}).get("model_path")
+    maps_pages = bool(path) and bool(read_only_mappings(str(path)))
+    _write_msg(out, {"op": "ready", "n_embd": n_embd, "pid": os.getpid(), "maps_pages": maps_pages})
     for raw in stdin:
         try:
             msg = json.loads(raw)
@@ -717,7 +728,6 @@ def _serve(stdin: IO[bytes], out: IO[bytes]) -> int:
             _set_threads(llm, int(msg.get("n", 1)), int(msg.get("nb", 1)))
             continue
         if op in ("rest", "wake"):
-            path = (request.get("kwargs") or {}).get("model_path")
             if path:
                 if op == "rest":
                     if drop_weight_pages(str(path)):

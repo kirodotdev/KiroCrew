@@ -38,6 +38,10 @@ logger = logging.getLogger(__name__)
 #: a stop that runs past it is abandoned and the exec goes on.
 PRE_EXEC_STOP_TIMEOUT_SECS = 10.0
 
+#: Ceiling on each log drain, the wait for a worker included: the session log's runs
+#: up to about 7 s (its 5 s bound plus two 1 s floors), so this adds a margin.
+QUEUED_WRITE_DRAIN_DEADLINE_SECS = 8.0
+
 PreExecStop = Callable[[], Awaitable[object]]
 
 _stops: dict[str, PreExecStop] = {}
@@ -110,3 +114,88 @@ async def run_pre_exec_stops(timeout: float | None = None, *, occasion: str = "r
     )
     if stops:
         await asyncio.gather(*(_run_one(name, stop, timeout, occasion) for name, stop in stops))
+
+
+async def _bounded_drain(drain: Callable[[], object]) -> object:
+    """Run *drain* on the teardown pool under :data:`QUEUED_WRITE_DRAIN_DEADLINE_SECS`.
+
+    Not ``asyncio.to_thread``: the default pool is shared by every ``to_thread`` in
+    the process, and saturated it never resumes the await. Answers False at the
+    deadline, since the drain did not fully finish.
+    """
+    # Imported here to keep this module's own import light; the gateway has it loaded.
+    from kiro_crew.executors import subprocess_executor
+
+    try:
+        return await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(subprocess_executor(), drain),
+            timeout=QUEUED_WRITE_DRAIN_DEADLINE_SECS,
+        )
+    except asyncio.TimeoutError:
+        return False
+
+
+async def drain_queued_writes(*, occasion: str = "restart") -> None:
+    """Drain the writes still queued in memory before an exec or a hard exit; never raise.
+
+    Neither an exec nor ``os._exit`` runs ``atexit``, where these queues otherwise
+    drain: the session's log, whose buffer holds the last thing each session did;
+    queued trace spans; and the member event log, whose tail is the newest
+    transitions. The two log drains run on the teardown pool and every drain has its
+    own deadline, so neither a wedged disk nor a saturated default pool can hold the
+    exec or exit, and repeating it is a no-op. Called after any pre-exec stops its
+    caller runs, since a stop can still write, and before the SEL and ``gateway.log``
+    tails, which a caller ending in ``os._exit`` drains itself, the ``gateway.log`` tail
+    last. *occasion* is as in :func:`run_pre_exec_stops`.
+    """
+    # Imported here, not at module scope: the gateway's boot imports this module,
+    # and AUTOSDE's no-new-work-on-gateway-boot-path rule asks for an optional
+    # subsystem's import to be gated.
+    try:
+        from kiro_crew.crew_log import emit as crew_log_emit
+
+        if not await _bounded_drain(crew_log_emit.drain_for_shutdown):
+            logger.warning("the session's log did not fully drain before %s", occasion)
+    except Exception:  # noqa: BLE001 - the exec or exit must still run
+        logger.debug("the session's log drain failed during shutdown", exc_info=True)
+    # A no-op when tracing was never on.
+    from kiro_crew.tracing import provider as tracing_provider
+
+    await tracing_provider.flush_for_exit()
+    try:
+        from kiro_crew import eventlog_hooks
+
+        if not await _bounded_drain(eventlog_hooks.drain_for_shutdown):
+            logger.warning("the member event log did not fully drain before %s", occasion)
+    except Exception:  # noqa: BLE001 - the exec or exit must still run
+        logger.debug("the member event log drain failed during shutdown", exc_info=True)
+
+
+def drain_queued_writes_blocking() -> None:
+    """:func:`drain_queued_writes` for a thread that cannot await; never raises.
+
+    The second-signal force exit drains on a thread of its own, where the loop may be
+    stuck: the same three queues in the same order, each bounded inside its own
+    module, so a wedged disk delays the exit and never holds it. It reads none of the
+    registered stops, so running off the loop is safe.
+    """
+    try:
+        from kiro_crew.crew_log import emit as crew_log_emit
+
+        if not crew_log_emit.drain_for_shutdown():
+            logger.warning("the session's log did not fully drain before exiting")
+    except Exception:  # noqa: BLE001 - the exit must still run
+        logger.debug("the session's log drain failed during shutdown", exc_info=True)
+    try:
+        from kiro_crew.tracing import provider as tracing_provider
+
+        tracing_provider.flush_for_exit_blocking()
+    except Exception:  # noqa: BLE001 - the exit must still run
+        logger.debug("the trace span flush failed during shutdown", exc_info=True)
+    try:
+        from kiro_crew import eventlog_hooks
+
+        if not eventlog_hooks.drain_for_shutdown():
+            logger.warning("the member event log did not fully drain before exiting")
+    except Exception:  # noqa: BLE001 - the exit must still run
+        logger.debug("the member event log drain failed during shutdown", exc_info=True)

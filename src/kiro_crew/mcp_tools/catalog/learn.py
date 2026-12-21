@@ -138,13 +138,13 @@ def schemas() -> list[dict[str, Any]]:
                         "maxLength": _scope_max,
                         "description": (
                             "Optional. Restrict this correction to ONE repository, "
-                            "given as a path fragment that repository contains "
-                            "(e.g. 'src/kiro_crew'). The correction then applies "
-                            "only in sessions whose project is inside that tree, "
-                            "and is withheld everywhere else. Use it for a rule "
-                            "that is only true of one codebase; omit it for a "
-                            "durable preference that should always apply. Omitted "
-                            "means it applies everywhere."
+                            "given as a path inside it (e.g. 'src/kiro_crew'), not "
+                            "the repository's own folder name. It applies only in "
+                            "sessions whose project folder, or a folder above it up "
+                            "to the repository root, holds that path, and is "
+                            "withheld everywhere else. Use it for a rule that is "
+                            "only true of one codebase; omit it for a durable "
+                            "preference that should always apply."
                         ),
                     },
                     "applies": {
@@ -290,6 +290,49 @@ def schemas() -> list[dict[str, Any]]:
                     "applies": {"type": "string", "enum": ["always", "on_topic"]},
                 },
                 "required": ["rule", "current", "applies"],
+            },
+        },
+        {
+            "name": "memory_rate",
+            "description": (
+                "After you used a memory, say whether it helped: verdict helped "
+                "(it was right and useful) or wrong (it was false or out of date; "
+                "replaced_by names the memory that holds the current value). Rate only "
+                "the rows you used, after the work that used them, never at recall. "
+                "One memory per call; send it beside your next call. id is the memory "
+                "as recall or pinned memory shows it, with recall's @version kept: an "
+                "edited memory answers 'changed since you read it'. One verdict per memory per day; "
+                "a wrong after the same day's helped replaces it."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 600,
+                        "description": (
+                            "The memory you used: [memory:<id>@<version>], <id>, key:<key>, "
+                            "or a pinned '<kind> <id>'."
+                        ),
+                    },
+                    "verdict": {
+                        "type": "string",
+                        "enum": ["helped", "wrong"],
+                        "description": "helped: right and useful. wrong: false or out of date.",
+                    },
+                    "replaced_by": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 600,
+                        "description": (
+                            "Only with wrong: the memory in the same store that holds the "
+                            "current value."
+                        ),
+                    },
+                },
+                "required": ["id", "verdict"],
+                "additionalProperties": False,
             },
         },
         {

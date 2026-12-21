@@ -133,7 +133,8 @@ DEFAULT_REPEAT = 3
 # Only files matching this, directly under `test/`, can be leaves. Anything else
 # in the tree -- conftest.py, a helper module, fixtures/, a .txt corpus, the
 # workflows/ and metrics/ subtrees -- is shared input to other files' outcomes.
-_LEAF_NAME = re.compile(r"^test_[A-Za-z0-9_]+\.py$")
+# `\Z`, not `$`: `$` also matches before a final newline.
+_LEAF_NAME = re.compile(r"^test_[A-Za-z0-9_]+\.py\Z")
 
 # `from <stem> import ...` / `import <stem>`, at any indentation: several of this
 # repo's cross-test imports sit inside a function body (`test_chat_fork_error_codes`

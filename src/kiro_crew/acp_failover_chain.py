@@ -53,9 +53,14 @@ async def failover_successor(
     cache, not a re-parse of ``config.json``.
     """
     from kiro_crew.acp_backends import backend_from_stored
-    from kiro_crew.acp_failover import failover_policy, next_failover_backend
+    from kiro_crew.acp_failover import (
+        canonical_chain_name,
+        failover_policy,
+        next_failover_backend,
+    )
 
     policy = failover_policy(await asyncio.to_thread(_failover_block))
+    raw = canonical_chain_name(raw)
     if not policy.enabled or raw not in policy.chain or verdict not in policy.triggers:
         return None, ()
     current, seen = raw, {raw}
@@ -116,7 +121,8 @@ def runtime_hop_verdict(info: Any, exc: BaseException, *, shutting_down: bool) -
     could repeat or duplicate work; no continuation, because a conversation lives
     on the harness it first ran on; no pinned or routed model, because a model id
     belongs to one backend's catalogue (a pin is the per-call ``model`` or the
-    effective ``requested_model``, which carries an ``agent.role_models`` pin
+    effective ``requested_model``, which carries an applicable task-kind or
+    ``agent.role_models`` pin
     too); no stop, reap or shutdown; and an enabled
     block whose ``triggers`` hold the verdict and whose chain has a member after
     this backend. Synchronous: the config read is the fingerprint-checked cache

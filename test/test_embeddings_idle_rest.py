@@ -87,6 +87,16 @@ def _mapped_embedder(tmp_path: Path, monkeypatch) -> LlamaCppEmbedder:
     return emb
 
 
+def _child_embedder(tmp_path: Path, monkeypatch, factory: str) -> LlamaCppEmbedder:
+    existing = os.environ.get("PYTHONPATH")
+    monkeypatch.setenv("PYTHONPATH", _TEST_DIR + (os.pathsep + existing if existing else ""))
+    monkeypatch.setattr(child_mod, "_CHILD_LLAMA_FACTORY", factory)
+    monkeypatch.setattr(embeddings_mod, "_load_llama_class", lambda: embed_child_fake.FakeLlama)
+    monkeypatch.setattr(embeddings_mod, "is_vendored_llama_class", lambda cls: True)
+    monkeypatch.setattr(embeddings_mod, "embedding_child_process_enabled", lambda: True)
+    return LlamaCppEmbedder(model_path=_write_model_file(tmp_path / "model.gguf"), dim=16)
+
+
 @linux_only
 class TestIdleRest:
     def test_an_idle_model_gives_back_its_pages_and_stays_loaded(self, tmp_path: Path, monkeypatch):
@@ -198,6 +208,18 @@ class TestNothingToGiveBack:
         finally:
             emb.close()
 
+    def test_a_child_whose_model_maps_no_file_never_rests(self, tmp_path: Path, monkeypatch):
+        emb = _child_embedder(tmp_path, monkeypatch, "embed_child_fake:load_class")
+        try:
+            assert emb.wait_ready(timeout=FALLBACK_TIMEOUT_SECS)
+            assert isinstance(emb._llm, ChildLlama)
+            emb._last_used -= 200
+            assert rest_if_idle(emb, 120) is False
+            assert emb._rest_unsupported
+            assert emb.embed("again") is not None
+        finally:
+            emb.retire()
+
 
 def _pages_in_working_set(view: mmap.mmap) -> tuple[int, int]:
     """(pages of *view* in this process's working set, all its pages), by QueryWorkingSetEx."""
@@ -268,13 +290,7 @@ class TestChildRest:
         assert again["vectors"] == first["vectors"]
 
     def test_an_embedder_rests_its_child(self, tmp_path: Path, monkeypatch):
-        existing = os.environ.get("PYTHONPATH")
-        monkeypatch.setenv("PYTHONPATH", _TEST_DIR + (os.pathsep + existing if existing else ""))
-        monkeypatch.setattr(child_mod, "_CHILD_LLAMA_FACTORY", "embed_child_fake:load_mapped_class")
-        monkeypatch.setattr(embeddings_mod, "_load_llama_class", lambda: embed_child_fake.FakeLlama)
-        monkeypatch.setattr(embeddings_mod, "is_vendored_llama_class", lambda cls: True)
-        monkeypatch.setattr(embeddings_mod, "embedding_child_process_enabled", lambda: True)
-        emb = LlamaCppEmbedder(model_path=_write_model_file(tmp_path / "model.gguf"), dim=16)
+        emb = _child_embedder(tmp_path, monkeypatch, "embed_child_fake:load_mapped_class")
         try:
             assert emb.wait_ready(timeout=FALLBACK_TIMEOUT_SECS)
             assert isinstance(emb._llm, ChildLlama)

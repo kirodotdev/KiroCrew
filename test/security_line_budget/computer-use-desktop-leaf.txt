@@ -1,0 +1,4 @@
++2
+The computer-use-desktop leaf joins _CREW_SECRET_LEAVES in paths_lists.py: the private
+desktop's cookie copy, bus sockets and app home must not be read or written by the
+agent's file tools. One leaf and its one-line reason.

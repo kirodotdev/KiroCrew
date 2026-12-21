@@ -42,7 +42,9 @@ Route = tuple[str, str]
 #: nothing outside the dashboard's own wiring names those routes, so a relayed
 #: pane never reaches them (they stay deny-other in the baseline). The Computer Use
 #: live view's two routes start and pace a stream whose frames reach the host owner's
-#: own sockets only, so a pane relayed from another crew must not start one there.
+#: own sockets only, so a pane relayed from another crew must not start one there. The
+#: desktop agent panel's eight routes start and stop work on the host's desktop, which
+#: only the person at that machine can watch.
 _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
     {
         ("GET", "/api/security/config-pending"),
@@ -53,6 +55,25 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The Computer Use live view's two routes, described above.
         ("POST", "/api/computer-use/live/visibility"),
         ("POST", "/api/computer-use/live/ack"),
+        # The desktop agent panel's routes, described above.
+        ("GET", "/api/computer-use/desktop-agent"),
+        ("POST", "/api/computer-use/desktop-agent/summon"),
+        ("POST", "/api/computer-use/desktop-agent/ask"),
+        ("POST", "/api/computer-use/desktop-agent/stop"),
+        ("POST", "/api/computer-use/desktop-agent/pause"),
+        ("POST", "/api/computer-use/desktop-agent/resume"),
+        ("POST", "/api/computer-use/desktop-agent/panel-input"),
+        ("POST", "/api/computer-use/desktop-agent/addressed"),
+        # A Bot's chat app token is set on the machine running the gateway only, as
+        # every channel settings save is (handlers/bot_channels.py).
+        ("PUT", "/api/members/{slug}/channels/{kind}"),
+        ("DELETE", "/api/members/{slug}/channels/{kind}"),
+        # The crew_api_data preview reads items only after slot detail gives the host
+        # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
+        ("GET", "/v1/crew/chats/{chat_id}/items"),
+        # The one-time Kiro CLI removal notice is the host owner's own read; a
+        # relayed pane never shows it, so it never dismisses it.
+        ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
     }
 )
 
@@ -624,6 +645,14 @@ def test_the_owner_only_match_names_every_entry_in_every_spelling() -> None:
             assert is_owner_only_read("get", spelled), spelled
         assert not is_owner_only_read("POST", path), canonical
         assert not is_credential_route("GET", path), canonical
+
+
+def test_every_pane_read_of_a_file_diff_is_owner_only() -> None:
+    """The paged diff's summary, hunks, lines and blob each return a named file's text
+    or bytes, like the whole-file diff beside them."""
+    diff_reads = {r for r in _ALLOW if r[0] == "GET" and r[1].startswith("/api/file-diff")}
+    assert len(diff_reads) >= 5, diff_reads
+    assert diff_reads <= OWNER_ONLY_READS, sorted(diff_reads - OWNER_ONLY_READS)
 
 
 @pytest.mark.parametrize(

@@ -16,7 +16,7 @@ file there holds only a pointer: read that file before you answer about it.
 |---------|-------------|
 | `kirocrew setup` | Interactive wizard — install agent config (messaging channels connect later) |
 | `kirocrew setup --slack` | Also run the guided Slack credential setup (opt-in; ignored with `--agent-only`) |
-| `kirocrew setup --agent-only` | Only install kiro-cli agent config, skip the other wizard steps |
+| `kirocrew setup --agent-only` | Only install the agent config, skip the other wizard steps |
 | `kirocrew setup --clean` | Fresh install — don't merge from existing config |
 | `kirocrew doctor` | Verify Kiro Crew setup (checks all dependencies) |
 | `kirocrew doctor --bundle` | Collect logs + crash reports into a redacted diagnostics zip |
@@ -38,7 +38,7 @@ which would over-grant.
 
 ## Kiro Crew's Own Engine (KAS)
 
-Signs in and runs without kiro-cli: `kas` installs Kiro Crew's own engine bundle and holds its own Kiro identity in the vault.
+`kas` installs Kiro Crew's own engine bundle and holds its own Kiro identity in the vault.
 
 | Command | Description |
 |---------|-------------|
@@ -46,9 +46,9 @@ Signs in and runs without kiro-cli: `kas` installs Kiro Crew's own engine bundle
 | `kirocrew kas status` | Show the pinned engine, what is installed, and the route |
 | `kirocrew kas remove` | Delete installed engine versions (`--version V` for one, `--yes` skips the confirmation) |
 | `kirocrew kas login` | Sign the vault in with a device code, no browser needed on this host (`--provider builder_id\|idc\|google\|github`, default `builder_id`; `idc` needs `--start-url`, and takes `--region`) |
-| `kirocrew kas whoami` | Show which Kiro identity the vault is signed in as (`--format text\|json`) |
+| `kirocrew kas whoami` | Show the vault's Kiro identity (machine mode: token file check) (`--format text\|json`) |
 | `kirocrew kas logout` | Remove every Kiro identity from the vault |
-| `kirocrew kas route` | Print which program owns the Kiro sign-in here: `kas-bundle` or `kiro-cli` |
+| `kirocrew kas route` | Print which program owns the Kiro sign-in here (`kas-bundle`: Kiro Crew's own engine) |
 
 ## Gateway (Server)
 
@@ -74,7 +74,7 @@ Signs in and runs without kiro-cli: `kas` installs Kiro Crew's own engine bundle
 | `kirocrew resume` | Resume the chats the last stop cut (the next start resumes them itself only after an update); `SESSION...` presses each named session's own tab Resume, `--all` resumes every interrupted one |
 | `kirocrew status` | Show runtime stats (uptime, sessions, crons, lessons) |
 | `kirocrew usage` | Recent credit spend per day; `--by model\|agent\|channel\|session\|effort`, `--days N` / `--since YYYY-MM-DD`, `--json` |
-| `kirocrew trace show KEY` | Print one traced turn as a waterfall of its model calls, tool calls and sub-agents, read from the local span files (written while `telemetry.traces_enabled` is on); `KEY` is a turn id, session key or id, ACP session id or trace id |
+| `kirocrew trace show KEY` | Print one traced turn as a waterfall of model calls, tool calls and sub-agents, read from local span files (written while `telemetry.traces_enabled` is on); `KEY` is a turn id, session key or id, ACP session id or trace id |
 | `kirocrew gateway-pid` | Print the PID holding this home's gateway lock (JSON) |
 | `kirocrew mcp reload SERVER` | Reload one MCP server's running processes without a restart: idle ones stop now, busy ones finish first (`SERVER` is its `mcp.json` name or slash-free alias) |
 | `kirocrew open SESSION` | Open the desktop app on a session through a `kirocrew://` deep link (`SESSION` is the `?sid=` value in the dashboard URL); `--print` shows the URL and opens nothing |
@@ -123,7 +123,7 @@ url, scenarios).
 | `kirocrew chat` | Interactive chat (REPL mode) |
 | `kirocrew chat -m "message"` | Single message (non-interactive); `-m -` reads it from stdin (up to 1 MiB); `--json` prints one result object |
 | `kirocrew chat --model MODEL_ID` | Use a specific model (`kirocrew models` lists the names) |
-| `kirocrew chat --headless -m "task"` | Run one unattended task on this data home's gateway, exit with a result code; never reads the terminal. `--message-file PATH` (seed), `--mode conductor`, `--approval-mode trust`, `--until-done` (`--idle-grace SECS`, default 900), `--cwd DIR`, `--timeout SECS` (exit 4; default 6 h, 0 = none), `--budget CREDITS` (exit 5), `--json`. Asking a person ends the run (exit 3). `--detach`: exit 0 once the first turn runs; the gateway keeps the run. Exit 2 in an agent session: use a normal terminal or `spawn_run` |
+| `kirocrew chat --headless -m "task"` | One unattended task on this data home's gateway; never reads the terminal. `--message-file PATH` (seed), `--mode conductor`, `--approval-mode trust`, `--until-done` (`--idle-grace SECS`, default 900), `--cwd DIR`, `--folder ID\|PATH` (existing sidebar folder, not a directory), `--title TEXT`, `--timeout SECS` (exit 4; default 6 h, 0 = none), `--budget CREDITS` (exit 5), `--json`. Asking a person ends the run (exit 3). `--detach`: exit 0 once the first turn runs. Exit 2 in an agent session: use `spawn_run` |
 
 When `kirocrew chat` asks to run a tool, answer `y` to allow that call once or
 `n` to deny it, the same keys `kiro-cli chat` uses. `o` denies it and lets you
@@ -186,8 +186,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 | `kirocrew cron trigger JOB_ID` | Trigger a job immediately |
 | `kirocrew cron history JOB_ID` | Past runs, newest first (read-only): `-n N`, `--status error`, `--run RUN_ID` (full record), `--json` |
 | `kirocrew cron history --all` | Read every job's runs, newest first |
-| `kirocrew cron preview SCRIPT` | Run a script cron locally with real MCP tools; notifications are printed, not made |
-| `kirocrew cron preview SCRIPT -m "msg" -e K=V` | Preview with an input message / extra env vars |
+| `kirocrew cron preview SCRIPT [-m MSG] [-e K=V]` | Run a script cron with real MCP tools, a message and env vars; notifications are printed. Its local MCP calls fail in a macOS agent shell: use `cron_trigger` |
 
 ## MCP Resource Subscriptions
 
@@ -227,12 +226,13 @@ A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.re
 | `kirocrew memory carve --store <name>` | Filter or count a crew store's memory by carve facets (`--scope`, `--surface`, `--crew`, `--session-key`) |
 | `kirocrew memory retired [--restore ID]` | List episodes a semantic write superseded, and restore one |
 | `kirocrew memory forget KEY` | Delete one semantic memory key after you confirm it (owner only; needs a terminal and the running gateway; not on native Windows). `--superseded-by KEY` records the live key that replaces it |
-| `kirocrew memory forget --file PATH` | Delete every key the file lists (one per line, `pref.*` and `lesson.*` alike) after one confirmation: it shows each key with a short preview and you type how many there are. A key whose value changed after it was shown is kept. Same owner-only limits as the single-key form |
+| `kirocrew memory forget --file PATH` | Delete every key the file lists (one per line) after one confirmation where you type the count; a key changed since it was shown is kept. Owner-only |
 | `kirocrew memory show [preferences\|projects\|history]` | Show the markdown memory layer (default: all three; `--format md\|json`, `--since YYYY-MM-DD` for history) |
 | `kirocrew memory dream list` | Print the Dreaming approval list (read-only) |
 | `kirocrew memory dream run` | Ask the gateway for a Dreaming run now |
 | `kirocrew memory dream label` | Mark sampled proposals agree/disagree; `--report` for precision |
 | `kirocrew memory shadow report` | Per shadow memory stage, show its flag, window, days, sessions and would-change rate, read-only (`--stage`, `--since YYYY-MM-DD` or `<n>d`, `--store`, `--json`) |
+| `kirocrew memory shown` | Lessons no recorded prompt carried, read-only (`--since`, `--store`, `--limit`, `--json`) |
 | `kirocrew knowledge stats` | Count sources, documents and items in the knowledge library (read-only; `--json` for JSON) |
 | `kirocrew knowledge dedup` | Preview cross-source duplicate knowledge documents (dry-run) |
 | `kirocrew knowledge dedup --apply` | Actually collapse the duplicates |

@@ -351,9 +351,9 @@ class ChannelAgent:
     # titles and request-body patterns are LLM-influenced and never scope a
     # grant. Set while ``_approval_future`` is pending, cleared with it.
     _pending_approval_command: str = field(default="", repr=False)
-    # The approval awaiting a decision is an organisation's ``ask`` on a KAS web
-    # call (``web_ask_rule``): a trust or YOLO sweep of pending approvals leaves it
-    # for a person. Set and cleared with ``_approval_future``.
+    # The approval awaiting a decision is a call only a person may approve
+    # (``person_ask``): a trust or YOLO sweep of pending approvals leaves it for
+    # the person. Set and cleared with ``_approval_future``.
     _pending_approval_person_only: bool = field(default=False, repr=False)
     # The provider's text when the last lost-session verdict was a credential
     # failure ("" otherwise), so the recovery notices can name the real cause.
@@ -1513,21 +1513,21 @@ async def _stream_task(
                 # A moved Bot's limit its worker could not carry exactly
                 # (``mate_held_rules``), or a call only a person may approve
                 # (``person_ask``): neither YOLO, channel trust nor a trusted
-                # command answers a call it covers; it reaches the card.
-                _web_phrases = await person_ask.held_phrases(event, soft_confirm=not _yolo)
-                _web_held = bool(_web_phrases)
-                _held = (
-                    bool(
-                        await asyncio.to_thread(
-                            mate_held_rules.held_for,
-                            event,
-                            session_key=agent.session_key,
-                            agent=agent.agent_name,
-                        )
-                    )
-                    or _web_held
+                # command answers a call it covers; it reaches the card. A plan
+                # handoff alone is the exception for YOLO and channel trust, and
+                # for their sweep of the waiting card (``held_past_trust``).
+                _person_phrases = await person_ask.held_phrases(event, soft_confirm=not _yolo)
+                _person_held = bool(person_ask.held_past_trust(_person_phrases))
+                _bot_rules = await asyncio.to_thread(
+                    mate_held_rules.held_for,
+                    event,
+                    session_key=agent.session_key,
+                    agent=agent.agent_name,
                 )
-                if not _held and (_yolo or (channel.trusted and session_mode_permitted("trust"))):
+                _held = bool(_bot_rules or _person_phrases)
+                if not (_bot_rules or _person_held) and (
+                    _yolo or (channel.trusted and session_mode_permitted("trust"))
+                ):
                     approval_outcome = (
                         "auto_approved_yolo" if _yolo else "auto_approved_channel_trust"
                     )
@@ -1758,7 +1758,7 @@ async def _stream_task(
                 if _ng_refusal is not None:
                     # ``log_text`` is a constant; ``detail`` is built from the unredacted command.
                     _prose += f"\nAsking again even though this is trusted: {_ng_refusal.log_text}."
-                _soft_line = await person_ask.soft_card_line(_web_phrases, event)
+                _soft_line = await person_ask.soft_card_line(_person_phrases, event)
                 if _soft_line:
                     _prose += f"\n{_soft_line}"
                 loop = asyncio.get_running_loop()
@@ -1772,7 +1772,7 @@ async def _stream_task(
                 approval_future = loop.create_future()
                 agent._pending_approval_command = _cmd if _command_grantable else ""
                 agent._approval_future = approval_future
-                agent._pending_approval_person_only = _web_held
+                agent._pending_approval_person_only = _person_held
                 # The card's structured facts, beside the prose. The
                 # server is the only side that can refuse a per-command tier
                 # (``handlers_channel.approve``), so it states here which

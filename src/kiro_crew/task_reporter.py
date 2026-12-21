@@ -187,8 +187,12 @@ def _rewrite_in_place(path: Path, text: str) -> None:
 # ── Checkpoint Resume ──
 
 
-def load_checkpoint(spec_path: Path) -> set[str] | None:
-    """Read TASK_PROGRESS.md and return set of completed task titles (lowercase).
+def load_checkpoint_steps(spec_path: Path) -> set[tuple[str, str]] | None:
+    """Read TASK_PROGRESS.md and return each completed task as ``(number, title)``.
+
+    The number is the digits the line carries, as written, and the title is
+    lowercase. A resume matches a step on both, because two steps of one plan can
+    share a title and only one of them may have passed.
 
     Returns None if no checkpoint exists or it cannot be parsed. The progress file
     is shared by every spec in one directory, and :func:`save_progress` records which
@@ -204,7 +208,7 @@ def load_checkpoint(spec_path: Path) -> set[str] | None:
     except OSError:
         return None
 
-    completed: set[str] = set()
+    completed: set[tuple[str, str]] = set()
     for line in content.splitlines():
         spec_match = re.match(r"^\*\*Spec:\*\* `(.+)`\s*$", line)
         if spec_match:
@@ -212,17 +216,23 @@ def load_checkpoint(spec_path: Path) -> set[str] | None:
                 return None
             continue
         match = re.match(
-            rf"^- {_PASSED_LEAD} \*\*Task \d+:\*\* (.+?)(?:\s*\(attempts:.*\))?$", line
+            rf"^- {_PASSED_LEAD} \*\*Task (\d+):\*\* (.+?)(?:\s*\(attempts:.*\))?$", line
         )
         if not match:
             # Backward compat: also match old "Step N:" format
             match = re.match(
-                rf"^- {_PASSED_LEAD} \*\*Step \d+:\*\* (.+?)(?:\s*\(attempts:.*\))?$",
+                rf"^- {_PASSED_LEAD} \*\*Step (\d+):\*\* (.+?)(?:\s*\(attempts:.*\))?$",
                 line,
             )
         if match:
-            completed.add(match.group(1).lower().strip())
+            completed.add((match.group(1), match.group(2).lower().strip()))
     return completed if completed else None
+
+
+def load_checkpoint(spec_path: Path) -> set[str] | None:
+    """The completed task titles (lowercase) of :func:`load_checkpoint_steps`, or None."""
+    steps = load_checkpoint_steps(spec_path)
+    return {title for _, title in steps} if steps else None
 
 
 def build_resume_context(completed: list[Task]) -> str:

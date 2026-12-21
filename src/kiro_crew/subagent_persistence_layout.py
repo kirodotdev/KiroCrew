@@ -102,7 +102,8 @@ class _CleanupIdentitySweepReader:
         self._records_root = subagents_root.parent / "trust" / _CLEANUP_IDENTITIES_TRUST_DIR
         self._shared_locked = False
         self._reads: dict[str, tuple[object, list[dict[str, object]] | None]] = {}
-        self.ended: dict[str, list[tuple[str, bool | None]]] = {}  # each ended run's sessions
+        # Each ended run's sessions.
+        self.ended: dict[str, list[tuple[str, object, bool | None]]] = {}
 
     def agent_dir(self, agent_id: str) -> Path:
         """:func:`_agent_dir` against this sweep's registry root."""
@@ -136,6 +137,8 @@ class _CleanupIdentitySweepReader:
 def write_run_worktree_record(agent_id: str, path: str, base: str) -> None:
     """Record the worktree run *agent_id* works in: its folder and the commit it was made at.
 
+    An empty *base* records the folder before ``git worktree add`` runs there.
+
     Owner-only, in the run folder, which the sandbox seals read-only, so sandboxed
     code cannot point the removal at another folder or move the base it is judged
     against (``trust`` is a sandbox read-write leaf). Blocks.
@@ -149,7 +152,8 @@ def read_run_worktree_record(agent_id: str) -> tuple[str, str] | None:
     """``(path, base)`` of run *agent_id*'s worktree, else ``None`` (none, or unreadable).
 
     Never raises for a bad record: a record that does not parse names nothing
-    to remove. Blocks.
+    to remove. A record written before the worktree was made (an empty base) is
+    ``None`` here too: only the prune reads it. Blocks.
     """
     try:
         target = _agent_dir(agent_id) / _RUN_WORKTREE_FILE
@@ -158,7 +162,8 @@ def read_run_worktree_record(agent_id: str) -> tuple[str, str] | None:
     return _parse_run_worktree_file(target)
 
 
-def _parse_run_worktree_file(target: Path) -> tuple[str, str] | None:
+def _parse_run_worktree_file(target: Path, *, unmade: bool = False) -> tuple[str, str] | None:
+    """The record's ``(path, base)``; with *unmade*, a not-yet-made one's ``(path, "")`` too."""
     try:
         payload = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -168,7 +173,7 @@ def _parse_run_worktree_file(target: Path) -> tuple[str, str] | None:
     path, base = payload.get("path"), payload.get("base")
     if not isinstance(path, str) or not os.path.isabs(path) or not isinstance(base, str):
         return None
-    if not _RUN_WORKTREE_BASE_RE.fullmatch(base):
+    if not (unmade and base == "") and not _RUN_WORKTREE_BASE_RE.fullmatch(base):
         return None
     return path, base
 

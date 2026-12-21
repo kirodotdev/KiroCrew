@@ -322,7 +322,7 @@ ACP_BACKENDS_ACP_CLIENT_SPAWNABLE = frozenset(
 # (set_mode, then ``_kiro.dev/session/terminate``, then set_mode -> -32603 Session
 # not found); KAS 0.66.70 ``test/fixtures/acp_frames/kas/session-evict-live.jsonl``
 # (set_mode, then ``_kiro/session/delete`` -> success, then set_mode -> -32000 not
-# found); codex-acp 2.12.1 ``test/fixtures/acp_frames/codex/session-evict-live.jsonl``
+# found); codex-acp 2.13.0 ``test/fixtures/acp_frames/codex/session-evict-live.jsonl``
 # (set_config_option, then ``session/close`` -> {}, then set_config_option -> Session
 # not found). The real-adapter lane's live test is the anti-drift guard; these
 # captures are the replayed record.
@@ -343,7 +343,7 @@ ACP_BACKENDS_SESSION_EVICTION = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS, AC
 #
 # Each member is in on a live capture of two ``session/new`` on one process, then
 # "not found" for the ended id while the second still answers: claude-agent-acp
-# 0.113.0 ``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``
+# 0.115.0 ``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``
 # (``session/close`` -> {}, then set_mode -> -32002 Resource not found, and the
 # first session's Claude Code process had exited); kiro-cli 2.36.0
 # ``test/fixtures/acp_frames/kiro/new-conversation-live.jsonl``

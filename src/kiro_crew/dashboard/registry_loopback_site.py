@@ -46,7 +46,8 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import kas_registry_loopback as reg
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, shutdown_event
+from kiro_crew.dashboard.listener_guard import ListenerGuard
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway.claim import send_claim
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags
@@ -183,6 +184,8 @@ _WEB_PORT = 0
 #: the previous gateway's connections closed (no live holder). None otherwise.
 _REBIND: asyncio.Task[None] | None = None
 _REBIND_EVERY_SECS = 5.0
+#: Windows only: the guard over the bound fixed-port listener (:func:`_guard`).
+_GUARD: ListenerGuard | None = None
 
 
 def _bind(host: str, port: int) -> socket.socket:
@@ -420,7 +423,8 @@ async def start() -> bool:
     await runner.setup()
     try:
         sock = await asyncio.to_thread(_bind, reg.LOOPBACK_HOST, reg.LOOPBACK_PORT)
-        await web.SockSite(runner, sock).start()
+        site = web.SockSite(runner, sock)
+        await site.start()
     except OSError as exc:
         await runner.cleanup()
         pids = await _holders(reg.LOOPBACK_PORT)
@@ -446,7 +450,52 @@ async def start() -> bool:
     if _SWEEPER is None:  # the web entries' listener may have started it
         _SWEEPER = asyncio.create_task(_sweep(), name="registry-loopback-sweep")
     reg.set_listening(True)
+    _guard(runner, site)
     return True
+
+
+def _guard(runner: web.AppRunner, site: web.SockSite) -> None:
+    """Windows: rebind the listener when the loop closes it, and mark nothing meanwhile.
+
+    One failed accept makes the proactor loop close a LISTEN socket for good
+    (:mod:`kiro_crew.dashboard.listener_guard`), which would leave the port free
+    while sessions are still marked. A guard that gives up leaves the site
+    unmarked, as a refused bind does, and the gateway running.
+    """
+    global _GUARD
+    if not platform_compat.IS_WINDOWS:
+        return
+    _GUARD = ListenerGuard(
+        runner,
+        site,
+        shutdown_event,
+        probe=_answers,
+        bind_factory=_bind,
+        on_listener_lost=lambda: reg.set_listening(
+            False, "was closed after a failed connection; Kiro Crew retries it"
+        ),
+        on_listener_restored=lambda: reg.set_listening(True),
+        on_give_up=_given_up,
+    )
+    _GUARD.arm()
+
+
+async def _answers(_host: str, _port: int, *, timeout: float) -> bool:
+    """Always True: a missed probe would make the guard close a working listener to rebind it."""
+    return True
+
+
+def _given_up(reason: str) -> None:
+    refusal = "was closed after a failed connection and could not be bound again"
+    logger.error(
+        "registry loopback site: %s:%s %s (%s); KAS sessions under an MCP registry "
+        "start without Crew's own servers until a restart binds it",
+        reg.LOOPBACK_HOST,
+        reg.LOOPBACK_PORT,
+        refusal,
+        reason,
+    )
+    reg.set_listening(False, refusal)
 
 
 async def _holders(port: int) -> list[int]:
@@ -515,8 +564,11 @@ async def web_port() -> int:
 
 async def stop(_app: web.Application | None = None) -> None:
     """Close both listeners and every child. Also the dashboard app's cleanup hook."""
-    global _RUNNER, _SWEEPER, _WEB_RUNNER, _WEB_PORT, _REBIND
+    global _RUNNER, _SWEEPER, _WEB_RUNNER, _WEB_PORT, _REBIND, _GUARD
     reg.set_listening(False)
+    if _GUARD is not None:  # before the listener closes, so it is not read as lost
+        _GUARD.stop()
+        _GUARD = None
     if _REBIND is not None and _REBIND is not asyncio.current_task():
         _REBIND.cancel()
     _REBIND = None

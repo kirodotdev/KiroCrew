@@ -460,8 +460,14 @@ def disable_yolo(self: DashboardState) -> None:
 
 
 def is_yolo_active(self: DashboardState) -> bool:
-    """Return whether safety override is active (delegates to safety_override module)."""
-    return safety_override().is_active()
+    """Whether any YOLO is live: the gateway grant, or one chat's own (``chat_yolo``).
+
+    Callers AND it with :func:`yolo_reaches`, which says whether the live grant
+    reaches a given slot, so a per-chat YOLO answers only its own chat.
+    """
+    from kiro_crew.dashboard import chat_yolo
+
+    return safety_override().is_active() or chat_yolo.any_live()
 
 
 def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = False) -> bool:
@@ -470,8 +476,18 @@ def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = Fals
     ``gateway --approval yolo``'s grant (``is_cli_launch``) is the dashboard's only: a
     turn a channel message started or steered, or a slot linked to a channel, keeps
     asking as it did before the flag armed a grant. Callers AND it with
-    ``is_yolo_active``.
+    ``is_yolo_active``. With no gateway grant, a chat's own YOLO reaches its slot
+    only (``effective_mode.chat_yolo_reaches``). Never a Bot's running turn that asks
+    nobody (``background_tasks.running_asks_nobody``).
     """
+    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+
+    if running_asks_nobody(slot):
+        return False
+    if not safety_override().has_grant():
+        from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
+        return chat_yolo_reaches(slot, channel_origin=channel_origin)
     if safety_override().is_cli_launch is not True:
         return True
     linked_key = getattr(slot, "linked_session_key", "") or ""
@@ -504,6 +520,7 @@ async def request_approval(
     soft_confirm: str = "",
     soft_confirm_why: str = "",
     deny_override: dict[str, str] | None = None,
+    requester: str = "",
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
@@ -511,7 +528,7 @@ async def request_approval(
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
     see ``ApprovalCoordinator.request``, which also reads *person_only*,
-    *aws_first_use*, *soft_confirm*, *soft_confirm_why* and *deny_override*.
+    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *deny_override* and *requester*.
     """
     return await _approvals_for(self).request(
         self,
@@ -532,6 +549,7 @@ async def request_approval(
         soft_confirm=soft_confirm,
         soft_confirm_why=soft_confirm_why,
         deny_override=deny_override,
+        requester=requester,
     )
 
 
@@ -814,7 +832,16 @@ def resolve_question(
 async def open_agent_ask(
     self: DashboardState, ask_id: str, slot_key: str, session_key: str, questions: list[dict]
 ) -> int | None:
-    """Open a blocking MCP ask, or return ``None`` when live asks fill the cap."""
+    """Open a blocking MCP ask, or return ``None`` when live asks fill the cap.
+
+    A Bot's turn that asks nobody (``background_tasks.slot_asks_nobody``) opens no
+    card: ``0``, as when no client is there to answer it.
+    """
+    from kiro_crew.dashboard.background_tasks import slot_asks_nobody, wake_waits
+
+    slot = (getattr(self, "_slots", None) or {}).get(slot_key)
+    if slot is not None and (slot_asks_nobody(slot) or wake_waits(self, slot)):
+        return 0
     return await _questions_for(self).open_agent_ask(self, ask_id, slot_key, session_key, questions)
 
 
@@ -845,8 +872,8 @@ async def _flush_loop(self: DashboardState) -> None:
 
 def flush_slot_now(
     self: DashboardState, slot: _ChatSlot, takeover_basis: TakeoverBasis | None = None
-) -> None:
-    _persistence_for(self).flush_slot_now(self, slot, takeover_basis=takeover_basis)
+) -> bool:
+    return _persistence_for(self).flush_slot_now(self, slot, takeover_basis=takeover_basis)
 
 
 def _flush_dirty_slots(self: DashboardState) -> None:

@@ -17,6 +17,7 @@ from kiro_crew import _facade_mirror
 #   ``cron_caller_session`` -- recognizing the session a member-scoped call comes from
 #   ``cron_lesson_supersede`` -- retiring the lessons a new rule contradicts
 #   ``cron_lesson_autopin`` -- pinning a lesson a person taught to the chat they taught it in
+#   ``cron_lesson_agent_profile`` -- whether the agent a lesson or pinned memory save comes from may write
 #   ``cron_lessons`` -- the lesson routes: create, delete and list
 #   ``cron_app_agent`` -- the app a caller's session runs for, and whether its job names an agent
 #   ``cron_jobs`` -- creating, updating, enabling and deleting jobs, and the cron tools route
@@ -30,6 +31,7 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.cron_caller_session",
     "kiro_crew.dashboard.handlers.cron_lesson_supersede",
     "kiro_crew.dashboard.handlers.cron_lesson_autopin",
+    "kiro_crew.dashboard.handlers.cron_lesson_agent_profile",
     "kiro_crew.dashboard.handlers.cron_lessons",
     "kiro_crew.dashboard.handlers.cron_app_agent",
     "kiro_crew.dashboard.handlers.cron_jobs",
@@ -76,10 +78,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.cron_jobs import (  # noqa: F401
         _APP_AUTO_RESETTING_FIELDS,
         _COERCED_BOOL_FLAGS,
+        _CREW_API_SCHEDULE_UNUSED,
         _ENABLED_IGNORED_WARNING,
         _MAX_BATCH_DELETE,
         _MAX_CRON_BODY_BYTES,
         _T,
+        _approval_write_refusal,
         _channel_target_kwargs,
         _ChatFolderGone,
         _coerce_bool_flag,
@@ -87,6 +91,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _member_store,
         _persist_holding_folder,
         _refuse_app_auto_approval,
+        _refuse_crew_api_schedule_settings,
         _refuse_mate_home_chat_folder,
         _removal_actor,
         _resolve_chat_folder_id,
@@ -104,6 +109,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_cron_update,
         api_crons_create,
     )
+    from kiro_crew.dashboard.handlers.cron_lesson_agent_profile import (  # noqa: F401
+        _agent_memory_writes_refusal,
+        _agents_deny_memory_writes,
+    )
     from kiro_crew.dashboard.handlers.cron_lesson_autopin import (  # noqa: F401
         _STANDING,
         _person_in_turn,
@@ -118,12 +127,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CONTRADICTION_NOTICES_DROPPED,
         _CONTRADICTION_PROMPT,
         _CONTRADICTION_TIMEOUT,
+        LESSON_SWEPT_KIND,
         _candidate_sweepable_source,
         _classify_contradiction,
+        _contradiction_verdict,
         _record_contradiction_notice,
         _resolve_and_supersede,
         _resolve_contradictions,
+        _show_removal_in_saving_chat,
         _take_contradiction_notices,
+        _unique_key_object,
     )
     from kiro_crew.dashboard.handlers.cron_lessons import (  # noqa: F401
         _LESSON_EMBED_DEADLINE_SECS,
@@ -266,6 +279,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _owner_denial_response,
         _probe_persisted_session,
         _redact_memory_field,
+        closed_dashboard_session_blocks_reads,
         dashboard_owner_surface_guard,
         guard_owner_surface_routes,
         internal_memory_scope,
@@ -289,6 +303,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.state import (  # noqa: F401
         DashboardState,
         SlotOrigin,
+        append_and_surface,
         note_crew_log_class,
     )
     from kiro_crew.dashboard.token_auth_callers import (  # noqa: F401
@@ -346,6 +361,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         redact_exfiltration_urls,
         refuses,
     )
+    from kiro_crew.shared_crew.admission_entry import run_initiator  # noqa: F401
     from kiro_crew.validation import (  # noqa: F401
         _MODEL_NAME_RE,
         ALLOWED_LESSON_SCOPES,

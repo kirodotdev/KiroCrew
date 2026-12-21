@@ -559,6 +559,7 @@ async def test_theme_config_put_clears_language_to_auto(cfg_file: Path) -> None:
         "../../etc/passwd",  # path traversal shape
         "<script>",  # markup
         "zh CN",  # whitespace
+        "en\n",  # trailing newline slips past a `$` anchor
     ],
 )
 async def test_theme_config_put_rejects_malformed_language(cfg_file: Path, bad: str) -> None:

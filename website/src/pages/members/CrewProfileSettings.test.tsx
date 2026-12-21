@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within, cleanup } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -32,6 +32,7 @@ const mockApi = vi.hoisted(() => ({
   harnessModels: vi.fn(),
   memberDashboard: vi.fn(),
   kirocrewConfig: vi.fn(),
+  botChannels: vi.fn(),
 }))
 vi.mock('../../api/client', () => ({ api: mockApi }))
 const modelsState = vi.hoisted(() => ({ isDegraded: false }))
@@ -47,6 +48,8 @@ import { ProfilePagePushContext, type ProfilePagePush } from './CrewProfilePanel
 import { isTrustRootTarget } from '../../guide/findTargetPolicy'
 import { ApiError } from '../../api/apiError'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, setPreviewFlag } from '../../utils/previewFlags'
+import { i18next } from '../../i18n/all'
 
 let lastQc: QueryClient
 let hosts: [HTMLDivElement, HTMLDivElement]
@@ -57,7 +60,7 @@ const member = (overrides: Partial<MemberRosterRow> = {}): MemberRosterRow => ({
   ...overrides,
 } as MemberRosterRow)
 
-function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', waiting = false, { openGroup = true } = {}) {
+function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', waiting = false, { openGroup = true, openSetting, onSettingOpened }: { openGroup?: boolean; openSetting?: 'acp_backend'; onSettingOpened?: () => void } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   qc.setQueryData(MEMBERS_ROSTER_QUERY_KEY, [m])
   lastQc = qc
@@ -71,7 +74,7 @@ function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', wai
     <QueryClientProvider client={qc}>
       <Provider store={store}>
         <ProfilePagePushContext.Provider value={p}>
-          <CrewProfileSettings member={row} slotKey={slotKey} waiting={waiting} />
+          <CrewProfileSettings member={row} slotKey={slotKey} waiting={waiting} openSetting={openSetting} onSettingOpened={onSettingOpened} />
         </ProfilePagePushContext.Provider>
       </Provider>
     </QueryClientProvider>
@@ -98,6 +101,7 @@ const checked = (key: string) => within(page(key)).getByRole('radio', { checked:
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockApi.botChannels.mockReset()
   modelsState.isDegraded = false
   mockApi.memberDashboard.mockResolvedValue({})
   mockApi.updateKirocrewAgent.mockResolvedValue({ ok: true })
@@ -344,6 +348,35 @@ describe('CrewProfileSettings permission', () => {
     expect(p).toHaveTextContent('oncall runs tools without asking you first, in every chat with it.')
     // Normal is the row above, so no description tells the person to go pick it.
     expect(p).not.toHaveTextContent('Pick Normal')
+  })
+
+  const SLACK_HINT = "On Trust, a live Slack message from the people listed under Who it listens to for oncall, verified by this Bot's server, can run tools without asking you. Other Slack messages do not follow this permission."
+  const connected = { preview: true, channel_types: ['slack'], connections: [{ server: 'slack-oncall', channel_type: 'slack', managed: true, valid: true, allow_senders: ['U0OTHER22'], restart_needed: false }] }
+
+  it('says on the permission page that the listed Slack senders get it too, only for a Bot with a channel connection', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    setPreviewFlag(PREVIEW_MCP_EVENTS, true)
+    onTestFinished(() => { setPreviewFlag(PREVIEW_SLACK_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
+    mockApi.botChannels.mockResolvedValue(connected)
+    setup(member())
+    const p = open('approval_mode')
+    await waitFor(() => expect(p).toHaveTextContent(SLACK_HINT))
+    expect(mockApi.botChannels).toHaveBeenCalledWith('oncall', 'oncall')
+  })
+
+  it.each([
+    ['has no channel connection', true, { ...connected, connections: [] }],
+    ['is connected but the preview is off', false, connected],
+  ])('says nothing about Slack senders when the Bot %s', async (_case, previews, read) => {
+    setPreviewFlag(PREVIEW_SLACK_V2, previews)
+    setPreviewFlag(PREVIEW_MCP_EVENTS, previews)
+    onTestFinished(() => { setPreviewFlag(PREVIEW_SLACK_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
+    mockApi.botChannels.mockResolvedValue(read)
+    setup(member())
+    const p = open('approval_mode')
+    if (previews) await waitFor(() => expect(mockApi.botChannels).toHaveBeenCalled())
+    else expect(mockApi.botChannels).not.toHaveBeenCalled()
+    expect(p).not.toHaveTextContent('Slack senders')
   })
 
   it('sends one compare-and-set write; the server moves the live thread', async () => {
@@ -814,6 +847,15 @@ describe('CrewProfileSettings harness', () => {
     ...over,
   })
 
+  it('opens straight on the Agent harness page when a link names it', async () => {
+    readout()
+    const onSettingOpened = vi.fn()
+    setup(member(), 'member-oncall', false, { openGroup: false, openSetting: 'acp_backend', onSettingOpened })
+    await waitFor(() => expect(within(hosts[1]).getByRole('radio', { name: /Claude Code/ })).toBeInTheDocument())
+    // The host is told once, so it can drop the ask before a remount repeats it.
+    expect(onSettingOpened).toHaveBeenCalledTimes(1)
+  })
+
   it('reads Inherited and names what that runs on, with no preview switch', async () => {
     readout()
     setup(member())
@@ -1228,6 +1270,59 @@ describe('CrewProfileSettings workers at once', () => {
     setup(member({ max_workers: 3, worker_conducts: true }))
     pick('max_workers', '4 (Workers can conduct is on)')
     await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { max_workers: 0 }))
+  })
+
+  // That 4 is a count, so it is written in the reader's numerals: Bengali has its own digits.
+  it('writes that 4 in the reader\'s numerals, on the row and on its choice', async () => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ worker_conducts: true }))
+    expect(rowValue('max_workers').textContent).toMatch(/^৪ \(/)
+    open('max_workers')
+    expect(checked('max_workers').textContent).toMatch(/^৪ \(/)
+  })
+
+  // So is every other number, on the row and on each choice; a pick still saves the plain number.
+  it('writes a set number and every choice in the reader\'s numerals, and still saves the number', async () => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ max_workers: 8 }))
+    expect(rowValue('max_workers').textContent).toBe('৮')
+    const options = within(open('max_workers')).getAllByRole('radio')
+    expect(options.map((o) => o.textContent)).toEqual([
+      i18next.t('pages.membersPage.profile_worker_cap_none'), '১', '২', '৩', '৪', '৬', '৮', '১২', '১৬', '২৪', '৩২',
+    ])
+    expect(checked('max_workers')).toHaveAttribute('data-testid', 'crew-profile-option-max_workers-8')
+    fireEvent.click(within(page('max_workers')).getByRole('radio', { name: '৩' }))
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { max_workers: 3 }))
+  })
+
+  it('writes a stored number the steps do not list in the reader\'s numerals too', async () => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ max_workers: 5 }))
+    expect(rowValue('max_workers').textContent).toBe('৫')
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName('৫')
+    expect(checked('max_workers')).toHaveAttribute('data-testid', 'crew-profile-option-max_workers-5')
+  })
+
+  // No pick writes such a value, so there is no count to format: it reads as stored, never as NaN.
+  it.each([[2.5, '2.5'], [-1, '-1']])('reads a stored %s, not a whole number, as the record holds it', async (stored, shown) => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ max_workers: stored }))
+    expect(rowValue('max_workers').textContent).toBe(shown)
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName(shown)
+  })
+
+  it('keeps every English choice a plain number', () => {
+    setup(member({ max_workers: 8 }))
+    expect(rowValue('max_workers').textContent).toBe('8')
+    expect(within(open('max_workers')).getAllByRole('radio').map((o) => o.textContent)).toEqual([
+      'No limit', '1', '2', '3', '4', '6', '8', '12', '16', '24', '32',
+    ])
   })
 
   it('follows the switch as it is flipped', async () => {

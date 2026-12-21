@@ -11,6 +11,7 @@
           "autoMoveToBackground": true,
           "checkpoints": true,
           "codeReview": false,
+          "codeReviewDecisions": true,
           "executionTargets": [
             "local"
           ],
@@ -27,6 +28,8 @@
             "_kiro/memory/getImportPrompt",
             "_kiro/memory/getSyncStatus",
             "_kiro/memory/sync",
+            "_kiro/codeReview/list",
+            "_kiro/codeReview/get",
             "_kiro/codeIntelligence",
             "_kiro/environment/start_ssh_session",
             "_kiro/environment/get_network_configuration",
@@ -41,6 +44,7 @@
             "_kiro/job/cancel",
             "_kiro/job/output",
             "_kiro/job/moveToBackground",
+            "_kiro/events/unsubscribe",
             "_kiro/config/template",
             "_kiro/permissions/presets/list",
             "_kiro/permissions/presets/stores",
@@ -68,19 +72,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261207T184320363-1095308/kiro.log",
+                "filePath": "<kiro-home>/logs/20261217T123807688-3682653/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261207T184320363-1095308/mcp.log",
+                "filePath": "<kiro-home>/logs/20261217T123807688-3682653/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261207T184320363-1095308/powers.log",
+                "filePath": "<kiro-home>/logs/20261217T123807688-3682653/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261207T184320363-1095308"
+            "logDir": "<kiro-home>/logs/20261217T123807688-3682653"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -89,6 +93,7 @@
           "sessionListScopes": [
             "workspace"
           ],
+          "sessionSandbox": true,
           "sessionSources": [
             "local"
           ],

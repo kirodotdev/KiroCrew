@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import platform_compat, sandbox, sandbox_spawn
+from kiro_crew import platform_compat, sandbox, sandbox_spawn, supervised_tree
 from kiro_crew.platform_compat_proctable import ProcessStartIdentity
 
 pytestmark = pytest.mark.skipif(
@@ -27,12 +27,14 @@ pytestmark = pytest.mark.skipif(
 
 _LAUNCHER = 41001
 _CHILD = 41002
+#: The interpreter ``namespace_argv`` puts at the head of a launcher argv.
+_INTERPRETER = supervised_tree.running_interpreter_path()
 
 
 def _launcher_spawn() -> tuple[list[str], str]:
     """The argv and script a real namespace wrap returns, for the recorder."""
     script = "/run/kirocrew_sandbox_1_ab.py"
-    return [sys.executable, *sandbox._LAUNCHER_INTERPRETER_FLAGS, script, "kiro-cli", "acp"], script
+    return [_INTERPRETER, *sandbox._LAUNCHER_INTERPRETER_FLAGS, script, "kiro-cli", "acp"], script
 
 
 @pytest.fixture
@@ -161,13 +163,13 @@ _SCRIPT = "/run/kirocrew_sandbox_1_ab.py"
         (["/opt/kirocrew_sandbox_custom", "acp"], None),
         (["/opt/kirocrew_sandbox_custom", "acp"], "/opt/kirocrew_sandbox_custom"),
         # a script that is not one the wrap generates
-        ([sys.executable, "-I", "-S", "/run/other.py", "kiro-cli"], "/run/other.py"),
+        ([_INTERPRETER, "-I", "-S", "/run/other.py", "kiro-cli"], "/run/other.py"),
         # the argv does not run the generated script
         (["/opt/kiro-cli", "acp"], _SCRIPT),
         (["/usr/bin/python3-other", "-I", "-S", _SCRIPT, "kiro-cli"], _SCRIPT),
-        ([sys.executable, "-S", _SCRIPT, "kiro-cli"], _SCRIPT),
+        ([_INTERPRETER, "-S", _SCRIPT, "kiro-cli"], _SCRIPT),
         # nothing for the launcher to run
-        ([sys.executable, "-I", "-S", _SCRIPT], _SCRIPT),
+        ([_INTERPRETER, "-I", "-S", _SCRIPT], _SCRIPT),
     ],
     ids=[
         "launcher-named-harness-no-script",

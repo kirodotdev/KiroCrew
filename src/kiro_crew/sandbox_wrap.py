@@ -474,6 +474,9 @@ def _warn_no_isolation(mode: str, granted_by: str = "") -> None:
             granted_by or "config",
         )
         return
+    from kiro_crew.config.paths import data_home_display
+
+    config_file = data_home_display("config.json")
     if granted_by == UNSANDBOXED_BY_PLATFORM:
         logger.warning(
             "SECURITY: this platform offers no OS-level sandbox backend for Kiro "
@@ -482,9 +485,10 @@ def _warn_no_isolation(mode: str, granted_by: str = "") -> None:
             "by it and only the bypassable app-level security.py checks remain. "
             "This is the documented default for such a host, not a failure: no "
             "backend can be installed here. To refuse these spawns instead, set "
-            "agent.sandbox_allow_unsandboxed_exec=false in ~/.kiro/crew/config.json "
+            "agent.sandbox_allow_unsandboxed_exec=false in %s "
             "(or pin a governance sandbox.min_level, which overrides it fleet-wide).",
             mode,
+            config_file,
         )
         return
     logger.warning(
@@ -493,9 +497,10 @@ def _warn_no_isolation(mode: str, granted_by: str = "") -> None:
         "~/.aws, ~/.ssh and other secrets are readable by it and only the "
         "bypassable app-level security.py checks remain. Install a supported "
         "sandbox (Linux user namespaces, or macOS sandbox-exec), or set "
-        "agent.sandbox_allow_no_isolation=true in ~/.kiro/crew/config.json to "
+        "agent.sandbox_allow_no_isolation=true in %s to "
         "acknowledge the risk and silence this warning.",
         mode,
+        config_file,
     )
 
 
@@ -982,6 +987,7 @@ def wrap_argv(
                 sandbox_level,
                 strip_python_env=strip_python_env,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
+                governance_floor=governance_floor,
             )
             if delegated is not None:
                 return delegated
@@ -1153,6 +1159,9 @@ def wrap_argv(
                 and not governance_floor
             ):
                 return _first_party_no_backend_passthrough(argv, sandbox_level, strip_python_env)
+            from kiro_crew.config.paths import data_home_display
+
+            config_file = data_home_display("config.json")
             if transient and probe_remedy != REMEDY_USERNS_CAP_ZERO:
                 # The ambiguous cap token follows the retry advice rather than
                 # leading it: an ENOSPC whose cap did not read as 0 may be momentary
@@ -1221,7 +1230,7 @@ def wrap_argv(
                     "(the container is then the only isolation boundary):\n"
                     "        docker run -e KIROCREW_ALLOW_UNSANDBOXED=1 ...\n"
                     "  (c) Manually set agent.sandbox_allow_unsandboxed_exec=true "
-                    "in ~/.kiro/crew/config.json inside the container.\n"
+                    f"in {config_file} inside the container.\n"
                 )
                 if probe_remedy == REMEDY_MOUNT_DENIED:
                     guidance = (
@@ -1345,7 +1354,7 @@ def wrap_argv(
                     )
                     refusal = (
                         "Sandbox backend unavailable and Kiro Crew could not read "
-                        "~/.kiro/crew/config.json (or config.local.json), so it refuses "
+                        f"{config_file} (or config.local.json), so it refuses "
                         "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec). Make "
                         "the file readable, valid JSON (the gateway log says why after "
                         "'Failed to load config' or 'Config is not a JSON object'). "
@@ -1361,7 +1370,7 @@ def wrap_argv(
                     )
                     refusal = (
                         "Sandbox backend unavailable and there is no "
-                        "~/.kiro/crew/config.json, so Kiro Crew cannot tell whether "
+                        f"{config_file}, so Kiro Crew cannot tell whether "
                         "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec) is "
                         "allowed and refuses it. Restart the "
                         "gateway (`kirocrew restart`), which writes a default "

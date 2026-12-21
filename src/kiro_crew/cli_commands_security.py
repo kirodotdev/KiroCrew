@@ -279,8 +279,11 @@ def _security(args: argparse.Namespace) -> None:
         if mem_findings:
             print(f"\n⚠️  {len(mem_findings)} suspicious memory entries:\n")
             for f in mem_findings:
-                print(f"  [{f['type']}] {f['key']}{_finding_store_suffix(f)}: {f['warning']}")
-                print(f"    {f['value'][:120]}\n")
+                print(
+                    f"  [{f['type']}] {safe_terminal_line(f['key'])}"
+                    f"{_finding_store_suffix(f)}: {f['warning']}"
+                )
+                print(f"    {safe_terminal_line(f['value'][:120])}\n")
         elif not findings:
             pass
         else:
@@ -748,9 +751,12 @@ def _policy(args: argparse.Namespace) -> None:
         print(f"   gate verdict   : {record['gate_verdict']} ({record['gate_reason']})")
 
     elif action == "profile":
+        from kiro_crew.config.paths import data_home_display
+
+        profiles = data_home_display("profiles") + "/"
         prof = get_store_profile(args.name)
         if prof is None:
-            print(f"No profile named {args.name!r} in ~/.kiro/crew/profiles/.", file=sys.stderr)
+            print(f"No profile named {args.name!r} in {profiles}.", file=sys.stderr)
             raise SystemExit(1)
         # A profile file that is unreadable, unparseable, or whose ``extends``
         # parent is missing is substituted by the fallback profile (deny-all, or
@@ -771,7 +777,7 @@ def _policy(args: argparse.Namespace) -> None:
             print(
                 f"⚠️  profile {args.name!r} failed to load ({cause}) and is running as the "
                 "fallback profile shown below. Fix the file, or the parent it extends, "
-                "in ~/.kiro/crew/profiles/.",
+                f"in {profiles}.",
                 file=sys.stderr,
             )
         bind = f"{prof.bind.type}:{prof.bind.id}" if prof.bind else "(unbound)"

@@ -65,6 +65,7 @@ from kiro_crew.llm_helpers import (
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.security.redaction_switch import always_scan
 from kiro_crew.session_directive import strip_quoted_markers
+from kiro_crew.unattended_fail_closed import unattended_kwargs
 from kiro_crew.workflows import WorkflowStepInterrupted, shared_nodes
 from kiro_crew.workflows.shared_nodes import acquire_step_session
 
@@ -273,7 +274,7 @@ def step_backend_kwargs(opts: dict) -> dict[str, str]:
     """The ``get_or_create`` kwargs that carry a step's ``backend=``, or ``{}``.
 
     Named as ``spawn_run(backend=)`` and ``config.json`` name a backend (``"kiro"``
-    is Kiro CLI). Unset (``None`` or ``""``) adds nothing. A name this build cannot
+    reads as KAS). Unset (``None`` or ``""``) adds nothing. A name this build cannot
     select (unknown, or denied by policy) raises :class:`WorkflowSpawnRefused`
     before a session is allocated: the provider factory would quietly move it to
     the floor backend instead.
@@ -288,7 +289,7 @@ def step_backend_kwargs(opts: dict) -> dict[str, str]:
             f"backend {name!r} is not available; choose one of "
             f"{selectable_stored_backend_values()}"
         )
-    # "kiro" runs where a Bot's Kiro CLI pin runs, as spawn_run(backend="kiro") does.
+    # "kiro" runs on KAS, as spawn_run(backend="kiro") does.
     return {"backend_override": requested_kiro_pick(backend, selectable) or backend}
 
 
@@ -298,7 +299,9 @@ def step_session_name(opts: dict) -> Optional[str]:
     A live session cannot change harness, so the same name on two backends must be
     two sessions. Memory is injected when a session starts, so a session started
     without it cannot take it on later: a ``memory=True`` step's name is its own
-    session too. A step that names neither keeps its name, and so its key.
+    session too. A step that names neither keeps its name, and so its key. The name
+    keeps the spelling the step wrote (``"kiro"`` too, though it runs on KAS), so a
+    named session never merges with another step's.
     """
     session, backend = opts.get("session"), opts.get("backend")
     if session is None:
@@ -569,6 +572,18 @@ def step_gate_app_kwargs(app: str) -> dict[str, Any]:
     return {"app": app} if app else {}
 
 
+def step_gate_agent(sessions: Any, key: str, requested: Optional[str]) -> str:
+    """The agent the gate judges a step's tool calls as, so a profile bound to it applies.
+
+    The agent the live session on *key* runs, when the session manager records one: a
+    ``session=`` step can reuse a session another agent started. Otherwise the agent
+    the step asked for, or ``""`` when it names none.
+    """
+    get_agent = getattr(sessions, "get_agent", None)
+    live = get_agent(key) if callable(get_agent) else ""
+    return live if isinstance(live, str) and live else requested or ""
+
+
 def build_agent_fn(
     sessions: Any,
     *,
@@ -691,7 +706,9 @@ def build_agent_fn(
                     on_complete=stop.on_complete,
                     on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
                     spec_hooks=SessionSpecGate(provider, key),
+                    agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
                     **step_gate_app_kwargs(app),
+                    **(await unattended_kwargs()),
                 )
             text = step_text(refusals, text, opts)
             stop.raise_if_interrupted()

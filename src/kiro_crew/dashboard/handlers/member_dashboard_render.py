@@ -32,6 +32,7 @@ def _render(
     slot: str | None = None,
     last_user_at: str = "",
     state: Any = None,
+    scrubbed: tuple[object, object] | None = None,
 ) -> str | None:
     """The live page with its values filled in -- the frame's half of contract v3 part 5.
 
@@ -44,6 +45,11 @@ def _render(
 
     *last_user_at* is ``_person_last_spoke`` for this page's chat, handed to the page
     beside the write times it is compared with.
+
+    *scrubbed* is ``(text, scrubbed text)`` for the record's own copy of the page, which
+    the read's body already scrubbed. That copy is the catalog page whenever the
+    record is current, and the scrub costs about 200 ms of CPU on a 180 KB page, so it
+    is reused for the catalog page when the two are the same text, not run again.
 
     DEMO SCOPE: the feed is opened and closed per request. The contract wants one
     long-lived feed per open dashboard pushing refills over the WS exporter; until
@@ -106,14 +112,18 @@ def _render(
             subject="crewmate" if slot is None else "session",
             # Through the same mask as the write times it is compared with.
             last_user_at=str(_page_safe(last_user_at)),
-            # Preview `dashboard_stale_fields` only; `None` leaves the key out.
+            # Never in an LTS build; `None` leaves the key out.
             stale_after=dashboard_agentic.page_stale_after(manifest, read.written_at),
         )
         # The catalog's page, redacted like the values that go into it. The scrub is
         # kept because this is the one step producing both the raw body and the
         # composed document, and it guards a hand-edited checkout rather than a page
         # an attacker chose: the bytes here came out of the repository.
-        return dashboard_frame.compose_body(_template_text_safe(page), payload)
+        if scrubbed is not None and scrubbed[0] == page and isinstance(scrubbed[1], str):
+            safe_page = scrubbed[1]
+        else:
+            safe_page = _template_text_safe(page)
+        return dashboard_frame.compose_body(safe_page, payload)
     except Exception:
         logger.warning("dashboard: could not fill %r's page", slug, exc_info=True)
         return None

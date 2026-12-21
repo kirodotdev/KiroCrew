@@ -637,7 +637,7 @@ class TestLinkPreviewSuppression:
         client = TelegramClient(token="12345:testtoken")
         calls: list[tuple[str, dict[str, Any]]] = []
 
-        async def _api(method, params, timeout=30, *, record=True, err_out=None):
+        async def _api(method, params, timeout=30, *, record=True, err_out=None, **_kw):
             calls.append((method, dict(params)))
             return None if len(calls) == 1 else {"message_id": 7}
 
@@ -655,7 +655,7 @@ class TestLinkPreviewSuppression:
         client = TelegramClient(token="12345:testtoken")
         calls: list[tuple[str, dict[str, Any]]] = []
 
-        async def _api(method, params, timeout=30, *, record=True, err_out=None):
+        async def _api(method, params, timeout=30, *, record=True, err_out=None, **_kw):
             calls.append((method, dict(params)))
             return None if len(calls) == 1 else {"message_id": 7}
 
@@ -673,7 +673,7 @@ class TestLinkPreviewSuppression:
         client = TelegramClient(token="12345:testtoken")
         calls: list[tuple[str, dict[str, Any]]] = []
 
-        async def _api(method, params, timeout=30, *, record=True, err_out=None):
+        async def _api(method, params, timeout=30, *, record=True, err_out=None, **_kw):
             calls.append((method, dict(params)))
             return {"message_id": 7}
 
@@ -699,7 +699,7 @@ class TestRichMessageAvailabilityLatch:
         calls: list[str] = []
         seq = list(codes)
 
-        async def _api(method, params, timeout=30, *, record=True, err_out=None):
+        async def _api(method, params, timeout=30, *, record=True, err_out=None, **_kw):
             calls.append(method)
             code = seq.pop(0) if seq else None
             if code is None:

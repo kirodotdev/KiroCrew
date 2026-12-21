@@ -9,7 +9,7 @@ of its own. Each function here whose first parameter is ``self`` is bound as the
 ``SessionTreeProjection`` attribute of the same name in
 :mod:`kiro_crew.crew_log.session_tree_projection`, which keeps the projection's state,
 so ``self.<name>(...)`` calls and instance and class patches reach it as they reach a
-method defined in the class body. They read ``_cancel_epoch``, ``_edges``,
+method defined in the class body. They read ``_cancel_epoch``, ``_cancelled``, ``_edges``,
 ``_forgotten_while_seeding``, ``_lock``, ``_marks``, ``_records``, ``_root``,
 ``_seed_gate``, ``_seed_retry_at``, ``_seed_retry_timer``, ``_seeded`` and ``_spawned``,
 write ``_cancel_epoch``, ``_dirty``, ``_edges``, ``_fault_sids``, ``_incomplete``,
@@ -129,8 +129,9 @@ def ensure_seeded(self: SessionTreeProjection, live_sids: "tuple[str, ...]" = ()
                 # about to hold this store's records. Left alone it would write
                 # them into the other store's checkpoint, where a later read would
                 # trust them and report one store's lineage as the other's. Moving
-                # the epoch makes that worker a no-op.
+                # the epoch makes that worker a no-op, and the notify wakes it.
                 self._cancel_epoch += 1
+                self._cancelled.notify_all()
             # Stamped BEFORE the seed runs, not after it returns. The seed installs
             # its records and raises ``_seeded`` under the lock, so a stamp on the
             # way out leaves a window where the fold is complete and this object

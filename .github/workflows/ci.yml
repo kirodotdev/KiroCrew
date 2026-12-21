@@ -255,6 +255,8 @@ jobs:
               - 'website/electron/home-dir.js'
               # Loaded by the feed lane: shell-quotes the manual install command.
               - 'website/electron/sandbox-profile.js'
+              # Loaded by the managed update path: resolves the Windows system root.
+              - 'website/electron/find-bin.js'
               - 'packaging/build-desktop.sh'
               # Sourced by build-desktop.sh; its coverage gate runs on Linux too.
               - 'packaging/desktop-bytecode.sh'
@@ -1224,7 +1226,11 @@ jobs:
         # uv resolves/installs the heavy deps far faster than pip and caches
         # across runs. --system targets the setup-python interpreter (no venv);
         # --group pulls [dependency-groups].dev from pyproject.
-        run: uv pip install --system -e ".[voice]" --group dev
+        # voice-codex brings aiortc and PyAV, which ship typed stubs; without
+        # them mypy reads every av/aiortc name as Any, and a stub change there
+        # breaks mypy for anyone with the extra while this job stays green.
+        # This job runs on Linux only, where both publish wheels.
+        run: uv pip install --system -e ".[voice,voice-codex]" --group dev
 
       # Python vulnerability visibility. The repository had none: the step this
       # replaces ran an unpinned `pip install pip-audit`, and pip-audit is now
@@ -1757,10 +1763,10 @@ jobs:
         run: |
           set -euo pipefail
           echo "::remove-matcher owner=python::"
-          # Worker count as in Backend Tests: one per 2 GiB after 2 GiB for the
-          # host, capped at the core count.
+          # Worker count as in Backend Tests: one per 2.5 GiB after 2 GiB for
+          # the host, capped at the core count.
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2048 ))
+          by_mem=$(( (mem_mib - 2048) / 2560 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -2059,13 +2065,15 @@ jobs:
           # An explicit worker count, like the macOS lane's `-n 2`, instead of the
           # xdist budget: that budget reserves 5 GiB a worker for a FULL-suite
           # collection (at 3 GiB it granted a file shard 4 of the fleet runner's 8 cores).
-          # Sized from this shard's own measurement instead: at 8 workers the
-          # heaviest shard peaked at 15,050 of 15,738 MiB (~1.8 GiB a worker), so
-          # one worker per 2 GiB after 2 GiB for the host, capped at the core
-          # count: 6 on the 15 GiB fleet runner, 4 on a 4-core hosted runner.
+          # Sized from the shards' own measurement instead: at 6 workers the
+          # heaviest shard (6) peaked at 14,695-15,101 of 15,738 MiB on pull
+          # requests (~2.3 GiB a worker), and with that little left the host
+          # stalled every worker at once and killed one. So one worker
+          # per 2.5 GiB after 2 GiB for the host, capped at the core count: 5 on
+          # the 15 GiB fleet runner, 4 on a 4-core hosted runner.
           # The step prints its peak memory after the run.
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2048 ))
+          by_mem=$(( (mem_mib - 2048) / 2560 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -3430,8 +3438,13 @@ jobs:
             rc=0
             # pytest walks test/ once per file argument; the plugin skips that
             # sibling walk and keeps the same node ids in the same order
-            # (scripts/explicit_file_targets.py).
+            # (scripts/explicit_file_targets.py). The progress recorder prints
+            # CI_PROGRESS lines to the live log (at most one per 30 s, naming
+            # the last finished test), so a pass whose runner is lost mid-step
+            # leaves a trace of how far it got. No later step runs on a lost
+            # runner, so its JSONL files are not uploaded.
             pytest -p scripts.explicit_file_targets -q -n auto --timeout=${{ matrix.pytest_timeout }} --no-cov -m "not ipv6_required and not real_venv" \
+              -p scripts.ci_pytest_progress --ci-progress-dir="$RUNNER_TEMP/pytest-progress" \
               --max-worker-restart=0 \
               ${TARGETS[@]+"${TARGETS[@]}"} || rc=$?
             echo "::endgroup::"
@@ -3550,6 +3563,8 @@ jobs:
             test/test_cron_store_sandbox_seal.py \
             test/test_app_sources_seal_real_sandbox.py \
             test/test_pinned_order_real_sandbox.py \
+            test/test_update_approval_real_sandbox.py \
+            test/test_channel_host_state_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
             test/test_app_backend_spawns_real_sandbox_secret_files.py \
@@ -4021,6 +4036,7 @@ jobs:
             test/test_codex_session_mcp.py \
             test/test_codex_chat_runtime_sharing_real.py \
             test/test_codex_session_mcp_approval.py \
+            test/test_codex_session_mcp_tool_annotations.py \
             test/test_codex_inner_sandbox_approval.py \
             test/test_opencode_session_mcp.py \
             test/test_per_tool_mcp_deny_single_binary.py \
@@ -5100,6 +5116,9 @@ jobs:
   # managed-exec-real-tree.test.js runs a real command under the pinned cmd.exe
   # to prove a managed update timeout ends the whole tree; it also needs only
   # the stdlib.
+  # gateway-stop.test.js holds the Windows-only check that a SIGTERM-ignoring
+  # gateway child is gone once stopGatewayGracefully resolves; no other job
+  # runs that case.
   electron-test-windows:
     name: Electron Shell Tests (Windows port identity)
     needs: [changes, await-fast-gate, lint-gate]
@@ -5121,7 +5140,7 @@ jobs:
 
       - name: Windows port-identity tests
         working-directory: website/electron
-        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js
+        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js
 
   frontend-test:
     name: Frontend Tests
@@ -5345,10 +5364,12 @@ jobs:
         # full picture; skipped only if the run itself was cancelled. The blob
         # carries this shard's results AND its coverage data; the merge job
         # unions them. .vitest-reports is a dot dir -> include-hidden-files.
+        # The attempt in the name keeps a re-run shard's blob apart from the
+        # failed attempt's, which stays in the run; the merge job keeps the newest.
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: frontend-blob-${{ matrix.shard }}
+          name: frontend-blob-${{ matrix.shard }}-${{ github.run_attempt }}
           path: website/.vitest-reports/*
           include-hidden-files: true
           if-no-files-found: error
@@ -5399,9 +5420,27 @@ jobs:
       - name: Download shard blob reports
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: website/.vitest-reports
+          path: ${{ runner.temp }}/frontend-blobs
           pattern: frontend-blob-*
-          merge-multiple: true
+
+      - name: Keep each shard's newest attempt
+        # One folder per artifact, frontend-blob-<shard>-<attempt>: copy only the
+        # highest attempt of each shard, so a passing re-run replaces the failed
+        # blob. A lone artifact is unpacked without its folder: copy it as is.
+        env:
+          BLOBS: ${{ runner.temp }}/frontend-blobs
+          REPORTS: ${{ github.workspace }}/website/.vitest-reports
+        run: |
+          mkdir -p "$REPORTS"
+          cd "$BLOBS"
+          shopt -s nullglob
+          blobs=(frontend-blob-*/)
+          [ "${#blobs[@]}" -gt 0 ] || { cp -R . "$REPORTS/"; exit 0; }
+          printf '%s\n' "${blobs[@]%/}" | sort -t- -k3,3n -k4,4nr | awk -F- '!seen[$3]++' |
+            while read -r name; do
+              echo "Using $name"
+              cp -R "$name/." "$REPORTS/"
+            done
 
       - name: Normalize blob paths to this runner's workspace
         # A blob stores every path absolute, and vitest's coverage map is keyed

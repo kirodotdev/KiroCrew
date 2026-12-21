@@ -13,6 +13,7 @@ vi.mock('../api/client', () => ({
   api: {
     artifactSessionDocs: vi.fn(async () => ({ docs: [] })),
     kasLoginStatus: vi.fn(),
+    chatSlotEnvironment: vi.fn(async () => ({ profile: null })),
   },
 }))
 
@@ -46,6 +47,7 @@ function props(over: Partial<Props> = {}): Props {
     revealAppInPanel: fn(), lastTextIdx: -1, regenerateIdx: -1, regenerating: false, handleRegenerate: fn(), replacingMids: new Set<string>(), continuable: false, continuing: false,
     freshSession: { phase: 'idle' } as never, handleContinue: fn(), handleFreshSession: fn(), interrupted: false, openDefaultModelSetting: fn(),
     openKiroSignIn: fn(), openMemberCapabilities: fn(), openModelPickerFromError: fn(), openTurnLimitSetting: fn(), quoteWholeMessage: fn(),
+    setProject: vi.fn(async () => undefined), openProjectPickerFromError: fn(), projectLocked: false,
     handleAsk: undefined, handleQuote: fn(), handleEditResend: fn(), editLast: null, farmPassRef: { current: false }, handleEditConsumed: fn(),
     renderUserContentCb: () => <span />, transcriptHot: false, toggleAct: fn(), handleSpeak: fn(), handleApplyPlan: vi.fn(async () => true),
     renderedDisplayItems: [], stableMsgKey: (m: ChatMessage) => String(m.ts), handleLoadEarlier: fn(), isPinned: () => false,
@@ -274,6 +276,29 @@ describe('the jump mark on a run of messages that share a ts', () => {
   })
 })
 
+describe('the project switch on a project-changed row', () => {
+  afterEach(() => {
+    cleanup()
+    vi.mocked(api.chatSlotEnvironment).mockReset().mockImplementation(async () => ({ profile: null }) as never)
+  })
+  it('is offered only once the chat is confirmed local: withheld while the placement is unread and on a remote environment', async () => {
+    const row = msg('error', 'project_identity_changed: x', 'p1', { code: 'project_identity_changed', member: 'reviewer', project: '/work/p' })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let settle: (v: { profile: null }) => void = () => {}
+    vi.mocked(api.chatSlotEnvironment).mockImplementationOnce(() => new Promise((r) => { settle = r }) as never)
+    const p = props({ messages: [row], messagesRef: { current: [row] } })
+    function Row() { return <>{useTranscriptRendering(p).renderMessage(0, row)}</> }
+    renderDom(<QueryClientProvider client={client}><Row /></QueryClientProvider>)
+    await waitFor(() => expect(api.chatSlotEnvironment).toHaveBeenCalled())
+    expect(screen.queryByTestId('error-card-switch-project')).toBeNull()
+    await act(async () => { settle({ profile: null }) })
+    await waitFor(() => expect(screen.getByTestId('error-card-switch-project')).toBeInTheDocument())
+    vi.mocked(api.chatSlotEnvironment).mockResolvedValue({ profile: 'devbox', profiles: [] } as never)
+    await client.refetchQueries()
+    await waitFor(() => expect(screen.queryByTestId('error-card-switch-project')).toBeNull())
+  })
+})
+
 describe('a signed-out row on the dashboard and in an embed or popout frame (#34690)', () => {
   const user = msg('user', 'What can you do for me today?', 'k1')
   const signedOut = msg('error', 'Not signed in to Kiro.', 'k2', { mid: 'm-out', kind: 'auth_required', notice: 'kas_signed_out' })
@@ -454,5 +479,53 @@ describe('fork-point marker', () => {
     expect(hook.result.current.renderMessage).toBe(before)
     hook.rerender({ ...first, filteredSlots: [parent, { ...child, title: 'Renamed fork' }] as never })
     expect(hook.result.current.renderMessage).not.toBe(before)
+  })
+})
+
+describe('Mark as unread on a reply row (#52805)', () => {
+  const first = msg('assistant', 'answer', 'r2', { mid: 'm-first' })
+  const second = msg('assistant', 'same tick', 'r2', { mid: 'm-second' })
+
+  function mount(over: Partial<Props> = {}) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const initial = props({ messages: [first, second], messagesRef: { current: [first, second] }, toggleUnreadReply: vi.fn(), ...over })
+    const hook = renderHook((p: Props) => useTranscriptRendering(p), { wrapper, initialProps: initial })
+    const row = (i: number, m: ChatMessage) => findByType(hook.result.current.renderMessage(i, m), AssistantMessage)!
+    return { hook, initial, row }
+  }
+
+  it('hands a finished reply a toggle that names that reply, and keeps it across page re-renders', () => {
+    const { hook, initial, row } = mount()
+    const before = row(1, second).props.onToggleUnread as () => void
+    const latest = vi.fn()
+    hook.rerender({ ...initial, toggleUnreadReply: latest })
+    const after = row(1, second).props.onToggleUnread as () => void
+    expect(after).toBe(before)
+    after()
+    expect(latest.mock.calls).toEqual([['r2', 'm-second']])
+    expect(initial.toggleUnreadReply).not.toHaveBeenCalled()
+  })
+
+  it('marks the one reply the mark names, by mid when two replies share a tick', () => {
+    const { row } = mount({ markedReply: { ts: 'r2', mid: 'm-second' } })
+    expect(row(0, first).props.markedUnread).toBe(false)
+    expect(row(1, second).props.markedUnread).toBe(true)
+  })
+
+  it('marks by ts when the mark carries no mid', () => {
+    const { row } = mount({ markedReply: { ts: 'r2' } })
+    expect(row(0, first).props.markedUnread).toBe(true)
+  })
+
+  it('offers no toggle on a streaming reply, a reply with no ts, a peer-served chat, or a page that passes none', () => {
+    const streaming = msg('streaming', 'partial', 'r4')
+    expect(mount().row(2, streaming).props.onToggleUnread).toBeUndefined()
+    const noTs = { role: 'assistant', content: 'no stored time', cls: '' } as unknown as ChatMessage
+    expect(mount().row(2, noTs).props.onToggleUnread).toBeUndefined()
+    expect(mount({ activeSlotRemoteBound: true }).row(0, first).props.onToggleUnread).toBeUndefined()
+    expect(mount({ toggleUnreadReply: undefined }).row(0, first).props.onToggleUnread).toBeUndefined()
+    // The control for the four cases above: the same row is offered it otherwise.
+    expect(mount().row(0, first).props.onToggleUnread).toBeTypeOf('function')
   })
 })

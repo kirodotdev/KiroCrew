@@ -60,7 +60,7 @@ import {
   usesSsmTransport,
 } from '../../utils/remoteCrew'
 import { Card, Btn } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import StatusNotice from '../../components/StatusNotice'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
@@ -78,6 +78,7 @@ import {
 } from '../../components/remoteProvisionerRenderers'
 import type { ErrorReport } from '../../utils/errorReport'
 import { parseErrorCode, parseErrorField, reportForError } from '../../utils/errorReport'
+import { saveFailureText } from '../../api/apiError'
 import { RawTunnelError, tunnelErrorReport, tunnelErrorSummary } from './remoteCrewTunnelError'
 import { reportInstanceFailure } from '../../utils/instanceFailureReport'
 import { isInstancesDisabledError } from '../../utils/instancesDisabled'
@@ -475,6 +476,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     !disabled && (instancesQuery.isError || (launchesQuery.isError && !cloudUnsupported))
   const authExpired =
     isAuthExpiredError(instancesQuery.error) || isAuthExpiredError(launchesQuery.error)
+  // The list notice's text, also given to the Refresh beside it (HiddenWhileWaiting).
+  const loadErrorMessage = loadError ? errMsg(instancesQuery.error ?? launchesQuery.error, i18nT('pages.settings.instancesPanel.unknown_error')) : null
   const listLoading = !disabled && (instancesQuery.isLoading || launchesQuery.isLoading)
 
   // `activeLaunchId` is component state, so navigating away and back loses it while
@@ -991,7 +994,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const enableMutation = useMutation({
     mutationFn: () => api.patchConfig('instances.enabled', true),
     onSuccess: () => { setRestartPending(true); reloadInstances() },
-    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
+    onError: e => setActionErr(saveFailureText(e, errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')))),
   })
 
   const busy = connectMutation.isPending
@@ -1531,14 +1534,16 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
             <div className="py-1">
               {/* No hand-off: the Add Crew forms belong to this page — a failed
                   list refresh must not offer a navigation that discards them. */}
-              <ErrorNotice message={errMsg(instancesQuery.error ?? launchesQuery.error, i18nT('pages.settings.instancesPanel.unknown_error'))} />
+              <ErrorNotice message={loadErrorMessage} />
               {/* Refresh replays the same rejected credential, so it can only
                   reproduce the error until the user re-authenticates through
                   the banner the notice points at. */}
               {!authExpired && (
-                <Btn className="mt-2" onClick={() => { reloadInstances(); reloadLaunches() }}>
-                  <RefreshCw className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.refresh')}
-                </Btn>
+                <HiddenWhileWaiting message={loadErrorMessage}>
+                  <Btn className="mt-2" onClick={() => { reloadInstances(); reloadLaunches() }}>
+                    <RefreshCw className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.refresh')}
+                  </Btn>
+                </HiddenWhileWaiting>
               )}
             </div>
           ) : (

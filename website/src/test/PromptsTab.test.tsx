@@ -38,6 +38,7 @@ vi.mock('../store', () => ({
 
 import PromptsTab from '../pages/overview/PromptsTab'
 import { parsePromptContent, assemblePromptContent } from '../components/PromptForm'
+import { parse as parseYaml } from 'yaml'
 
 const USER_PROMPT = {
   name: 'my-prompt', fullName: 'my-prompt', description: 'mine',
@@ -1003,6 +1004,26 @@ describe('assemblePromptContent — the frontmatter block is the author\'s text'
   it('drops the field when the description is cleared, keeping the rest', () => {
     const raw = '---\nowner: me\ndescription: old\n---\n\nBody\n'
     expect(round(raw, '')).toBe('---\nowner: me\n---\n\nBody\n')
+  })
+
+  it('keeps an empty description where dropping it would add a line to a block above', () => {
+    // Under `|+` a block's trailing blank lines are content. Dropping the line
+    // between `note` and the blank line would make `note` read `Ship.\n\n`.
+    const fields = (text: string) => parseYaml(`${text.split('\n---\n')[0].slice(4)}\n`)
+    const raw = '---\nnote: |+\n  Ship.\ndescription: d\n\n---\n\nBody\n'
+    const out = round(raw, '')
+    expect(out).toBe('---\nnote: |+\n  Ship.\ndescription:\n\n---\n\nBody\n')
+    expect(fields(out)).toEqual({ note: 'Ship.\n', description: null })
+    expect(parsePromptContent(out, 'p', 'global').description).toBe('')
+    // The same holds for a duplicate the collapse removes.
+    expect(round('---\nnote: |+\n  Ship.\ndescription: a\n\nowner: me\ndescription: b\n---\n\nBody\n', 'c'))
+      .toBe('---\nnote: |+\n  Ship.\ndescription:\n\nowner: me\ndescription: c\n---\n\nBody\n')
+    // An indented line joins any block it follows, whatever its chomping.
+    expect(round('---\nnote: |\n  Ship.\ndescription: d\n  more\n---\n\nBody\n', ''))
+      .toBe('---\nnote: |\n  Ship.\ndescription:\n  more\n---\n\nBody\n')
+    // Below a plain field the blank line means nothing, so the field still goes.
+    expect(round('---\nowner: me\ndescription: d\n\n---\n\nBody\n', ''))
+      .toBe('---\nowner: me\n\n---\n\nBody\n')
   })
 
   it('falls back to a bare body when clearing empties the block', () => {

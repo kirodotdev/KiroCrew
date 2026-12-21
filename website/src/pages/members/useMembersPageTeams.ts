@@ -15,6 +15,7 @@ import { type CrewTeam, type MemberRosterRow } from '../../api/client'
 import { teamsQuery } from '../../api/teamsQuery'
 import { useQuery } from '@tanstack/react-query'
 import { usePersistedString } from '../../hooks/usePersistedString'
+import { queryReadFailed } from '../../utils/queryReadFailed'
 import { type TeamMemberInput } from './TeamView'
 import { TEAM_COLLAPSED_KEY, TEAM_PARAM, groupRosterByTeam, parseCollapsedTeams, serializeCollapsedTeams } from './teamGroups'
 import { type MembersPageProfileState } from './MembersPageProfile'
@@ -40,7 +41,11 @@ export function useMembersPageTeams({ searchParams }: MembersPageTeamsReadOption
   // current. With no answer at all the roster renders flat.
   const teamsQ = useQuery(teamsQuery)
   const teams = teamsQ.data ?? EMPTY_TEAMS
-  const teamsFailed = teamsQ.isError
+  // queryReadFailed, not `isError`: the 30s re-read of a list that never loaded
+  // clears `error` while it runs, so the notice unmounted for that read and the
+  // DM transcript below it jumped up and back (the header inset moves between
+  // the notice box and the pane, see MembersPageThread).
+  const teamsFailed = queryReadFailed(teamsQ)
   // A dismiss holds for this outage: a failed read keeps re-reading every 30s
   // (`refetchWhileFailed`), so the notice stays away until a read succeeds
   // (`dataUpdatedAt` passes the dismiss) and only a failure after that shows it.

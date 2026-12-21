@@ -209,8 +209,8 @@ shards both — the backend suite in the `backend-test` and `backend-test-window
 matrices, the frontend suite in `frontend-test`, each split by its job's own
 `SHARD_COUNT` in `.github/workflows/ci.yml` (read the file for the current split;
 a count copied here goes stale) — and runs them on `refs/pull/<N>/merge`
-regardless, so paying for them serially on a workstation, once per iteration of a
-ten-round inner loop, buys a signal CI produces anyway — and with `-n auto` it did
+regardless, so paying for them serially on a workstation, once per iteration of
+the inner loop, buys a signal CI produces anyway — and with `-n auto` it did
 so with one xdist worker per core, starving every other session on a shared box.
 
 `scripts/run_scoped_tests.py` therefore never escalates to a full suite on its
@@ -395,3 +395,10 @@ the PR's own CI run publishes for free. A per-file regression therefore surfaces
 in Phase 3's server poll rather than Phase 2's local gate. That is an accepted
 asymmetry: the failure names the offending file and its rate, so triage costs one
 read, not a bisect.
+
+## Lint Gate and Coverage Gate reds from the AI Review Hold
+
+`ci.yml`'s `Lint Gate` fails when any AI review lane published BLOCK on the head
+(`ai-block-hold.sh`), and `Coverage Gate` needs `Lint Gate`. One AI BLOCK then shows
+as three reds. `pr_status.py` marks those two rows `fail: AI Review Hold` when no lint
+job failed. No gate in this floor can catch them: clear the AI lane instead.

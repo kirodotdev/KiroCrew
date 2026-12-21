@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from kiro_crew import sqlite_wal
 from kiro_crew.on_loop_db import STORE_STRICT_ENV, OnLoopDBGuard
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
 from kiro_crew.sqlite_uri import read_only_uri
@@ -236,6 +237,19 @@ class IngestionGate:
                 self._cond.notify_all()
 
 
+def _close_keeping_wal(conn: sqlite3.Connection) -> None:
+    """Close *conn* without deleting the ``-wal`` and ``-shm`` beside the library.
+
+    Another process may still write through them after losing its locks on the
+    file (``sqlite_wal.keep_wal_on_close`` says how); a driver without that
+    option closes through ``sqlite_wal.close_keeping_wal``.
+    """
+    if sqlite_wal.keep_wal_on_close(conn):
+        conn.close()
+    else:
+        sqlite_wal.close_keeping_wal(conn)
+
+
 # Every query funnels through the ``db`` property, so one check there covers
 # callers a lexical ``async def`` scan cannot see.
 #
@@ -330,7 +344,7 @@ class KnowledgeStore:
             # file from being moved aside on Windows.
             conn = getattr(self._thread_local, "conn", None)
             if conn is not None:
-                conn.close()
+                _close_keeping_wal(conn)
                 self._thread_local.conn = None
             raise
 
@@ -435,6 +449,10 @@ class KnowledgeStore:
                 # the caller can move the file aside.
                 conn.close()
                 raise
+            # With a driver that has the option, no close of this connection deletes a
+            # -wal another process still writes through, the garbage collector's
+            # included; on a driver without it (pysqlite3) only close() keeps the files.
+            sqlite_wal.keep_wal_on_close(conn)
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.row_factory = sqlite3.Row
@@ -533,7 +551,7 @@ class KnowledgeStore:
         if conn is not None:
             with self._connections_lock:
                 self._connections = [c for c in self._connections if c is not conn]
-            conn.close()
+            _close_keeping_wal(conn)
             self._thread_local.conn = None
 
     def _close_all_for_tests(self):
@@ -597,6 +615,7 @@ class KnowledgeStore:
     # Source rows: ``kiro_crew.knowledge.store_parts.source_rows``.
     _retire_one_in_txn = _source_rows._retire_one_in_txn
     retire_auto_registered_folder = _source_rows.retire_auto_registered_folder
+    remove_auto_registered_folders = _source_rows.remove_auto_registered_folders
     merge_source_properties = _source_rows.merge_source_properties
     revise_source_properties = _source_rows.revise_source_properties
     add_source = _source_rows.add_source

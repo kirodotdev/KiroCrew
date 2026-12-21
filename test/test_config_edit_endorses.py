@@ -26,6 +26,8 @@ from typing import Callable
 import pytest
 from config_pending_helpers import make_config_json_pending
 
+from kiro_crew import atomic_write as aw
+from kiro_crew import cli_config, platform_compat
 from kiro_crew.cli_config import _config_cmd
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config import loosening_provenance as lp
@@ -121,7 +123,7 @@ def test_the_editor_opens_what_is_in_force_not_a_swapped_file(
 
     def edit(path: Path) -> None:
         opened.append(json.loads(path.read_text(encoding="utf-8"))["agent"]["bot_name"])
-        _edit_subagent_timeout(path, 900)
+        _edit_chat_turn_timeout(path, 900)
 
     _install_editor(monkeypatch, edit)
 
@@ -222,25 +224,25 @@ class _EditorInterruptedAtTheTerminal:
         self.returncode = -9
 
 
-def _edit_subagent_timeout(path: Path, value: int) -> None:
+def _edit_chat_turn_timeout(path: Path, value: int) -> None:
     doc = json.loads(path.read_text(encoding="utf-8"))
-    doc.setdefault("agent", {})["subagent_timeout_secs"] = value
+    doc.setdefault("agent", {})["chat_turn_timeout_secs"] = value
     path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
 
 def test_an_edited_old_default_is_kept_on_the_next_load(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1800 is the old default of an ``auto_adopt`` row, which a load adopts away unless acked.
-    _install_editor(monkeypatch, lambda p: _edit_subagent_timeout(p, 1800))
+    # 7200 is the old default of an ``auto_adopt`` row, which a load adopts away unless acked.
+    _install_editor(monkeypatch, lambda p: _edit_chat_turn_timeout(p, 7200))
 
     try:
         _run_edit()
     except SystemExit as exc:
         assert exc.code in (0, None)
 
-    assert KiroCrewConfig.load().agent.subagent_timeout_secs == 1800
-    assert KiroCrewConfig.load().agent.subagent_timeout_secs == 1800
+    assert KiroCrewConfig.load().agent.chat_turn_timeout_secs == 7200
+    assert KiroCrewConfig.load().agent.chat_turn_timeout_secs == 7200
 
 
 def test_an_unchanged_copy_says_the_editor_must_wait(
@@ -287,3 +289,111 @@ def test_ctrl_c_while_the_editor_runs_does_not_stop_config_edit(
 
     assert not lp.leaf_pending(lp.LEAF_CONFIG)
     assert KiroCrewConfig.load().agent.bot_name == "Beta"
+
+
+def _hold_config_json(
+    monkeypatch: pytest.MonkeyPatch, *, reads: int, after_the_editor: bool
+) -> list[Path]:
+    """Refuse *reads* of the edit's own ``config.json`` reads, before the editor runs or
+    after it saved, as a Windows sharing violation does while another program holds the
+    file open; return the paths the editor was handed.
+
+    Enforcement is off, as it is on Windows (``loosening_provenance.enforcement_active``).
+    The locked update reads the file its own way, so only the edit's reads are refused.
+    """
+    monkeypatch.setattr(lp, "enforcement_active", lambda: False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+    real_read = cli_config.read_endorsed_config_text
+    left = [0 if after_the_editor else reads]
+
+    def read(path: Path) -> str:
+        if left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "being used by another process", str(path))
+        return real_read(path)
+
+    def edit(path: Path) -> None:
+        _edit_bot_name(path, "Beta")
+        if after_the_editor:
+            left[0] = reads
+
+    monkeypatch.setattr(cli_config, "read_endorsed_config_text", read)
+    return _install_editor(monkeypatch, edit)
+
+
+def test_a_config_json_held_for_a_moment_is_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    _hold_config_json(monkeypatch, reads=1, after_the_editor=False)
+
+    try:
+        _run_edit()
+    except SystemExit as exc:
+        assert exc.code in (0, None)
+
+    assert KiroCrewConfig.load().agent.bot_name == "Beta"
+
+
+def test_a_config_json_held_before_the_edit_opens_no_editor(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _hold_config_json(monkeypatch, reads=aw._REPLACE_MAX_ATTEMPTS, after_the_editor=False)
+
+    with pytest.raises(SystemExit) as exc:
+        _run_edit()
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err.strip()
+    assert len(err.splitlines()) == 1, err
+    assert "so the editor was not opened" in err
+    assert calls == []
+    assert not list((config_dir() / lp.RECORD_DIR_LEAF).glob("edit-*"))
+
+
+def test_a_config_json_held_after_the_editor_names_the_kept_edit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _hold_config_json(monkeypatch, reads=aw._REPLACE_MAX_ATTEMPTS, after_the_editor=True)
+
+    with pytest.raises(SystemExit) as exc:
+        _run_edit()
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err.strip()
+    assert len(err.splitlines()) == 1, err
+    assert "so this edit was not saved" in err
+    assert KiroCrewConfig.load().agent.bot_name == "Alpha"
+    kept = Path(err.rsplit("kept at ", 1)[1])
+    assert json.loads(kept.read_text(encoding="utf-8"))["agent"]["bot_name"] == "Beta"
+
+
+@pytest.mark.parametrize(
+    ("windows", "reason"),
+    [
+        (True, "(another program may have it open)"),
+        (False, "Outside the sandbox, check the file's permissions; the edited copy is kept at"),
+    ],
+)
+def test_a_write_that_stays_refused_names_the_kept_edit(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    windows: bool,
+    reason: str,
+) -> None:
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+
+    def refused(path: Path, **_kwargs: object) -> None:
+        raise PermissionError(13, "being used by another process", str(path))
+
+    monkeypatch.setattr(cli_config, "update_config_locked", refused)
+    _install_editor(monkeypatch, lambda p: _edit_bot_name(p, "Beta"))
+
+    with pytest.raises(SystemExit) as exc:
+        _run_edit()
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err.strip()
+    assert len(err.splitlines()) == 1, err
+    assert reason in err
+    assert KiroCrewConfig.load().agent.bot_name == "Alpha"
+    kept = Path(err.rsplit("kept at ", 1)[1])
+    assert json.loads(kept.read_text(encoding="utf-8"))["agent"]["bot_name"] == "Beta"

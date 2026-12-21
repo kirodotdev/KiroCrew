@@ -1,8 +1,8 @@
 """The working directory ``spawn_backend`` runs a pooled backend in.
 
-Every stub the rewriter writes registers the gateway's own default work dir,
-``workspace_root()/_default``, and the rewrite pass is the only place that creates
-it. These tests pin what ``spawn_backend`` does when that directory has vanished
+Every stub the rewriter writes registers the gateway's own default work dir, which
+the gateway pins in the daemon's env, and the rewrite pass is the only place that
+creates it. These tests pin what ``spawn_backend`` does when that directory has vanished
 since: it recreates it (off the event loop, last directory only) and the spawn
 goes ahead in it. A missing cwd that is not that default is left missing, because
 a register frame is not trusted to choose a path the unsandboxed daemon creates,
@@ -24,9 +24,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew.config.loader_locations import workspace_root
 from kiro_crew.mcp_gateway import backend as backend_mod
 from kiro_crew.mcp_gateway.backend import spawn_backend
+from kiro_crew.mcp_gateway.manager import BACKEND_WORK_DIR_ENV
 from kiro_crew.mcp_gateway.pool import PoolKey
 
 _FAKE_PID = 5150
@@ -80,9 +80,10 @@ def _pool_key(work_dir: str) -> PoolKey:
 
 
 def _default_work_dir(monkeypatch: pytest.MonkeyPatch, root: Path) -> Path:
-    """Point the workspace at *root* and return the default work dir the rewriter bakes."""
-    monkeypatch.setenv("KIROCREW_WORKSPACE", str(root))
-    return workspace_root(create=False) / "_default"
+    """Pin the gateway's default work dir under *root*, as the gateway does, and return it."""
+    default = root / "_default"
+    monkeypatch.setenv(BACKEND_WORK_DIR_ENV, str(default))
+    return default
 
 
 @pytest.mark.asyncio

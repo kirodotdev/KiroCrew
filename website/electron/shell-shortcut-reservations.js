@@ -93,13 +93,16 @@ function createShortcutReservations({ platform = process.platform } = {}) {
   /**
    * Whether a shell owner keeps `accelerator` from the host. `forApp` names the
    * app the host would bind it for: a chord only that app's own shell code
-   * reserves is not kept from it.
+   * reserves is not kept from it. `except` names a shell owner whose own
+   * reservation does not count, so that owner can ask whether ANOTHER one
+   * holds a chord before it takes it.
    */
-  function isReserved(accelerator, forApp = "") {
+  function isReserved(accelerator, forApp = "", { except = "" } = {}) {
     const chord = physicalChord(accelerator, platform);
     if (!chord) return false;
     for (const [owner, chords] of byOwner) {
       if (!chords.has(chord)) continue;
+      if (except && owner === except) continue;
       if (forApp && owner === forApp && appOwners.has(owner)) continue;
       return true;
     }

@@ -833,10 +833,11 @@ class ContinuationCoordinator(ManagerComponent):
     ) -> "SubagentInfo | dict[str, Any] | None":
         """Dispatch a follow-up *task* into conversation *conv_id*.
 
-        With ``_settings_from``, the launch settings (model, effort, app,
-        delegation, backend, depth, silence, context groups) come from that
-        run's live or recorded record instead of *conv_id*'s; the caller passes
-        that run's row as ``_captured_state``.
+        With ``_settings_from``, the launch settings (model, effort, task kind,
+        app, delegation, backend, depth, silence, context groups) come from that
+        run's live record; after eviction, the persisted settings come from that
+        run's recorded row instead. The caller passes that row as
+        ``_captured_state``.
 
         ``_preassigned_id`` mirrors ``spawn``: a caller that must persist the
         dispatch identity BEFORE the side effect (so a crash in between is
@@ -1022,26 +1023,34 @@ class ContinuationCoordinator(ManagerComponent):
         # the caller pinned at spawn and the effort that went with it, unless the
         # caller names a model. Only the caller's own pin is kept: a model the run
         # took from ``agent.role_models['subagent']`` or from a ``model.route``
-        # tier is not one (``requested_model`` records the effective pin and holds
-        # both), so it resolves again, as it does for a run still in memory. After
+        # tier is not one (``requested_model`` records the effective requested
+        # model and also holds a kind pin, role pin or routed tier), so it
+        # resolves again, as it does for a run still in memory. After
         # a gateway restart the run is gone from memory and state.json holds what
         # the spawn recorded.
         #
-        # The model and effort, delegation, backend, depth and silence below each
-        # take the live record whole when there is one, and the run's recorded
-        # state.json row otherwise. The five share one fetch of that row, made
-        # here (or taken from the caller's off-loop capture when it passed one)
-        # and only when the live record is absent, so none of them costs a sync
-        # state.json read on the loop for a run still in memory.
+        # The model, effort, task kind, delegation, backend, depth and silence
+        # below each take the live record whole when there is one, and the run's
+        # recorded state.json row otherwise where that field is persisted. The
+        # persisted fields share one fetch of that row, made here (or taken from
+        # the caller's off-loop capture when it passed one) and only when the live
+        # record is absent, so none of them costs a sync state.json read on the
+        # loop for a run still in memory.
         recorded_row: dict[str, Any] = {}
         if original is not None:
             run_model, run_effort = original.model or "", original.reasoning_effort
+            run_task_kind = original.task_kind
         else:
             recorded_row = (
                 (read_state(settings_id) or {}) if _captured_state is ... else _captured_state
             )
             run_model = str(recorded_row.get("pinned_model") or "")
             run_effort = str(recorded_row.get("reasoning_effort") or "")
+            from kiro_crew.config.sections import TASK_KINDS
+
+            run_task_kind = str(recorded_row.get("task_kind") or "")
+            if run_task_kind not in TASK_KINDS:
+                run_task_kind = ""
         # Effort follows the model (rfc-worker-model-inheritance, rule 4): the
         # run's effort was chosen for the run's model, so a caller who names a
         # model gets that model's own effort resolution instead.
@@ -1095,6 +1104,7 @@ class ContinuationCoordinator(ManagerComponent):
             agent=agent,
             model=model,
             reasoning_effort="" if named_model else run_effort,
+            **({"task_kind": run_task_kind} if run_task_kind else {}),
             max_turns=max_turns,
             keep=True,
             cwd=cwd,
@@ -1418,14 +1428,35 @@ class ContinuationCoordinator(ManagerComponent):
         # inside its deadline. Polling is already this watcher's ownership
         # model; shutdown cancels the manager-owned task, and a terminal run
         # needs no capture to dispatch.
-        while info.timeout_secs == 0 and not info.done and self._manager._default_timeout > 0:
+        # A captured deadline can be 0 (none), so the capture's own mark is read beside
+        # the value: waiting on a nonzero value alone would start this clock at once
+        # while the default is 0, ahead of a run that captures a deadline set meanwhile.
+        while not (info._deadline_captured or info.timeout_secs) and not info.done:
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
-        deadline = time.monotonic() + (info.timeout_secs or self._manager._default_timeout) + 300
-        while time.monotonic() < deadline:
+        # Re-read each poll: a wait for a usage limit's reset moves ``timeout_secs`` out.
+        started = time.monotonic()
+        finished_at: float | None = None
+        expired = False
+        while True:
             if info.done and info.id not in self._manager._tasks:
                 break
+            now = time.monotonic()
+            grace = self._manager._FOLLOWUP_TEARDOWN_GRACE_SECS
+            if info.done and finished_at is None:
+                finished_at = now
+            # A run with a deadline is given it plus the grace. A run with none is
+            # waited for as long as it runs (the watcher is manager-owned and
+            # ``cancel_all()`` ends it); once it is done its teardown gets the same
+            # grace, so a task entry that is never popped cannot keep the watcher.
+            window = info.timeout_secs
+            if window:
+                expired = now >= started + window + grace
+            elif finished_at is not None:
+                expired = now >= finished_at + grace
+            if expired:
+                break
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
-        else:
+        if expired:
             dropped = list(info.pending_followups)
             logger.warning(
                 "follow_up watcher for %s timed out before the run completed — "
@@ -1691,7 +1722,9 @@ class ContinuationCoordinator(ManagerComponent):
         a Claude session with no trusted recorded cwd, or a Codex session with no
         trusted recorded store answers ``False`` and the caller reports
         ``not_disposed`` instead of ``released``. A KAS session answers
-        ``False`` too: its delete is queued by the prune, not here.
+        ``False`` too: its delete is queued by the prune, not here. So does a
+        session another run folder holds, which a continue of that run resumes:
+        the prune of the last folder recording it deletes it.
 
         Demoting the persisted source of truth matters: with the disk fallback in
         place, a stale ``keep=True`` would re-warm the continuable cache after
@@ -1714,23 +1747,35 @@ class ContinuationCoordinator(ManagerComponent):
         if not sid:
             return True
         try:
-            if is_claude_provider_label(provider_label) or is_codex_provider_label(provider_label):
-                # Claude Code files a transcript under its working directory, and
-                # codex under the CODEX_HOME its child ran with, so each delete
-                # needs what the gateway recorded for this session.
-                from ..subagent_persistence import trusted_cleanup_identity_record
-
-                record = trusted_cleanup_identity_record(conv_id, sid, f"subagent:{conv_id}")
-                cwd = str((record or {}).get("cwd") or "")
-                codex_home = str((record or {}).get("codex_home") or "")
-                return bool(
-                    _cleanup_session_files_sync(sid, provider_label, cwd=cwd, codex_home=codex_home)
-                )
             if provider_label == ACP_BACKEND_KAS:
                 # A KAS record is deleted on a later cleanup tick, not here, and a
                 # continue may still resume it until then. The prune queues that
                 # delete once no other run folder holds it back, as any could resume it.
                 return False
+            from ..subagent_persistence import (
+                _CleanupIdentitySweepReader,
+                _held_elsewhere,
+                _subagents_dir,
+                trusted_cleanup_identity_record,
+            )
+
+            # Claude Code files a transcript under its working directory, and
+            # codex under the CODEX_HOME its child ran with, so each delete, and
+            # which store another folder must name to hold it, needs what the
+            # gateway recorded for this session.
+            record = trusted_cleanup_identity_record(conv_id, sid, f"subagent:{conv_id}")
+            cwd = str((record or {}).get("cwd") or "")
+            codex_home = str((record or {}).get("codex_home") or "")
+            root = _subagents_dir()
+            reader = _CleanupIdentitySweepReader(root)
+            identity = (sid, provider_label, cwd, codex_home)
+            # With no run folder at all, none holds it.
+            if root.is_dir() and _held_elsewhere(identity, reader.agent_dir(conv_id), reader):
+                return False
+            if is_claude_provider_label(provider_label) or is_codex_provider_label(provider_label):
+                return bool(
+                    _cleanup_session_files_sync(sid, provider_label, cwd=cwd, codex_home=codex_home)
+                )
             return bool(_cleanup_session_files_sync(sid, provider_label))
         except Exception:
             logger.debug("release_conversation: file cleanup failed", exc_info=True)

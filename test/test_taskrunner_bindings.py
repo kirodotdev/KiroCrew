@@ -127,7 +127,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "running": ("property", False, "a6632a57e602", "taskrunner"),
     "self_review": ("function", True, "bcadeb840115", "run_steps"),
     "start_background": ("function", True, "0baf5ef763ef", "run_lifecycle"),
-    "start_workflow_definition": ("function", True, "aee20a6f3206", "plan_mode"),
+    "start_workflow_definition": ("function", True, "cad42bd56e1b", "plan_mode"),
     "status": ("function", False, "44dc9acb7120", "run_registry"),
     "task_admission": ("property", False, "48800026c1b4", "taskrunner"),
     "update_plan": ("function", True, "c0b6a90d1a7d", "plan_mode"),

@@ -1127,6 +1127,131 @@ class TestBuildHostCanonicalRedirect:
             assert "view=split" in loc.query  # query preserved
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("host", ["127.0.0.1:7777", "localhost:7777"])
+    @pytest.mark.parametrize("cookie", ["", "mc_token_7777=opaque"])
+    @pytest.mark.parametrize(
+        "path,destination",
+        [
+            ("/embed", "iframe"),
+            ("/embed/confirm", "document"),
+            ("/embed/approval", "document"),
+            ("/embed/embed.js", "script"),
+            ("/embed/sign-in.js", "script"),
+            ("/embed/confirm.js", "script"),
+            ("/embed/embed.css", "style"),
+        ],
+    )
+    async def test_embed_frame_and_popups_stay_on_the_same_origin(
+        self, host, cookie, path, destination
+    ) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _origin(request: web.Request) -> web.Response:
+            return web.Response(text=str(request.url.origin()))
+
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get(path, _origin)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                path,
+                headers={"Host": host, "Sec-Fetch-Dest": destination, "Cookie": cookie},
+                allow_redirects=False,
+            )
+            assert (response.status, response.headers.get("Location"), await response.text()) == (
+                200,
+                None,
+                f"http://{host}",
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "path", ["/embed/sessions", "/embed/chat/x", "/embed/settings", "/embed/sign-in/"]
+    )
+    async def test_embed_dashboard_routes_keep_canonical_redirect(self, path) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _ok(_request: web.Request) -> web.Response:
+            return web.Response(text="ok")
+
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get(path, _ok)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                path,
+                headers={"Host": "127.0.0.1:7777", "Sec-Fetch-Dest": "document"},
+                allow_redirects=False,
+            )
+            assert response.status == 302
+            assert response.headers["Location"] == f"http://localhost:7777{path}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["GET", "HEAD"])
+    @pytest.mark.parametrize("path", ["/embed/confirm", "/embed/approval"])
+    async def test_embed_popup_with_query_is_not_redirected(self, method, path) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _ok(_request: web.Request) -> web.Response:
+            return web.Response(text="ok")
+
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get(path, _ok)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.request(
+                method,
+                path + "?approval=apr_1",
+                headers={"Host": "127.0.0.1:7777", "Sec-Fetch-Dest": "document"},
+                allow_redirects=False,
+            )
+            assert (response.status, response.headers.get("Location")) == (200, None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cookie", ["", "mc_token_7777=opaque"])
+    async def test_embed_sign_in_follows_the_session_host(self, cookie) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _ok(_request: web.Request) -> web.Response:
+            return web.Response(text="ok")
+
+        path = "/embed/sign-in?approval=apr_1&from=http%3A%2F%2F127.0.0.1%3A7777"
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get("/embed/sign-in", _ok)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                path,
+                headers={
+                    "Host": "127.0.0.1:7777",
+                    "Sec-Fetch-Dest": "document",
+                    "Cookie": cookie,
+                },
+                allow_redirects=False,
+            )
+            assert response.status == (200 if cookie else 302)
+            if cookie:
+                assert response.headers.get("Location") is None
+            else:
+                from yarl import URL
+
+                target = URL(response.headers["Location"])
+                assert target.origin() == URL("http://localhost:7777")
+                assert target.path == "/embed/sign-in"
+                assert dict(target.query) == {
+                    "approval": "apr_1",
+                    "from": "http://127.0.0.1:7777",
+                }
+
+    @pytest.mark.asyncio
     async def test_credential_bearing_nav_is_served_not_redirected(self) -> None:
         # A 302 preserves the query, so redirecting a ?token= navigation would put
         # that bearer on a request to whatever answers the canonical host. The
@@ -1450,6 +1575,14 @@ class TestHoldsEveryLoopbackFamily:
         # Its ::1 is its own namespace's: a container publishing only v4 leaves
         # the browser's [::1] free, so the cookie-carrying redirect stays off.
         state = self._state({"primary": (1, "0.0.0.0", "s"), "secondary": (1, "::1", "s")})
+        assert _holds_every_loopback_family(state) is False  # type: ignore[arg-type]
+
+    def test_a_v6_wildcard_primary_is_uncovered_even_with_both_claims(self) -> None:
+        from kiro_crew.dashboard.server import _holds_every_loopback_family
+
+        # The mirror case: its 127.0.0.1 is its own namespace's, so a container
+        # publishing only v6 leaves the browser's 127.0.0.1 free.
+        state = self._state({"primary": (1, "::", "s"), "secondary": (1, "127.0.0.1", "s")})
         assert _holds_every_loopback_family(state) is False  # type: ignore[arg-type]
 
     def test_nothing_published_yet_is_uncovered(self) -> None:

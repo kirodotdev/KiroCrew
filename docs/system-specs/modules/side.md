@@ -504,6 +504,10 @@ Six prompt constants, two lifted from the upstream protocol:
   the policy say the same thing on purpose — a prompt that forbids every tool
   makes a compliant model redirect a read-backed question instead of reading;
   one that permits more than the gate makes it claim a tool is unconfigured.
+  Every read-only boundary also tells the model to say why when it sends the
+  user to the main chat: Side Chat has no approval prompt, and no setting turns
+  changes on (`_MAIN_CHAT_REASON`). Without the reason a refusal reads as a
+  setting left off. The context-only boundary keeps its own backend reason.
 - `SIDE_BOUNDARY_PROMPT_NO_TOOLS` — the variant for a harness outside
   `ACP_BACKENDS_SIDE_READONLY`, saying tools are unavailable.
 - `SIDE_BOUNDARY_PROMPT_NO_SHELL` — the same read-only boundary for a session
@@ -557,6 +561,22 @@ Six prompt constants, two lifted from the upstream protocol:
   at most a quarter of the block with their newlines.
 - `_format_side_history(slot)` — renders prior side turns for session
   cold-start recovery.
+
+### `dashboard/side_turn_usage.py`
+
+- `persist_side_turn_usage(provider, session_key, slot, kiro_agent, t0)` — the
+  usage row of a side turn and of a reply-thread turn, written right after
+  `stream_and_collect` returns and before the answer is stored. It reads the
+  turn's billing back off the provider (`provider_last_turn_usage`) and calls
+  `persist_token_record_async` with the metric samples on, keyed by the turn's
+  own session (`side:<slot>:<gen>`, `thread:<slot>:<mid>`), the resolved agent
+  (never the derived read-only spec name), the slot's app and trigger `other`.
+  A turn cancelled before its stream returns, or whose stream raises or runs out
+  of prompt-busy retries, writes no row. Once the stream has returned (a stop the
+  harness ends as `cancelled` included), the row is written even if storing the
+  answer then fails. The write is shielded, as the main chat's is, so a Side Chat
+  stop that lands during it still ends the turn as a stop and the row is still
+  written.
 
 ### `dashboard/handlers/side.py`
 
@@ -612,7 +632,9 @@ user's own agent, or a symlink) — none of them is rewritten. Because it sits i
 the same registry as the user's agents, the derived spec is NOT a sub-agent:
 `agent_discovery.is_internal_agent_spec` recognises it by that owner marker, and
 every spawn roster leaves it out while the spawn gate refuses it with
-`agent_internal` (`subagent.md` § Typed rejections). A kiro-cli that refuses the
+`agent_internal` (`subagent.md` § Typed rejections); the skills listing's
+`loaded_by_agents` leaves it out too, so the Skills page credits none of its
+skills to it. A kiro-cli that refuses the
 mode because it started before the spec was published gets
 `side_readonly_spec.unavailable_mode_explanation`, which names the base agent
 instead of telling the user to run `kirocrew setup --agent-only` — setup never
@@ -816,7 +838,7 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
 
 In `default` mode Claude Code runs Read, Grep and Glob inside the work dir
 without asking; the `ask` rules above override that, so each such call reaches
-the gate and gets an SEL row (captured on claude-agent-acp 0.113.0,
+the gate and gets an SEL row (captured on claude-agent-acp 0.115.0,
 `test/fixtures/acp_frames/claude/side-read-ask-live.jsonl` and
 `side-read-no-ask-live.jsonl`). A call under a denied path is refused
 by claude before it asks. A call that reaches the gate is proven read-only by `harness_builtin_tool`: the kiro-cli
@@ -1075,7 +1097,8 @@ can bypass the `READ_ONLY` gate, and the gate refuses everything it cannot prove
 read-only. The helper is picked by `GET /api/chat/side/tools`, the turn's own
 check, so the frontend keeps no copy of `ACP_BACKENDS_SIDE_READONLY`.
 The backend's empty-output fallback in `_run_side_turn` and the model-facing
-`SIDE_BOUNDARY_PROMPT` use the same vocabulary. Unlike an empty-state note, the
+`SIDE_BOUNDARY_PROMPT` use the same vocabulary; the read-only fallback adds the
+same reason the prompt asks for (Side Chat has no approval prompt). Unlike an empty-state note, the
 helper remains visible after messages exist.
 
 The composer's DRAFT behaviour is not owned here. It comes from the chat SDK's
@@ -1252,6 +1275,7 @@ Backend invariants are covered by `test/test_side.py`:
 | A claude read tool is proven by its adapter stamp | `test_read_only_policy_approves_a_claude_read_tool`, `test_read_only_policy_rejects_a_claude_search_kind`, `test_read_only_policy_rejects_a_claude_builtin_name_with_a_server`, `test_read_only_policy_denies_a_claude_web_tool_an_operator_denied` (`test/test_llm_helpers_tool_gate.py`); `test_a_claude_permission_event_names_the_read_builtin_its_frame_stamped`, `test_a_claude_frame_without_its_stamp_is_not_named_by_its_title`, `test_a_main_chat_claude_permission_event_names_no_builtin` (`test/test_harness_tool_names.py`); `test_only_a_side_read_only_session_names_a_claude_read_builtin` (`test/test_acp_session_mcp_client_seam.py`) |
 | goose side turns run on their own goose home and prove only the builtin pair | `test_side_readonly_goose.py`; `test_side_turn_on_goose_runs_read_only_on_its_own_goose_home`, `test_side_tools_answers_what_a_side_turn_runs` (`test/test_side_turn_confinement.py`); `test_a_goose_turn_runs_read_only_on_its_own_goose_home` (`test/test_chat_threads.py`) |
 | A spec PreToolUse guard is asked before the read-only gate on a side or reply-thread turn | `test/test_side_thread_turn_spec_gate.py`: `test_a_read_only_turn_asks_its_sessions_guard`, `test_a_kas_turn_runs_the_users_hook_file_guard_not_the_base_specs`, `test_a_guard_a_dashboard_profile_does_not_let_run_refuses_the_call` |
+| A completed side or reply-thread turn writes one usage row keyed by its own session, with only its own credits, a Side Chat stop during the write included | `test/test_side_thread_turn_usage_row.py`: `test_a_reply_thread_turn_writes_its_usage_row`, `test_each_side_chat_turn_writes_its_own_usage_row`, `test_a_stop_during_the_usage_write_still_writes_the_row` |
 
 Busy-send invariants live in `test/test_side_steer_queue.py`:
 

@@ -27,3 +27,10 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 3 step 5). Th
      `python3 $SKILL_DIR/scripts/monitor_armed.py --pr <n>` (**0** armed, **20**
      not, **2** unreadable — not proof of absence), and confirm `cycle_count`
      advances. Keep pending cycles to one status poll.
+
+## Which mechanism drives the loop
+
+**Never hand the fix-and-push loop to a cron job or a HEARTBEAT.md task.** Neither
+can push a revision, and both report success while doing nothing (why:
+`references/rationale.md`). `monitor_watch` sees provider facts only, never reviewer
+posts, so this loop stays on `monitor_start`.

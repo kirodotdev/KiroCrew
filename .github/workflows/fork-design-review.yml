@@ -1,4 +1,6 @@
 name: Fork Design Review
+# The Fast Gate run it serves, for rerun_stranded_fork_lanes.py to find it.
+run-name: "Fork Design Review [fast-gate ${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}]"
 
 # STAGE 2 (privileged) of the fork AI-review pipeline — the ADVISORY DESIGN
 # reviewer (Opus 5.5 via Amazon Bedrock). Triggered by the completion of "Fork AI

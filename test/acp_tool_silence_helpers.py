@@ -8,6 +8,9 @@ The handle's clock is a fake that each queue read advances by one exact tick, so
 every instant a test computes is exact. The runtime is a stand-in for a kiro-cli
 shared runtime; what it answers about the roster route (``_Turn.routes``) and its
 count of frames that reached no session (``_Turn.unrouted``) are the test's to set.
+
+The fake is ``time.monotonic()`` and, less any host sleep a test adds,
+``platform_compat.awake_now()``.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import session_handle, session_handle_dispatch
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
 from kiro_crew.acp.types import (
@@ -44,17 +48,24 @@ _Script = Callable[[int, AcpSessionHandle], list[JsonRpcMessage]]
 
 
 class _Clock:
+    """``time.monotonic()`` is ``now``; the awake clock leaves out ``slept``."""
+
     def __init__(self) -> None:
         self.now = _START
+        self.slept = 0.0
 
     def __call__(self) -> float:
         return self.now
+
+    def awake(self) -> float:
+        return self.now - self.slept
 
 
 def install_tick_clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     """Put the fake clock under every session-handle owner, read on every pass."""
     fake = _Clock()
     monkeypatch.setattr(session_handle, "time", types.SimpleNamespace(monotonic=fake))
+    monkeypatch.setattr(platform_compat, "awake_now", fake.awake)
     # Read the timers on every pass, so the instants below are exact.
     monkeypatch.setattr(session_handle_dispatch, "SILENCE_CHECK_SECS", 0.0)
     return fake

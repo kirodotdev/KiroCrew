@@ -403,7 +403,8 @@ async def list_items(request: web.Request) -> web.Response:
         await asyncio.to_thread(_attach_file_paths, store, items, source_id)
         return web.json_response({"items": items, "total": total, "page": page, "limit": limit})
     else:
-        where, params = ["1=1"], []  # type: list[str], list[object]
+        where: list[str] = ["1=1"]
+        params: list[object] = []
         if item_type:
             where.append("i.item_type = ?")
             params.append(item_type)
@@ -643,7 +644,8 @@ async def list_entities(request: web.Request) -> web.Response:
     except ValueError:
         return web.json_response({"error": "invalid limit"}, status=400)
 
-    where, params = ["1=1"], []  # type: list[str], list[object]
+    where: list[str] = ["1=1"]
+    params: list[object] = []
     if etype:
         where.append("entity_type = ?")
         params.append(etype)
@@ -689,8 +691,14 @@ async def get_entity_items(request: web.Request) -> web.Response:
         return owner_denied
     store = _store(request)
     name = request.match_info["name"]
-    rows = await asyncio.to_thread(_entity_items_rows, store, name)
-    return web.json_response([store._serialize_item(r) for r in rows])
+
+    def read() -> list[dict]:
+        # Each with its file (``_file_path``), so the graph's list names the document by it.
+        items = [store._serialize_item(r) for r in _entity_items_rows(store, name)]
+        _attach_file_paths(store, items)
+        return items
+
+    return web.json_response(await asyncio.to_thread(read))
 
 
 def _entity_items_rows(store, name: str) -> list:
@@ -871,7 +879,8 @@ async def source_counts(request: web.Request) -> web.Response:
     item_type = request.query.get("type")
     status = request.query.get("status")
     namespace = request.query.get("namespace")
-    where, params = ["1=1"], []  # type: list[str], list[object]
+    where: list[str] = ["1=1"]
+    params: list[object] = []
     if item_type:
         where.append("item_type = ?")
         params.append(item_type)

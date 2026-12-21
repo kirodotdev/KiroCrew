@@ -42,6 +42,7 @@ from kiro_crew.dashboard.state_parts.transcript_rows import (
     _TRANSIENT_ROLES,
     _WIRE_ONLY_ROLES,
     durable_row_count,
+    holds_conversation,
     is_interruption_stale,
     is_turn_interrupted,
     newest_error_is_sign_in,
@@ -253,6 +254,10 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # always via :func:`durable_row_count`. Never persisted — every restore
     # path recomputes it from the messages on disk.
     self._disk_older_durable_count = 0
+    # The part of the durable count that size rotation moved out of the live
+    # files: the base counts them, the live-file count does not, so while the two
+    # agree ``_disk_older_count + this == _disk_older_durable_count``.
+    self._disk_older_rotated_rows = 0
     # Count of in-memory window messages the LAST save persisted to disk
     # (the on-disk window region). Trimming may only fold a leading window
     # message into the frozen prefix once it is known to be on disk; this
@@ -505,7 +510,7 @@ def append(
         and (role != "user" or broadcast_user)
         and not self._has_reader
     ):
-        self._on_message(self.key, msg)  # type: ignore[operator]
+        self._on_message(self.key, msg)
     # Record the row, which is a different question from delivering it. The
     # gate above answers "does anything still need to render this?"; this
     # one answers "did this row happen?", so the only conditions it may
@@ -778,6 +783,7 @@ def to_dict(
         strip_options=_strip_options,
         parse_cls_meta=parse_cls_meta,
         is_turn_interrupted=is_turn_interrupted,
+        holds_conversation=holds_conversation,
         is_interruption_stale=is_interruption_stale,
         newest_error_is_sign_in=newest_error_is_sign_in,
         is_system_notice=is_system_notice,

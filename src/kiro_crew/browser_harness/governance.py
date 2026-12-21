@@ -9,6 +9,10 @@ at the two places the engine itself starts or runs a helper
 (``HarnessSupervisor._start`` and ``HarnessSupervisor.call``), so a deny also stops
 an op that was already running, a reflex loop included.
 
+An agent's own ``task`` profile is the one exception: :func:`agents_deny_browse`
+asks it once, at the start of an op, and its deny ends that op only. A stop there
+would let one restricted agent turn the browser off for every other chat.
+
 **Fail-closed.** A ceiling that cannot be evaluated answers "denied": a wrong deny
 costs a browser the agent can do without (``web_fetch`` still reads pages); a wrong
 permit drives a browser on a fleet that forbade it. ``fail_closed=True`` also makes
@@ -101,6 +105,37 @@ async def browse_denied_async(
     return await asyncio.to_thread(browse_denied, session_key, audit=audit)
 
 
+def agents_deny_browse(session_key: str, agents: tuple[str, ...]) -> bool:
+    """Whether the ``task`` profile of one of *agents* denies web browsing. Fail-closed. Blocking.
+
+    *agents* are the agents the caller under *session_key* runs as. Each one a
+    ``task`` profile is bound to is asked under that profile alone, after
+    :func:`browse_denied` permitted the key: it can refuse, never permit what the
+    key's own answer refused. Audited, like an op's first check.
+    """
+    from kiro_crew.platform.governance_profiles import resolve_task_bound_profile, vet_and_audit
+
+    try:
+        for agent in agents:
+            if resolve_task_bound_profile(agent) is None:
+                continue
+            decision = vet_and_audit(
+                BROWSE_SCOPE,
+                "",
+                session_key=session_key,
+                tool_name=AUDIT_TOOL,
+                agent=agent,
+                log_warning=False,
+                fail_closed=True,
+            )
+            if not getattr(decision, "permitted", False):
+                return True
+    except Exception:
+        logger.debug("agent browse governance unevaluable; denying", exc_info=True)
+        return True
+    return False
+
+
 def stop_running_harness() -> None:
     """After a deny: stop the gateway's browser if one is up or starting. Never raises.
 
@@ -130,6 +165,7 @@ __all__ = [
     "DENIED_CODE",
     "DENIED_TEXT",
     "HOST_KEY",
+    "agents_deny_browse",
     "browse_denied",
     "browse_denied_async",
     "stop_running_harness",

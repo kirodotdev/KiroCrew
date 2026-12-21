@@ -101,6 +101,7 @@ class _ChatSlot:
         "_run_started_turns",
         "_task_started_at",
         "_task_started_wall",
+        "_replaced_turn_started_wall",
         "_turn_lineage",
         "_turns_started",
         "_unstarted_generation",
@@ -129,6 +130,7 @@ class _ChatSlot:
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
+        "_mode_own_pick",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
@@ -161,6 +163,8 @@ class _ChatSlot:
         "_saved_created_by",
         "_unconfirmed_creator",
         "_lineage_minted",
+        "_nest_parent",
+        "_nest_minted",
         "_reports_to_creator",
         "_work_aggregate",
         "_revived_by",
@@ -322,6 +326,7 @@ class _ChatSlot:
         "_lock",
         "forked_from",
         "forked_from_created_at",
+        "fork_copy_end_mid",
         "fork_point_mid",
         "fork_point_ts",
         "fork_direction",
@@ -332,6 +337,7 @@ class _ChatSlot:
         "_disk_older_count",
         "_disk_older_generation",
         "_disk_older_durable_count",
+        "_disk_older_rotated_rows",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
         "_disk_meta_created_at",
@@ -392,12 +398,17 @@ class _ChatSlot:
         "_turn_foreign_steered",
         "_turn_mode_opener",
         "_others_wrote",
+        "_wake_foreign_wrote",
+        "_wake_mark_restored",
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
         "_run_automation_started",
         "_turn_owner_sent",
+        "_turn_goal_checkin",
         "_turn_agent_started",
+        "_turn_kas_wake_sid",
+        "_kas_typed_mark",
         "_turn_wrote_text",
         "_turn_row",
         "_steer_admissions",
@@ -532,6 +543,8 @@ class _ChatSlot:
     _saved_created_by: str
     _unconfirmed_creator: str
     _lineage_minted: bool
+    _nest_parent: str
+    _nest_minted: bool
     _reports_to_creator: bool
     _work_aggregate: dict[str, Any] | None
     _revived_by: str
@@ -583,6 +596,7 @@ class _ChatSlot:
     _origin: str
     forked_from: str | None
     forked_from_created_at: str
+    fork_copy_end_mid: str | None
     fork_point_mid: str | None
     fork_point_ts: str | None
     fork_direction: str | None
@@ -614,7 +628,7 @@ class _ChatSlot:
     # None between runs; the run's final ``chat_done`` reads and clears it.
     _run_started_at: float | None
     # ``run_clock.wall_now()`` read with ``_run_started_at``: the epoch second the
-    # chat's live clock counts up from.
+    # run started, which the row carries as ``run_started_ts``.
     _run_started_wall: float | None
     # ``_turns_started`` when ``_run_started_at`` was stamped. While the two are
     # equal no turn of the run has passed the dispatch gates yet.
@@ -623,6 +637,9 @@ class _ChatSlot:
     _task_started_at: float | None
     # ``run_clock.wall_now()`` read with ``_task_started_at``.
     _task_started_wall: float | None
+    # :meth:`turn_started_wall` of the task the ``task`` setter last replaced: the
+    # start that task's own retry keeps.
+    _replaced_turn_started_wall: float | None
     # ``(generation, first generation)`` of a dispatch that retried the turn
     # before it (``queue_drain``); read through :meth:`_turn_lineage_generation`.
     _turn_lineage: tuple[int, int]
@@ -653,6 +670,7 @@ class _ChatSlot:
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
+    _mode_own_pick: bool
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
@@ -662,7 +680,7 @@ class _ChatSlot:
     _deny_waivers: set[str]
     _hook_continuation_depth: int
     _refusal_recovery_depth: int
-    _on_message: object | None
+    _on_message: Callable[[str, dict], None] | None
     _on_row: object | None
     _on_card_event: object | None
     _dashboard_card_identity: str
@@ -811,6 +829,8 @@ class _ChatSlot:
     _turn_foreign_steered: bool
     _turn_mode_opener: bool
     _others_wrote: bool
+    _wake_foreign_wrote: bool
+    _wake_mark_restored: bool
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool
@@ -818,9 +838,16 @@ class _ChatSlot:
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool
     _turn_owner_sent: bool
+    #: The turn running now is one of a Bot's own check-ins (``goal_reminder.fire``).
+    _turn_goal_checkin: bool
     #: The turn running now is one the agent started on its own between prompts
     #: (``chat_turn.agent_started``); its assistant rows carry ``meta.origin``.
     _turn_agent_started: bool
+    # The ACP session of a turn KAS started for a background job, else "": its
+    # reply row names why (``agent_started.agent_origin_meta``).
+    _turn_kas_wake_sid: str
+    # A Bot's last typed turn's wake mark (``background_tasks.note_typed_turn``).
+    _kas_typed_mark: "tuple[str, tuple[int, int]] | None"
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool
@@ -882,6 +909,7 @@ class _ChatSlot:
     _disk_older_generation: int
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
+    _disk_older_rotated_rows: int
     _disk_window_len: int
     _disk_tail_ts: str | None
     # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.
@@ -953,6 +981,19 @@ class _ChatSlot:
         # file", not "deleted and recreated". Empty means the
         # observation predates this field; the guards then keep prior behavior.
         self._disk_meta_key: str = ""
+
+    @property
+    def created_at_for_new_record(self) -> str:
+        """``created_at`` while this slot has never seen its transcript on disk, else "".
+
+        A record the slot's agent selection creates carries it, so a new chat has one
+        creation time. Once the slot has seen its file, that file's time is the
+        identity the delete guards compare, and a record recreated after a delete
+        must not take it back.
+        """
+        if self._disk_meta_created_at or self._disk_meta_observed:
+            return ""
+        return self.created_at
 
     @property
     def project(self) -> str:
@@ -1312,6 +1353,7 @@ class _ChatSlot:
             if self._run_started_turns == self._turns_started:
                 self._run_started_at = None
                 self._run_started_wall = None
+            self._replaced_turn_started_wall = self.turn_started_wall()
             self._task_started_at = None
             self._task_started_wall = None
             if value is not None:
@@ -1334,6 +1376,22 @@ class _ChatSlot:
         self._run_started_at = started
         self._run_started_wall = started_wall
         self._run_started_turns = self._turns_started
+
+    def turn_started_wall(self) -> float | None:
+        """The epoch second (``run_clock.wall_now()``) the running turn started, the
+        start the chat's live clock counts up from; None while no task holds the slot.
+
+        The turn is the task holding the slot, unless that dispatch is an own
+        retry of the turn before it (``_turn_lineage``), which is that turn again
+        and keeps its start. A loop's wake and a person's message are turns of
+        their own, whether their run continues or restarts (``_run_started_at``).
+        """
+        if self._task is None:
+            return None
+        generation, _first = self._turn_lineage
+        if generation == self._turn_generation and self._replaced_turn_started_wall is not None:
+            return self._replaced_turn_started_wall
+        return self._task_started_wall
 
     def _turn_lineage_generation(self) -> int:
         """The generation that started the turn of the latest dispatch: that

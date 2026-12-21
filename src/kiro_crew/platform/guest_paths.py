@@ -106,6 +106,25 @@ def guest_also_local(params: object) -> bool:
     return isinstance(params, GuestPathParams) and params.also_local
 
 
+def runs_in_session_shell(is_shell: bool, mcp_server_name: str, params: object) -> bool:
+    """Whether a call is a shell command that the session's own launched process runs.
+
+    Not an MCP server's call (the server runs it in its own environment), and not a
+    remote workspace's, placed or not (the guest's shell runs it with the guest's).
+    """
+    return bool(is_shell) and not mcp_server_name and guest_root(params) is None
+
+
+def guest_posix_shell(params: object) -> bool:
+    """Whether *params* are a placed workspace call's, whose command the guest's
+    POSIX shell runs rather than this gateway's (``workspace_tools.run_command``)."""
+    return (
+        isinstance(params, GuestPathParams)
+        and not params.also_local
+        and posixpath.isabs(params.root)
+    )
+
+
 def guest_norm(item: GuestPath) -> str | None:
     """*item* as the guest resolves it, lexically: anchored, ``..`` collapsed.
 

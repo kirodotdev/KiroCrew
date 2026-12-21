@@ -58,7 +58,10 @@ def test_prompt_names_the_kas_loader_and_its_refusals(name: str) -> None:
     # tool runs through `tool_call`, and its refusals read differently.
     assert "`This tool is deferred`" in text
     assert "`has not been loaded yet`" in text
-    assert "With `load_resource` (KAS)" in text
+    # KAS offers that loader as `load_resource` or `tool_load` by engine build, so
+    # the prompt names both and says to use the one the tool list has.
+    assert "With KAS's loader (`load_resource` or `tool_load`" in text
+    assert "use the one your tool list has" in text
     assert "call `tool_call` with that same ID" in text
 
 

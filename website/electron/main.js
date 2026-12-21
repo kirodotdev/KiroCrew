@@ -26,6 +26,7 @@ const { findConfiguredDashboardPort } = require("./data-home");
 const { onQuitForUpdate } = require("./close-action");
 const { defaultedPort } = require("./gateway-auth-hint");
 const {
+  appBundlePath,
   classifyBundleLocation,
   containingDirForBundle,
   shouldOfferRelocation,
@@ -50,7 +51,7 @@ const { seedRenamedStore } = require("./store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("./store-file-mode");
 const { resolveHome } = require("./home-dir");
 const { internalSecretFor } = require("./local-token");
-const { identityFamily } = require("./instance-guard");
+const { classifyGatewayReadiness, identityFamily } = require("./instance-guard");
 const { EDITION_LTS, readBakedEdition } = require("./edition");
 const { describeLostLock } = require("./singleton-lock");
 const { startLinuxDesktopIntegration } = require("./linux-desktop-integration");
@@ -59,9 +60,13 @@ const { findKirocrewBin } = require("./find-bin");
 const { resolveLinuxInstall, readExternallyManaged, runStartupApply } = require("./auto-update");
 const { createStartupGatewayProbe } = require("./runtime/update/gateway-probe");
 const { createInstallSplash } = require("./runtime/update/install-splash");
+const installRetry = require("./runtime/update/install-retry");
+const { readPolicyGovernance } = require("./runtime/update/policy-source");
 const { reregisterBundleIfManaged } = require("./mac-launch-services");
 const { initNativeLogging } = require("./native-logging");
 const { watchSessionLock } = require("./session-lock");
+const { createSessionEndStop } = require("./session-end-stop");
+const { watchDisplayJournal } = require("./display-journal");
 const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
@@ -70,15 +75,17 @@ const { isRelaunching, watchRelaunch } = require("./relaunch-intent");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
 const { exitImmersiveModes } = require("./blocking-prompt");
 const { createMetricsRecorder } = require("./perf-metrics");
-const { initMochi, shutdownMochi } = require("./mochi/index");
+const { initMochi, shutdownMochi, setMochiContentProtection } = require("./mochi/index");
 const { borrowSessionToken, sessionCookieHeader } = require("./mochi-session-token");
 const { createAppWindowHost } = require("./app-window-host");
 const { clearCacheOnUpgrade } = require("./upgrade-cache");
+const { waitWhileGatewayStarts } = require("./gateway-wait");
 const {
   initCrewCompanion,
   shutdownCrewCompanion,
   suspendCrewCompanion,
   resumeCrewCompanion,
+  setCrewCompanionContentProtection,
 } = require("./crew-companion/index");
 const { hostsDashboard, openDashboardSession } = require("./dashboard-session");
 // A session opened from outside the dashboard (a Crew Companion notification, an
@@ -119,8 +126,15 @@ const {
 } = require("./shell-bundle-watch");
 const { createWindowLifecycle } = require("./window-lifecycle");
 const { createIpcRegistrar } = require("./ipc-registrar");
+const { createPetContentProtection } = require("./pet-content-protection");
 const { registerSignInAgain } = require("./sign-in-again");
-const { registerComputerUseGrant } = require("./computer-use-grant");
+const { createGrantReadings, registerComputerUseGrant, watchRealInput } = require("./computer-use-grant");
+const { init: initDesktopAgent } = require("./runtime/desktop-agent/index");
+const { init: initPermissionGuide } = require("./runtime/permission-guide/index");
+const { createAskAppOpener } = require("./runtime/desktop-agent/ask-app");
+const { readFrontApp } = require("./runtime/desktop-agent/front-app");
+const { parseRecordedHotkey } = require("./global-hotkey");
+const { shellShortcutReservations } = require("./shell-shortcut-reservations");
 const { createDownloadExpectations } = require("./download-expectations");
 const { installEarlyBootGuard } = require("./early-boot-guard");
 
@@ -178,10 +192,14 @@ const store = new Store({
     // Only true hides a minimized window, and only while a tray icon can bring
     // it back. See minimize-to-tray.js.
     minimizeToTray: false,
+    // Only false lets screen capture see the desktop pets. See pet-content-protection.js.
+    petContentProtection: true,
     linuxFrameless: null,
     // Written by gpu-crash-fallback.js when the GPU process dies at startup;
     // read before Chromium initializes on the next launch.
     gpuSoftwareFallback: null,
+    // Off, with no shortcut, until setup turns it on (runtime/desktop-agent/).
+    desktopAgent: { enabled: false, hotkey: "" },
   },
 });
 tightenStoreFileMode(store.path, { log: (message) => glog("store mode: " + message) });
@@ -327,7 +345,8 @@ let isQuitting = false;
 // and chat trust it keeps across every other exit. An update's quit and the OS
 // ending the session are not one. On macOS and Linux powerMonitor's `shutdown` says
 // the OS is ending it (watched once the app is ready); on Windows `before-quit` is
-// not emitted for a shutdown, restart or log off at all. The managed update lane
+// not emitted for a shutdown, restart or log off at all, and the main window's
+// `session-end` says it instead (sessionEndStop below). The managed update lane
 // reads `osSessionEnding` too: a session end's quit runs no update command.
 let quittingForUpdate = false;
 let osSessionEnding = false;
@@ -336,6 +355,10 @@ let osSessionEnding = false;
 watchRelaunch(app);
 let desktopMetricsRecorder = null;
 let windows = null;
+// The desktop agent's shortcut, panel and tray items (runtime/desktop-agent/).
+let desktopAgent = null;
+// The guide an Allow shows under System Settings (runtime/permission-guide/).
+let permissionGuide = null;
 // The kirocrew:// deep-link handler (armed by the single-instance winner below).
 let deepLinks = null;
 // The window a start-time update apply shows while its command runs.
@@ -507,7 +530,8 @@ if (!app.requestSingleInstanceLock()) {
 
   // Chromium reads the integrated-auth allowlist at network-service start, so
   // an edition's baked allowlist must reach the command line before app ready.
-  // The public build bakes none and this appends nothing.
+  // The public build bakes none and this appends nothing; Windows then follows
+  // its security-zone policy (see auth-allowlist.js).
   applyAuthServerAllowlist({
     appendSwitch: (name, value) => app.commandLine.appendSwitch(name, value),
     log: glog,
@@ -534,8 +558,18 @@ if (!app.requestSingleInstanceLock()) {
   // listener is mounted), so a link that LAUNCHED the app is applied once the
   // SPA can take it. Registered here, before `whenReady`, because macOS
   // delivers a launching URL through `open-url` during startup and drops it
-  // when no listener is attached.
-  deepLinks = createDeepLinkHandler({ deliver: deliverDeepLink, log: glog });
+  // when no listener is attached. The Ask app's `kirocrew://ask` and its
+  // Quit's `kirocrew://ask/quit` go to the desktop agent, composed later, so
+  // it is read when each link arrives.
+  deepLinks = createDeepLinkHandler({
+    deliver: deliverDeepLink,
+    desktopAgent: {
+      ask: (request) => desktopAgent?.ask(request) === true,
+      askAppQuit: () => desktopAgent?.askAppQuit(),
+    },
+    frontApp: () => readFrontApp(),
+    log: glog,
+  });
   installDeepLinks({ app, handler: deepLinks, log: glog });
   // The close notice's click waits for the same ack (close-hide-notice.js).
   installNavigateReady({
@@ -558,14 +592,19 @@ if (!app.requestSingleInstanceLock()) {
     // link launches a second copy with the URL in argv; route to it. Otherwise
     // a relaunch is explicit intent to see the existing window. The window owner
     // cancels a pending fullscreen/tray hide before restore/show/focus.
+    // Before the main window exists the show reaches nothing, so the window
+    // owner notes it and builds that window shown (an Ask launch included).
     installSplash.raise();
     if (deepLinks && deepLinks.handleArgv(argv)) return;
+    windows?.noteShowRequest();
     windows?.showMainWindow({ focus: true });
   });
   // macOS reopens a running app (Dock, Finder) through `activate`, not
   // `second-instance`, and the boot's own activate handler exists only after
-  // the apply.
+  // the apply. A reopen before the main window exists is a show request the
+  // window owner keeps for that window; once it exists this does nothing.
   app.on("activate", () => installSplash.raise());
+  app.on("activate", () => windows?.noteShowRequest());
 }
 
 // Factories are created at module load, before any renderer can change settings.
@@ -619,12 +658,34 @@ const gateway = createGatewaySupervisor({
   onStaleBundleRespawn: () => shellBundleWatch.checkNow(),
   // The tray's quit label depends on a gateway this app started: re-read it on
   // every spawn, exit, stop or switch to a remote gateway.
-  onOwnedGatewayChange: () => windows?.refreshTrayMenu(),
+  onOwnedGatewayChange: () => { windows?.refreshTrayMenu(); void desktopAgent?.refresh(); },
+  // The desktop agent is offered only while this app's child holds the port,
+  // which a spawn does not yet when it is announced: re-check once it serves,
+  // at boot and after every respawn.
+  onOwnGatewayServing: () => { void desktopAgent?.refresh(); },
   currentThemeSplash: () => themeSplashUrl(app.getPath("userData")),
   readInternalSecret,
   onConnectedComputersState: (state) => {
     windows?.menu.setSharingMenu(menuVisibility(state));
   },
+});
+
+// Windows shutdown, restart and sign-out emit `session-end` on the main window
+// and never `before-quit`, so the quit's stop below would never reach the
+// gateway: start the same graceful stop there, once, without holding the
+// session end. Every main window is watched, a recreated one too (the window
+// lifecycle's onMainWindowCreated), and whichever of the session end and the
+// quit stops the gateway first owns the stop. The session is ending for good
+// (Electron emits the event only once Windows has decided), so the app counts as
+// quitting from here: the supervisor reads the gateway's exit as expected and
+// starts no new one, and a window close no longer hides to the tray.
+const sessionEndStop = createSessionEndStop({
+  stop: (options) => gateway.stopOnQuit(options),
+  onSessionEnd: () => {
+    osSessionEnding = true;
+    isQuitting = true;
+  },
+  log: glog,
 });
 
 // Connected computers (issue 29949), Linux only and only without a local
@@ -689,6 +750,22 @@ windows = createWindowLifecycle({
   onConnectionEdited: syncConnectedComputers,
   downloadExpectations,
   desktopSharing,
+  trayExtraItems: () => desktopAgent?.trayItems() || [],
+  // The panel starts listening on a global shortcut, not a click on its page,
+  // so it never raises the mic prompt; its setup step asks instead.
+  mayAskForMic: (wc) => desktopAgent?.isPanelContents(wc) !== true,
+  onMainWindowCreated: (win) => sessionEndStop.watch(win),
+});
+
+// Read before any pet overlay opens, so the first ones already follow the setting.
+const petContentProtection = createPetContentProtection({
+  store,
+  apply: (on) => {
+    setCrewCompanionContentProtection(on);
+    setMochiContentProtection(on);
+    appWindowHost?.setOverlayContentProtection(on);
+  },
+  log: glog,
 });
 
 const ipcRegistrar = createIpcRegistrar({
@@ -707,8 +784,51 @@ const ipcRegistrar = createIpcRegistrar({
   readInternalSecret,
   fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
   cookieHeader: sessionCookieHeader,
+  petContentProtection,
   isOsSessionEnding: () => osSessionEnding,
+  installSplash,
 });
+
+/**
+ * Install again, at start, a macOS update the last quit did not bring in.
+ * Resolves "relaunching" when the install's quit is under way; anything else
+ * lets the boot go on, on the version that is installed. Never rejects.
+ */
+async function retryInstallAtStart(probeGateway) {
+  if (process.platform !== "darwin" || !app.isPackaged) return "none";
+  try {
+    // Most starts have no record: probe nothing and read no policy for them.
+    if (!store.get(installRetry.RECORD_KEY, null)) return "none";
+    // The renderer has reported no policy verdict yet, so the policy file is
+    // read here; a file that cannot be read counts as governed.
+    let governance = "unknown";
+    try { governance = readPolicyGovernance(); } catch { governance = "unknown"; }
+    // The start-time apply's own "is a gateway still up" probe; no answer counts as up.
+    let gatewayRunning = true;
+    try { gatewayRunning = (await probeGateway()).running === true; } catch { gatewayRunning = true; }
+    const plan = installRetry.planAtStart({
+      store,
+      currentVersion: app.getVersion(),
+      fileExists: (file) => fs.existsSync(file),
+      governance,
+      gatewayRunning,
+      log: { info: glog, error: glog },
+    });
+    if (plan.action !== "retry") return plan.action;
+    installSplash.show(plan.to);
+    const outcome = await installRetry.retryAtStart({
+      lane: ipcRegistrar.registerUpdater(),
+      store,
+      to: plan.to,
+      log: { info: glog, error: glog },
+    });
+    // The main window replaces the install window on the "failed" path.
+    return outcome;
+  } catch (e) {
+    glog(`[update] start-time retry threw: ${(e && e.message) || e}`);
+    return "failed";
+  }
+}
 
 /**
  * Warn when the running bundle cannot be replaced in place and offer the
@@ -847,6 +967,21 @@ app.whenReady().then(async () => {
     glog("power: could not watch for screen lock: " + (error && error.message));
   }
 
+  // Which displays existed and where the main window was at each sleep, wake,
+  // lock and display change: without it a window left blank by a wake on
+  // other displays leaves nothing in the log to read.
+  try {
+    watchDisplayJournal({
+      platform: process.platform,
+      powerMonitor: electron.powerMonitor,
+      screen: electron.screen,
+      getMainWindow: () => windows.getMainWindow(),
+      log: glog,
+    });
+  } catch (error) {
+    glog("display: could not watch power and display events: " + (error && error.message));
+  }
+
   // Chromium has opened `--log-file` by now, so this is the moment the live log's
   // mode can be asserted rather than assumed. The pre-create in
   // `initNativeLogging` only holds if Chromium opened the inode it created; if it
@@ -891,18 +1026,20 @@ app.whenReady().then(async () => {
   // runs, the install window says so. On success the app relaunches once into
   // the new bundle and this launch ends; on failure the installed version starts
   // and the updater shows the error.
+  // A gateway from this bundle that outlived the quit holds the arm back, and
+  // holds the macOS install retry back too (retryInstallAtStart below).
+  const startupGatewayProbe = createStartupGatewayProbe({
+    isCurrentBundleGateway: () => gateway.isCurrentBundleGateway(),
+    probePortBinding: () => gateway.probePrimaryPortBinding(),
+    probeLockHolder: () => gateway.probePrimaryLockHolder(),
+    stopCommand: `kirocrew stop --port ${PORT}`,
+  });
   const startupApply = await runStartupApply({
     app,
     store,
     resourcesPath: process.resourcesPath,
     log: { info: glog, error: (m, e) => glog(m + (e ? " " + ((e && e.stack) || e) : "")) },
-    // A gateway from this bundle that outlived the quit holds the arm back.
-    probeGateway: createStartupGatewayProbe({
-      isCurrentBundleGateway: () => gateway.isCurrentBundleGateway(),
-      probePortBinding: () => gateway.probePrimaryPortBinding(),
-      probeLockHolder: () => gateway.probePrimaryLockHolder(),
-      stopCommand: `kirocrew stop --port ${PORT}`,
-    }),
+    probeGateway: startupGatewayProbe,
     showApplying: (version) => installSplash.show(version),
   });
   if (startupApply.outcome === "relaunching") return;
@@ -920,7 +1057,26 @@ app.whenReady().then(async () => {
     mintLocalToken: (url) => gateway.mintLocalToken(url),
   });
   // Behind the same gate, and before the first dashboard window so its first
-  // click is seen; see computer-use-grant.js.
+  // click is seen; see computer-use-grant.js. One real-input watch serves both
+  // asks that need a setup click. This app's own grant readings serve the
+  // grant channels and the permission guide, which shows after an Allow.
+  const realInput = watchRealInput({ app });
+  const grantReadings = createGrantReadings({ systemPreferences: electron.systemPreferences, platform: process.platform });
+  permissionGuide = initPermissionGuide({
+    electron,
+    app,
+    platform: process.platform,
+    backendUrl: BACKEND_URL,
+    preloadPath: path.join(__dirname, "preload.js"),
+    mintLocalToken: (url) => gateway.mintLocalToken(url),
+    admitLocalSurface: ipcRegistrar.admitLocalSurface,
+    isLocalSurface: (win) => windows.security.isGatewayLocalForWindow(win),
+    readState: () => grantReadings.state(),
+    // The guide's "Ask the agent" lands in the main window's chat, as a deep link does.
+    mainContents: () => mainDashboardContents(),
+    showMainWindow: () => windows?.showMainWindow({ focus: true }),
+    log: glog,
+  });
   registerComputerUseGrant({
     ipcMain: electron.ipcMain,
     app,
@@ -928,11 +1084,62 @@ app.whenReady().then(async () => {
     getGatewayOwnership: () => gateway.getGatewayOwnership(),
     ownsLocalListener: () => gateway.ownsLocalListener(),
     systemPreferences: electron.systemPreferences,
+    desktopCapturer: electron.desktopCapturer,
     platform: process.platform,
+    readings: grantReadings,
+    openPane: (url) => openExternalSafely(shell.openExternal, url, glog),
+    showGuide: (grant, asker) => permissionGuide.show(grant, asker),
+    log: glog,
+    inputWatch: realInput,
+  });
+  // Registers nothing until setup turns it on, and only for a gateway this app
+  // spawned (the same ownership test). Re-checked on every spawn, exit or
+  // switch the supervisor announces, and each time the main window connects to
+  // that gateway (onOwnGatewayServing above).
+  desktopAgent = initDesktopAgent({
+    electron,
+    store,
+    platform: process.platform,
+    backendUrl: BACKEND_URL,
+    preloadPath: path.join(__dirname, "preload.js"),
+    mintLocalToken: (url) => gateway.mintLocalToken(url),
+    assertLocalDashboard: ipcRegistrar.assertLocalDashboard,
+    admitLocalSurface: ipcRegistrar.admitLocalSurface,
+    isLocalSurface: (win) => windows.security.isGatewayLocalForWindow(win),
+    getGatewayOwnership: () => gateway.getGatewayOwnership(),
+    ownsLocalListener: () => gateway.ownsLocalListener(),
+    inputWatch: realInput,
+    frontApp: () => readFrontApp(),
+    parseRecordedHotkey,
+    reservations: shellShortcutReservations,
+    refreshTrayMenu: () => windows.refreshTrayMenu(),
+    openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
+    openAskApp: createAskAppOpener({
+      appBundle: () => appBundlePath(process.resourcesPath),
+      readdir: (dir) => fs.readdirSync(dir),
+      openPath: (target) => shell.openPath(target),
+      log: glog,
+    }).open,
     log: glog,
   });
+  // A macOS update that did not land (the app was opened while ShipIt swapped
+  // the bundle) is installed again here, behind the install window, before the
+  // gateway or the main window start. See runtime/update/install-retry.js.
+  if (await retryInstallAtStart(startupGatewayProbe) === "relaunching") return;
+
   windows.syncTray();
-  const mainWindow = windows.createMainWindow();
+  // A launch for the Ask app's `kirocrew://ask` builds the dashboard window
+  // hidden and connects it without a reveal: the person asked for the panel,
+  // not the window, which stays hidden until they open it. Read once, here:
+  // a link that arrives later never hides a window this launch showed. A Dock
+  // click or a relaunch during the waits above already asked for the window,
+  // so the window owner builds it shown then (noteShowRequest).
+  const askLaunch = deepLinks?.askLaunch() === true;
+  const mainWindow = windows.createMainWindow({ show: !askLaunch });
+  // Opening it is a Dock click or a reopen, so on this launch that shows it
+  // from here on, during the boot below too; every other launch's window is
+  // already showing, and its handler keeps the late spot at the end.
+  if (askLaunch) app.on("activate", () => windows.activateMainWindow());
   // Only now: destroying the hidden install window while it is the last one
   // fires window-all-closed, which quits the app on Windows and Linux.
   installSplash.close();
@@ -1008,7 +1215,35 @@ app.whenReady().then(async () => {
   ipcRegistrar.registerUpdater();
 
   await gateway.start();
-  await gateway.connect(mainWindow);
+  // After an upgrade, drop the old build's cached copies once the gateway
+  // answers and before the dashboard first loads, so it loads once. A clear
+  // marks a first or upgraded launch, whose gateway can answer before it can
+  // serve the dashboard, so that one load also waits while it is starting.
+  await gateway.connect(mainWindow, BACKEND_URL, {
+    hidden: askLaunch,
+    beforeNavigate: async () => {
+      const cleared = await clearCacheOnUpgrade({
+        session: session.defaultSession,
+        store,
+        appVersion: app.getVersion(),
+        probe: () => fetch(BACKEND_URL + "/api/health", { signal: AbortSignal.timeout(2000) })
+          .then((response) => (response.ok ? response.json() : null)).catch(() => null),
+        log: glog,
+      });
+      if (!cleared) return;
+      const { readiness, waitedMs } = await waitWhileGatewayStarts({
+        readiness: () => fetch(BACKEND_URL + "/api/ready", { signal: AbortSignal.timeout(2000) })
+          .then(async (response) => classifyGatewayReadiness(response.status, await response.json().catch(() => null)))
+          .catch(() => "unknown"),
+      });
+      glog(`first load: gateway ${readiness} after ${waitedMs} ms`);
+    },
+  });
+  // Whether the desktop agent is offered is known once this app's gateway
+  // serves: only then does a held `kirocrew://ask` show the panel, or open
+  // the agent's setup page.
+  await desktopAgent.refresh();
+  deepLinks?.desktopAgentReady();
   // After the window's crew answers, so the host's first SSH use never races
   // the launch's own tunnel. Never with the preview off (no desktopSharing);
   // false (nothing started) off Linux or with no Remote Crew configured; the
@@ -1022,18 +1257,6 @@ app.whenReady().then(async () => {
   // Armed for every launch mode, including a service-managed or adopted
   // gateway, whose backend never reports a stale bundle to this process.
   shellBundleWatch.start();
-  // The gateway now answers and the dashboard is loading. After an upgrade, drop
-  // the old build's cached copies and connect again: a fresh navigation replaces
-  // the pending one, where a reload would replay the uncommitted splash.
-  const cleared = await clearCacheOnUpgrade({
-    session: session.defaultSession,
-    store,
-    appVersion: app.getVersion(),
-    probe: () => fetch(BACKEND_URL + "/api/health", { signal: AbortSignal.timeout(2000) })
-      .then((response) => (response.ok ? response.json() : null)).catch(() => null),
-    log: glog,
-  });
-  if (cleared && !mainWindow.isDestroyed()) await gateway.connect(mainWindow);
   // After the cache clear, so a restored window does not load from the cache it drops.
   windows.connectionWindows.restore();
 
@@ -1057,6 +1280,9 @@ app.whenReady().then(async () => {
     hostStores: { gatewayStore: store, prefsStore: appWindowPrefsStore },
   });
   const appWindowDisplays = path.join(app.getPath("userData"), "app-window-displays.json");
+  // Both app-list pollers keep every 5 s tick while a shell window is focused, so an
+  // app turned on from the dashboard shows at once, and slow down otherwise.
+  const shellWindowFocused = () => electron.BaseWindow.getFocusedWindow() !== null;
   try {
     initCrewCompanion({
       backendUrl: BACKEND_URL,
@@ -1070,6 +1296,7 @@ app.whenReady().then(async () => {
       surfaceApp: SURFACE_APP,
       userDataDir: app.getPath("userData"),
       displayMemoryPath: appWindowDisplays,
+      userActive: shellWindowFocused,
     });
   } catch (error) {
     glog("crew-companion: init failed — " + (error && error.message));
@@ -1090,6 +1317,8 @@ app.whenReady().then(async () => {
       // Which crew each app's windows show is this computer's choice, kept by the shell.
       gatewayStore: store,
       prefsStore: appWindowPrefsStore,
+      userActive: shellWindowFocused,
+      overlayContentProtection: petContentProtection.get(),
     });
     appWindowHost.start();
   } catch (error) {
@@ -1098,10 +1327,12 @@ app.whenReady().then(async () => {
 
   // Preserve the historical registration point: the main window's activation
   // starts being handled only after boot and optional companion initialization
-  // finish.
-  app.on("activate", () => {
-    windows.activateMainWindow();
-  });
+  // finish. An Ask launch registered its handler when it built the window.
+  if (!askLaunch) {
+    app.on("activate", () => {
+      windows.activateMainWindow();
+    });
+  }
 });
 
 app.on("before-quit", () => {
@@ -1138,17 +1369,22 @@ app.on("before-quit", () => {
   // Only a launch that started the host has one to stop.
   if (desktopSharing) gateway.connectedComputers().stop();
   // A relaunch tells the gateway too, so the chats its stop cuts resume at the
-  // next start even when the app comes back on the same build.
-  gateway.stopOnQuit({
-    userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
-    restart: isRelaunching(),
-  });
+  // next start even when the app comes back on the same build. A Windows session
+  // end that already stopped the gateway owns that stop: no second one here.
+  if (sessionEndStop.claimQuitStop()) {
+    gateway.stopOnQuit({
+      userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
+      restart: isRelaunching(),
+    });
+  }
 });
 
-// Release only the shell summon accelerator. Mochi owns and removes its own
-// shortcuts on the before-quit path above.
+// Release only the shell's own accelerators: the summon hotkey and the desktop
+// agent's. Mochi owns and removes its own shortcuts on the before-quit path above.
 app.on("will-quit", () => {
   ipcRegistrar.unregisterGlobalHotkey();
+  desktopAgent?.dispose();
+  permissionGuide?.dispose();
 });
 
 app.on("window-all-closed", () => {

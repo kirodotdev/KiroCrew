@@ -83,10 +83,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _WINERROR_FILENAME_EXCED_RANGE,
         _local_prompt_dir_in_project,
     )
+    from kiro_crew.dashboard.handlers.prompts_reading import _LEAF_BLOCKS  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_reading import _STRUCTURE_CHARS  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_reading import _code_parser  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_reading import _description_from_text  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_reading import _extract_sop_description  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_reading import _find_prompt  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_reading import _gated_sop_description  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_reading import _hash_lines  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_reading import _heading_line  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_reading import _list_aim_prompts  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_reading import _local_prompt_entry  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_reading import _redact_prompt  # noqa: F401
@@ -146,6 +151,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.agent_discovery import session_skill_globs  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _capability_manager  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _get_skills  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _read_session_key  # noqa: F401
@@ -168,6 +174,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.executors import discovery_executor  # noqa: F401
     from kiro_crew.frontmatter import SKILL_LOADER  # noqa: F401
     from kiro_crew.frontmatter import parse_frontmatter  # noqa: F401
+    from kiro_crew.frontmatter import split_frontmatter  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError  # noqa: F401
     from kiro_crew.hooks import safe_read_file_bytes_nolink  # noqa: F401
     from kiro_crew.hooks import validate_file_path  # noqa: F401

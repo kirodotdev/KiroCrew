@@ -852,7 +852,7 @@ class TestRefreshPublished:
             calls.append("catalog")
             return []
 
-        async def _registries(repo):
+        async def _registries(repo, **kwargs):
             calls.append("registries")
             return {}
 
@@ -863,6 +863,25 @@ class TestRefreshPublished:
         monkeypatch.setattr(registry_mod, "refresh_registries", _registries)
         await auto_update.refresh_published()
         assert calls == ["catalog", "registries"]
+
+    @pytest.mark.asyncio
+    async def test_the_registry_refresh_keeps_the_clone_failure_backoff(self, monkeypatch):
+        """A check on a timer is no Sync: a row whose clone failed stays backed off."""
+        import kiro_crew.apps.registry as registry_mod
+
+        seen: list[tuple[Any, dict[str, Any]]] = []
+
+        async def _catalog():
+            return []
+
+        async def _registries(repo, **kwargs):
+            seen.append((repo, kwargs))
+            return {}
+
+        monkeypatch.setattr(registry_mod, "list_catalog_apps", _catalog)
+        monkeypatch.setattr(registry_mod, "refresh_registries", _registries)
+        await auto_update.refresh_published()
+        assert seen == [(None, {"retry_clone_failures": False})]
 
 
 class TestRunCheck:

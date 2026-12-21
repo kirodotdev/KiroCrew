@@ -32,13 +32,13 @@
         "options": [
           {
             "description": null,
-            "name": "anthropic/Claude Opus 4.8",
-            "value": "anthropic/claude-opus-4-8"
+            "name": "anthropic/Claude Opus 4.5 (latest)",
+            "value": "anthropic/claude-opus-4-5"
           },
           {
             "description": null,
-            "name": "anthropic/Claude Sonnet 4.5 (latest)",
-            "value": "anthropic/claude-sonnet-4-5"
+            "name": "anthropic/Claude Opus 4.8",
+            "value": "anthropic/claude-opus-4-8"
           }
         ],
         "type": "select"
@@ -111,13 +111,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "pi v1.7.0\n---\n"
+        "text": "pi v1.8.0\n---\n"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "pi v1.7.0\n---\n",
+      "text": "pi v1.8.0\n---\n",
       "thinking": false
     }
   },
@@ -155,13 +155,13 @@
         "options": [
           {
             "description": null,
-            "name": "anthropic/Claude Opus 4.8",
-            "value": "anthropic/claude-opus-4-8"
+            "name": "anthropic/Claude Opus 4.5 (latest)",
+            "value": "anthropic/claude-opus-4-5"
           },
           {
             "description": null,
-            "name": "anthropic/Claude Sonnet 4.5 (latest)",
-            "value": "anthropic/claude-sonnet-4-5"
+            "name": "anthropic/Claude Opus 4.8",
+            "value": "anthropic/claude-opus-4-8"
           }
         ],
         "type": "select"
@@ -242,20 +242,20 @@
     "config_options": [
       {
         "category": "model",
-        "currentValue": "anthropic/claude-sonnet-4-5",
+        "currentValue": "anthropic/claude-opus-4-5",
         "description": "Select the model for this session",
         "id": "model",
         "name": "Model",
         "options": [
           {
             "description": null,
-            "name": "anthropic/Claude Opus 4.8",
-            "value": "anthropic/claude-opus-4-8"
+            "name": "anthropic/Claude Opus 4.5 (latest)",
+            "value": "anthropic/claude-opus-4-5"
           },
           {
             "description": null,
-            "name": "anthropic/Claude Sonnet 4.5 (latest)",
-            "value": "anthropic/claude-sonnet-4-5"
+            "name": "anthropic/Claude Opus 4.8",
+            "value": "anthropic/claude-opus-4-8"
           }
         ],
         "type": "select"
@@ -315,20 +315,20 @@
     "config_options": [
       {
         "category": "model",
-        "currentValue": "anthropic/claude-sonnet-4-5",
+        "currentValue": "anthropic/claude-opus-4-5",
         "description": "Select the model for this session",
         "id": "model",
         "name": "Model",
         "options": [
           {
             "description": null,
-            "name": "anthropic/Claude Opus 4.8",
-            "value": "anthropic/claude-opus-4-8"
+            "name": "anthropic/Claude Opus 4.5 (latest)",
+            "value": "anthropic/claude-opus-4-5"
           },
           {
             "description": null,
-            "name": "anthropic/Claude Sonnet 4.5 (latest)",
-            "value": "anthropic/claude-sonnet-4-5"
+            "name": "anthropic/Claude Opus 4.8",
+            "value": "anthropic/claude-opus-4-8"
           }
         ],
         "type": "select"

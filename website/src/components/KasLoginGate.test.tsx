@@ -1446,6 +1446,45 @@ describe('KasLoginGate', () => {
     )
   })
 
+  it.each(['kiro.dev/start/K-ABC', 'KIRO.DEV/start/K-ABC'])(
+    'organization sign-in sends a start URL pasted without https (%s) as a start URL, not a domain',
+    async value => {
+      loopbackShape()
+      renderWithProviders(<KasLoginGate />)
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Work account — sign in with my work email' }),
+      )
+      const form = await screen.findByTestId('kas-login-org-form', {}, { timeout: CHUNK_SETTLE_TIMEOUT_MS })
+      fireEvent.change(
+        screen.getByLabelText('Work email domain or Kiro start URL (optional)'),
+        { target: { value } },
+      )
+      fireEvent.submit(form)
+      await waitFor(() =>
+        expect(kasLoginBeginLoopback).toHaveBeenCalledWith('external_idp', { external_idp_start_url: value }),
+      )
+    },
+  )
+
+  it('organization sign-in keeps an address that starts with kiro.dev/ on the domain path', async () => {
+    loopbackShape()
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Work account — sign in with my work email' }),
+    )
+    const form = await screen.findByTestId('kas-login-org-form', {}, { timeout: CHUNK_SETTLE_TIMEOUT_MS })
+    fireEvent.change(
+      screen.getByLabelText('Work email domain or Kiro start URL (optional)'),
+      { target: { value: 'kiro.dev/team@example.com' } },
+    )
+    fireEvent.submit(form)
+    await waitFor(() =>
+      expect(kasLoginBeginLoopback).toHaveBeenCalledWith('external_idp', {
+        external_idp_domain: 'kiro.dev/team@example.com',
+      }),
+    )
+  })
+
   it('organization sign-in shows a loopback_unavailable answer instead of a device fallback', async () => {
     loopbackShape()
     kasLoginBeginLoopback.mockRejectedValueOnce(

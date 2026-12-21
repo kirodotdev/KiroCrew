@@ -652,7 +652,9 @@ def _write_clone_failure(entry: dict[str, Any], reason: str) -> None:
 
 def _clear_clone_failure(entry: dict[str, Any]) -> None:
     """Remove *entry*'s clone-failure record; best-effort. Called when a later clone
-    reaches the repo, so a dead-row record cannot outlive the failure it named."""
+    reaches the repo, so a dead-row record cannot outlive the failure it named, and by
+    an explicit registry refresh, so a later prewarm that reaches the row clones it
+    again."""
     try:
         _clone_failure_path(entry).unlink(missing_ok=True)
     except OSError as exc:

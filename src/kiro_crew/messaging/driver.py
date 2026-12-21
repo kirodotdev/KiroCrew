@@ -51,6 +51,7 @@ from kiro_crew.acp.types import (
     TERMINAL_TOOL_STATUSES,
     classify_stop_reason,
 )
+from kiro_crew.channel_spec_hooks import spec_agent
 from kiro_crew.constants import (
     _STEERING_TAIL_PREFIX_RE,
     DENY_CAUSE_APPROVAL_TIMEOUT,
@@ -61,6 +62,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
+from kiro_crew.hooks import approver_present
 from kiro_crew.messaging import session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
@@ -77,6 +79,7 @@ from kiro_crew.messaging.empty_turn_copy import (
     UNFINISHED_TURN_NOTICE,
 )
 from kiro_crew.messaging.link import CHANNEL_SESSION_NAMESPACES, channel_namespace_of
+from kiro_crew.messaging.person_holds import asks_person, held_for_person, hook_approves
 from kiro_crew.messaging.renderer import (
     COMPACTION,
     DONE,
@@ -110,7 +113,6 @@ from kiro_crew.tool_call_title import derive_tool_call_title
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
 from kiro_crew.tracing import steps as trace_steps
 from kiro_crew.tracing import surfaces as trace_surfaces
-from kiro_crew.wrapper_chain import effective_agent
 
 logger = logging.getLogger(__name__)
 
@@ -624,7 +626,8 @@ class TurnDriver:
         The agent the channel resolved for this turn, whose spec's own ``hooks``
         Crew fires on a backend whose harness never receives them
         (:mod:`kiro_crew.messaging.tool_hooks`). The agent the provider's session
-        was started with wins when it names one, and a KAS batch's recorded
+        was started with wins when it names one, a Crew Bot's name read as its
+        template (``channel_spec_hooks.spec_agent``); a KAS batch's recorded
         agent wins over both.
     is_new_session:
         This attempt opened a new session, so ``AgentSpawn`` hooks fire.
@@ -706,9 +709,8 @@ class TurnDriver:
         # post-turn bookkeeping (e.g. COMPACTION_FAILED -> session reset).
         self.last_stop_reason: str = ""
         # Whether run() saw an EVENT_COMPLETE or settled a pre-stream user cancel.
-        # ``last_stop_reason`` is
-        # "" both before any completion and for a completion that carries no
-        # reason, and the two mean opposite things to the post-compaction
+        # ``last_stop_reason`` is "" both before any completion and for a completion
+        # that carries no reason, and the two mean opposite things to the post-compaction
         # re-injection bookkeeping (no completion: the prompt never landed; an
         # empty reason: a normal end of turn), so the presence is kept apart.
         self.completion_observed: bool = False
@@ -1117,7 +1119,7 @@ class TurnDriver:
         # check refuses, or a turn the closing gate refuses, has still fired it.
         hooks = await ChannelTurnHooks.prepare(
             self.provider,
-            effective_agent(self.provider) or self.hook_agent,
+            await spec_agent(self.provider, self.hook_agent),
             self.script_hooks or ScriptHookTurn(self.audit_session_key, message, store_hooks=False),
             admits_tools=not self.deny_all_tools,
         )
@@ -1393,9 +1395,11 @@ class TurnDriver:
                     # ``mc-toolgate`` pool. Same verdict, and the gate's
                     # ``last_deny_reason`` is read only after it returns. A call
                     # no gate worker ran answers ``_GATE_UNJUDGED``: refused.
-                    _gate = await run_in_tool_gate_pool(
-                        self.tool_gate, event, on_queue_timeout=_gate_unjudged
-                    )
+                    _asks = self.approval_mode == APPROVAL_INTERACTIVE and self.decider is not None
+                    with approver_present(_asks):  # only the buttons below can answer
+                        _gate = await run_in_tool_gate_pool(
+                            self.tool_gate, event, on_queue_timeout=_gate_unjudged
+                        )
                     if _gate in ("deny", _GATE_UNJUDGED):
                         _audit_reason = (
                             "reason=gate_unjudged"
@@ -1467,7 +1471,7 @@ class TurnDriver:
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 from kiro_crew.mate_held_rules import held_for
-                from kiro_crew.person_ask import held_phrases, soft_card_line
+                from kiro_crew.person_ask import held_past_trust, held_phrases, soft_card_line
 
                 # A held Bot limit (``mate_held_rules``), or a call only a person
                 # may approve (``person_ask``): only a person
@@ -1557,9 +1561,9 @@ class TurnDriver:
                 #  - hook: auto_approve_subagent_spawn -> spawn_run
                 #  - per-session Trust / global YOLO (injected predicate)
                 _auto_reason = ""
-                if _held:
+                if held_past_trust(_held):
                     pass
-                elif self.auto_approve_tool is not None and self.auto_approve_tool(event):
+                elif hook_approves(self.auto_approve_tool, event, _held):
                     _auto_reason = "hook_auto_approve"
                 elif self.auto_approve_session is not None and self.auto_approve_session():
                     _auto_reason = "session_trust"
@@ -1587,9 +1591,7 @@ class TurnDriver:
                 # so posting buttons would leave the user with dead controls.
                 # The prompt is answerable from its dispatch: its wait starts here.
                 _asked = trace_steps.asked_now()
-                if (
-                    self.approval_mode == APPROVAL_INTERACTIVE or _held
-                ) and self.decider is not None:
+                if asks_person(self.approval_mode, _held) and self.decider is not None:
                     # The prompt names the tool from the PERMISSION event's own
                     # title, and its purpose from the tool_call that shares the
                     # id. A renderer that instead remembers the last titled
@@ -1668,6 +1670,7 @@ class TurnDriver:
                 # perform itself (it holds no session key).
                 self.last_stop_reason = event.stop_reason or ""
                 self.completion_observed = True
+                self.completion_usage = getattr(event, "usage", None)
                 if self.monitor_completion is not None and is_monitor_completion_evidence(
                     event.stop_reason,
                     synthetic=event.synthetic_completion,
@@ -1949,11 +1952,11 @@ class TurnDriver:
         """Apply the approval ladder to a permission-request event.
 
         *asked* is when the prompt became answerable, for its trace span's wait.
-        *held* names the moved Bot's limits the call falls under: a person decides.
+        *held* names why only a person may approve the call (``person_holds``).
         """
         from kiro_crew.approval_mode_policy import session_mode_permitted
 
-        if held:
+        if held_for_person(self.approval_mode, held):
             if self.decider is None:
                 return False
         elif self.approval_mode == APPROVAL_AUTO:

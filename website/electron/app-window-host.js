@@ -51,9 +51,11 @@
  * latched hidden (app-window-error-latch.js) until a later tick whose probe the
  * gateway answered reloads it. A probe that cannot be answered leaves every
  * window and shortcut exactly as it is, so a gateway restart does not flicker.
+ * A host that serves nothing leaves ticks out (idle-ticks.js).
  */
 
 const { createAppWindowErrorLatch } = require("./app-window-error-latch");
+const { createIdleTicks } = require("./idle-ticks");
 const { linkTokenIsStale } = require("./link-token-age");
 const { openLocalImage, revealLocalFile } = require("./app-local-files");
 const {
@@ -104,6 +106,10 @@ const USER_INPUT_TYPES = new Set(["mouseDown", "rawKeyDown"]);
 /** How long a resolved remote target is reused before core is asked again. */
 const TARGET_REUSE_MS = 60_000;
 const MAX_PATH_LEN = 4096;
+// On every Space and over full-screen apps. Without skipTransformProcessType, Electron
+// makes a macOS app an accessory here: its Dock tile goes and an active app gives up
+// activation. A `type: "panel"` window (windowOptions) alone stays over full screen.
+const ON_EVERY_SPACE = Object.freeze({ visibleOnFullScreen: true, skipTransformProcessType: true });
 
 const CHANNELS = Object.freeze({
   ready: "app-window:ready",
@@ -199,7 +205,9 @@ function pointInRegions(regions, x, y) {
  *   localFiles?: {fs: object, path: object, shell: object, openPathHardened: Function},
  *   gatewayStore?: {get: (key: string) => unknown, set: (key: string, value: unknown) => void},
  *   prefsStore?: {get: (key: string) => unknown, set: (key: string, value: unknown) => void},
- * }} deps
+ *   userActive?: () => boolean,
+ *   overlayContentProtection?: boolean,
+ * }} deps `userActive` is true while one of the shell's windows is focused.
  */
 function createAppWindowHost(deps) {
   const { electron, preloadPath } = deps;
@@ -208,6 +216,7 @@ function createAppWindowHost(deps) {
   const log = typeof deps.log === "function" ? deps.log : () => {};
   const platform = deps.platform || process.platform;
   const now = deps.now || Date.now;
+  const idleTicks = createIdleTicks(deps.userActive || (() => false));
   const fetchImpl = deps.fetchImpl || globalThis.fetch;
   const reservations = deps.reservations || shellShortcutReservations;
   const timers = deps.timers || {};
@@ -217,6 +226,9 @@ function createAppWindowHost(deps) {
   const machinePrefs = createMachinePrefs(deps.prefsStore || memoryStore());
   const gateways = createGatewayResolver({ fetchHost: (p, init) => fetchHost(p, init), fetchImpl, now });
   let stopWatchingReservations = null;
+  // Whether overlays are hidden from screen capture: the desktop app's pet
+  // content-protection setting (pet-content-protection.js), on unless false.
+  let overlayContentProtection = deps.overlayContentProtection !== false;
   const backendOrigin = (() => {
     try {
       return new URL(backendUrl).origin;
@@ -687,9 +699,10 @@ function createAppWindowHost(deps) {
       // flips skipTaskbar. Elsewhere the overlay never takes focus by default.
       if (platform !== "win32") win.setFocusable(false);
       setIgnore(rec, true);
-      // Not in the user's screenshots, recordings or screen shares.
-      win.setContentProtection(true);
-      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      // Not in the user's screenshots, recordings or screen shares, unless the
+      // user turned that off: some macOS display setups do not draw such a window.
+      win.setContentProtection(overlayContentProtection);
+      win.setVisibleOnAllWorkspaces(true, ON_EVERY_SPACE);
       // Above a full-screen app and ordinary always-on-top windows on macOS, where
       // the default "floating" level sits beneath them.
       if (platform === "darwin") win.setAlwaysOnTop(true, "screen-saver");
@@ -697,7 +710,7 @@ function createAppWindowHost(deps) {
       win.setAlwaysOnTop(true, "floating");
       // A panel opened beside a box belongs to it, and the box (an avatar on an
       // overlay) is on every workspace.
-      if (placement) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      if (placement) win.setVisibleOnAllWorkspaces(true, ON_EVERY_SPACE);
     } else {
       win.setContentProtection(true);
     }
@@ -808,31 +821,19 @@ function createAppWindowHost(deps) {
     spans.closeAll();
   }
 
-  /** macOS demotes an app showing a window shaped like an overlay to a Dock-less accessory. */
-  function keepHostInDock() {
-    if (platform !== "darwin" || !electron.app) return;
-    try {
-      electron.app.setActivationPolicy?.("regular");
-      electron.app.dock?.show?.();
-    } catch {
-      /* already regular */
-    }
-  }
-
   /** A user asked for a panel that is already open: bring it forward, beside its anchor. */
   function bringForward(rec, anchor) {
     if (rec.decl.kind !== "panel") return;
     if (anchor) {
       const placed = anchoredPanel(rec.decl, anchor);
       rec.win.setBounds(placed.bounds);
-      if (!rec.placement) rec.win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      if (!rec.placement) rec.win.setVisibleOnAllWorkspaces(true, ON_EVERY_SPACE);
       rec.placement = { side: placed.side };
     }
     rec.focus = true;
     if (!rec.ready) return;
     rec.win.show();
     rec.win.focus();
-    keepHostInDock();
     if (anchor) sendTo(rec, CHANNELS.placed, rec.placement);
     announceOpen(rec.app, rec.id, true);
   }
@@ -840,7 +841,6 @@ function createAppWindowHost(deps) {
   function reveal(rec) {
     if (rec.decl.kind === "overlay") {
       if (!rec.win.isVisible()) rec.win.showInactive();
-      keepHostInDock();
     } else if (rec.decl.kind === "panel") {
       if (rec.focus) {
         rec.win.show();
@@ -848,7 +848,6 @@ function createAppWindowHost(deps) {
       } else {
         rec.win.showInactive();
       }
-      keepHostInDock();
       if (rec.placement) sendTo(rec, CHANNELS.placed, rec.placement);
     }
     // Which of the app's other windows are open, for a page that just loaded.
@@ -1281,6 +1280,7 @@ function createAppWindowHost(deps) {
     return reconcileOnce();
   }
 
+  /** @returns {Promise<boolean|undefined>} true once the probe and every crew it asked answered, and were applied */
   async function reconcileTick() {
     try {
       let auth = await authFor(false);
@@ -1301,9 +1301,18 @@ function createAppWindowHost(deps) {
       const { served, holding } = servedDeclarations(listed, untold);
       apply(served, holding);
       await Promise.all([...pendingLoads]);
+      return untold.size === 0;
     } catch (err) {
       log(`app-window-host: reconcile failed: ${err && err.message}`);
     }
+  }
+
+  /** A tick, then whether it could change nothing: answered, with nothing served or due to open or reopen. */
+  async function settleTick() {
+    const answered = await reconcileOnce();
+    const opening = [...declarations.values()].some((d) => d.windows.some((w) => w.openOnEnable));
+    idleTicks.record(Boolean(answered) && !suspended && !opening && records.size === 0 && liveShortcuts.size === 0
+      && targets.size === 0 && respawnDue.size === 0);
   }
 
   // ── Page messages ──────────────────────────────────────────────────────────
@@ -1547,9 +1556,11 @@ function createAppWindowHost(deps) {
     // Synchronous: a shell owner reserving a chord an app holds gets it back
     // before its own register() runs.
     stopWatchingReservations = reservations.onChange(() => syncShortcuts());
-    timer = setInterval(() => void reconcileOnce(), TICK_MS);
+    timer = setInterval(() => {
+      if (!idleTicks.skip()) void settleTick();
+    }, TICK_MS);
     timer.unref?.();
-    return reconcileOnce();
+    return settleTick();
   }
 
   function stop() {
@@ -1576,6 +1587,7 @@ function createAppWindowHost(deps) {
     targets.clear();
     cachedAuth = { value: "", viaCookie: false };
     emptyAuthAt = 0;
+    idleTicks.record(false);
   }
 
   /** Close everything for an update install, keeping the loop and handlers for a resume. */
@@ -1589,7 +1601,15 @@ function createAppWindowHost(deps) {
   function resume() {
     if (!suspended) return Promise.resolve();
     suspended = false;
-    return reconcileOnce();
+    return settleTick();
+  }
+
+  /** Apply the content-protection setting to the open overlays and every later one. */
+  function setOverlayContentProtection(on) {
+    overlayContentProtection = on !== false;
+    for (const rec of records.values()) {
+      if (rec.decl.kind === "overlay" && isLive(rec)) rec.win.setContentProtection(overlayContentProtection);
+    }
   }
 
   return {
@@ -1598,6 +1618,7 @@ function createAppWindowHost(deps) {
     suspend,
     resume,
     reconcileOnce,
+    setOverlayContentProtection,
     // Exported for tests: they drive the poll and inspect state directly.
     _pollHitRegionsOnce: pollHitRegionsOnce,
     _records: records,

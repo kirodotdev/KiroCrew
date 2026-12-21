@@ -264,14 +264,19 @@ def _make_consolidator(log: ConversationLog, **kw: Any) -> HistoryConsolidator:
 
 class TestConsolidationGate:
     @pytest.mark.asyncio
-    async def test_maybe_consolidate_schedules_nothing_when_disabled(self, tmp_path):
+    async def test_maybe_consolidate_starts_nothing_when_disabled(self, tmp_path):
+        """The switch is read in a worker thread; off, nothing is counted and no pass runs."""
         _write_config({"persistence_enabled": False})
         cons = _make_consolidator(_seed_log(tmp_path))
-        with patch.object(HistoryConsolidator, "_consolidate", new=AsyncMock()) as run:
+        with (
+            patch.object(HistoryConsolidator, "_consolidate", new=AsyncMock()) as run,
+            patch.object(HistoryConsolidator, "_count_rows") as count,
+        ):
             cons.maybe_consolidate(KEY)
-            assert cons._tasks == set()
-            await asyncio.sleep(0)
+            await asyncio.gather(*cons._tasks)
+            count.assert_not_called()
             run.assert_not_awaited()
+        assert not cons._counting
 
     @pytest.mark.asyncio
     async def test_maybe_consolidate_fires_when_enabled(self, tmp_path):
@@ -298,14 +303,19 @@ class TestConsolidationGate:
             run.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_session_end_schedules_nothing_when_disabled(self, tmp_path):
+    async def test_session_end_starts_nothing_when_disabled(self, tmp_path):
+        """The switch is read in a worker thread; off, nothing is read and no pass runs."""
         _write_config({"persistence_enabled": False})
         cons = _make_consolidator(_seed_log(tmp_path))
-        with patch.object(HistoryConsolidator, "_consolidate", new=AsyncMock()) as run:
+        with (
+            patch.object(HistoryConsolidator, "_consolidate", new=AsyncMock()) as run,
+            patch.object(HistoryConsolidator, "_session_end_eligibility") as read,
+        ):
             cons.consolidate_session(KEY)
-            assert cons._tasks == set()
-            await asyncio.sleep(0)
+            await asyncio.gather(*cons._tasks)
+            read.assert_not_called()
             run.assert_not_awaited()
+        assert not cons._counting
 
     @pytest.mark.asyncio
     async def test_consolidate_itself_refuses_covering_manual_triggers(self, tmp_path):

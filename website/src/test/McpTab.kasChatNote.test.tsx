@@ -125,6 +125,81 @@ describe('McpTab sign-in rows on the KAS harness (#24693)', () => {
     expect(notes()).toHaveLength(0)
   })
 
+  it('a Crew-held row whose grant the provider refused offers Sign in again (#56245)', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      userAdded('github', { authGrantPresent: true, authCrewHeld: true, authGrantRefused: true }),
+    ])
+    renderTab()
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in again' })).toBeInTheDocument())
+    expect(screen.getByText('Sign-in required')).toBeInTheDocument()
+    expect(screen.queryByText('Signed in')).toBeNull()
+    expect(notes()).toHaveLength(0)
+  })
+
+  it('an Online Crew-held row whose grant the provider refused offers Sign in again (#56245)', async () => {
+    // The server admits an anonymous handshake and asks for OAuth only on tool calls.
+    mockApi.mcpServers.mockResolvedValue([
+      userAdded('github', {
+        status: 'ok', authChallenge: undefined, tools: ['search'], authCrewHeld: true, authGrantRefused: true,
+      }),
+    ])
+    renderTab()
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in again' })).toBeInTheDocument())
+    const badge = screen.getByText('Sign-in required')
+    expect(screen.queryByText('Online')).toBeNull()
+    expect(notes()).toHaveLength(0)
+    // After Sign in again and a re-probe this row reads Online, so the tip says Online.
+    const tip = within(badge.parentElement!).getByRole('button', { name: 'More information' }).getAttribute('title') || ''
+    expect(tip).toMatch(/^Sign in again, then use the Probe MCP servers button above this table; this row will then read Online\.$/)
+  })
+
+  it('an error Crew-held row whose grant the provider refused offers Sign in again, owner rows only', async () => {
+    // Anonymous initialize passed, anonymous tools/list answered 401: no challenge on the row.
+    const failed = { status: 'error', error: 'tools/list: HTTP 401', authChallenge: undefined, authCrewHeld: true }
+    mockApi.mcpServers.mockResolvedValue([
+      userAdded('github', { ...failed, authGrantRefused: true }),
+      userAdded('agent-added', { ...failed, authGrantRefused: true, ownerSignIn: false }),
+      userAdded('tickets-internal', failed),
+    ])
+    renderTab()
+
+    await waitFor(() => expect(within(rowFor('github')).getByRole('button', { name: 'Sign in again' })).toBeInTheDocument())
+    expect(within(rowFor('github')).getByTestId('mcp-probe-error')).toHaveTextContent('tools/list: HTTP 401')
+    // Crew-held: the sign-in always asks for consent, so the checked-first line is not shown.
+    expect(within(rowFor('github')).queryByText(/Your sign-in is checked first/)).toBeNull()
+    expect(within(rowFor('agent-added')).queryByRole('button', { name: /Sign in/ })).toBeNull()
+    expect(within(rowFor('tickets-internal')).queryByRole('button', { name: /Sign in/ })).toBeNull()
+  })
+
+  it('a refused Crew-held error row with its own headers still offers Sign in again', async () => {
+    // A non-credential header (Accept-Language) does not stop the Crew renewal.
+    mockApi.mcpServers.mockResolvedValue([
+      userAdded('github', {
+        status: 'error',
+        error: 'tools/list: HTTP 401',
+        authChallenge: undefined,
+        authCrewHeld: true,
+        authGrantRefused: true,
+        headers: { 'Accept-Language': 'en' },
+      }),
+    ])
+    renderTab()
+
+    await waitFor(() => expect(within(rowFor('github')).getByRole('button', { name: 'Sign in again' })).toBeInTheDocument())
+  })
+
+  it('an Online Crew-held row with a working grant still reads Online', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      userAdded('github', { status: 'ok', authChallenge: undefined, tools: ['search'], authCrewHeld: true }),
+    ])
+    renderTab()
+
+    await waitFor(() => expect(screen.getByText('Online')).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: /Sign in/ })).toBeNull()
+  })
+
   it('a Crew-held row not yet signed in offers Sign in without the KAS line', async () => {
     mockApi.mcpServers.mockResolvedValue([
       userAdded('github', { authGrantPresent: false, authCrewHeld: true }),

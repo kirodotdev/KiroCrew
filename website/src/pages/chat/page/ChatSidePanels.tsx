@@ -11,7 +11,7 @@ import type { ChatSlot } from '../../../types'
 import type { PullRequestLink } from '../../../utils/pullRequestLinks'
 import { shouldMountSidePanel, isSidePanelHidden, SIDE_PANEL_DOCK_TRANSITION, type SidePanelDockMotion } from '../sidePanelMount'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
-import type { PreviewActions } from '../../../components/chatHistorySearch/ChatHistoryPreview'
+import type { ChatHistoryHostActions } from '../../../components/chatHistorySearch/ChatHistorySearch'
 import type { SidePanelLeadingTab, SideTerminalAsk } from '../SidePanel'
 import SidePanel from '../LazySidePanel'
 import { lazyRetry } from '../../../components/lazyRetry'
@@ -73,8 +73,9 @@ interface ChatSidePanelsProps {
   /** Absent where this chat's composer cannot take it (a remote relay archive, Split View, a crew window): no Put in composer button. */
   handlePutPinInComposer?: (messageTs: string, mid?: string) => boolean
   handleUnpinById: (id: string) => void
-  /** Quote and fork for the messages the history search previews. */
-  historyActions: PreviewActions
+  /** Quote and fork for the messages the history search previews, the
+   *  transcript's marks for its query, and its "Show in chat". */
+  historyActions: ChatHistoryHostActions
   activeSlotTitle: string | undefined
   activitySlot: HTMLElement | null
   /** Look the shell's `#activity-bar-slot` up again (sessionsDrawer). */
@@ -257,8 +258,8 @@ function ChatSidePanels({
             // so only its own field and Cancel are at the top of the screen.
             className={isMobile
               ? historyTab.onScreen
-                ? 'fixed top-safe bottom-safe left-safe right-safe z-[60] flex justify-end bg-bg'
-                : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-[47] flex justify-end bg-bg'
+                ? 'fixed top-safe bottom-safe inset-x-safe-shell pl-rail-offset-0 pr-rail-offset-0 z-[60] flex justify-end bg-bg'
+                : 'fixed top-safe-offset-[42px] bottom-safe inset-x-safe-shell pl-rail-offset-0 pr-rail-offset-0 z-[47] flex justify-end bg-bg'
               : 'h-full overflow-hidden flex justify-end shrink-0'}
             // On a phone this is an opaque overlay over the whole content area,
             // so while OPEN the transcript under it is not on screen

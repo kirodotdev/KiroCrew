@@ -229,6 +229,29 @@ def test_the_store_directory_is_born_owner_only(tmp_path: Path) -> None:
     assert (tmp_path / STORE_DIR).stat().st_mode & 0o077 == 0
 
 
+def test_the_store_directory_is_handed_to_the_owner_only_tightening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import platform_compat
+
+    tightened: list[Path] = []
+    monkeypatch.setattr(
+        platform_compat, "restrict_dir_to_owner", lambda p: tightened.append(Path(p))
+    )
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    writable_store_path(fresh)
+    assert fresh / STORE_DIR in tightened
+
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    _legacy_store(moved, "kept")
+    tightened.clear()
+    migrate_legacy_store(moved)
+    assert _job_names(moved) == ["kept"]
+    assert moved / STORE_DIR in tightened
+
+
 def _lock_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     from contextlib import contextmanager
 

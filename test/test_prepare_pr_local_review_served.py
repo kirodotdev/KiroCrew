@@ -22,6 +22,7 @@ local_review = _lr.local_review
 # The shared repo fixtures, bound under their own names so pytest finds them here.
 _parity_repo_template = _lr._parity_repo_template
 parity_repo = _lr.parity_repo
+no_gh = _lr.no_gh
 
 
 def test_model_drift_is_reported_not_swallowed():
@@ -161,14 +162,18 @@ def test_cli_briefs_a_lane_on_the_served_tier_model_and_says_so(parity_repo, tmp
     assert "drop to" not in brief
 
 
-def test_cli_exits_2_refusing_only_the_lane_with_no_served_model(parity_repo, tmp_path, capsys):
+def test_cli_exits_2_refusing_only_the_lane_with_no_served_model(
+    parity_repo, tmp_path, capsys, no_gh
+):
     capsys.readouterr()
     assert _cli(parity_repo, tmp_path, SERVED_WITHOUT_GPT_TIER) == local_review.EXIT_ENV
     captured = capsys.readouterr()
     assert PROFILE_MODELS["gpt"]["model"] in captured.err and "gpt-5.6-sol" in captured.err
     assert "--lane-model gpt=MODEL" in captured.err
     summary = json.loads(captured.out)
-    assert sorted(summary["tasks"]) == ["opus"] and Path(summary["tasks"]["opus"]).is_file()
+    assert (
+        sorted(summary["tasks"]) == ["design", "opus"] and Path(summary["tasks"]["opus"]).is_file()
+    )
     assert len(summary["refused"]) == 1 and PROFILE_MODELS["gpt"]["model"] in summary["refused"][0]
     assert not (tmp_path / "out" / "local-review-gpt.md").exists()
 
@@ -195,13 +200,13 @@ def test_cli_runs_a_lane_on_the_operators_model_and_says_it_is_weaker(
     assert "weaker model than CI's lane runs" in brief
 
 
-def test_cli_refuses_an_override_the_account_is_not_served(parity_repo, tmp_path, capsys):
+def test_cli_refuses_an_override_the_account_is_not_served(parity_repo, tmp_path, capsys, no_gh):
     capsys.readouterr()
     rc = _cli(parity_repo, tmp_path, SERVED_WITHOUT_GPT_TIER, "--lane-model", "gpt=gpt-9.9-nova")
     assert rc == local_review.EXIT_ENV
     captured = capsys.readouterr()
     assert "gpt-9.9-nova" in captured.err
-    assert sorted(json.loads(captured.out)["tasks"]) == ["opus"]
+    assert sorted(json.loads(captured.out)["tasks"]) == ["design", "opus"]
 
 
 def test_cli_refuses_an_override_for_a_lane_the_profile_lacks(parity_repo, tmp_path, capsys):

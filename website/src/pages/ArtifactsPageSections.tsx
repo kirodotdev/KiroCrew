@@ -8,7 +8,7 @@ import { Loader2, ChevronRight, ChevronDown, ChevronUp, FileText } from 'lucide-
 import { api } from '../api/client'
 import { apiErrorCode } from '../api/apiError'
 import { Card, CardTitle, Btn, SearchInput } from '../components/ui'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import Clickable from '../components/Clickable'
 import RemoteArtifactCard from '../components/RemoteArtifactCard'
 import { timeAgo as _timeAgo } from '../utils/timeAgo'
@@ -231,9 +231,11 @@ export function RemoteBrowseSection({ provider, onForked, onCloned }: {
           messageTooltip={errorMessage}
           testId={`remote-browse-error-${provider.name}`}
         />
-        <Btn onClick={() => refetch()} className="shrink-0">
-          {i18nT('pages.artifactsPage.retry')}
-        </Btn>
+        <HiddenWhileWaiting message={errorMessage}>
+          <Btn onClick={() => refetch()} className="shrink-0">
+            {i18nT('pages.artifactsPage.retry')}
+          </Btn>
+        </HiddenWhileWaiting>
       </div>
     )
   }

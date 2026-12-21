@@ -21,6 +21,7 @@ const { makeUpdaterLogger } = require("./update-logger");
 const { createUpdateArm } = require("./runtime/update/update-arm");
 const { createGatewayArm } = require("./runtime/update/gateway-arm");
 const overnight = require("./runtime/update/overnight");
+const installRetry = require("./runtime/update/install-retry");
 const { isRelaunching } = require("./relaunch-intent");
 const { detectWsl2 } = require("./wsl-detection");
 const { crashNoticeSummary } = require("./crash-collector");
@@ -82,8 +83,13 @@ function createIpcRegistrar({
   // the user armed an update (best effort; see runtime/update/gateway-arm.js).
   fetchGatewayAuth = null,
   cookieHeader = null,
+  // The desktop pets' screen-capture setting, {get, set} (pet-content-protection.js).
+  petContentProtection = null,
   // Whether the OS is ending the session (powerMonitor `shutdown`), for the updater.
   isOsSessionEnding = () => false,
+  // The install window (runtime/update/install-splash.js). Optional: absent, a
+  // quit-time install shows no window of its own.
+  installSplash = null,
 } = {}) {
   if (!electron) throw new Error("createIpcRegistrar: electron is required");
   if (!store) throw new Error("createIpcRegistrar: store is required");
@@ -256,6 +262,24 @@ function createIpcRegistrar({
     state.suppressed += 1;
   }
 
+  // Windows that show the local dashboard without being dashboard windows (a
+  // panel a shell owner opens on the dashboard's own origin and session). The
+  // gate resolves such a sender to its window, so the same three checks apply
+  // to it; any other sender still resolves to no window and is refused.
+  const admittedSurfaces = new WeakMap();
+  function admitLocalSurface(webContents, win) {
+    if (!webContents || typeof webContents !== "object" || !win) return () => {};
+    admittedSurfaces.set(webContents, win);
+    return () => {
+      if (admittedSurfaces.get(webContents) === win) admittedSurfaces.delete(webContents);
+    };
+  }
+  const gateWindowFor = (sender) => (
+    windows.windowForWebContents(sender)
+    || (sender && typeof sender === "object" ? admittedSurfaces.get(sender) : null)
+    || null
+  );
+
   // Shared local-dashboard gate — used by both registerShell() and
   // registerUpdater() so the contract test finds a single spelling.
   // See the comment block inside registerShell() for the full rationale.
@@ -271,7 +295,7 @@ function createIpcRegistrar({
       );
       throw new Error(`${channel} is restricted to the local dashboard`);
     }
-    const owner = windows.windowForWebContents(event.sender);
+    const owner = gateWindowFor(event.sender);
     if (!windows.security.isGatewayLocalForWindow(owner)) {
       logGateRejection(
         event.sender,
@@ -373,6 +397,7 @@ function createIpcRegistrar({
       get nativeLoggingStatus() { return nativeLoggingStatus; },
       get normalizeBounds() { return normalizeBounds; },
       get parseRecordedHotkey() { return parseRecordedHotkey; },
+      get petContentProtection() { return petContentProtection; },
       get pickFolder() { return pickFolder; },
       get PANE_ASSETS_PREFIX() { return PANE_ASSETS_PREFIX; },
       get purgeableOrigin() { return purgeableOrigin; },
@@ -505,6 +530,14 @@ function createIpcRegistrar({
         },
         onUpdateState: broadcastUpdateState,
         isOsSessionEnding,
+        // macOS: an install that did not land is tried again at the next start.
+        onInstallStarting: (install) => installRetry.noteInstall(store, install),
+        // Only when no dashboard window is in front of the person: an open one
+        // shows the update card's stages instead.
+        showInstallWindow: (version) => {
+          const win = windows.getMainWindow();
+          if (installSplash && !(win && !win.isDestroyed() && win.isVisible())) installSplash.show(version);
+        },
         log: makeUpdaterLogger(log),
       });
     } catch (error) {
@@ -530,6 +563,7 @@ function createIpcRegistrar({
       ...updater.getInfo(),
       disabled: updater.disabled, policyGoverned,
       overnightFailed: overnight.failedVersion(store),
+      installRetryFailed: installRetry.failedTarget(store, app.getVersion()),
     });
 
     // One-way notification from the renderer: the gateway status reported that
@@ -725,6 +759,12 @@ function createIpcRegistrar({
           log: makeUpdaterLogger(log),
         }).start();
       } catch (error) { log("overnight update init failed: " + ((error && error.stack) || error)); }
+    } else {
+      // No overnight cycle runs without an updater that can schedule one, but last
+      // night's record still settles before the gateway starts and takes its notice.
+      try {
+        overnight.settleLastNight({ store, currentVersion: app.getVersion(), log: makeUpdaterLogger(log) });
+      } catch (error) { log("overnight record settle failed: " + ((error && error.stack) || error)); }
     }
 
     updaterRegistered = true;
@@ -734,6 +774,7 @@ function createIpcRegistrar({
   return Object.freeze({
     registerShell,
     assertLocalDashboard,
+    admitLocalSurface,
     bindGlobalHotkey,
     unregisterGlobalHotkey,
     registerUpdater,

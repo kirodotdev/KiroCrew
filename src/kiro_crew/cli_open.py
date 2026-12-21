@@ -17,11 +17,13 @@ registered the scheme. ``--print`` skips the OS step.
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import sys
 from urllib.parse import quote, unquote
 
+from kiro_crew.computer_use import windows_desktop
 from kiro_crew.platform_compat import startfile_with_user_lookup
 from kiro_crew.platform_compat_trust import desktop_launcher_available, open_with_default_app
 
@@ -72,9 +74,14 @@ def open_url(url: str, platform: str = sys.platform) -> tuple[bool, str]:
     application took the scheme, which is the case this command must report. A
     launcher still running at the deadline counts as opened, so an ``xdg-open``
     that runs the app in the foreground cannot hold the command open. Windows
-    uses ``os.startfile``, because the shared launcher refuses Windows by design.
+    uses ``os.startfile``, because the shared launcher refuses Windows by design,
+    and only from a signed-in desktop session: in Session 0 (a service, an SSH
+    login) nothing it starts reaches a screen, so the reason is returned instead.
     """
     if platform.startswith("win"):
+        no_desktop = windows_desktop.refusal_reason(windows_desktop.session_id())
+        if no_desktop:
+            return False, no_desktop
         try:
             startfile_with_user_lookup(os.startfile, url)  # type: ignore[attr-defined]
             return True, "os.startfile"
@@ -89,7 +96,7 @@ def open_url(url: str, platform: str = sys.platform) -> tuple[bool, str]:
     return False, f"no application is registered for {SCHEME}://"
 
 
-def cmd_open(args) -> int:  # type: ignore[no-untyped-def]  # argparse.Namespace
+def cmd_open(args: argparse.Namespace) -> int:
     """Entry point for ``kirocrew open``."""
     try:
         url = build_deep_link(session=getattr(args, "session", None))

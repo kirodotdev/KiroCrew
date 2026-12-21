@@ -41,6 +41,9 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.config import live
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.sections import KiroCrewAgentConfig
 from kiro_crew.constants import DENY_CAUSE_POLICY
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
@@ -544,6 +547,49 @@ async def test_a_channel_turn_gates_on_the_agent_its_session_was_started_with(
     assert runs.commands(spec=True) == ([(HOOK_EVENT_PRE_TOOL_USE, "guard")] if guarded else [])
     assert provider.rejected == (["r1"] if guarded else [])
     assert provider.approved == ([] if guarded else ["r1"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hook_agent", [_AGENT, "crew-bot", ""])
+async def test_a_session_started_under_a_crew_bot_name_gates_on_its_template(
+    tmp_path, runs, store, wire, monkeypatch, hook_agent
+):
+    """A Crew Bot's own name has no spec: a session started under it reads the Bot's
+    template, whatever agent the channel names, as a native Slack turn does."""
+    cfg = KiroCrewConfig.load()
+    cfg.agents["crew-bot"] = KiroCrewAgentConfig(kiro_agent=_AGENT)
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    _write_spec({"preToolUse": [{"matcher": "*", "command": "guard"}]})
+    runs.exits["guard"] = 2
+    provider = _Provider(_shell_call(finished=False), tmp_path, backend=ACP_BACKEND_GOOSE)
+    provider.kas_projected_agent = ""
+    provider._client = SimpleNamespace(_agent="crew-bot")
+    await _driver(provider, hook_agent=hook_agent).run("run touch")
+    assert runs.commands(spec=True) == [(HOOK_EVENT_PRE_TOOL_USE, "guard")]
+    assert provider.rejected == ["r1"]
+    assert provider.approved == []
+
+
+@pytest.mark.asyncio
+async def test_a_started_name_with_its_own_spec_keeps_it_though_a_bot_shares_it(
+    tmp_path, runs, store, wire, monkeypatch
+):
+    """A session started under a template keeps it when a Crew Bot has the same key."""
+    cfg = KiroCrewConfig.load()
+    cfg.agents[_AGENT] = KiroCrewAgentConfig(kiro_agent="unguarded")
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    _write_spec({"preToolUse": [{"matcher": "*", "command": "guard"}]})
+    agents = paths_mod.kiro_agents_dir()
+    (agents / "unguarded.json").write_text(
+        json.dumps({"name": "unguarded", "prompt": "p", "tools": ["*"]}), encoding="utf-8"
+    )
+    runs.exits["guard"] = 2
+    provider = _Provider(_shell_call(finished=False), tmp_path, backend=ACP_BACKEND_GOOSE)
+    provider.kas_projected_agent = ""
+    provider._client = SimpleNamespace(_agent=_AGENT)
+    await _driver(provider, hook_agent="unguarded").run("run touch")
+    assert runs.commands(spec=True) == [(HOOK_EVENT_PRE_TOOL_USE, "guard")]
+    assert provider.rejected == ["r1"]
 
 
 @pytest.mark.asyncio

@@ -150,6 +150,8 @@ beforeEach(() => { restoreApi() })
 beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { SEARCH_DEBOUNCE_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
+import { OPEN_DELAY_MS } from '../components/InstantTip'
+import { escapeOwnedElsewhere } from '../pages/overview/memoryGraph/useGraphFullScreen'
 import { SEARCH_DIM_MS, SEARCH_EXIT_MS } from '../pages/overview/memoryGraph/graphSearchLight'
 import { CONTROLS_BOX, MIN_CANVAS, SELECT_GIVE_UP_MS, SELECT_HINT_BOX, canvasFloor } from '../pages/overview/memoryGraph/graphTabConfig'
 /** A mouse draws a box only with the select switch on: press it unless it is on already. */
@@ -1064,3 +1066,300 @@ describe('the canvas on a short screen', () => {
   })
 })
 
+// The graph's card covers the page area on a press, and Escape or the same control leaves.
+describe('full screen', () => {
+  const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  const card = () => screen.getByTestId('memory-graph-full')
+
+  it('covers the page area from a control at the end of the title row, and keeps the same canvas', async () => {
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const enter = screen.getByRole('button', { name: 'Full screen' })
+    // The title row's last item, not among the graph's own controls, and the same bordered button as Refresh.
+    expect(enter.parentElement!.contains(screen.getByRole('button', { name: 'Fit to view' }))).toBe(false)
+    expect(enter.parentElement!.lastElementChild).toBe(enter)
+    const refresh = screen.getByTestId('memory-graph-refresh')
+    for (const c of ['border', 'rounded-md', 'py-1']) { expect(enter.classList).toContain(c); expect(refresh.classList).toContain(c) }
+    expect(card().getAttribute('role')).toBeNull()
+    // Its icon carries no `lucide-inline`: a grouped card's title hides those.
+    expect(enter.querySelector('svg')!.classList.contains('lucide-inline')).toBe(false)
+    Object.defineProperty(card(), 'offsetHeight', { configurable: true, value: 640 })
+    act(() => enter.focus())
+    press('Full screen')
+    expect(card().getAttribute('role')).toBe('region')
+    expect(card().style.position).toBe('fixed')
+    // Its room stays in the page under it, so the page does not scroll when it leaves.
+    expect((card().parentElement as HTMLElement).style.height).toBe('640px')
+    // The same canvas element: the graph is not drawn again.
+    expect(screen.getByTestId('memory-graph-canvas')).toBe(canvas)
+    // The same button, now Exit full screen, keeps focus.
+    expect(screen.getByRole('button', { name: 'Exit full screen' })).toBe(enter)
+    expect(document.activeElement).toBe(enter)
+    press('Exit full screen')
+    expect(card().style.position).toBe('')
+    expect(card().getAttribute('role')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Full screen' })).toBeTruthy()
+  })
+
+  it('takes the page area\'s box, not the window\'s', async () => {
+    const main = document.createElement('main')
+    main.id = 'main-content'
+    main.getBoundingClientRect = () => ({ top: 48, left: 72, width: 900, height: 700, right: 972, bottom: 748, x: 72, y: 48, toJSON() {} })
+    document.body.appendChild(main)
+    onTestFinished(() => main.remove())
+    renderTab()
+    await drawn()
+    press('Full screen')
+    const { top, left, width, height } = card().style
+    expect([top, left, width, height]).toEqual(['48px', '72px', '900px', '700px'])
+  })
+
+  it('leaves on Escape only after what is open inside it', async () => {
+    renderTab()
+    await drawn()
+    // The switch is turned on first, so full screen is the newer of the two layers.
+    press('Select an area')
+    press('Full screen')
+    // The first Escape turns the select switch off; full screen stays.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByRole('button', { name: 'Select an area' }).getAttribute('aria-pressed')).toBe('false')
+    expect(card().getAttribute('role')).toBe('region')
+    // An Escape that a typed search box or an IME answers is theirs.
+    const search = screen.getByRole('searchbox')
+    fireEvent.change(search, { target: { value: 'notes' } })
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect(card().getAttribute('role')).toBe('region')
+    // That Escape emptied it (Firefox does not on its own), so the next one is full screen's.
+    expect((search as HTMLInputElement).value).toBe('')
+    // An IME's Escape (keyCode 229, with or without isComposing) leaves the typed words alone.
+    fireEvent.change(search, { target: { value: 'notes' } })
+    fireEvent.keyDown(search, { key: 'Escape', keyCode: 229 })
+    expect((search as HTMLInputElement).value).toBe('notes')
+    fireEvent.change(search, { target: { value: '' } })
+    fireEvent.change(search, { target: { value: '' } })
+    fireEvent.keyDown(search, { key: 'Escape', isComposing: true })
+    expect(card().getAttribute('role')).toBe('region')
+    // A memory focused on the canvas is dropped first, by the canvas's own Escape.
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    act(() => canvas.focus())
+    fireEvent.keyDown(canvas, { key: 'ArrowRight' })
+    await waitFor(() => expect(screen.getByText(/aa text|bb text|cc text/, { selector: '.sr-only' })).toBeTruthy())
+    fireEvent.keyDown(canvas, { key: 'Escape' })
+    expect(card().getAttribute('role')).toBe('region')
+    // The last Escape is pressed on the Exit button: focus goes on to the new Full screen button.
+    act(() => screen.getByRole('button', { name: 'Exit full screen' }).focus())
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(card().getAttribute('role')).toBeNull()
+    expect(card().style.position).toBe('')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Full screen' }))
+  })
+
+  it.each([
+    ['the command bar or a Modal', () => { const d = document.createElement('div'); d.setAttribute('role', 'dialog'); const i = document.createElement('input'); d.append(i); return { root: d, target: i } }],
+    ['an open dialog while focus is on the page', () => { const d = document.createElement('div'); d.setAttribute('role', 'dialog'); return { root: d, target: document.body } }],
+    ['an open menu', () => { const d = document.createElement('div'); d.setAttribute('role', 'menu'); const b = document.createElement('button'); d.append(b); return { root: d, target: b } }],
+    ['a textarea outside the card', () => { const t = document.createElement('textarea'); return { root: t, target: t } }],
+    ['an empty input outside the card', () => { const t = document.createElement('input'); return { root: t, target: t } }],
+    ['a contenteditable outside the card', () => { const t = document.createElement('div'); t.contentEditable = 'true'; return { root: t, target: t } }],
+  ])('leaves an Escape from %s to it, and stays on', async (_name, make) => {
+    renderTab()
+    await drawn()
+    press('Full screen')
+    const { root, target } = make()
+    document.body.appendChild(root)
+    onTestFinished(() => root.remove())
+    const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    act(() => { target.dispatchEvent(ev) })
+    expect(ev.defaultPrevented).toBe(false)
+    expect(card().style.position).toBe('fixed')
+    root.remove()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(card().style.position).toBe('')
+  })
+
+  it('leaves an Escape from a dialog opened inside the card to that dialog', async () => {
+    renderTab()
+    await drawn()
+    press('Full screen')
+    const d = document.createElement('div'); d.setAttribute('role', 'dialog'); const i = document.createElement('input'); d.append(i)
+    card().append(d)
+    onTestFinished(() => d.remove())
+    const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    act(() => { i.dispatchEvent(ev) })
+    expect(ev.defaultPrevented).toBe(false)
+    expect(card().style.position).toBe('fixed')
+  })
+
+  it('leaves a held Escape\'s repeats alone', async () => {
+    renderTab()
+    await drawn()
+    press('Full screen')
+    fireEvent.keyDown(document, { key: 'Escape', repeat: true })
+    expect(card().style.position).toBe('fixed')
+  })
+
+  it('makes the page under it inert, and gives it back as it was', async () => {
+    const main = document.createElement('main')
+    const header = document.createElement('h1'); header.append(document.createElement('button'))
+    const already = document.createElement('div'); already.inert = true
+    const host = document.createElement('div')
+    main.append(header, already, host)
+    document.body.appendChild(main)
+    onTestFinished(() => main.remove())
+    const client = graphClient()
+    render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={vi.fn()}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>, { container: host })
+    await drawn()
+    press('Full screen')
+    expect(header.inert).toBe(true)
+    expect(card().closest('[inert]')).toBeNull()
+    // A control that mounts beside the card later (a connection banner's Retry) is inert too.
+    const late = document.createElement('div')
+    act(() => { main.insertBefore(late, host) })
+    await waitFor(() => expect(late.inert).toBe(true))
+    press('Exit full screen')
+    expect(header.inert).toBe(false)
+    expect(late.inert).toBe(false)
+    expect(already.inert).toBe(true)
+  })
+
+  it('on a touch screen shows no hover hint', async () => {
+    const was = window.matchMedia
+    window.matchMedia = ((q: string) => ({ matches: q === '(pointer: coarse)', media: q, addEventListener() {}, removeEventListener() {} })) as never
+    onTestFinished(() => { window.matchMedia = was })
+    renderTab()
+    await drawn()
+    const enter = screen.getByRole('button', { name: 'Full screen' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    fireEvent.pointerEnter(enter); fireEvent.mouseEnter(enter)
+    act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS * 5) })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('with a mouse names itself in a hint that opens below it', async () => {
+    renderTab()
+    await drawn()
+    const enter = screen.getByRole('button', { name: 'Full screen' })
+    fireEvent.pointerEnter(enter); fireEvent.mouseEnter(enter)
+    const tip = await screen.findByRole('tooltip')
+    expect(tip.textContent).toBe('Full screen')
+    // A click drops the hint: the card moves, and a hint left in place would point at nothing.
+    fireEvent.click(enter, { detail: 1 })
+    expect(card().style.position).toBe('fixed')
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    // So does Escape, with the hint open again on Exit full screen.
+    fireEvent.pointerEnter(enter); fireEvent.mouseLeave(enter); fireEvent.mouseEnter(enter)
+    await screen.findByRole('tooltip')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(card().style.position).toBe('')
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('ends when a tab switch hides the graph, so the page it leaves for is usable', async () => {
+    const main = document.createElement('main')
+    const list = document.createElement('div')
+    const panel = document.createElement('div')
+    main.append(list, panel)
+    document.body.appendChild(main)
+    onTestFinished(() => main.remove())
+    const client = graphClient()
+    render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={vi.fn()}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>, { container: panel })
+    await drawn()
+    press('Full screen')
+    expect(list.inert).toBe(true)
+    act(() => { panel.hidden = true })
+    await waitFor(() => expect(list.inert).toBe(false))
+    expect(card().style.position).toBe('')
+  })
+
+  it('keeps the canvas height it had while the graph is hidden, and fits it again when it shows', async () => {
+    // A resize observer this test can fire: jsdom's stub never does.
+    const fired: (() => void)[] = []
+    const Was = window.ResizeObserver
+    window.ResizeObserver = class { constructor(cb: () => void) { fired.push(cb) } observe() {} unobserve() {} disconnect() {} } as never
+    onTestFinished(() => { window.ResizeObserver = Was })
+    const main = document.createElement('main')
+    const panel = document.createElement('div')
+    main.append(panel)
+    document.body.appendChild(main)
+    onTestFinished(() => main.remove())
+    const client = graphClient()
+    render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={vi.fn()}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>, { container: panel })
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    // Shown, the graph's area starts 200 px down; hidden, it has no box (top 0).
+    const area = canvas.parentElement!
+    let top = 200
+    area.getBoundingClientRect = () => ({ top: panel.hidden ? 0 : top, left: 0, right: 800, bottom: 0, width: 800, height: 0, x: 0, y: 0, toJSON() {} })
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    const shownHeight = canvas.style.height
+    press('Full screen')
+    // Show in Memories hides the panel: full screen ends and the graph is not measured while hidden.
+    act(() => { panel.hidden = true })
+    await waitFor(() => expect(card().style.position).toBe(''))
+    expect(canvas.style.height).toBe(shownHeight)
+    // Shown again, with the page laid out 100 px higher than before: it is fitted to the new place.
+    top = 100
+    Object.defineProperty(canvas, 'clientWidth', { configurable: true, value: 800 })
+    act(() => { panel.hidden = false; for (const cb of fired) cb() })
+    expect(parseInt(canvas.style.height)).toBe(parseInt(shownHeight) + 100)
+  })
+})
+
+// Every key the graph acts on skips an IME's key and an Escape another surface owns (table in the PR body).
+describe('graph keys and other Escape owners', () => {
+  const outsideDialog = () => { const d = document.createElement('div'); d.setAttribute('role', 'dialog'); const i = document.createElement('input'); d.append(i); document.body.append(d); onTestFinished(() => d.remove()); return i }
+  const esc = (target: EventTarget, init: KeyboardEventInit = {}) => { const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init }); act(() => { target.dispatchEvent(ev) }); return ev }
+
+  it.each([
+    ['a dialog', (card: HTMLElement) => { void card; return { e: { target: outsideDialog() } } }],
+    ['an open dialog while focus is on the page', (card: HTMLElement) => { void card; outsideDialog(); return { e: { target: document.body } } }],
+    ['an open menu', (card: HTMLElement) => { void card; const m = document.createElement('div'); m.setAttribute('role', 'menu'); document.body.append(m); onTestFinished(() => m.remove()); return { e: { target: m } } }],
+    ['a textarea outside the card', (card: HTMLElement) => { void card; const t = document.createElement('textarea'); document.body.append(t); onTestFinished(() => t.remove()); return { e: { target: t } } }],
+    ['an IME (isComposing)', (card: HTMLElement) => ({ e: { target: card, isComposing: true } })],
+    ['an IME (keyCode 229)', (card: HTMLElement) => ({ e: { target: card, keyCode: 229 } })],
+    ['a held key', (card: HTMLElement) => ({ e: { target: card, repeat: true } })],
+  ])('escapeOwnedElsewhere yields an Escape from %s', (_n, make) => {
+    const card = document.createElement('div'); document.body.append(card); onTestFinished(() => card.remove())
+    const { e } = make(card)
+    const ev = { key: 'Escape', isComposing: false, keyCode: 27, repeat: false, composedPath: () => [e.target], ...e } as unknown as KeyboardEvent
+    expect(escapeOwnedElsewhere(ev, card)).toBe(true)
+  })
+
+  it('escapeOwnedElsewhere keeps a plain Escape inside the card, an input there included', () => {
+    const card = document.createElement('div'); const i = document.createElement('input'); card.append(i); document.body.append(card); onTestFinished(() => card.remove())
+    for (const target of [card, i]) expect(escapeOwnedElsewhere({ key: 'Escape', isComposing: false, keyCode: 27, repeat: false, target, composedPath: () => [target] } as unknown as KeyboardEvent, card)).toBe(false)
+  })
+
+  it('the select switch leaves an Escape from a dialog or an IME, and takes its own', async () => {
+    renderTab()
+    await drawn()
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    fireEvent.click(toggle)
+    expect(esc(outsideDialog()).defaultPrevented).toBe(false)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    document.querySelectorAll('[role="dialog"]').forEach(d => d.remove())
+    expect(esc(document.body, { keyCode: 229 }).defaultPrevented).toBe(false)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(esc(document.body).defaultPrevented).toBe(true)
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('the canvas keys (arrows, Enter, +, -, 0) do nothing while an IME composes', async () => {
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const live = () => canvas.parentElement!.querySelector('[aria-live="polite"]')!.textContent
+    act(() => canvas.focus())
+    for (const key of ['ArrowRight', 'Enter', '+', '-', '0']) {
+      const ev = new KeyboardEvent('keydown', { key, keyCode: 229, bubbles: true, cancelable: true })
+      act(() => { canvas.dispatchEvent(ev) })
+      expect(ev.defaultPrevented).toBe(false)
+    }
+    expect(live()).toBe('')
+    // Without the IME the same arrow moves.
+    fireEvent.keyDown(canvas, { key: 'ArrowRight' })
+    await waitFor(() => expect(live()).not.toBe(''))
+  })
+})

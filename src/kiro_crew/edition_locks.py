@@ -163,14 +163,9 @@ def feature_previews(previews: Any) -> Any:
     return {} if local_enable_locked("feature_previews") else previews
 
 
-def preview_on(name: str, cfg: Any = None) -> bool:
-    """Whether Feature Preview *name* is on: its stored switch is an exact ``True``.
-
-    *cfg* is a loaded configuration; ``None`` reads the live snapshot, else the
-    config file (a CLI process has no watcher). Read through :func:`feature_previews`,
-    so an LTS build reads every preview as off. An unreadable config is off. Never
-    raises.
-    """
+def _stored_previews(cfg: Any) -> Mapping[str, Any] | None:
+    """``dashboard.feature_previews`` of *cfg* (``None``: the live snapshot, else the
+    config file), read through :func:`feature_previews`; ``None`` when unreadable."""
     try:
         if cfg is None:
             from kiro_crew.config import live
@@ -180,11 +175,98 @@ def preview_on(name: str, cfg: Any = None) -> bool:
                 from kiro_crew.config.loader import KiroCrewConfig
 
                 cfg = KiroCrewConfig.load()
-        previews = feature_previews(getattr(cfg.dashboard, "feature_previews", None))
+        previews = effective_previews(cfg, getattr(cfg.dashboard, "feature_previews", None))
     except Exception:  # noqa: BLE001 -- unread means off
-        logger.debug("feature preview %s: config unreadable; treating as off", name, exc_info=True)
+        logger.debug("feature previews: config unreadable; treating as off", exc_info=True)
+        return None
+    return previews if isinstance(previews, Mapping) else None
+
+
+def effective_previews(cfg: Any, previews: Any) -> Any:
+    """*previews*, the ``dashboard.feature_previews`` of *cfg*, as every reader takes it:
+    :func:`feature_previews`, and without a default-on preview when the load that built
+    *cfg* could not read the stored switches, since what it could not read may hold the
+    owner's ``false``. The dashboard's config view shows the same map the gateway acts on."""
+    previews = feature_previews(previews)
+    if not isinstance(previews, Mapping):
+        return previews
+    from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_DEFAULT_ON
+
+    if any(name in previews for name in FEATURE_PREVIEW_DEFAULT_ON) and _previews_unread(cfg):
+        return {k: v for k, v in previews.items() if k not in FEATURE_PREVIEW_DEFAULT_ON}
+    return previews
+
+
+def _previews_unread(cfg: Any) -> bool:
+    """Whether the load that built *cfg* could not read a config layer cleanly, so the
+    owner's own value of a default-on preview is not known: the one answer every reader
+    of such a preview takes (``effective_previews``).
+
+    True when the base or local layer was present but unreadable or unparseable
+    (``_base_unreadable`` / ``_overlay_unreadable``), when a layer exists as a name but
+    read as absent, such as a link whose target is gone (``_config_layer_unread``: only
+    a layer ``lstat`` does not find is absent), or when the dashboard section or its
+    ``feature_previews`` was discarded. Reads only *cfg*,
+    never the filesystem, so it is safe on the event loop. A non-boolean or non-object
+    value is read as off by the loader itself (``loader_builders._feature_previews``)."""
+    degraded = getattr(cfg, "_read_degraded_sections", None)
+    if degraded is None:
+        degraded = getattr(cfg, "degraded_sections", ())
+    try:
+        dropped = {"dashboard", "dashboard.feature_previews"} & set(degraded or ())
+    except TypeError:
+        return True
+    return bool(dropped) or bool(
+        getattr(cfg, "_base_unreadable", False) is True
+        or getattr(cfg, "_overlay_unreadable", False) is True
+        or getattr(cfg, "_config_layer_unread", False) is True
+    )
+
+
+def preview_missing(name: str, cfg: Any = None) -> tuple[str, ...]:
+    """The previews *name* requires (``FEATURE_PREVIEW_REQUIRES``) that are not on.
+
+    Each is judged by :func:`preview_on`, so a prerequisite's own prerequisites
+    count too. Never raises.
+    """
+    from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_REQUIRES
+
+    previews = _stored_previews(cfg)
+    return tuple(r for r in FEATURE_PREVIEW_REQUIRES.get(name, ()) if not _on(r, previews, (name,)))
+
+
+def _on(name: str, previews: Mapping[str, Any] | None, seen: tuple[str, ...]) -> bool:
+    from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_REQUIRES
+
+    if previews is None or previews.get(name) is not True or name in seen:
         return False
-    return isinstance(previews, Mapping) and previews.get(name) is True
+    return all(_on(r, previews, (*seen, name)) for r in FEATURE_PREVIEW_REQUIRES.get(name, ()))
+
+
+def preview_on(name: str, cfg: Any = None) -> bool:
+    """Whether Feature Preview *name* is on: its stored switch is an exact ``True``,
+    and so is every preview it requires (``FEATURE_PREVIEW_REQUIRES``).
+
+    A dependent whose prerequisite is off reads as off here while its own stored
+    switch is left as it is. *cfg* is a loaded configuration; ``None`` reads the
+    live snapshot, else the config file (a CLI process has no watcher). Read through
+    :func:`feature_previews`, so an LTS build reads every preview as off. An
+    unreadable config is off. Never raises.
+    """
+    return _on(name, _stored_previews(cfg), ())
+
+
+def preview_gate(name: str, cfg: Any, log: logging.Logger) -> bool:
+    """:func:`preview_on` for a gateway boot, with one log line when *name* is
+    saved on but stays off because a preview it requires is off."""
+    if preview_on(name, cfg):
+        return True
+    previews = _stored_previews(cfg)
+    if previews is not None and previews.get(name) is True:
+        missing = preview_missing(name, cfg)
+        if missing:
+            log.info("feature preview %s is on but needs %s; not started", name, ", ".join(missing))
+    return False
 
 
 def reset_logged() -> None:
@@ -242,6 +324,25 @@ def policy_governs(scope: str) -> bool:
         logger.debug("could not read the %s ceiling; treating it as governed", scope)
         return True
     return ceiling is not None and ceiling.get(scope) is not None
+
+
+#: The scopes :func:`policy_permits` answers, each from the ceiling alone: no
+#: enforcing call reads a profile row for one, so the governance viewer reports
+#: the policy control for them, never a profile's. A new scope passed to
+#: :func:`policy_permits` joins this set;
+#: ``test_governance_policy_viewer_policy_only.py`` fails until it does.
+POLICY_ONLY_SCOPES = frozenset(
+    {
+        "bind_address",
+        "capabilities.computer_use",
+        "capabilities.keep_screen_awake",
+        "capabilities.milestones",
+        "capabilities.tailnet_origin",
+        "dashboard_origins",
+        "memory.embedding_sources",
+        "unattended_web_tools",
+    }
+)
 
 
 def policy_permits(scope: str, item: str = "", *, audit_tool: str = "") -> bool:

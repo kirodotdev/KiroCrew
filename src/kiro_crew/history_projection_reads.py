@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
+from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
@@ -81,7 +82,12 @@ class TranscriptReadProjection:
         *,
         exclude_last_n: int = 0,
     ) -> list[dict]:
-        """Return the newest messages projected to role and content."""
+        """Return the newest messages projected to role and content.
+
+        A *roles* filter also leaves out a sub-agent report or wake steered into a
+        running turn (``is_steered_wake``): it opened no turn, and the projection
+        drops the ``meta`` that marks it.
+        """
         if exclude_last_n == 0 and self._log._tail_reads:
             tail = self._log._recent_via_tail(key, max_messages, roles)
             if tail is not None:
@@ -91,7 +97,11 @@ class TranscriptReadProjection:
             messages = messages[:-exclude_last_n]
         messages = [message for message in messages if not is_warm_task_brief_message(message)]
         if roles:
-            messages = [message for message in messages if message.get("role") in roles]
+            messages = [
+                message
+                for message in messages
+                if message.get("role") in roles and not is_steered_wake(message)
+            ]
         return [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in messages[-max_messages:]
@@ -111,7 +121,11 @@ class TranscriptReadProjection:
             messages = messages[:-exclude_last_n]
         messages = [message for message in messages if not is_warm_task_brief_message(message)]
         if roles:
-            messages = [message for message in messages if message.get("role") in roles]
+            messages = [
+                message
+                for message in messages
+                if message.get("role") in roles and not is_steered_wake(message)
+            ]
         return [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in messages[-max_messages:]
@@ -1434,14 +1448,16 @@ class TranscriptReadProjection:
         if recent is not None and recent[0] == identity and recent[1] == self._log._cache_gen(key):
             return [dict(message) for message in recent[2]]
         # Brief rows are dropped before the window is cut, as on the full-read
-        # path, so each one in the tail asks the reader for one more row.
+        # path, so a tail short of rows after them asks the reader for at least
+        # twice as many: a tail read that reaches the whole file repeats only a
+        # few times however many brief rows the transcript holds.
         wanted = max_messages
         while True:
             tail = self._log._read_tail_messages(path, wanted, roles)
             kept = [message for message in tail if not is_warm_task_brief_message(message)]
             if len(kept) >= max_messages or len(tail) < wanted:
                 break
-            wanted += max_messages - len(kept)
+            wanted = max(wanted + max_messages - len(kept), wanted * 2)
         formatted = [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in kept[-max_messages:]
@@ -1482,9 +1498,15 @@ class TranscriptReadProjection:
             self._log._TAIL_MIN_BYTES,
             max_messages * self._log._TAIL_AVG_MSG_BYTES * 2,
         )
+        # The last read takes the whole file when it is within the rotation
+        # budget: a window cut short there would answer fewer rows than the
+        # file holds when a role filter skips a long run of tool rows. A file
+        # past the budget (one row rotation cannot split) keeps the bounded read.
+        whole_last = size <= _history_facade()._SESSION_MAX_BYTES
         messages: list[dict] = []
-        for _ in range(self._log._TAIL_MAX_GROWTHS):
-            covered = size <= window
+        for growth in range(self._log._TAIL_MAX_GROWTHS):
+            last = growth == self._log._TAIL_MAX_GROWTHS - 1
+            covered = size <= window or (last and whole_last)
             try:
                 with open(path, "rb") as handle:
                     if not covered:
@@ -1506,7 +1528,7 @@ class TranscriptReadProjection:
                     continue
                 if data.get("_type") == "metadata":
                     continue
-                if roles and data.get("role") not in roles:
+                if roles and (data.get("role") not in roles or is_steered_wake(data)):
                     continue
                 messages.append(data)
             if covered or len(messages) >= max_messages:

@@ -55,6 +55,12 @@ if TYPE_CHECKING:
 
 #: Set while :func:`would_deny` decides, so the audit emitters write nothing.
 _AUDIT_MUTED: "ContextVar[bool]" = ContextVar("deny_gate_audit_muted", default=False)
+#: Set while :func:`is_denied` judges a command's script-block reading: the command as
+#: submitted, which the audit rows and diagnostics record, and the waived keys already audited
+#: for the call.
+_READING: "ContextVar[tuple[str, dict[str, bool]] | None]" = ContextVar(
+    "deny_gate_script_block_reading", default=None
+)
 
 
 def _audit_clip(text: str) -> str:
@@ -74,9 +80,11 @@ def _schedule_push_allow_audit(command: str) -> None:
     Avoids blocking the event loop on file I/O (same concern as
     ``_emit_deny_event`` — both should be offloaded per the
     no-blocking-call-on-event-loop guideline).  Falls back to an inline
-    synchronous write when no event loop is running (sync/test contexts).
+    synchronous write when no event loop is running (sync/test contexts). A
+    script-block reading writes none: the command as written is judged after it.
     """
-    if _AUDIT_MUTED.get():
+    reading = _READING.get()
+    if _AUDIT_MUTED.get() or (reading is not None and reading[0] != command):
         return
     try:
         loop = asyncio.get_running_loop()
@@ -503,7 +511,8 @@ class _DenyWaiver:
 
         self._tool_name = tool_name
         self._keys = frozenset(k for k in keys if not deny_key_is_self_guard(k))
-        self._used: dict[str, bool] = {}
+        reading = _READING.get()
+        self._used: dict[str, bool] = {} if reading is None else reading[1]
 
     def __call__(self, key: str) -> bool:
         if key not in self._keys:
@@ -686,15 +695,24 @@ def _self_protection_floor_hit(
     # A Windows backslash path to the CLI (``.\kirocrew.exe restart``) is judged again with
     # those backslashes read as ``/``, only once the line as written refused nothing.
     # Each escape reading of the command as submitted is judged as well (``escape_views``).
+    # Each reading is paired with the text it lower-cases, where there is one, so a
+    # ``python -`` body's declared codec decodes the bytes as submitted.
     readings = (
-        lower,
-        _argv._with_backslash_path_separators(lower),
-        *(view.lower() for view in escape_views(raw_text)),
+        (lower, raw_text),
+        (_argv._with_backslash_path_separators(lower), None),
+        *((view.lower(), view) for view in escape_views(raw_text)),
     )
-    for text in dict.fromkeys(readings):
-        for rule_id, predicate in floors:
-            if predicate(text):
-                return rule_id, None
+    first: "dict[str, str | None]" = {}
+    for text, submitted in readings:
+        first.setdefault(text, submitted)  # the first pairing of a text wins, in order
+    for text, submitted in first.items():
+        token = _argv._SUBMITTED_TEXT.set(submitted)
+        try:
+            for rule_id, predicate in floors:
+                if predicate(text):
+                    return rule_id, None
+        finally:
+            _argv._SUBMITTED_TEXT.reset(token)
     return None
 
 
@@ -729,13 +747,53 @@ def _refusing_uncheckable_characters(judge):  # type: ignore[no-untyped-def]
                 kwargs.get("reason_notes"),
                 note_override=_UNCHECKABLE_NOTE,
                 diagnostic=_submodule("diagnostics").refusal_diagnostic(
-                    "uncheckable-character", "deny-gate", tool_name
+                    "uncheckable-character", "deny-gate", *_diagnostic_subject(tool_name, None)
                 ),
             )
 
     return run
 
 
+def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
+    """On Windows, refuse a command whose script-block reading is refused.
+
+    PowerShell runs ``&{x}`` as it runs ``& { x }``, so the command with those braces spaced
+    (``deny_gate_windows.script_block_view``) is judged first, silently and with no waiver.
+    When that refuses it is judged again as the call and, only if that allows, as written; the
+    rows, warnings and diagnostics of both readings name the command as submitted, and
+    only the command as written writes a ``push_allowed`` row (``_READING``). Otherwise the
+    command is judged as written, as everywhere else and under ``posix_shell_only`` (only a
+    placed remote workspace's ``sh`` runs it; ``posix_shell`` alone also marks an unplaced call,
+    which this gateway may run itself). Outermost, so each reading has its own call scope.
+    """
+
+    @functools.wraps(judge)
+    def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+        from kiro_crew import platform_compat
+
+        view = tool_name
+        if platform_compat.IS_WINDOWS and not kwargs.get("posix_shell_only"):
+            view = _submodule("deny_gate_windows").script_block_view(tool_name)
+        if view == tool_name:
+            return judge(tool_name, *args, **kwargs)
+        muted, reading = _AUDIT_MUTED.set(True), _READING.set((tool_name, {}))
+        try:
+            refused = judge(view, *args, **{**kwargs, "waived": frozenset()})
+        finally:
+            _READING.reset(reading)
+            _AUDIT_MUTED.reset(muted)
+        if refused is None:
+            return judge(tool_name, *args, **kwargs)
+        reading = _READING.set((tool_name, {}))
+        try:
+            return judge(view, *args, **kwargs) or judge(tool_name, *args, **kwargs)
+        finally:
+            _READING.reset(reading)
+
+    return run
+
+
+@_reading_script_blocks
 @sharing_views
 @_refusing_uncheckable_characters
 def is_denied(
@@ -746,6 +804,8 @@ def is_denied(
     reason_notes: dict[str, str] | None = None,
     waived: "frozenset[str]" = frozenset(),
     rm_floor: bool = True,
+    posix_shell: bool = False,
+    posix_shell_only: bool = False,
 ) -> str | None:
     """Check tool name against the built-in/effective + extra deny patterns.
 
@@ -830,6 +890,12 @@ def is_denied(
             caller passes ``False`` only for a string it proved is a document body,
             not a command line: the floor has no override, so a page that quotes
             ``rm -rf /`` would be refused with no way out. The rows still read it.
+        posix_shell: ``True`` when a POSIX ``sh`` runs *tool_name* whatever this gateway
+            runs (a remote workspace's call): the push floor splits words as ``sh`` does.
+        posix_shell_only: ``True`` when only the guest's ``sh`` runs *tool_name* (a placed
+            remote workspace call): the s3 download, nc redirect and file-body narrowings
+            then read it on a Windows gateway too. ``posix_shell`` alone does not: an
+            unplaced call, which this gateway may run itself, carries it as well.
 
     Returns:
         Denial reason string (mentioning the matched pattern), or
@@ -873,7 +939,7 @@ def is_denied(
         honest reading for a shape-level floor or an unlocatable match.
         """
         diagnostic = (
-            _diag.refusal_diagnostic(rule, component, tool_name, span)
+            _diag.refusal_diagnostic(rule, component, *_diagnostic_subject(tool_name, span))
             if rule and component
             else None
         )
@@ -1000,7 +1066,7 @@ def is_denied(
     if publish_sources:
         floor_tags: frozenset[str] = frozenset()
         for publish_source in publish_sources:
-            floor_tags |= _argv._git_publish_floor_tags(publish_source)
+            floor_tags |= _argv._git_publish_floor_tags(publish_source, posix_shell)
         # The ungated tag denies regardless of opt-out: it marks a command whose
         # target could not be verified at all, which is what keeps the gated
         # rules below non-bypassable. Report it under the brace-expansion rule,
@@ -1010,7 +1076,13 @@ def is_denied(
             ungated_pattern = _rules._GIT_PUBLISH_FLOOR_BY_ID.get(
                 "git-publish-push-brace-expansion-refspec", _argv._GIT_PUBLISH_DENY_LABEL
             )
-            _emit_deny_event(tool_name, ungated_pattern, lower)
+            _emit_deny_event(
+                tool_name,
+                ungated_pattern,
+                lower,
+                rule="git-publish-target-unverifiable",
+                component="git-publish-floor",
+            )
             return _reason(
                 ungated_pattern,
                 "Matched structurally on the command's argv, not by the pattern text above: "
@@ -1042,7 +1114,13 @@ def is_denied(
                     "have drifted apart.",
                     tag,
                 )
-                _emit_deny_event(tool_name, fallback, lower)
+                _emit_deny_event(
+                    tool_name,
+                    fallback,
+                    lower,
+                    rule="git-publish-tag-unresolved",
+                    component="git-publish-floor",
+                )
                 return _reason(
                     fallback,
                     "A protected-branch push shape was recognised but its rule "
@@ -1063,7 +1141,9 @@ def is_denied(
             # actual toggle identity, so it tells the operator exactly which row to
             # switch off; the regex stays available on the note line below, which
             # the chip parser deliberately ignores.
-            _emit_deny_event(tool_name, gated_pattern, lower)
+            _emit_deny_event(
+                tool_name, gated_pattern, lower, rule=tag, component="git-publish-floor"
+            )
             note = _rules._GIT_PUBLISH_FLOOR_NOTES.get(tag, "")
             return _reason(
                 tag,
@@ -1112,7 +1192,7 @@ def is_denied(
         # bare identifier reads as a false explanation.  An ungated hit reports
         # its id.
         refusal_key = floor_pattern if floor_pattern is not None else rule_id
-        _emit_deny_event(tool_name, refusal_key, lower)
+        _emit_deny_event(tool_name, refusal_key, lower, rule=rule_id, component="argv-floor")
         note = _rules._SELF_PROTECTION_FLOOR_NOTES.get(rule_id, "")
         if refused_for_case_names(rule_id, tool_name, floor_enabled):
             note += _diag.CASE_NAME_HINT
@@ -1144,7 +1224,7 @@ def is_denied(
         for kind in sorted(rm_targets & _rm.RM_UNGATED_FLOOR_IDS.keys()):
             floor_id = _rm.RM_UNGATED_FLOOR_IDS[kind]
             # The raw input, not ``lower``: see the audit note below.
-            _emit_deny_event(tool_name, floor_id, tool_name)
+            _emit_deny_event(tool_name, floor_id, tool_name, rule=floor_id, component="argv-floor")
             return _reason(floor_id, note, rule=floor_id, component="argv-floor")
     # ── Pattern passes (shared with the synthesized tier's ``segments=True``) ──
     # The shipped ``rm -rf /.*`` and ``rm -rf ~.*`` rows match every path under the root
@@ -1160,7 +1240,13 @@ def is_denied(
     scratch_view = _rm.scratch_rm_view(tool_name) if rm_rows else None
     if scratch_view is None:
         pattern_denial = _deny_pattern_passes(
-            tool_name, lower, all_patterns, _reason, shipped, waive
+            tool_name,
+            lower,
+            all_patterns,
+            _reason,
+            shipped,
+            waive,
+            posix_shell_only=posix_shell_only,
         )
     else:
         # Matched on the view; every event still records the command as submitted.
@@ -1172,8 +1258,15 @@ def is_denied(
             shipped,
             waive,
             match_text=scratch_view,
+            posix_shell_only=posix_shell_only,
         ) or _deny_pattern_passes(
-            tool_name, lower, [p for p in all_patterns if p not in rm_rows], _reason, shipped, waive
+            tool_name,
+            lower,
+            [p for p in all_patterns if p not in rm_rows],
+            _reason,
+            shipped,
+            waive,
+            posix_shell_only=posix_shell_only,
         )
     if pattern_denial is not None:
         return pattern_denial
@@ -1189,7 +1282,7 @@ def is_denied(
         if waive(pattern):
             argv_enabled = argv_enabled - {pattern}
             continue
-        _emit_deny_event(tool_name, pattern, tool_name)
+        _emit_deny_event(tool_name, pattern, tool_name, rule=argv_rule_id, component="argv-floor")
         return _reason(
             pattern,
             _argv_rules.ARGV_RULE_NOTE,
@@ -1221,17 +1314,30 @@ def is_denied(
     return None
 
 
-def would_deny(tool_name: str, *, denied_regexes: list[str] | None = None) -> str | None:
+def would_deny(
+    tool_name: str,
+    *,
+    denied_regexes: list[str] | None = None,
+    posix_shell: bool = False,
+    posix_shell_only: bool = False,
+) -> str | None:
     """:func:`is_denied`'s answer for *tool_name*, with nothing written to the audit log.
 
     For a caller that needs only the decision, such as one classifying a denial the
     enforcing call already decided and audited: a second :func:`is_denied` call would
     write a second ``deny_event`` for that one denial. A deny exception is granted
-    here only if the log can be built, as :func:`is_denied` requires.
+    here only if the log can be built, as :func:`is_denied` requires. *posix_shell*
+    and *posix_shell_only* are :func:`is_denied`'s, so the answer reads the command as
+    the enforcing call did.
     """
     token = _AUDIT_MUTED.set(True)
     try:
-        return is_denied(tool_name, denied_regexes=denied_regexes)
+        return is_denied(
+            tool_name,
+            denied_regexes=denied_regexes,
+            posix_shell=posix_shell,
+            posix_shell_only=posix_shell_only,
+        )
     finally:
         _AUDIT_MUTED.reset(token)
 
@@ -1245,6 +1351,7 @@ def _deny_pattern_passes(
     waive: "Callable[[str], bool] | None" = None,
     *,
     match_text: "str | None" = None,
+    posix_shell_only: bool = False,
 ) -> str | None:
     """Run :func:`is_denied`'s whole-string and per-segment passes over *all_patterns*.
 
@@ -1253,7 +1360,8 @@ def _deny_pattern_passes(
     the caller's :class:`_DenyWaiver`: a pattern it answers True for is skipped
     where it would refuse, and every other pattern is still judged. *match_text*, when
     given, is the text the segments are cut from (*lower* is its lowercase); every
-    event still records *tool_name*, the command as submitted.
+    event still records *tool_name*, the command as submitted. *posix_shell_only* is
+    :func:`is_denied`'s.
     """
     _rules = _submodule("denied_rules")
     _shell = _submodule("shell_normalizer")
@@ -1285,9 +1393,11 @@ def _deny_pattern_passes(
                     whole, _rules._DENY_EXCEPTIONS.get(pattern, [])
                 )
                 if not whole_string_exception_match and (
-                    _s3_download_narrows(pattern, lower, narrow_cache, tool_name, shipped)
-                    or _nc_redirect_narrows(pattern, text, shipped)
-                    or _file_body_narrows(pattern, text, shipped)
+                    _s3_download_narrows(
+                        pattern, lower, narrow_cache, tool_name, shipped, posix_shell_only
+                    )
+                    or _nc_redirect_narrows(pattern, text, shipped, posix_shell_only)
+                    or _file_body_narrows(pattern, text, shipped, posix_shell_only)
                 ):
                     # Same shape as the glob exception above: a whole-string carve-out
                     # only DEFERS to Pass 2, which re-judges each segment on its own,
@@ -1364,9 +1474,11 @@ def _deny_pattern_passes(
                 if _rules._deny_pattern_matches(pattern, view, is_regex):
                     if (
                         _rules._exception_applies(view, _rules._DENY_EXCEPTIONS.get(pattern, []))
-                        or _s3_download_narrows(pattern, lower, narrow_cache, tool_name, shipped)
-                        or _nc_redirect_narrows(pattern, text, shipped)
-                        or _file_body_narrows(pattern, text, shipped)
+                        or _s3_download_narrows(
+                            pattern, lower, narrow_cache, tool_name, shipped, posix_shell_only
+                        )
+                        or _nc_redirect_narrows(pattern, text, shipped, posix_shell_only)
+                        or _file_body_narrows(pattern, text, shipped, posix_shell_only)
                     ):
                         # ``lower``, not ``view``: the s3 reading judges the WHOLE
                         # command, since a Pass 2 segment is not always a command.
@@ -1504,8 +1616,45 @@ def _split_segments(command_lower: str) -> list[str]:
     return _shell_normalizer._CMD_SPLIT_RE.split(command_lower)
 
 
+def _audit_operation(tool_name: str, metadata: "dict[str, str]") -> str:
+    """The ``operation`` an audit row records: the command as submitted.
+
+    While its script-block reading is judged (``_READING``), the row keeps the command as
+    submitted, a ``read_as`` marker and no text from the reading, whose added blanks can split
+    a credential the redactor would find in the command as submitted.
+    """
+    reading = _READING.get()
+    if reading is None or reading[0] == tool_name:
+        return tool_name
+    metadata["read_as"] = "script_block_view"
+    metadata.pop("raw_segment", None)
+    if "segment" in metadata:
+        metadata["segment"] = ""
+    return reading[0]
+
+
+def _diagnostic_subject(
+    tool_name: str, span: "tuple[int, int] | None"
+) -> "tuple[str, tuple[int, int] | None]":
+    """The text a refusal diagnostic describes and the *span* in it: the command as submitted.
+
+    While its script-block reading is judged (``_READING``) the offsets index that reading, so
+    the diagnostic covers the command as submitted as a whole, as a width-changing lowercase does.
+    """
+    reading = _READING.get()
+    if reading is None or reading[0] == tool_name:
+        return tool_name, span
+    return reading[0], None
+
+
 def _emit_deny_event(
-    tool_name: str, deny_pattern: str, segment: str, raw_segment: str = ""
+    tool_name: str,
+    deny_pattern: str,
+    segment: str,
+    raw_segment: str = "",
+    *,
+    rule: str = "",
+    component: str = "",
 ) -> None:
     """Emit a SEL audit event when a command is denied.
 
@@ -1523,6 +1672,12 @@ def _emit_deny_event(
     ``operation``; this pins WHICH segment of it normalized into the match, which
     a multi-segment command otherwise leaves the reader to re-derive.  Omitted
     when the two are equal, so an ordinary denial's event does not grow.
+
+    *rule* and *component* are set only by the argv-structural floors, the same two
+    values their refusal text carries as its diagnostic line.  Such a floor refuses
+    on the shape of the command, so *deny_pattern* is a catalog regex the input does
+    not match; without them the row names a cause the reader can disprove.  A
+    pattern-tier denial leaves both out, its *deny_pattern* being the cause.
 
     Best-effort: SEL logging failures are logged at WARNING and do not
     affect the deny decision (denials are inherently fail-closed; the
@@ -1546,6 +1701,9 @@ def _emit_deny_event(
         }
         if raw_segment and raw_segment != segment:
             metadata["raw_segment"] = _audit_clip(raw_segment)
+        if rule and component:
+            metadata["rule"] = rule
+            metadata["component"] = component
         sel.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
@@ -1554,13 +1712,14 @@ def _emit_deny_event(
                 caller_identity="",
                 agent="kirocrew",
                 source="security",
-                operation=tool_name,
+                operation=_audit_operation(tool_name, metadata),
                 outcome="denied",
                 resources=f"deny_pattern={deny_pattern}",
                 metadata=metadata,
             )
         )
     except Exception:
+        tool_name = _diagnostic_subject(tool_name, None)[0]
         logger.warning(
             "SEL audit failed for deny_event on %r (deny stands)",
             tool_name,
@@ -1609,7 +1768,7 @@ def _emit_deny_exception_event(
                 caller_identity="",
                 agent="kirocrew",
                 source="security",
-                operation=tool_name,
+                operation=_audit_operation(tool_name, metadata),
                 outcome="allowed",
                 resources=resources,
                 metadata=metadata,
@@ -1618,6 +1777,7 @@ def _emit_deny_exception_event(
         )
         return True
     except Exception:
+        tool_name = _diagnostic_subject(tool_name, None)[0]
         logger.warning(
             "SEL audit failed for deny_exception — denying %r (fail-closed)",
             tool_name,

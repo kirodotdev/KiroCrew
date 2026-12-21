@@ -37,6 +37,7 @@ from kiro_crew.config.sections import (
     MAX_PER_CREATOR_MAX,
     MAX_PER_CREATOR_MIN,
     MEMBER_APPROVAL_MODES,
+    TASK_KINDS,
 )
 from kiro_crew.terminal_safe import _is_invisible
 
@@ -289,6 +290,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         ),
         "agent.completion_keep",
         "agent.completion_keep_chars",
+        # Whether a long call moves to a background job on its own: when a call
+        # runs, never what a chat can reach.
+        "agent.kas_auto_background",
         "agent.fallback_model",
         "agent.model",
         # How Optimize prompt rewrites a draft. The optimizer runs no tools. One
@@ -299,6 +303,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.reasoning_effort",
         "agent.refusal_fallback_model",
         "agent.role_efforts.background",
+        "agent.role_efforts.bot_background",
         "agent.role_efforts.optimizer",
         "agent.role_efforts.subagent",
         "agent.role_efforts.subagent_light",
@@ -306,6 +311,10 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.role_models.optimizer",
         "agent.role_models.subagent",
         "agent.role_models.subagent_light",
+        # The task-kind roles: a value only changes which model a kind runs on,
+        # never what an agent may reach.
+        *(f"agent.role_models.subagent_{_kind}" for _kind in TASK_KINDS),
+        *(f"agent.role_efforts.subagent_{_kind}" for _kind in TASK_KINDS),
         "agent.soft_stop_budget_secs",
         "agent.tool_search",
         "auto_update",
@@ -484,6 +493,9 @@ _CODE_EXEC_SETTINGS: frozenset[str] = frozenset(
         # The provider and model a Strands session runs: where its conversation goes.
         "agent.strands_provider",
         "agent.strands_model",
+        # The user's own providers: each entry names a vault secret and the base
+        # URL that secret is sent to.
+        "agent.strands_providers",
     }
 )
 

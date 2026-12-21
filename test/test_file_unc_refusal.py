@@ -9,7 +9,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
 
-from kiro_crew import platform_compat
+import kiro_crew.dashboard.chat_folders as cf
+from kiro_crew import hooks, platform_compat
 from kiro_crew.dashboard import handlers
 from kiro_crew.dashboard.handlers import files
 
@@ -30,6 +31,45 @@ def test_a_local_path_or_a_posix_host_is_not_named_as_a_unc_refusal(monkeypatch)
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     # On POSIX a doubled leading slash is an ordinary local path.
     assert not files._unc_path_refused(_WSL_PATH)
+
+
+_LINKED = {"Y:": "\\\\fs\\Team\\sub", "Z:": "//FS2/home/"}
+
+
+@pytest.mark.parametrize(
+    ("raw", "judged"),
+    [
+        ("\\\\fs\\team\\sub\\proj\\README.md", "Y:\\proj\\README.md"),
+        ("//FS/TEAM/SUB", "Y:\\"),
+        ("\\\\?\\UNC\\fs2\\home\\notes.txt", "Z:\\notes.txt"),
+        # Not under the folder a drive is linked to: judged as sent, so refused as before.
+        ("\\\\fs\\team\\sub\\..\\other\\x", "\\\\fs\\team\\sub\\..\\other\\x"),
+        ("\\\\fs\\team\\subx\\y", "\\\\fs\\team\\subx\\y"),
+        ("\\\\host.invalid\\share\\x", "\\\\host.invalid\\share\\x"),
+    ],
+)
+def test_a_path_under_a_mapped_drive_is_judged_in_that_drives_spelling(monkeypatch, raw, judged):
+    """The file browser and search hand a mapped drive's files back spelled as its share."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(cf, "_mapped_drives", lambda: dict(_LINKED), raising=False)
+    seen: list[str] = []
+    monkeypatch.setattr(hooks, "validate_file_path", lambda path, **kw: seen.append(path))
+
+    files._validate_dashboard_path(raw)
+
+    assert seen == [judged]
+
+
+def test_a_share_the_validator_admits_is_judged_as_sent(monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(cf, "_mapped_drives", lambda: dict(_LINKED), raising=False)
+    monkeypatch.setattr(files, "unc_probe_allowed", lambda raw: True)
+    seen: list[str] = []
+    monkeypatch.setattr(hooks, "validate_file_path", lambda path, **kw: seen.append(path))
+
+    files._validate_dashboard_path("\\\\fs\\team\\sub\\proj\\README.md")
+
+    assert seen == ["\\\\fs\\team\\sub\\proj\\README.md"]
 
 
 _ROUTES = (

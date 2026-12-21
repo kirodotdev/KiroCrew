@@ -38,7 +38,7 @@ out to a tool". It is whether the gateway must spawn a BACKEND CHILD PROCESS:
   `sandbox.wrap_argv` WITHOUT the `first_party_fixed_argv` carve-out, and Kiro
   Crew has no native Windows sandbox backend, so on native Windows that spawn
   needs the operator's `agent.sandbox_allow_unsandboxed_exec=true` (or
-  `agent.sandbox='off'`). `dev_fleet` ships with `windows` declared while in this
+  `agent.sandbox='off'`). `workflows` ships with `windows` declared while in this
   group, which is the precedent that this is a documented prerequisite rather
   than grounds for publishing "does not run here".
 
@@ -64,7 +64,6 @@ from kiro_crew.apps.manifest import PlatformConfig
 #: `agent.sandbox_allow_unsandboxed_exec` — see this module's docstring.
 _NEEDS_BACKEND_CHILD_PROCESS = frozenset(
     {
-        "dev_fleet",
         "workflows",
     }
 )

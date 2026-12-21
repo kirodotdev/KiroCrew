@@ -420,6 +420,8 @@ class TestSecretsAreMaskedInEveryMode:
         "whatsapp",
         "apps/aws-control/data",
         "transfer-staging",
+        "file-diff-cache",
+        "file-snapshots",
         # Kept beside it until no host still holds data under it.
         "aws-control-staging",
         "workspace/md-notebook/pat",
@@ -719,18 +721,70 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
         assert ".aws" in sandbox._STRICT_DIRS
 
     @pytest.mark.parametrize("mode", _MODES)
-    def test_the_macos_write_deny_does_not_reach_the_refreshable_dirs(self, mode: str) -> None:
-        """``.aws`` is masked but must stay WRITABLE where it is exposed.
+    def test_the_macos_write_deny_does_not_reach_the_refreshable_dirs(
+        self, mode: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``.aws`` is masked but must stay WRITABLE, renames included, in every spelling.
 
-        A tool refreshing a cached token rewrites it, so the crew-home write deny is
-        scoped to the crew leaves rather than applied to every hidden entry. Without this
-        the scoping is free to erode into a blanket rule.
+        A tool refreshing a cached token writes a temp file and renames it over the old
+        one, so neither the crew-home write deny nor the unlink deny that holds the other
+        credential trees at their paths reaches ``.aws``: not under ``$HOME``, not its
+        exposed ``config``, not under a pod's remapped home. ``.gnupg`` and ``.docker``
+        take the unlink deny and still no write deny. Without this the scoping is free to
+        erode into a blanket rule.
         """
+        pod_home = "/pods/x/os-home"
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        monkeypatch.setenv("KIROCREW_OS_HOME", pod_home)
+        profile = sandbox._build_seatbelt_profile(mode)
+        lines = profile.splitlines()
+
+        leaves = (".aws", ".gnupg", ".docker")
+        in_home = {leaf: os.path.join(_home(), leaf) for leaf in leaves}
+        in_pod = {leaf: os.path.normpath(os.path.join(pod_home, leaf)) for leaf in leaves}
+        for spelled in (in_home, in_pod):
+            assert not [line for line in lines if "file-write" in line and spelled[".aws"] in line]
+            for leaf in (".gnupg", ".docker"):
+                assert f'(deny file-write* (subpath "{spelled[leaf]}"))' not in profile
+                assert f'(deny file-write-unlink (subpath "{spelled[leaf]}"))' in profile
+
+    @pytest.mark.parametrize("mode", _MODES)
+    def test_the_macos_unlink_deny_names_only_the_tier_credential_dirs(
+        self, mode: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The unlink deny names the tier's credential trees and nothing else.
+
+        Those are the tier list's entries less the exempt ones, the crew-home leaves and
+        the desktop app's cookie jars (write-sealed like the vault), each named once under
+        ``$HOME`` and once under a pod's remapped home.
+        """
+        pod_home = "/pods/x/os-home"
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        monkeypatch.setenv("KIROCREW_OS_HOME", pod_home)
         profile = sandbox._build_seatbelt_profile(mode)
 
-        for leaf in (".aws", ".gnupg", ".docker"):
-            target = os.path.join(_home(), leaf)
-            assert f'(deny file-write* (subpath "{target}"))' not in profile
+        prefix = '(deny file-write-unlink (subpath "'
+        named = [line[len(prefix) : -3] for line in profile.splitlines() if line.startswith(prefix)]
+        assert named
+        # Shrink-only: a folder joins the exempt list only by editing this pin.
+        assert set(sandbox._UNLINK_EXEMPT_DIRS) <= {".aws"}
+        policy = sandbox._sandbox_policy()
+        tier = {
+            "standard": sandbox._STANDARD_DIRS,
+            "cc": policy.cc_dirs(),
+            "strict": policy.strict_dirs(),
+        }[mode]
+        held = [
+            d
+            for d in tier
+            if d not in sandbox._UNLINK_EXEMPT_DIRS
+            and not any(d == p or d.startswith(p + "/") for p in sandbox._CREW_HOME_PREFIXES)
+            and d not in sandbox._DESKTOP_COOKIE_DIRS
+        ]
+        assert held
+        expected = [os.path.join(_home(), rel) for rel in held]
+        expected += [os.path.normpath(os.path.join(pod_home, rel)) for rel in held]
+        assert sorted(named) == sorted(expected)
 
     def test_the_sso_cookie_store_is_masked_at_the_credential_tiers(self) -> None:
         """``.midway`` is a live bearer credential, the same class as ``.aws``."""

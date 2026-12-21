@@ -21,9 +21,11 @@ import * as facade from './chatSlice'
 import * as activity from './chat/activity'
 import * as automations from './chat/automations'
 import * as composerCards from './chat/composerCards'
+import * as crewApiItems from './chat/crewApiItems'
 import * as lifecycle from './chat/lifecycle'
 import * as mcpApps from './chat/mcpApps'
 import * as messages from './chat/messages'
+import * as bootChat from './chat/bootChat'
 import * as openCreatedSlot from './chat/openCreatedSlot'
 import * as paging from './chat/paging'
 import * as queue from './chat/queue'
@@ -103,7 +105,7 @@ describe('store/chat owners', () => {
 /** Reducers the facade wires inline next to the families: small UI flags and the live frame reducer. */
 const INLINE_REDUCERS = [
   'setPendingInput', 'stagePendingSend', 'stageToMainComposer', 'setAgentSwitchNotice', 'setVoicePlaying', 'setVoicePreparing', 'setVoicePaused', 'setVoiceAudio',
-  'requestSlotReveal', 'requestSlotFolderOpen', 'clearSlotReveal', 'requestFolderReveal', 'sseChatMessage', 'setCloseRefused',
+  'requestSlotReveal', 'requestSlotFolderOpen', 'clearSlotReveal', 'requestFolderReveal', 'sseChatMessage', 'setCloseRefused', 'clearCrewItemsOverlay',
 ]
 
 const FAMILIES: Record<string, Record<string, unknown>> = {
@@ -157,7 +159,8 @@ describe('reducer families', () => {
 
 /** owner module -> the names the facade re-exports from it. */
 const REEXPORTS: Array<[string, Record<string, unknown>, string[]]> = [
-  ['wire', wire, ['clampToolOutput', 'TOOL_OUTPUT_MAX_CHARS', 'normalizeQueueEntries', 'queueEntryAttachments', 'queueEntryBanner', 'queueEntryKnowledgeEnvelope', 'queueEntryPastes', 'queueEntryQuote']],
+  ['wire', wire, ['clampToolOutput', 'TOOL_OUTPUT_MAX_CHARS', 'fetchSlotDetail', 'normalizeQueueEntries', 'normalizeSlotDetail', 'queueEntryAttachments', 'queueEntryBanner', 'queueEntryKnowledgeEnvelope', 'queueEntryPastes', 'queueEntryQuote']],
+  ['crewApiItems', crewApiItems, ['CREW_ITEMS_GRACE_MS', 'crewItemsRows', 'drawFromItems', 'getCrewItemsPreviewGeneration']],
   ['queue', queue, ['hydrateQueuedBubbles']],
   ['transcript', transcript, ['deduplicateByMid', 'endsTrailingToolRun', 'floorForGen', 'hasUnidentifiedDurableRow', 'isDurableRow', 'raiseChunkSeq', 'snapshotChunkGen', 'snapshotChunkSeq', 'transcriptTsMs']],
   ['paging', paging, [
@@ -184,6 +187,7 @@ const REEXPORTS: Array<[string, Record<string, unknown>, string[]]> = [
   ['windowWalk', windowWalk, ['WINDOW_WALK_MAX_PAGES']],
   ['lifecycle', lifecycle, ['PENDING_OPEN_LEASE_MS', 'captureForkOrigin', 'clearHistorySessions', 'createSlot', 'deleteHistorySession', 'fetchHistory', 'forkMayOpen', 'forkSlot', 'listForkedSlot', 'promoteSlot', 'resumeFromHistory', 'resumeStillOpening']],
   ['openCreatedSlot', openCreatedSlot, ['openCreatedSlot']],
+  ['bootChat', bootChat, ['isBootChat', 'primeBootChat']],
   ['state', chatState, ['hasSavedActivityOpen']],
 ]
 

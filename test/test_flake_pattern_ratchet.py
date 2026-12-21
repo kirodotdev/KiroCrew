@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from flake_pattern_elapsed_floor import K26_CASES, K26_TRIGGERS, k26_tickless_elapsed_floor
 from flake_pattern_js_detectors import JS_DETECTORS
 from flake_pattern_k8 import K8_CASES, k8_duration_bound
 from flake_pattern_log_capture import K25_CASES, K25_TRIGGERS, k25_unscoped_log_capture
@@ -911,6 +912,7 @@ PY_TRIGGERS: dict[str, tuple[str, ...]] = {
     "K25-unscoped-log-capture": K25_TRIGGERS,
     "K21-shared-total-pin": K21_TRIGGERS,
     "K22-registry-pin": K22_TRIGGERS,
+    "K26-tickless-elapsed-floor": K26_TRIGGERS,
 }
 
 #: The classes whose detector also reads the source text.
@@ -938,6 +940,7 @@ PY_DETECTORS: dict[str, Callable[..., Iterable[ast.AST]]] = {
     "K25-unscoped-log-capture": k25_unscoped_log_capture,
     "K21-shared-total-pin": k21_shared_total_pin,
     "K22-registry-pin": k22_registry_pin,
+    "K26-tickless-elapsed-floor": k26_tickless_elapsed_floor,
 }
 
 
@@ -1401,6 +1404,7 @@ PY_CASES: dict[str, tuple[tuple[str, ...], str]] = {
     "K25-unscoped-log-capture": K25_CASES,
     "K21-shared-total-pin": K21_CASES,
     "K22-registry-pin": K22_CASES,
+    "K26-tickless-elapsed-floor": K26_CASES,
 }
 
 

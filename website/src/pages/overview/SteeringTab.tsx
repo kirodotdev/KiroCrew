@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Compass, Link2, RefreshCw } from 'lucide-react'
+import { Cloud, Compass, Link2, RefreshCw } from 'lucide-react'
 import { api } from '../../api/client'
 import { store } from '../../store'
 import { Card, Btn, SearchInput, EmptyState } from '../../components/ui'
@@ -32,6 +32,9 @@ import { useLatestMutationError } from '../../utils/latestMutationError'
 const SOURCE_LABEL_KEY: Record<string, string> = {
   user: 'pages.overview.steeringTab.global',
   workspace: 'pages.overview.steeringTab.workspace',
+  // Kiro cloud's documents take the Skills page's labels for the same sources.
+  'kiro-org': 'pages.overview.skillsTab.organization',
+  'kiro-cloud': 'pages.overview.skillsTab.your_account',
 }
 
 /**
@@ -151,12 +154,25 @@ function InclusionChip({ file, showDefault = false }: { file: SteeringFile; show
  *  `=== false` keeps a listing that predates the field readable. */
 const notShown = (file: SteeringFile | null | undefined) => file?.linked === true && file.readable === false
 
+/** An entry the server serves no body for: a not-shown link, or a document Kiro
+ *  cloud syncs, which is listed by name and declaration only. */
+const noBody = (file: SteeringFile | null | undefined) => file?.readable === false
+
+/** A document Kiro cloud syncs for the organization or the user's own account:
+ *  KAS loads it, and the server refuses every write to it. */
+const isCloud = (file: SteeringFile) => file.source === 'kiro-org' || file.source === 'kiro-cloud'
+
 /** Why a linked entry is read-only, as one sentence: the target to edit when
  *  the dashboard can read it, or that it is not shown when it cannot. */
 function linkedReason(file: SteeringFile): string {
   return notShown(file)
     ? i18nT('pages.overview.steeringTab.linked_not_shown')
     : i18nT('pages.overview.steeringTab.linked_read_only', { target: file.target })
+}
+
+/** Why a read-only entry is read-only, as one sentence. */
+function readOnlyReason(file: SteeringFile): string {
+  return isCloud(file) ? i18nT('pages.overview.steeringTab.cloud_read_only') : linkedReason(file)
 }
 
 /** Icon-only marker on a linked row.
@@ -235,6 +251,8 @@ function declarationErrorText(code: string | undefined): string | null {
       return i18nT('pages.overview.steeringTab.pattern_unrepresentable')
     case 'steering_field_too_long':
       return i18nT('pages.overview.steeringTab.declaration_too_long')
+    case 'steering_edit_changes_other_field':
+      return i18nT('pages.overview.steeringTab.declaration_changes_other_field')
     case 'steering_unknown_inclusion':
       return i18nT('pages.overview.steeringTab.inclusion_unknown_rejected')
     default:
@@ -464,7 +482,7 @@ export default function SteeringTab() {
     queryFn: () => api.steeringFile(selectedKey!, slotKey),
     // A not-shown link has no body the server will serve; asking would only
     // manufacture a 404.
-    enabled: !!selectedKey && !notShown(files.find(f => f.key === selectedKey)),
+    enabled: !!selectedKey && !noBody(files.find(f => f.key === selectedKey)),
   })
 
   const createFile = useMutation({
@@ -878,6 +896,11 @@ export default function SteeringTab() {
         />
       )}
 
+      {data?.cloud_truncated && (
+        <p className="mb-2 text-[12px] text-muted" data-testid="steering-cloud-truncated">
+          {i18nT('pages.overview.steeringTab.cloud_truncated')}
+        </p>
+      )}
       {isLoading ? (
         <div className={PANE_SHELL_CLASS}>
           <div className="w-[240px] shrink-0 space-y-1">{Array.from({ length: 5 }).map((_, i) => (
@@ -944,7 +967,7 @@ export default function SteeringTab() {
                         * title says why, naming the target file to edit instead. */}
                       <Btn
                         disabled={detail === undefined || selectedReadOnly}
-                        title={selectedReadOnly ? linkedReason(selected) : undefined}
+                        title={selectedReadOnly ? readOnlyReason(selected) : undefined}
                         onClick={() => { draftSeedRef.current = detail?.content ?? ''; setDraft(detail?.content ?? ''); setDraftProjectKey(projectKey); setDraftMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setDraftPattern(selected.file_match_pattern || ''); /* An unrecognised declaration resolves to `always`, so seeding either
    side from it is wrong, and the two failures are opposite. Seeding the
    BASE from it makes picking `always` a no-op, leaving the warning chip
@@ -957,7 +980,7 @@ export default function SteeringTab() {
                       <Btn
                         danger
                         disabled={selectedReadOnly}
-                        title={selectedReadOnly ? linkedReason(selected) : undefined}
+                        title={selectedReadOnly ? readOnlyReason(selected) : undefined}
                         onClick={async () => {
                           if (selectedReadOnly || deleteFile.isPending) return
                           const { key, rel } = selected
@@ -982,8 +1005,10 @@ export default function SteeringTab() {
                        resolved target is actually rendered. */
                     <div className="mb-3 rounded-md border border-border bg-bg-elevated p-3">
                       <p className="text-[12px] leading-relaxed text-muted">
-                        <Link2 className="lucide-inline" aria-hidden />{' '}
-                        {linkedReason(selected)}
+                        {isCloud(selected)
+                          ? <Cloud className="lucide-inline" aria-hidden />
+                          : <Link2 className="lucide-inline" aria-hidden />}{' '}
+                        {readOnlyReason(selected)}
                       </p>
                     </div>
                   )}
@@ -1019,7 +1044,7 @@ export default function SteeringTab() {
                   <div className="flex-1 min-h-0">
                     {editing
                       ? <textarea className={EDITOR_CLASS} aria-label={i18nT('pages.overview.steeringTab.edit_2', { path: selected.rel })} value={draft} onChange={e => setDraft(e.target.value)} />
-                      : notShown(selected)
+                      : noBody(selected)
                         ? null
                         // A refused read (413 too large, 404 gone) is said, not
                         // left as an endless "Loading…". View mode only, so

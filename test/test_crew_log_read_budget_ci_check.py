@@ -108,7 +108,7 @@ def test_the_check_is_on_exactly_when_the_switch_is(request):
         ("cli.py", False),
         ("heapq.py", False),
         ("crew_log/read.py", False),
-        ("apps/builtins/dev_fleet/fleet_state.py", False),
+        ("apps/builtins/workflows/server.py", False),
     ],
 )
 def test_a_site_path_is_a_test_read_only_when_it_names_test_code(path, is_test):

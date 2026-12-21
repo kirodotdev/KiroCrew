@@ -86,10 +86,26 @@ def _open_owner_only(handler: logging.FileHandler):  # type: ignore[no-untyped-d
     log carries prompts, tool calls and paths, so it follows the data home's
     owner-only policy. Only the creation mode changes; an existing file keeps its
     mode (the startup sweep tightens one an older version created).
+
+    On Windows an append opens through :func:`open_append_only` first, because
+    several processes append to ``gateway.log`` at once and the C runtime's own
+    append can write one record over another.
     """
     # The stdlib's own handle on ``open`` (it survives interpreter teardown),
     # read through getattr because typeshed does not declare it.
     open_func = getattr(handler, "_builtin_open", open)
+    if "a" in handler.mode:
+        from kiro_crew.owner_only_files import open_append_only
+
+        stream = open_append_only(
+            handler.baseFilename,
+            handler.mode,
+            open_func=open_func,
+            encoding=handler.encoding,
+            errors=handler.errors,
+        )
+        if stream is not None:
+            return stream
     return open_func(
         handler.baseFilename,
         handler.mode,

@@ -16,13 +16,12 @@ import functools
 import logging
 import os
 import subprocess
-import sys
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import _process_group_supervisor, platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat, supervised_tree
 from kiro_crew.executors import kiro_spawn_executor
 from kiro_crew.sandbox import (
     SandboxUnavailableError,
@@ -78,7 +77,11 @@ async def spawn_supervised_oneshot(argv: list[str], **kwargs: Any) -> asyncio.su
     ``--reap-survivors`` mode, in its own session: the supervisor stays the
     group leader for the whole call and then ends what the command left in the
     group. Pass the already sandbox- and cgroup-wrapped *argv*; the supervisor
-    goes outermost. Keyword arguments go to ``create_subprocess_limited``.
+    goes outermost. Keyword arguments go to ``create_subprocess_limited``. Its
+    interpreter is ``supervised_tree.supervisor_interpreter()``, on Linux the program
+    the gateway runs: in a virtual environment ``sys.executable`` is its
+    ``bin/python``, which the sandbox leaves writable. ``-S`` keeps the ``.pth`` files
+    of that program's site folders out of it, as ``supervised_tree.supervisor_argv`` does.
 
     The supervisor execs its target without a PATH lookup, so a wrapper that is
     not already absolute is resolved to a trusted system binary first, off the
@@ -105,8 +108,9 @@ async def spawn_supervised_oneshot(argv: list[str], **kwargs: Any) -> asyncio.su
         if target:
             supervised = True
             argv = [
-                sys.executable,
+                supervised_tree.supervisor_interpreter(),
                 "-I",
+                "-S",
                 "-c",
                 _PROCESS_GROUP_SUPERVISOR_CODE,
                 "--reap-survivors",
@@ -569,7 +573,10 @@ async def _run_process(
             # process. Putting it inside the Linux namespace launcher makes the
             # two parent wait loops depend on each other; loading it from a
             # mutable package path would also let a same-UID agent replace code
-            # immediately before an owner-triggered install.
+            # immediately before an owner-triggered install. For the same reason
+            # its interpreter is the program the gateway runs, not the path it was
+            # started from (``supervised_tree.supervisor_interpreter``), and ``-S``
+            # runs no ``.pth`` file of its site folders.
             #
             # It also carries the resource limits (``--rlimits=``) rather than a
             # ``preexec_fn``. See resource_limit_supervisor_argv: a
@@ -579,8 +586,9 @@ async def _run_process(
             # applies the same setrlimits after exec, single-threaded, and the
             # exec'd child inherits them.
             spawn_argv = [
-                sys.executable,
+                supervised_tree.supervisor_interpreter(),
                 "-I",
+                "-S",
                 "-c",
                 _PROCESS_GROUP_SUPERVISOR_CODE,
                 *resource_limit_supervisor_argv(),

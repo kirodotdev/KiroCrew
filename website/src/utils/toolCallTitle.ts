@@ -77,6 +77,7 @@
 import { i18nT } from '../i18n/t'
 
 import { classifyShellCommand, hostOf } from './shellCommandParse'
+import { sliceCodePoints } from './codePoints'
 import { decodePathForDisplay } from './pathBasename'
 import type { ToolAction } from './toolAction'
 import declaredMcpToolTitles from '../../../src/kiro_crew/data/mcp_tool_titles.json'
@@ -372,7 +373,7 @@ function oneLine(s: string, max: number): string {
   const flat = s.replace(/\s+/g, ' ').trim()
   if (flat.length <= max) return flat
   const cut = flat.lastIndexOf(' ', max)
-  return (cut >= Math.floor(max / 2) ? flat.slice(0, cut) : flat.slice(0, max)).trimEnd() + '…'
+  return (cut >= Math.floor(max / 2) ? flat.slice(0, cut) : sliceCodePoints(flat, 0, max)).trimEnd() + '…'
 }
 
 /**
@@ -626,7 +627,7 @@ export function formatRawCommand(cmd: string): string {
   const multi = lines.length > 1
   if (first.length <= MAX_RAW_TITLE_CHARS) return multi ? first + ' …' : first
   const cut = first.lastIndexOf(' ', MAX_RAW_TITLE_CHARS)
-  return (cut >= 40 ? first.slice(0, cut) : first.slice(0, MAX_RAW_TITLE_CHARS)).trimEnd() + '…'
+  return (cut >= 40 ? first.slice(0, cut) : sliceCodePoints(first, 0, MAX_RAW_TITLE_CHARS)).trimEnd() + '…'
 }
 
 /**

@@ -55,10 +55,9 @@ class TestServerAppliers:
         """The workflow ceiling and the channel caps are bound by their OWNERS'
         constructors (``live.bind``), so the dashboard registers nothing for them."""
         subs = self._register(SimpleNamespace(workflow_service=None, channel_manager=None))
-        # `dashboard.channels_enabled` is the Channels page's sidebar switch, a plain
-        # dashboard setting whose applier only pushes a refresh frame; no owner binds it.
-        owner_bound = [n for n in subs if n != "dashboard.channels_enabled"]
-        assert not any("workflow_run_timeout" in n or "channel" in n for n in owner_bound)
+        # `dashboard.channels_enabled` rides `dashboard.sidebar_switches`, an applier that
+        # only pushes a refresh frame; no owner binds it, and no name below says "channel".
+        assert not any("workflow_run_timeout" in n or "channel" in n for n in subs)
 
     @pytest.mark.asyncio
     async def test_browser_settings_written_outside_the_dashboard_push_a_refresh(self) -> None:
@@ -140,10 +139,10 @@ class TestServerAppliers:
         subs = self._register(state)
         w = live.watch()
         w.prime(KiroCrewConfig.load())
-        assert KiroCrewConfig.load().overnight_update is True
+        assert KiroCrewConfig.load().overnight_update is False
         _write(
             cfg_file,
-            {"agent": {"model": "model-a", "log_level": "INFO"}, "overnight_update": False},
+            {"agent": {"model": "model-a", "log_level": "INFO"}, "overnight_update": True},
         )
         change = await w.refresh_now()
         assert change is not None and change.changed == frozenset({"overnight_update"})
@@ -190,6 +189,37 @@ class TestServerAppliers:
         cfg = KiroCrewConfig()
         sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"overnight_update"})))
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
+
+    @pytest.mark.asyncio
+    async def test_a_workspace_made_outside_this_dashboard_pushes_a_refresh(
+        self, cfg_file: Path
+    ) -> None:
+        """A workspace created in another dashboard or window, or with `kirocrew
+        workspace create`, is offered in every open Bot's Workspace list. Those lists
+        read a query that never goes stale on its own, so without this frame an open
+        dashboard kept offering the workspaces it first read."""
+        state = SimpleNamespace(
+            workflow_service=None,
+            channel_manager=None,
+            push_refresh=MagicMock(),
+            # The watcher's tear reporter clears the config-syntax bell after a clean parse.
+            dismiss_notification=AsyncMock(return_value=(False, True)),
+        )
+        subs = self._register(state)
+        w = live.watch()
+        w.prime(KiroCrewConfig.load())
+        assert "myproj" not in KiroCrewConfig.load().workspaces
+        _write(
+            cfg_file,
+            {
+                "agent": {"model": "model-a", "log_level": "INFO"},
+                "workspaces": {"default": {"dir": "workspace"}, "myproj": {"dir": "myproj"}},
+            },
+        )
+        change = await w.refresh_now()
+        assert change is not None and "myproj" in change.new.workspaces
+        assert [c.args for c in state.push_refresh.call_args_list] == [("config",)]
+        assert subs["workspaces"].prefixes == ("workspaces", "default_workspace")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -659,22 +689,32 @@ class TestServerAppliers:
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({key})))
         state.push_refresh.assert_called_once_with("config")
 
-    def test_a_channels_switch_change_tells_every_dashboard_to_refresh(self) -> None:
-        """`kirocrew app enable channels` reaches open dashboards.
+    @pytest.mark.parametrize(
+        "key",
+        ["dashboard.channels_enabled", "dashboard.schedule_enabled", "dashboard.bots_enabled"],
+    )
+    def test_a_sidebar_switch_change_tells_every_dashboard_to_refresh(self, key: str) -> None:
+        """`kirocrew app enable channels` or a `config set` of a sidebar switch reaches
+        open dashboards.
 
-        Channels' sidebar row and Settings row read a config query that never goes
-        stale on its own, so only a refresh frame makes them re-read the switch.
+        The Channels, Schedule and Bots sidebar rows read a config query that never goes
+        stale on its own, so only a refresh frame makes them re-read the switch. An
+        unrelated dashboard write pushes nothing.
         """
         state = SimpleNamespace(
             workflow_service=None, channel_manager=None, push_refresh=MagicMock()
         )
-        sub = self._register(state)["dashboard.channels_enabled"]
-        assert sub.prefixes == ("dashboard.channels_enabled",)
+        sub = self._register(state)["dashboard.sidebar_switches"]
+        assert sub.prefixes == (
+            "dashboard.channels_enabled",
+            "dashboard.schedule_enabled",
+            "dashboard.bots_enabled",
+        )
         apply = sub.callback()
         cfg = KiroCrewConfig()
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
         state.push_refresh.assert_not_called()
-        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.channels_enabled"})))
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({key})))
         state.push_refresh.assert_called_once_with("config")
 
     def test_a_language_change_tells_every_dashboard_to_refresh(self) -> None:
@@ -695,31 +735,6 @@ class TestServerAppliers:
         state.push_refresh.assert_not_called()
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.language"})))
         state.push_refresh.assert_called_once_with("config")
-
-    @pytest.mark.asyncio
-    async def test_a_failed_stale_wake_job_sync_reaches_the_watcher(self) -> None:
-        """The stale-wake applier lets a cron store failure raise, so ConfigWatch
-        records it as stale and retries, instead of reading a swallowed error as
-        applied."""
-
-        class _BrokenCrons:
-            async def list_jobs_async(self, include_disabled: bool = False) -> list[Any]:
-                raise OSError("cron store is read-only")
-
-        state = SimpleNamespace(workflow_service=None, channel_manager=None, crons=_BrokenCrons())
-        apply = self._register(state)["dashboard.stale_wake"].callback()
-        cfg = KiroCrewConfig()
-        with (
-            patch("kiro_crew.dashboard.stale_wake.enabled", lambda: True),
-            pytest.raises(OSError, match="cron store is read-only"),
-        ):
-            await apply(
-                ConfigChange(
-                    old=cfg,
-                    new=cfg,
-                    changed=frozenset({"dashboard.feature_previews.dashboard_stale_wake"}),
-                )
-            )
 
     def test_an_app_mute_change_tells_every_dashboard_to_refresh(self) -> None:
         """An app muted from one dashboard is muted in the other open ones too.

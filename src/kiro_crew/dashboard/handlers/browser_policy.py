@@ -3,8 +3,9 @@
 One shape for all of them: ``403 {"error": DENIED_TEXT, "code": "policy_denied"}``,
 which the ``browser`` tool and the dashboard both read by its code. A deny also stops
 a browser that is still running (``browser_harness.governance.stop_running_harness``).
-The decision itself, its fail-closed degrade and which surface it reads are
-``browser_harness/governance.py``'s.
+The op route's refusal for an agent's own ``task`` profile has the same shape but
+stops nothing (``browser_ops.run_browser_op``). The decision itself, its fail-closed
+degrade and which surface it reads are ``browser_harness/governance.py``'s.
 
 Routes left ungated on purpose, because each only ends something: ``live/close``
 (fold the card), ``input/release`` (hand back), ``browser/disconnect`` (stop the

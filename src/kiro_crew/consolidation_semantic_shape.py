@@ -8,6 +8,11 @@ answers every item of its pass with ``value_json`` and no ``value``, and both wr
 paths then skip each one as an item with no value, so the whole pass stores none of
 its facts. The memory copy path already reads ``value_json`` the same way
 (``vector_memory_member``).
+
+A ``lesson.*`` row is the one the table does not show as JSON text: its
+``value_json`` holds the rule's prose (``_semantic_snapshot``'s ``_prompt_value``),
+so a ``lesson.*`` item that copies that shape carries the prose itself, which is
+read as its value as it stands.
 """
 
 from __future__ import annotations
@@ -26,7 +31,14 @@ def value_from_value_json(result: dict, logger: logging.Logger) -> dict:
     item is left as it is, for the writers' own rules to decide (a missing or null
     value is skipped, an empty one refused): an item that also has a ``value``,
     which wins, and one whose ``value_json`` is not a string, cannot be decoded as
-    JSON or decodes to null.
+    JSON or decodes to null. The one exception is a ``lesson.*`` item whose text
+    cannot be decoded: the table shows a lesson row's ``value_json`` as its rule's
+    prose, not as JSON text, so that text is the rule the table shows and is read
+    as the value unchanged, for the lesson reroute to judge as a rule. Text that
+    is blank, that opens like JSON (``{``, ``[`` or ``"``: a broken JSON value,
+    not prose), or that carries the `` — NOT: `` separator the table puts between
+    a rule and its negative (which part of it is the rule is not known here) is
+    left as it is.
 
     Runs once on the shared result before it branches to either write path, so the
     V1 writer and the member store's ``apply_consolidation`` read the same items.
@@ -43,9 +55,11 @@ def value_from_value_json(result: dict, logger: logging.Logger) -> dict:
         if isinstance(text, str) and item.get("value") is None and not item.get("delete"):
             try:
                 value = json.loads(text)
-            except (ValueError, RecursionError):
-                # RecursionError: nesting too deep to decode, which skips this item only.
+            except RecursionError:
+                # Nesting too deep to decode, which skips this item only.
                 value = None
+            except ValueError:
+                value = _lesson_prose(item.get("key"), text)
             if value is not None:
                 item = {name: field for name, field in item.items() if name != "value_json"}
                 item["value"] = value
@@ -58,3 +72,14 @@ def value_from_value_json(result: dict, logger: logging.Logger) -> dict:
         recovered,
     )
     return {**result, "semantic": read}
+
+
+def _lesson_prose(key: object, text: str) -> str | None:
+    """*text* when it is the rule prose the table shows for a ``lesson.*`` row, else None."""
+    if not (isinstance(key, str) and key.startswith("lesson.")):
+        return None
+    if not text.strip() or text.lstrip()[0] in '{["':
+        return None
+    from kiro_crew.vector_memory_runtime.lessons import _LESSON_NEGATIVE_SEP
+
+    return None if _LESSON_NEGATIVE_SEP in text else text

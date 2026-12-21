@@ -26,10 +26,10 @@ are plain functions the turn body calls.
 
 The manager fields this module reads (it writes none): ``_agents``, ``_await_late_start``,
 ``_create_shared_session``, ``_ctx_builder``, ``_ensure_dedicated_start_priced``,
-``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_global_approval_mode``,
-``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``, ``_parent_steering_dirs``,
-``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_write_state_off_loop``,
-``hook_store``.
+``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_get_parent_runtime``,
+``_global_approval_mode``, ``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``,
+``_parent_steering_dirs``, ``_provider_label_of``, ``_sessions``, ``_sharing_plan``,
+``_shutting_down``, ``_write_state_off_loop``, ``hook_store``.
 """
 
 from __future__ import annotations
@@ -111,17 +111,35 @@ def _approval_lineage(
     return None if inherited is None else (*inherited, own)
 
 
+def yolo_session_of(lineage: tuple[tuple[str, int], ...] | None, fallback: str) -> str:
+    """The session whose own YOLO keeps a stored ``"auto"`` resting on *lineage* alive
+    while the policy denies ``trust``: the lineage's root, the chat the chain of runs
+    hangs off. A chat's YOLO reaches every run under it, so a sub-agent of a sub-agent
+    answers to that chat, not to its immediate parent (which holds no grant). ``""``
+    when the root is itself a sub-agent: no chat to read, so no per-chat YOLO keeps it.
+    *fallback* with no lineage (a grant of the spawn's or the operator's own)."""
+    if not lineage:
+        return fallback
+    root = lineage[0][0]
+    return "" if root.startswith("subagent:") else root
+
+
 def parent_trust_revoked(
     sessions: Any, lineage: tuple[tuple[str, int], ...] | None
 ) -> Callable[[], bool] | None:
     """For ``ParentPolicyAuto``: true while a key of *lineage* has a revocation outstanding
-    that it did not have when the run started. An ``"auto"`` write clears it; an eviction
-    is none."""
+    that it did not have when the run started, or refuses its stored ``"auto"`` now
+    (``chat_yolo.refuses_auto``): a continued run rests on every chat of its lineage, not
+    only the root. An ``"auto"`` write clears a revocation; an eviction is none."""
     if not lineage:
         return None
+    from kiro_crew.dashboard import chat_yolo
 
     def _revoked() -> bool:
-        return any(sessions.approval_revocation(key) not in (0, seen) for key, seen in lineage)
+        return any(
+            sessions.approval_revocation(key) not in (0, seen) or chat_yolo.refuses_auto(key)
+            for key, seen in lineage
+        )
 
     return _revoked
 
@@ -130,11 +148,35 @@ def approval_policy_of(manager: Any, key: str) -> str:
     """The approval policy *key* passes to its spawns and their tool calls: the stored
     one, else, for a live sub-agent on its parent's shared runtime (no session in the
     store), ``"auto"`` while that run's lineage starts at a session that is not a
-    sub-agent and is not revoked since. A grant of a sub-agent's own is not passed on."""
-    policy = manager._sessions.get_approval_policy(key)
-    if policy or not key.startswith("subagent:"):
-        return policy
+    sub-agent and is not revoked since. A grant of a sub-agent's own is not passed on.
+    A sub-agent's stored ``"auto"`` is refused while any chat of its lineage refuses
+    its own, and kept by the root's per-chat YOLO (:func:`yolo_session_of`)."""
+    if not key.startswith("subagent:"):
+        return manager._sessions.get_approval_policy(key)
     run = _run_on(manager, key)
+    lineage = getattr(run, "_approval_lineage", None)
+    yolo_session = yolo_session_of(lineage, "")
+    from kiro_crew.dashboard import chat_yolo
+
+    # Each chat's refusal vetoes the shared-runtime fallback below too, which reads
+    # no stored policy and so never reaches the getter's own veto.
+    if any(chat_yolo.refuses_auto(chat) for chat, _ in lineage or ()):
+        return ""
+    # The keyword only when there is a root chat to name: a store without it
+    # answers the plain read.
+    policy = (
+        manager._sessions.get_approval_policy(key, yolo_session=yolo_session)
+        if yolo_session
+        else manager._sessions.get_approval_policy(key)
+    )
+    if policy == "auto" and yolo_session:
+        # A stored "auto" inherited from a root chat must not outlive that chat's
+        # re-derive: the root's write away from "auto" stamps a revocation.
+        stamped = parent_trust_revoked(manager._sessions, getattr(run, "_approval_lineage", None))
+        if stamped is not None and stamped():
+            return ""
+    if policy:
+        return policy
     if run is None or run.done or run._session_sharing is not True:
         return ""
     lineage = run._approval_lineage
@@ -142,6 +184,20 @@ def approval_policy_of(manager: Any, key: str) -> str:
         return ""
     revoked = parent_trust_revoked(manager._sessions, lineage)
     return "auto" if revoked is not None and not revoked() else ""
+
+
+def parent_auto_starts_spawn(manager: Any, parent_key: str, root_key: str = "") -> bool:
+    """Whether *parent_key*'s ``"auto"`` starts a spawn asked for now with no prompt.
+
+    Its policy is ``"auto"`` (:func:`approval_policy_of`), and not an ``"auto"`` that
+    rests on the chat's own YOLO alone for a spawn a turn that does not follow the
+    chat's mode asked for (``child_deny_override.spawn_not_reached_by_chat_yolo``).
+    """
+    if not parent_key or approval_policy_of(manager, parent_key) != "auto":
+        return False
+    from kiro_crew.dashboard.child_deny_override import spawn_not_reached_by_chat_yolo
+
+    return not spawn_not_reached_by_chat_yolo(root_key or parent_key)
 
 
 async def restore_memory_mode(info: SubagentInfo) -> None:
@@ -312,20 +368,51 @@ async def start_kwargs(
     #
     # The one sharing decision (``_sharing_plan``), which admission also read
     # to price this start: template execution, not ``keep``, the eligibility
-    # predicate, no reasoning-effort pin, and a model only where the parent's
-    # runtime takes one per session.
+    # predicate, no reasoning-effort pin the run's own process would apply, and
+    # a model only where the parent's runtime takes one per session.
     #
     # An UNPINNED start may take a model from ``model.route``'s derived tiers
     # (``decisions.model_route_derive``, off by default). Decided before the
     # sharing plan, which reads the routed model as a pin.
-    await _facade()._route_unpinned_start(info, kind, self._manager._sessions)
-    plan = self._manager._sharing_plan(
-        info, child_aws_profile=await self._resolve_child_aws_profile(info)
+    _sa = _facade()
+    await _sa._route_unpinned_start(info, kind, self._manager._sessions)
+    from kiro_crew.config import load_memo
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = await asyncio.to_thread(
+        load_memo.memoized, "context.config", KiroCrewConfig.load, lambda c: c
     )
+    # A crewmate worker can start on a different backend from the gateway even
+    # when the call named none. Resolve the admitted execution's backend off the
+    # loop before a kind model is scoped or allowed to displace a role pin.
+    from kiro_crew.mate_worker import subagent_start_backend
+
+    try:
+        start_backend = await asyncio.to_thread(
+            subagent_start_backend, cfg, info.execution_context, info.backend
+        )
+    except Exception:
+        start_backend = None
+    child_aws_profile = await self._resolve_child_aws_profile(info)
+    plan = self._manager._sharing_plan(
+        info, cfg=cfg, child_aws_profile=child_aws_profile, start_backend=start_backend
+    )
+    # The drop verdict reads agent files, so off the loop, and only when the
+    # effort is what keeps the run off the shared arm.
+    if plan.reason == _sa._EFFORT_PIN_REASON and await asyncio.to_thread(
+        _sa._dedicated_start_drops_effort, info, plan, start_backend
+    ):
+        plan = self._manager._sharing_plan(
+            info,
+            cfg=cfg,
+            child_aws_profile=child_aws_profile,
+            start_backend=start_backend,
+            effort_dropped=True,
+        )
     eff_model = plan.eff_model
-    # Record the EFFECTIVE pin (per-spawn OR the role_models['subagent']
-    # config pin, via ``_subagent_default_model()``) as the requested side of
-    # the downgrade comparison — keying off the bare per-spawn ``model`` would
+    # Record the EFFECTIVE pin (per-spawn, else the role pin for the kind of work
+    # the spawn names, else the role_models['subagent'] pin) as the requested side
+    # of the downgrade comparison — keying off the bare per-spawn ``model`` would
     # miss a config-pinned run served a different model.
     # For completely unpinned spawns (no per-spawn pin, no role pin) ``eff_model``
     # is ``""``; fall back to the literal ``"auto"`` sentinel so the frontend
@@ -333,9 +420,9 @@ async def start_kwargs(
     info.requested_model = eff_model or "auto"
     if eff_model:
         extra_kwargs["model"] = eff_model
-    # Sub-agent reasoning effort (per-call override -> role_efforts['subagent']
-    # -> chat default). Passed as an override so it wins over the factory's
-    # agent-derived default; "" leaves it to that default.
+    # Sub-agent reasoning effort (per-call override -> the kind's role effort ->
+    # role_efforts['subagent'] -> chat default). Passed as an override so it wins
+    # over the factory's agent-derived default; "" leaves it to that default.
     eff_effort = plan.eff_effort
     if eff_effort:
         extra_kwargs["reasoning_effort_override"] = eff_effort
@@ -424,6 +511,77 @@ def _timed_out_start_sample(exc: BaseException) -> int:
     return 0
 
 
+def _is_start_request_timeout(exc: BaseException) -> bool:
+    """Whether *exc* is a control-plane timeout a new start may clear, such as ``set_mode``'s.
+
+    The dashboard chat's predicate (``_on_request_timeout``): a transient
+    ``AcpRequestTimeout`` that is not a ``session/new`` or ``session/load`` stall
+    (``session_start_failed``, the adaptive controller's congestion signal) and not
+    a missed MCP-readiness deadline. ``AcpRuntimeOverloaded`` is not transient.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout
+
+    return (
+        isinstance(exc, AcpRequestTimeout)
+        and _facade().acp_error_is_transient(exc)
+        and getattr(exc, "session_start_failed", False) is not True
+        and getattr(exc, "mcp_readiness_timeout", False) is not True
+    )
+
+
+def _claim_with_one_retry(
+    self: RunEventCoordinator, info: SubagentInfo, claim: Callable[[], Any]
+) -> Callable[[], Any]:
+    """*claim*, run once more when a control-plane timeout ended its process's start.
+
+    A dedicated claim runs the whole ACP start: spawn, ``session/new`` and the
+    agent's ``session/set_mode``. A timeout there means no prompt was sent. The
+    failed claim dispatches a kill of its process before it raises, and the retry
+    waits ``transient_retry_delay(1)`` before it starts the replacement. The
+    caller passes the returned claim both as the first claim and as the re-claim
+    ``reproject_claimed_session`` makes for a stale session, so the run gets one
+    retry across both. A timeout after that retry ends the run with an error that
+    says the start was retried.
+    """
+    retried = False
+
+    async def claim_or_retry() -> Any:
+        nonlocal retried
+        try:
+            return await claim()
+        except Exception as exc:
+            if not _is_start_request_timeout(exc):
+                raise
+            if retried:
+                raise RuntimeError(
+                    f"start_timeout: the session start timed out again after one retry: {exc}"
+                ) from exc
+            if (
+                info.user_stopped
+                or info.reaped
+                or info._reap_started
+                or info.done
+                or self._manager._shutting_down
+            ):
+                raise
+            first = exc
+        retried = True
+        _sa = _facade()
+        delay = _sa.transient_retry_delay(1)
+        _sa.logger.warning(
+            "Subagent %s: its session start timed out before any prompt; "
+            "starting it once more in %.1fs: %s",
+            info.id,
+            delay,
+            first,
+        )
+        await self._manager._fire_event("subagent_retrying", info, {"attempt": 1, "max": 1})
+        await asyncio.sleep(delay)
+        return await claim_or_retry()
+
+    return claim_or_retry
+
+
 async def _start_session(
     self: RunEventCoordinator,
     info: SubagentInfo,
@@ -448,6 +606,8 @@ async def _start_session(
 
         host = guards.planned_host_backend(self, info)
         await guards.check_start(self, info, session_key, agent, host)
+        # The parent's process this start is planned on; re-checked once the session is back.
+        planned_own = self._manager._get_parent_runtime(info.parent_session_key)
         try:
             client = await self._manager._create_shared_session(info, session_key, agent)
         except _StartTimeout as exc:
@@ -513,12 +673,9 @@ async def _start_session(
                 )
 
             # Same claim-time re-check as the dedicated arm below.
+            fallback_claim = _claim_with_one_retry(self, info, _fallback_claim)
             client, is_new, _resumed = await _sa.reproject_claimed_session(
-                self._manager._sessions,
-                session_key,
-                agent,
-                await _fallback_claim(),
-                _fallback_claim,
+                self._manager._sessions, session_key, agent, await fallback_claim(), fallback_claim
             )
             is_cc = self._manager._is_cc_provider(client)
         else:
@@ -526,6 +683,16 @@ async def _start_session(
             _resumed = False
             is_cc = False
         if use_session_sharing:
+            # The parent can be marked to restart on the current sign-in while this start
+            # waits, and its next turn then replaces it: a session opened on the planned
+            # process is ended and opened again while the parent is marked or moved off it.
+            retiring = getattr(self._manager._sessions, "is_retiring", None)
+            if planned_own is not None and getattr(client, "_runtime", None) is planned_own:
+                if (
+                    callable(retiring) and retiring(info.parent_session_key) is True
+                ) or self._manager._get_parent_runtime(info.parent_session_key) is not planned_own:
+                    await client.shutdown()
+                    client = await self._manager._create_shared_session(info, session_key, agent)
             # A shared session's batch is built during its session/new; a
             # PreToolUse hook added meanwhile is not in it, and nothing else
             # re-checks a session this run owns outright. Replaced if stale.
@@ -534,6 +701,16 @@ async def _start_session(
                 agent,
                 lambda: self._manager._create_shared_session(info, session_key, agent),
             )
+            # A shared plan carries an effort only when the run's own process would
+            # drop it; the factory that logs such a drop never ran for this session.
+            if extra_kwargs.get("reasoning_effort_override"):
+                _sa.logger.warning(
+                    "reasoning effort '%s' will not be applied (session %s) — the model "
+                    "or harness the sub-agent resolves to takes no effort level, so it "
+                    "runs on its parent's runtime",
+                    extra_kwargs["reasoning_effort_override"],
+                    session_key,
+                )
     else:
         # The dedicated process's ``session/new`` runs under the same
         # ``SessionStartGate`` as a shared session's; hand it the same
@@ -570,8 +747,9 @@ async def _start_session(
 
         # Decided again under the lease: the pre-claim reset is declined for a
         # session another turn holds, and this claim may have waited for it.
+        claim = _claim_with_one_retry(self, info, _claim)
         client, is_new, _resumed = await _sa.reproject_claimed_session(
-            self._manager._sessions, session_key, agent, await _claim(), _claim
+            self._manager._sessions, session_key, agent, await claim(), claim
         )
         is_cc = self._manager._is_cc_provider(client)
     if is_new:
@@ -803,10 +981,11 @@ async def persist_spawn_records(
                 requested_model=info.requested_model,
                 resolved_model=info.resolved_model,
                 # What a continuation after a restart keeps: the caller's own
-                # pin, not ``requested_model`` (which also holds a role pin or
-                # a routed tier), and the effort.
+                # pin, not ``requested_model`` (which also holds a kind pin,
+                # role pin or routed tier), and the effort.
                 pinned_model=info.model,
                 reasoning_effort=info.reasoning_effort,
+                **({"task_kind": info.task_kind} if info.task_kind else {}),
             )
             if _wrote:
                 break

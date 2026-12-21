@@ -220,6 +220,7 @@ class SessionLifecycleOwner(Protocol):
 
     _cfg: Any
     _provider_factory: ProviderFactory | None
+    _factory_cfg: Any
     _sessions: MutableMapping[str, _SessionEntry]
     _lock: asyncio.Lock
     _closing: bool
@@ -237,6 +238,7 @@ class SessionLifecycleOwner(Protocol):
     _pool_health_task: asyncio.Task[Any] | None
 
     _compact_cooldown_until: MutableMapping[str, float]
+    _compact_timeout_backoff: MutableMapping[str, Any]
     _compact_pending_verdict: MutableMapping[str, float]
     _cleanup_task: asyncio.Task[Any] | None
     _background_tasks: set[asyncio.Task[Any]]
@@ -770,6 +772,7 @@ class SessionLifecycleService:
     drain_active_turns = _fleet.drain_active_turns
     close_all = _fleet.close_all
     drain_all_providers = _fleet.drain_all_providers
+    reset_after_turns = _fleet.reset_after_turns
 
 
 __all__ = [

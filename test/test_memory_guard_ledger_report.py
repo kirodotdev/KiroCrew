@@ -72,6 +72,20 @@ def test_a_done_or_reasoned_report_is_left_alone(status: str, reason: Any) -> No
     assert len(wl.read_events(CONDUCTOR, item_id)) == events_before
 
 
+def test_a_done_ruled_fail_gets_the_question() -> None:
+    # The conductor handed that work back, so the stopped tree is the worker's retry.
+    item_id = _bound_item_with_pointers()
+    wl.apply_worker_report(CONDUCTOR, item_id, status="done", summary="theirs", pr=123)
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict="fail", fails=1)
+    out = wl.apply_guard_report(CONDUCTOR, item_id, summary=SUMMARY)
+    after = wl.read_work_item(CONDUCTOR, item_id)
+    assert out is not None and out["event"].kind == "report"
+    assert (after.status, after.reason, after.summary) == ("question", None, SUMMARY)
+    assert (after.verdict, after.fails) == ("fail", 1)
+    reports = [e for e in wl.read_events(CONDUCTOR, item_id) if e.kind == "report"]
+    assert [e.status for e in reports] == ["blocked", "done", "question"]
+
+
 def test_a_closed_item_is_refused() -> None:
     item_id = _bound_item_with_pointers()
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")

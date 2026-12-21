@@ -89,6 +89,7 @@ from kiro_crew.discord.client import (
     DISCORD_MAX_FILES_PER_MESSAGE,
     DISCORD_MAX_TEXT,
     DISCORD_MAX_TOTAL_UPLOAD_BYTES,
+    DISCORD_TRANSIENT,
     EDIT_GONE,
     EDIT_OK,
 )
@@ -938,7 +939,11 @@ class DiscordRenderer(Renderer):
         files: list[OutboundFile],
         components: list[dict] | None,
     ) -> bool:
-        """Edit first, then send; fail softly so recovery can restore markup."""
+        """Edit first, then send; fail softly so recovery can restore markup.
+
+        A fresh send that Discord refused with a 429 is sent once more after the
+        hold the client recorded for it; no other failure is re-sent here.
+        """
         self._seals_attempted += 1
         try:
             edit_outcome = EDIT_OK
@@ -997,12 +1002,20 @@ class DiscordRenderer(Renderer):
             if fallback_predecessor:
                 regraded = self._seam_against(fallback_predecessor, text)
                 text = regraded
-            landed = (
-                await self._client.send_message_with_files(
-                    self._channel_id, text, files, components=components
-                )
-                is not None
+            result = await self._client.send_message_result(
+                self._channel_id, text, files=files, components=components
             )
+            if result.outcome == DISCORD_TRANSIENT and result.status == 429:
+                # The client serves at most ``_MAX_RETRY_AFTER_SECS`` of a 429
+                # inside one call and then gives up with the route still held for
+                # what Discord asked. A 429 certifies the create did not land, so
+                # this one re-drive cannot post the part twice; its pre-call wait
+                # serves that hold first. Every other failure (a timeout or 5xx
+                # that may have landed included) is not sent again.
+                result = await self._client.send_message_result(
+                    self._channel_id, text, files=files, components=components
+                )
+            landed = bool(result)
             if landed:
                 self._seals_landed += 1
                 self._tally_redactions(text)
@@ -1216,7 +1229,7 @@ class DiscordRenderer(Renderer):
         #   * NOT from ``on_done`` -- finalize seals with its own markers/footer;
         #   * NOT while a table is mid-stream (``_table_pending``) -- that would
         #     sever the table and strand header-less continuation rows, the same
-        #     state ``_stream_live``/``_rotate`` refuse;
+        #     state ``_stream_live`` refuses and ``on_text_chunk`` skips length rotation for;
         #   * NOT when the segment carries a protected local-image ref -- the seal
         #     with ``extract_uploads=False`` would ship the raw absolute path and
         #     lose the upload, the hold every other landing path applies.

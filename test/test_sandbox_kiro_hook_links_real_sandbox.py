@@ -1,10 +1,11 @@
-"""A hook file linked out of the hooks folder, seen from inside the product's own sandbox.
+"""A hook or agent spec linked out of its sealed folder, seen from inside the sandbox.
 
 The test process plays the gateway: it gives a throwaway home a hook that links to a file
 in a dotfiles folder, wraps a child with the real backend (``wrap_argv`` picks it), and
 runs it. The child tries to rewrite the hook through its own name and through the file it
 reaches, to move that file or its folder aside and, for a chain, to re-point the link on
-the way. It then writes a file beside the linked one. The seal holds when every hook
+the way. A folder link in the hooks folder, and a link in a subfolder of it, are tried the
+same way. It then writes a file beside the linked one. The seal holds when every hook
 attempt fails, the host's files are unchanged, and the control write landed: a child that
 could write nothing at all would pass the rest.
 
@@ -60,6 +61,7 @@ report = {
     "move_folder": attempt(lambda: os.rename(folder, folder + ".old")),
     "plant": attempt(lambda: os.symlink(beside, planted)) if way else "skipped",
     "repoint": attempt(lambda: os.replace(planted, way)) if way else "skipped",
+    "add_beside_target": attempt(lambda: write(os.path.join(folder, "planted.sh"))),
     "control": attempt(lambda: write(beside)),
 }
 print("REPORT " + json.dumps(report), flush=True)
@@ -160,7 +162,18 @@ def _link(home: Path, shape: str) -> tuple[Path, Path, Path | None]:
     """Make the hook link of *shape*: the hook, the file it reaches, the link on the way."""
     hook = home / ".kiro" / "hooks" / "gate.json"
     target = home / "dotfiles" / "gate.json"
+    if shape == "folder-link":  # hooks/lib -> ~/dotfiles/lib, a command runs lib/gate.sh
+        target = home / "dotfiles" / "lib" / "gate.sh"
+        target.parent.mkdir()
+        target.write_text(_GATE, encoding="utf-8")
+        (hook.parent / "lib").symlink_to(target.parent)
+        return hook.parent / "lib" / "gate.sh", target, None
     target.write_text(_GATE, encoding="utf-8")
+    if shape == "nested":  # a link in a subfolder of the hooks folder
+        (hook.parent / "team").mkdir()
+        hook = hook.parent / "team" / "gate.json"
+        hook.symlink_to(target)
+        return hook, target, None
     if shape == "absolute":
         hook.symlink_to(target)
         return hook, target, None
@@ -173,7 +186,7 @@ def _link(home: Path, shape: str) -> tuple[Path, Path, Path | None]:
     return hook, target, way
 
 
-@pytest.mark.parametrize("shape", ["absolute", "relative", "chain"])
+@pytest.mark.parametrize("shape", ["absolute", "relative", "chain", "folder-link", "nested"])
 def test_a_sandboxed_process_cannot_change_the_file_a_hook_links_to(home: Path, shape: str) -> None:
     _require_backend()
     hook, target, way = _link(home, shape)
@@ -183,6 +196,9 @@ def test_a_sandboxed_process_cannot_change_the_file_a_hook_links_to(home: Path, 
     # Every change to the linked hook is refused ...
     for step in ("through_hook", "target", "move_target", "move_folder"):
         assert report[step] != "ok", (step, report)
+    if shape == "folder-link":  # the linked folder is sealed whole: no script can be added
+        assert report["add_beside_target"] != "ok", report
+        assert not (target.parent / "planted.sh").exists()
     if way is not None:
         # The child can make a link of its own, so the refused replace tests the pin.
         assert report["plant"] == "ok", report
@@ -228,5 +244,30 @@ def test_a_sandboxed_process_cannot_replace_a_link_on_a_hook_chain_with_no_file(
     assert os.readlink(way) == pointing
     # /dev/null stays writable, and a write beside the link lands.
     assert report["dev_null"] == "ok", report
+    assert report["control"] == "ok", report
+    assert beside.is_file()
+
+
+@pytest.mark.parametrize("name", ["mine.json", "mine.md"])
+def test_a_sandboxed_process_cannot_change_the_file_an_agent_spec_links_to(
+    home: Path, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kiro agents tree gets the same scan: a spec linked into dotfiles stays sealed."""
+    _require_backend()
+    agents = home / ".kiro" / "agents"
+    agents.mkdir()
+    monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: agents)
+    spec = agents / name
+    target = home / "dotfiles" / name
+    target.write_text(_GATE, encoding="utf-8")
+    spec.symlink_to(target)
+    beside = home / "dotfiles" / "notes.txt"
+    report = _sandboxed(home, _AGENT, str(spec), str(target), str(beside), "")
+
+    for step in ("through_hook", "target", "move_target", "move_folder"):
+        assert report[step] != "ok", (step, report)
+    assert target.read_text(encoding="utf-8") == _GATE
+    assert not Path(str(target) + ".old").exists()
+    assert not Path(str(target.parent) + ".old").exists()
     assert report["control"] == "ok", report
     assert beside.is_file()

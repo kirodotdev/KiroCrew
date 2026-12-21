@@ -16,6 +16,12 @@ export interface CronJob {
    *  time, so any consumer attributing a job to a crew must read this first. */
   agent_sequence?: string[]
   strict_schedule?: boolean
+  /** Sent only by an edition with a host sign-in: whether a run waits while it has expired. */
+  wait_for_host_sign_in?: boolean
+  /** Sent only by such an edition: the last run was held for the sign-in, so it never reads as failed. */
+  host_sign_in_held?: boolean
+  /** Sent only by such an edition: held, the wait is on and the sign-in still reads expired. */
+  host_sign_in_waiting?: boolean
   /** When true, this cron's runs do not appear as a chat session in the active
    * session list (results still go to Slack/notifications + History). Default false. */
   hide_in_chat?: boolean
@@ -43,6 +49,10 @@ export interface CronJob {
   /** True when the cron expression matches no calendar date (`0 0 31 2 *`), so
    *  the job never runs. Absent on an older gateway. */
   never_runs?: boolean
+  /** MCP servers and sign-ins the job needs that its agent lacks. The page
+   *  translates `code`, and shows `reason` (the backend's English line) when
+   *  `code` is absent (an older gateway) or unknown. */
+  mcp_missing?: { server: string; reason: string; code?: 'not_set_up' | 'switched_off' | 'not_signed_in' | 'program_not_found' }[] | null
   /** The zone the cron expression's hour/minute fields are read in: an IANA name,
    * or 'local' (the zone of the computer Kiro Crew runs on, wherever it is). Absent
    * / null when the job names none and takes the default zone. */

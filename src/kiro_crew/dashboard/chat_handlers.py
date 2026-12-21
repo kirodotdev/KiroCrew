@@ -110,6 +110,9 @@ from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
 from kiro_crew.dashboard.chat_api import send_gates as _owner_send_gates
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
+from kiro_crew.dashboard.chat_api import (
+    slot_assignment_preflight as _owner_slot_assignment_preflight,
+)
 from kiro_crew.dashboard.chat_api import slot_birth_project as _owner_slot_birth_project
 from kiro_crew.dashboard.chat_api import slot_create as _owner_slot_create
 from kiro_crew.dashboard.chat_api import slot_detail as _owner_slot_detail
@@ -118,6 +121,7 @@ from kiro_crew.dashboard.chat_api import slot_effort as _owner_slot_effort
 from kiro_crew.dashboard.chat_api import slot_guards as _owner_slot_guards
 from kiro_crew.dashboard.chat_api import slot_lifecycle as _owner_slot_lifecycle
 from kiro_crew.dashboard.chat_api import slot_model as _owner_slot_model
+from kiro_crew.dashboard.chat_api import slot_nest_parent as _owner_slot_nest_parent
 from kiro_crew.dashboard.chat_api import slot_note as _owner_slot_note
 from kiro_crew.dashboard.chat_api import slot_repair as _owner_slot_repair
 from kiro_crew.dashboard.chat_api import slot_settings as _owner_slot_settings
@@ -289,6 +293,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     _STRICT_NATIVE_ACTIONS,
     _apply_inherited_postures,
     _approval_target_required,
+    _audit_yolo_override,
     _deny_approval_mode,
     _deny_override_answer_refusal,
     _deny_trust_pattern,
@@ -311,6 +316,10 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     bare_approval_decide_allowed,
     deny_session_approval_caller,
     finish_approval_change,
+    sync_session_policies,
+)
+from kiro_crew.dashboard.chat_api.slot_assignment_preflight import (  # noqa: F401
+    _check_new_slot_assignment,
 )
 from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
     PreviousChatCarry,
@@ -324,7 +333,6 @@ from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
     _app_hides_own_mode,
-    _check_new_slot_assignment,
     _created_slot_row,
     _default_template_stamp,
     _mate_home_locked_response,
@@ -376,6 +384,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     end_approve_for_me,
 )
 from kiro_crew.dashboard.chat_api.slot_guards import (  # noqa: F401
+    _background_jobs_response,
     _CommitToken,
     _record_explicit_agent_selection,
     _replay_gap_open,
@@ -422,6 +431,12 @@ from kiro_crew.dashboard.chat_api.slot_model import (  # noqa: F401
     api_chat_slot_model,
     api_chat_slots_model,
     switch_slot_model,
+)
+from kiro_crew.dashboard.chat_api.slot_nest_parent import (  # noqa: F401
+    _invalid_parent_response,
+    _nest_parent_refusal,
+    _owner_only_response,
+    _requested_nest_parent,
 )
 from kiro_crew.dashboard.chat_api.slot_note import (  # noqa: F401
     _UNSET,
@@ -490,6 +505,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
     api_chat_slot_interrupt,
     api_chat_slot_stop,
     stop_slot_turn,
+    stop_slot_turn_for_person,
 )
 from kiro_crew.dashboard.chat_auto_tag import maybe_auto_tag  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
@@ -759,6 +775,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     _slots_serialization_note,
     chat_message_frame,
     durable_row_count,
+    holds_conversation,
     is_stop_event_row,
     is_turn_interrupted,
     load_window_off_loop,
@@ -1081,6 +1098,7 @@ async def _reset_slot_session(
     session_key: str,
     *,
     skip_if_busy: bool = False,
+    refuse_if: Callable[[], bool] | None = None,
 ) -> bool:
     """Reset a slot's agent session, releasing anything blocked on the old one.
 
@@ -1128,8 +1146,11 @@ async def _reset_slot_session(
         # prewarm the person switched away from before typing) holds no
         # conversation, so its resume pointer would only make the replacement
         # refuse its eager start and try an empty ``session/load``.
+        # ``refuse_if`` (the agent switch's running-job check) is read in the pop's
+        # lock hold; passed only when set, so every other reset's call is unchanged.
+        refusal: dict[str, Any] = {"refuse_if": refuse_if} if refuse_if is not None else {}
         reloaded = await state.sessions.reset(
-            session_key, skip_if_busy=skip_if_busy, forget_unused_start=True
+            session_key, skip_if_busy=skip_if_busy, forget_unused_start=True, **refusal
         )
     except BaseException:
         # Raised or cancelled mid-teardown: the session is in a state this slot
@@ -1240,7 +1261,9 @@ _SESSION_START_REPEAT_REFUSAL_AT = 2
 #: one above them -- the mirror of ``INJECT_KIND_OPENS_TURN`` in
 #: ``website/src/pages/chat/RecoveryCard.tsx`` (``recovery`` and
 #: ``user_replay`` continue the same turn and are deliberately absent).
-_TURN_OPENING_INJECT_KINDS = frozenset({"cron", "synthesis", "workflow", "heartbeat", "resource"})
+_TURN_OPENING_INJECT_KINDS = frozenset(
+    {"cron", "synthesis", "workflow", "heartbeat", "resource", "subagent_health"}
+)
 
 
 def _has_conversation(slot: _ChatSlot) -> bool:
@@ -1255,28 +1278,16 @@ def _has_conversation(slot: _ChatSlot) -> bool:
     slot (or one holding only scaffolding rows such as a compaction notice),
     where a continuation would reach the model with no conversation under it.
 
-    Rows are walked with the same skip rules as ``_is_interrupted`` so the two
-    cannot disagree about what counts as the conversation's floor.
-
-    A heartbeat prompt's ``inject`` row is a floor too: delivered to an unused
-    chat it is the only request there, and a first turn that fails to start
-    must still be resumable from it. Mirrored by ``selectContinuable`` in
-    ``website/src/store/chat/selectors.ts``.
+    The window's rows decide (:func:`holds_conversation`), with the rows older
+    than the window counted as ``_slot_holds_turns`` counts them. The window is
+    read first: for a lazy slot that read is what loads the counters. Mirrored by
+    ``selectContinuable`` in ``website/src/store/chat/selectors.ts``, which takes
+    this answer from the slot row's ``has_conversation`` when the rows it loaded
+    hold no floor.
     """
-    for m in slot.messages:
-        meta = m.get("meta")
-        if is_system_notice(m.get("role"), meta):
-            continue
-        if m.get("role") in ("user", "assistant") and m.get("content"):
-            return True
-        if (
-            m.get("role") == "inject"
-            and m.get("content")
-            and isinstance(meta, dict)
-            and meta.get("injectKind") == "heartbeat"
-        ):
-            return True
-    return False
+    window = slot.messages
+    older = getattr(slot, "_disk_older_count", 0) or getattr(slot, "_disk_older_durable_count", 0)
+    return holds_conversation(window, older_rows=bool(older))
 
 
 class SlotCloseError(Exception):
@@ -1617,6 +1628,7 @@ _facade_compose(
         _owner_send_binding,
         _owner_session_relaunch,
         _owner_slot_approval,
+        _owner_slot_assignment_preflight,
         _owner_slot_birth_project,
         _owner_slot_create,
         _owner_slot_detail,
@@ -1625,6 +1637,7 @@ _facade_compose(
         _owner_slot_guards,
         _owner_slot_lifecycle,
         _owner_slot_model,
+        _owner_slot_nest_parent,
         _owner_slot_note,
         _owner_slot_repair,
         _owner_slot_settings,

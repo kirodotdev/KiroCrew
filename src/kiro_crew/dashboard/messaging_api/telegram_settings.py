@@ -50,6 +50,7 @@ async def _validate_telegram_token(token: str) -> str | None:
     """
     import aiohttp  # noqa: F811
 
+    from kiro_crew.http_proxy import proxy_for_url
     from kiro_crew.telegram.client import _api_base, _resolve_proxy, _url_is_loopback
 
     timeout = aiohttp.ClientTimeout(total=_TOKEN_VERIFY_TIMEOUT)
@@ -59,9 +60,14 @@ async def _validate_telegram_token(token: str) -> str | None:
     # never target a different host than the live channel; unset falls back to
     # the public host.
     verify_url = _api_base().format(token=token, method="getMe")
-    # The client's forward-proxy rule (``_proxy_for``): the env proxy, except
-    # that a loopback base never leaves the machine.
-    proxy = None if _url_is_loopback(verify_url) else _resolve_proxy()
+    # The client's forward-proxy rule (``_proxy_for``): the channel's proxy, except
+    # that a loopback base never leaves the machine and a ``NO_PROXY`` host is
+    # reached directly. Reading the OS proxy settings blocks, so it runs off the loop.
+    proxy = (
+        None
+        if _url_is_loopback(verify_url)
+        else proxy_for_url(await asyncio.to_thread(_resolve_proxy), verify_url)
+    )
     async with aiohttp.ClientSession(timeout=timeout) as session:
         # verify_url carries the bot token; refuse a proxy redirect to a
         # plaintext http:// Location rather than follow it off-box, matching the
@@ -187,6 +193,13 @@ async def _telegram_config_save_locked(request: web.Request) -> web.Response:
         if code:
             payload["code"] = code
         return web.json_response(payload, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "telegram.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only: config writes are accepted only from the
     # machine running the gateway, so a remote or tunneled session (even with

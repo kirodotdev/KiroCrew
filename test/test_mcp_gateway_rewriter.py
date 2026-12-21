@@ -6,6 +6,7 @@ that drops ``disabled``, which would re-enable the muted server in the overlay.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sys
@@ -589,7 +590,75 @@ def test_unresolvable_bare_command_is_not_stubbed(tmp_path: Path, caplog) -> Non
     assert _WRAPPER_MARKER not in entry
     assert entry.get("command") == "kirocrew-test-definitely-missing-cmd"
     assert "poolable" not in entry  # internal hint never reaches kiro-cli
-    assert any("cannot resolve" in r.getMessage() for r in caplog.records)
+    assert any(
+        "cannot resolve" in r.getMessage() and "Use an absolute path" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@pytest.mark.parametrize("state", ["missing", "directory", "denied"])
+@pytest.mark.parametrize("where", ["agent", "agent-vault-env", "settings"])
+def test_a_dead_absolute_command_is_warned_about_as_a_file(
+    tmp_path: Path, caplog, monkeypatch: pytest.MonkeyPatch, where: str, state: str
+) -> None:
+    """An absolute command searches no path, so the bare command's text and advice are wrong.
+
+    The warning says what is wrong with the file, and names the spec file an
+    agent's own server came from.
+    """
+    import logging
+
+    from kiro_crew.mcp_gateway.rewriter import rewrite_agents
+
+    command = tmp_path / "removed-install" / "python3.12"
+    if state == "directory":
+        command.mkdir(parents=True)
+    if state == "denied":
+        real_stat = os.stat
+
+        def _stat(path, *args, **kwargs):
+            if not isinstance(path, int) and os.fspath(path) == str(command):
+                raise PermissionError(errno.EACCES, "Permission denied", str(command))
+            return real_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", _stat)
+    entry: dict = {"command": str(command)}
+    if where == "agent-vault-env":
+        entry["env"] = {"API_KEY": "secret://VAULT_TOKEN"}
+    agent: dict = {"name": "worker", "tools": ["*"], "mcpServers": {}}
+    (tmp_path / "settings").mkdir()
+    if where == "settings":
+        settings = {"mcpServers": {"ghost": entry}}
+        (tmp_path / "settings" / "mcp.json").write_text(json.dumps(settings), encoding="utf-8")
+    else:
+        agent["mcpServers"]["ghost"] = entry
+    spec_file = tmp_path / "agents" / "worker.json"
+    spec_file.parent.mkdir()
+    spec_file.write_text(json.dumps(agent), encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.mcp_gateway.rewriter"):
+        rewrite_agents(
+            source_dir=spec_file.parent,
+            overlay_dir=tmp_path / "overlay" / "agents",
+            socket_path=tmp_path / "gw.sock",
+            work_dir=tmp_path / "wd",
+            stub_servers=frozenset({"ghost"}),
+        )
+    msgs = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.mcp_gateway.rewriter" and repr(str(command)) in r.getMessage()
+    ]
+    assert len(msgs) == 1, msgs
+    fault = {
+        "missing": "does not exist",
+        "directory": "is not an executable file",
+        "denied": "cannot be checked (Permission denied)",
+    }[state]
+    assert fault in msgs[0]
+    if state == "denied":
+        assert "does not exist" not in msgs[0]
+    assert "search path" not in msgs[0] and "Use an absolute path" not in msgs[0]
+    assert (repr(str(spec_file)) in msgs[0]) is (where != "settings")
 
 
 def test_resolvable_bare_command_lands_absolute_in_the_stub(tmp_path: Path) -> None:

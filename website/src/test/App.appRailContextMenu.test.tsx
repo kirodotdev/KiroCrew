@@ -439,7 +439,7 @@ describe('sidebar Apps rows: right-click menu', () => {
     expect(await screen.findByRole('status', { name: 'Its backend keeps failing to start' }))
       .toHaveAttribute('data-testid', 'app-rail-attention-mark')
     const menu = openMenuOn(appRow('Flaky Demo'))
-    // The Dev Fleet page's copy for the same status (`restartExhaustedNotice`).
+    // The backend-unavailable banner's copy for the same status (`restartExhaustedNotice`).
     const notice = 'Flaky Demo has failed to restart 5 times in a row and will keep retrying every few minutes. To retry now, disable and re-enable Flaky Demo.'
     expect(within(menu).getByRole('alert')).toHaveTextContent(notice)
     expect(within(menu).getByRole('menuitem', { name: 'Ask the agent' })).toHaveAccessibleDescription(notice)
@@ -452,7 +452,7 @@ describe('sidebar Apps rows: right-click menu', () => {
   })
 
   it('marks the "N more" toggle while a hidden row has an update, and not otherwise', async () => {
-    const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf']
+    const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel']
     const apps = names.map(n => mkApp(n, n[0].toUpperCase() + n.slice(1)))
     renderApp({ apps, registry: [registryUpdate('golf')] })
     await railReady('Alpha')
@@ -546,7 +546,7 @@ describe('sidebar Apps rows: right-click menu', () => {
   })
 
   it('the active row pulled in from the "N more" overflow has the menu too', async () => {
-    const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf']
+    const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel']
     const apps = names.map(n => mkApp(n, n[0].toUpperCase() + n.slice(1)))
     // Seven apps with the route on the seventh. Six fit the limit, and the
     // active seventh is pulled in as a static, non-draggable row, so its

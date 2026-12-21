@@ -65,7 +65,10 @@ and nowhere else. Those are the ``click_method: "global"`` path, which
 deliberately takes over the operator's physical mouse and is therefore reachable
 only when the model NAMED that method — ``auto`` never resolves onto it, and the
 resolution happens upstream at the dispatch chokepoint. A test pins the call-site
-count, so a stray global post anywhere else in the family fails CI.
+count, so a stray global post anywhere else in the family fails CI. Each event
+those two post goes out through :class:`.hid_witness.Gesture`, which tells the
+desktop agent's hold just before and just after, so the hold counts as the
+gateway's own only the events it posted (:mod:`.hid_witness`).
 
 Every AX read is also type-checked with ``CFGetTypeID`` *before* the value is
 used: AX attributes are polymorphic and a wrong-type read is another segfault
@@ -83,6 +86,7 @@ from typing import TYPE_CHECKING, Callable, Iterator, Sequence, TypeVar
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
+from kiro_crew.computer_use import hid_witness
 from kiro_crew.computer_use import keymap as _keymap
 from kiro_crew.computer_use.macos_ffi_bind import (
     CLICK_PAIR_DELAY_SECS,
@@ -769,7 +773,10 @@ def post_mouse_global(
         return _mouse_event(libs, step[0], x, y, button_number, click_state=step[1])
 
     plan = _click_plan(down_type, up_type, count)
-    with _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="click")) as built:
+    with (
+        hid_witness.gesture() as hid,
+        _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="click")) as built,
+    ):
         # Warp FIRST: a global click is delivered to whatever sits under the cursor, so
         # posting before the warp would click wherever the operator happened to leave
         # it. The return code is advisory: a refused warp still leaves a coherent
@@ -780,7 +787,9 @@ def post_mouse_global(
             logger.debug("CGWarpMouseCursorPosition returned %s for (%s, %s)", warped, x, y)
         _post_moving(
             built,
-            lambda _step, event: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event),
+            lambda step, event: hid.post(
+                step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
+            ),
             presses=lambda step: _mouse_presses(step[0]),
             pause=CLICK_PAIR_DELAY_SECS,
             control=f"{button} mouse button",
@@ -807,6 +816,25 @@ def mouse_button_down() -> bool:
         bool(libs.cg.CGEventSourceButtonState(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, button))
         for button, _down, _up, _dragged in MOUSE_EVENT_TYPES.values()
     )
+
+
+def seconds_since_input(event_type: int) -> float:
+    """Seconds since the last event of *event_type* on the HID system state.
+
+    ``CGEventSourceSecondsSinceLastEventType`` on ``kCGEventSourceStateHIDSystemState``,
+    for the desktop agent's takeover poll and pointer rule. Raises when the frameworks
+    cannot be bound or the answer is not a finite number of seconds, so a caller that
+    cannot read the clock treats the person as active.
+    """
+    libs = _frameworks()
+    value = float(
+        libs.cg.CGEventSourceSecondsSinceLastEventType(
+            K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, int(event_type)
+        )
+    )
+    if value != value or value in (float("inf"), float("-inf")) or value < 0:
+        raise ComputerUseError("the input idle time could not be read")
+    return value
 
 
 def post_mouse_drag_global(
@@ -837,12 +865,16 @@ def post_mouse_drag_global(
     def build(step: "tuple[int, float, float]") -> "c_void_p | None":
         return _mouse_event(libs, step[0], step[1], step[2], button_number)
 
-    def deliver(step: "tuple[int, float, float]", event: c_void_p) -> None:
-        libs.cg.CGWarpMouseCursorPosition(CGPoint(step[1], step[2]))
-        libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
-
     plan = _drag_plan(start, end, down_type, up_type, dragged_type, steps, points)
-    with _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="drag")) as built:
+    with (
+        hid_witness.gesture() as hid,
+        _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="drag")) as built,
+    ):
+
+        def deliver(step: "tuple[int, float, float]", event: c_void_p) -> None:
+            libs.cg.CGWarpMouseCursorPosition(CGPoint(step[1], step[2]))
+            hid.post(step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event))
+
         _post_moving(
             built,
             deliver,
@@ -916,6 +948,7 @@ __all__ = [
     "release_all",
     "reset_frameworks",
     "retain",
+    "seconds_since_input",
     "shots_dir_default",
     "type_ids",
     "window_list",
@@ -942,6 +975,8 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.computer_use.macos_ffi_ax import (  # noqa: F401
         _READ_SCOPE,
+        _SETUP_CLICK,
+        AX_NOT_GRANTED,
         AX_TIMED_OUT_AFTER_SECS,
         MAX_ACTION_NAME_LEN,
         AXHit,
@@ -950,9 +985,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ax_value_size,
         _bounded,
         _hit_window_id,
+        _may_send,
+        _NotGranted,
         _sanitize_action,
         _timed_call,
         _unbox_ax_value,
+        accessibility_trusted,
         ax_actions,
         ax_app_element,
         ax_application,
@@ -978,6 +1016,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_set_true,
         ax_set_true_bounded,
         ax_settable_opt,
+        ax_setup_click,
         ax_str,
         ax_system_wide,
         ax_timed_out,
@@ -997,6 +1036,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SYM_RESPONSIBLE_PID,
         _VOID,
         AX_ERR_ACTION_UNSUPPORTED,
+        AX_ERR_API_DISABLED,
         AX_ERR_ATTRIBUTE_UNSUPPORTED,
         AX_ERR_CANNOT_COMPLETE,
         AX_ERR_NO_VALUE,

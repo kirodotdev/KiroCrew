@@ -800,6 +800,27 @@ def _remote_facts(state: Any, remote: list[tuple[str, LedgerFacts]]) -> dict[str
     return out
 
 
+def _wake_rows(state: Any, rows: list[dict[str, Any]], root: str, bot: str) -> list[dict[str, Any]]:
+    """The turns apps woke Bot *bot* in (``crew_api_bot_wake_view``), as rows of its
+    thread *root*: the running ones read from their live rows, then the ended ones."""
+    from kiro_crew.dashboard import crew_api_bot_wake_view as wake_view
+
+    if not bot:
+        return []
+    get_slot = getattr(state, "get_slot", None)
+    keys = wake_view.live_keys(bot)
+    live: dict[str, tuple[str, str, str]] = {}
+    for row in rows:
+        if row.get("key") not in keys:
+            continue
+        key = str(row.get("key"))
+        live_slot = get_slot(key) if callable(get_slot) else None
+        activity = session_activity(state, live_slot) if live_slot is not None else ()
+        status = _status(row, activity)
+        live[key] = (status, _group(status, ""), _last_activity(row))
+    return wake_view.rows_for(bot, live, root)
+
+
 async def api_crew_workers(request: web.Request) -> web.Response:
     """GET /api/chat/slots/{slot}/crew-workers -- one Crew Mode root's workers.
 
@@ -820,7 +841,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
     root = request.match_info.get("slot", "")
     rows = await _stamped_rows(state)
     root_closed = False
-    kind = _live_root(rows, root)[0]
+    kind, root_row = _live_root(rows, root)
     if not kind:
         # A closed root (its tab gone, its saved session a known root) still has
         # workers: the list is read from saved data, and says so, so a worker page
@@ -852,13 +873,14 @@ async def api_crew_workers(request: web.Request) -> web.Response:
         status = _status(row, activity)
         facts = items.get(key, NO_LEDGER)
         item, line = facts.item, facts.line
+        looping = status == STATUS_IDLE and _looping(key)
         workers.append(
             {
                 "key": key,
                 "title": str(row.get("title") or ""),
                 "agent": str(row.get("agent") or ""),
                 "status": status,
-                "group": _group(status, facts.progress, status == STATUS_IDLE and _looping(key)),
+                "group": _group(status, facts.progress, looping, bool(row.get("interrupted"))),
                 "last_activity": _last_activity(row),
                 "created_at": born.get(key, 0),
                 "ledger_item": item,
@@ -918,7 +940,17 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                     "remote_crew": name,
                 }
             )
+    wakes_omitted = 0
+    if kind == ROOT_KIND_MATE and root_row is not None:
+        bot = str(root_row.get("agent") or "")
+        workers.extend(_wake_rows(state, rows, root, bot))
+        from kiro_crew.dashboard import crew_api_bot_wake_view
+
+        wakes_omitted = crew_api_bot_wake_view.evicted(bot) if bot else 0
     out: dict[str, Any] = {"root": root, "workers": workers}
+    if wakes_omitted:
+        # Ended wakes past the ones the list keeps: counted, never loadable.
+        out["wakes_omitted"] = wakes_omitted
     if len(closed) > len(shown):
         out["closed_omitted"] = len(closed) - len(shown)
     from kiro_crew.dashboard.handlers.crew_pause import pause_view
@@ -1179,8 +1211,12 @@ def _lane_model(row: Mapping[str, Any]) -> dict[str, str]:
     return {"model": default, "model_source": MODEL_DEFAULT}
 
 
-def _lane_head(row: Mapping[str, Any], role: str) -> dict[str, Any]:
-    status = _status(row)
+def _lane_head(state: Any, row: Mapping[str, Any], role: str) -> dict[str, Any]:
+    # The status the Workers list reads (``api_crew_workers``): a session's
+    # background work, such as a running workflow, counts as working.
+    get_slot = getattr(state, "get_slot", None)
+    live_slot = get_slot(str(row.get("key"))) if callable(get_slot) else None
+    status = _status(row, session_activity(state, live_slot) if live_slot is not None else ())
     return {
         "key": str(row.get("key")),
         "title": str(row.get("title") or ""),
@@ -1225,8 +1261,8 @@ async def api_crew_timeline(request: web.Request) -> web.Response:
         if not _closed_root_kind(state, root):
             return _not_root()
         root_closed = True
-    heads = [] if root_row is None else [_lane_head(root_row, "conductor")]
-    heads.extend(_lane_head(row, "worker") for row in _tree_workers(rows, root))
+    heads = [] if root_row is None else [_lane_head(state, root_row, "conductor")]
+    heads.extend(_lane_head(state, row, "worker") for row in _tree_workers(rows, root))
     windows: list[list[dict[str, Any]]] = []
     for head in heads:
         slot = state.get_slot(head["key"])
@@ -1257,6 +1293,7 @@ async def api_crew_timeline(request: web.Request) -> web.Response:
     items = await asyncio.to_thread(
         _crew_ledger_items, root, [*(str(lane["key"]) for lane in lanes), *closed]
     )
+    interrupted = {str(row.get("key")) for row in rows if row.get("interrupted")}
     for lane in lanes:
         lane["group"] = _group(
             lane["status"],
@@ -1264,6 +1301,7 @@ async def api_crew_timeline(request: web.Request) -> web.Response:
             lane["role"] == "worker"
             and lane["status"] == STATUS_IDLE
             and _looping(str(lane["key"])),
+            lane["role"] == "worker" and lane["key"] in interrupted,
         )
 
     def closed_lanes(keys: list[str], role: str) -> list[dict[str, Any]]:

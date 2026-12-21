@@ -36,8 +36,13 @@ from typing import Any
 import pytest
 from test_sandbox_launcher_program import program_on_disk, rendered_payload
 
-from kiro_crew import sandbox, sandbox_launcher, sandbox_plan
+from kiro_crew import sandbox, sandbox_launcher, sandbox_plan, supervised_tree
 from kiro_crew.apps import credential_masks
+
+try:
+    from kiro_crew import sandbox_tmux
+except ImportError:  # prove.py runs this file against the base, which has no helper
+    sandbox_tmux = None
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -122,6 +127,7 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     pinned = _Host(root.resolve())
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: pinned.home))
     monkeypatch.setenv("HOME", str(pinned.home))
+    monkeypatch.setenv("KIROCREW_HOME", str(pinned.crew))
     for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sandbox, "config_dir", lambda: pinned.crew)
@@ -133,6 +139,10 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # The internal-sandbox switch rides the same field and is pinned off the same way.
     monkeypatch.setattr(sandbox, "_resolved_kiro_internal_settings_targets", lambda: [])
     monkeypatch.setattr(sandbox, "_resolved_kiro_hooks_targets", lambda: [])
+    # The run-later folders ride it too (``test_sandbox_run_later_seal``), pinned off alike.
+    from kiro_crew import sandbox_run_later
+
+    monkeypatch.setattr(sandbox_run_later, "run_later_targets", lambda *_a, **_k: [])
     monkeypatch.setattr(sandbox, "carveout_chain_has_planted_link", lambda _path: False)
     # The seal-parent walk stops inside the pinned root, so no golden names this machine.
     walk = sandbox._literal_ancestor_guards
@@ -152,6 +162,14 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # machine-independent one (the volatile /run/user/$UID leads where it is coherent);
     # test_sandbox_plan covers the no-manager order.
     monkeypatch.setattr(sandbox, "_runtime_dir_is_durable", lambda _root: True)
+    # A tmux socket directory the gateway could make, named under the pinned root; the
+    # helper itself is driven in test_sandbox_tmux_socket_dir.
+    if sandbox_tmux is not None:
+        monkeypatch.setattr(
+            sandbox_tmux,
+            "_tmux_socket_dir",
+            lambda uid, base="/tmp": f"{pinned.root}/kirocrew-{uid}",
+        )
     # The checkout running the tests is a git checkout whose layout varies by host.
     from kiro_crew import sandbox_git_control
 
@@ -292,6 +310,7 @@ def _fold(value: Any, host: _Host) -> Any:
 _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
     "real_uid": 4242,
     "real_gid": 4343,
+    "config_file_display": "<ROOT>/crew/config.json",
     "sensitive_dirs": [
         "<ROOT>/op/.kiro/crew-auth-staging",
         "<ROOT>/op/.gnupg",
@@ -480,6 +499,7 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
     "unreadable_masks": ["live_target.json"],
     "strict_host_key_opt": " -o StrictHostKeyChecking=accept-new",
     "stand_in_roots": ["/run/user/4242", "/dev/shm"],
+    "tmux_tmpdir": "<ROOT>/kirocrew-4242",
 }
 
 #: The Seatbelt profile for ``_private_windows`` at the cc tier.
@@ -487,10 +507,13 @@ _PROFILE_GOLDEN = """\
 (version 1)
 (allow default)
 (deny file-read* (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
+(deny file-write-unlink (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
 (deny file-link (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
 (deny file-read* (subpath "<ROOT>/op/.gnupg"))
+(deny file-write-unlink (subpath "<ROOT>/op/.gnupg"))
 (deny file-link (subpath "<ROOT>/op/.gnupg"))
 (deny file-read* (subpath "<ROOT>/op/.config/gcloud"))
+(deny file-write-unlink (subpath "<ROOT>/op/.config/gcloud"))
 (deny file-link (subpath "<ROOT>/op/.config/gcloud"))
 (deny file-read* (subpath "<ROOT>/op/.kiro/crew/.vault"))
 (deny file-write* (subpath "<ROOT>/op/.kiro/crew/.vault"))
@@ -604,6 +627,7 @@ _PROFILE_GOLDEN = """\
 (deny file-link (subpath "<ROOT>/op/.aws"))
 (allow file-read-metadata (literal "<ROOT>/op/.aws"))
 (deny file-read* (subpath "<ROOT>/op/.kube"))
+(deny file-write-unlink (subpath "<ROOT>/op/.kube"))
 (deny file-link (subpath "<ROOT>/op/.kube"))
 (deny file-read* (subpath "<ROOT>/crew/policy_cache"))
 (deny file-write* (subpath "<ROOT>/crew/policy_cache"))
@@ -739,12 +763,16 @@ _PROFILE_GOLDEN = """\
 (deny file-write* (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
 (deny file-link (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
 (deny file-read* (literal "<ROOT>/op/.npmrc"))
+(deny file-write-unlink (literal "<ROOT>/op/.npmrc"))
 (deny file-link (literal "<ROOT>/op/.npmrc"))
 (deny file-read* (literal "<ROOT>/op/.netrc"))
+(deny file-write-unlink (literal "<ROOT>/op/.netrc"))
 (deny file-link (literal "<ROOT>/op/.netrc"))
 (deny file-read* (literal "<ROOT>/op/.kiro/crew/.env"))
+(deny file-write-unlink (literal "<ROOT>/op/.kiro/crew/.env"))
 (deny file-link (literal "<ROOT>/op/.kiro/crew/.env"))
 (deny file-read* (literal "<ROOT>/op/.kirocrew/.env"))
+(deny file-write-unlink (literal "<ROOT>/op/.kirocrew/.env"))
 (deny file-link (literal "<ROOT>/op/.kirocrew/.env"))
 (deny file-read* (require-all (subpath "<ROOT>/crew/apps") (require-not (subpath "<ROOT>/crew/apps/alpha/data"))))
 (deny file-write* (require-all (subpath "<ROOT>/crew/apps") (require-not (subpath "<ROOT>/crew/apps/alpha/data"))))
@@ -979,7 +1007,7 @@ def test_namespace_argv_writes_exactly_what_the_builder_renders(
     monkeypatch.setattr(sandbox, "_resolve_agent_executable", lambda executable: executable)
     argv = sandbox.namespace_argv(["/bin/true", "--flag"], tier)
     assert len(rendered) == 1
-    assert argv[:3] == [sys.executable, "-I", "-S"]
+    assert argv[:3] == [supervised_tree.running_interpreter_path(), "-I", "-S"]
     assert argv[4:] == ["/bin/true", "--flag"]
     launcher = Path(argv[3])
     assert launcher.parent == host.crew / "run"

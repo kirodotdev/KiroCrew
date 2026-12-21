@@ -36,6 +36,7 @@ from kiro_crew.dashboard.handlers_instances_gate import (
     _manager_unavailable_response,
     _registry,
 )
+from kiro_crew.dashboard.nest_parent import NEST_VIA
 from kiro_crew.dashboard.peer_redaction import redact_peer_text
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
 from kiro_crew.instances.constants import (
@@ -46,6 +47,7 @@ from kiro_crew.instances.constants import (
 )
 from kiro_crew.instances.registry import is_headless_provisioner
 from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError, TunnelState
+from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
 from kiro_crew.validation import sanitize_string
 
 if TYPE_CHECKING:
@@ -186,7 +188,7 @@ def _proxy_canonical_path(raw: str) -> tuple[str, str]:
             return "", "empty path segment"
         if not seg.strip("."):
             return "", "path traversal"
-        if not _PROXY_SEGMENT_RE.match(seg):
+        if not _PROXY_SEGMENT_RE.fullmatch(seg):
             return "", "illegal character in path segment"
     for prefix in _PROXY_ALLOWED_PREFIXES:
         # A malformed row must fail CLOSED: an empty row would prefix-match
@@ -324,7 +326,7 @@ async def api_instances_capabilities(request: web.Request) -> web.Response:
     exactly that control instead of showing an empty menu that looks like the peer
     has no models.
     """
-    denied = _guard(request, "capabilities")
+    denied = await _guard(request, "capabilities")
     if denied is not None:
         return denied
     # Owner-only, same bar as the proxy and the federated search: the reads run
@@ -391,6 +393,18 @@ async def read_peer_capabilities(mgr: Any, instance_id: str) -> dict[str, Any]:
         # A read that answered without a usable version still names why it is unknown.
         unavailable.setdefault("version", "capability_malformed_reply")
     agents_payload = raw.get("agents")
+    settings = agents_payload if isinstance(agents_payload, dict) else {}
+    # The crew's model settings, whole or not at all: a cut id would read as a real one.
+    model_settings: dict[str, str | None] = {}
+    for key in ("default_model", "fallback_model"):
+        value = settings.get(key)
+        text = _cap_str(value, ADVERTISED_MODEL_ID_MAX_CHARS + 1)
+        if len(text) > ADVERTISED_MODEL_ID_MAX_CHARS:
+            unavailable[key] = "capability_value_too_long"
+            value = None
+        elif key in settings and not isinstance(value, str):
+            unavailable[key] = "capability_malformed_reply"
+        model_settings[key] = text if isinstance(value, str) else None
     workspaces_payload = raw.get("workspaces")
     workspaces = _cap_rows(
         _cap_list(workspaces_payload, "workspaces"), {"name": 128, "path": _CAP_MAX_STR}
@@ -418,7 +432,12 @@ async def read_peer_capabilities(mgr: Any, instance_id: str) -> dict[str, Any]:
         "ahead": _remote_is_behind(peer_version, kiro_crew.__version__),
         "agents": _cap_rows(
             _cap_list(agents_payload, "agents"),
-            {"name": 128, "description": _CAP_MAX_STR, "scope": 32, "model": 128},
+            {
+                "name": 128,
+                "description": _CAP_MAX_STR,
+                "scope": 32,
+                "model": ADVERTISED_MODEL_ID_MAX_CHARS,
+            },
         ),
         # What answers when the bound session has picked nothing. A local
         # session falls back to THIS machine's default agent, which for a
@@ -430,10 +449,12 @@ async def read_peer_capabilities(mgr: Any, instance_id: str) -> dict[str, Any]:
             if isinstance(agents_payload, dict)
             else ""
         ),
+        # ``None`` from a crew too old to send them, or for one too long to show.
+        **model_settings,
         "models": _cap_rows(
             _cap_list(raw.get("models"), "models"),
             {
-                "model_name": 128,
+                "model_name": ADVERTISED_MODEL_ID_MAX_CHARS,
                 "display_name": 128,
                 "description": _CAP_MAX_STR,
                 "context_window": 0,
@@ -461,7 +482,7 @@ async def api_instances_approval_state(request: web.Request) -> web.Response:
     a field of ``/capabilities``: the window polls it, and the roster reads must
     not ride every poll. Owner-only, the same bar as the capability read.
     """
-    denied = _guard(request, "approval_state")
+    denied = await _guard(request, "approval_state")
     if denied is not None:
         return denied
     from kiro_crew.dashboard.handlers._shared import _owner_denial_response
@@ -505,7 +526,7 @@ async def api_instances_versions(request: web.Request) -> web.Response:
     Owner-only on top of ``_guard``: the reads run on each peer with the owner's
     manager-held credential.
     """
-    denied = _guard(request, "versions")
+    denied = await _guard(request, "versions")
     if denied is not None:
         return denied
     if not is_owner_dashboard_request(request):
@@ -584,7 +605,7 @@ async def api_instances_bots(request: web.Request) -> web.Response:
     Owner-only through ``_guard``: the reads run on each peer with the owner's
     manager-held credential.
     """
-    denied = _guard(request, "bots")
+    denied = await _guard(request, "bots")
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -686,8 +707,8 @@ def _clean_peer_parent(value: object) -> dict[str, str] | None:
     A citation is a dict with a string ``key`` or a string ``slot``; one that has
     neither nests nothing and names nobody, so it is treated as no citation at all
     rather than forwarded as an empty object. Anything else -- ``None``, a string,
-    a list -- is not a citation.
-
+    a list -- is not a citation. ``via`` crosses only as the literal ``"nest"``:
+    without it the sidebar reads an owner-named parent as the tab's creator.
     """
     if not isinstance(value, dict):
         return None
@@ -696,6 +717,8 @@ def _clean_peer_parent(value: object) -> dict[str, str] | None:
         shaped = _cap_str(value.get(field), limit)
         if shaped:
             out[field] = shaped
+    if out and value.get("via") == NEST_VIA:
+        out["via"] = NEST_VIA
     return out or None
 
 
@@ -972,7 +995,7 @@ async def api_instances_chat_slots(request: web.Request) -> web.Response:
     row it replaces for this read — that row admits the peer's mutating verbs
     too, and nothing here needs them.
     """
-    denied = _guard(request, "chat_slots")
+    denied = await _guard(request, "chat_slots")
     if denied is not None:
         return denied
     # Owner-only, the same bar as the proxy and the capability read: this executes
@@ -1110,7 +1133,7 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
     browser sees it, because the window renders peer text directly: a JSON
     body as one document, an SSE stream one event at a time.
     """
-    denied = _guard(request, "proxy")
+    denied = await _guard(request, "proxy")
     if denied is not None:
         return denied
     # Owner-only, strictly: `_guard` verifies an authenticated dashboard subject,

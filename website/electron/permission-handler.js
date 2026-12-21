@@ -238,6 +238,11 @@ function logDeny(kind, permission, wc, origin, details) {
  * @param {() => string} [deps.getMicAccessStatus] - systemPreferences.getMediaAccessStatus('microphone')
  * @param {() => Promise<boolean>} [deps.askForMicAccess] - systemPreferences.askForMediaAccess('microphone')
  * @param {(reason: string) => void} [deps.onMicBlocked] - surfaced when macOS will not re-prompt
+ * @param {(wc: unknown) => boolean} [deps.mayAskForMic] - whether a request from
+ *   this webContents may raise the one-shot prompt; a window whose requests do
+ *   not come from a click on its own mic button (the desktop agent's panel,
+ *   which starts listening on a global shortcut) is refused instead, and its
+ *   page shows the setup step that asks. A throw counts as no.
  * @returns {(wc: unknown, permission: string, callback: (granted: boolean) => void, details?: object) => void}
  */
 function createPermissionRequestHandler(deps = {}) {
@@ -247,6 +252,7 @@ function createPermissionRequestHandler(deps = {}) {
   const getMicAccessStatus = deps.getMicAccessStatus;
   const askForMicAccess = deps.askForMicAccess;
   const onMicBlocked = deps.onMicBlocked || (() => {});
+  const mayAskForMic = deps.mayAskForMic || (() => true);
   // Audit sinks are OBSERVERS: they must never be able to change a verdict or
   // strand a request. Both are real hazards, not hypotheticals — the default
   // logDeny JSON.stringify()s an Electron-supplied `details`, which throws on a
@@ -320,6 +326,16 @@ function createPermissionRequestHandler(deps = {}) {
     }
     // 'not-determined' (or anything unrecognized): ask, in context.
     if (typeof askForMicAccess !== "function") return callback(true);
+    let mayAsk = false;
+    try {
+      mayAsk = mayAskForMic(wc) === true;
+    } catch {
+      mayAsk = false;
+    }
+    if (!mayAsk) {
+      audit("request", `${permission}:tcc-not-asked`, wc, origin, details);
+      return callback(false);
+    }
     Promise.resolve()
       .then(askForMicAccess)
       // Fail open ONLY on a rejection from askForMicAccess itself (older macOS,

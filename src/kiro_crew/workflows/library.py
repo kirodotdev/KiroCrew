@@ -73,6 +73,10 @@ class BuiltinWorkflowError(ValueError):
         )
 
 
+class WorkflowRevisionMovedError(LookupError):
+    """Raised when the owner allows apps on a revision other than the current one."""
+
+
 class WorkflowRefMovedError(LookupError):
     """Raised when a ref reaches a different workflow than the caller confirmed.
 
@@ -349,6 +353,29 @@ def _presented(definition: dict[str, Any], index: dict[str, dict[str, Any]]) -> 
         if ref and ref not in shadowed and (reached is None or reached.get("id") != own_id):
             shadowed.append(ref)
     return {**definition, "shadowed_refs": shadowed} if shadowed else definition
+
+
+#: The record key that holds the one revision the owner allowed apps to run.
+APPS_ALLOWED_KEY = "apps_allowed_revision"
+
+
+def apps_may_run(definition: dict[str, Any]) -> bool:
+    """Whether a Crew API app may start *definition* as it reads now.
+
+    Only a saved Python workflow whose current revision is the one the owner allowed
+    (``set_apps_allowed``): an edit after the owner's tick is not allowed until the
+    owner ticks again. A built-in has no record to hold the tick, and a task plan runs
+    in Task Runner, which keeps no grant on its run.
+    shortcut: built-ins and task plans stay owner-only; allow them when an app needs one.
+    """
+    allowed = definition.get(APPS_ALLOWED_KEY)
+    return (
+        not _is_builtin(definition)
+        and definition.get("format", SOURCE_FORMAT_PYTHON) == SOURCE_FORMAT_PYTHON
+        and type(allowed) is int
+        and allowed > 0
+        and allowed == definition.get("revision")
+    )
 
 
 def command_ref(definition: dict[str, Any]) -> str:
@@ -703,6 +730,53 @@ class WorkflowDefinitionLibrary:
                 if not _is_removed(definition) and definition.get("id") == current["id"]:
                     self._replace({**definition, "removed_at": removed_at}, path)
             return {**current, "removed_at": removed_at}
+
+    def set_apps_allowed(
+        self,
+        workflow_ref: str,
+        allowed: bool,
+        *,
+        expected_id: Optional[str] = None,
+        expected_revision: Optional[int] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Allow Crew API apps to run the current revision of a saved workflow, or stop it.
+
+        Allowing stores that revision under :data:`APPS_ALLOWED_KEY`; stopping drops
+        the key. Returns the definition as reads return it, or ``None`` when no live
+        one matches. A ref resolves as in ``get``; with ``expected_id`` it must still
+        reach that id (``WorkflowRefMovedError`` otherwise). A built-in raises
+        ``BuiltinWorkflowError`` and a task plan ``ValueError``: neither can be
+        allowed (:func:`apps_may_run`). With *expected_revision* the current revision
+        must be that one, the revision the owner saw (``WorkflowRevisionMovedError``
+        otherwise), so a revision saved meanwhile is never the one allowed. Written back to the file it was read from,
+        as a tombstone is, under the revisions lock.
+        """
+        with self._revisions_lock():
+            builtins = self._builtins()
+            entries = self._load_entries()
+            definitions = [definition for _, definition in entries]
+            reached = _resolve(workflow_ref, _ref_index(builtins + definitions))
+            if reached is None:
+                return None
+            if expected_id is not None and reached.get("id") != expected_id:
+                raise WorkflowRefMovedError(workflow_ref)
+            if _is_builtin(reached):
+                raise BuiltinWorkflowError(workflow_ref)
+            current = _live_with_id(str(reached.get("id", "")), definitions)
+            if current is None:
+                return None
+            if expected_revision is not None and current.get("revision") != expected_revision:
+                raise WorkflowRevisionMovedError(workflow_ref)
+            if current.get("format", SOURCE_FORMAT_PYTHON) != SOURCE_FORMAT_PYTHON:
+                raise ValueError("only a Python workflow can be allowed for apps")
+            path = next(path for path, definition in entries if definition is current)
+            updated = {k: v for k, v in current.items() if k != APPS_ALLOWED_KEY}
+            if allowed:
+                updated[APPS_ALLOWED_KEY] = current.get("revision")
+            # No new source, so the source gate does not run again (as a tombstone).
+            self._replace(updated, path)
+            after = [updated if definition is current else definition for definition in definitions]
+            return _presented(updated, _ref_index(builtins + after))
 
     def _update_unlocked(
         self,

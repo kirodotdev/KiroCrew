@@ -34,6 +34,7 @@ import logging
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import time
@@ -49,6 +50,7 @@ from kiro_crew.cloud.login_target import (
     identity_matches_target,
     parse_whoami_output,
 )
+from kiro_crew.cloud.ssm_forward_stdout import port_opened
 from kiro_crew.platform_compat import browser_open_with_user_lookup
 
 logger = logging.getLogger(__name__)
@@ -226,14 +228,19 @@ class LoginPrompt:
     #: failed sign-in that only ``cloud logout`` can clear, never a warning.
     identity_mismatch: bool = False
     port_forward: Optional[subprocess.Popen] = field(default=None, repr=False, compare=False)
+    #: The ``[::1]`` socket held at the callback port while the tunnel runs
+    #: (``ssm.hold_loopback_port``), so ``localhost`` cannot reach a stranger.
+    v6_hold: Optional[socket.socket] = field(default=None, repr=False, compare=False)
 
     @property
     def actionable(self) -> bool:
         return bool(self.url) or self.already_logged_in
 
     def close(self) -> None:
-        """Tear down any temporary callback-port tunnel."""
+        """Tear down any temporary callback-port tunnel and its ``[::1]`` hold."""
         _close_process(self.port_forward)
+        _close_hold(self.v6_hold)
+        self.v6_hold = None
 
 
 def parse_login_output(text: str, *, ignore_url: str = "") -> LoginPrompt:
@@ -992,30 +999,43 @@ def _start_callback_login(
 
     port = prompt.ports[0]
     proc: Optional[subprocess.Popen] = None
-    # Refuse if the callback port is already taken: otherwise the SSM child
-    # fails to bind, wait_for_local_port succeeds against the FOREIGN listener,
-    # and kiro-cli's social-login callback (carrying the OAuth authorization
-    # code) is routed to that stranger process. Same guard as connect.connect().
-    if not ssm.port_is_free(port):
-        prompt.error = (
-            f"local callback port {port} is already in use — close whatever is "
-            f"using it and retry the sign-in."
-        )
+    hold: Optional[socket.socket] = None
+    in_use = (
+        f"local callback port {port} is already in use — close whatever is "
+        f"using it and retry the sign-in."
+    )
+    # Refuse if the callback port is already taken: the SSM child cannot bind it,
+    # so the forward could never become ready, and kiro-cli's social-login
+    # callback (carrying the OAuth authorization code) must never reach the
+    # stranger listening there. The callback URL says `localhost`, which a
+    # client may send to [::1] first while the tunnel binds 127.0.0.1 only, so
+    # both loopbacks are checked and [::1] is then held for the tunnel's life.
+    if not ssm.port_is_free(port) or not ssm.port_is_free(port, host="::1"):
+        prompt.error = in_use
         return prompt
     try:
-        proc = ssm.open_port_forward(instance_id, port, port, profile, region)
-        # Pass proc so the wait bails if the SSM child dies rather than latching
-        # onto an unrelated listener that later appears on the same port.
-        ready = ssm.wait_for_local_port(port, proc=proc)
-        # Final ownership recheck (same rationale as connect.connect): only one
-        # process can bind the port, so a listener answering while our SSM child
-        # has exited is a foreign process that won the free-check->bind race —
-        # refuse rather than route the OAuth authorization code to it.
+        hold = ssm.hold_loopback_port(port)
+    except OSError:
+        # Someone bound [::1] between the probe and the hold.
+        prompt.error = in_use
+        return prompt
+    try:
+        proc = ssm.open_port_forward(instance_id, port, port, profile, region, capture_stdout=True)
+        # Same rule as connect.connect: ready only once the forward's own plugin
+        # printed that it opened the port AND the port answers, since the plugin
+        # binds after its session handshake. Passing proc also bails the wait if
+        # the SSM child dies.
+        ready = ssm.wait_for_local_port(port, proc=proc, opened=port_opened(proc))
+        # Final recheck (same rationale as connect.connect): only one process can
+        # bind the port, so a listener answering while our SSM child has exited is
+        # a foreign process that won the free-check->bind race — refuse rather
+        # than route the OAuth authorization code to it.
         if ready and proc.poll() is not None:
             ready = False
         if not ready:
             prompt.error = f"SSM callback port-forward did not become ready on local port {port}."
             _close_process(proc)
+            _close_hold(hold)
             return prompt
 
         continued = ssm.run_command(
@@ -1038,17 +1058,20 @@ def _start_callback_login(
             # without calling prompt.close(), orphaning the SSM child + loopback
             # port). Reap the tunnel here and leave out.port_forward unset.
             _close_process(proc)
+            _close_hold(hold)
             out.error = out.error or (
                 "Kiro social sign-in did not return a callback URL — retry "
                 "`kirocrew cloud login`."
             )
             return out
         out.port_forward = proc
+        out.v6_hold = hold
         if open_browser and out.url:
             out.browser_opened = _open_browser(out.url)
         return out
     except Exception as exc:
         _close_process(proc)
+        _close_hold(hold)
         prompt.error = f"Could not automate Kiro callback sign-in: {exc}"
         return prompt
 
@@ -1193,3 +1216,9 @@ def _close_process(proc: Optional[subprocess.Popen]) -> None:
     ``session-manager-plugin`` child alive holding the OAuth callback port.
     """
     ssm.kill_port_forward(proc)
+
+
+def _close_hold(sock: Optional[socket.socket]) -> None:
+    """Release the ``[::1]`` callback-port hold, if one was taken."""
+    if sock is not None:
+        sock.close()

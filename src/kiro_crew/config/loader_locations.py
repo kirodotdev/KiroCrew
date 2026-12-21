@@ -11,10 +11,12 @@ import json
 import logging
 import os
 import stat as _stat
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config.paths import (
     _WORKSPACE_DIR_NAME,
@@ -128,15 +130,31 @@ def workspace_root(*, create: bool = True) -> Path:
     created unless ``create=False``, which only resolves the configured path.
     A saved root that cannot be used is replaced by (3) with a warning; when (3)
     fails too, the error names both roots.
+
+    With nothing chosen (no override, no saved path), a default that cannot be
+    created (a ``~/workplace`` link to a volume that is gone, a file in the way,
+    no permission) is replaced by :func:`fallback_workspace_root` with a warning,
+    so the gateway still starts. The switch holds for the rest of the process, so
+    every caller, ``create=False`` included, keeps seeing one root. Nothing is
+    saved: the next start uses the default again once it can be created.
     """
     override = os.environ.get("KIROCREW_WORKSPACE")
     if override:
         return _resolve_workspace_root(normalize_workspace_path(override), create=create)
     saved = _read_saved_workspace_dir(_workspace_dir_file())
     if not saved:
-        return _resolve_workspace_root(
-            _default_workspace_base() / _WORKSPACE_DIR_NAME, create=create
-        )
+        if _fallen_back is not None:
+            return _resolve_workspace_root(_fallen_back, create=create)
+        # Choosing the default can fail too: the macOS probe of /Volumes/workplace
+        # raises when /Volumes cannot be searched.
+        default: Path | str = "the default workspace root"
+        try:
+            default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+            return _resolve_workspace_root(default, create=create)
+        except OSError as exc:
+            if not create:
+                raise
+            return _fall_back_from(default, exc)
     saved_root = normalize_workspace_path(saved)
     try:
         return _resolve_workspace_root(saved_root, create=create)
@@ -162,6 +180,86 @@ def workspace_root(*, create: bool = True) -> Path:
         saved_error,
         root,
     )
+    return root
+
+
+#: The fallback this process switched to, or ``None``. One value for the process, not
+#: one per default path: on macOS the default's path itself changes when the volume
+#: mounts, and a volume that mounts later must not move session folders, the outbox
+#: or run directories while they are in use. ``create=False`` callers that match
+#: paths against the root then agree with the callers that created them.
+_fallen_back: Path | None = None
+
+
+def fallback_workspace_root() -> Path:
+    """The workspace root used when the default cannot be created: ``<data home>-workspace``.
+
+    Beside the data home, never inside it: the essential-context guard refuses every
+    path under the data home outside a memory workspace as managed state, so a
+    session folder there would lose its project resources each turn. One per data
+    home, so a ``KIROCREW_HOME`` override keeps its own task-run registry. The same
+    spelling as ``testing.harness.harness_workspace_root``.
+    """
+    home = config_dir()
+    return home.with_name(f"{home.name}-workspace")
+
+
+#: Set beside ``KIROCREW_WORKSPACE`` when :func:`_fall_back_from` exported it, so a
+#: value the person set to the same folder is never mistaken for the export.
+WORKSPACE_FALLBACK_ENV = "KIROCREW_WORKSPACE_IS_FALLBACK"
+
+
+def env_without_workspace_fallback(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of *env* for a NEW gateway, without an inherited fallback root.
+
+    A gateway on its fallback exports it as ``KIROCREW_WORKSPACE`` to everything it
+    starts, an agent's shell included. A gateway started from there (``kirocrew
+    restart``) must not read that as a root the person chose, or it would skip the
+    saved root, the default and the saved-root boot wait for good. Only a value
+    carrying :data:`WORKSPACE_FALLBACK_ENV` is the export; any other is kept, even one
+    naming the same folder.
+    """
+    out = dict(env)
+    if out.pop(WORKSPACE_FALLBACK_ENV, None) is None:
+        return out
+    value = out.get("KIROCREW_WORKSPACE")
+    if value and os.path.realpath(value) == os.path.realpath(fallback_workspace_root()):
+        del out["KIROCREW_WORKSPACE"]
+    return out
+
+
+def _fall_back_from(default: Path | str, default_error: OSError) -> Path:
+    """Switch this process to :func:`fallback_workspace_root` and log it once.
+
+    Only for an install that chose no root, so a start does not stop on a folder
+    the person never picked. When the fallback fails too, the error names both
+    roots and keeps the default's own type, so a caller's ``except`` still matches.
+    """
+    fallback = fallback_workspace_root()
+    try:
+        root = _resolve_workspace_root(fallback)
+    except OSError as exc:
+        raise type(default_error)(
+            default_error.errno,
+            f"cannot use the default workspace root {default} ({default_error}) or "
+            f"{fallback} ({exc})",
+            default_error.filename,
+        ) from exc
+    global _fallen_back
+    if _fallen_back is None:
+        _fallen_back = fallback
+        # Every process this one starts from now on (MCP backends, helpers) inherits
+        # the same root: a volume that mounts later must not give a child its own
+        # default, or files it writes land outside this process's outbox.
+        os.environ["KIROCREW_WORKSPACE"] = str(root)
+        os.environ[WORKSPACE_FALLBACK_ENV] = "1"
+        logger.warning(
+            "Kiro Crew could not create the workspace folder %s (%s) and is using %s. "
+            "To choose the folder, run `kirocrew setup` or set KIROCREW_WORKSPACE.",
+            default,
+            default_error,
+            root,
+        )
     return root
 
 
@@ -334,12 +432,14 @@ def overlay_entry(*key_path: str) -> tuple[bool, object]:
     """
     try:
         path = config_local_path()
-        # Read as the load reads it, with no is_file() check first: a deleted
-        # overlay whose endorsed copy is in force still pins. FileNotFoundError
-        # (an OSError) means neither exists.
+        # Read as the load reads it, through its sharing-window retry and with no
+        # is_file() check first: a deleted overlay whose endorsed copy is in force
+        # still pins. FileNotFoundError (an OSError) means neither exists.
         # ValueError covers JSONDecodeError AND the UnicodeDecodeError a file
         # saved in a non-UTF-8 code page raises.
-        node: object = json.loads(read_endorsed_config_text(path))
+        node: object = json.loads(
+            retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
+        )
     except (OSError, ValueError):
         return False, None
     for key in key_path[:-1]:
@@ -362,9 +462,11 @@ def denied_commands_path() -> Path:
     This is a KEYSTONE trust-root file (on ``security._SENSITIVE_HOME_DIRS``):
     it holds ``{enabled_ids, disable_all, disabled_ids, user_added}``, which
     built-in deny rules the owner turned on (each ships off) and their own rules.
-    It lives OUTSIDE the agent-readable ``config.json`` precisely so an
-    auto-approved/YOLO agent shell cannot write it (via any shell trick) and
-    turn off its own deny ceiling. Only the operator
+    It lives OUTSIDE the agent-readable ``config.json``; the file tools refuse it,
+    the OS sandbox mounts it read-only at spawn, and where the Linux seal lapses at
+    the gateway's next save of it, ``loosening_provenance`` serves the endorsed copy,
+    so an auto-approved/YOLO agent shell the sandbox confines cannot turn off its own
+    deny ceiling. Only the operator
     edits it out-of-band — through the dashboard ``/api/security/…`` endpoints,
     which do not route through the agent tool gate. Respects ``KIROCREW_HOME``.
     """

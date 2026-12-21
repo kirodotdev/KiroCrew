@@ -242,7 +242,7 @@ class TestMcpExposure:
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux confinement")
 class TestLinuxEnvNotInArgv:
     def test_b05_child_env_values_never_reach_the_bwrap_argv(self, tmp_path):
-        from kiro_crew.connected_computers.confinement import LinuxPlan
+        from kiro_crew.connected_computers.confinement import _SAME_ROOT, LinuxPlan
 
         root = tmp_path / "root"
         scratch = tmp_path / "scratch"
@@ -262,7 +262,9 @@ class TestLinuxEnvNotInArgv:
             # pointing into the shared root never runs before the fence exists.
             assert "API_KEY" not in confined.env
             assert "LD_PRELOAD" not in confined.env
-            env_fd = int(confined.argv[confined.argv.index("--args") + 1])
+            # Nor do they reach the step's start: it reads them after its check.
+            assert "--args" not in confined.argv
+            env_fd = int(confined.argv[confined.argv.index(_SAME_ROOT) + 4])
             assert env_fd in confined.pass_fds
             chunks = []
             while chunk := os.read(env_fd, 65536):

@@ -12,6 +12,7 @@ vi.mock('../../components/ErrorNotice', () => ({
       <button type="button" onClick={props.onDismiss}>notice-dismiss</button>
     </div>
   ),
+  HiddenWhileWaiting: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))
 
 function result(overrides: Partial<KnowledgeResult> & { id: string }): KnowledgeResult {

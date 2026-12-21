@@ -207,6 +207,8 @@ async def _handle_get_config(_request: web.Request) -> web.Response:
     enabled = await asyncio.to_thread(admits_cloud_deployment, "aws")
     if isinstance(cfg, dict):
         cfg = {**cfg, "cloudDeploymentEnabled": enabled}
+        if not enabled:
+            cfg["cloudDeploymentDisabledReason"] = _cloud_denied_reason()
         # The setup guide's optional auto-cleanup step needs a command the user
         # can actually paste, and the browser cannot resolve where the skill is
         # installed — the path differs between a ~/.kirocrew and a ~/.kiro/crew
@@ -944,7 +946,7 @@ async def _handle_teardown(request: web.Request) -> web.Response:
     # Serialize through the redaction path so handle/resource ids can't bypass.
     from kiro_crew.dashboard.handlers.artifacts import _serialize
 
-    serialized = _serialize(art, include_content=True)
+    serialized = await asyncio.to_thread(_serialize, art, include_content=True)
     redacted_meta = serialized.get("webapp_metadata") or {}
     redacted_teardown = redacted_meta.get("teardown") or {}
     redacted_resources = (redacted_meta.get("architecture") or {}).get("resources", [])
@@ -1251,6 +1253,32 @@ async def _handle_pending_dismiss(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+_POSIX_REQUIRED = (
+    "Artifact Deploy requires a POSIX shell (bash) for deploy scripts. "
+    "Use WSL (Windows Subsystem for Linux) to run the Kiro Crew gateway on Windows."
+)
+
+
+def _cloud_denied_reason() -> str:
+    """Why cloud deployment is withheld: ``native_windows`` or ``policy``.
+
+    The default policy withholds native Windows because the deploy scripts need
+    bash; naming that lets the page and the agent say "use WSL" instead of
+    "contact your administrator". Only when the default's own check is the one
+    that answered: an edition policy that denies on Windows would still deny
+    under WSL. Read off the type so a policy that sets the method on the instance
+    counts as an edition policy.
+    """
+    from kiro_crew.platform.context import current_context
+    from kiro_crew.platform.defaults import DefaultExternalAccessPolicy
+
+    decided_by_default = (
+        getattr(type(current_context().external_access), "admits_cloud_deployment", None)
+        is DefaultExternalAccessPolicy.admits_cloud_deployment
+    )
+    return "native_windows" if os.name == "nt" and decided_by_default else "policy"
+
+
 def _cloud_gated(handler):
     """Refuse a deploy PROVISIONING mutation when the platform withholds it.
 
@@ -1286,12 +1314,15 @@ def _cloud_gated(handler):
         from kiro_crew.dashboard.handlers._shared import admits_cloud_deployment
 
         if not await asyncio.to_thread(admits_cloud_deployment, "aws"):
+            # The agent relays ``error`` verbatim, so on native Windows it must
+            # carry the WSL fix the handler's own 400 gave before this gate.
+            error = (
+                _POSIX_REQUIRED
+                if _cloud_denied_reason() == "native_windows"
+                else "cloud deployment is disabled for this installation"
+            )
             return web.json_response(
-                {
-                    "error": "cloud deployment is disabled for this installation",
-                    "code": "cloud_deployment_denied",
-                },
-                status=403,
+                {"error": error, "code": "cloud_deployment_denied"}, status=403
             )
         return await handler(request)
 

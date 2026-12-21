@@ -162,8 +162,9 @@ async def _probe_v6_loopback_healthy(port: int, timeout: float) -> bool:
 def _holder_reaches_v6_loopback(port: int, pids: list[int]) -> bool | None:
     """True when one of *pids*' own LISTEN sockets on *port* takes ``::1``.
 
-    A gateway bound to ``::`` sets ``IPV6_V6ONLY`` and has no IPv4 secondary,
-    so it answers on ``::1`` only. Probing ``::1`` is credited to *pids* only
+    A gateway bound to ``::`` sets ``IPV6_V6ONLY``; its ``127.0.0.1`` second
+    listener is best-effort and may be missing, so ``::1`` is the address its
+    primary always answers on. Probing ``::1`` is credited to *pids* only
     when their own socket is the one that probe lands on, so a different
     program listening there cannot vouch for a stale holder. ``None`` when the
     listener lookup did not complete, so the answer is unknown.
@@ -241,23 +242,30 @@ async def _terminate_pids(
     """
     from kiro_crew.cli_server import _pid_exited
 
-    def _signal(pid: int, sig: int) -> bool:
+    async def _signal(pid: int, sig: int) -> bool:
         if platform_compat.IS_WINDOWS:
             # No POSIX signals for a detached console-less gateway. taskkill /T
             # (kill_process_tree) reaps the gateway's kiro-cli / MCP children too
             # — a single-PID kill would orphan them and leak trees. Mirrors the
-            # Windows branch of `kirocrew stop`.
+            # Windows branch of `kirocrew stop`. Awaited, because taskkill and the
+            # walk after it block, and this runs on the gateway's event loop.
             try:
-                platform_compat.kill_process_tree(pid, sig)
+                await platform_compat.kill_process_tree_async(pid, sig)
             except ProcessLookupError:
                 pass  # already gone — success for our purposes
             except PermissionError:
                 return False
-            except OSError:
-                # Generic taskkill failure — re-check liveness rather than
+            except OSError as exc:
+                # Generic tree-kill failure (taskkill itself, or a drain that left
+                # tree members unconfirmed) — re-check liveness rather than
                 # guessing denied vs already-exited.
                 if platform_compat.pid_exists(pid):
                     return False
+                logger.warning(
+                    "Stale gateway pid %d is gone, but its process-tree kill reported: %s",
+                    pid,
+                    exc,
+                )
             return True
         try:
             os.kill(pid, sig)
@@ -268,14 +276,14 @@ async def _terminate_pids(
         return True
 
     for pid in pids:
-        if not _signal(pid, platform_compat.SIGTERM):
+        if not await _signal(pid, platform_compat.SIGTERM):
             return False
     if await _wait_all_exited(pids, term_wait, poll, _pid_exited):
         return True
 
     # Escalate to SIGKILL for any survivor.
     for pid in pids:
-        if not _pid_exited(pid) and not _signal(pid, platform_compat.SIGKILL):
+        if not _pid_exited(pid) and not await _signal(pid, platform_compat.SIGKILL):
             return False
     return await _wait_all_exited(pids, kill_wait, poll, _pid_exited)
 

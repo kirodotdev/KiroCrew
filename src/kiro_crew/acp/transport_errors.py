@@ -82,9 +82,11 @@ from kiro_crew.acp.runtime_models import (
     resolve_pin_spelling_on,
 )
 from kiro_crew.acp.structured_error_data import (
+    CREDENTIALS_REFUSED_TEXT,
     OVERSIZE_REPLY_DATA,
     _error_kind_from_frame,
     frame_is_unknown_session,
+    frame_names_authentication_failure,
     provider_data_text,
     structured_data_prose,
 )
@@ -344,7 +346,13 @@ class AcpProcessDied(AcpError):  # noqa: N818
     An ambiguous death is never transient: a retry ladder that re-sends on a
     transient verdict would replay exactly the prompt that may have run, so the
     verdict is pinned False rather than left to the message's wording.
+
+    ``scope_start_refused`` is the client's twin of ``AcpRuntimeDead``'s: the
+    process exited during scope admission while the user manager was not up
+    (``acp.user_manager_exit``). Set only by the client's ``_admit_scope``.
     """
+
+    scope_start_refused = False
 
     def __init__(self, *args: object, ambiguous_delivery: bool = False, **kwargs: object) -> None:
         # Forward transient/code to AcpError so AcpRegistrationRateLimited (which
@@ -417,7 +425,7 @@ class AcpSandboxInitFailed(AcpError):  # noqa: N818
         said = f" -- {detail}" if detail.strip() else ""
         super().__init__(
             f"the {layer} sandbox failed to initialize, so the agent process could "
-            f"not start{said}. Retrying cannot fix this: {remediation}",
+            f"not start{said}. {remediation}",
             transient=False,
         )
 
@@ -975,6 +983,9 @@ def _format_acp_error_worded(
         # string for both cases.
         unentitled = _model_is_unentitled(data, available_models)
         if unentitled:
+            from kiro_crew.config.paths import data_home_display
+
+            config_file = data_home_display("config.json")
             usable = [m.strip() for m in (available_models or []) if m and m.strip()]
             # Cap the list: an account with many models would otherwise bury the
             # message, and the picker shows the full set anyway.
@@ -986,12 +997,10 @@ def _format_acp_error_worded(
                 # or not, misspelled or retired. Name it and the two places a
                 # pin lives; the picker already shows what can be chosen.
                 formatted = (
-                    f"The model '{unentitled}' is not available on your account. "
-                    f"Pick another model in the model picker for this session, and "
-                    f"change the default model under Settings → Chat (agent.model in "
-                    f"~/.kiro/crew/config.json) or the agent's own model if it is set "
-                    f"to '{unentitled}'. Retrying will not help."
-                    f"{req_id_suffix}"
+                    f"The model '{unentitled}' is not available on your account. Pick another "
+                    "model in the model picker for this session, and change the default model "
+                    f"under Settings → Chat (agent.model in {config_file}) or the agent's own "
+                    f"model if it is set to '{unentitled}'. Retrying will not help.{req_id_suffix}"
                 )
             elif unentitled.strip().lower() == DEFAULT_MODEL:
                 # The rejected id IS the "let the backend choose" sentinel: some
@@ -1010,7 +1019,7 @@ def _format_acp_error_worded(
                     f"the automatic model choice is not available on your account. "
                     f"Available to you: {shown}{more}. Pick one of these in the "
                     f"model picker for this session, and change the default model "
-                    f"under Settings → Chat (agent.model in ~/.kiro/crew/config.json) "
+                    f"under Settings → Chat (agent.model in {config_file}) "
                     f"so new sessions do not start on 'auto' again. Retrying will "
                     f"not help."
                     f"{req_id_suffix}"
@@ -1025,7 +1034,7 @@ def _format_acp_error_worded(
                     f"Available to you: {shown}{more}. Pick one of these in the "
                     f"model picker for this session, and change the default model "
                     f"under Settings → Chat if it is set to '{unentitled}' — set "
-                    f"agent.model to 'auto' in ~/.kiro/crew/config.json to let the "
+                    f"agent.model to 'auto' in {config_file} to let the "
                     f"backend choose a model your plan includes. Retrying will not help."
                     f"{req_id_suffix}"
                 )
@@ -1034,12 +1043,10 @@ def _format_acp_error_worded(
                 # ``auto`` either: recommending ``auto`` here would re-open the
                 # circle the branch above closes, so only the picker is offered.
                 formatted = (
-                    f"Your account does not have access to model '{unentitled}'. "
-                    f"Available to you: {shown}{more}. Pick one in the model picker "
-                    f"for this session, and change the default model under "
-                    f"Settings → Chat (agent.model in ~/.kiro/crew/config.json) if "
-                    f"it is set to '{unentitled}'. Retrying will not help."
-                    f"{req_id_suffix}"
+                    f"Your account does not have access to model '{unentitled}'. Available to you: "
+                    f"{shown}{more}. Pick one in the model picker for this session, and change the "
+                    f"default model under Settings → Chat (agent.model in {config_file}) if it is "
+                    f"set to '{unentitled}'. Retrying will not help.{req_id_suffix}"
                 )
         # Bedrock model alias resolved to a version that is currently
         # unavailable (capacity throttle, region rollout in progress,
@@ -1171,6 +1178,10 @@ def _format_acp_error_worded(
                 "Bedrock InvokeModel access."
                 f"{req_id_suffix}"
             )
+        elif frame_names_authentication_failure(error):
+            # The provider named the refused credential: its own prose is the remedy.
+            detail = str(error.get("message", "") or "").removeprefix("Internal error: ")
+            formatted = CREDENTIALS_REFUSED_TEXT.format(detail=detail) + req_id_suffix
         elif _is_session_expired(haystack):
             # Session expiry (401/403, or prose saying as much) — distinct from
             # the Bedrock credential errors above. Switching models cannot
@@ -1523,7 +1534,7 @@ def _raise_acp_error(
     limit_frame = bool(_RE_USAGE_LIMIT.search(raw_data)) or kiro_limit is not None
     err.sign_in_needed = (
         not rejected
-        and _is_session_expired(raw_data)
+        and (_is_session_expired(raw_data) or frame_names_authentication_failure(error))
         and not _RE_AUTH.search(raw_data)
         and not limit_frame
     )
@@ -1548,6 +1559,9 @@ def _raise_acp_error(
     # for a harness that loads its own credentials (harness parity H6).
     if _error_kind_from_frame(error) == "cloud_credential_error":
         err.credential_reload = True
+        err.transient = False
+    if frame_names_authentication_failure(error):
+        # Terminal as ``-32000`` is: a retry re-sends the credential the provider refused.
         err.transient = False
     err.session_unknown = frame_is_unknown_session(error)
     raise err

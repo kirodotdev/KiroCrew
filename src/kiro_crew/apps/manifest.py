@@ -771,14 +771,14 @@ class AppManifest:
             if not overlay.id:
                 errors.append("ui overlay missing required field: id")
                 continue
-            if not _OVERLAY_SLUG_RE.match(overlay.id):
+            if not _OVERLAY_SLUG_RE.fullmatch(overlay.id):
                 errors.append(f"ui overlay id must be kebab-case: {overlay.id!r}")
             if overlay.id in seen_overlay_ids:
                 errors.append(f"ui overlay duplicate id: {overlay.id!r}")
             seen_overlay_ids.add(overlay.id)
             if not overlay.replaces:
                 errors.append(f"ui overlay {overlay.id!r} missing required field: replaces")
-            elif not _OVERLAY_SLUG_RE.match(overlay.replaces):
+            elif not _OVERLAY_SLUG_RE.fullmatch(overlay.replaces):
                 errors.append(
                     f"ui overlay {overlay.id!r}: replaces must be kebab-case: "
                     f"{overlay.replaces!r}"

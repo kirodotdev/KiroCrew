@@ -264,6 +264,19 @@ async def test_chip_status_drops_the_still_running_marker_for_a_plugin(
 
 
 @pytest.mark.asyncio
+async def test_chip_status_drops_the_ci_unavailable_marker_for_a_plugin(
+    plugin, monkeypatch
+) -> None:
+    # Only a core provider's chip read may say its CI read failed, so a
+    # plugin's chip status keeps only the fields it already projects.
+    async def fetch_check_status(_ref):
+        return {"state": "open", source._CHIP_CI_UNAVAILABLE: "1"}
+
+    monkeypatch.setattr(plugin, "fetch_check_status", fetch_check_status)
+    assert await source._fetch_check_status(CR_URL) == {"state": "open"}
+
+
+@pytest.mark.asyncio
 async def test_a_plugin_returning_only_ci_and_state_stays_steady_while_checks_run(
     plugin, monkeypatch
 ) -> None:

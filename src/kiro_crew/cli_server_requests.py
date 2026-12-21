@@ -315,8 +315,12 @@ def _emit_session_urls(port: int, token: str) -> None:
     # *.localhost names, which Safari / the macOS resolver do not map). Emitting a
     # host the gateway does NOT serve on would land the browser on a different
     # origin, splitting the SPA's per-origin localStorage so all dashboard
-    # settings appear reset. Keeping the host consistent avoids that.
-    host = resolve_dashboard_host(local_only=True)
+    # settings appear reset. Keeping the host consistent avoids that. The one
+    # exception is the gateway's own: while it cannot hold the other loopback
+    # family, every login link names the literal it holds.
+    from kiro_crew.dashboard.urls import login_link_host
+
+    host = login_link_host(resolve_dashboard_host(local_only=True), port)
     print(f"http://{host}:{port}?token={token}")
     cfg = KiroCrewConfig.load()
     origin = dashboard_origin(cfg.dashboard.url)
@@ -525,7 +529,7 @@ def _update_approve() -> None:
     update overlay.
     """
     from kiro_crew.platform.update_capability import MANAGED_BY_ELECTRON, derive_capability
-    from kiro_crew.platform.update_stepup import read_pending
+    from kiro_crew.platform.update_stepup import read_pending_for_approve
 
     # A packaged desktop install has no host-side approval: the app's own
     # updater owns the bytes, and the human click in Settings › About is the
@@ -540,7 +544,7 @@ def _update_approve() -> None:
     # Default read: never writes. This runs in the CLI process, outside the
     # gateway's nonce mutex — expiry cleanup here could race a gateway
     # re-arm and delete a fresh request. Cleanup is the gateway's job.
-    pending = read_pending()
+    pending = read_pending_for_approve()
     if pending is None:
         print("❌ No armed update request (it may have expired).", file=sys.stderr)
         print(

@@ -11,7 +11,6 @@ function setupWindowContents(deps, win, windowBackendUrl) {
         preload: deps.path.join(deps.dirname, "preload.js"),
         contextIsolation: true,
         nodeIntegration: false,
-        additionalArguments: deps.LINUX_FRAMELESS ? ["--kc-linux-frameless"] : [],
         // Content text size, the durable half (chrome.js holds the why). Both
         // keys: standard alone leaves monospace at Chromium's 13px.
         defaultFontSize: (0, deps.getFontSize)(),
@@ -30,6 +29,11 @@ function setupWindowContents(deps, win, windowBackendUrl) {
         (0, deps.glog)(`dashboard:is-remote-gateway: ${err && err.message}`);
       }
       event.returnValue = remote;
+    });
+    // The preload's `linuxFrameless`: whether this window drew no native frame,
+    // so the SPA reserves the header space the injected caption controls use.
+    view.webContents.ipc.on("dashboard:linux-frameless", (event) => {
+      event.returnValue = !!deps.LINUX_FRAMELESS;
     });
     view.setBackgroundColor("#00000000");
     win.contentView.addChildView(view);
@@ -59,6 +63,9 @@ function setupWindowContents(deps, win, windowBackendUrl) {
     // A replaced renderer reads the font size captured in webPreferences above,
     // which predates any pick the user has made since. Re-push it per load.
     (0, deps.trackFontSizeChrome)(view);
+    // A remote-crew pane that fails to load a document cannot say so itself;
+    // the dashboard hears it from here (pane-load-failure.js).
+    (0, deps.relayPaneLoadFailures)(view.webContents);
 
     // Teardown order is load-bearing: no embedded view may outlive the page it
     // is composited over. Close the dashboard WebContents only after releasing
@@ -82,7 +89,8 @@ function setupWindowContents(deps, win, windowBackendUrl) {
     }
 
     updateViewBounds();
-    win.on("resize", updateViewBounds);
+    // A single resize can report the old bounds on X11 (resize-settle.js).
+    (0, deps.onResizeSettled)(win, updateViewBounds);
 
     // `menuBarOverlap` tells the renderer whether to keep its menu-bar band
     // clear: false when macOS already placed the fullscreen window below the

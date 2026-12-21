@@ -2,7 +2,7 @@
 dashboard is told which level runs instead.
 
 The frames are pi's own capture (``test/fixtures/acp_frames/pi/effort-live.jsonl``):
-``claude-opus-4-8`` offers ``max``; after the model write to ``claude-sonnet-4-5``
+``claude-opus-4-8`` offers ``max``; after the model write to ``claude-opus-4-5``
 the ``thought_level`` select offers only ``off`` through ``high`` and pi clamps
 the level to ``high`` itself.
 """
@@ -30,7 +30,7 @@ _no_ambient_pi_env = acp_pi_backend_helpers._no_ambient_pi_env
 
 FRAMES = ROOT / "test" / "fixtures" / "acp_frames" / "pi" / "effort-live.jsonl"
 OPUS = "anthropic/claude-opus-4-8"
-SONNET = "anthropic/claude-sonnet-4-5"
+SONNET = "anthropic/claude-opus-4-5"
 
 
 def _thought_level(frame: dict) -> dict:

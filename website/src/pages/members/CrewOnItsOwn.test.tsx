@@ -161,6 +161,7 @@ describe('CrewOnItsOwn', () => {
     ['sentinel_dropped', 'It could not keep watching the way it was set up. Resume to try again.'],
     ['verdict_stall', 'It could not keep watching the way it was set up. Resume to try again.'],
     ['invalid_monitor_record', 'It could not keep watching the way it was set up. Resume to try again.'],
+    ['unverified_row', 'Its saved record was changed outside the gateway. Check it, then Resume.'],
   ])('a patrol that stopped because it FAILED (%s) says so as an error with its next step, not as "Stopped"', (stoppedReason, message) => {
     const { row } = setup({ loop: { ...LOOP, active: false, stoppedReason, nextDueAt: 0 } })
     expect(within(row).getByTestId('crew-patrol-state')).toHaveTextContent('Paused')

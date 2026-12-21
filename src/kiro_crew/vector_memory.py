@@ -123,6 +123,7 @@ from kiro_crew.vector_memory_member import (  # noqa: F401
     read_member_database_identity,
 )
 from kiro_crew.vector_memory_runtime import bulk_ingest as _bulk_ingest
+from kiro_crew.vector_memory_runtime import consolidation_relevance as _consolidation_relevance
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache  # noqa: F401
 from kiro_crew.vector_memory_runtime import derived_state as _derived_state
 from kiro_crew.vector_memory_runtime import embedding as _embedding
@@ -342,9 +343,10 @@ def _semantic_scoring_max_bytes() -> int:
     try:
         # The standalone reader answers from the owner without loading the sub-agent
         # manager (about 1,000 modules), and follows a patch of the facade.
-        from kiro_crew.subagent_standalone import _available_memory_gb
+        from kiro_crew.subagent_standalone import _gateway_available_memory_gb
 
-        available_gb = _available_memory_gb()
+        # The set is held in this process, so its own cgroup bounds it.
+        available_gb = _gateway_available_memory_gb()
     except Exception:  # pragma: no cover - defensive; the probe must never raise here
         return floor
     if available_gb <= 0:  # unreadable probe -> fail safe to the floor
@@ -795,6 +797,11 @@ class VectorMemoryStore:
     import_memory = _bulk_ingest.import_memory
     promote_episodic_patterns = _bulk_ingest.promote_episodic_patterns
 
+    # ── bound from vector_memory_runtime/consolidation_relevance.py ──
+    score_consolidation_rows = _consolidation_relevance.score_consolidation_rows
+    consolidation_rotation_cursor = _consolidation_relevance.consolidation_rotation_cursor
+    advance_consolidation_rotation = _consolidation_relevance.advance_consolidation_rotation
+
     # ── bound from vector_memory_lifecycle.py ──
     _secret_bearing_files = _lifecycle._secret_bearing_files
     _restrict_memory_files = _lifecycle._restrict_memory_files
@@ -858,7 +865,9 @@ class VectorMemoryStore:
         prefixes = list(_BUILTIN_PREFIXES)
         extra = getattr(memory_cfg, "semantic_keys", None)
         if extra:
-            prefixes.extend(extra)
+            # A config load keeps an entry that is not a string for this reader
+            # to check, and a key is matched against strings only.
+            prefixes.extend(p for p in extra if isinstance(p, str))
         self._prefixes = prefixes
         # The resident episodic scoring set carries the decay rates it was built
         # with, so a rate change makes it stale even though no row moved.
@@ -1071,6 +1080,7 @@ class VectorMemoryStore:
         retirement_embedding: list[float] | None = None,
         retirement_embedding_resolved: bool = False,
         retirement_value_json: str | None = None,
+        proposals: list[tuple[int, bool]] | None = None,
     ) -> tuple[SemanticRejectCode, str] | None:
         """Write a semantic memory entry with full validation pipeline."""
         return _semantic.write_value(
@@ -1090,6 +1100,7 @@ class VectorMemoryStore:
             retirement_embedding=retirement_embedding,
             retirement_embedding_resolved=retirement_embedding_resolved,
             retirement_value_json=retirement_value_json,
+            proposals=proposals,
         )
 
     def set_semantic_if_absent(
@@ -1263,7 +1274,6 @@ class VectorMemoryStore:
 
     # ── Episodic CRUD ──
 
-    @timed("vector", "search")
     def _episodic_relevance_threshold(self, text: str, *, instructed: bool = False) -> float:
         """Minimum RAW cosine for a memory to be admitted as relevant context."""
         return _episodic_search.episodic_relevance_threshold(self, text, instructed=instructed)
@@ -1274,6 +1284,7 @@ class VectorMemoryStore:
         """Drop candidates below the length-aware raw-cosine relevance gate."""
         return _episodic_search.filter_by_relevance(self, candidates, instructed=instructed)
 
+    @timed("vector", "search")
     def search_episodic(
         self,
         query_embedding: list[float] | None = None,
@@ -1448,10 +1459,13 @@ class VectorMemoryStore:
 
         V1: an access timestamp on episodic rows, debounced per row. V2: any
         ``memory_items`` ids, noted in the caller's ``memory_usage`` collection.
+        Neither inside ``memory_usage.untracked()``.
         """
-        if self.algorithm_version == "v2":
-            from kiro_crew import memory_usage
+        from kiro_crew import memory_usage
 
+        if memory_usage.is_untracked():
+            return None
+        if self.algorithm_version == "v2":
             memory_usage.note(self, mem_ids)
             return None
         return _episodic_search.touch_last_accessed(self, mem_ids)

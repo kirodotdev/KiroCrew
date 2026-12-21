@@ -4,8 +4,8 @@ Hides sensitive credential paths from the kiro-cli subprocess tree using
 platform-native isolation, per tier:
 
 - ``standard`` (what the default ``"auto"`` resolves to) masks ``~/.gnupg``,
-  ``~/.docker``, ``~/.azure``, ``~/.config/gcloud``, the crew vault and the
-  governance cache -- and DELIBERATELY leaves ``~/.aws``, ``~/.ssh`` and
+  ``~/.docker``, ``~/.azure``, ``~/.config/gcloud``, the crew vault, the
+  governance cache and the desktop app's cookie jar -- and DELIBERATELY leaves ``~/.aws``, ``~/.ssh`` and
   ``~/.kube`` visible so the aws CLI, ``credential_process``, git-over-SSH and
   kubectl keep working inside the agent (see ``_STANDARD_DIRS``). The file
   tools still refuse those paths through ``is_sensitive_path``; a spawned
@@ -69,6 +69,7 @@ from kiro_crew import (  # noqa: F401
     sandbox_mount_sweep,
     sandbox_plan,
     sandbox_seatbelt,
+    supervised_tree,
 )
 from kiro_crew.apps import agent_readonly_dirs, credential_masks  # noqa: F401
 from kiro_crew.atomic_write import fsync_dir, refuse_linked_parent  # noqa: F401
@@ -85,6 +86,7 @@ from kiro_crew.constants import (  # noqa: F401
 from kiro_crew.identity_stores import AUTH_SQLITE_DB, AUTH_SQLITE_SIDECAR_SUFFIXES  # noqa: F401
 from kiro_crew.pinned_fs import fd_real_path  # noqa: F401
 from kiro_crew.platform import current_context  # noqa: F401
+from kiro_crew.security.paths_lists import _DESKTOP_COOKIE_DIRS  # noqa: F401
 from kiro_crew.terminal_safe import safe_terminal_line  # noqa: F401
 
 try:
@@ -141,6 +143,7 @@ _CARVED_OWNERS: tuple[str, ...] = (
     "kiro_crew.sandbox_staging",
     "kiro_crew.sandbox_workspace",
     "kiro_crew.sandbox_argv",
+    "kiro_crew.sandbox_artifact_sweep",
     "kiro_crew.sandbox_delegation",
     "kiro_crew.sandbox_probe",
     "kiro_crew.sandbox_unavailable",
@@ -253,6 +256,7 @@ _NOT_EXPORTED = frozenset(
         "sandbox_mount_sweep",
         "sandbox_plan",
         "sandbox_seatbelt",
+        "supervised_tree",
     }
 )
 __all__ = sorted(
@@ -324,12 +328,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _spawn_plan,
         _ssh_supports_accept_new,
         _unset_env_argv,
-        cleanup_stale_sandbox_profiles,
         namespace_argv,
         namespace_launcher_script_dir,
         sandbox_exec_argv,
         session_services_kept,
     )
+    from kiro_crew.sandbox_artifact_sweep import cleanup_stale_sandbox_profiles  # noqa: F401
     from kiro_crew.sandbox_cgroup import (  # noqa: F401
         _CGROUP_DEFAULT_CPU_WEIGHT,
         _CGROUP_DEFAULT_MAX_PROCESSES,
@@ -363,17 +367,21 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _user_bus_socket_paths,
         _user_slice_controllers_path,
         _warn_cgroup_unavailable,
+        expire_cgroup_scope_probe,
     )
     from kiro_crew.sandbox_delegation import (  # noqa: F401
         _CONNECT_HELPER_WORKSPACE,
         _KIRO_INTERNAL_SANDBOX_KEY,
         _KIRO_INTERNAL_SETTINGS_PATH,
         _LAUNCHER_BLANKS,
+        _PROC_SELF_STATUS,
+        _SANDBOX_OFF_REMEDY,
         SANDBOX_LAYER_CREW,
         SANDBOX_LAYER_HARNESS,
         _command_log_label,
         _delegate_to_kiro_internal_sandbox,
         _first_json_value,
+        _inherited_seccomp_mode,
         _kiro_delegation_warned,
         _kiro_settings_concat_warned,
         _sandbox_value_is_on,
@@ -533,6 +541,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SHIM_CHDIR_FLAG,
         _SHIM_CLOSE_FDS_FLAG,
         _SHIM_CTTY_FD_FLAG,
+        _SHIM_GROUP_ANCHOR_FD_FLAG,
         _SHIM_NICE_FLAG,
         _SHIM_SETSID_FLAG,
         _SHIM_UNAVAILABLE_LOGGED,
@@ -547,6 +556,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         RLIMIT_PROFILE_TOOL,
         RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
         RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
+        _fail_as_a_removed_interpreter,
         _fork_free_spawn_plan,
         _is_transient_interpreter_enoent,
         _needs_path_search,
@@ -572,6 +582,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     from kiro_crew.sandbox_seals import (  # noqa: F401
         _CREW_NO_ALIAS_LEAVES,
         _EMPTY_KIRO_MCP_REGISTRY,
+        _LINK_WARNED,
+        _LINK_WARNED_MAX,
         _MAX_REGISTRY_LINK_HOPS,
         SandboxCeilingUnsealable,
         _default_kiro_hooks_dirs,
@@ -600,6 +612,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _symlink_target_display,
         _warn_aliased_strict_leaves,
         _warn_if_alias_backed,
+        _warn_link_once,
         _warn_unsealed_ceiling,
         _warn_unsealed_ceiling_parent_missing,
         require_real_model_path,
@@ -652,6 +665,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WINDOWS_INERT_LIMITS_WARNED,
         _WINDOWS_INERT_RESOURCE_LIMIT_KEYS,
         _agents_slice_cgroup_dir,
+        _agents_slice_expected_cgroup_dir,
         _check_slice_memory_pressure,
         _default_max_total_memory_mb,
         _default_max_total_tasks,
@@ -770,6 +784,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _STANDARD_DIRS,
         _STRICT_DIRS,
         _TIER_ORDINALS,
+        _UNLINK_EXEMPT_DIRS,
         _bundled_kas_targets_cached,
         _bundled_kiro_cli_targets_cached,
         _bundled_root_spellings,
@@ -811,6 +826,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         warn_readonly_layer_unenforced,
     )
     from kiro_crew.sandbox_unavailable import (  # noqa: F401
+        _CHANGED_OCCUPANT_HEAD,
+        _CHANGED_OCCUPANT_TAIL,
         _LAUNCHER_REFUSAL_RE,
         _SSH_VISIBLE_TIERS,
         _TRUSTED_LAUNCHER_TIMEOUT_SECS,
@@ -843,9 +860,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _warn_mode_off_unconfined,
         agent_confinement_evidence,
         agent_confinement_is_kirocrew_own,
+        launch_refused_pipe,
         launcher_exit_line,
         launcher_refusal,
+        published_config_files,
         refuse_unaudited_on_dead_fs,
+        refused_by_config_save,
         ssh_auth_sock_consent_notice,
         unsandboxed_exec_permitted_by,
     )

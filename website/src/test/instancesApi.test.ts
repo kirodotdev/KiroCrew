@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { api, ApiError } from '../api/client'
-import { recentErrors, __resetErrorJournalForTests } from '../utils/errorReport'
+import { recentErrors, reportForError, __resetErrorJournalForTests } from '../utils/errorReport'
 
 function okJson(body: unknown) {
   return {
@@ -306,5 +306,32 @@ describe('the sidebar chat-slots poll on a crew whose tunnel just dropped', () =
     await expect(api.instanceChatSlots('remote')).rejects.toBeInstanceOf(ApiError)
     expect(recentErrors()).toHaveLength(1)
     expect(recentErrors()[0]).toMatchObject({ source: 'api', status: 503 })
+  })
+})
+
+describe('the agent hand-off of a sidebar poll refusal that is not journaled', () => {
+  const peerRefusal = (url: string, code: string) => ({
+    ok: false,
+    status: 503,
+    url,
+    headers: { get: () => null },
+    text: async () => JSON.stringify({ error: 'instance is not connected', code }),
+  }) as unknown as Response
+  const FOLDERS_URL = '/api/instances/remote/proxy/api/chat/folders'
+  const SLOTS_URL = '/api/instances/remote/chat-slots'
+
+  it.each([
+    ['folder', 'proxy_peer_not_connected', FOLDERS_URL, () => api.crewPeerFolders('remote')],
+    ['chat-slots', 'proxy_peer_not_connected', SLOTS_URL, () => api.instanceChatSlots('remote')],
+    ['folder', 'proxy_peer_restarting', FOLDERS_URL, () => api.crewPeerFolders('remote')],
+    ['chat-slots', 'proxy_peer_restarting', SLOTS_URL, () => api.instanceChatSlots('remote')],
+  ])('the %s poll error carries its own request and its %s code', async (_poll, code, url, poll) => {
+    fetchMock.mockResolvedValue(peerRefusal(url, code))
+    const err = await poll().then(() => null, (e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect(recentErrors()).toHaveLength(0)
+    expect(reportForError(err)).toMatchObject({
+      source: 'api', message: 'instance is not connected', status: 503, code, endpoint: url,
+    })
   })
 })

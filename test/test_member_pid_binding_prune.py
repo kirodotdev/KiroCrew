@@ -156,3 +156,48 @@ def test_the_age_threshold_is_configurable(pid_dir, monkeypatch):
     assert mma.prune_legacy_member_pid_bindings(min_age_secs=60.0) == 1
 
     assert not hour_old.exists()
+
+
+def test_a_trailing_newline_filename_is_never_removed(pid_dir, monkeypatch):
+    # On POSIX a newline is a valid filename byte, so only the whole-string
+    # anchor stops an operator/stray entry ending in "\n" from matching the PID regex.
+    from types import SimpleNamespace
+
+    _no_pid_is_alive(monkeypatch)
+    stale_stat = SimpleNamespace(st_mtime=time.time() - 9 * DAY)
+    entries = [
+        SimpleNamespace(
+            name="999999.json",
+            path=str(pid_dir / "999999.json"),
+            is_symlink=lambda: False,
+            stat=lambda follow_symlinks=False: stale_stat,
+        ),
+        SimpleNamespace(
+            name="999999.json\n",
+            path=str(pid_dir / "999999.json\n"),
+            is_symlink=lambda: False,
+            stat=lambda follow_symlinks=False: stale_stat,
+        ),
+    ]
+
+    class _Scan:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def __iter__(self):
+            return iter(entries)
+
+    unlinked: list[str] = []
+    monkeypatch.setattr(
+        mma,
+        "os",
+        SimpleNamespace(
+            **{**vars(os), "scandir": lambda _root: _Scan(), "unlink": unlinked.append}
+        ),
+    )
+
+    assert mma.prune_legacy_member_pid_bindings() == 1
+    assert unlinked == [str(pid_dir / "999999.json")]

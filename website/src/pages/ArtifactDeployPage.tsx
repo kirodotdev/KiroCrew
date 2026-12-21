@@ -173,7 +173,11 @@ export default function ArtifactDeployPage() {
   const [npRole, setNpRole] = useState('')
   const [npCreate, setNpCreate] = useState(false)
 
-  const cfgQ = useQuery<{ cloudDeploymentEnabled?: boolean; reaperInstallScript?: string }>({
+  const cfgQ = useQuery<{
+    cloudDeploymentEnabled?: boolean
+    cloudDeploymentDisabledReason?: string
+    reaperInstallScript?: string
+  }>({
     queryKey: ['deploy-web', 'config'],
     queryFn: () => jget('/config'),
   })
@@ -408,7 +412,7 @@ export default function ArtifactDeployPage() {
           uses the shared `Btn` primitive with no className of its own: the
           layout contract wants the primitive, and restyling one would add a site
           to the restyle ratchet, so the spacing lives on the wrapper. */}
-      <div className="mb-4">
+      <div className="mb-4 pl-rail-offset-0 pr-rail-offset-0">
         <Btn
           onClick={() => navigate('/artifacts')}
           aria-label={i18nT('pages.artifactDeployPage.back_to_artifacts')}
@@ -429,7 +433,9 @@ export default function ArtifactDeployPage() {
             {i18nT('pages.artifactDeployPage.cloud_deployment_disabled')}
           </CardTitle>
           <p style={{ fontSize: 13, color: 'var(--muted)', margin: 0 }}>
-            {i18nT('pages.artifactDeployPage.cloud_deployment_disabled_detail')}
+            {deployCfg?.cloudDeploymentDisabledReason === 'native_windows'
+              ? i18nT('pages.artifactDeployPage.cloud_deployment_disabled_windows_detail')
+              : i18nT('pages.artifactDeployPage.cloud_deployment_disabled_detail')}
           </p>
         </Card>
       )}

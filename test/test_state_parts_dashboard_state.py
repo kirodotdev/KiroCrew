@@ -419,7 +419,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot: '_ChatSlot', takeover_basis: 'TakeoverBasis | None' = None) -> 'None'",
+        "(self, slot: '_ChatSlot', takeover_basis: 'TakeoverBasis | None' = None) -> 'bool'",
     ),
     "fold_apply_watch": ("function", False, False, "(self) -> 'frozenset[str]'"),
     "fold_watch_routing": (
@@ -666,8 +666,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "'bool' = False, run_task_id: 'str' = '', task_index: 'int | None' = None, "
         "on_host_decision: 'Callable[[str], object] | None' = None, person_only: "
         "'bool' = False, aws_first_use: 'str' = '', soft_confirm: 'str' = '', "
-        "soft_confirm_why: 'str' = '', deny_override: 'dict[str, str] | None' = None) "
-        "-> 'bool'",
+        "soft_confirm_why: 'str' = '', deny_override: 'dict[str, str] | None' = None, "
+        "requester: 'str' = '') -> 'bool'",
     ),
     "request_question": (
         "function",

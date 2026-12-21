@@ -326,12 +326,21 @@ def _print_install_mode(headless: bool, *, chosen: bool) -> bool:
 
 
 def _unsupported_message() -> None:
-    print(
-        "Error: kirocrew service management is only supported on Linux (systemd)\n"
-        "   and macOS (launchd). On other platforms run `kirocrew gateway`\n"
-        "   directly or wrap it in tmux/screen yourself.",
-        file=sys.stderr,
-    )
+    if sys.platform == "win32":
+        text = (
+            "Error: kirocrew service management is not available on Windows.\n"
+            "   The desktop app runs the gateway for you. Without the app, run\n"
+            "   `kirocrew gateway` in a window you keep open, as described in:\n"
+            "   https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md"
+            "#running-the-gateway-without-the-desktop-app"
+        )
+    else:
+        text = (
+            "Error: kirocrew service management is only supported on Linux (systemd)\n"
+            "   and macOS (launchd). On other platforms run `kirocrew gateway`\n"
+            "   directly or wrap it in tmux/screen yourself."
+        )
+    print(text, file=sys.stderr)
 
 
 def install_service(headless: "bool | None" = None) -> int:
@@ -376,6 +385,16 @@ def install_service(headless: "bool | None" = None) -> int:
         linger = linux.enable_service_account_linger()
         if linger is not None:
             print(f"   {'' if linger[0] else 'Warning: '}{linger[1]}")
+        # The gateway's one-time catch-up for older installs reads this record.
+        from kiro_crew.service import linger_keep
+
+        if linger is None:
+            outcome = "not_needed"
+        elif linger[0]:
+            outcome = "turned_on"
+        else:
+            outcome = "refused"
+        linger_keep.note_install_step(outcome)
         _print_headless_auth_warning()
         _print_dropped_host_env_warning(plat)
         print()

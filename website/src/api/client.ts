@@ -27,14 +27,14 @@ import {
 import { edgeChallengeMessage, noteEdgeAuthChallenge } from './edgeAuthChallenge'
 import { flattenCrewApiError } from './crewApiError'
 import { AUTH_BANNER_BUTTON_CSS, AUTH_BANNER_CSS } from './authBannerStyles'
-import { announceCallerChange, openCallerChannel } from './callerChannel'
+import { CALLER_CHANGED_EVENT, announceCallerChange, openCallerChannel } from './callerChannel'
 import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
 import { beginArtifactWrite, endArtifactWrite } from '../lib/artifactWrites'
-import { withDeadline } from '../lib/withDeadline'
+import { withDeadline, type DeadlineOptions } from '../lib/withDeadline'
 import { installApiTransport } from './apiTransport'
 import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './queryClient'
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
-import { recordError, recordTransportRejection, attachReport, parseErrorCode, requestPath } from '../utils/errorReport'
+import { recordError, recordTransportRejection, attachReport, buildErrorReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
@@ -43,6 +43,7 @@ import { X } from 'lucide-react'
 import { signInCommand, signInSentence } from './signInCommand'
 import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
+import { sendResendable } from './readResend'
 import { gatedRead } from './readGate'
 import { createSystemEndpoints } from './client/system'
 import { createTelemetryEndpoints } from './client/telemetry'
@@ -73,6 +74,8 @@ import { createMonitorsEndpoints } from './client/monitors'
 import { createChatOrganizationEndpoints } from './client/chatOrganization'
 import { createNotificationsEndpoints } from './client/notifications'
 import { createSubagentsEndpoints } from './client/subagents'
+import { createBackgroundTasksEndpoints } from './client/backgroundTasks'
+import { createRunBackgroundJobsEndpoints } from './client/runBackgroundJobs'
 import { createApprovalsEndpoints } from './client/approvals'
 import { createTaskRunnerEndpoints } from './client/taskRunner'
 import { createWorkflowsEndpoints } from './client/workflows'
@@ -97,6 +100,7 @@ import { createMessagingEndpoints } from './client/messaging'
 import { createBrowserLiveEndpoints } from './client/browserLive'
 import { createSharedCrewEndpoints } from './client/sharedCrew'
 import type { DecisionsConsentData } from './client/decisions'
+import { resetCrewChatIdCache } from './chatCrewApi'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type { TunnelStatus } from './client/system'
@@ -265,7 +269,7 @@ export type {
   ConnectionOAuthClientSave,
   ConnectionTestResult,
 } from './client/connections'
-export type { AcpBackendInstalled, AcpBackendProbe, CrewmateHarnessReadout } from './client/config'
+export type { AcpBackendInstalled, AcpBackendProbe, CrewmateHarnessReadout, StrandsProviderModelsCode, StrandsProviderModelsResult, StrandsProviderTestCode, StrandsProviderTestResult } from './client/config'
 export type { MonitorWrite, MonitorResponse } from './client/monitors'
 export type {
   ChannelFolderBackfillMoved,
@@ -366,6 +370,10 @@ export function isAuthBannerShown(): boolean {
  * exchange. A consumer that acts on recovery (dropping a stale auth failure)
  * must read the second; a consumer that only mirrors banner presence reads
  * the first.
+ *
+ * A refresh that rotated the session, silent or scheduled, is
+ * `mc-auth-renewed`, emitted by `refreshOnce` itself: with no banner up,
+ * `removeAuthBanner` returns before `mc-auth-recovered`.
  */
 function _emitAuthEvent(
   kind: 'mc-auth-required' | 'mc-auth-cleared' | 'mc-auth-recovered',
@@ -1022,16 +1030,10 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
     && !authRequired
     && !staleOwnerSession
     && !edgeAuthExpired
-  const report = expectedBenign
-    ? undefined
-    : recordError({
-      source: 'api',
-      message,
-      status: r.status,
-      code,
-      endpoint: requestPath(r.url),
-      detail: errText,
-    })
+  const failure = {
+    source: 'api' as const, message, status: r.status, code, endpoint: requestPath(r.url), detail: errText,
+  }
+  const report = expectedBenign ? buildErrorReport(failure) : recordError(failure)
   // A stale-owner denial is authRequired in the sense call sites care about:
   // no retry can succeed until the user signs in again.
   //
@@ -1039,13 +1041,13 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
   // resolved by exact message, newest first, so two reads refused with the same
   // server line ("Access denied") would otherwise both resolve to whichever failed
   // LAST and hand the agent the wrong endpoint. `reportForError` reads this first.
-  // A benign denial is not journaled, so it has no report to pin.
+  // A benign denial is not journaled, but its report is still pinned for a notice that shows it.
   const error = new ApiError(
     r.status, message, errText,
     authRequired || staleOwnerSession || edgeAuthExpired,
     edgeAuthExpired,
   )
-  return report ? attachReport(error, report) : error
+  return attachReport(error, report)
 }
 
 /**
@@ -1308,6 +1310,14 @@ const SLOT_ENVIRONMENT_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_onl
 const jSlotEnvironment = (r: Response) => parseJson(r, SLOT_ENVIRONMENT_NOT_OWNER)
 
 /**
+ * `GET /api/spawn/{id}/background-jobs` (and the cron list's twin) answering `owner_only`
+ * to a teammate who can see a running run but may not stop it. The list reads it on mount and then
+ * hides itself, so journaling it would file one error report per card. Any other failure
+ * of the list, and every refusal of its Stop, journals normally.
+ */
+const jRunBackgroundJobs = (r: Response) => parseJson(r, SLOT_ENVIRONMENT_NOT_OWNER)
+
+/**
  * The fifth: `GET /api/shared-crew/preview` answering `owner_only` to a caller that is not
  * the dashboard owner. Settings > Developer > Feature Previews reads it on every visit and
  * hides the card on that refusal, so journaling it would file one error report per visit
@@ -1385,8 +1395,10 @@ const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
  * and the session poll (`GET /api/instances/{id}/chat-slots`, every 15 seconds):
  * `proxy_peer_not_connected` for a crew whose host or tunnel just went down, until the hub's
  * status catches up, and `proxy_peer_restarting` while the hub itself restarts that crew (its
- * Update or Restart). The hook keeps the `ApiError` and shows the failure in that crew's own
- * group, so journaling them filed a dashboard-wide error report on whatever route was open.
+ * Update or Restart). The sidebar says a folder poll's failure in that crew's group and a
+ * session poll's in its remote-sessions banner, and each hand-off reads the report `apiFailure`
+ * pins to the error, so journaling them would only file a dashboard-wide error report on
+ * whatever route was open.
  * Named for the routes, not the denials: only the two polls (`crewPeerFolders`,
  * `instanceChatSlots`) use them; `crewPeerGet`, which backs the reads a person starts (opening
  * a crew chat window), keeps `j`. Every other refusal still journals from both polls:
@@ -1400,6 +1412,17 @@ const CREW_POLL_ROUTINE: readonly BenignDenial[] = [
 const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 const jInstanceChatSlots = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 
+/**
+ * `POST /api/auth/mobile-link/status` answering `not_found` for a sign-in link the
+ * caller's own session did not lend. The Connect-your-phone dialog asks about every
+ * code it shows and reads that answer as "keep the code up", and a dashboard reached
+ * without a session token of its own (over the tailnet, through the relay) gets it for
+ * every code, so journaling it would file one error report per code shown on a
+ * dashboard that works. Any other failure of that read journals normally.
+ */
+const MOBILE_LINK_NOT_LENT: BenignDenial = { status: 404, code: 'not_found' }
+const jMobileLinkStatus = (r: Response) => parseJson(r, MOBILE_LINK_NOT_LENT)
+
 /** Add transport failures that have no HTTP Response to the same journal as apiFailure.
  *
  *  The journaled report is also PINNED to the rejection (`attachReport`). Every deadline here
@@ -1411,8 +1434,9 @@ function withJournaledDeadline<T>(
   outer: AbortSignal | undefined,
   endpoint: string,
   attempt: (signal: AbortSignal) => Promise<T>,
+  options?: DeadlineOptions,
 ): Promise<T> {
-  return withDeadline(ms, outer, attempt).catch((error: unknown) => {
+  return withDeadline(ms, outer, attempt, options).catch((error: unknown) => {
     if (isDeadlineError(error)) {
       // `jfetch` already journals and pins a report when the inner fetch rejects
       // with a TimeoutError, so an attempt that uses `jfetch` arrives here with
@@ -1501,6 +1525,8 @@ let callerGeneration = 0
 function callerMayHaveChanged(): void {
   callerGeneration += 1
   refusedReads.clear()
+  resetCrewChatIdCache()
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(CALLER_CHANGED_EVENT))
 }
 
 /**
@@ -1563,7 +1589,7 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
     if (hold && 'held' in hold) { sent.held = true; return hold.held }
     sent.probe = hold
     sent.at = Date.now()
-    return init === undefined ? send(input) : send(input, init)
+    return isRead ? sendResendable(input, init, send) : init === undefined ? send(input) : send(input, init)
   }
   // A read takes its turn among the reads that are out, so they cannot hold every
   // connection to the gateway; a write goes straight out, re-sent if the tunnel edge throttled it.
@@ -1676,8 +1702,12 @@ installApiTransport({
 // `./kiroUsageTypes`; `KiroAccountModal`, `api/kiroUsage.ts` and
 // `./client/telemetry` read them from this module.
 export type {
+  KiroAddOnCredits,
+  KiroAddOnCreditsPayload,
   KiroBonusCreditGrant,
   KiroBonusCreditGrantPayload,
+  KiroCreditPool,
+  KiroCreditPoolPayload,
   KiroCreditUsage,
   KiroUsageBar,
   KiroUsagePackPayload,
@@ -1703,6 +1733,7 @@ const transport: ClientTransport = {
   jfetch,
   jCrewBoard,
   jSlotEnvironment,
+  jRunBackgroundJobs,
   jSharedCrewPreview,
   jMembers,
   jApps,
@@ -1711,6 +1742,7 @@ const transport: ClientTransport = {
   jKasLoginRead,
   jCrewPeerFolders,
   jInstanceChatSlots,
+  jMobileLinkStatus,
   sessionKeyHeader: _sk,
   checkSessionExpired,
   removeAuthBanner,
@@ -1747,6 +1779,8 @@ const monitors = createMonitorsEndpoints(transport)
 const chatOrganization = createChatOrganizationEndpoints(transport)
 const notifications = createNotificationsEndpoints(transport)
 const subagents = createSubagentsEndpoints(transport)
+const backgroundTasks = createBackgroundTasksEndpoints(transport)
+const runBackgroundJobs = createRunBackgroundJobsEndpoints(transport)
 const approvals = createApprovalsEndpoints(transport)
 const taskRunner = createTaskRunnerEndpoints(transport)
 const workflows = createWorkflowsEndpoints(transport)
@@ -1864,6 +1898,8 @@ export const api = {
   ...sessions.historyDetail,
   ...chat.composerAutocomplete,
   ...subagents.spawned,
+  ...backgroundTasks.backgroundTasks,
+  ...runBackgroundJobs.runBackgroundJobs,
   ...approvals.requests,
   ...system.logs,
   ...taskRunner.runs,

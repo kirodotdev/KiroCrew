@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 import platform
@@ -32,6 +33,8 @@ from typing import TYPE_CHECKING, TypeVar
 
 from kiro_crew.executors import path_resolve_executor
 from kiro_crew.subprocess_pool import (
+    OP_LONG_NAME_SPELLINGS,
+    OP_REALPATH_FILE_IN_FOLDER,
     OP_REALPATH_MANY,
     OP_REALPATH_SPELLINGS,
     SubprocessPoolTimeout,
@@ -420,11 +423,11 @@ def _inline_bounded(path: str, fn: Callable[[], _ResolvedT]) -> _ResolvedT:
         ) from None
 
 
-def _resolved_spellings_inline(expanded: str) -> set[str]:
+def _resolved_spellings_inline(expanded: str, *, long_names: bool = False) -> set[str]:
     """Symlink-resolved spellings of *expanded*, computed in THIS interpreter.
 
-    What the child mirrors (``_child_realpath.realpath_spellings``), and the
-    fallback when no child can be started.
+    What the child mirrors (``_child_realpath.realpath_spellings``), and the fallback when no
+    child can be started. With *long_names* on WSL it mirrors ``long_name_spellings``.
     """
     out: set[str] = set()
     try:
@@ -441,10 +444,48 @@ def _resolved_spellings_inline(expanded: str) -> set[str]:
         out.add(str(Path(expanded).resolve()))  # lgtm[py/path-injection]
     except (OSError, ValueError, RuntimeError):
         pass
+    if out and long_names and _short_names_open():
+        # Imported here: a name bound at module level would be one more the facade serves.
+        from ._child_realpath import long_name_spelling
+
+        for value in {*out, os.path.abspath(expanded)}:  # abspath: the child's normalized input
+            if (spelled := long_name_spelling(value)) != value:
+                out.add(spelled)
     return out
 
 
-def _resolved_spellings(expanded: str) -> set[str]:
+def _short_names_open() -> bool:
+    """True on WSL, where DrvFs opens a Windows 8.3 short name its folder does not list.
+
+    There a caller that passes ``long_names`` (the deny-side checks) also gets each resolved
+    spelling and the path normalized with their short names spelled as their folders list them
+    (``_child_realpath.long_name_spelling``), so a deny matches ``AWS~1`` as the ``.aws`` it
+    opens, as Windows' own ``realpath`` does.
+    """
+    # Call-time: sandbox_probe load-imports the sandbox tier lists, which import this package.
+    from kiro_crew.sandbox_probe import is_wsl
+
+    return is_wsl()
+
+
+def _keeps_short_name(path: str) -> bool:
+    """True on WSL when a name in *path* is shaped like a Windows 8.3 short name.
+
+    Such a path can be a ``realpath`` output and still not be the spelling the folder
+    lists, so ``paths_targets._candidate_forms`` resolves a caller's own canonical spelling
+    of it again, with ``long_names``: a ``caller_canonicalised`` one by the bounded gate, as
+    if it were not marked, and a pre-resolved one inline on the calling thread, unless the
+    caller follows no link.
+    """
+    if not _short_names_open():
+        return False
+    # Imported here: a name bound at module level would be one more the facade serves.
+    from ._child_realpath import has_short_name
+
+    return has_short_name(path)
+
+
+def _resolved_spellings(expanded: str, *, long_names: bool = False) -> set[str]:
     """Symlink-resolved spellings of *expanded*, resolved in the child.
 
     Absolutized here, against THIS process's working directory, before it is sent:
@@ -454,19 +495,24 @@ def _resolved_spellings(expanded: str) -> set[str]:
     no other spelling" and would leave a workspace symlink into a credential store
     matched on its lexical spelling alone.  No cooldown is charged for it: the disk
     did not stall.  Outside a bounded call the resolution runs in this interpreter
-    (see the note on ``_child_budget``).
+    (see the note on ``_child_budget``).  *long_names* on WSL asks for each spelling's, and the
+    normalized path's, short names spelled as listed, too (:func:`_short_names_open`).
     """
     if _outside_bounded_call():
-        return _resolved_spellings_inline(expanded)
+        return _resolved_spellings_inline(expanded, long_names=long_names)
     try:
-        payload = _child_request(OP_REALPATH_SPELLINGS, os.fsencode(_absolutized(expanded)))
+        long_op = long_names and _short_names_open()
+        op = OP_LONG_NAME_SPELLINGS if long_op else OP_REALPATH_SPELLINGS
+        payload = _child_request(op, os.fsencode(_absolutized(expanded)))
     except SubprocessPoolUnavailable as exc:
         logger.debug("resolver child faulted on a candidate: %s", exc)
         raise PathResolutionStalled(
             expanded, _stall_prefix(expanded), cause=StallCause.CHILD_FAULT
         ) from None
     if payload is None:
-        return _inline_bounded(expanded, lambda: _resolved_spellings_inline(expanded))
+        return _inline_bounded(
+            expanded, lambda: _resolved_spellings_inline(expanded, long_names=long_names)
+        )
     return {os.fsdecode(value) for value in unpack_strings(payload)}
 
 
@@ -800,6 +846,42 @@ _ON_WINDOWS = os.name == "nt"
 _WIN_LOCAL_NS_RE = re.compile(r"^(?:[\\/]{2}[?.]|\\\?\?)[\\/](?=[A-Za-z]:(?:[\\/]|$))")
 
 
+#: A namespace prefix whose remainder is neither a drive nor ``UNC``: a volume GUID,
+#: ``GLOBALROOT`` or another device root, as ``hook_runtime.windows_paths.is_unc_shape`` reads it.
+_WIN_DEVICE_NS_RE = re.compile(
+    r"^(?:[\\/]{2}[?.]|\\\?\?)[\\/](?![A-Za-z]:(?:[\\/]|$)|UNC(?:[\\/]|$))", re.IGNORECASE
+)
+
+
+def _is_device_namespace(path: str) -> bool:
+    r"""Whether Windows reads *path* through a device root the floors cannot fold to a drive.
+
+    Such a spelling can name a protected local file, and resolving it would open a handle
+    on agent-chosen text, so the floors refuse it as written. A drive spelling whose ``..``
+    climbs past the drive counts too: Windows folds it up to the device prefix
+    (``\\.\C:\..\GLOBALROOT\...``). ``False`` off Windows.
+    """
+    return _ON_WINDOWS and any(
+        _WIN_DEVICE_NS_RE.match(p) or _climbs_past_drive(p) for p in _expanded_spellings(path)
+    )
+
+
+def _climbs_past_drive(path: str) -> bool:
+    """Whether a namespace-prefixed drive *path* has a ``..`` that climbs above its drive."""
+    prefix = _WIN_LOCAL_NS_RE.match(path)
+    if not prefix:
+        return False
+    depth = 0
+    for part in re.split(r"[\\/]", path[prefix.end() + 2 :]):  # the names after ``C:``
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return True
+        elif part not in ("", "."):
+            depth += 1
+    return False
+
+
 _WIN_DEFAULT_STREAM_RE = re.compile(
     r"(?:::\$DATA|::\$INDEX_ALLOCATION|:\$I30:\$INDEX_ALLOCATION)$", re.IGNORECASE
 )
@@ -828,8 +910,77 @@ def gate_expands_spelling(path_str: str) -> bool:
     return _expanded_spellings(path_str) != [path_str]
 
 
-def _fold_windows_alias(path: str) -> str:
-    """Lexically fold a Windows alias of a local path to its plain spelling; identity off Windows."""
+#: A drive's administrative share on THIS machine: ``\\localhost\C$\x``,
+#: ``\\127.0.0.1\C$\x`` and their ``\\?\UNC\``, ``\\.\UNC\`` and ``\??\UNC\`` forms open
+#: the local ``C:\x`` for a member of the local Administrators group. Only loopback
+#: hosts are folded; a share on any other host stays lexical and is never probed.
+#: shortcut: the machine's own name (``\\MYHOST\C$``), other spellings of a loopback
+#: address (``127.1``, ``0-0-0-0-0-0-0-1.ipv6-literal.net``) and ``ADMIN$`` are not
+#: folded; fold them too if a report shows the fence missed one.
+_WIN_LOOPBACK_ADMIN_SHARE_RE = re.compile(
+    r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
+    r"(?:localhost|127(?:\.\d{1,3}){3}|::1|0--1\.ipv6-literal\.net)"
+    r"[\\/]([A-Za-z])\$(?=[\\/]|$)",
+    re.ASCII | re.IGNORECASE,
+)
+
+_DOT_DOT_SEGMENT_RE = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+
+
+def _fold_loopback_admin_share(path: str, *, apply_dots: bool = True) -> str:
+    """Fold a loopback admin-share prefix to its drive (``\\\\localhost\\C$\\x`` -> ``C:\\x``).
+
+    With ``apply_dots`` a device form holding ``..`` is normalized first, and a
+    non-verbatim one also loses its ``.`` and empty names and a name's trailing dot;
+    the recursion turns it off for a form already normalized. Identity off Windows.
+    """
+    if not _ON_WINDOWS:
+        return path
+    # Win32 normalizes a device path other than an exact ``\\?\`` one (``\\.\``, ``//?/``)
+    # below its four-character prefix: it drops ``.`` and empty names and a name's single
+    # trailing dot, and applies each ``..``, which can bring the path onto a loopback share
+    # (``\\.\UNC\localhost\C$\..\C$\x`` and ``\\.\C:\..\UNC\localhost.\C$\x`` open ``C:\x``)
+    # or take it to another host.
+    dev = re.match(r"[\\/]{2}[.?][\\/]", path) and not path.startswith("\\\\?\\")
+    if apply_dots and dev and re.search(r"[\\/][\\/]|\.(?:[\\/]|$)", path[3:]):
+        names: list[str] = []
+        for name in re.split(r"[\\/]+", path[4:]):
+            if name == "..":
+                del names[-1:]
+            elif name not in ("", "."):
+                names.append(name[:-1] if name[-1:] == "." and name[-2:] != ".." else name)
+        normal = "\\\\.\\" + "\\".join(names)
+        looped = _WIN_LOOPBACK_ADMIN_SHARE_RE.match(normal)
+        return _fold_loopback_admin_share(normal, apply_dots=False) if looped else path
+    m = _WIN_LOOPBACK_ADMIN_SHARE_RE.match(path)
+    if m is None:
+        return path
+    rest = path[m.end() :]
+    # Win32 hands a verbatim form (``\\?\UNC\``, ``\??\UNC\``) to the redirector as
+    # written and applies none of its ``..``. One that climbs past the share root does not
+    # name a file below ``C:\``, where ``C:\..`` would stay on the drive: leave it. A ``..``
+    # that only removes a name inside the share is applied here, so
+    # ``\\?\UNC\localhost\C$\x\..\y`` is judged as ``C:\y``.
+    if "unc" in m[0].lower() and _DOT_DOT_SEGMENT_RE.search(rest):
+        kept: list[str] = []
+        for name in re.split(r"[\\/]", rest):
+            if name == "..":
+                if not kept:
+                    return path
+                kept.pop()
+            elif name not in ("", "."):
+                kept.append(name)
+        rest = "\\" + "\\".join(kept)
+    return m[1].upper() + ":" + (rest or "\\")
+
+
+def _fold_windows_namespace(path: str) -> str:
+    """``_fold_windows_alias`` without the loopback-share fold; identity off Windows.
+
+    The item governance also matches a rule against as written, so a rule that names
+    a share in a spelling the loopback fold cannot rewrite (``\\\\*\\C$\\x``) keeps
+    meeting what it met before that fold existed.
+    """
     if not _ON_WINDOWS:
         return path
     folded = _WIN_LOCAL_NS_RE.sub("", path, count=1)
@@ -837,12 +988,20 @@ def _fold_windows_alias(path: str) -> str:
     return _WIN_DEFAULT_STREAM_RE.sub("", folded)
 
 
-def _fold_same_file_alias(path: str) -> str:
+def _fold_windows_alias(path: str) -> str:
+    """Lexically fold a Windows alias of a local path to its plain spelling; identity off Windows."""
+    return _fold_windows_namespace(_fold_loopback_admin_share(path))
+
+
+def _fold_same_file_alias(path: str, *, loopback: bool = True) -> str:
     """:func:`_fold_windows_alias` of *path* when Win32 opens that plain spelling as the
-    same file, else *path* as written (a verbatim-only name, a ``.``/``..``, a volume)."""
+    same file, else *path* as written (a verbatim-only name, a ``.``/``..``, a volume).
+
+    ``loopback=False`` folds with :func:`_fold_windows_namespace`, for a reader that
+    grants: a loopback admin share then stays as written and meets no drive entry."""
     from kiro_crew.platform_compat_links import names_a_verbatim_only_file
 
-    folded = _fold_windows_alias(path)
+    folded = (_fold_windows_alias if loopback else _fold_windows_namespace)(path)
     plain = os.path.normcase(folded)
     if folded != path and (
         os.path.normcase(os.path.abspath(folded)) != plain
@@ -854,13 +1013,35 @@ def _fold_same_file_alias(path: str) -> str:
     return folded
 
 
-def _trim_windows_name_ends(path: str) -> str:
-    """Drop each name's trailing dots and spaces (more than Win32 does), then fold; else as is."""
+def _trim_windows_name_ends(path: str, *, loopback: bool = True) -> str:
+    """Drop each name's trailing dots and spaces (more than Win32 does), then fold; else as is.
+
+    ``loopback=False`` folds as :func:`_fold_windows_namespace` does."""
     if not _ON_WINDOWS:
         return path
     names = path.replace("/", "\\").split("\\")
     trimmed = [name if name in (".", "..") else name.rstrip(". ") for name in names]
-    return _fold_windows_alias("\\".join(trimmed)) if trimmed != names else path
+    if trimmed == names:
+        return path
+    return (_fold_windows_alias if loopback else _fold_windows_namespace)("\\".join(trimmed))
+
+
+def _spelling_joins(raw: str, base_dir: str | None) -> tuple[str, str]:
+    """``(folded, unfolded)``: *raw* by :func:`_fold_windows_alias` and by
+    :func:`_fold_windows_namespace`, a relative one joined under *base_dir*.
+
+    ``unfolded`` keeps *base_dir* as written and folds only the local namespace, so a deny
+    reader that adds ``folded`` keeps every candidate the namespace fold gives (a home
+    spelled as a loopback share is matched as written). The two differ only for a *raw*
+    on a loopback share or a relative *raw* under a *base_dir* that a fold changes.
+    ``folded`` joins the folded *base_dir*: Win32 ``abspath`` reads a leading ``\\??\\``
+    as root-relative."""
+    folded, unfolded = _fold_windows_alias(raw), _fold_windows_namespace(raw)
+    if base_dir and not os.path.isabs(folded):
+        folded = os.path.join(os.path.abspath(_fold_windows_alias(base_dir)), folded)
+    if base_dir and not os.path.isabs(unfolded):
+        unfolded = os.path.join(os.path.abspath(base_dir), unfolded)
+    return folded, unfolded
 
 
 def _is_unc_path(expanded: str) -> bool:
@@ -1114,7 +1295,7 @@ def _run_resolution_bounded(
     return value
 
 
-def _resolved_forms_bounded(expanded: str) -> set[str]:
+def _resolved_forms_bounded(expanded: str, *, long_names: bool = False) -> set[str]:
     """Return the symlink-resolved spellings of *expanded*, or an empty set.
 
     Empty means resolution FAILED (see :func:`_run_resolution_bounded`) or was
@@ -1123,11 +1304,16 @@ def _resolved_forms_bounded(expanded: str) -> set[str]:
     the bound existed.  A resolution that does not COMPLETE raises
     :class:`PathResolutionStalled` through here, and every gate turns that into
     a refusal.  Tests swap :func:`_resolved_spellings` at module level for a
-    blocking stub and advance ``_path_resolve_clock``.
+    blocking stub and advance ``_path_resolve_clock``.  *long_names* is for the deny-side
+    checks: on WSL each spelling and *expanded* normalized also come with their short names
+    spelled as listed (:func:`_short_names_open`); an allow-side check keeps ``realpath``'s.
     """
     if _ON_WINDOWS and _is_unc_path(expanded):
         return set()
-    forms = _run_resolution_bounded(expanded, _resolved_spellings, candidate=True)
+    worker: Callable[[str], set[str]] = _resolved_spellings
+    if long_names and _short_names_open():
+        worker = functools.partial(_resolved_spellings, long_names=True)
+    forms = _run_resolution_bounded(expanded, worker, candidate=True)
     return set() if forms is None else forms
 
 
@@ -1141,26 +1327,43 @@ def _realpaths_or_none(paths: list[str]) -> list[str | None]:
     review found open), and no cooldown is charged, because a child fault is not a
     stalled mount.
     """
-    if not paths:
-        return []
     # The child's own batch walk, run here when a batch resolves in this interpreter, so
     # the two places a batch can resolve share one reading of it. Imported here: a name
     # bound at module level would be one more the ``paths`` facade has to serve.
     from ._child_realpath import realpaths_sharing_folders
 
+    return _child_batch(OP_REALPATH_MANY, paths, realpaths_sharing_folders)
+
+
+def _realpaths_of_files_in_folders(paths: list[str]) -> list[str | None]:
+    """:func:`_realpaths_or_none` for files a loader opens as written: ``None`` also where
+    the folder that spelling walks to is missing, or the path names a folder
+    (``_child_realpath.realpaths_of_files_in_folders``). Absolutized first, since that
+    walk reads each path's folder off its text."""
+    from ._child_realpath import realpaths_of_files_in_folders
+
+    absolute = [_absolutized(path) for path in paths]
+    return _child_batch(OP_REALPATH_FILE_IN_FOLDER, absolute, realpaths_of_files_in_folders)
+
+
+def _child_batch(
+    op: int, paths: list[str], inline: Callable[[list[str]], list[str | None]]
+) -> list[str | None]:
+    """*op*'s answer for every path in one child round trip, or *inline*'s, run here
+    outside a bounded call or when no child can start; ``None`` per empty answer."""
+    if not paths:
+        return []
     if _outside_bounded_call():
-        return realpaths_sharing_folders(paths)
+        return inline(paths)
     try:
-        payload = _child_request(
-            OP_REALPATH_MANY, pack_strings(os.fsencode(_absolutized(p)) for p in paths)
-        )
+        payload = _child_request(op, pack_strings(os.fsencode(_absolutized(p)) for p in paths))
     except SubprocessPoolUnavailable as exc:
         logger.debug("resolver child faulted on the anchors: %s", exc)
         raise PathResolutionStalled(
             paths[0], _stall_prefix(paths[0]), cause=StallCause.CHILD_FAULT
         ) from None
     if payload is None:
-        return _inline_bounded(paths[0], lambda: realpaths_sharing_folders(paths))
+        return _inline_bounded(paths[0], lambda: inline(paths))
     answers = unpack_strings(payload)
     if len(answers) != len(paths):
         raise PathResolutionStalled(
@@ -1180,3 +1383,53 @@ def _realpath_inline(path: str) -> str | None:
 def _realpath_or_none(path: str) -> str | None:
     """``os.path.realpath`` for one target anchor; see :func:`_realpaths_or_none`."""
     return _realpaths_or_none([path])[0]
+
+
+def _resolved_env_root(name: str) -> str | None:
+    """Resolve an environment home override, or ``None`` when it is unset.
+
+    Falls back to the unresolved absolute form on OSError/ValueError the same way
+    the builder does. No validity check: an unsafe override falls back to its
+    default inside the owning helper, and that default is already covered by the
+    ``$HOME``-rooted entry, so an extra target under a bogus value is harmless
+    and fail-safe.
+
+    The value is read VERBATIM -- deliberately not stripped. Whitespace is a legal
+    POSIX path character, and the owning resolvers take the variable raw
+    (``_valid_override_home`` does ``Path(os.environ.get("KIROCREW_HOME"))``, and
+    ``config_dir`` then ``mkdir``s whatever that names). Stripping here would
+    anchor the target set on ``<root>`` while the process actually runs out of
+    ``"<root> "``, leaving the real ``.env``, signing keys and governance files
+    outside the floor this set defines. Emptiness is the only test, so an unset
+    or empty override still resolves to ``None``.
+    """
+    expanded = _expanded_env_root(name)
+    if expanded is None:
+        return None
+    # One child round trip; the gate itself batches every root through
+    # _resolve_root_anchors instead, so go through _resolved_root_key from the
+    # event loop.  A failure keeps the lexical form, exactly as the OSError arm
+    # did.  ``Path.resolve()`` is ``os.path.realpath`` underneath, so the
+    # resolved spelling is unchanged.
+    return _realpath_or_none(expanded) or _lexical_root(expanded)
+
+
+def _expanded_env_root(name: str) -> str | None:
+    """The ``~``-expanded value of an environment home override, or ``None``."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return None
+    return os.path.expanduser(raw)
+
+
+def _lexical_root(expanded: str) -> str:
+    """Absolute, normalized spelling of *expanded* WITHOUT touching the filesystem.
+
+    Deliberately not ``os.path.abspath``: on Windows that calls
+    ``GetFullPathName``, which strips a trailing space or dot -- and the
+    verbatim contract above says the anchor must keep it, because the owning
+    resolvers run out of exactly the spelling the variable carries.
+    """
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(os.getcwd(), expanded)
+    return os.path.normpath(expanded)

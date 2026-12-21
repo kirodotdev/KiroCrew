@@ -61,7 +61,7 @@ def _held_port() -> int:
 
 
 def _marked() -> bool:
-    return reg.marks_pointers("0.66.117", relay=False)
+    return reg.marks_pointers("0.66.117")
 
 
 @pytest.mark.asyncio
@@ -299,6 +299,39 @@ async def test_windows_retries_a_port_no_process_holds(monkeypatch):
         await async_wait_until(_marked)
         assert reg.listener_refusal() == ""
     finally:
+        await site.stop()
+
+
+@pytest.mark.asyncio
+async def test_windows_a_listener_the_loop_closes_marks_nothing_until_it_is_bound_again(
+    monkeypatch,
+):
+    """Windows: the loop closed the listener after a failed accept; no marks while it is free."""
+    monkeypatch.setattr(site.platform_compat, "IS_WINDOWS", True)
+    assert await site.start() is True
+    squatter = None
+    try:
+        port = _held_port()
+        assert _marked()
+        # What the proactor loop leaves after a failed accept: its listener closed
+        # and the port free, here taken by another process before a rebind.
+        next(iter(site._RUNNER.sites))._server.close()
+        squatter = _foreign_listener(port)
+        asyncio.get_running_loop().call_exception_handler(
+            {"message": "Accept failed on a socket", "exception": OSError(64, "net name deleted")}
+        )
+        await async_wait_until(lambda: not _marked())
+        assert "was closed" in reg.listener_refusal() and "retries" in reg.listener_refusal()
+        squatter.close()
+        squatter = None
+        # The port is free again: the site holds it once more and marks again.
+        await async_wait_until(_marked)
+        assert reg.listener_refusal() == ""
+        with pytest.raises(OSError):
+            _foreign_listener(port).close()
+    finally:
+        if squatter is not None:
+            squatter.close()
         await site.stop()
 
 

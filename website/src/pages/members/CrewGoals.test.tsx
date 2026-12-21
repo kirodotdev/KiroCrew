@@ -498,6 +498,32 @@ describe('CrewGoalsPane', () => {
     await waitFor(() => expect(memberGoals.setGoal).toHaveBeenCalledWith('scout', 'scout', 'Mine', 'g00000001', 'Keep the release notes current'))
   })
 
+  it('names the invisible characters a save took out where it leaves the user, and none for a clean save', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.setGoal.mockResolvedValue({ ...record({ goals: [goal(1, 'Ship the badge')] }), dropped_characters: ['U+200D', 'U+202E'] })
+    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    fireEvent.click(await screen.findByTestId('crew-goals-goal'))
+    fireEvent.change(screen.getByTestId('crew-goals-long-term-input'), { target: { value: 'Ship\u200d the badge\u202e' } })
+    fireEvent.click(screen.getByTestId('crew-goals-long-term-save'))
+    // A goal's page closes on its save, so the note is on the first page.
+    expect(await screen.findByTestId('crew-goals-dropped-characters')).toHaveTextContent(
+      'Saved without an invisible character (U+200D) and an invisible character (U+202E).',
+    )
+    expect(screen.queryByTestId('crew-goals-long-term-input')).toBeNull()
+    // A milestone's editor closes on the milestone's page, which shows it.
+    memberGoals.setKeyResults.mockResolvedValueOnce({ ...record(), dropped_characters: ['U+2066'] })
+    fireEvent.click((await screen.findAllByTestId('goal-key-result-open'))[1])
+    expect(screen.queryByTestId('crew-goals-dropped-characters')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit milestone' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByTestId('crew-goals-dropped-characters')).toHaveTextContent('Saved without an invisible character (U+2066).')
+    memberGoals.setKeyResults.mockResolvedValueOnce(record())
+    fireEvent.click(screen.getByRole('button', { name: 'Edit milestone' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(memberGoals.setKeyResults).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByTestId('crew-goals-dropped-characters')).toBeNull())
+  })
+
   it('saves a milestone edit against the set it started from, keyed by id', async () => {
     const a = { id: 'k0000000a', text: 'A', target: '1', current: '', updated_at: 0, readings: [], goal_ids: [] }
     const b = { id: 'k0000000b', text: 'B', target: '2', current: '', updated_at: 0, readings: [], goal_ids: [] }

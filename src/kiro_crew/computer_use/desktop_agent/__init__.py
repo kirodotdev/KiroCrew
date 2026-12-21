@@ -1,0 +1,196 @@
+"""The desktop agent's computer-use half: who a desktop session is, and the hold on its run.
+
+The desktop agent is a chat the owner starts from a small panel over the app they are
+using. Its ``computer_*`` calls go through the same chokepoint as any other chat's
+(:mod:`kiro_crew.computer_use.tools`); this package adds what differs for it:
+
+* :mod:`.identity`: whether a caller is the desktop chat, or a sub-agent of it, which
+  desktop chat that is (its root), the stricter answer for a caller nothing can place
+  while a desktop turn is live, and :func:`desktop_caller`, the one reading every
+  decision below makes from a session key and whether the transport attested it;
+* :mod:`.hold`: the latch the person's Stop, Pause and takeover move, whose run is
+  one desktop chat's alone, and the pointer rule;
+* :func:`screenshots_withheld`: the screenshot switch. Screenshots are withheld from a
+  desktop caller unless the keystone ``desktop_agent_screenshots`` leaf is a literal
+  ``true``;
+* :func:`approval_declined`: a desktop session's approval request is declined at once
+  when its run is not running or paused;
+* :func:`calling` and :func:`call_attested`: whether the call running on this thread
+  came with an attested key, for the observation ceiling, which is asked by key alone.
+
+Every function here is a thin wrapper that never raises, because each is called from
+inside ``_dispatch`` or the observation ceiling, where an exception would become a
+generic tool error instead of the answer the caller needs.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from contextlib import contextmanager
+from typing import Iterator
+
+from kiro_crew.computer_use.desktop_agent import hold, identity
+from kiro_crew.computer_use.desktop_agent.identity import (
+    DesktopCaller,
+    desktop_caller,
+    is_desktop_session,
+)
+from kiro_crew.computer_use.types_tools import MUTATING_TOOLS
+
+logger = logging.getLogger(__name__)
+
+# Per thread, because one dispatch runs synchronously on one worker thread of computer
+# use's dispatch pool, and the pool reuses threads.
+_call_local = threading.local()
+
+
+@contextmanager
+def calling(session_key: str, *, attested: bool) -> Iterator[None]:
+    """Record, for the enclosed dispatch on this thread, its key and whether it was attested.
+
+    Restores the previous record on exit, so a pooled thread never carries one call's
+    answer into the next.
+    """
+    previous = getattr(_call_local, "call", None)
+    _call_local.call = (session_key, attested is True)
+    try:
+        yield
+    finally:
+        _call_local.call = previous
+
+
+def call_attested(session_key: str) -> bool:
+    """Whether *session_key* is attested for the call running on this thread. Never raises.
+
+    The running call's own answer when it names *session_key*, and ``False`` when it
+    names another key. ``True`` outside any call: the live view's re-check of a window
+    a dispatch already scoped asks there, and its frames go to the owner's sockets only.
+    """
+    call = getattr(_call_local, "call", None)
+    if not isinstance(call, tuple):
+        return True
+    key, attested = call
+    return attested is True and key == session_key
+
+
+def screenshots_withheld(session_key: str, *, attested: bool) -> bool:
+    """Whether screenshots are withheld from the caller naming *session_key*. Never raises.
+
+    *attested* is whether the transport attested the key (:func:`desktop_caller`).
+    ``True`` for a desktop caller while the keystone leaf is anything but ``true``, and
+    when the answer cannot be read at all.
+    """
+    try:
+        if not desktop_caller(session_key, attested=attested).desktop:
+            return False
+        from kiro_crew.computer_use import enable_state
+
+        return not enable_state.desktop_agent_screenshots()
+    except Exception:
+        logger.debug("desktop agent screenshot check failed", exc_info=True)
+        return True
+
+
+def hold_refusal(tool_name: str, caller: DesktopCaller) -> "str | None":
+    """The hold's refusal for desktop caller *caller*'s *tool_name*, or ``None``.
+
+    A mutating verb passes only for the running run's own desktop chat and its
+    sub-agents (``caller.root``); any other caller, one whose root cannot be named
+    included, is refused as a request that has ended.
+    """
+    try:
+        return hold.get_hold().refusal_for(tool_name, caller.root)
+    except Exception:
+        logger.debug("desktop agent hold read failed", exc_info=True)
+        return hold.REFUSAL_STOPPED if tool_name in MUTATING_TOOLS else None
+
+
+def approval_declined(session_key: str) -> bool:
+    """Whether an approval request from *session_key* is declined at once. Never raises.
+
+    *session_key* is the session the chat runner asks for, which the gateway named
+    itself, so it is read as attested (:func:`desktop_caller`). ``False`` for a caller
+    that is not a desktop caller. A desktop caller's request is asked only while the
+    run is running or paused for its own desktop chat; once the run is stopped or has
+    ended, or is another chat's, it is declined, and so it is when the hold cannot be
+    read.
+    """
+    caller = desktop_caller(session_key, attested=True)
+    if not caller.desktop:
+        return False
+    try:
+        run = hold.get_hold().snapshot()
+        if run.state not in (hold.RUN_RUNNING, hold.RUN_PAUSED):
+            return True
+        root = caller.root
+        return not (bool(run.session_key) and isinstance(root, str) and root == run.session_key)
+    except Exception:
+        logger.debug("desktop agent approval check failed", exc_info=True)
+        return True
+
+
+def approval_declined_as_ended(session_key: str) -> bool:
+    """Whether *session_key*'s approval request is declined because its run ended. Never raises.
+
+    The part of :func:`approval_declined` that is nobody's act: the run went back to idle
+    when its turn ended, there is none, it is another chat's, or the hold cannot be read.
+    A run stopped for this desktop chat (the person's Stop, Computer Use turned off) is
+    declined as that stop declines it, and is not this.
+    """
+    if not approval_declined(session_key):
+        return False
+    try:
+        run = hold.get_hold().snapshot()
+        root = identity.desktop_root(session_key)
+        stopped_here = run.state == hold.RUN_STOPPED and root == run.session_key
+        return not (bool(run.session_key) and stopped_here)
+    except Exception:
+        logger.debug("desktop agent approval check failed", exc_info=True)
+        return True
+
+
+def pointer_refusal() -> "str | None":
+    """The pointer rule's refusal for a desktop session's pointer-moving verb, or ``None``."""
+    try:
+        return hold.get_hold().pointer_refusal()
+    except Exception:
+        logger.debug("desktop agent pointer rule failed", exc_info=True)
+        return hold.REFUSAL_PERSON_ACTIVE
+
+
+def note_target(name: str, pid: int) -> None:
+    """Record the app a desktop session's mutating verb acts on."""
+    try:
+        hold.get_hold().note_target(name, pid)
+    except Exception:
+        logger.debug("desktop agent target note failed", exc_info=True)
+
+
+@contextmanager
+def own_input() -> Iterator[None]:
+    """Count as the gateway's own the HID events a pointer-moving call posts, and only those.
+
+    Held around a ``global`` click or drag, the one kind of call that posts to the
+    HID event tap; the poster tells the hold each event (see :mod:`.hold`).
+    """
+    with hold.get_hold().own_input():
+        yield
+
+
+__all__ = [
+    "DesktopCaller",
+    "approval_declined",
+    "approval_declined_as_ended",
+    "call_attested",
+    "calling",
+    "desktop_caller",
+    "hold",
+    "hold_refusal",
+    "identity",
+    "is_desktop_session",
+    "note_target",
+    "own_input",
+    "pointer_refusal",
+    "screenshots_withheld",
+]

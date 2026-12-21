@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { useRef } from 'react'
 import { act, render, screen } from '@testing-library/react'
-import { CHAT_DOCK_REST_VAR, CHAT_PANE_HEIGHT_VAR, DOCK_CARD_ATTR, DOCK_CARD_CAP_H, DOCK_CARD_MAX_H, useComposerDockMetrics } from '../pages/chat/composerDockMetrics'
+import { CHAT_DOCK_REST_VAR, CHAT_PANE_HEIGHT_VAR, DOCK_CARD_ATTR, DOCK_CARD_MAX_H, useComposerDockMetrics } from '../pages/chat/composerDockMetrics'
 
 // happy-dom lays nothing out, so the observer's delivery and the frame after
 // it are fired by hand and each height is set on its node.
@@ -111,7 +111,4 @@ describe('useComposerDockMetrics pane and dock variables', () => {
     expect(DOCK_CARD_MAX_H).toMatch(new RegExp(`^max-h-\\[max\\([1-9]\\d*rem,min\\(50svh,calc\\(var\\(${CHAT_PANE_HEIGHT_VAR},100svh\\)_-_var\\(${CHAT_DOCK_REST_VAR},\\d+rem\\)_-_\\d+rem\\)\\)\\)\\]$`))
   })
 
-  it('writes the cap as a height too, the same length the limit sets', () => {
-    expect(DOCK_CARD_CAP_H).toBe(DOCK_CARD_MAX_H.replace(/^max-h-/, 'h-'))
-  })
 })

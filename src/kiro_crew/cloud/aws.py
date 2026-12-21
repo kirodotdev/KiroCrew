@@ -7,7 +7,9 @@ monkeypatch this one function.
 
 Credentials are resolved by the ``aws`` CLI's own provider chain — KiroCrew
 passes only ``--profile <name>`` (and never a raw key). The argv is always a
-fixed list (no shell), and the invocation is routed through the OS-level sandbox
+fixed list (a batch-file head gets the ``cmd.exe`` line
+:func:`kiro_crew.deploy.engine.aws_spawn_command` quotes), and the invocation is
+routed through the OS-level sandbox
 (:func:`kiro_crew.sandbox.wrap_argv`, ``mode="standard"``) exactly like the
 deploy-web subprocess, because the ``aws`` CLI must read ``~/.aws`` to resolve
 credentials.
@@ -24,9 +26,17 @@ from typing import Any, Optional
 from kiro_crew import sandbox as _sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.constants import KIROCREW_RUNTIME_AGENT_ENV
-from kiro_crew.deploy.engine import aws_spawn_env, resolve_aws_bin
+from kiro_crew.deploy.engine import aws_spawn_command, aws_spawn_env, resolve_aws_bin
 from kiro_crew.platform_compat import IS_POSIX, kill_popen_tree
-from kiro_crew.sandbox import cgroup_scope_argv, popen_limited, without_python_env, wrap_argv
+from kiro_crew.sandbox import (
+    cgroup_scope_argv,
+    launch_refused_pipe,
+    popen_limited,
+    published_config_files,
+    refused_by_config_save,
+    without_python_env,
+    wrap_argv,
+)
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 logger = logging.getLogger(__name__)
@@ -333,7 +343,7 @@ def run_aws(
     the single function unit tests monkeypatch. It never raises on a non-zero
     exit — callers decide whether to raise (see :func:`checked`).
 
-    ``proc_sink``, if given, is called once with the live ``Popen`` right after
+    ``proc_sink``, if given, is called with the live ``Popen`` right after each
     spawn. A caller running this on a background thread (e.g. the wizard's deploy
     worker) can capture the handle and terminate the child from the main thread
     on Ctrl+C — otherwise a long ``cloudformation deploy`` (up to 1800s) would be
@@ -353,20 +363,51 @@ def run_aws(
     that this one child must still read (a staged secret or payload file). They
     are passed to the sandbox as ``extra_visible_dirs``, which lifts the mask for
     this child only.
+
+    On Linux a call whose launch another process's config save refused under the
+    sandbox pin (``kirocrew config set`` in a terminal) runs once more, with its own
+    pass and pin. Nothing ran in the refused one. A second refusal, or a launch a
+    signal ended, is the answer.
     """
     assert_chokepoint_allowed(args)
     argv = _build_argv(args, profile, region)
+    result, refused = _run_aws_once(args, argv, timeout, proc_sink, visible_dirs)
+    if refused:
+        logger.info(
+            "aws call's launch was refused by a config save under its sandbox pin; "
+            "running it once more"
+        )
+        result, _ = _run_aws_once(args, argv, timeout, proc_sink, visible_dirs)
+    return result
+
+
+def _run_aws_once(
+    args: list[str],
+    argv: list[str],
+    timeout: int,
+    proc_sink: Optional[Any],
+    visible_dirs: tuple[str, ...],
+) -> tuple[tuple[int, str, str], bool]:
+    """One sandboxed run of *argv* for :func:`run_aws`, and whether to run it again.
+
+    The flag is ``sandbox.refused_by_config_save``'s answer for a launch that exited
+    above 0: one a signal ended is never run again.
+    """
+    seen = published_config_files()
     # Passed only when set, so every existing call is unchanged.
     if visible_dirs:
         sandboxed, cleanup = wrap_argv(argv, mode="standard", extra_visible_dirs=visible_dirs)
     else:
         sandboxed, cleanup = wrap_argv(argv, mode="standard")
     sandboxed = cgroup_scope_argv(sandboxed)  # cgroup DoS ceiling
+    env = without_python_env(aws_spawn_env(argv[0]))
     proc: Optional[subprocess.Popen[str]] = None
+    mark: int | None = None
     try:
+        mark, fds = launch_refused_pipe(env, cleanup)
         try:
-            proc = popen_limited(  # noqa: S603 — fixed argv, no shell, sandbox-wrapped
-                sandboxed,
+            proc = popen_limited(  # noqa: S603 — fixed argv, sandbox-wrapped (aws_spawn_command)
+                aws_spawn_command(sandboxed),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 # The CLI writes UTF-8 because it inherits the PYTHONUTF8=1 that
@@ -379,7 +420,8 @@ def run_aws(
                 # runs it inside the child, on whatever env it is handed.
                 # aws-cli v1 is Python: the gateway's PYTHONPATH/PYTHONHOME
                 # would make it import the gateway's packages instead.
-                env=without_python_env(aws_spawn_env(argv[0])),
+                env=env,
+                pass_fds=fds,
             )
             if proc_sink is not None:
                 try:
@@ -398,7 +440,10 @@ def run_aws(
                     " (if you installed it to a folder other than the default, "
                     "restart Kiro Crew first)"
                 )
-            return 127, "", missing
+            return (127, "", missing), False
+        finally:
+            for fd in fds:
+                os.close(fd)
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -407,8 +452,9 @@ def run_aws(
             else:
                 kill_popen_tree(proc)
             out = _drain_killed_call(proc)
-            return 124, out, f"aws call timed out after {timeout}s: {' '.join(args[:2])}"
-        return proc.returncode or 0, out or "", err or ""
+            return (124, out, f"aws call timed out after {timeout}s: {' '.join(args[:2])}"), False
+        refused = proc.returncode > 0 and refused_by_config_save(err or "", seen, mark)
+        return (proc.returncode or 0, out or "", err or ""), refused
     except KeyboardInterrupt:
         if proc is not None and proc.poll() is None:
             try:
@@ -421,6 +467,8 @@ def run_aws(
                     pass
         raise
     finally:
+        if mark is not None:
+            os.close(mark)
         if cleanup:
             try:
                 os.unlink(cleanup)

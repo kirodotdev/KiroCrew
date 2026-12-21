@@ -3,8 +3,8 @@
 A change to docs/request-for-change/assets/crew-api/ that alters an available
 operation changes the bundled spec, and this test then fails until
 `packages/crew-sdk/tools/regenerate.sh` is run and its output committed. The
-workflow `.github/workflows/crew-sdk.yml` regenerates the TypeScript itself and
-compares it byte for byte; this test is the part that runs in every PR.
+workflow `.github/workflows/crew-sdk.yml` regenerates the clients itself and
+compares them byte for byte; this test is the part that runs in every PR.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ _SDK = Path(__file__).parents[1] / "packages" / "crew-sdk"
 _SPEC = _SDK / "spec" / "crew-api.openapi.json"
 _STAMPS = (
     _SDK / "typescript" / "src" / "generated" / "spec.sha256",
+    _SDK / "rust" / "src" / "generated" / "spec.sha256",
     _SDK.parent / "kirocrew-client-py" / "kirocrew_client" / "_generated" / "spec.sha256",
 )
 _FIX = "run packages/crew-sdk/tools/regenerate.sh and commit the result"
@@ -39,7 +40,7 @@ def test_bundled_spec_is_what_the_openapi_gives() -> None:
     assert got == want, f"{_SPEC.name} is not what the OpenAPI gives now: {_FIX}"
 
 
-def test_both_generated_clients_were_made_from_the_bundled_spec() -> None:
+def test_every_generated_client_was_made_from_the_bundled_spec() -> None:
     # Hashed as text, so a Windows checkout's CRLF endings give the LF bytes the
     # generator hashed.
     digest = hashlib.sha256(_SPEC.read_text(encoding="utf-8").encode("utf-8")).hexdigest()

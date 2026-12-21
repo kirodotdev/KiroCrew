@@ -24,6 +24,7 @@ from test_app_agent_tools_third_party import (  # noqa: F401 - autouse fixtures
 
 from kiro_crew.apps import app_agent_tools
 from kiro_crew.apps import manager as apps_manager
+from kiro_crew.apps.builtin_adoption_pins import frozen_limit_input, load_adoption_pins
 
 #: The module's own sources, taken before any fixture stands them in.
 _REAL_SOURCES = {
@@ -124,11 +125,17 @@ def test_the_answer_is_mains_for_every_source(monkeypatch, in_roots, in_tools, t
 def test_a_listing_of_registered_built_ins_reads_none_of_their_records_for_it(
     monkeypatch,
 ):
-    # The real sources: registration installs the built-ins, and a built-in's row asks
-    # is_third_party only when it declares agentTools.
+    # The real sources: registration installs the built-ins, and a row asks
+    # is_third_party only when it declares agentTools. No shipped copy declares any, so
+    # the listing also holds an adopted Dev Fleet record declaring the block its pin row
+    # froze: its copy is deleted, and its name is answered from those frozen tools.
     for name, real in _REAL_SOURCES.items():
         monkeypatch.setattr(app_agent_tools, name, real)
+    app_agent_tools.shipped_tools.cache_clear()
+    frozen = frozen_limit_input(load_adoption_pins()["dev-fleet"], "agentTools")
+    assert "dev-fleet" in {t.app for t in app_agent_tools.shipped_tools()}, "premise: frozen"
     apps_manager.register_builtin_apps()
+    _install("dev-fleet", frozen)
     asking: list[str] = []
     asked: list[str] = []
     real_owns = apps_manager.builtin_owns_installed
@@ -154,7 +161,7 @@ def test_a_listing_of_registered_built_ins_reads_none_of_their_records_for_it(
 
     rows = apps_manager.list_apps()
 
-    assert rows_asked, "premise: a built-in row declares agentTools"
+    assert "dev-fleet" in rows_asked, "premise: the former built-in's row declares agentTools"
     assert set(rows_asked) <= {r["name"] for r in rows}
     assert asked == []
 

@@ -46,6 +46,7 @@ import type { FindReport } from './findByName'
 import { loadGuideEngine, loadedGuideEngine, useGuideEngine, type GuideEngine } from './guideEngineLoader'
 import { announceGuideLinkNotice, registerGuideLinkOpener } from './guideLinkEvents'
 import { reportForError } from '../utils/errorReport'
+import { appPathname } from '../lib/basePath'
 
 /**
  * The loaded guide engine (`guideEngineLoader.ts`). No guide is shown before
@@ -137,6 +138,17 @@ export function isOnActionPage(pathname: string, page: string): boolean {
   return pathname === page || pathname === base || pathname.startsWith(`${base}/`)
 }
 
+/** The address the browser is at now, in the router's frame: ahead of the
+ *  router's `location` while a navigation is still being committed. */
+export function liveAddress(): { pathname: string; search: string } {
+  return { pathname: appPathname(window.location.pathname), search: window.location.search }
+}
+
+/** Whether entering *action* from *here* would navigate nowhere. */
+function entersWhereItIs(action: ResolvedGuideAction, here: { pathname: string; search: string }): boolean {
+  return action.enter.to(here) === `${here.pathname}${here.search}`
+}
+
 interface GuideContextValue {
   view: GuideView | null
   busy: boolean
@@ -166,6 +178,12 @@ interface GuideContextValue {
   /** Returns whether a request was actually sent. `detail` names why a
    *  `target_missing` target is missing, when the page can tell. */
   report: (outcome: GuideOutcome, resumeStepIndex?: number, detail?: GuideMissingDetail) => boolean
+  /** Next, or the press of the highlighted place: `report('observed')`, and in
+   *  a tour whose next stop needs no navigation, that stop is entered in
+   *  place. `afterHandlers`: the place's own handlers have not run yet, so the
+   *  address is read a macrotask later. `pressedAt`: the address when that
+   *  press began, compared in place of the one read at its click. */
+  pressNext: (afterHandlers: boolean, pressedAt?: { pathname: string; search: string } | null) => void
   /** Headers for the committed save of *actionId*, or undefined. Read at
    *  submit time; calling it marks the step as submitted. */
   requestHeadersFor: (actionId: string) => Record<string, string> | undefined
@@ -298,6 +316,21 @@ export function reconcilePending(prev: readonly Guide[] | undefined, fresh: read
   })
 }
 const stepKey = (g: Guide) => `${g.guide_id}:${g.action_index}:${g.step_index}`
+/** Keyed by revision too: a step that went missing, came back and went
+ *  missing again reports each change once, never one write twice. */
+const reportKey = (g: Guide, outcome: GuideOutcome) => `${stepKey(g)}:${g.revision}:${outcome}`
+const nextActionKey = (g: Guide) => `${g.guide_id}:${g.action_index + 1}`
+
+/**
+ * Whether the guide is a tour: several stops, each pointing at one place
+ * (`ui.show` or `ui.find`), like the first Bot's walk through its tabs. A
+ * tour stop also ends when the person presses the place, as Next does, and a
+ * `ui.show` stop's card is the place's name over the agent's note.
+ */
+export function isGuideTour(view: Pick<GuideView, 'resolved'>): boolean {
+  return view.resolved.ok && view.resolved.actions.length > 1
+    && view.resolved.actions.every(a => a.id === 'ui.show' || a.id === 'ui.find')
+}
 
 export function GuideProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
@@ -314,6 +347,12 @@ export function GuideProvider({ children }: { children: ReactNode }) {
   // an unrelated failure (a lease heartbeat) or a first retry never says so.
   const [reportFailures, setReportFailures] = useState<{ key: string; count: number } | null>(null)
   const [entered, setEntered] = useState<ReadonlySet<string>>(() => new Set())
+  /** The next tour stop (`guide:action`) a press entered without navigating.
+   *  It counts only while that stop's enter plan keeps the live address, and
+   *  only until its page is seen, when it becomes an ordinary entry. */
+  const [inPlace, setInPlace] = useState<string | null>(null)
+  const inPlaceRef = useRef(inPlace)
+  inPlaceRef.current = inPlace
   const [submittedKey, setSubmittedKey] = useState<string | null>(null)
   /** The action (`guide:action`) whose page this tab has been on, with the
    *  step's target found there: only a tab that reached the step can be said
@@ -345,6 +384,9 @@ export function GuideProvider({ children }: { children: ReactNode }) {
   const onPage = !!currentAction && isOnActionPage(here.pathname, actionPathname(currentAction, here))
   const onPageRef = useRef(onPage)
   onPageRef.current = onPage
+  // Read on every render: a leave or a push can move the address before the
+  // router's location (or the guide) changes.
+  const { pathname: livePathname, search: liveSearch } = liveAddress()
   const view = useMemo<GuideView | null>(() => {
     if (!guide) return null
     const resolved = resolveGuideActions(guide.actions, guide.guide_id)
@@ -352,10 +394,11 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     const action = resolved.ok ? resolved.actions[guide.action_index] ?? null : null
     const step = action ? action.steps[guide.step_index] ?? null : null
     const needsEnter = ownedHere && !entered.has(actionKey(guide))
+      && !(inPlace === actionKey(guide) && !!action && entersWhereItIs(action, { pathname: livePathname, search: liveSearch }))
     const offStepPage = ownedHere && !!action && !onPage && seenPage === actionKey(guide)
     const leftStep = offStepPage && !needsEnter && guide.status === 'active'
     return { guide, resolved, ownedHere, needsEnter, action, step, offStepPage, leftStep }
-  }, [guide, entered, onPage, seenPage])
+  }, [guide, entered, inPlace, livePathname, liveSearch, onPage, seenPage])
 
   const viewRef = useRef(view)
   viewRef.current = view
@@ -517,6 +560,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
         const prefix = `${g.guide_id}:`
         reportedRef.current = new Set([...reportedRef.current].filter(k => !k.startsWith(prefix)))
         setEntered(prev => new Set([...prev].filter(k => !k.startsWith(prefix))))
+        setInPlace(prev => (prev?.startsWith(prefix) ? null : prev))
         const next = await guideApi.claim(offered, false, guideClaimPlacements(offered.actions))
         store(next)
         if (next && next.owner_tab === TAB_ID && next.status === 'active') guardedLeave(() => enter(next))
@@ -552,7 +596,15 @@ export function GuideProvider({ children }: { children: ReactNode }) {
 
   const notePageSeen = useCallback(() => {
     const v = viewRef.current
-    if (v?.ownedHere && onPageRef.current) setSeenPage(actionKey(v.guide))
+    if (!v?.ownedHere || !onPageRef.current) return
+    const key = actionKey(v.guide)
+    // The layer can find the target before this provider re-renders for a
+    // leave already under way: an in-place entry is read live once more.
+    if (inPlaceRef.current === key && !(v.action && entersWhereItIs(v.action, liveAddress()))) return
+    setSeenPage(key)
+    if (v.needsEnter) return
+    setEntered(prev => (prev.has(key) ? prev : new Set(prev).add(key)))
+    setInPlace(prev => (prev === key ? null : prev))
   }, [])
 
   // Progress reports still in flight, and saves waiting for them to land.
@@ -580,6 +632,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     const first = target ?? viewRef.current?.guide
     if (!first || busy || cancellingRef.current) return
     cancellingRef.current = true
+    setInPlace(null)
     // Stopped here and now, not when the gateway answers: a probe holding a
     // container open restores it and opens nothing more.
     abortProbes()
@@ -638,9 +691,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       if (v.guide.status !== 'target_missing') return false
       if (resumeStepIndex !== undefined && resumeStepIndex >= v.guide.step_index) resumeStepIndex = undefined
     } else if (v.guide.status !== 'active' || v.needsEnter) return false
-    // Keyed by revision too: a step that went missing, came back and went
-    // missing again reports each change once, never one write twice.
-    const key = `${stepKey(v.guide)}:${v.guide.revision}:${outcome}`
+    const key = reportKey(v.guide, outcome)
     if (reportedRef.current.has(key)) return false
     reportedRef.current.add(key)
     // The step is over (Next, Done, or its control pressed): a probe still
@@ -660,12 +711,36 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       if (outcome === 'target_found' && next?.status === 'active') setEntered(prev => new Set(prev).add(actionKey(g)))
     }, (err) => {
       reportedRef.current.delete(key)
+      if (outcome === 'observed') setInPlace(prev => (prev === nextActionKey(g) ? null : prev))
       const failedKey = stepKey(g)
       setReportFailures(prev => (prev && prev.key === failedKey ? { key: failedKey, count: prev.count + 1 } : { key: failedKey, count: 1 }))
       refused(err)
     })
     return true
   }, [store, refused])
+
+  const pressNext = useCallback((afterHandlers: boolean, pressedAt?: { pathname: string; search: string } | null) => {
+    const v = viewRef.current
+    if (!report('observed') || !v?.action || !isGuideTour(v) || v.guide.step_index !== v.action.steps.length - 1) return
+    const g = v.guide
+    const next = v.resolved.ok ? v.resolved.actions[g.action_index + 1] : undefined
+    if (!next) return
+    // Where the press began, else before the place's own click handlers: a
+    // press that moved the page keeps Continue.
+    const at = pressedAt ?? liveAddress()
+    const mark = () => {
+      const cur = viewRef.current?.guide
+      if (cancellingRef.current || cur?.guide_id !== g.guide_id || cur.revision !== g.revision) return
+      // Refused meanwhile, or forgotten by a replay.
+      if (!reportedRef.current.has(reportKey(g, 'observed'))) return
+      const here = liveAddress()
+      if (here.pathname === at.pathname && here.search === at.search && entersWhereItIs(next, at)) setInPlace(nextActionKey(g))
+    }
+    // A microtask would run before React's root handler: the place's own
+    // handlers run in the same dispatch, after this element listener.
+    if (afterHandlers) window.setTimeout(mark, 0)
+    else mark()
+  }, [report])
 
   // A save waits for the condition it needs, not merely for the network to go
   // quiet: this tab owns the guide, and its current step IS *actionId*'s commit
@@ -881,10 +956,10 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     : null
 
   const value = useMemo<GuideContextValue>(() => ({
-    view, busy, cancelling, error, start, takeOver, continueAction, returnToStep, trackNonce, notePageSeen, cancel, replay, report,
+    view, busy, cancelling, error, start, takeOver, continueAction, returnToStep, trackNonce, notePageSeen, cancel, replay, report, pressNext,
     requestHeadersFor, awaitSync, noteSaveRefused, noteSavedWithoutGuide, submitted, stalled, finished: finishedShown, finishedAt, dismissFinished,
     pendingError, guides, guidesLoaded, records, dismissRecord, openLink,
-  }), [view, busy, cancelling, error, start, takeOver, continueAction, returnToStep, trackNonce, notePageSeen, cancel, replay, report, requestHeadersFor, awaitSync, noteSaveRefused, noteSavedWithoutGuide, submitted, stalled, finishedShown, finishedAt, dismissFinished, pendingError, guides, guidesLoaded, records, dismissRecord, openLink])
+  }), [view, busy, cancelling, error, start, takeOver, continueAction, returnToStep, trackNonce, notePageSeen, cancel, replay, report, pressNext, requestHeadersFor, awaitSync, noteSaveRefused, noteSavedWithoutGuide, submitted, stalled, finishedShown, finishedAt, dismissFinished, pendingError, guides, guidesLoaded, records, dismissRecord, openLink])
 
   return <GuideContext.Provider value={value}>{children}</GuideContext.Provider>
 }

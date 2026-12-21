@@ -1,8 +1,8 @@
 """The shared env-allowlist membership convention: ``platform_compat.env_key_allowed``.
 
 Subprocess env allowlists delegate their matching to this one predicate —
-``apps.registry._is_safe_env_key``, ``kiro_prerequisite._allowlisted_env``,
-dev_fleet's ``_is_safe_env_key`` and the source-provider CLI env filter. (The
+``apps.registry._is_safe_env_key``, ``kiro_prerequisite._allowlisted_env`` and
+the source-provider CLI env filter. (The
 auto-improvement app's measurement passthrough uses it too; that site is pinned in
 the app's own tests.) Each keeps its
 OWN allowlist (they are deliberately different trust boundaries); only the
@@ -15,7 +15,7 @@ These tests pin two things:
 1. the convention itself, under a simulated Windows AND a simulated POSIX; and
 2. per-site parity — each call site's admitted key set equals what its own
    private matching logic admits, so the consolidation is behavior-preserving.
-   The wrapper sites (registry, kiro_prerequisite, dev_fleet) carry the
+   The wrapper sites (registry, kiro_prerequisite) carry the
    fold-on-Windows oracle; a site whose allowlist is written
    upper-case-exact (source_providers) carries the exact
    oracle on BOTH platforms, evaluated against the upper-cased key spelling a
@@ -37,7 +37,6 @@ import pytest
 
 from kiro_crew import kiro_prerequisite, platform_compat
 from kiro_crew.apps import registry
-from kiro_crew.apps.builtins.dev_fleet import server as dev_fleet_server
 from kiro_crew.dashboard.handlers import source_providers
 
 
@@ -137,7 +136,7 @@ class TestEnvKeyAllowedConvention:
         assert not platform_compat.env_key_allowed("SYSTEMROOT", allowed)
 
     def test_accepts_tuple_and_frozenset_allowlists(self, monkeypatch) -> None:
-        """Call sites keep their existing constant shapes (dev_fleet uses a tuple)."""
+        """Call sites keep their own constant shapes: a tuple or a frozenset."""
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
         assert platform_compat.env_key_allowed("SYSTEMROOT", ("SystemRoot",))
         assert platform_compat.env_key_allowed("SYSTEMROOT", frozenset({"SystemRoot"}))
@@ -220,21 +219,9 @@ class TestCallSiteParity:
             registry._SAFE_ENV_KEYS,
             kiro_prerequisite._PROBE_ENV_KEYS,
             kiro_prerequisite._IDENTITY_PROXY_ENV_KEYS,
-            dev_fleet_server._SAFE_ENV_KEYS,
             source_providers._PROVIDER_BASE_ENV_KEYS,
         ):
             assert not platform_compat.env_key_allowed("KIRO_API_KEY", allowed)
-
-    def test_dev_fleet(self, monkeypatch, windows: bool) -> None:
-        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
-        environ = _environ_for(windows)
-        admitted = {k for k in environ if dev_fleet_server._is_safe_env_key(k)}
-        assert admitted == _oracle_admitted(
-            environ,
-            dev_fleet_server._SAFE_ENV_KEYS,
-            windows=windows,
-            folds_on_windows=True,
-        )
 
     def test_source_providers_base_allowlist(self, monkeypatch, windows: bool) -> None:
         """The provider allowlist is upper-case-exact (lower-case proxy twins are
@@ -269,7 +256,6 @@ class TestCallSiteParity:
             kiro_prerequisite._PROBE_ENV_KEYS,
             kiro_prerequisite._IDENTITY_PROBE_ENV_KEYS,
             kiro_prerequisite._IDENTITY_PROXY_ENV_KEYS,
-            dev_fleet_server._SAFE_ENV_KEYS,
             source_providers._PROVIDER_BASE_ENV_KEYS,
         ):
             for secret in secrets:

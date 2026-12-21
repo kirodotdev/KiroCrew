@@ -94,7 +94,7 @@ def builds(monkeypatch) -> list[dict]:
         calls.append({"slot": slot, **kwargs})
         raise st.SnapshotUnstable("recorded")
 
-    monkeypatch.setattr(hi, "_guard", lambda _request, _op: None)
+    monkeypatch.setattr(hi, "_guard", AsyncMock(return_value=None))
     monkeypatch.setattr(hi, "build_transfer_bundle_async", _record)
     return calls
 

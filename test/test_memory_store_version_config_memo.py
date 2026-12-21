@@ -17,6 +17,7 @@ import pytest
 from member_memory_helpers import forget_declared_stores, write_member_home
 
 from kiro_crew import memory_stores
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import load_memo, paths
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
 from kiro_crew.memory_stores import UnknownMemoryStore, memory_store_version
@@ -51,7 +52,7 @@ def rebuilds(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 def _rewrite(home: Path, text: str) -> None:
     staged = home / "config.json.tmp"
     staged.write_text(text, encoding="utf-8")
-    staged.replace(home / "config.json")
+    replace_with_retry(staged, home / "config.json")
 
 
 def _declare(home: Path, *members: str, versions: dict[str, object] | None = None) -> None:

@@ -89,12 +89,20 @@
 .kw-act { padding: 10px 16px; border-radius: 9px; font-weight: 700; font-size: 14px; --kw-bg: var(--bg-hover); display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .kw-act.kw-primary { --kw-bg: var(--wrapped-purple); color: var(--wrapped-white); }
 .kw-act:disabled { opacity: .5; }
+.kw-acts-more { display: flex; margin-top: -10px; }
+/* 44px tall, so it is a full touch target on a phone. */
+.kw-text-btn { min-height: 44px; padding: 0 2px; border-radius: 6px; font-weight: 600; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+.kw-text-btn:hover:not(:disabled) { text-decoration-thickness: 2px; }
+.kw-text-btn:disabled { opacity: .5; }
 .kw-note { font-size: 12px; color: var(--muted); }
 .kw-strip { display: flex; gap: 10px; background: var(--bg); border-radius: 12px; padding: 14px; justify-content: safe center; overflow-x: auto; }
 .kw-thumb { width: 144px; height: 256px; border-radius: 10px; overflow: hidden; flex: none; position: relative; }
 .kw-thumb-scale { transform: scale(.4); transform-origin: top left; }
 .kw-nb { position: absolute; top: 8px; right: 8px; background: var(--wrapped-backdrop); color: var(--wrapped-white); font-size: 11px; width: 20px; height: 20px; border-radius: 10px; display: flex; align-items: center; justify-content: center; }
 .kw-offscreen { position: fixed; left: -10000px; top: 0; pointer-events: none; }
+/* The "Save as a row" export of all 5 cards: the story cards in a row, as the
+   sheet's strip shows them, on a fixed dark ground. */
+.kw-row { display: flex; gap: 24px; padding: 32px; background: var(--wrapped-night); width: max-content; }
 .kw-toast { position: fixed; left: 50%; bottom: 36px; transform: translateX(-50%); background: var(--card); color: var(--card-fg); border: 1px solid var(--border); font-weight: 700; font-size: 14px; padding: 12px 18px; border-radius: 12px; z-index: 1020; display: flex; gap: 8px; align-items: center; box-shadow: var(--wrapped-shadow); }
 .kw-toast-icon { color: var(--ok); }
 .kw-share-wrap { position: relative; }

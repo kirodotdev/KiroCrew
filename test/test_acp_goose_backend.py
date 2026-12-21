@@ -89,12 +89,12 @@ def test_goose_is_not_in_the_capability_sets_it_has_no_evidence_for() -> None:
 
 
 def test_goose_compacts_inline_on_a_driven_capture() -> None:
-    """goose 1.61.1 serves a manual ``/compact`` and finishes it inside the turn.
+    """goose 1.62.0 serves a manual ``/compact`` and finishes it inside the turn.
 
     ``test/fixtures/acp_frames/goose/compact-live.jsonl`` is the drive:
-    ``usage_update.used`` climbed 1172 -> 1248 -> 1324 -> 1400, the ``/compact`` turn
+    ``usage_update.used`` climbed 1167 -> 1241 -> 1315 -> 1390, the ``/compact`` turn
     ended with ``end_turn`` and no status frame, and the next ordinary turn read
-    1274. So Crew compacts it, and it is neither harness-managed nor recycled.
+    1265. So Crew compacts it, and it is neither harness-managed nor recycled.
     """
     assert GOOSE in sdk_backends.ACP_BACKENDS_COMPACT
     assert GOOSE in sdk_backends.ACP_BACKENDS_INLINE_COMPACTION
@@ -154,7 +154,7 @@ def _stub(backend: str = GOOSE) -> AcpClient:
 
 
 def _session_response(mode: str | None, *, advertised: bool = True) -> dict:
-    """A ``session/new`` / ``session/load`` result shaped as goose 1.61.1 sends one."""
+    """A ``session/new`` / ``session/load`` result shaped as goose 1.62.0 sends one."""
     resp: dict = {"sessionId": "goose-session-1"}
     if advertised:
         resp["modes"] = {
@@ -1397,17 +1397,17 @@ class TestAReleaseOutsideTheVerifiedRangeIsNamedAtHandshake:
             self._client(tmp_path, "2.0.0")._note_goose_version()
         assert len(self._hits(caplog)) == 2
 
-    @pytest.mark.parametrize("version", ["1.61.1", "1.61.9"])
+    @pytest.mark.parametrize("version", ["1.62.0", "1.62.9"])
     def test_the_verified_range_is_silent(self, tmp_path, caplog, version):
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
             self._client(tmp_path, version)._note_goose_version()
         assert not self._hits(caplog)
 
-    @pytest.mark.parametrize("version", ["1.62.0", "1.610.1", "1.6.0", ""])
+    @pytest.mark.parametrize("version", ["1.63.0", "1.61.1", "1.620.1", "1.610.1", "1.6.0", ""])
     def test_another_or_unknown_release_is_logged_with_both_versions(
         self, tmp_path, caplog, version
     ):
-        """The trailing dot on the prefix keeps 1.610.x and 1.6.x outside the range."""
+        """The trailing dot on the prefix keeps 1.620.x, 1.610.x and 1.6.x outside the range."""
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
             self._client(tmp_path, version)._note_goose_version()
         hits = self._hits(caplog)
@@ -1622,7 +1622,7 @@ def test_the_drift_refusals_run_on_both_answering_sites() -> None:
 
 # ── An unconfigured harness: the declared message, and no retry ──
 
-#: The ``session/new`` error goose 1.61.1 returns when no provider is configured,
+#: The ``session/new`` error goose 1.62.0 returns when no provider is configured,
 #: copied off the live wire (``goose acp``, empty config home). 1.50.1 and 1.52.0
 #: said ``Failed to resolve provider:``, which the same signature matches.
 _GOOSE_NO_PROVIDER_ERROR = {

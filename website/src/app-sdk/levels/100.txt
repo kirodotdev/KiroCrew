@@ -1,2 +1,2 @@
-#53226
-permissions.connectionCalls, POST /api/apps/<name>/connections/<slug>/call and ctx.connection_call: the gateway calls the Connection tools the owner approved for the app, with the sign-in Crew holds, which never reaches the app.
+#26967
+The backend SDK's checkout_has_venv and checkout_has_dist, the build checks pod up makes, for a checkout the caller names.

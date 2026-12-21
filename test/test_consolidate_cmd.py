@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 from kind_label_helpers import label_answer
 
 
@@ -444,6 +445,7 @@ class TestConsolidateCmdExceptionPath:
     @patch("kiro_crew.cli.HistoryConsolidator")
     @patch("kiro_crew.cli.ConversationLog")
     @patch("kiro_crew.cli.KiroCrewConfig")
+    @pytest.mark.usefixtures("default_data_home")
     def test_consolidate_finished_and_skipped_keys_exit_0(
         self, mock_cfg_cls, mock_log_cls, mock_consolidator_cls,
         mock_mem_cls, mock_sess_cls, mock_skills_cls, mock_sel,
@@ -593,6 +595,32 @@ def test_the_store_is_closed_when_a_key_fails(fake_vector_store):
         with pytest.raises(SystemExit):
             _consolidate_cmd(argparse.Namespace(session_key="test_session", consolidate_all=False))
     fake_vector_store.return_value.close.assert_called_once_with()
+
+
+def test_an_ollama_backend_binds_the_store_with_no_model_file(fake_vector_store):
+    """An Ollama server makes the vectors, so the pass's store embeds with no model file."""
+    from kiro_crew import embeddings
+    from kiro_crew.cli import _consolidate_cmd
+
+    fake_vector_store.return_value.embed_fn = None
+    with (
+        patch("kiro_crew.cli.sel"),
+        patch("kiro_crew.cli.SkillsLoader"),
+        patch("kiro_crew.cli.SessionManager"),
+        patch("kiro_crew.cli.MemoryStore"),
+        patch("kiro_crew.cli.KiroCrewConfig"),
+        patch("kiro_crew.cli.build_provider_factory"),
+        patch("kiro_crew.cli.ConversationLog") as log,
+        patch("kiro_crew.cli.HistoryConsolidator") as consolidator,
+        patch("kiro_crew.embeddings.model_file_present", return_value=False),
+        patch("kiro_crew.embeddings.ollama_backend_selected", return_value=True),
+    ):
+        log.return_value.unconsolidated_count.return_value = 3
+        consolidator.return_value.consolidate_now = AsyncMock(
+            side_effect=_draining(log.return_value)
+        )
+        _consolidate_cmd(argparse.Namespace(session_key="test_session", consolidate_all=False))
+    assert fake_vector_store.return_value.embed_fn is embeddings.make_sync_embed_fn()
 
 
 def _peer_run(consolidate_now, live, counts):

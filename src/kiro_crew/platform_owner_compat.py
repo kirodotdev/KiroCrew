@@ -2,11 +2,13 @@
 
 Reads who an account is -- the invoking account's uid on POSIX and SID from its own
 access token on Windows (:func:`local_user_id`, :func:`current_user_sid`), and on
-Windows the SID owning another process (:func:`process_owner_sid`) -- decides whether
+Windows the SID owning another process (:func:`process_owner_sid`, with its integrity
+level: :func:`process_owner_sid_and_integrity`) -- decides whether
 the invoking account could replace a file (:func:`stat_writable_by_current_user`,
 :func:`path_writable_by_current_user`), and makes a file or directory owner-only:
 ``0o600`` / ``0o700`` on POSIX, a protected owner-only DACL on Windows
-(:func:`restrict_to_owner`, :func:`restrict_dir_to_owner`, :func:`make_owner_only_dir`).
+(:func:`restrict_to_owner`, :func:`restrict_dir_to_owner`, :func:`make_owner_only_dir`), and
+makes a folder whose ``0o700`` list also names the user (:func:`mkdir_with_user_entry`).
 
 ``kiro_crew.platform_compat`` re-exports every name here, and a patch through it
 lands here.
@@ -20,6 +22,7 @@ import stat
 import zlib
 from ctypes import wintypes
 from pathlib import Path
+from sys import version_info as _python_version
 
 from kiro_crew import windows_acl
 
@@ -39,9 +42,18 @@ logger = logging.getLogger("kiro_crew.platform_compat")
 # https://learn.microsoft.com/en-us/windows/win32/secauthz/well-known-sids
 _OWNER_RIGHTS_SID = "S-1-3-4"
 
+# From CPython 3.12.4 on, ``mkdir(mode=0o700)`` on Windows gives the folder a protected
+# list of SYSTEM, Administrators and OWNER RIGHTS; an earlier 3.12 ignores the mode there,
+# and the folder inherits its parent's list.
+_MKDIR_MODE_SETS_A_LIST = _python_version >= (3, 12, 4)
+
 
 _TOKEN_QUERY = 0x0008
 _TOKEN_USER_CLASS = 1  # TOKEN_INFORMATION_CLASS.TokenUser
+_TOKEN_INTEGRITY_LEVEL_CLASS = 25  # TOKEN_INFORMATION_CLASS.TokenIntegrityLevel
+
+#: An integrity level's SID is ``S-1-16-<rid>`` (the mandatory label authority).
+_INTEGRITY_SID_PREFIX = "S-1-16-"
 
 
 def _process_token_sid() -> str | None:
@@ -71,6 +83,19 @@ def _process_token_sid_unguarded(pid: int | None = None) -> str | None:
     with ``PROCESS_QUERY_LIMITED_INFORMATION`` -- the least right that still
     permits ``OpenProcessToken``, and one a user always holds over their own
     processes without elevation.
+    """
+    sids = _process_token_sids_unguarded(pid, (_TOKEN_USER_CLASS,))
+    return sids[0] if sids else None
+
+
+def _process_token_sids_unguarded(
+    pid: int | None, info_classes: tuple[int, ...]
+) -> tuple[str, ...] | None:
+    """The SID each of *info_classes* names in *pid*'s token, read through one handle.
+
+    Each class must name a buffer that starts with a ``SID_AND_ATTRIBUTES``, as
+    ``TokenUser`` and ``TokenIntegrityLevel`` both do, so one cast reads either.
+    ``None`` when any read fails; may raise.
     """
     from kiro_crew.platform_compat import _PROCESS_QUERY_LIMITED_INFORMATION, _TokenUser, ctypes
 
@@ -142,44 +167,47 @@ def _process_token_sid_unguarded(pid: int | None = None) -> str | None:
         ):
             return None
         try:
-            size = wintypes.DWORD()
-            # First call sizes the buffer and is expected to fail.
-            advapi32.GetTokenInformation(
-                token,
-                ctypes.c_int(_TOKEN_USER_CLASS),
-                None,
-                wintypes.DWORD(0),
-                ctypes.byref(size),
-            )
-            if size.value == 0:
-                return None
-            buf = (ctypes.c_byte * size.value)()
-            if not advapi32.GetTokenInformation(
-                token,
-                ctypes.c_int(_TOKEN_USER_CLASS),
-                ctypes.cast(buf, ctypes.c_void_p),
-                size,
-                ctypes.byref(size),
-            ):
-                return None
-            user = ctypes.cast(buf, ctypes.POINTER(_TokenUser)).contents
-            out = wintypes.LPWSTR()
-            if not advapi32.ConvertSidToStringSidW(
-                ctypes.c_void_p(user.User.Sid), ctypes.byref(out)
-            ):
-                return None
-            try:
-                sid = out.value
-            finally:
-                kernel32.LocalFree(out)
+            sids: list[str] = []
+            for info_class in info_classes:
+                size = wintypes.DWORD()
+                # First call sizes the buffer and is expected to fail.
+                advapi32.GetTokenInformation(
+                    token,
+                    ctypes.c_int(info_class),
+                    None,
+                    wintypes.DWORD(0),
+                    ctypes.byref(size),
+                )
+                if size.value == 0:
+                    return None
+                buf = (ctypes.c_byte * size.value)()
+                if not advapi32.GetTokenInformation(
+                    token,
+                    ctypes.c_int(info_class),
+                    ctypes.cast(buf, ctypes.c_void_p),
+                    size,
+                    ctypes.byref(size),
+                ):
+                    return None
+                user = ctypes.cast(buf, ctypes.POINTER(_TokenUser)).contents
+                out = wintypes.LPWSTR()
+                if not advapi32.ConvertSidToStringSidW(
+                    ctypes.c_void_p(user.User.Sid), ctypes.byref(out)
+                ):
+                    return None
+                try:
+                    sid = out.value
+                finally:
+                    kernel32.LocalFree(out)
+                if not sid or not sid.startswith("S-1-"):
+                    return None
+                sids.append(sid)
         finally:
             kernel32.CloseHandle(token)
     finally:
         if own_handle:
             kernel32.CloseHandle(process)
-    if not sid or not sid.startswith("S-1-"):
-        return None
-    return sid
+    return tuple(sids)
 
 
 def process_owner_sid(pid: int) -> str | None:
@@ -220,6 +248,30 @@ def process_owner_sid(pid: int) -> str | None:
         return None
 
 
+def process_owner_sid_and_integrity(pid: int | None) -> tuple[str, int] | None:
+    """The owner SID and integrity level RID of *pid* (``None``: this process), or ``None``.
+
+    Both come from one token handle, so they describe one process. The RID is
+    the last part of the level's SID: ``0x1000`` Low, ``0x2000`` Medium,
+    ``0x3000`` High. ``None`` on POSIX and on any failure, which callers treat
+    as unverifiable.
+    """
+    from kiro_crew.platform_compat import IS_POSIX
+
+    if IS_POSIX:
+        return None
+    try:
+        sids = _process_token_sids_unguarded(
+            None if pid is None else int(pid),
+            (_TOKEN_USER_CLASS, _TOKEN_INTEGRITY_LEVEL_CLASS),
+        )
+        if sids and sids[1].startswith(_INTEGRITY_SID_PREFIX):
+            return sids[0], int(sids[1][len(_INTEGRITY_SID_PREFIX) :])
+    except Exception:  # noqa: BLE001 - best-effort: the caller fails closed
+        logger.debug("process_owner_sid_and_integrity(%s) failed", pid, exc_info=True)
+    return None
+
+
 #: Memo for :func:`current_user_sid`. Only ever holds a token-derived bare SID.
 _TOKEN_SID_CACHE: list[str] = []
 
@@ -256,15 +308,23 @@ def current_user_sid() -> str | None:
     return sid
 
 
-def make_owner_only_dir(path: str | os.PathLike) -> None:
-    """Create *path* (with parents) and make it readable only by this user.
+def make_owner_only_dir(
+    path: str | os.PathLike, *, parents: bool = True, exist_ok: bool = True
+) -> None:
+    """Create *path* and make it readable only by this user.
+
+    *parents* and *exist_ok* mean what they mean to ``Path.mkdir``: a caller
+    that claims a fresh name passes ``exist_ok=False`` and still gets the
+    ``FileExistsError``, raised before anything is tightened.
 
     ``mkdir(mode=...)`` alone is not enough on either platform: POSIX masks the
     mode with the umask and ignores it entirely for a directory that already
-    exists, and Windows derives access from the DACL rather than the mode bits,
-    so the mode argument is inert there. Both cases matter for the same reason --
-    a directory created before the owner-only guarantee existed, or created on
-    Windows at all, would silently stay readable.
+    exists, and on Windows ``mode=0o700`` gives a protected list of SYSTEM,
+    Administrators and OWNER RIGHTS with no entry for the user, so a folder an
+    elevated process made is closed to the same user's normal processes. Both
+    cases matter for the same reason -- a directory created before the
+    owner-only guarantee existed, or created on Windows at all, would not get
+    the access list this helper gives.
 
     ``0o700`` and not :func:`restrict_to_owner` on POSIX: that helper applies
     ``0o600``, correct for a secret-bearing file and wrong for a directory,
@@ -283,11 +343,62 @@ def make_owner_only_dir(path: str | os.PathLike) -> None:
     caller decides whether an un-tightened directory is fatal.
     """
     p = Path(path)
-    p.mkdir(parents=True, exist_ok=True, mode=0o700)
+    p.mkdir(parents=parents, exist_ok=exist_ok, mode=0o700)
     try:
         restrict_dir_to_owner(p)
     except OSError:
         logger.warning("SECURITY: could not restrict directory %s to owner-only", p, exc_info=True)
+
+
+def mkdir_with_user_entry(path: str | os.PathLike) -> None:
+    """``os.mkdir(path, 0o700)``, whose Windows access list also names this user.
+
+    From CPython 3.12.4 on, ``mode=0o700`` on Windows gives a protected list of
+    SYSTEM, Administrators and OWNER RIGHTS only, so a folder an elevated process
+    made is closed to the same user's normal processes. There the folder is
+    created with that list plus an inheritable entry for the current user, in the
+    create call itself: no list is written by path afterwards, and any existing
+    name, a link included, still raises ``FileExistsError``. On an earlier 3.12,
+    which ignores the mode on Windows, without a user SID, or with one no access
+    list can be built from, it is a plain ``os.mkdir(path, 0o700)``, as on POSIX.
+    """
+    from kiro_crew.platform_compat import IS_POSIX, ctypes
+
+    sid = current_user_sid() if not IS_POSIX and _MKDIR_MODE_SETS_A_LIST else None
+    if sid:  # pragma: no cover - Windows only; the Windows shards run without coverage
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        convert.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+        convert.restype = wintypes.BOOL
+        kernel32.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
+        kernel32.CreateDirectoryW.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        sddl = f"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FA;;;{sid})"
+        descriptor = ctypes.c_void_p()
+        if convert(sddl, 1, ctypes.byref(descriptor), None):
+            try:
+
+                class _SecurityAttributes(ctypes.Structure):
+                    _fields_ = [
+                        ("nLength", wintypes.DWORD),
+                        ("lpSecurityDescriptor", ctypes.c_void_p),
+                        ("bInheritHandle", wintypes.BOOL),
+                    ]
+
+                attributes = _SecurityAttributes(
+                    ctypes.sizeof(_SecurityAttributes), descriptor, False
+                )
+                if not kernel32.CreateDirectoryW(os.fspath(path), ctypes.byref(attributes)):
+                    error = ctypes.get_last_error()  # type: ignore[attr-defined]
+                    message = ctypes.FormatError(error)  # type: ignore[attr-defined]
+                    raise OSError(None, message, path, error)
+            finally:
+                kernel32.LocalFree(descriptor)
+            return
+        # No list could be built from this SID: the folder is made as before.
+    os.mkdir(path, 0o700)
 
 
 def local_user_id() -> int:
@@ -559,7 +670,8 @@ def restrict_dir_to_owner(path: str | os.PathLike) -> None:
     grants *Bypass Traverse Checking* to Everyone by default, so a permissive
     pre-existing file stays reachable through a tightened parent. Repairing an
     existing install needs a per-file pass over the known names; this helper is
-    the guarantee for new files, not a retrofit.
+    the guarantee for new files, not a retrofit. ``ensure_data_home`` runs that
+    pass for the data home's trust-root files (``data_home_owner``).
 
     Fail-loud like :func:`restrict_to_owner`: any failure raises ``OSError`` so
     callers reach their warn-and-continue handlers.

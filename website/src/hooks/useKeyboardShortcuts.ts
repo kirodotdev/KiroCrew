@@ -2,6 +2,7 @@ import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppStore } from '../store'
 import { switchSlot, openActivityToTab } from '../store/chatSlice'
+import { localCovered } from '../store/instancesSlice'
 import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
 import { askAppConfirm } from '../lib/appConfirm'
@@ -53,13 +54,14 @@ import { stepTurn } from '../pages/chat/turnStep'
 import { noteEscapeStoppedSpeech } from '../utils/speechStopKey'
 import { requestDictationMuteToggle } from '../lib/dictationMute'
 import { openGlobalChatSearch } from '../components/globalChatSearch/globalChatSearchStore'
+import { moveToBackgroundAnswered, requestMoveToBackground } from '../lib/moveToBackgroundShortcut'
 
 /** Shortcuts scoped to the session on screen (see the crew-window guard). */
 const CREW_WINDOW_SCOPED: ReadonlySet<string> = new Set([
   'close-chat', 'focus-input', 'focus-approval', 'reject-approval',
   'cycle-agent', 'cycle-prev-agent', 'cycle-reasoning', 'cycle-prev-reasoning',
   'cycle-approval', 'cycle-prev-approval', 'cycle-model', 'cycle-prev-model',
-  'pop-out-session',
+  'pop-out-session', 'move-to-background',
 ])
 
 /**
@@ -325,6 +327,7 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'list-outdent': 'hooks.useKeyboardShortcuts.outdent_list_line',
   'stash-prompt': 'components.promptStash.shortcut_label',
   'agent-monitor': 'hooks.useKeyboardShortcuts.open_agent_monitor',
+  'move-to-background': 'hooks.useKeyboardShortcuts.move_running_tasks_to_background',
   'stop-speaking': 'hooks.useKeyboardShortcuts.stop_speaking',
   // Reused: the composer's Stop button, which this key presses.
   'notification-prev': 'hooks.useKeyboardShortcuts.previous_notification',
@@ -777,9 +780,13 @@ interface UseKeyboardShortcutsOpts {
   /** Show this session's terminal in the side panel, or hide the panel when it is showing. */
   onToggleSideTerminal?: () => void
   disabled?: boolean
+  /** This window answers no shell chord, the ones that ignore `disabled`
+   *  included: the desktop agent's panel holds one chat, and its own keys are
+   *  the only ones there. Escape still stops a reply being read aloud. */
+  off?: boolean
 }
 
-export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onPopOutSession, onToggleSideTerminal, disabled }: UseKeyboardShortcutsOpts) {
+export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onPopOutSession, onToggleSideTerminal, disabled, off = false }: UseKeyboardShortcutsOpts) {
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const guardedHistoryStep = useGuardedHistoryStep()
@@ -882,6 +889,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // here and keep their type-immediately autofocus. Live isMacPlatform()
     // call, not IS_MAC, so tests can exercise the Mac side via setPlatform.
     const kbSwitch = (key: string) => {
+      // Inert under a remote Crew, whose local chat is hidden but still mounted.
+      if (localCovered(appStore.getState())) return
       // Release only on a REAL target change: a same-key switch (self-jump,
       // or a single-session bracket/arrow wrap) produces no autoFocusKey
       // transition, so ChatInput's effect would never consume the one-shot —
@@ -928,6 +937,10 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // With no pop-out control in this window, or no session to pop out, ⌘O /
     // Ctrl+O stays with the browser.
     if (hit === 'pop-out-session' && (!onPopOutSession || !activeSlot)) hit = null
+    // With no open chat able to move a call (the background jobs preview off, or
+    // another engine), the chord stays what it is without the feature.
+    // Nor under a remote Crew, whose local chat is hidden but still mounted.
+    if (hit === 'move-to-background' && (!moveToBackgroundAnswered() || localCovered(appStore.getState()))) hit = null
 
     if (ctrlDigits && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
       const jumpIdx = jumpIndexForCode(code)
@@ -1087,6 +1100,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         'cycle-model': () => onCycleModel?.(),
         'cycle-prev-model': () => onCyclePrevModel?.(),
         'toggle-focus-mode': () => onToggleFocusMode?.(),
+        // A held chord's auto-repeat moves nothing more.
+        'move-to-background': () => requestMoveToBackground(e.repeat),
         // The composer that owns the live recording answers; with none, the
         // chord is claimed and does nothing. A held chord's auto-repeat would
         // flip the mute back and forth.
@@ -1197,7 +1212,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       e.preventDefault()
       if (e.shiftKey) {
         // Walk back MRU history
-        if (slotHistory.length === 0) return
+        // Not even the cursor moves under a remote Crew (see kbSwitch).
+        if (slotHistory.length === 0 || localCovered(appStore.getState())) return
         mruIndexRef.current = Math.min(mruIndexRef.current + 1, slotHistory.length - 1)
         const target = slotHistory[slotHistory.length - 1 - mruIndexRef.current]
         if (target) kbSwitch(target)
@@ -1331,7 +1347,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
   // Scoped to terminal targets on purpose: everywhere else the bubble path still
   // owns these chords, so `defaultPrevented` deference and ordering are unchanged.
   useEffect(() => {
-    if (!enabled || disabled) return
+    if (!enabled || disabled || off) return
     const onSkipShell = (e: KeyboardEvent) => {
       if (!isTerminalTarget(e.target)) return
       const id = matchPanelToggleEvent(e, panelBindings)
@@ -1348,10 +1364,11 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     }
     document.addEventListener('keydown', onSkipShell, true)
     return () => document.removeEventListener('keydown', onSkipShell, true)
-  }, [enabled, disabled, panelBindings, panelToggleActions])
+  }, [enabled, disabled, off, panelBindings, panelToggleActions])
 
   useEffect(() => {
+    if (off) return
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [handler])
+  }, [handler, off])
 }

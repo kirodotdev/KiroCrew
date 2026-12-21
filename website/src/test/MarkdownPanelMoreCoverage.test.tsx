@@ -462,6 +462,19 @@ describe('MarkdownPanel — comment highlight pointer handling', () => {
     expect(await screen.findByText('note on the second file')).toBeInTheDocument()
     expect(screen.queryByText('note on the first file')).toBeNull()
   })
+
+  it('while the first socket opens, Submit All says what the top bar says and keeps the batch (#53269)', async () => {
+    seedDraft('beta', 'needs a citation')
+    const onSubmitComments = vi.fn()
+    render(<MarkdownPanel embedded {...panelProps({ filePath: FILE, content: BODY, onSubmitComments })} connected={false} connecting />, { wrapper })
+    await screen.findByText('needs a citation')
+    const btn = screen.getByRole('button', { name: 'Submit All' })
+    expect(btn).toBeDisabled()
+    expect(btn).toHaveAttribute('title', 'Connecting to the gateway…')
+    fireEvent.click(btn)
+    expect(onSubmitComments).not.toHaveBeenCalled()
+    expect(screen.getByText('needs a citation')).toBeInTheDocument()
+  })
 })
 
 /**

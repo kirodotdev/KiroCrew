@@ -571,6 +571,21 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "is audited.",
     ),
     (
+        "Paged file diffs for the owner",
+        "dashboard/file_diff/handlers.py",
+        "The hunk pages, context lines and media sides the paged file diff routes "
+        "(/api/file-diff/summary, /hunks, /lines and /blob) return. The engine "
+        "redacts both normalized sides before git diffs them, in overlapping "
+        "chunks so a credential that crosses a chunk edge is matched whole, for "
+        "every caller EXCEPT the dashboard owner with credential redaction turned "
+        "off: then no redaction pass runs, the same verdict as the file read and "
+        "diff on the row above. A cached diff is keyed by that verdict, so a page "
+        "computed raw is never served to a caller that needs it masked. The routes "
+        "are owner-only; a media side (image, svg, pdf, video, audio) is served as "
+        "the file's own bytes, as the owner-only raw and stream file routes serve "
+        "media, with nosniff and, for svg, a script-free CSP.",
+    ),
+    (
         "File watch frames",
         "dashboard/file_api/transfer.py",
         "The file-watch SSE frames (api_file_watch) are redacted before they are "
@@ -778,7 +793,7 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
     (
         "Host-side UI preference backup",
         "ui_prefs.py",
-        "Every value read back from `~/.kiro/crew/ui-prefs.json` before it is "
+        "Every value read back from `ui-prefs.json` before it is "
         "served by `GET /api/ui-prefs` and written into the renderer's "
         "localStorage. The values are opaque strings the server never parses, "
         "and the file sits in the agent-writable data home, so a credential "
@@ -917,5 +932,21 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "[Webhook wake] envelope is built and handed to the session's turn, and the "
         "session-written instruction is redacted with them. The same text reaches the "
         "pause notice on the bell.",
+    ),
+    (
+        "A Bot's posts through a channel server",
+        "channel_host/facade_bridge.py",
+        "Every string argument of a Bot's tool call to a channel server (the text it "
+        "posts, edits or uploads with) passes the URL and credential redactors in the "
+        "Bot's stdio facade before it reaches the server, the scrub the built-in "
+        "channel posts get.",
+    ),
+    (
+        "Kiro bot messaging text a Bot reads",
+        "channel_host/bot_messaging.py",
+        "The text of every Kiro bot messaging message that reaches a Bot's channel "
+        "session passes the URL and credential redactors whoever sent it, since a Bot "
+        "can post with its own key past the facade's scrub, before it is folded and "
+        "indented into the turn.",
     ),
 )

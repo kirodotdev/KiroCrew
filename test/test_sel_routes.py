@@ -35,6 +35,7 @@ from kiro_crew.apps import sel_routes
 from kiro_crew.apps.manager_records import InstalledApp, _write_installed, app_dir
 from kiro_crew.apps.route_registry import RouteRegistry, _RegisteredRoute
 from kiro_crew.dashboard import revocation_gen, token_auth
+from kiro_crew.dashboard.handlers import _shared
 from kiro_crew.testing.wait import await_until
 
 
@@ -241,7 +242,11 @@ class _Body:
 @pytest.mark.asyncio
 async def test_a_body_that_arrives_in_several_chunks_is_read_whole() -> None:
     body = _Body()
-    task = asyncio.ensure_future(sel_routes._read_capped(SimpleNamespace(content=body)))
+    task = asyncio.ensure_future(
+        _shared.read_capped_body(
+            SimpleNamespace(content=body, content_length=None), sel_routes._MAX_BODY
+        )
+    )
     try:
         body.reader.feed_data(b'{"method"')
         # A single read() would have returned the first chunk by now; the loop waits for the rest.
@@ -257,7 +262,11 @@ async def test_a_body_that_arrives_in_several_chunks_is_read_whole() -> None:
 @pytest.mark.asyncio
 async def test_a_body_over_the_cap_is_refused_as_soon_as_it_passes_it() -> None:
     body = _Body()
-    task = asyncio.ensure_future(sel_routes._read_capped(SimpleNamespace(content=body)))
+    task = asyncio.ensure_future(
+        _shared.read_capped_body(
+            SimpleNamespace(content=body, content_length=None), sel_routes._MAX_BODY
+        )
+    )
     try:
         body.reader.feed_data(b"x" * 10000)
         body.reader.feed_data(b"x" * 10000)

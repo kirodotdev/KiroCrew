@@ -1,6 +1,6 @@
 """The ``kiro_crew.pod.runtime`` namespace is the pod suite's one patch seam.
 
-Every pod test, the pod CLI and Dev Fleet reach the pod runtime as ``rt.<name>``,
+Every pod test and the pod CLI reach the pod runtime as ``rt.<name>``,
 and roughly seven hundred test sites patch collaborators there. Whichever module
 defines a name, a patch of ``rt.<name>`` has to reach the code that reads it.
 
@@ -293,16 +293,6 @@ def _exec(cfg, tmp_path, mp):
     return lambda: rt.exec_in_pod(cfg, _POD, ["status"])
 
 
-def _child_probe(cfg, tmp_path, mp):
-    from kiro_crew.agent_sdk import pod_child_probe
-
-    def _capture(_env: object, *, timeout_secs: float) -> object:
-        raise _Reached(timeout_secs)
-
-    mp.setattr(pod_child_probe, "probe_pod_child_bootstrap", _capture)
-    return lambda: rt._probe_pod_child_bootstrap({})
-
-
 def _seed_scenario(cfg, tmp_path, mp):
     return lambda: rt.seed_home_from_scenario(cfg, _POD, "minimal")
 
@@ -411,9 +401,6 @@ SEAMS = [
     pytest.param("write_pod_config", _boot_after_port, id="boot<-write_pod_config"),
     pytest.param("_seed_pod_os_home", _boot_after_port, id="boot<-_seed_pod_os_home"),
     pytest.param("build_pod_env", _boot_after_os_home, id="boot<-build_pod_env"),
-    pytest.param(
-        "_probe_pod_child_bootstrap", _boot_after_os_home, id="boot<-_probe_pod_child_bootstrap"
-    ),
     pytest.param("_record_refusal", _refuse, id="_refuse<-_record_refusal"),
     pytest.param("refusal_reason", _terminal_code, id="terminal_exit_code<-refusal_reason"),
     pytest.param("pod_context", _exec, id="exec_in_pod<-pod_context"),
@@ -500,12 +487,6 @@ def test_a_constant_patched_on_the_runtime_reaches_its_reader(
     monkeypatch.setattr(rt, "API_BODY_MAX_BYTES", 3)
     with pytest.raises(rt.PodError, match="more than 3 bytes"):
         read()
-
-    probe = _child_probe(cfg, tmp_path, monkeypatch)
-    monkeypatch.setattr(rt, "_CHILD_VIABILITY_TIMEOUT_SECS", 1.5)
-    with pytest.raises(_Reached) as reached:
-        probe()
-    assert reached.value.args == (1.5,)
 
 
 def test_the_package_reexports_are_the_runtime_objects() -> None:
@@ -655,7 +636,7 @@ def test_a_platform_flag_patched_on_the_runtime_reaches_every_owner(
 # reaches it.
 _POD_DIR = Path(rt.__file__).parent
 
-#: The runtime namespace's surface: the pod CLI, Dev Fleet and the pod suite read
+#: The runtime namespace's surface: the pod CLI and the pod suite read
 #: these names on ``kiro_crew.pod.runtime``, whichever module defines them, so every
 #: one must resolve there. Dropping a name is an API change, made here on purpose.
 _RUNTIME_SURFACE = frozenset(
@@ -673,6 +654,7 @@ _RUNTIME_SURFACE = frozenset(
         "EXIT_PROVISIONING",
         "EXIT_REFUSED_UNRECOVERABLE",
         "HEALTH_FOREIGN",
+        "HOME_IN_USE_MARKER",
         "IS_LINUX",
         "IS_MACOS",
         "IS_WINDOWS",
@@ -697,7 +679,6 @@ _RUNTIME_SURFACE = frozenset(
         "UTF8_TEXT",
         "UserBusProbe",
         "_CGROUP_ROOT",
-        "_CHILD_VIABILITY_TIMEOUT_SECS",
         "_HOME_RECLAIM_ATTEMPTS",
         "_HOME_RECLAIM_PAUSE_SECS",
         "_MAX_ECHOED_DETAIL_LEN",
@@ -747,7 +728,6 @@ _RUNTIME_SURFACE = frozenset(
         "_prepare_seeded_home_dir",
         "_prepare_seeded_home_fd",
         "_probe_health",
-        "_probe_pod_child_bootstrap",
         "_read_capped",
         "_read_peer_env",
         "_read_pod_secret_file",
@@ -1323,24 +1303,14 @@ def test_the_module_getattr_is_hidden_from_type_checkers() -> None:
     assert callable(vars(rt).get("__getattr__"))  # still the resolver at run time
 
 
-_DEV_FLEET_DIR = _POD_DIR.parent / "apps" / "builtins" / "dev_fleet"
-
-
 def _names_read_through_rt(tree: ast.Module) -> set[str]:
-    """``rt.<name>``, plus Dev Fleet's ``runtime.rt.<name>``, read anywhere in *tree*."""
+    """``rt.<name>``, read anywhere in *tree*."""
     names: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Attribute):
             continue
         base = node.value
         if isinstance(base, ast.Name) and base.id == "rt":
-            names.add(node.attr)
-        elif (
-            isinstance(base, ast.Attribute)
-            and base.attr == "rt"
-            and isinstance(base.value, ast.Name)
-            and base.value.id == "runtime"
-        ):
             names.add(node.attr)
     return names
 
@@ -1358,15 +1328,13 @@ def test_every_reexport_src_reads_on_the_runtime_is_named_for_type_checkers() ->
         if isinstance(node, ast.ImportFrom)
         for alias in node.names
     }
-    readers = [_POD_DIR / "cli.py", _POD_DIR / "cli_down.py", *sorted(_DEV_FLEET_DIR.glob("*.py"))]
+    readers = [_POD_DIR / "cli.py", _POD_DIR / "cli_down.py"]
     read: dict[str, set[str]] = {}
     for path in readers:
         for name in _names_read_through_rt(ast.parse(path.read_text(encoding="utf-8"))):
             read.setdefault(name, set()).add(path.name)
     reading_files = set().union(*read.values())
-    # Dev Fleet's copy imports the pod names it needs (``_vendored``) and reads none
-    # as ``rt.<name>`` now, so only the CLI proves the scan reached a reader; a copy
-    # file that reads ``rt`` again is still checked below.
+    # The CLI proves the scan reached a reader.
     assert "cli.py" in reading_files, reading_files
     missing = sorted(name for name in read if name in rt._EXPORTS and name not in declared)
     assert missing == [], {name: sorted(read[name]) for name in missing}

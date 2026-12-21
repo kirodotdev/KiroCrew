@@ -46,19 +46,24 @@ _PATTERN_CHILD_SRC = (
 )
 
 
-def _bounded_pattern_search(pattern: str, value: str) -> bool | None:
+def _bounded_pattern_search(
+    pattern: str, value: str, *, max_value_len: int = _PATTERN_VALUE_MAX_LEN
+) -> bool | None:
     """``re.search`` with hard input-size caps and a killable wall-clock bound.
 
     Returns True/False for a completed match check, or ``None`` when the
     check could not be performed safely (oversized pattern/value, invalid
-    pattern, or timeout) — callers treat ``None`` as fail-closed. The match
+    pattern, or timeout) — callers treat ``None`` as fail-closed. A value
+    longer than *max_value_len* is oversized; the default is the cap for an
+    app-controlled tool argument, and a caller whose value is a whole message
+    passes its own. The match
     runs in a short-lived subprocess that is KILLED on timeout, so a
     server-supplied ReDoS pattern cannot burn CPU beyond the bound (an
     in-process thread cannot be stopped and would hold the GIL for the whole
     catastrophic match). Pattern checks happen at app-interaction rate, so
     the interpreter-startup cost is acceptable.
     """
-    if len(pattern) > _PATTERN_MAX_LEN or len(value) > _PATTERN_VALUE_MAX_LEN:
+    if len(pattern) > _PATTERN_MAX_LEN or len(value) > max_value_len:
         return None
     try:
         proc = subprocess.run(  # noqa: S603 — fixed argv, own interpreter
@@ -190,10 +195,18 @@ def _json_equal(a: Any, b: Any) -> bool:
     ``{"enum": [1]}`` or ``{"const": 1}`` would wrongly admit boolean ``true``
     (and vice-versa), forwarding a value the declared contract forbids. JSON
     keeps booleans and numbers as distinct types, so a boolean may equal ONLY a
-    boolean. Numeric ``1 == 1.0`` is preserved (JSON has one number type).
+    boolean. Numeric ``1 == 1.0`` is preserved (JSON has one number type). Arrays
+    and objects compare member by member under the same rule, so a nested
+    ``{"const": {"on": true}}`` does not admit ``{"on": 1}``.
     """
     if isinstance(a, bool) or isinstance(b, bool):
         return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+    if isinstance(a, (list, dict)) or isinstance(b, (list, dict)):
+        return False
     return a == b
 
 
@@ -385,10 +398,21 @@ def validate_mcp_tool_arguments(
             # app-controlled array could otherwise saturate a validation
             # worker). ``json.dumps`` renders ``true``/``1`` distinctly, so this
             # ALSO preserves JSON boolean-vs-number semantics (``True != 1``).
+            def _json_key(value: Any) -> Any:
+                # The form two JSON-equal values share: an integral float as an int,
+                # so ``1`` and ``1.0`` count as one value.
+                if isinstance(value, float) and value.is_integer():
+                    return int(value)
+                if isinstance(value, list):
+                    return [_json_key(item) for item in value]
+                if isinstance(value, dict):
+                    return {key: _json_key(item) for key, item in value.items()}
+                return value
+
             seen_keys: set[str] = set()
             for item in arguments:
                 try:
-                    key = json.dumps(item, sort_keys=True, separators=(",", ":"))
+                    key = json.dumps(_json_key(item), sort_keys=True, separators=(",", ":"))
                 except (TypeError, ValueError):
                     key = repr(item)
                 if key in seen_keys:

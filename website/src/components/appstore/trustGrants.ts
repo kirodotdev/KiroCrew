@@ -20,6 +20,7 @@ export interface DisclosedPermissions {
   kiroOperations?: string[]
   /** The manifest's object of Connection to tool names, or the catalog's `<connection>/<tool>` list. */
   connectionCalls?: unknown
+  harnessRequirements?: string[]
   browserRecipes?: unknown[]
   webhookSource?: boolean
   mcpInventory?: boolean
@@ -38,7 +39,7 @@ export interface DisclosedPermissions {
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'connectionCalls' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'crewApi' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'pullRequests' | 'hostData'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'connectionCalls' | 'harnessRequirements' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'crewApi' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'pullRequests' | 'hostData'
 >
 
 /**
@@ -73,6 +74,7 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     browser: permissions?.browser,
     kiroOperations: permissions?.kiroOperations,
     connectionCalls: permissions?.connectionCalls === undefined ? undefined : connectionCallEntries(permissions.connectionCalls),
+    harnessRequirements: permissions?.harnessRequirements,
     browserRecipes: permissions?.browserRecipes,
     api: permissions?.api,
     webhookSource: permissions?.webhookSource === true,

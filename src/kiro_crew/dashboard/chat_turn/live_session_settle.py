@@ -32,6 +32,9 @@ if TYPE_CHECKING:
         save_slot_off_loop,
     )
     from kiro_crew.dashboard.chat_turn.account_identity import _retire_sessions_on_identity_change
+    from kiro_crew.dashboard.chat_turn.background_compaction import (
+        _switch_background_compaction,
+    )
     from kiro_crew.dashboard.chat_turn.context_cap import _cap_conductor_context
     from kiro_crew.dashboard.chat_turn.model_fallback import (
         _inherited_default_model,
@@ -66,18 +69,24 @@ async def _settle_live_session(
     crew_alias: str,
     agent_model: str,
     is_slash: bool,
-    is_person: bool,
+    person_projection: bool,
     require_binding: Callable[[], None],
+    switch_background: bool = True,
 ) -> _LiveSessionSettle:
     """Settle *slot*'s live session before a claim of *session_key*, as the chat's turn does.
 
     The caller holds ``slot_switch_session_lock(session_key)``. *kiro_agent*,
     *crew_alias* and *agent_model* are the resolved bindings' agent, canonical crew
     identity and default model, *cfg* the loaded config (None when unreadable),
-    *is_slash* whether the message is a slash command and *is_person* whether a person
-    sent it here (``_is_person_turn``). *require_binding* raises when the chat's
-    bindings changed during the awaits; it runs after the Kiro account check, before
-    the context cap.
+    *is_slash* whether the message is a slash command, and *person_projection*
+    whether to reset a scheduled run's batch for a person here
+    (:func:`_person_projection`): only the Kiro Workflows launch route asks, since a
+    turn's claim re-projects the batch itself (``reproject_person_turn``).
+    *require_binding* raises when the chat's bindings changed during the awaits; it
+    runs after the Kiro account check, before the context cap. *switch_background*
+    False skips the background compaction switch: a KAS workflow launch settles the
+    chat's session to run on it, so a switch there would discard the session it is
+    about to claim.
     """
     slot.model = _normalize_model(slot.model or "") or ""
     # The default a slot that pins nothing inherits, kept OUT of `slot.model`:
@@ -138,10 +147,10 @@ async def _settle_live_session(
     # once too, as one with a recorded start model does. An engine fallback
     # moves the live session without moving its stamp, so it triggers nothing
     # here: the session stays on the engine's model until its next fresh start.
-    # A slot created on a harness whose live session runs another one takes the
-    # same reset, and the claim after this starts it on its pick. So does a slot
-    # whose live session runs another agent than the turn resolved, so the chat
-    # runs on the agent it is set to.
+    # A slot created on a harness, or a Bot's own chat, whose live session runs
+    # another harness takes the same reset, and the claim after this starts it on
+    # the chat's own. So does a slot whose live session runs another agent than
+    # the turn resolved, so the chat runs on the agent it is set to.
     if _live_session_off_chat(
         state, slot, default_model=default_model, agent_model=agent_model, kiro_agent=kiro_agent
     ):
@@ -170,9 +179,18 @@ async def _settle_live_session(
     require_binding()
     # The conductor context cap, before the claim for the same reason as the two
     # above and after the binding check, so it reads the binding the turn runs on: a
-    # goal conductor's KAS chat over its marks is trimmed, and the turn starts a new
-    # session seeded from the transcript instead of re-sending it all.
-    await _cap_conductor_context(state, slot, session_key, cfg, is_slash=is_slash)
+    # goal conductor's or a Bot's KAS chat over its marks is trimmed, and the turn
+    # starts a new session seeded from the transcript instead of re-sending it all.
+    # *kiro_agent* names a Bot's chat whose session expired or a restart lost.
+    capped = await _cap_conductor_context(
+        state, slot, session_key, cfg, is_slash=is_slash, kiro_agent=kiro_agent
+    )
+    # Background compaction, after the cap and for the same reason: a KAS chat whose
+    # summary is ready and whose reading is past its switch line starts a new session
+    # seeded with that summary. A chat the cap just trimmed has no session left to
+    # switch; its summary is dropped at the next check, as it names another session.
+    if switch_background and capped != "trimmed":
+        await _switch_background_compaction(state, slot, session_key, is_slash=is_slash)
     # A live KAS session whose registered agent batch auto-approves a capability a
     # PreToolUse hook now covers is reset: that batch withheld auto-approval only
     # for the hooks of its day, so a hook added since would never see such a call.
@@ -181,12 +199,12 @@ async def _settle_live_session(
     projection = await invalidate_stale_kas_session(
         state.sessions, session_key, kiro_agent or slot.agent or ""
     )
-    # A person's turn on a `cron:` session a scheduled run started gets a batch with
-    # the folder agent's consented hooks. An idle one is reset here, before the claim;
-    # a busy one is left for the claim's re-projection (`reproject_person_turn`).
+    # A person's launch on a `cron:` session a scheduled run started runs on a batch
+    # with the folder agent's consented hooks. An idle one is reset here, before the
+    # run starts; a busy one is the launch's no-session refusal.
     from kiro_crew.agent_sdk.spec_hooks import PROJECTION_FRESH
 
-    if is_person and projection == PROJECTION_FRESH:
+    if person_projection and projection == PROJECTION_FRESH:
         projection = await _person_projection(
             state, slot, session_key, kiro_agent or slot.agent or ""
         )

@@ -20,10 +20,10 @@ vi.mock('../store', () => ({
   useAppSelector: (fn: (s: unknown) => unknown) => fn({ instances }),
 }))
 
-function harness() {
+function harness(opts?: { enabled?: boolean }) {
   const seen: UseCommandPalette[] = []
   function Probe() {
-    seen.push(useCommandPalette())
+    seen.push(useCommandPalette(opts))
     return null
   }
   const view = render(<Probe />)
@@ -48,6 +48,16 @@ describe('useCommandPalette', () => {
     expect(h.latest().open).toBe(false)
     act(() => h.latest().toggle())
     expect(h.latest().open).toBe(true)
+  })
+
+  it('opens on its chord, and on none where the window binds no chord', () => {
+    const modK = () => act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, ctrlKey: true, cancelable: true })) })
+    const off = harness({ enabled: false })
+    modK()
+    expect(off.latest().open).toBe(false)
+    const on = harness()
+    modK()
+    expect(on.latest().open).toBe(true)
   })
 
   it('closes itself when the dashboard switches to another pane', () => {

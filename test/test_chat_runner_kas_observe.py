@@ -176,6 +176,38 @@ async def test_an_empty_observe_turns_notice_names_its_localized_copy(tmp_path, 
 
 
 @pytest.mark.asyncio
+async def test_an_observe_turn_ending_on_a_banner_is_not_continued(tmp_path, router):
+    from kiro_crew.providers.base import EVENT_TOOL_CALL
+
+    # Given: an observe turn that showed text, made a tool call, then ended on a
+    # final segment that is only a leaked provider weighted-token banner.
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, False, False)
+    _kas_client(client)
+    calls = _scripted(
+        client,
+        [
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="The run found three issues."),
+            LLMEvent(
+                kind=EVENT_TOOL_CALL, title="read_file", tool_kind="read", tool_call_id="tc-1"
+            ),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="You have 8154 weighted tokens left"),
+            _complete(),
+        ],
+    )
+    slot = _slot()
+    message = router.prepare_observe(slot.key, "investigate", "completed", "acp-parent")
+
+    # When: the observe turn settles
+    await _drive(state, slot, message)
+
+    # Then: the observe arm synthesizes no continuation into the workflow session --
+    # an observe turn answers no prompt, so it must never resume one.
+    assert calls == {"observe": 1, "stream": 0}
+    assert slot._posttoken_retry_used is False
+
+
+@pytest.mark.asyncio
 async def test_an_observe_turn_on_another_session_reads_nothing(tmp_path, router):
     state, client = _runner_state(tmp_path)
     state.sessions.get_or_create.return_value = (client, False, False)

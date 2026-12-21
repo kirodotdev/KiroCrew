@@ -2,7 +2,7 @@
 
 ``github_pull_request`` and ``github_workflow_run`` probe the same host with
 the same ``gh`` binary and token, so they read ``gh`` stderr the same way and
-honour the same process-wide ``github:api`` cooldown. Both facts live here
+honour the same process-wide GitHub cooldowns. Both facts live here
 once, together with the predicate that tells one monitor's own cooldown skip
 from a refusal the host gave and the classifier for an exception the runner
 raised; each monitor keeps only its own result type.
@@ -10,10 +10,12 @@ raised; each monitor keeps only its own result type.
 Parsing itself is ``taskq.adapters.github.parse_gh_stderr`` (the dependency
 coordinator's adapter): this module maps the adapter's category onto the
 monitors' :class:`ProviderErrorKind` and reason codes, and reads the
-coordinator's shared ``retry_at`` for the scope.
+coordinator's shared ``retry_at`` for the GitHub scopes.
 """
 
 from __future__ import annotations
+
+from typing import NamedTuple
 
 from kiro_crew.monitoring.models import MonitorObservation, ProviderErrorKind
 
@@ -35,10 +37,10 @@ PROVIDER_REASON_BY_KIND: dict[ProviderErrorKind, str] = {
     ProviderErrorKind.TRANSIENT: "provider_transient",
 }
 
-#: Reason code for a probe skipped because the process-wide ``github:api``
-#: schedule is still cooling down. Distinct from ``provider_rate_limited`` so
-#: a state history tells "GitHub refused this probe" from "this probe waited
-#: out a refusal something else already took".
+#: Reason code for a probe skipped because a process-wide GitHub schedule
+#: (:func:`shared_cooldown`) is still cooling down. Distinct from
+#: ``provider_rate_limited`` so a state history tells "GitHub refused this
+#: probe" from "this probe waited out a refusal something else already took".
 REASON_SHARED_COOLDOWN = "provider_rate_limited_shared"
 
 
@@ -47,7 +49,7 @@ def is_unattempted_probe(observation: MonitorObservation) -> bool:
 
     A tick has THREE outcomes and :class:`MonitorObservation` carries two: facts
     about the subject, or a refusal the host gave. A probe the monitor declined
-    itself -- the shared ``github:api`` schedule was still ahead of now -- has to
+    itself -- a shared GitHub schedule was still ahead of now -- has to
     borrow the refusal's shape, and :data:`REASON_SHARED_COOLDOWN` is the only
     thing that separates the two. Reading it here is what keeps the third outcome
     distinguishable from BOTH: a skip must not spend the finite provider-error
@@ -105,25 +107,43 @@ def provider_exception_kind(error: BaseException) -> ProviderErrorKind:
     return ProviderErrorKind.SETUP
 
 
-def shared_cooldown(now: float) -> float | None:
-    """The ``github:api`` scope's coordinated ``retry_at`` while it is ahead of *now*.
+class SharedCooldown(NamedTuple):
+    """The GitHub scope a probe waits out, and the instant its schedule names."""
+
+    scope: str
+    retry_at: float
+
+
+def shared_cooldown(now: float) -> SharedCooldown | None:
+    """The GitHub scope whose coordinated ``retry_at`` is furthest ahead of *now*.
 
     Tasks that hit GitHub's rate limit park on one per-scope schedule in the
-    dependency coordinator (``taskq.dependency``). A monitor probe is another
-    GitHub call from the same host with the same token, so it spends nothing
-    while that schedule says the scope is down: the probe answers
-    ``RATE_LIMITED`` locally and is retried by the monitor's own cadence. No
-    coordinator (a process that never opened a task store) reads as no
-    cooldown. Read-only: a monitor has no task row and never joins the schedule.
+    dependency coordinator (``taskq.dependency``): ``github:api`` for the
+    primary limit and ``github:secondary`` for the secondary one. The adapter
+    keeps those pools apart so a task refused by one does not wait on the
+    other, but a monitor probe is another GitHub call from the same host with
+    the same token, which either limit refuses. So it spends nothing while
+    either schedule says its scope is down: the probe answers ``RATE_LIMITED``
+    locally and is retried by the monitor's own cadence. ``github:graphql`` is
+    not read: the pull-request monitor's REST fallback exists to keep reading
+    while that pool is spent. No coordinator (a process that never opened a
+    task store) reads as no cooldown. Read-only: a monitor has no task row and
+    never joins the schedule.
     """
-    from kiro_crew.taskq.adapters.github import SCOPE_API
+    from kiro_crew.taskq.adapters.github import SCOPE_API, SCOPE_SECONDARY
     from kiro_crew.taskq.dependency import shared_retry_at
 
-    retry_at = shared_retry_at(SCOPE_API)
-    if retry_at is None or retry_at <= now:
-        return None
-    return retry_at
+    latest: SharedCooldown | None = None
+    for scope in (SCOPE_API, SCOPE_SECONDARY):
+        retry_at = shared_retry_at(scope)
+        if (
+            retry_at is not None
+            and retry_at > now
+            and (latest is None or retry_at > latest.retry_at)
+        ):
+            latest = SharedCooldown(scope, retry_at)
+    return latest
 
 
-def shared_cooldown_summary(retry_at: float) -> str:
-    return f"github:api is rate limited until {retry_at:.0f}; probe skipped"
+def shared_cooldown_summary(cooldown: SharedCooldown) -> str:
+    return f"{cooldown.scope} is rate limited until {cooldown.retry_at:.0f}; probe skipped"

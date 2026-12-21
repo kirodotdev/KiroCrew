@@ -56,7 +56,7 @@ describe('useOpenInAppPath', () => {
     expect(here).toBe('/schedule?job=nightly')
   })
 
-  it.each(['/apps/detail/demo-app', '/members'])('brings the local Crew forward for %s before asking the page', (target) => {
+  it.each(['/settings', '/settings/about', '/apps/detail/demo-app', '/members'])('brings the local Crew forward for %s before asking the page', (target) => {
     const store = createTestStore()
     store.dispatch(setActiveId('remote-1'))
     const guard = vi.fn(() => {

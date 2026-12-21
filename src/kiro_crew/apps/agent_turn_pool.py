@@ -516,10 +516,10 @@ async def _keep_resumable(app: str, sessions: Any, key: str, provider: Any) -> s
     (:func:`_keep_transcript`) before the record is written, so a failed write only
     leaves an unrecorded transcript, never a record of a deleted one. A session outside
     the persistent memory mode keeps no transcript, a session the map labels with another
-    harness than Kiro CLI's leaves none a resume can load, and a session with no live id
-    or no agent records nothing.
+    harness than Kiro CLI's or KAS's leaves none a resume can load, and a session with no
+    live id or no agent records nothing.
     """
-    from kiro_crew.agent_sdk.drivers.acp_vocab import PROVIDER_LABEL_DEFAULT
+    from kiro_crew.agent_sdk.drivers.acp_vocab import PROVIDER_LABEL_DEFAULT, PROVIDER_LABEL_KAS
     from kiro_crew.apps import app_turn_transcripts
 
     try:
@@ -532,9 +532,11 @@ async def _keep_resumable(app: str, sessions: Any, key: str, provider: Any) -> s
         cwd = str(getattr(provider, "cwd", "") or "")
         if not sid or not agent or getattr(provider, "memory_mode", "") != "persistent":
             return ""
-        # Kiro CLI's label: the harness that keeps an ended session's transcript where a
-        # later resume loads it. Another harness's ended session leaves nothing to load.
-        if label != PROVIDER_LABEL_DEFAULT:
+        # The harnesses whose ended persistent session keeps what a later resume loads:
+        # Kiro CLI's transcript, and the record KAS keeps when the session's process is
+        # killed or the session is closed (``kas_record_retirement``). Another harness's
+        # ended session leaves nothing to load.
+        if label not in (PROVIDER_LABEL_DEFAULT, PROVIDER_LABEL_KAS):
             return ""
         _keep_transcript(provider)
         return await asyncio.to_thread(

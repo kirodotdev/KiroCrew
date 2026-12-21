@@ -28,8 +28,10 @@ from computer_use_scripted_win32 import (
 from windows_descriptor_paths import OWNER_FULL_CONTROL, UNREADABLE, descriptor_folder
 from windows_token_privileges import (
     BACKUP_OR_RESTORE,
+    CHANGES_ANY_FILE,
     GRANTS_WRITE_OWNER,
     enabled_privilege_names,
+    held_privilege_names,
 )
 
 from kiro_crew.computer_use import launch_windows
@@ -250,6 +252,14 @@ class TestOnWindows:
     def test_the_privilege_read_agrees_with_the_token(self, by_open) -> None:
         held = enabled_privilege_names()
         assert by_open._backup_or_restore_enabled() is bool(held & BACKUP_OR_RESTORE), sorted(held)
+
+    def test_the_held_privilege_read_agrees_with_the_token(self, by_open) -> None:
+        """The installed-program verdict's fixed LUIDs name the privileges they mean."""
+        held = held_privilege_names()
+        luids = by_open.held_privileges()
+        assert len(luids) == len(held), sorted(held)
+        changes = bool(luids & launch_windows._PRIVILEGES_THAT_CHANGE_ANY_FILE)
+        assert changes is bool(held & CHANGES_ANY_FILE), sorted(held)
 
     def test_an_unreadable_folder_is_changeable_only_through_a_privilege(
         self, by_open, tmp_path

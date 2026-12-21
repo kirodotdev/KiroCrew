@@ -194,7 +194,9 @@ def unfired_under(agent: str, batch: dict[str, OwnHooks | None], session_key: st
     return sorted(name for name, own in others.items() if own is None or hooks_left_out(own, cover))
 
 
-def native_targets_stale(provider: Any, agent: str, session_key: str) -> bool:
+def native_targets_stale(
+    provider: Any, agent: str, session_key: str, *, project_hooks: bool = True
+) -> bool:
     """Whether an agent *provider*'s live session may hand work to declares, as its
     file stands now, a ``preToolUse`` hook that running agent *agent*'s turn does
     not fire.
@@ -205,18 +207,20 @@ def native_targets_stale(provider: Any, agent: str, session_key: str) -> bool:
     spec as it stands now. So the running agent losing or changing a hook, and a
     target gaining one, answer True, before and after a switch to another entry.
     A target whose file is gone declares nothing; one that cannot be read answers
-    True, and the re-projection then leaves it out. A running agent with no entry
+    True, and the re-projection then leaves it out. With *project_hooks* False a
+    target is read without its folder's consented hooks, as a turn that applies
+    none reads it, whatever the batch kept. A running agent with no entry
     of its own (a KAS built-in mode) is not asked. Any other failure answers True:
     re-projecting is the safe direction. Blocking file I/O.
     """
     try:
-        return _targets_stale(provider, agent, session_key)
+        return _targets_stale(provider, agent, session_key, project_hooks)
     except Exception:  # noqa: BLE001 - re-projecting is the safe direction
         logger.warning("sub-agent hooks under %r could not be checked; re-projecting", agent)
         return True
 
 
-def _targets_stale(provider: Any, agent: str, session_key: str) -> bool:
+def _targets_stale(provider: Any, agent: str, session_key: str, project_hooks: bool) -> bool:
     from kiro_crew.acp.kas_engine_subagent_target import KAS_HELPER_AGENT
     from kiro_crew.acp.kas_subagent_rules import refuses_agent
     from kiro_crew.agent_files import kas_wire_agent_id
@@ -250,7 +254,7 @@ def _targets_stale(provider: Any, agent: str, session_key: str) -> bool:
     # keeps apart from the session's (``kas_project_hooks.person_turn_reprojects``).
     cwd = getattr(provider, "cwd", "")
     work_dir = str(getattr(runtime, "_work_dir", "") or (cwd if isinstance(cwd, str) else ""))
-    project_hooks = _folder_hooks_projected(provider, session_key)
+    project_hooks = project_hooks and _folder_hooks_projected(provider, session_key)
     for name in targets:
         try:
             spec, folder = resolve_projected_spec(

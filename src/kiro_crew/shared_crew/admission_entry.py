@@ -13,7 +13,7 @@ import asyncio
 import inspect
 import json
 import logging
-from typing import Any, Callable, Coroutine, Mapping
+from typing import Any, Awaitable, Callable, Coroutine, Mapping
 
 from kiro_crew.shared_crew import admission_gate as _gate
 from kiro_crew.shared_crew import admission_parked as _parked
@@ -669,34 +669,104 @@ async def admit_app_spawn(manager: Any, app: str) -> _gate.Admission:
 # -- cron -------------------------------------------------------------------------
 
 
-async def admitted_cron_dispatch(job: Any, dispatch: Coroutine[Any, Any, Any]) -> Any:
+def _claimed_initiator(job: Any) -> str:
+    """The ``initiator`` named on the running claim of *job*, else ""."""
+    # Local: importing this module loads no cron module.
+    from kiro_crew.cron_service.claims import RUN_CLAIM
+
+    own = RUN_CLAIM.get()
+    return own[1].initiator if own is not None and own[0] == getattr(job, "id", None) else ""
+
+
+def cron_run_budget(job: Any) -> str:
+    """The budget key the running run of *job* is charged to.
+
+    A run whose claim names an initiator (a person's Run now, an agent's ``cron_trigger``)
+    is charged to it; any other run is charged to the principal the job recorded as its
+    initiator, else to the bounded automation owner. Read inside the run's cron callback,
+    where its claim is set.
+    """
+    return _claimed_initiator(job) or _gate.recorded_principal(
+        getattr(job, "created_by_principal", "")
+    )
+
+
+async def run_initiator(request: Any) -> str:
+    """The budget key a manual run *request* starts is charged to (its claim's ``initiator``).
+
+    The caller's :func:`~kiro_crew.shared_crew.admission_gate.actor_budget`. An internal
+    request (an agent's ``cron_trigger``) is charged to the person whose turn runs in its
+    proven calling session, else to Unknown, as :func:`admit_background_run` charges one.
+    An app's own credential starts none of a person's work, so its run has no initiator
+    and is charged as ``CronSDK.run_job_async``'s is (:func:`cron_run_budget`).
+    """
+    internal = request.get("internal_auth") is True
+    if internal:
+        await _gate.attest_internal_session(request)
+    elif request.get("app"):
+        return ""
+    return _gate.actor_budget(request, automation=internal)
+
+
+async def admitted_cron_dispatch(
+    job: Any,
+    dispatch: Coroutine[Any, Any, Any],
+    *,
+    still_allowed: Callable[[], Awaitable[bool]] | None = None,
+) -> Any:
     """Run one cron message dispatch through fair admission.
 
-    Charged to the principal the job recorded as its initiator, else to the
-    bounded automation owner. A refused or expired fire is skipped like a
-    governance denial: recorded on the job, never fed to the auto-pause counter.
+    Charged to :func:`cron_run_budget`. A refused or expired fire is skipped like a
+    governance denial: recorded on the job, never fed to the auto-pause counter. A run
+    whose claim names an initiator (a person's Run now, an agent's ``cron_trigger``) and
+    that admission refuses or ends before it starts, other than on a fire-time denial
+    or gate error, is also marked never started (``run_never_started``), so
+    ``run_parks_one_shot`` does not park its one-shot.
     With fair admission off this awaits *dispatch* unchanged. A retry inside
-    admitted work retains its outer reservation and deadline.
+    admitted work retains its outer reservation and deadline. Fair admission asks
+    *still_allowed* once the run has its slot, before it starts, and False cancels the
+    work (``policy_changed``) and starts nothing.
     """
     from kiro_crew.shared_crew.turn_gate import admitted_work
 
     if admitted_work():
         return await dispatch
     started = False
+    gate_refused = False
+    gate_error: Exception | None = None
 
     async def handed_over() -> Any:
         # Admitted work runs in a task of its own; the run's trace root stays its.
         nonlocal started
-        started = True
         trace_turns.adopt_root()
+        started = True
+        job.run_never_started = False
         return await dispatch
 
+    async def gate_allows(allowed: Callable[[], Awaitable[bool]]) -> ReasonCode | None:
+        # The wait for a slot can outlast the policy the run was vetted under.
+        nonlocal gate_refused, gate_error
+        mark = job.run_never_started
+        try:
+            if await allowed():
+                # The gate's verdict clears the mark; the run has not started yet.
+                job.run_never_started = mark
+                return None
+        except Exception as exc:
+            gate_error = exc
+        gate_refused = True
+        return ReasonCode.POLICY_CHANGED
+
+    # The wait starts nothing; handed_over clears the mark when the run starts.
+    if _claimed_initiator(job):
+        job.run_never_started = True
     try:
         return await _gate.admit_and_run(
             handed_over(),
-            budget_key=_gate.recorded_principal(getattr(job, "created_by_principal", "")),
+            budget_key=cron_run_budget(job),
             session_key=f"cron:{job.id}",
             operation=OperationKind.CRON,
+            revalidate=None if still_allowed is None else lambda: gate_allows(still_allowed),
         )
     except _gate.AdmissionRefused as refused:
         reason = refused.admission.reason
@@ -705,13 +775,18 @@ async def admitted_cron_dispatch(job: Any, dispatch: Coroutine[Any, Any, Any]) -
             f"fair admission refused this run ({reason.value if reason else 'refused'})"
         )
     except _gate.AdmissionEnded as ended:
-        job.last_status = "error"
-        job.last_error = (
-            f"fair admission ended this run before it started ({ended.work.state.value})"
-        )
+        # A gate refusal is the gate's to record.
+        if not gate_refused:
+            job.last_status = "error"
+            job.last_error = (
+                f"fair admission ended this run before it started ({ended.work.state.value})"
+            )
     finally:
         if not started:
             dispatch.close()
+    if gate_error is not None:
+        # A gate that failed fails the run, as it does before the wait.
+        raise gate_error
     logger.info("cron %s: %s", getattr(job, "id", "?"), job.last_error)
     return None
 
@@ -798,11 +873,16 @@ async def admit_background_run(
     probe: Callable[[str], OperationState | None] | None,
     cancel: Callable[[str], Any] | None = None,
     body: object = None,
+    request_key: bool = True,
 ) -> _gate.Admission:
     """Admit a background run that starts now or is refused; it never queues here.
 
     *body* joins the replay digest, so a retry under the same key with a
     different body is an idempotency conflict, as a chat send is.
+
+    *request_key* False keys the admission on a fresh server key instead of the
+    request's ``Idempotency-Key``, so it never replays: for a route that already
+    de-duplicates its retries itself (the Crew API's ``run_once``).
 
     The caller starts the run only when admitted, then calls
     ``attach_child(run_id)``; the gate's tick settles the record through
@@ -818,11 +898,13 @@ async def admit_background_run(
     internal = request.get("internal_auth") is True
     if internal:
         await _gate.attest_internal_session(request)
+    # A request with no header gets the same fresh server key: never a replay.
+    key_source = request if request_key else None
     admission = await service.admit(
         budget_key=_gate.actor_budget(request, automation=internal),
         session_key=session_key or operation.value,
         operation=operation,
-        idempotency_key=_gate.idempotency_key_of(request),
+        idempotency_key=_gate.idempotency_key_of(key_source),
         digest=_gate.request_digest(operation.value, session_key, body),
         allow_queue=False,
     )
@@ -917,6 +999,8 @@ __all__ = [
     "admitted_chat_turn",
     "admitted_or_direct",
     "admitted_cron_dispatch",
+    "cron_run_budget",
+    "run_initiator",
     "cancel_waiting_send",
     "taskrunner_probe",
     "workflow_probe",

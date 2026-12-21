@@ -20,10 +20,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from kiro_crew.history import HistoryConsolidator
-from kiro_crew.history_consolidation_memory import (
-    _bounded_semantic_table,
-    _semantic_snapshot_in_pages,
-)
+from kiro_crew.history_consolidation_memory import _semantic_snapshot_in_pages
+from kiro_crew.history_consolidation_selection import _newest_semantic_table
 from kiro_crew.vector_memory import VectorMemoryStore
 
 KEY = "project.x.status"
@@ -49,7 +47,7 @@ def _snapshot_and_visible(store: VectorMemoryStore) -> tuple[dict, frozenset[str
         {"key": r["key"], "value_json": r["value_json"], "confidence": r["confidence"]}
         for r in rows
     ]
-    _text, _omitted, visible = _bounded_semantic_table(rows, entries, 65_536)
+    _text, _omitted, visible, _reached = _newest_semantic_table(rows, entries, 65_536)
     snapshot = {
         r["key"]: {f: r[f] for f in ("value_json", "updated_at", "record_revision") if f in r}
         for r in rows

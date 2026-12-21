@@ -529,14 +529,16 @@ describe('DisplayPanel – font family setting', () => {
     // code font change reads the option as broken.
     // Since OpenDyslexic shipped, the description also carves out that option:
     // it applies its own OpenDyslexicMono to code surfaces, so the "follows the
-    // active theme" rule doesn't hold for it. The assertion pins both halves so
-    // a future edit can't silently drop either.
+    // active theme" rule doesn't hold for it. Atkinson Hyperlegible is the second
+    // such a11y option and supplies its own mono face the same way, so the
+    // sentence names both. The assertion pins all three halves so a future edit
+    // can't silently drop any of them.
     renderPanel()
 
     expect(screen.getByText('Font Family')).toBeInTheDocument()
     // The sentence is the row's info tip (its `title` while closed).
     expect(
-      screen.getByTitle('UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.'),
+      screen.getByTitle('UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.'),
     ).toBeInTheDocument()
   })
 })
@@ -735,6 +737,57 @@ describe('GeneralSettings – desktop app minimize to tray row', () => {
     await waitFor(() => expect(minimizeToTrayAPI.get).toHaveBeenCalled())
     await act(async () => { await minimizeToTrayAPI.get.mock.results[0]?.value })
     expect(screen.queryByRole('switch', { name: MINIMIZE_LABEL })).toBeNull()
+  })
+})
+
+// Settings > General > Desktop app > Hide pets from screen capture. On by
+// default, and offered only where the desktop app can refuse screen capture.
+describe('GeneralSettings – desktop app pet screen-capture row', () => {
+  const CLOSE_LABEL = 'Keep running in the background after closing the window'
+  const LABEL = 'Hide pets from screen capture'
+  const BRIDGES = ['kirocrew', 'closeActionAPI', 'petContentProtectionAPI'] as const
+
+  // A stand-in for the main process on `platform`.
+  function fakeMain(platform: string) {
+    let on = true
+    const petContentProtectionAPI = {
+      get: vi.fn(async () => on),
+      set: vi.fn(async (next: boolean) => { on = next; return on }),
+    }
+    const w = window as unknown as Record<(typeof BRIDGES)[number], unknown>
+    w.kirocrew = { platform }
+    w.closeActionAPI = { get: vi.fn(async () => 'background'), set: vi.fn(async (value: string) => value) }
+    w.petContentProtectionAPI = petContentProtectionAPI
+    return petContentProtectionAPI
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+  afterEach(() => {
+    const w = window as unknown as Record<string, unknown>
+    for (const bridge of BRIDGES) delete w[bridge]
+  })
+
+  it('is on by default on macOS, and turns off', async () => {
+    const petContentProtectionAPI = fakeMain('darwin')
+    renderGeneral()
+
+    const toggle = await screen.findByRole('switch', { name: LABEL })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(toggle)
+    expect(petContentProtectionAPI.set).toHaveBeenCalledWith(false)
+    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'false'))
+  })
+
+  it('is not offered on Linux, where the desktop app cannot refuse screen capture', async () => {
+    const petContentProtectionAPI = fakeMain('linux')
+    renderGeneral()
+
+    await screen.findByRole('switch', { name: CLOSE_LABEL })
+    expect(petContentProtectionAPI.get).not.toHaveBeenCalled()
+    expect(screen.queryByRole('switch', { name: LABEL })).toBeNull()
   })
 })
 
@@ -1073,6 +1126,15 @@ describe('DisplayPanel – Font Family picker (OpenDyslexic option)', () => {
     expect(screen.getByRole('radio', { name: 'Mono' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'System' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'OpenDyslexic' })).toBeInTheDocument()
+  })
+
+  it('lists Atkinson Hyperlegible as a fifth font family option alongside the others', () => {
+    // The second built-in a11y option, added after OpenDyslexic. Its label is
+    // the proper noun 'Atkinson Hyperlegible' (the CSS family is the longer
+    // 'Atkinson Hyperlegible Next'), resolved through the same catalog key as
+    // OpenDyslexic.
+    renderPanel()
+    expect(screen.getByRole('radio', { name: 'Atkinson Hyperlegible' })).toBeInTheDocument()
   })
 })
 

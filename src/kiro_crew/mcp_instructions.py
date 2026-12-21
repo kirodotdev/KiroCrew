@@ -21,23 +21,27 @@ from __future__ import annotations
 from types import MappingProxyType
 from typing import Mapping
 
+from kiro_crew import platform_compat
+
 #: Claude Code's cut-off for one server's instructions, in characters.
 MAX_INSTRUCTIONS_CHARS = 4096
 
 #: pi's cut-off for the summary line it lists (``MAX_SERVER_DESCRIPTION_CHARS``).
 MAX_SUMMARY_CHARS = 250
 
-CRON = (
+_CRON_TEMPLATE = (
     "Schedule recurring or one-shot jobs (reminders, polling, digests) and manage "
     "the jobs this session owns.\n"
     '- `cron_add`: recurring or one-shot jobs ("every", "daily", "remind me", '
     '"check regularly"). A plain "remind me to X" sets `notify_only=true`: the text '
-    "reaches the user and no agent runs. Prefer no-LLM `script` or mutually exclusive `command` for "
-    "deterministic polling. Register Python as "
+    "reaches the user and no agent runs. {prefer} for deterministic polling. Register "
+    "Python as "
     "`script='~/.kiro/crew/crons/file.py:function'`; read `ctx.message`, deliver "
     "with `ctx.notify()`, raise `Skip()` to retry, `Done(msg)` to deliver/remove, "
-    "`Report(msg)` to deliver/keep. Dry-run: "
-    "`kirocrew cron preview <script:function> -m <message>`; synchronous runner "
+    "`Report(msg)` to deliver/keep. To test a script, add a one-shot `cron_add` job "
+    "or `cron_trigger` an existing one; both are real runs. `kirocrew cron preview` is "
+    "for the user's own terminal: from your shell its `ctx.call_tool` calls can fail "
+    "inside your sandbox. The synchronous runner "
     "refuses `async def`. For wall-clock times pass an IANA `timezone`, or `local` to "
     "follow the user's computer; otherwise global config timezone, then `local`. Polling/scanner/digest: "
     "`persistent_session=false`, `minimal_context=true` (~200 tokens/wake, not "
@@ -54,6 +58,21 @@ CRON = (
     "now regardless of schedule; use to smoke-test new jobs. `cron_remove` / "
     "`cron_remove_all` / `cron_pause` / `cron_resume` manage jobs."
 )
+
+#: How the cron text recommends a no-LLM job. Native Windows refuses a ``command``
+#: job at create (``mcp_cron_vet._command_cron_platform_refusal``), so there the text
+#: names ``script`` alone.
+CRON_PREFER = "Prefer no-LLM `script` or mutually exclusive `command`"
+CRON_PREFER_WINDOWS = "Prefer a no-LLM `script` (native Windows refuses `command` jobs)"
+
+
+def cron_instructions() -> str:
+    """The cron server's usage text for the platform this process runs on."""
+    prefer = CRON_PREFER_WINDOWS if platform_compat.IS_WINDOWS else CRON_PREFER
+    return _CRON_TEMPLATE.replace("{prefer}", prefer)
+
+
+CRON = cron_instructions()
 
 GUIDE = (
     "Answers where-is, how-to and settings questions about Kiro Crew itself, and "

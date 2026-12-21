@@ -102,11 +102,10 @@ def _migrate_fts_index(self: KnowledgeStore) -> None:
         # 'delete-all' is the documented reset for an external-content table:
         # it drops the index without touching `items`, which holds the data.
         self.db.execute("INSERT INTO items_fts (items_fts) VALUES ('delete-all')")
-        # Declared before the re-insert, not after: the rows below are written
-        # through _fts_index, which asks _fts_terms_segmented what to write,
-        # and PRAGMA user_version is still the old value until this
-        # transaction commits.
-        self._fts_segmented = True
+        # The rows below are written segmented explicitly. The cached
+        # declaration stays as it is until COMMIT returns: another thread's
+        # writer reads it, and a rebuild SQLite rolls back on its own (a full
+        # disk) releases the writer lock before this function sees the error.
         last = 0
         while True:
             batch = self.db.execute(
@@ -117,17 +116,20 @@ def _migrate_fts_index(self: KnowledgeStore) -> None:
             if not batch:
                 break
             for row in batch:
-                self._fts_index(row["rowid"], row["title"], row["content"], row["tags"])
+                self._fts_index(
+                    row["rowid"], row["title"], row["content"], row["tags"], segmented=True
+                )
                 last = row["rowid"]
         self.db.execute(f"PRAGMA user_version = {FTS_INDEX_VERSION:d}")
         self.db.execute("COMMIT")
     except Exception:
-        self.db.execute("ROLLBACK")
-        # The index is back to whatever it held before, so the declaration
-        # has to go back to unknown rather than to False -- another process
-        # may have migrated the same database meanwhile.
-        self._fts_segmented = None
+        # After a full disk or an I/O error SQLite may already have rolled the
+        # transaction back, so ROLLBACK runs only while one is still open and
+        # the original error is the one raised.
+        if self.db.in_transaction:
+            self.db.execute("ROLLBACK")
         raise
+    self._fts_segmented = True
 
 
 def _fts_terms_segmented(self: KnowledgeStore) -> bool:
@@ -140,8 +142,9 @@ def _fts_terms_segmented(self: KnowledgeStore) -> bool:
     unconditionally is not an option.
 
     **Serialized by SQLite's writer lock, not a Python lock.** Every caller,
-    and the rebuild that flips it, runs inside ``BEGIN IMMEDIATE``, which also
-    covers other processes; a Python lock would invert against SQLite's.
+    and the rebuild that changes the representation, runs inside ``BEGIN
+    IMMEDIATE``, which also covers other processes; a Python lock would invert
+    against SQLite's. The rebuild latches True only after its ``COMMIT``.
 
     True is latched (``user_version`` only increases). False is NOT cached:
     another process (an MCP tool server) may migrate the database at any time.
@@ -154,10 +157,15 @@ def _fts_terms_segmented(self: KnowledgeStore) -> bool:
     return bool(self._fts_segmented)
 
 
-def _fts_terms(self: KnowledgeStore, title, content, tags) -> tuple[str, str, str]:
-    """The three column values as this database's index represents them."""
+def _fts_terms(
+    self: KnowledgeStore, title, content, tags, *, segmented: bool | None = None
+) -> tuple[str, str, str]:
+    """The three column values as this database's index represents them.
+
+    ``segmented`` overrides the declaration; only the rebuild passes it.
+    """
     values = (title or "", content or "", tags or "")
-    if not self._fts_terms_segmented():
+    if not (self._fts_terms_segmented() if segmented is None else segmented):
         return values
     return (
         fts5_segment_for_index(values[0]),
@@ -166,7 +174,9 @@ def _fts_terms(self: KnowledgeStore, title, content, tags) -> tuple[str, str, st
     )
 
 
-def _fts_index(self: KnowledgeStore, rowid, title, content, tags) -> None:
+def _fts_index(
+    self: KnowledgeStore, rowid, title, content, tags, *, segmented: bool | None = None
+) -> None:
     """Index one item's row in the representation the index holds.
 
     The single write path into ``items_fts``. Centralised because the
@@ -179,7 +189,7 @@ def _fts_index(self: KnowledgeStore, rowid, title, content, tags) -> None:
     """
     self.db.execute(
         "INSERT INTO items_fts (rowid, title, content, tags) VALUES (?, ?, ?, ?)",
-        (rowid, *self._fts_terms(title, content, tags)),
+        (rowid, *self._fts_terms(title, content, tags, segmented=segmented)),
     )
 
 

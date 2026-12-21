@@ -77,6 +77,7 @@ import { api } from '../api/client'
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(isEmbeddedPane).mockReturnValue(false)
+  vi.mocked(api.refreshInstanceToken).mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok' })
   // Module-level state in the failure recorder: without this the de-dup from an
   // earlier test would suppress the report a later one asserts on.
   __resetInstanceFailuresForTests()
@@ -332,6 +333,40 @@ describe('InstancesViewport', () => {
     })
     // Untrusted origin -> handler bails; activeId unchanged (still Local).
     expect(store.getState().instances.activeId).toBeNull()
+  })
+
+  it('a ready pane whose own reload fails re-mints once, then shows the error panel with Retry', async () => {
+    // The pane reloaded itself (a bundle change) and the desktop app's main
+    // process reports that load failed. The error page posts nothing, so the
+    // pane would stay "ready" and white with no watchdog, panel or Retry.
+    mockConnectedCd1()
+    vi.mocked(api.refreshInstanceToken).mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok2' })
+    let fail: (url: string) => void = () => {}
+    ;(window as unknown as { electronAPI: unknown }).electronAPI = {
+      onPaneLoadFailed: (cb: (url: string) => void) => { fail = cb; return () => {} },
+    }
+    vi.useFakeTimers()
+    try {
+      const store = createTestStore({
+        instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+      })
+      renderWithProviders(<InstancesViewport />, { store })
+      expect(screen.queryByText(/Loading pane/i)).toBeNull()
+      await act(async () => { fail('http://127.0.0.1:7778/chat?slot=a') })
+      expect(store.getState().instances.ready['cd-1']).toBeUndefined()
+      expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
+      expect(store.getState().instances.warm['cd-1'].token).toBe('tok2')
+      expect(screen.getByText(/Loading pane/i)).toBeInTheDocument()
+      // The re-minted load fails too: the pane is no longer ready, so no second mint.
+      await act(async () => { fail('http://127.0.0.1:7778/') })
+      await act(async () => { vi.advanceTimersByTime(15_000) })
+      expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
+      expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI
+    }
   })
 
   it('surfaces the error panel with Retry when the pane never becomes ready (load watchdog)', async () => {

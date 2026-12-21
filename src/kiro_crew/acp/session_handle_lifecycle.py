@@ -37,7 +37,6 @@ from kiro_crew.acp.client import (
 )
 from kiro_crew.acp.command_refused import AcpCommandRefused
 from kiro_crew.acp.session_handle_model_selection import raise_answer_error
-from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.types import (
     METHOD_CANCEL,
     METHOD_COMMANDS_EXECUTE,
@@ -681,9 +680,10 @@ async def _wait_for_response(
         self._awaited_responses.discard(req_id)
         for _m in buffered:
             self._queue.put_nowait(_m)
-        if not self._awaited_responses and host_checks_sessions(self._runtime):
+        if not self._awaited_responses:
             # Frames that arrived after this response, while it was awaited, were
-            # shown to no agent-turn hook; look at them again now nothing waits.
+            # shown to no agent-turn hook; look at them again now nothing waits (a
+            # no-op on a queue that reads no agent-started turn).
             self._rearm_agent_turn()
         if hold_end is not None:
             hold_end.set()

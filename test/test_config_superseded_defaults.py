@@ -13,10 +13,12 @@ import logging
 import os
 import re
 import threading
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew.config import loader as L
 from kiro_crew.config import superseded_defaults as SD
@@ -91,48 +93,66 @@ def _superseded_warnings(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if "superseded default" in r.getMessage()]
 
 
-def test_unset_subagent_turn_budget_uses_long_task_default(tmp_path, monkeypatch):
+def test_unset_subagent_budget_has_no_deadline_and_no_turn_limit_setting(tmp_path, monkeypatch):
     _point_home(tmp_path, monkeypatch)
     _write_config(tmp_path, {"agent": {}})
     cfg = KiroCrewConfig.load()
-    assert cfg.agent.subagent_max_turns == 1000
-    assert cfg.agent.subagent_timeout_secs == 10800
+    assert not hasattr(cfg.agent, "subagent_max_turns")
+    assert cfg.agent.subagent_timeout_secs == 0
     cfg.save()
-    assert KiroCrewConfig.load().agent.subagent_max_turns == 1000
+    assert "subagent_max_turns" not in _on_disk(tmp_path)["agent"]
 
 
 @pytest.mark.parametrize("turns", [25, 100, 400, 1000])
-def test_stored_subagent_turn_budget_is_never_automatically_adopted(tmp_path, monkeypatch, turns):
+def test_a_stored_subagent_turn_limit_is_dropped_never_adopted(tmp_path, monkeypatch, turns):
+    """The retired key has no superseded-default row: a stored value is neither
+    reported nor adopted, it is ignored at load and dropped on the next save."""
     _point_home(tmp_path, monkeypatch)
     _write_config(tmp_path, {"agent": {"subagent_max_turns": turns}})
     cfg = KiroCrewConfig.load()
-    assert cfg.agent.subagent_max_turns == turns
+    assert not hasattr(cfg.agent, "subagent_max_turns")
     cfg.save()
-    assert _on_disk(tmp_path)["agent"]["subagent_max_turns"] == turns
-    assert KiroCrewConfig.load().agent.subagent_max_turns == turns
+    assert "subagent_max_turns" not in _on_disk(tmp_path)["agent"]
     assert "agent.subagent_max_turns" not in SD.adopted_superseded()
 
 
-def test_subagent_turn_budget_overlay_wins_over_new_default(tmp_path, monkeypatch):
+def test_an_overlay_subagent_turn_limit_has_no_effect(tmp_path, monkeypatch):
     _point_home(tmp_path, monkeypatch)
     _write_config(tmp_path, {"agent": {}})
     _write_local(tmp_path, {"agent": {"subagent_max_turns": 100}})
     cfg = KiroCrewConfig.load()
-    assert cfg.agent.subagent_max_turns == 100
+    assert not hasattr(cfg.agent, "subagent_max_turns")
     cfg.save()
     assert "subagent_max_turns" not in _on_disk(tmp_path)["agent"]
-    assert KiroCrewConfig.load().agent.subagent_max_turns == 100
 
 
-def test_stored_old_subagent_turn_default_is_reported_without_rewriting(tmp_path, monkeypatch):
+def test_a_stored_old_subagent_turn_default_is_not_reported(tmp_path, monkeypatch):
     _point_home(tmp_path, monkeypatch)
-    stored = {"agent": {"subagent_max_turns": 100}}
-    entries = superseded_default_drift(stored, acked={})
-    assert len(entries) == 1
-    assert entries[0].new_default == 1000
-    assert entries[0].auto_adopt is False
-    assert SD.auto_adoptable(stored) == []
-    assert stored == {"agent": {"subagent_max_turns": 100}}
+    assert not [e for e in SD.SUPERSEDED_DEFAULTS if e.dotted_key == "agent.subagent_max_turns"]
+    for turns in (100, 1000):
+        stored = {"agent": {"subagent_max_turns": turns}}
+        assert superseded_default_drift(stored, acked={}) == []
+        assert SD.auto_adoptable(stored) == []
+        assert stored == {"agent": {"subagent_max_turns": turns}}
+
+
+def test_a_ledger_record_for_the_retired_turn_limit_cannot_raise(tmp_path, monkeypatch):
+    """An acknowledgment or adoption an older build recorded for the key outlives its
+    rows. Reading it, judging drift with it and describing it all keep working."""
+    _point_home(tmp_path, monkeypatch)
+    SD.write_acked_superseded({"agent.subagent_max_turns": 1000})
+    SD.record_adoptions({"agent.subagent_max_turns": 100})
+    assert SD.acked_superseded() == {"agent.subagent_max_turns": 1000}
+    assert SD.adopted_superseded() == {"agent.subagent_max_turns": 100}
+
+    stored = {"agent": {"subagent_max_turns": 1000, "subagent_timeout_secs": 10800}}
+    drift = superseded_default_drift(stored)
+    assert [(e.dotted_key, e.old_default) for e in drift] == [
+        ("agent.subagent_timeout_secs", 10800)
+    ]
+    line = SD.adoption_summary("agent.subagent_max_turns", 100)
+    assert "no restore command is offered" in line
+    assert "kirocrew config set" not in line
 
 
 # What a 0.6.0 install materialized for two of the defaults 0.7.0 moved without a row.
@@ -871,7 +891,7 @@ def test_dropping_an_unacked_key_never_touches_the_file(tmp_path, monkeypatch):
     assert not SD.ack_file_path().exists()
 
 
-@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="os.symlink needs elevation on Windows")
+@requires_symlinks
 def test_a_link_at_the_ack_path_is_refused_not_written_through(tmp_path, monkeypatch):
     """The config writers FOLLOW a link on purpose (dotfiles repos). That is wrong for
     a path the agent can name: following it would overwrite the link's target."""
@@ -886,7 +906,7 @@ def test_a_link_at_the_ack_path_is_refused_not_written_through(tmp_path, monkeyp
     assert victim.read_text(encoding="utf-8") == '{"keep": "me"}'
 
 
-@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="os.symlink needs elevation on Windows")
+@requires_symlinks
 def test_a_link_swapped_in_after_the_check_is_replaced_not_followed(tmp_path, monkeypatch):
     """The check reports the condition; the rename-over-leaf is what makes it
     unexploitable, so a link winning the race still cannot reach its target."""
@@ -1038,10 +1058,6 @@ def test_doctor_offers_the_commands_when_something_is_unacked(tmp_path, monkeypa
 
 # One-shot auto-adoption: the entries whose old value has no second meaning.
 
-SUBAGENT_ENTRY = next(
-    e for e in SD.SUPERSEDED_DEFAULTS if e.dotted_key == "agent.subagent_timeout_secs"
-)
-
 TURN_ENTRY = next(
     e for e in SD.SUPERSEDED_DEFAULTS if e.dotted_key == "agent.chat_turn_timeout_secs"
 )
@@ -1063,7 +1079,6 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
     ), "the dataclass default stays False, so an appended row adopts only when it says so"
     adopting = {e.dotted_key for e in SD.SUPERSEDED_DEFAULTS if e.auto_adopt}
     assert adopting == {
-        "agent.subagent_timeout_secs",
         "agent.chat_turn_timeout_secs",
         # A stored 4.0 floor holds every subagent in the queue on a 16 GB host;
         # the admission tests' 4.0 inputs set a floor, they do not pin a stored
@@ -1073,6 +1088,10 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         # session; false was the default until the flip, so nobody had a reason
         # to write it, and a false set back after the adoption is kept.
         "agent.kas_persist_mcp_sign_in",
+        # A stored false keeps a KIRO_API_KEY from signing the Crew in; v0.14.0 to
+        # v0.17 wrote it on every whole-config save, the first start included, so
+        # no owner chose it. A false set after the adoption (Stop using key) is kept.
+        "agent.kas_api_key_sign_in",
         # Windows only: a pre-0.6.0 save wrote false on every host, and under KAS
         # it refuses every Windows spawn; no build asked a Windows owner for it.
         "agent.sandbox_allow_unsandboxed_exec",
@@ -1094,7 +1113,7 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         "mcp_gateway.forward_declared_env",
         "instances.warm_set_cap",
         "agent.session_control",
-        "agent.subagent_max_turns",
+        "agent.subagent_timeout_secs",
         "skills.lazy_load",
         "agent.subagent_spawn_stagger_secs",
         "session.watchdog_rss_max_mb",
@@ -1114,6 +1133,17 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         # A stored false may be the owner keeping this gateway from opening SSH or
         # SSM tunnels to remote crews; adopting would open them without consent.
         "instances.enabled",
+        # "off" is the lesson origin gate's documented rollback, so a stored off
+        # may be the owner's choice.
+        "memory.lesson_origin_gate",
+        # The same rollback reason for the two gates that followed it to enforce.
+        "memory.fact_origin_gate",
+        "memory.member_lesson_dedup",
+        # The four memory stages that went to enforce in the 0.14 line keep the same reason.
+        "memory.kind_routing",
+        "memory.lesson_fold",
+        "memory.rule_authority_order",
+        "memory.relevance_rule",
     }
 
 
@@ -1131,9 +1161,9 @@ def test_the_spec_table_lists_every_registered_row():
     rows = re.findall(
         r"^\| `([a-z_]+(?:\.[a-z_]+)+)` \| [^|]+ \| (adopts|reports) \|", section, re.M
     )
-    table = {key: mode == "adopts" for key, mode in rows}
-    assert len(rows) == len(table), "a key is listed twice in the spec table"
-    assert table == {e.dotted_key: e.auto_adopt for e in SD.SUPERSEDED_DEFAULTS}
+    # A key may have more than one row (one per old default), so both sides are counted.
+    table = Counter((key, mode == "adopts") for key, mode in rows)
+    assert table == Counter((e.dotted_key, e.auto_adopt) for e in SD.SUPERSEDED_DEFAULTS)
 
 
 def test_a_pinned_stored_value_is_never_adopted(tmp_path, monkeypatch):
@@ -1196,7 +1226,7 @@ def test_a_contended_sidecar_defers_the_adoption(tmp_path, monkeypatch):
     the next load retries, and nothing is written in between.
     """
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
 
     def _contended(_values):
         raise BlockingIOError("another writer holds the sidecar")
@@ -1205,7 +1235,7 @@ def test_a_contended_sidecar_defers_the_adoption(tmp_path, monkeypatch):
 
     KiroCrewConfig.load()
 
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
     assert SD.adopted_superseded() == {}
 
 
@@ -1222,7 +1252,7 @@ def test_the_stored_value_lookup_agrees_with_itself_on_every_edge_case():
     assert SD.stored_value_or_none({"agent": "not-a-dict"}, "agent.x") is None
 
     seen: dict[str, object] = {}
-    doc = {"agent": {"subagent_timeout_secs": 1800}}
+    doc = {"agent": {"chat_turn_timeout_secs": 7200}}
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(L, "record_adoptions", lambda values: seen.update(values) or values)
         L._apply_document_migrations(
@@ -1230,10 +1260,10 @@ def test_the_stored_value_lookup_agrees_with_itself_on_every_edge_case():
             frozenset({L.MIGRATE_SUPERSEDED_DEFAULTS}),
             overlay_kiro_agent=None,
             default_kiro_agent="kirocrew",
-            adopt_keys=frozenset({"agent.subagent_timeout_secs"}),
+            adopt_keys=frozenset({"agent.chat_turn_timeout_secs"}),
             recorded_adoptions=[],
         )
-    assert seen == {"agent.subagent_timeout_secs": 1800}
+    assert seen == {"agent.chat_turn_timeout_secs": 7200}
     assert doc == {"agent": {}}
 
 
@@ -1246,7 +1276,7 @@ def test_a_deferred_adoption_is_not_frozen_behind_the_cache(tmp_path, monkeypatc
     upgraded to fix would come back and stay.
     """
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
 
     calls: list[int] = []
 
@@ -1259,8 +1289,8 @@ def test_a_deferred_adoption_is_not_frozen_behind_the_cache(tmp_path, monkeypatc
     first = KiroCrewConfig.load()
     # Deferred means deferred on BOTH halves: the write did not land, so the running
     # config keeps the stored value rather than diverging from it.
-    assert first.agent.subagent_timeout_secs == 1800
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+    assert first.agent.chat_turn_timeout_secs == 7200
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
 
     # A second load with no file change: it must RE-READ (and try again) rather than
     # serve the cached document, which is what the retry depends on.
@@ -1277,14 +1307,14 @@ def test_an_unreadable_ledger_adopts_nothing(tmp_path, monkeypatch, caplog):
     line.
     """
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
     SD.ack_file_path().write_text("{ this is not json", encoding="utf-8")
 
     with caplog.at_level(logging.WARNING, logger=SD.__name__):
         cfg = KiroCrewConfig.load()
 
-    assert cfg.agent.subagent_timeout_secs == 1800
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+    assert cfg.agent.chat_turn_timeout_secs == 7200
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
     assert any("could not be read" in r.getMessage() for r in caplog.records)
 
 
@@ -1297,11 +1327,11 @@ def test_a_missing_ledger_is_not_an_unreadable_one(tmp_path, monkeypatch):
     """
     _point_home(tmp_path, monkeypatch)
     assert not SD.ack_file_path().exists()
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
 
     cfg = KiroCrewConfig.load()
 
-    assert cfg.agent.subagent_timeout_secs == 10800
+    assert cfg.agent.chat_turn_timeout_secs == 14400
 
 
 def test_a_malformed_sidecar_refuses_the_write_instead_of_erasing_it(tmp_path, monkeypatch):
@@ -1327,12 +1357,12 @@ def test_a_malformed_sidecar_does_not_let_the_load_adopt(tmp_path, monkeypatch):
     this pins the whole-path outcome rather than one guard: the stored value stays.
     """
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
     SD.ack_file_path().write_text("}}not json", encoding="utf-8")
 
     KiroCrewConfig.load()
 
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
     assert SD.ack_file_path().read_text(encoding="utf-8") == "}}not json"
 
 
@@ -1344,7 +1374,7 @@ def test_an_exception_during_write_back_still_drops_the_cache(tmp_path, monkeypa
     skip paths, which share one ``finally``.
     """
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
 
     def _boom(*_a, **_kw):
         raise RuntimeError("write-back exploded")
@@ -1357,7 +1387,7 @@ def test_an_exception_during_write_back_still_drops_the_cache(tmp_path, monkeypa
     # load still runs the other pending migrations, so counting write-back calls
     # cannot tell a hit from a re-read. An empty cache IS the retry.
     assert L._CONFIG_CACHE._entry is None, "the stale document stayed cached"
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
 
 
 def test_a_degraded_load_keeps_its_document_cached_instead_of_re_reading_forever(
@@ -1373,7 +1403,7 @@ def test_a_degraded_load_keeps_its_document_cached_instead_of_re_reading_forever
     _write_config(
         tmp_path,
         {
-            "agent": {"subagent_timeout_secs": 1800},
+            "agent": {"chat_turn_timeout_secs": 7200},
             "publish": {"allowed_destinations": "not-a-list"},
         },
     )
@@ -1394,7 +1424,7 @@ def test_a_degraded_load_keeps_its_document_cached_instead_of_re_reading_forever
     assert "publish" in first.degraded_sections
     assert any("skipping write-back migration" in r.getMessage() for r in caplog.records)
     assert base_reads == 1
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
     base_reads = 0  # _on_disk read it too
     assert L._CONFIG_CACHE._entry is not None, "a degraded load must stay cached"
 
@@ -1402,13 +1432,13 @@ def test_a_degraded_load_keeps_its_document_cached_instead_of_re_reading_forever
     # is still there for the operator to see.
     KiroCrewConfig.load()
     assert base_reads == 0, "the degraded document was re-read on a plain second load"
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
 
     # Fixing the file and restarting (degradation observations are sticky for the
     # life of a process; the reset below is the test's stand-in for the restart) is
     # what retries the adoption: through the fingerprint miss, not an invalidation.
     (tmp_path / "config.json").write_text(
-        json.dumps({"agent": {"subagent_timeout_secs": 1800}, "publish": {}}),
+        json.dumps({"agent": {"chat_turn_timeout_secs": 7200}, "publish": {}}),
         encoding="utf-8",
     )
     from kiro_crew.config.resolution import reset_degraded_observations
@@ -1417,8 +1447,8 @@ def test_a_degraded_load_keeps_its_document_cached_instead_of_re_reading_forever
     fixed = KiroCrewConfig.load()
     assert base_reads >= 1, "the fixed document must be re-read on its own fingerprint"
     assert fixed.degraded_sections == frozenset()
-    assert fixed.agent.subagent_timeout_secs == 10800
-    assert "subagent_timeout_secs" not in _on_disk(tmp_path).get("agent", {})
+    assert fixed.agent.chat_turn_timeout_secs == 14400
+    assert "chat_turn_timeout_secs" not in _on_disk(tmp_path).get("agent", {})
 
 
 def test_doctor_lists_what_auto_adoption_removed_and_how_to_restore_it(
@@ -1430,17 +1460,17 @@ def test_doctor_lists_what_auto_adoption_removed_and_how_to_restore_it(
     rendering of the ledger the only announcement is one WARNING in one gateway log.
     """
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
     KiroCrewConfig.load()
-    assert SD.adopted_superseded() == {"agent.subagent_timeout_secs": 1800}
+    assert SD.adopted_superseded() == {"agent.chat_turn_timeout_secs": 7200}
 
     issues: list[str] = []
     SD.render_doctor_section(issues)
     out = capsys.readouterr().out
     assert "adopted:" in out
-    assert "agent.subagent_timeout_secs" in out
-    assert "1800" in out
-    assert "kirocrew config set agent.subagent_timeout_secs 1800" in out
+    assert "agent.chat_turn_timeout_secs" in out
+    assert "7200" in out
+    assert "kirocrew config set agent.chat_turn_timeout_secs 7200" in out
     assert "removed from config.json" in out
     # The overlay may still carry the key, so the line must not claim the default
     # is what now applies.
@@ -1451,22 +1481,22 @@ def test_doctor_lists_what_auto_adoption_removed_and_how_to_restore_it(
 def test_doctor_renders_the_ledger_even_when_config_json_is_gone(tmp_path, monkeypatch, capsys):
     """A missing or unreadable config must not hide what an earlier load removed."""
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
     KiroCrewConfig.load()
-    assert SD.adopted_superseded() == {"agent.subagent_timeout_secs": 1800}
+    assert SD.adopted_superseded() == {"agent.chat_turn_timeout_secs": 7200}
 
     (tmp_path / "config.json").unlink()
     issues: list[str] = []
     SD.render_doctor_section(issues)
     out = capsys.readouterr().out
-    assert "adopted:" in out and "agent.subagent_timeout_secs" in out
+    assert "adopted:" in out and "agent.chat_turn_timeout_secs" in out
     assert "no config file yet" in out
 
     (tmp_path / "config.json").write_text("{ not json", encoding="utf-8")
     issues = []
     SD.render_doctor_section(issues)
     out = capsys.readouterr().out
-    assert "adopted:" in out and "agent.subagent_timeout_secs" in out
+    assert "adopted:" in out and "agent.chat_turn_timeout_secs" in out
     assert issues == ["stored defaults unreadable"]
 
 
@@ -1507,26 +1537,26 @@ def test_doctor_says_nothing_about_adoption_when_none_happened(tmp_path, monkeyp
 def test_the_running_config_never_diverges_from_the_stored_one(tmp_path, monkeypatch):
     """In-memory adoption applies only to keys the write CONFIRMED it removed.
 
-    Otherwise a failed write runs 10800 while `config.json` says 1800. Paired over two
+    Otherwise a failed write runs the new default while `config.json` says 7200. Paired over two
     loads so never touching memory cannot pass.
     """
     with monkeypatch.context() as mp:
         _point_home(tmp_path, mp)
-        _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+        _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
 
         def _refuse(_values):
             raise OSError("read-only data home")
 
         mp.setattr(L, "record_adoptions", _refuse)
         failed = KiroCrewConfig.load()
-        assert failed.agent.subagent_timeout_secs == 1800
-        assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+        assert failed.agent.chat_turn_timeout_secs == 7200
+        assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
 
     _point_home(tmp_path, monkeypatch)
     L._invalidate_config_cache()
     ok = KiroCrewConfig.load()
-    assert ok.agent.subagent_timeout_secs == 10800
-    assert "subagent_timeout_secs" not in _on_disk(tmp_path).get("agent", {})
+    assert ok.agent.chat_turn_timeout_secs == 14400
+    assert "chat_turn_timeout_secs" not in _on_disk(tmp_path).get("agent", {})
 
 
 def test_a_failed_write_keeps_the_value_and_does_not_re_adopt_later(tmp_path, monkeypatch, caplog):
@@ -1538,7 +1568,7 @@ def test_a_failed_write_keeps_the_value_and_does_not_re_adopt_later(tmp_path, mo
     """
     with monkeypatch.context() as mp:
         _point_home(tmp_path, mp)
-        _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+        _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
 
         def _fail_backup(_path):
             raise OSError("no space left on device")
@@ -1548,8 +1578,8 @@ def test_a_failed_write_keeps_the_value_and_does_not_re_adopt_later(tmp_path, mo
             failed = KiroCrewConfig.load()
 
         # Nothing was destroyed, and memory did not run ahead of the file.
-        assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
-        assert failed.agent.subagent_timeout_secs == 1800
+        assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
+        assert failed.agent.chat_turn_timeout_secs == 7200
         assert not any("adopted current default" in r.getMessage() for r in caplog.records)
 
     _point_home(tmp_path, monkeypatch)
@@ -1557,9 +1587,9 @@ def test_a_failed_write_keeps_the_value_and_does_not_re_adopt_later(tmp_path, mo
     later = KiroCrewConfig.load()
 
     # The marker is durable, so the value is left alone from here on -- the operator's
-    # 1800 survives every later load rather than being taken on a retry.
-    assert later.agent.subagent_timeout_secs == 1800
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+    # 7200 survives every later load rather than being taken on a retry.
+    assert later.agent.chat_turn_timeout_secs == 7200
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
 
 
 def test_the_unapplied_adoption_is_still_reported_so_it_is_recoverable(
@@ -1572,14 +1602,14 @@ def test_the_unapplied_adoption_is_still_reported_so_it_is_recoverable(
     by one documented command" true rather than aspirational.
     """
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
-    SD.record_adoptions({"agent.subagent_timeout_secs": 1800})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
+    SD.record_adoptions({"agent.chat_turn_timeout_secs": 7200})
 
     with caplog.at_level(logging.WARNING, logger=L.__name__):
         KiroCrewConfig.load()
 
     warnings = " ".join(r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING)
-    assert "agent.subagent_timeout_secs" in warnings
+    assert "agent.chat_turn_timeout_secs" in warnings
     assert "config defaults" in warnings
 
 
@@ -1596,28 +1626,28 @@ def test_the_escape_hatch_key_never_auto_adopts():
 
 
 def test_load_adopts_the_stale_timeout_on_disk_and_in_memory(tmp_path, monkeypatch, caplog):
-    """The complaint this fixes: upgrade, restart, still cut at 30 minutes.
+    """The complaint this fixes: upgrade, restart, still cut at two hours.
 
     In memory as well as on disk, because the subagent manager reads the budget once
     at gateway start -- a disk-only fix would leave the run that performed it still
     reaping at the old value.
     """
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
 
     with caplog.at_level(logging.WARNING, logger=L.__name__):
         cfg = KiroCrewConfig.load()
 
-    assert cfg.agent.subagent_timeout_secs == 10800
-    assert "subagent_timeout_secs" not in _on_disk(tmp_path).get("agent", {})
-    assert SD.adopted_superseded() == {"agent.subagent_timeout_secs": 1800}
+    assert cfg.agent.chat_turn_timeout_secs == 14400
+    assert "chat_turn_timeout_secs" not in _on_disk(tmp_path).get("agent", {})
+    assert SD.adopted_superseded() == {"agent.chat_turn_timeout_secs": 7200}
     notices = [
         r.getMessage() for r in caplog.records if "adopted current default" in r.getMessage()
     ]
     assert len(notices) == 1
-    assert "agent.subagent_timeout_secs" in notices[0]
-    assert "1800" in notices[0]
-    assert "kirocrew config set agent.subagent_timeout_secs 1800" in notices[0]
+    assert "agent.chat_turn_timeout_secs" in notices[0]
+    assert "7200" in notices[0]
+    assert "kirocrew config set agent.chat_turn_timeout_secs 7200" in notices[0]
 
 
 def test_load_adopts_the_stale_spawn_floor_once_and_keeps_what_is_set_back(tmp_path, monkeypatch):
@@ -1683,7 +1713,7 @@ def explicit_cli_write(tmp_path, monkeypatch):
     assert SD.adopted_superseded() == {}
 
     def run(mode):
-        agent = {"kas_persist_mcp_sign_in": False, "subagent_timeout_secs": 1800}
+        agent = {"kas_persist_mcp_sign_in": False, "chat_turn_timeout_secs": 7200}
         args = argparse.Namespace(
             config_action="set",
             key="agent.kas_persist_mcp_sign_in",
@@ -1716,8 +1746,8 @@ def test_cli_explicit_old_default_survives_load(tmp_path, explicit_cli_write, mo
     assert KiroCrewConfig.load().agent.kas_persist_mcp_sign_in is False
     expected = {"agent.kas_persist_mcp_sign_in": False}
     if mode.endswith("section") or mode == "file":
-        assert KiroCrewConfig.load().agent.subagent_timeout_secs == 1800
-        expected["agent.subagent_timeout_secs"] = 1800
+        assert KiroCrewConfig.load().agent.chat_turn_timeout_secs == 7200
+        expected["agent.chat_turn_timeout_secs"] = 7200
     if L.unsandboxed_exec_platform_default():
         # On Windows the fixture's first load, with the key absent, closes the
         # exec row's one-shot by acking false (windows_exec_adoption).
@@ -1757,12 +1787,12 @@ def test_a_chosen_spawn_floor_is_not_the_stale_default(tmp_path, monkeypatch, st
 def test_a_deliberately_chosen_value_survives_the_adoption(tmp_path, monkeypatch):
     """Only the exact old default is adopted; any other number is a real choice."""
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 2400}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 2400}})
 
     cfg = KiroCrewConfig.load()
 
-    assert cfg.agent.subagent_timeout_secs == 2400
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 2400
+    assert cfg.agent.chat_turn_timeout_secs == 2400
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 2400
     assert SD.adopted_superseded() == {}
 
 
@@ -1774,48 +1804,53 @@ def test_adoption_is_one_shot_so_a_restored_value_is_left_alone(tmp_path, monkey
     would re-remove the value they just restored.
     """
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
     KiroCrewConfig.load()
-    assert SD.adopted_superseded() == {"agent.subagent_timeout_secs": 1800}
+    assert SD.adopted_superseded() == {"agent.chat_turn_timeout_secs": 7200}
 
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
     cfg = KiroCrewConfig.load()
 
-    assert cfg.agent.subagent_timeout_secs == 1800
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+    assert cfg.agent.chat_turn_timeout_secs == 7200
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
 
 
 def test_keep_pre_empts_an_adoption_that_has_not_happened_yet(tmp_path, monkeypatch):
     """An acknowledged value is not drift, so ``--keep`` still wins over adoption.
 
-    This is the answer for an operator who genuinely did choose 1800: affirm it, and
+    This is the answer for an operator who genuinely did choose 7200: affirm it, and
     the automatic path never touches it.
     """
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
-    SD.write_acked_superseded({"agent.subagent_timeout_secs": 1800})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
+    SD.write_acked_superseded({"agent.chat_turn_timeout_secs": 7200})
 
     cfg = KiroCrewConfig.load()
 
-    assert cfg.agent.subagent_timeout_secs == 1800
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+    assert cfg.agent.chat_turn_timeout_secs == 7200
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
     assert SD.adopted_superseded() == {}
 
 
 def test_an_overlay_value_outranks_the_adoption_in_memory(tmp_path, monkeypatch):
     """The base's stale bytes are cleared; the overlay's live choice is not replaced."""
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
-    _write_local(tmp_path, {"agent": {"subagent_timeout_secs": 3600}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
+    _write_local(tmp_path, {"agent": {"chat_turn_timeout_secs": 3600}})
 
     cfg = KiroCrewConfig.load()
 
-    assert cfg.agent.subagent_timeout_secs == 3600
-    assert "subagent_timeout_secs" not in _on_disk(tmp_path).get("agent", {})
+    assert cfg.agent.chat_turn_timeout_secs == 3600
+    assert "chat_turn_timeout_secs" not in _on_disk(tmp_path).get("agent", {})
 
 
-def test_both_timeout_keys_adopt_in_one_load(tmp_path, monkeypatch):
-    """A real upgraded install holds both, so both clear in a single write."""
+def test_an_old_sub_agent_deadline_is_reported_and_never_removed(tmp_path, monkeypatch):
+    """No sub-agent deadline is a default with no limit at all, so a stored one stays.
+
+    An unacknowledged 1800 may be a deadline the operator typed after the ledger was
+    written, and adopting it would start every run with none. It is reported instead,
+    beside a chat-turn ceiling the same load adopts.
+    """
     _point_home(tmp_path, monkeypatch)
     _write_config(
         tmp_path, {"agent": {"subagent_timeout_secs": 1800, "chat_turn_timeout_secs": 7200}}
@@ -1823,13 +1858,14 @@ def test_both_timeout_keys_adopt_in_one_load(tmp_path, monkeypatch):
 
     cfg = KiroCrewConfig.load()
 
-    assert cfg.agent.subagent_timeout_secs == 10800
+    assert cfg.agent.subagent_timeout_secs == 1800
     assert cfg.agent.chat_turn_timeout_secs == 14400
-    assert _on_disk(tmp_path).get("agent", {}) == {}  # both keys cleared in one write
-    assert set(SD.adopted_superseded()) == {
-        "agent.subagent_timeout_secs",
-        "agent.chat_turn_timeout_secs",
-    }
+    assert _on_disk(tmp_path).get("agent", {}) == {"subagent_timeout_secs": 1800}
+    assert set(SD.adopted_superseded()) == {"agent.chat_turn_timeout_secs"}
+    drifted = superseded_default_drift(_on_disk(tmp_path), acked={})
+    assert [(e.dotted_key, e.old_default) for e in drifted] == [
+        ("agent.subagent_timeout_secs", 1800)
+    ]
 
 
 def test_the_load_does_not_tell_the_operator_to_fix_what_it_just_fixed(
@@ -1840,7 +1876,7 @@ def test_the_load_does_not_tell_the_operator_to_fix_what_it_just_fixed(
     _write_config(
         tmp_path,
         {
-            "agent": {"subagent_timeout_secs": 1800},
+            "agent": {"chat_turn_timeout_secs": 7200},
             "mcp_gateway": {"forward_declared_env": False},
         },
     )
@@ -1854,9 +1890,9 @@ def test_the_load_does_not_tell_the_operator_to_fix_what_it_just_fixed(
         if "still hold a superseded default" in r.getMessage()
     )
     assert "forward_declared_env" in drift_warnings
-    assert "subagent_timeout_secs" not in drift_warnings
+    assert "chat_turn_timeout_secs" not in drift_warnings
     assert any(
-        "adopted current default for agent.subagent_timeout_secs" in r.getMessage()
+        "adopted current default for agent.chat_turn_timeout_secs" in r.getMessage()
         for r in caplog.records
     )
 
@@ -1869,7 +1905,7 @@ def test_a_failed_ledger_write_aborts_the_adoption(tmp_path, monkeypatch):
     key reported like any other drift.
     """
     _point_home(tmp_path, monkeypatch)
-    _write_config(tmp_path, {"agent": {"subagent_timeout_secs": 1800}})
+    _write_config(tmp_path, {"agent": {"chat_turn_timeout_secs": 7200}})
 
     def _refuse(_values):
         raise OSError("read-only data home")
@@ -1878,11 +1914,11 @@ def test_a_failed_ledger_write_aborts_the_adoption(tmp_path, monkeypatch):
 
     cfg = KiroCrewConfig.load()
 
-    assert _on_disk(tmp_path)["agent"]["subagent_timeout_secs"] == 1800
+    assert _on_disk(tmp_path)["agent"]["chat_turn_timeout_secs"] == 7200
     # Memory follows disk. An earlier revision applied the in-memory half eagerly and
-    # left the running config on 10800 while the file still said 1800 -- a divergence
+    # left the running config on the new default while the file still said 7200 -- a divergence
     # the operator cannot see from either side. Nothing moves unless the write landed.
-    assert cfg.agent.subagent_timeout_secs == 1800
+    assert cfg.agent.chat_turn_timeout_secs == 7200
 
 
 def test_the_ledger_and_the_acks_share_one_file_without_erasing_each_other(tmp_path, monkeypatch):
@@ -1903,6 +1939,29 @@ def test_the_ledger_and_the_acks_share_one_file_without_erasing_each_other(tmp_p
     assert SD.adopted_superseded() == {"agent.subagent_timeout_secs": 1800}
 
 
+def test_an_acknowledgment_answers_the_one_value_it_was_given_for():
+    """A key can have a row per old default, so keeping an old 1800 affirms nothing about
+    a 10800 stored later: the listing, ``doctor`` and a bare ``--keep`` read the value."""
+    rows = {
+        (e.dotted_key, e.old_default): e
+        for e in SD.SUPERSEDED_DEFAULTS
+        if e.dotted_key == "agent.subagent_timeout_secs"
+    }
+    assert set(rows) == {
+        ("agent.subagent_timeout_secs", 1800),
+        ("agent.subagent_timeout_secs", 10800),
+    }
+    acked: dict[str, object] = {"agent.subagent_timeout_secs": 1800}
+
+    assert {key for key, row in rows.items() if SD.drift_is_acked(row, acked)} == {
+        ("agent.subagent_timeout_secs", 1800),
+    }
+    stored = {"agent": {"subagent_timeout_secs": 10800}}
+    assert [(e.dotted_key, e.old_default) for e in superseded_default_drift(stored, acked)] == [
+        ("agent.subagent_timeout_secs", 10800),
+    ]
+
+
 def test_the_registered_new_defaults_match_the_live_dataclass_defaults():
     """Negative control for the in-memory half.
 
@@ -1913,9 +1972,6 @@ def test_the_registered_new_defaults_match_the_live_dataclass_defaults():
     """
     from kiro_crew.config.sections import AgentConfig
 
-    assert AgentConfig.__dataclass_fields__["subagent_timeout_secs"].default == (
-        SUBAGENT_ENTRY.new_default
-    )
     assert AgentConfig.__dataclass_fields__["chat_turn_timeout_secs"].default == (
         TURN_ENTRY.new_default
     )
