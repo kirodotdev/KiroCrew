@@ -1030,6 +1030,23 @@ export default function ChatPane({
   // layout, shared measurement): `dockH` is what the scroller pays below its
   // last row, `inputAreaRef` the quote flight's landing box.
   const { inputAreaRef, dockH, dockGutter, dockRef } = useComposerDockMetrics(scrollerRef)
+  // The Bot dock's capped scroll box catches input only while it overflows
+  // (`data-overflowing`, the `.dock-inert` rule in liquid-glass.css), as the chat
+  // page's band does (useChatPageTranscriptController.tsx).
+  const botDockObserverRef = useRef<ResizeObserver | null>(null)
+  const markOverflowing = useCallback((el: HTMLDivElement | null) => {
+    botDockObserverRef.current?.disconnect()
+    botDockObserverRef.current = null
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const measure = () => { el.dataset.overflowing = el.scrollHeight > el.clientHeight ? 'true' : 'false' }
+    const ro = new ResizeObserver(measure)
+    // The bar's entrance slides it up without a resize, so measure once it lands.
+    el.addEventListener('animationend', measure)
+    ro.observe(el)
+    // The list inside too: at the cap the box keeps its size while the list grows.
+    if (el.firstElementChild) ro.observe(el.firstElementChild)
+    botDockObserverRef.current = ro
+  }, [])
   // Quote / Ask on selected assistant text — the same chat-core seam the main
   // chat uses (chat-core/composer/selectionActions), bound to THIS pane's
   // composer and slot. Before this the pane's selection toolbar offered Copy
@@ -1436,7 +1453,9 @@ export default function ChatPane({
           // Capped and scrolled as the chat page's stack (ComposerDockView), so a
           // long list on a short screen keeps Stop all reachable.
           ? (
-            <div className="max-h-[50svh] overflow-y-auto pt-1" data-testid="bot-activity-dock-scroll">
+            // `dock-inert` too, marked while it overflows, as the chat page's band:
+            // the empty strip beside a short bar passes the wheel to the transcript.
+            <div ref={markOverflowing} className="max-h-[50svh] overflow-y-auto pt-1 dock-inert" data-testid="bot-activity-dock-scroll">
               <ActivityDock key={slotKey} slot={slotKey} showSubagents={false} showTasks panelLinks={false} />
             </div>
           )

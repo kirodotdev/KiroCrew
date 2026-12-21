@@ -3,7 +3,7 @@ import { act, render } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
-import chatReducer, { setActiveSlot, setAgentSwitchNotice } from '../../../store/chatSlice'
+import chatReducer, { replaceMessages, setActiveSlot, setAgentSwitchNotice } from '../../../store/chatSlice'
 import dashboardReducer from '../../../store/dashboardSlice'
 import notificationsReducer from '../../../store/notificationsSlice'
 
@@ -241,7 +241,7 @@ describe('useMoveToBackgroundShortcut', () => {
     requestMoveToBackground(false)
     await flush()
     expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([[SLOT, 'b'], [SLOT, 'c']])
-    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'Running tasks moved to the background.' })
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: "Running tasks moved to the background. A task that waits for your approval can't move to the background yet." })
     view.unmount()
     vi.mocked(api.backgroundTaskMove).mockClear()
     vi.mocked(api.backgroundTasks).mockResolvedValue({ ...list(true), slot: 'chat-other' })
@@ -250,6 +250,28 @@ describe('useMoveToBackgroundShortcut', () => {
     requestMoveToBackground(false)
     await flush()
     expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([['chat-other', 'y']])
+  })
+
+  it('keeps the waiting line in a failure notice, and drops it once the card is answered', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'move_failed' })
+    const first = mount([shell('a'), shell('b')], SLOT, [], [perm('a')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    expect(first.store.getState().chat.agentSwitchNotice).toEqual({ message: "Couldn't move the running tasks to the background. A task that waits for your approval can't move to the background yet.", error: true })
+    first.view.unmount()
+    // The card is answered while the move runs: the notice no longer names it.
+    let answer!: (v: { outcome: string }) => void
+    vi.mocked(api.backgroundTaskMove).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const second = mount([shell('a'), shell('b')], SLOT, [], [perm('a')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    act(() => { second.store.dispatch(replaceMessages([perm('a', 'allow_once')])) })
+    await act(async () => { answer({ outcome: 'move_failed' }); await vi.advanceTimersByTimeAsync(0) })
+    expect(second.store.getState().chat.agentSwitchNotice).toEqual({ message: "Couldn't move the running tasks to the background.", error: true })
   })
 
   it('says a call waits for approval, not that nothing runs, when every running call does', async () => {
