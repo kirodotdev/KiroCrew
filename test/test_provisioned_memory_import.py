@@ -168,6 +168,9 @@ def _child_provision(request: dict) -> dict:
     def settle(data: dict) -> dict:
         data.setdefault("memory", {})["migrated"] = True
         data["memory"]["cloud_sync_enabled"] = True
+        data.setdefault("memory_stores", {}).setdefault("default", {})[
+            "description"
+        ] = "Provisioned store"
         data.setdefault("dashboard", {})["port"] = 18431
         data.setdefault("agent", {})["sandbox"] = "auto"
         return data
@@ -573,7 +576,7 @@ def test_the_imported_home_keeps_the_provisioned_state_and_holds_the_imported_me
     assert config_after["agents"]["alice"]["member_id"] == "alice"
     store = config_after["agents"]["alice"]["memory_store"]
     assert config_after["memory_stores"] == {
-        "default": {"memory_version": 1},
+        "default": {**config_before["memory_stores"]["default"], "memory_version": 1},
         store: {"memory_version": 2, "owner_member_id": "alice", "owner_member": "alice"},
     }
     assert config_after["default_agent"] == config_before["default_agent"] == "default"
@@ -674,6 +677,7 @@ def test_the_imported_home_keeps_the_provisioned_state_and_holds_the_imported_me
         "saved_fact",
         "private_store",
         "prior_layout",
+        "roster_conflict",
         "pending",
         "backup",
         "receipt",
@@ -703,6 +707,13 @@ def test_refusal_preserves_provisioned_home(tmp_path, monkeypatch, reason):
             store.set_semantic("project.saved", "Keep this", 1.0, "user_explicit")
         finally:
             store.close()
+    elif reason == "roster_conflict":
+
+        def conflicting(data):
+            data["agents"]["default"]["member_id"] = "alice"
+            return data
+
+        update_config_locked(mutate=conflicting)
     elif reason == "prior_layout":
         (home / "memory-generation/active").mkdir(parents=True)
     elif reason == "private_store":
