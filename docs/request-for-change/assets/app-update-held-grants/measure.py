@@ -1,6 +1,6 @@
 """Count the app updates that would still ask the owner, for rfc-app-update-held-grants.md.
 
-Run from a KiroCrew checkout with ``PYTHONPATH=src``, so the rule measured is the
+Run from a Kiro Crew checkout with ``PYTHONPATH=src``, so the rule measured is the
 checkout's own ``apps.update_held_grants.held_on_update``:
 
     PYTHONPATH=src python3 docs/request-for-change/assets/app-update-held-grants/measure.py \

@@ -53,14 +53,14 @@ def _source(tmp_path, sub, version="1.0.0", api=(), events=()):
 
 # Autouse: an update reads and writes the app's declared-before record in the data home.
 @pytest.fixture(autouse=True)
-def app_home(tmp_path, monkeypatch):
+def app_home(tmp_path, _floor_monkeypatch):
     home = tmp_path / "kirocrew-home"
     home.mkdir()
-    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(home))
     (home / "config.json").write_text(
         json.dumps({"agent": {"apps_allow_third_party": True}}), encoding="utf-8"
     )
-    monkeypatch.setattr(token_auth, "_app_perms_cache", {})
+    _floor_monkeypatch.setattr(token_auth, "_app_perms_cache", {})
     return home
 
 
@@ -279,6 +279,64 @@ def test_a_re_registration_refuses_when_the_declared_before_record_cannot_be_wri
     assert not result.ok
     assert result.error_code == "app_update_grants_record"
     assert get_app(APP)["version"] == "1.0.0"
+
+
+def test_the_first_update_with_no_record_seeds_it_and_approves_a_routine_entry(tmp_path):
+    # Installed before the record existed: v1 declares ``notification``, left waiting.
+    assert install_app(
+        _source(tmp_path, "v1", api=[OLD_API], events=["slots:own", "notification"])
+    ).ok
+    manager_mod._write_approved_grants(APP, {"api": [OLD_API], "events": ["slots:own"]})
+    assert protected_app_state.read_declared_before(APP) == {}
+
+    # The first update approves an added routine entry: no prompt comes back.
+    assert update_app(
+        _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "subagent"])
+    ).ok
+    assert get_app(APP)["approvedGrants"]["events"] == ["slots:own", "subagent"]
+    # The record now names the entry the owner left waiting, so a later return holds it.
+    assert "notification" in protected_app_state.read_declared_before(APP)["events"]
+
+
+def test_an_update_that_approves_entries_itself_writes_a_sel_row(tmp_path, monkeypatch):
+    from kiro_crew.apps import manager_install
+
+    _installed_v1(tmp_path)
+    rows = []
+
+    class _Sel:
+        def log_api_access(self, **row):
+            rows.append(row)
+
+    monkeypatch.setattr(manager_install, "sel", lambda: _Sel())
+    assert update_app(
+        _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "subagent"])
+    ).ok
+
+    approved = [r for r in rows if r.get("operation") == "grants_approved"]
+    assert [(r["caller"], r["outcome"]) for r in approved] == [("app_update", "auto_on_update")]
+    assert "events=['subagent']" in approved[0]["resources"]
+
+
+def test_a_re_registration_that_approves_entries_itself_writes_a_sel_row(monkeypatch):
+    from kiro_crew.apps import manager_external
+
+    def _register(version, events):
+        manifest = {"name": APP, "version": version, "permissions": {"api": [], "events": events}}
+        return register_external_app(APP, version, "Test App", manifest_data=manifest)
+
+    assert _register("1.0.0", []).ok
+    rows = []
+
+    class _Sel:
+        def log_api_access(self, **row):
+            rows.append(row)
+
+    monkeypatch.setattr(manager_external, "sel", lambda: _Sel())
+    assert _register("2.0.0", ["notification"]).ok
+
+    approved = [r for r in rows if r.get("operation") == "grants_approved"]
+    assert [(r["caller"], r["outcome"]) for r in approved] == [("app_register", "auto_on_update")]
 
 
 def test_a_failed_uninstall_puts_the_declared_before_record_back():

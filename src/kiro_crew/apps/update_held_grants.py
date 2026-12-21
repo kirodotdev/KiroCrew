@@ -95,9 +95,37 @@ def held_on_update(family: str, entry: str) -> bool:
     return family not in ROUTINE_FAMILIES
 
 
+#: How much of the approved entries a SEL row names; the families are always named.
+_SEL_ENTRIES_CAP: Final = 400
+
+
+def approved_by_update(
+    before: dict[str, list[str]] | None, after: dict[str, list[str]] | None
+) -> str:
+    """The entries *after* approves that *before* did not, as SEL ``resources`` text.
+
+    Empty when the update approved nothing itself. An update or a re-registration logs
+    it as ``grants_approved`` / ``auto_on_update``, so a grant an update approves
+    without the owner is audited as one the owner approves on the app's page is.
+    """
+    prior = before or {}
+    added = {
+        family: [e for e in entries if e not in set(prior.get(family, ()))]
+        for family, entries in sorted((after or {}).items())
+    }
+    added = {family: entries for family, entries in added.items() if entries}
+    if not added:
+        return ""
+    text = "; ".join(f"{family}={entries!r}" for family, entries in added.items())
+    if len(text) > _SEL_ENTRIES_CAP:
+        text = text[:_SEL_ENTRIES_CAP] + "..."
+    return f"families={','.join(added)} {text}"
+
+
 __all__ = [
     "EVENTS_FAMILY",
     "OWN_EVENT_SCOPES",
     "ROUTINE_FAMILIES",
+    "approved_by_update",
     "held_on_update",
 ]

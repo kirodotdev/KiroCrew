@@ -845,20 +845,17 @@ def update_app(
             error="the record of the app's earlier grants could not be written",
             error_code="app_update_grants_record",
         )
+    prior_approved = _effective_approved_grants(name, existing)
     approved_grants = (
         _approved_grants_after_manifest_change(
-            existing_approved=(
-                baseline.approved
-                if baseline is not None
-                else _effective_approved_grants(name, existing)
-            ),
+            existing_approved=(baseline.approved if baseline is not None else prior_approved),
             old_permissions=replaced_grants,
             new_permissions=grant_source(manifest),
         )
         if _adoption is not None or update_consent.permission_widening_refused()
         else _approved_grants_after_update(
             name,
-            existing_approved=_effective_approved_grants(name, existing),
+            existing_approved=prior_approved,
             old_permissions=grant_source(old_manifest),
             new_permissions=grant_source(manifest),
         )
@@ -1233,6 +1230,16 @@ def update_app(
         manifest.version,
         source,
     )
+    from kiro_crew.apps.update_held_grants import approved_by_update
+
+    update_approved = "" if _adoption else approved_by_update(prior_approved, approved_grants)
+    if update_approved:
+        sel().log_api_access(
+            caller="app_update",
+            operation="grants_approved",
+            outcome="auto_on_update",
+            resources=f"name={name!r} {update_approved}",
+        )
     from kiro_crew.apps.startup_modules import withdrawal_notice
 
     startup_notice = (

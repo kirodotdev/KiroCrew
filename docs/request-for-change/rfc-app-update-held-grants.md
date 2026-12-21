@@ -101,6 +101,28 @@ for every family it approves, and leaves each one as written for a family it hol
 - `sessionApproval` and `memberThreads`. An update that adds one still turns the app off
   until the owner enables it again.
 
+## The first update after this ships
+
+An app installed before this change has no declared-before record. Its first update
+seeds the record from what the install already knows: the manifest being replaced, which
+names every entry now waiting for the owner. Then the normal rule applies, so that update
+approves its routine entries and asks only about held ones. No prompt comes back for apps
+that only gain routine entries.
+
+Stated limit: an entry the owner left waiting, which a later version then dropped, both
+before this ships, is in no manifest the install still has. A later version that brings
+it back gets it approved like a new entry. Nothing records it, so nothing can hold it.
+This needs three releases in that order before the change ships, and the entry is still
+one of the routine families an update approves anyway.
+
+## The audit row
+
+When an update or a re-registration approves entries itself, it writes a SEL row:
+`operation="grants_approved"`, `outcome="auto_on_update"`, caller `app_update` or
+`app_register`, naming the families and the entries
+(`update_held_grants.approved_by_update`). The owner's approval on the app's page writes
+`grants_approved` too, so every approval of a grant is in the SEL.
+
 ## Where the person sees a held grant
 
 The app's page, its Library tile, its sidebar row and the bell note already show it

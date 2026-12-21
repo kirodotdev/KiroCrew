@@ -332,6 +332,7 @@ def register_external_app(
         )
     prior_owner_disabled = protected_app_state.owner_disabled(name)
     approved_grants: dict[str, list[str]] | None
+    update_approved = ""
     if not manifest_data:
         if existing:
             approved_grants = _effective_approved_grants(name, existing)
@@ -371,6 +372,9 @@ def register_external_app(
             old_permissions=grant_source(prior_manifest),
             new_permissions=new_permissions,
         )
+        from kiro_crew.apps.update_held_grants import approved_by_update
+
+        update_approved = approved_by_update(prior_grants, approved_grants)
     else:
         approved_grants = _consented_grant_entries(new_permissions)
         approved_grants["agentTools"] = _card_approved_agent_tools(
@@ -588,6 +592,13 @@ def register_external_app(
             secret = ""
 
     action = "updated" if existing else "registered"
+    if update_approved:
+        sel().log_api_access(
+            caller="app_register",
+            operation="grants_approved",
+            outcome="auto_on_update",
+            resources=f"name={name!r} {update_approved}",
+        )
     logger.info(
         "External app %s %s: v%s (origin=%s, resources=%s, lifecycle=%s)",
         name,

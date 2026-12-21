@@ -3781,7 +3781,12 @@ the one-time import first, so the import's lock is the only lock needed.
   entries to it, an automatic one and an adoption included, and refuses when it cannot;
   an uninstall removes it; an entry approved before a version dropped it waits again), a replaced manifest or a
   declared-before record that cannot be read approves nothing new, and an agent tool the owner turned off
-  (`revoked_agent_tools_or_none`, or that list unreadable) stays off. An automatic
+  (`revoked_agent_tools_or_none`, or that list unreadable) stays off. An app installed
+  before the record existed seeds it on its first update from the replaced manifest; an
+  entry left waiting and then dropped before that is a stated limit
+  (`rfc-app-update-held-grants.md`). Each entry an update or a re-registration approves
+  itself is logged as SEL `grants_approved` / `auto_on_update`
+  (`update_held_grants.approved_by_update`). An automatic
   update still refuses every widening (`update_consent`), and an install's consent
   is the trust card, unchanged.
 - **Import and backfill.** The first read in the gateway carries every app's
@@ -16196,8 +16201,8 @@ a set written before this host knew the family approves none. The family is in
 `manager_records._OWNER_APPROVED_FAMILIES`: an install or a first registration approves
 no verb, and the owner approves each on the app's page through the same
 `POST /api/apps/{name}/enable` consent the other staged families use. An update that adds
-a verb approves it with the update and keeps the approved ones, since a verb reaches only
-the app's own slots ("What an update approves itself"). The app row carries
+a verb holds that verb back for the owner and keeps the approved ones: an update holds
+every family an install withholds but `agentTools` ("What an update approves itself"). The app row carries
 `browserGrant` (`approved`, `staged`, and `preview`, whether the switch is on), which the
 detail page reads for its box and its approval notice; the trust prompt and the CLI
 install summary list each declared verb and say install approves none.
