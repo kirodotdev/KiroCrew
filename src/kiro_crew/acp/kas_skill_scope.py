@@ -61,7 +61,7 @@ import os
 import stat
 import time
 import weakref
-from collections.abc import Callable, Collection, Generator, Iterator
+from collections.abc import Collection, Generator, Iterator
 from contextvars import ContextVar
 from pathlib import Path, PurePath
 from typing import Any, NamedTuple
@@ -90,7 +90,6 @@ def _skill_name(path: Path) -> str | None:
     fallback and drops a skill without a name; :func:`refused_skill_copies` gives
     that skill a copy KAS loads."""
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
-    from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
     from kiro_crew.hooks import safe_read_prefix
 
     # A ``skill://`` path comes from a spec, which may point anywhere: the read
@@ -98,8 +97,16 @@ def _skill_name(path: Path) -> str | None:
     raw = safe_read_prefix(_share_as_drive(str(path)), _FRONTMATTER_BYTES)
     if raw is None:
         return None
+    return _name_in(raw, path)
+
+
+def _name_in(raw: bytes, path: Path) -> str | None:
+    """The name :func:`_skill_name` gives the skill file *path* whose first bytes are
+    *raw*. It reads at most :data:`_FRONTMATTER_BYTES` of *raw*."""
+    from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+
     # ``utf-8-sig``, as every SKILL.md reader decodes: a BOM would hide the fence.
-    head = raw.decode("utf-8-sig", errors="replace")
+    head = raw[:_FRONTMATTER_BYTES].decode("utf-8-sig", errors="replace")
     name = (_kas_reading(head).name or "").strip()
     if not name:
         name = (parse_frontmatter(head, SKILL_LOADER).get("name") or "").strip()
@@ -306,51 +313,31 @@ def _within_bound(
 
 
 def _skill_files(
-    globs: list[str],
-    *,
-    ordered: bool = True,
-    skip: Collection[str] = (),
-    prune: Callable[[str], Callable[[str], bool] | None] | None = None,
-    walk: Callable[[str], Iterator[tuple[str, str]]] | None = None,
+    globs: list[str], *, skip: Collection[str] = ()
 ) -> tuple[dict[str, str | None], bool]:
     """Each skill file *globs* match, as its path mapped to its :func:`_skill_name`,
-    and whether the walk read every match. *walk*, when given, walks each pattern in
-    place of :func:`_matches`, and must yield the same pairs and check links the same way.
+    and whether the walk read every match.
 
     A file two globs match is read and counted once. A path in *skip* counts
-    without being read or listed. A match whose ``stat`` fails, such as one behind
-    a folder the process may not search, counts as no file. *prune* maps each
-    pattern to ``None`` or to a predicate of the pattern's matches. A file that the
-    predicate is true for counts, but only a pattern whose predicate is not true
-    for the file reads and lists it. The walk stops past
-    :data:`_MAX_SKILL_FILES` files and then answers ``False``. With *ordered*, each
-    pattern's matches are listed whole and read in sorted order. Without it, they
-    are read in the order the file system lists them, so the listing also stops at
-    the bound. Each pattern is walked by :func:`_matches`, so on Windows a link is
-    checked before anything is listed or stat-ed through it. A walk that stops at its
-    folder bound keeps what it found (:func:`_within_bound`), and the read goes on to
-    the next pattern. The read then answers ``False``.
+    without being read. A match whose ``stat`` fails, such as one behind a folder
+    the process may not search, counts as no file. The walk stops past
+    :data:`_MAX_SKILL_FILES` files and then answers ``False``. Each pattern's
+    matches are listed whole and read in sorted order. Each pattern is walked by
+    :func:`_matches`, so on Windows a link is checked before anything is listed or
+    stat-ed through it. A walk that stops at its folder bound keeps what it found
+    (:func:`_within_bound`), and the read goes on to the next pattern. The read
+    then answers ``False``.
     """
     names: dict[str, str | None] = {}
     counted: set[str] = set()
-    pruned: set[str] = set()
     stops: list[str] = []
     for pattern in globs:
-        skips = prune(pattern) if prune is not None else None
-        matches = _within_bound((walk or _matches)(pattern), pattern, stops)
-        for match, probe in sorted(matches) if ordered else matches:
-            if match in counted and match not in pruned:
+        for match, probe in sorted(_within_bound(_matches(pattern), pattern, stops)):
+            if match in counted or not os.path.isfile(probe):
                 continue
-            if match not in counted:
-                if not os.path.isfile(probe):
-                    continue
-                counted.add(match)
-                if len(counted) > _MAX_SKILL_FILES:
-                    return names, False
-            if skips is not None and skips(match):
-                pruned.add(match)
-                continue
-            pruned.discard(match)
+            counted.add(match)
+            if len(counted) > _MAX_SKILL_FILES:
+                return names, False
             if match not in skip:
                 names[match] = _skill_name(Path(match))
     return names, not stops

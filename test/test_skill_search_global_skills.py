@@ -8,15 +8,11 @@ lists, and reads that skill. A global skill stays out of reach when the agent do
 name it, or when the agent also denies or asks for it. A named skill joins the scope
 with its companion (``living-ui`` with ``living-ui-blocks``) or not at all.
 
-The same rule also reaches a skill of a trusted workspace's ``.kiro/skills``. A scope
-read walks no ``skill://`` entry inside the ``.kiro`` folder of a trusted or an
-untrusted workspace. Where ``skill_trust.project_skill_traversal_supported()`` is
-false, as on Windows, an entry counts as inside that folder only when it spells the
-folder as the session's project path does. A scope read also walks no entry with a
-part at or after the first part that holds a wildcard that the catalog's walk of a
-mapping skips: a name that starts with ".", ``node_modules``, ``__pycache__`` or
-``site-packages``. The skills of such an entry hold no name. Neither does a file
-that a wildcard matches through such a folder below the entry's literal prefix.
+The same rule also reaches a skill of a trusted workspace's ``.kiro/skills``. The
+names and folders the scope holds are those of the skills that Crew's skill catalog
+serves for the agent's entries, from any of its roots. The catalog's walk of a mapping
+does not descend a folder whose name starts with ".", or is ``node_modules``,
+``__pycache__`` or ``site-packages``, so a skill below such a folder holds no name.
 
 The tests resolve a session's scope as the ``skill_search`` route does, with
 ``agent_discovery.session_skill_globs``. A test that searches or reads goes through the
@@ -38,13 +34,14 @@ import pytest
 import kiro_crew.config.paths as paths_mod
 import kiro_crew.skills as skills_mod
 from conftest import requires_symlinks
-from kiro_crew import context, skill_trust
+from kiro_crew import context, hooks, skill_trust
 from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp import skill_projection as projection
 from kiro_crew.acp.types import PROVIDER_LABEL_KAS
 from kiro_crew.agent_discovery import child_skill_globs, session_skill_globs
+from kiro_crew.agent_sdk import named_skill_allows
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
-from kiro_crew.config.loader import config_dir
+from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig, config_dir
 from kiro_crew.skills import SkillBodyPage, SkillReadRefusal, SkillsLoader
 from kiro_crew.testing.links import make_dir_link
 
@@ -252,26 +249,69 @@ def test_a_global_skill_that_clashes_with_a_nested_mapped_skill_stays_out(
         assert "Nested body." in body
 
 
-def test_a_walk_below_a_mapping_past_the_folder_bound_adds_no_named_skill(
-    rig: _Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("provider", _PROVIDERS)
+@pytest.mark.parametrize(
+    ("entry", "extra", "folder"),
+    [
+        ("library/**/SKILL.md", "library/.local/skills", "ops/release"),
+        ("team/*/SKILL.md", "team/.vendor", "group/review"),
+    ],
+    ids=["release", "review"],
+)
+def test_a_named_skill_stays_out_beside_an_extra_root_skill_a_mapping_reaches_in_a_dot_folder(
+    rig: _Rig,
+    provider: str,
+    entry: str,
+    extra: str,
+    folder: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opened: Any,
 ) -> None:
-    """The walk below a mapping's literal prefix lists at most
-    ``kas_skill_scope._MAX_SKILL_FILES`` folders. Past that bound the names the scope
-    reaches are unknown. No named skill joins, and a warning names the agent."""
-    for folder in ("a", "b", "c", "d"):
-        (rig.package / "alpha" / folder).mkdir()
-    _agent("named", _spec(rig, allows=("gh-stack",)))
-    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 3)
-    with caplog.at_level(logging.WARNING, logger="kiro_crew"):
-        assert _scope(rig, "named", PROVIDER_ACP) == [_mapped_glob(rig)]
-    assert _bound_warnings(caplog, "lists more than 3 folders")
-    assert _bound_warnings(caplog, "'named'") == [
-        (
-            "kiro_crew.agent_sdk.named_skill_allows",
-            "Skill scope of agent 'named': more than 3 skill files matched, or a walk "
-            "listed more than 3 folders; no default-tree skill it allows by name is added",
-        )
-    ]
+    """A ``skills.extra_paths`` root is a root of the catalog. When it lies inside a dot
+    folder below a mapping's literal prefix, the catalog serves its skills for that
+    mapping. A named global skill whose folder one of them shares stays out, and a
+    ``$`` token of that folder name loads the extra root's skill."""
+    leaf = folder.rsplit("/", 1)[-1]
+    root = tmp_path / extra
+    _skill(root, f"extra-{leaf}", "A skill of an extra root.", "Extra body.", folder=folder)
+    _skill(rig.kiro / "skills", leaf, "A global skill.", "Global body.")
+    config = KiroCrewConfig(skills=SkillsConfig(extra_paths=[str(root)]))
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: config))
+    mapping = f"{tmp_path}/{entry}"
+    spec = _spec(rig, allows=(leaf,), mapped=False)
+    _agent("named", {**spec, "resources": [f"skill://{mapping}"]})
+    only = _scope(rig, "named", provider)
+    assert only == [mapping]
+    loader = opened(
+        SkillsLoader(skills_path=tmp_path / "crew-skills", install_builtins=False, config=config)
+    )
+    [(_token, _key, body)] = loader.resolve_dollar_skills(
+        f"Use ${leaf} here.", str(rig.checkout), only=only
+    )
+    assert "Extra body." in body
+
+
+@pytest.mark.parametrize("provider", _PROVIDERS)
+def test_a_named_skill_stays_out_beside_a_crew_skill_a_mapping_reaches_in_a_dot_folder(
+    rig: _Rig, provider: str, monkeypatch: pytest.MonkeyPatch, opened: Any
+) -> None:
+    """Crew's own skills folder is a root of the catalog. When it lies inside a dot
+    folder below a mapping's literal prefix, the catalog serves its skills for that
+    mapping. A named global skill whose folder one of them shares stays out, and a
+    ``$`` token of that folder name loads Crew's skill."""
+    crew = rig.package / ".crew" / "skills"
+    _skill(crew, "crew-review", "Crew's own review.", "Crew review body.", folder="review")
+    monkeypatch.setattr(skills_mod, "skills_dir", lambda: crew)
+    _skill(rig.kiro / "skills", "review", "Reviews a change.", "Global review body.")
+    _agent("named", _spec(rig, allows=("review",)))
+    only = _scope(rig, "named", provider)
+    assert only == [_mapped_glob(rig)]
+    loader = opened(SkillsLoader(skills_path=crew, install_builtins=False))
+    [(_token, _key, body)] = loader.resolve_dollar_skills(
+        "Use $review here.", str(rig.checkout), only=only
+    )
+    assert "Crew review body." in body
 
 
 @pytest.mark.parametrize("skipped", ["node_modules", ".cache"])
@@ -600,15 +640,29 @@ def _workspace_glob(rig: _Rig, folder: str) -> str:
 
 def _name_reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """A list that collects the resolved path of each file whose skill name is read
-    after this call."""
+    after this call. It sees the reads of ``kas_skill_scope._skill_name``,
+    ``named_skill_allows._entry_name`` and the catalog's reader
+    (``SkillsLoader._read_enumerated_skill_bytes``)."""
     reads: list[Path] = []
     read = kas_skill_scope._skill_name
+    read_entry = named_skill_allows._entry_name
+    read_bytes = SkillsLoader._read_enumerated_skill_bytes
 
     def recorded(path: Path) -> str | None:
         reads.append(Path(path).resolve())
         return read(path)
 
+    def recorded_entry(path: Path, *args: Any) -> str | None:
+        reads.append(Path(path).resolve())
+        return read_entry(path, *args)
+
+    def recorded_bytes(loader: SkillsLoader, path: Path, *args: Any, **kwargs: Any) -> Any:
+        reads.append(Path(path).resolve())
+        return read_bytes(loader, path, *args, **kwargs)
+
     monkeypatch.setattr(kas_skill_scope, "_skill_name", recorded)
+    monkeypatch.setattr(named_skill_allows, "_entry_name", recorded_entry)
+    monkeypatch.setattr(SkillsLoader, "_read_enumerated_skill_bytes", recorded_bytes)
     return reads
 
 
@@ -637,14 +691,37 @@ def test_a_named_skill_of_an_untrusted_workspace_stays_out(rig: _Rig, provider: 
 
 
 @_NO_PROJECT_WALK
+def test_scope_reads_of_a_trusted_workspace_record_its_trust_use_once(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scope reads share one catalog loader, which records a trusted workspace's
+    use of its trust once (``skills_body_reads._audit_project_skill_enforcement``)."""
+    records: list[dict[str, Any]] = []
+
+    class _Recorder:
+        def log_governance_decision(self, **record: Any) -> None:
+            records.append(record)
+
+    monkeypatch.setattr(skills_mod, "sel", _Recorder)
+    _skill(rig.checkout / ".kiro" / "skills", "ws-skill", "A workspace skill.", "Body.")
+    skill_trust.grant_project_trust(rig.checkout)
+    _agent("named", _spec(rig, allows=("ws-skill",)))
+    for _ in range(2):
+        only = _scope(rig, "named", PROVIDER_ACP)
+        assert only == [_mapped_glob(rig), _workspace_glob(rig, "ws-skill")]
+    uses = [record["outcome"] for record in records if record["scope"] == "project_skills"]
+    assert uses == ["allowed"]
+
+
+@_NO_PROJECT_WALK
 @pytest.mark.parametrize("provider", _PROVIDERS)
 @pytest.mark.parametrize("clash", ["folder", "name"])
 def test_a_global_skill_that_clashes_with_a_mapped_workspace_skill_stays_out(
     rig: _Rig, provider: str, clash: str
 ) -> None:
-    """The scope read walks no mapping inside a trusted workspace's ``.kiro/skills``.
-    The catalog still serves the nested skill that such a mapping names. A global
-    skill with the same folder name or skill name stays out."""
+    """The catalog serves the nested skill of a trusted workspace's ``.kiro/skills``
+    that a mapping names. A global skill with the same folder name or skill name stays
+    out."""
     name = "review" if clash == "name" else "team-review"
     folder = "team/review" if clash == "folder" else "team/other"
     tree = rig.checkout / ".kiro" / "skills"
@@ -666,9 +743,9 @@ def test_a_global_skill_that_clashes_with_a_mapped_workspace_skill_stays_out(
 def test_a_workspace_mapping_past_the_file_bound_adds_no_named_skill(
     rig: _Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """When more than ``kas_skill_scope._MAX_SKILL_FILES`` files of a trusted
-    workspace's ``.kiro/skills`` match the scope, the names the scope reaches are
-    unknown. No named skill joins, and a warning names the agent."""
+    """When the catalog serves more than ``kas_skill_scope._MAX_SKILL_FILES`` files of
+    a trusted workspace's ``.kiro/skills`` for the scope, no named skill joins. A
+    warning names the agent."""
     tree = rig.checkout / ".kiro" / "skills"
     for name in ("a", "b", "c", "d"):
         _skill(tree, f"team-{name}", "A team skill.", "Team body.", folder=f"team/{name}")
@@ -682,8 +759,8 @@ def test_a_workspace_mapping_past_the_file_bound_adds_no_named_skill(
     assert _bound_warnings(caplog, "'named'") == [
         (
             "kiro_crew.agent_sdk.named_skill_allows",
-            "Skill scope of agent 'named': more than 3 skill files matched, or a walk "
-            "listed more than 3 folders; no default-tree skill it allows by name is added",
+            "Skill scope of agent 'named': more than 3 skill files matched; no "
+            "default-tree skill it allows by name is added",
         )
     ]
 
@@ -691,28 +768,22 @@ def test_a_workspace_mapping_past_the_file_bound_adds_no_named_skill(
 @pytest.mark.parametrize(
     "trusted", [pytest.param(True, marks=_NO_PROJECT_WALK), False], ids=["trusted", "untrusted"]
 )
-def test_a_mapping_elsewhere_in_the_workspace_kiro_folder_adds_no_named_skill(
-    rig: _Rig, trusted: bool, caplog: pytest.LogCaptureFixture
+def test_a_mapping_elsewhere_in_the_workspace_kiro_folder_holds_the_names_it_serves(
+    rig: _Rig, trusted: bool
 ) -> None:
     """The catalog walks a mapping inside the workspace's ``.kiro`` folder but outside
-    its ``skills`` folder. The scope read does not walk it, so no named skill joins. A
-    warning names the agent."""
+    its ``skills`` folder. A named global skill whose folder one of its skills shares
+    stays out. Another named global skill joins."""
     other = rig.checkout / ".kiro" / "other"
     _skill(other, "other-review", "Another skill.", "Other body.", folder="review")
+    _skill(rig.kiro / "skills", "review", "Reviews a change.", "Global review body.")
     if trusted:
         skill_trust.grant_project_trust(rig.checkout)
     resource = "skill://.kiro/other/*/SKILL.md"
-    _agent("named", {**_spec(rig, allows=("gh-stack",)), "resources": [resource]})
-    with caplog.at_level(logging.WARNING, logger="kiro_crew"):
-        only = _scope(rig, "named", PROVIDER_ACP)
-    assert only == [str(other / "*" / "SKILL.md")]
-    assert _bound_warnings(caplog, "'named'") == [
-        (
-            "kiro_crew.agent_sdk.named_skill_allows",
-            "Skill scope of agent 'named': a skill:// entry lies in the workspace's .kiro "
-            "folder outside its skills folder, which this read does not walk; no "
-            "default-tree skill it allows by name is added",
-        )
+    _agent("named", {**_spec(rig, allows=("gh-stack", "review")), "resources": [resource]})
+    assert _scope(rig, "named", PROVIDER_ACP) == [
+        str(other / "*" / "SKILL.md"),
+        _global_glob(rig, "gh-stack"),
     ]
 
 
@@ -750,6 +821,36 @@ def test_a_skill_linked_into_a_trusted_workspace_is_neither_read_nor_added(
 
     assert _scope(rig, "named", provider) == [_mapped_glob(rig)]
     assert not [path for path in reads if outside.resolve() in path.parents]
+
+
+@_NO_PROJECT_WALK
+def test_a_workspace_skill_the_confined_reader_refuses_holds_no_name(
+    rig: _Rig, tmp_path: Path
+) -> None:
+    """A workspace skill's name is read through the catalog's descriptor-confined
+    reader, which refuses a hard link. A named workspace skill whose file is a hard
+    link to a file outside the workspace has no name, so it stays out."""
+    outside = _skill(tmp_path / "outside", "ws-linked", "A linked skill.", "Linked body.")
+    skill = rig.checkout / ".kiro" / "skills" / "ws-linked" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    os.link(outside, skill)
+    skill_trust.grant_project_trust(rig.checkout)
+    _agent("named", _spec(rig, allows=("ws-linked",)))
+    assert _scope(rig, "named", PROVIDER_ACP) == [_mapped_glob(rig)]
+
+
+def test_a_mapped_skill_past_the_whole_file_cap_still_holds_its_name(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scope read takes a mapped skill's name from the first
+    ``kas_skill_scope._FRONTMATTER_BYTES`` of its file. A mapped file past both that
+    prefix and ``hooks.MAX_FILE_BYTES`` still has a name. A global skill of that name
+    stays out."""
+    monkeypatch.setattr(hooks, "MAX_FILE_BYTES", 1024)
+    body = "x" * (kas_skill_scope._FRONTMATTER_BYTES + 1024)
+    _skill(rig.package, "gh-stack", "A mapped stack skill.", body, folder="stacking")
+    _agent("named", _spec(rig, allows=("gh-stack",)))
+    assert _scope(rig, "named", PROVIDER_ACP) == [_mapped_glob(rig)]
 
 
 @_NO_PROJECT_WALK
@@ -927,44 +1028,13 @@ def test_a_mapping_whose_folder_the_fence_refuses_is_not_walked(
     assert not [path for path in reads if refused.resolve() in path.parents]
 
 
-_NO_CANONICAL_KEY = pytest.mark.skipif(
-    not skill_trust.project_skill_traversal_supported(),
-    reason="without project_skill_traversal_supported() there is no canonical trust key, "
-    "so only the given spelling of the project's .kiro folder counts. "
-    "test_a_workspace_relative_mapping_is_not_walked_through_a_link[untrusted-*] pins "
-    "that spelling on every host",
-)
-
-
-@_NO_CANONICAL_KEY
-@pytest.mark.parametrize("provider", _PROVIDERS)
-def test_a_mapping_of_a_checkouts_kiro_folder_by_its_real_path_is_not_walked(
-    rig: _Rig, provider: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    outside = tmp_path / "outside"
-    _skill(outside, "planted", "A planted skill.", "Planted body.")
-    tree = rig.checkout / ".kiro" / "skills"
-    tree.mkdir(parents=True)
-    make_dir_link(tree / "planted", outside / "planted")
-    spelled = tmp_path / "spelled"
-    make_dir_link(spelled, rig.checkout)
-    spec = _spec(rig, allows=("gh-stack",))
-    spec["resources"].append(f"skill://{rig.checkout.resolve()}/.kiro/skills/*/SKILL.md")
-    _agent("named", spec)
-    reads = _name_reads(monkeypatch)
-
-    scope = session_skill_globs("", "named", project_dir=str(spelled), provider_type=provider)
-    assert _global_glob(rig, "gh-stack") in (scope or [])
-    assert not [path for path in reads if outside.resolve() in path.parents]
-
-
 @pytest.mark.parametrize("provider", _PROVIDERS)
 @pytest.mark.parametrize(
     "entry",
     ["*/.kiro/skills/*/SKILL.md", "checkout/.k*/skills/*/SKILL.md"],
     ids=["literal-part", "wildcard-part"],
 )
-def test_a_mapping_that_enters_a_dot_folder_past_its_first_wildcard_is_not_walked(
+def test_a_mapping_that_enters_a_dot_folder_past_its_first_wildcard_reads_nothing_in_it(
     rig: _Rig, provider: str, entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     outside = tmp_path / "outside"
@@ -1003,24 +1073,6 @@ def test_a_mapped_skill_in_a_dot_folder_past_a_wildcard_holds_no_name(
 _VENDORED = ("node_modules", "__pycache__", "site-packages")
 
 
-def _pruned_walks(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    """A list that collects the globs of each ``kas_skill_scope._skill_files`` call
-    with a ``prune`` argument after this call.
-
-    ``with_named_skill_allows`` makes such a call to read the names the scope holds.
-    """
-    walks: list[list[str]] = []
-    files = kas_skill_scope._skill_files
-
-    def recorded(globs: list[str], **kwargs: Any) -> tuple[dict[str, str | None], bool]:
-        if kwargs.get("prune") is not None:
-            walks.append(list(globs))
-        return files(globs, **kwargs)
-
-    monkeypatch.setattr(kas_skill_scope, "_skill_files", recorded)
-    return walks
-
-
 @pytest.mark.parametrize("provider", _PROVIDERS)
 @pytest.mark.parametrize("vendored", _VENDORED)
 def test_a_mapped_skill_in_a_vendored_folder_a_wildcard_matches_holds_no_name(
@@ -1051,11 +1103,9 @@ def test_a_mapping_with_a_vendored_part_past_its_first_wildcard_is_not_read(
     spec["resources"].append(f"skill://{entry}")
     _agent("named", spec)
     reads = _name_reads(monkeypatch)
-    walked = _pruned_walks(monkeypatch)
 
     assert _global_glob(rig, "gh-stack") in (_scope(rig, "named", provider) or [])
     assert not [path for path in reads if root.resolve() in path.parents]
-    assert walked and not [globs for globs in walked if entry in globs]
 
 
 @pytest.mark.parametrize("provider", _PROVIDERS)
@@ -1080,16 +1130,16 @@ def test_a_mapping_whose_literal_prefix_ends_in_a_vendored_folder_keeps_its_name
 
 
 @pytest.mark.parametrize("provider", _PROVIDERS)
-@pytest.mark.parametrize("bound, added", [(3, False), (4, True)], ids=["past-bound", "at-bound"])
-def test_a_file_a_vendored_folder_prunes_counts_toward_the_file_bound(
+def test_a_vendored_copy_the_catalog_does_not_serve_counts_toward_no_bound(
     rig: _Rig,
     provider: str,
-    bound: int,
-    added: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """The file bound counts the entries the catalog serves for the scope. A copy below
+    a vendored folder, which the catalog's walk does not descend, holds no name and
+    counts toward no bound."""
     root = tmp_path / "vendored"
     for vendored in _VENDORED:
         _skill(
@@ -1102,18 +1152,13 @@ def test_a_file_a_vendored_folder_prunes_counts_toward_the_file_bound(
     spec = _spec(rig, allows=("gh-stack",))
     spec["resources"].append(f"skill://{root}/**/SKILL.md")
     _agent("named", spec)
-    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", bound)
+    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 2)
     reads = _name_reads(monkeypatch)
 
     with caplog.at_level(logging.WARNING, logger="kiro_crew"):
         only = _scope(rig, "named", provider)
-    assert (_global_glob(rig, "gh-stack") in (only or [])) is added
-    warned = [
-        logger
-        for logger, _text in _bound_warnings(caplog)
-        if logger == "kiro_crew.agent_sdk.named_skill_allows"
-    ]
-    assert bool(warned) is not added
+    assert _global_glob(rig, "gh-stack") in (only or [])
+    assert _bound_warnings(caplog) == []
     assert not [path for path in reads if root.resolve() in path.parents]
 
 
@@ -1231,18 +1276,9 @@ def test_a_scope_past_the_file_bound_adds_no_global_copy_of_a_mapped_skill(
     _agent("named", {**spec, "resources": [f"skill://{extras}", f"skill://{own}"]})
     shutil.rmtree(rig.kiro / "skills" / "alpha")
     monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 1)
-    listed: list[str] = []
-    real = kas_skill_scope._matches
-
-    def counted(pattern: str) -> Any:
-        for match, probe in real(pattern):
-            if match.startswith(str(rig.package)):
-                listed.append(match)
-            yield match, probe
-
-    monkeypatch.setattr(kas_skill_scope, "_matches", counted)
+    reads = _name_reads(monkeypatch)
     assert _scope(rig, "named", PROVIDER_LABEL_KAS) == [extras, own]
-    assert len(listed) == 2
+    assert reads == []
 
 
 def _bound_warnings(
@@ -1269,10 +1305,38 @@ def test_a_scope_past_the_file_bound_warns_that_it_adds_no_named_global_skill(
     assert _bound_warnings(caplog) == [
         (
             "kiro_crew.agent_sdk.named_skill_allows",
-            "Skill scope of agent 'named': more than 1 skill files matched, or a walk "
-            "listed more than 1 folders; no default-tree skill it allows by name is added",
+            "Skill scope of agent 'named': more than 1 skill files matched; no "
+            "default-tree skill it allows by name is added",
         )
     ]
+
+
+def test_a_scope_read_while_the_catalog_builds_adds_no_named_skill(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """While the catalog says the scope is still building, no named skill joins. A
+    warning names the agent."""
+    _agent("named", _spec(rig, allows=("gh-stack",)))
+    monkeypatch.setattr(SkillsLoader, "catalog_status", lambda self, project_dir=None: "building")
+    with caplog.at_level(logging.WARNING, logger="kiro_crew"):
+        assert _scope(rig, "named", PROVIDER_ACP) == [_mapped_glob(rig)]
+    assert _bound_warnings(caplog, "'named'") == [
+        (
+            "kiro_crew.agent_sdk.named_skill_allows",
+            "Skill scope of agent 'named': the skill catalog is still building; no "
+            "default-tree skill it allows by name is added",
+        )
+    ]
+
+
+def test_a_scope_read_after_the_catalog_loader_closes_builds_a_new_loader(rig: _Rig) -> None:
+    """After the process loader closes, a scope read builds a new loader. The named
+    skill then joins the scope. A closed loader starts no catalog build."""
+    _agent("named", _spec(rig, allows=("gh-stack",)))
+    closed = named_skill_allows._loader()
+    closed.close()
+    assert _scope(rig, "named", PROVIDER_ACP) == [_mapped_glob(rig), _global_glob(rig, "gh-stack")]
+    assert named_skill_allows._catalog_loader is not closed
 
 
 @pytest.mark.parametrize(
@@ -1388,13 +1452,13 @@ def test_a_default_tree_file_the_scope_already_matched_is_read_once(
     rig: _Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     reads: list[str] = []
-    real = kas_skill_scope._skill_name
+    real = kas_skill_scope._name_in
 
-    def counted(path: Path) -> str | None:
+    def counted(raw: bytes, path: Path) -> str | None:
         reads.append(path.parent.name)
-        return real(path)
+        return real(raw, path)
 
-    monkeypatch.setattr(kas_skill_scope, "_skill_name", counted)
+    monkeypatch.setattr(kas_skill_scope, "_name_in", counted)
     allow = {"capability": "skill", "effect": "allow", "match": ["not-installed"]}
     _agent(
         "inheriting",
@@ -1421,28 +1485,6 @@ def test_a_skill_file_two_globs_match_is_read_and_counted_once(
     assert complete is True
     assert sorted(reads) == ["alpha", "gh-stack"]
     assert sorted(name for name in names.values() if name) == ["alpha", "gh-stack"]
-
-
-def test_an_unordered_skill_file_walk_stops_listing_at_the_bound(
-    rig: _Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for i in range(5):
-        _skill(rig.package, f"extra-{i}", "An extra skill.", "Extra body.")
-    listed: list[str] = []
-    real = kas_skill_scope._matches
-
-    def counted(pattern: str) -> Any:
-        for match, probe in real(pattern):
-            listed.append(match)
-            yield match, probe
-
-    monkeypatch.setattr(kas_skill_scope, "_matches", counted)
-    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 2)
-    names, complete = kas_skill_scope._skill_files([_mapped_glob(rig)], ordered=False)
-    assert (complete, len(names), len(listed)) == (False, 2, 3)
-    listed.clear()
-    assert kas_skill_scope._skill_files([_mapped_glob(rig)])[1] is False
-    assert len(listed) == 6
 
 
 def test_a_skill_file_two_default_trees_share_is_counted_once(

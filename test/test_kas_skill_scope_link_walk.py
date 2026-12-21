@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import hooks, platform_compat, platform_compat_links
+from kiro_crew import hooks, platform_compat
 from kiro_crew.acp import kas_skill_scope
 from kiro_crew.testing.links import make_dir_link
 
@@ -330,7 +330,7 @@ def test_a_wildcard_last_part_asks_no_link_whether_it_leads_to_a_folder(
     assert checked == []
 
 
-@pytest.mark.parametrize("reader", ("ordered", "unordered", "matched_files", "skill_names"))
+@pytest.mark.parametrize("reader", (*_READERS, "skill_names"))
 def test_a_walk_past_the_folder_bound_stops_and_says_so(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -378,7 +378,7 @@ def test_a_walk_past_the_folder_bound_stops_and_says_so(
         elif reader == "skill_names":
             assert kas_skill_scope.skill_names(globs) == {"root", "kept"}
         else:
-            names, complete = kas_skill_scope._skill_files(globs, ordered=reader == "ordered")
+            names, complete = kas_skill_scope._skill_files(globs)
             assert complete is False
             assert names == {str(tree / "SKILL.md"): "root", str(later): "kept"}
     assert len(scans) == 2 + 50
@@ -559,13 +559,13 @@ def test_a_literal_part_that_names_nothing_gets_no_link_test(
     _windows_walk(monkeypatch)
     monkeypatch.setattr(kas_skill_scope, "_admitted", lambda path: path)
     tested: list[str] = []
-    real = platform_compat_links.is_link_or_junction
+    real = platform_compat.is_link_or_junction
 
     def is_link_or_junction(path: Any) -> bool:
         tested.append(os.fspath(path))
         return real(path)
 
-    monkeypatch.setattr(platform_compat_links, "is_link_or_junction", is_link_or_junction)
+    monkeypatch.setattr(platform_compat, "is_link_or_junction", is_link_or_junction)
     found = [match for match, _probe in kas_skill_scope._matches(f"{tree}/**/SKILL.md")]
     assert found == [str(kept)]
     assert tested == [str(kept)]

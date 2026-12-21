@@ -9381,55 +9381,43 @@ The named allows add nothing to the startup directory, which
 lists such a skill only when the agent inherits its tree. A skill the spec
 also denies or asks for is left out, and so is one whose skill name, or folder name
 in any case, the scope already holds, so a `$` token of a folder name keeps one
-match. A skill with a companion joins the scope with it or not at all. Both checks
-also apply to the companion, unless the scope already holds that same file. A skill
-or companion whose file resolves outside its tree, and outside the roots
+match. The scope holds what the catalog serves for the agent's entries
+(`skill_runtime.catalog._scoped_entries`), read through one loader per process: each
+row of a catalog root, such as Crew's own skills folder, a `skills.extra_paths` root
+or a trusted workspace's `.kiro/skills`, that an entry matches with `fnmatch`, and,
+for an entry whose literal prefix lies outside those roots, each file that the
+catalog's walk of the mapping lists below that prefix. A `*` in an entry also matches
+a path separator, and the walk does not descend a folder whose name starts with `.`,
+or a `node_modules`, `__pycache__` or `site-packages` folder
+(`skills_discovery._skippable_skill_dir`). An entry's folder name is the last segment
+of its key, which a `$` token matches. Its skill name is the frontmatter `name` as
+`kas_skill_scope._skill_name` reads it. The catalog's reader
+(`SkillsLoader._read_enumerated_skill_bytes`) reads a row of the trusted workspace's
+tree, confined to the workspace. A mapped file is read confined to the root the
+catalog admitted it under, through the descriptor-confined read that reader makes
+(`hooks.safe_read_file_bytes_nolink`). That read keeps the first
+`kas_skill_scope._FRONTMATTER_BYTES` of the file, the bytes KAS reads a name from. A
+skill with a companion joins the scope with it or not at all. Both checks also apply
+to the companion, unless the scope already holds that same file. A skill or
+companion whose file resolves outside its tree, and outside the roots
 `skills_discovery._trusted_skill_roots` trusts (the installed `kiro_crew` package
 and the data home's `apps` folder), is left out, as the catalog's walk of that tree
-leaves out such a link. A `skill://` entry inside the workspace's `.kiro/skills`
-folder is not read for the names the scope holds. Instead, each file of the trusted
-tree's confined walk, at any depth, that any entry matches holds its name, because
-the catalog serves it. An entry elsewhere in the workspace's `.kiro` folder makes
-the step add no named skill, and one warning names the agent, because the catalog
-walks such a mapping and the step does not. On Windows, which gives no canonical trust
-key, an entry counts as inside that folder only when it spells the folder as the
-session's project path does. The catalog's walk of a mapping does not descend a
-folder whose name starts with `.`, or a `node_modules`, `__pycache__` or
-`site-packages` folder (`skills_discovery._skippable_skill_dir`). An entry with such
-a part at or after its first wildcard, such as
-`skill://~/src/*/.kiro/skills/*/SKILL.md` or
-`skill://~/src/*/node_modules/SKILL.md`, is not read for those names either. A file
-that a wildcard matches through such a folder below the entry's literal prefix holds
-no name, because the catalog does not serve it. The file still counts toward
-`kas_skill_scope._MAX_SKILL_FILES`, the most skill files one read covers. An entry whose literal
-prefix itself ends inside such a folder, such as
-`skill://~/src/node_modules/*/SKILL.md`, still holds the names of its files. An
-entry with a wildcard also holds the names of the `SKILL.md` files below its literal
-prefix that `fnmatch` matches against it, because a `*` there also matches a path
-separator and the catalog's walk of the mapping serves such a file. The catalog also
-matches an entry against the rows of its other roots, such as Crew's own skills
-folder, a `skills.extra_paths` root or an app's skills. When such a root lies inside
-a folder that `_skippable_skill_dir` names below an entry's literal prefix, its
-skills hold no name, and a named skill of the same folder name can join beside
-them. An entry that
-reaches the `.kiro` folder by another path, such as through a link outside it, is
-read. An entry whose literal prefix the path fence refuses, such as a UNC folder on
-Windows outside the temp folder, the data home and the kiro agents folder, is not
-read for those names, and the catalog serves no file of such an entry. The trusted workspace's `.kiro/skills` is listed by the catalog's confined
-walk (`skills_discovery._iter_skill_files` with `confine_to`), which leaves out every
-linked folder and file. Only that tree's `<folder>/SKILL.md` files count, as KAS
-reads the tree. In either tree, a skill is left out unless the read of each companion
-returns its name, or `os.lstat` reports no entry at the companion's path and the
+leaves out such a link. The trusted workspace's skills are the catalog's rows of its
+`.kiro/skills`, which the confined walk (`skills_discovery._iter_skill_files` with
+`confine_to`) lists without any linked folder or file. Only that tree's
+`<folder>/SKILL.md` rows count, as KAS reads the tree, and each of their names is read
+through the catalog's reader. In either tree, a skill is left out unless each
+companion has a name, or `os.lstat` reports no entry at the companion's path and the
 companion's folder is not a link. A broken link and a companion file or folder that
 the process may not read therefore keep the skill out. In the workspace tree these
-rules leave out every skill whose
-companion folder or file is a link, because the confined walk lists neither. When
-the scope matches more skill files than one
-read covers (`kas_skill_scope._MAX_SKILL_FILES`), the names it holds are unknown,
-and no named skill is added. The same holds when the walk below an entry's literal
-prefix lists more folders than that. When `~/.kiro/skills` or the workspace's tree holds
-more skill files than one read covers, a skill past that bound is not added, and
-one warning names the agent. An
+rules leave out every skill whose companion folder or file is a link, because the
+confined walk lists neither. While the catalog says the scope is still building
+(`catalog_status`), or when it serves more entries for the scope than one read covers
+(`kas_skill_scope._MAX_SKILL_FILES`), no named skill is added and no entry's name is
+read. One warning names the agent. When `~/.kiro/skills` or the workspace's tree holds
+more skills than one read covers, the step keeps only the first of them, a skill past
+that bound is not added, and one warning names the agent. The rows the step's loader
+serves can be as old as its cache (`skills_discovery._ITER_CACHE_TTL_SECS`). An
 unsigned caller searches the global installed catalog, without borrowing a session.
 Search combines metadata and body term matches: query coverage first, then inverse
 term frequency, metadata coverage, usage and stable full key. This prevents common

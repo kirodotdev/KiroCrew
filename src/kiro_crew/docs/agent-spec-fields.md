@@ -1131,38 +1131,30 @@ of the replica's. The named allows add nothing to the skill directory,
 which lists such a skill only when the agent inherits its tree. A skill the spec
 also denies or asks for is left out. A skill whose name, or whose folder name
 in any case, the agent's scope already holds is left out too, so a mapped copy keeps
-its key and a `$` token of its folder name still loads it. For this check the scope
-holds each skill that an entry's wildcard matches across folders, as Crew's skill
-catalog reads the entry. A `skill://` entry inside a trusted workspace's
-`.kiro/skills` holds the names of the skills it maps, at any depth. An entry
-elsewhere in the workspace's `.kiro` folder stops every named skill from joining,
-and a warning names the agent. An entry is inside that folder when it spells the
-folder as the session's project path does or by its real path. On Windows only the
-first spelling counts, because Kiro Crew resolves no project path there. The skills
-of an entry with a part at or after its first wildcard that starts with `.` or is
-`node_modules`, `__pycache__` or `site-packages` hold no name. A file that
-a wildcard matches through such a folder holds no name either, unless the folder is
-part of the entry's path before its first wildcard, because Crew's skill catalog
-does not serve such a file. The check misses the skills of another catalog root,
-such as Crew's own skills folder or a `skills.extra_paths` root, that lies inside
-such a folder below an entry's path before its first wildcard. A skill with a
-companion (`living-ui` with `living-ui-blocks`) joins the scope with it or not at
-all. Both checks also apply to the companion, unless the agent's scope already
-holds that same file. A skill whose folder, or whose companion's folder, links to a
-folder outside its tree is left out, unless the link resolves inside Kiro Crew's
-installed package or the data home's `apps` folder, as Crew's skill catalog treats
-such a link when it walks a skills folder. A skill whose companion's folder or
-`SKILL.md` file is a link that leads to no skill file, such as a broken link, is
-left out too, and so is a skill whose companion file or folder Kiro Crew lacks
-permission to read. In a trusted workspace's `.kiro/skills`,
-a linked folder or file is left out wherever it points, as Crew's skill catalog
-leaves it out of a project's tree, and only the tree's top-level skills count. When
-the agent's scope matches more skill files than one read covers
-(`kas_skill_scope._MAX_SKILL_FILES`), the names it holds are unknown, so the agent
-takes no named skill. The same holds when the walk below an entry's path before its
-first wildcard lists more folders than that. When `~/.kiro/skills` or the workspace's tree holds more
-skill files than one read covers, a skill past that bound is not added, and a
-warning names the agent. Only a custom
+its key and a `$` token of its folder name still loads it. The scope holds the skills
+that Crew's skill catalog serves for the agent's `skill://` entries. These come from
+every root of the catalog, such as Crew's own skills folder, a `skills.extra_paths`
+root or a trusted workspace's `.kiro/skills`, and from the folders below an entry's
+path before its first wildcard. An entry's wildcard matches across folders there,
+and the catalog does not look inside a folder whose name starts with `.` or is
+`node_modules`, `__pycache__` or `site-packages`. A skill with a companion
+(`living-ui` with `living-ui-blocks`) joins the scope with it or not at all. Both
+checks also apply to the companion, unless the agent's scope already holds that same
+file. A skill whose folder, or whose companion's folder, links to a folder outside its
+tree is left out, unless the link resolves inside Kiro Crew's installed package or
+the data home's `apps` folder, as Crew's skill catalog treats such a link when it
+walks a skills folder. A skill whose companion's folder or `SKILL.md` file is a link
+that leads to no skill file, such as a broken link, is left out too, and so is a skill
+whose companion file or folder Kiro Crew lacks permission to read. In a trusted
+workspace's `.kiro/skills`, a linked folder or file is left out wherever it points, as
+Crew's skill catalog leaves it out of a project's tree, and only the tree's top-level
+skills count. Kiro Crew reads each of their names only inside the workspace, as the
+catalog reads a project's skills. While the catalog is still listing the skills for
+the first time, or when the agent's scope holds more skill files than one read covers
+(`kas_skill_scope._MAX_SKILL_FILES`), the agent takes no named skill, and a warning
+names the agent. When `~/.kiro/skills` or the workspace's tree holds more skills than
+one read covers, a skill past that bound is not added, and a warning names the agent.
+Only a custom
 agent, as `default_crew_servers.is_custom_agent` decides, takes them. Crew's own
 agents, a Bot's conductor and worker, an app's agent, an agent with saved or pending
 capability choices and one whose capability state Kiro Crew cannot read take none.
