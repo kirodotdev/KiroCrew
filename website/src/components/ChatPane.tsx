@@ -34,7 +34,8 @@ import { preparingCaption as preparingCaptionFor } from './chat/preparingCaption
 import CrewmateLiveActivity from './chat/CrewmateLiveActivity'
 import { currentThinking, thoughtLine } from './chat/liveThought'
 import PreparingReplyBubble from './chat/PreparingReplyBubble'
-import { useUnreadLanding } from './chat/useUnreadLanding'
+import { deliveredByOthers, useUnreadLanding } from './chat/useUnreadLanding'
+import { useSenderTest } from '../pages/chat/shared-crew/MessageByline'
 import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
 import { useChatSetting } from '../hooks/useChatSetting'
 import { useRedactionHostsReload } from './chat/useRedactionHostsReload'
@@ -463,6 +464,7 @@ export default function ChatPane({
     load: pagesActiveSlot ? loadOlder : pagesPane ? loadOlderPane : null,
   }), [pagesActiveSlot, activeHasMore, warmHasMore, loadingOlder, paneLoadingOlder, loadOlder, pagesPane, loadOlderPane])
   const showSectionMarkers = useChatSetting('showSectionMarkers')
+  const sender = useSenderTest()
   const { unreadRun, unreadCount } = useUnreadLanding({
     enabled: !!crewmate,
     slotKey,
@@ -481,6 +483,10 @@ export default function ChatPane({
     mountIndex: mountRowIndex,
     restoreOwned: transcriptRestoreOwned,
     undrawn: showSectionMarkers ? undefined : isSectionMarkerRow,
+    // App and cross-session deliveries never count as the reader's typing.
+    // For other user rows, wait on the bubble's sender rule if it changes the run.
+    ownRow: (m) => !deliveredByOthers(m) && sender(m.meta) === 'own',
+    ownHeld: (m) => !deliveredByOthers(m) && sender(m.meta) === 'held',
   })
   // What the crewmate is doing right now, for the status line above the
   // working indicator: read through the SAME seam the DM header's identity
