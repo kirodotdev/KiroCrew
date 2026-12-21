@@ -22,13 +22,11 @@ INHERITED = os.pathsep.join([*LINUX, *WINDOWS])
 
 
 @pytest.fixture
-def searched(monkeypatch, tmp_path):
+def searched(monkeypatch):
     """The PATH each ``find_node_tool`` call hands ``shutil.which``, on a WSL host."""
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    for name in ("MISE_DATA_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "NVM_DIR"):
-        monkeypatch.delenv(name, raising=False)
+    # The managed Node dirs come from the host (nvm, mise, KIROCREW_NODE_BIN_DIR);
+    # none of them, so the searched PATH is the inherited part alone.
+    monkeypatch.setattr(env, "node_bin_dirs", lambda: ())
     monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
     monkeypatch.setenv("PATH", INHERITED)
     paths: list[str] = []
@@ -38,13 +36,7 @@ def searched(monkeypatch, tmp_path):
         return None
 
     monkeypatch.setattr(env.shutil, "which", which)
-    env.node_bin_dirs.cache_clear()
-    env._node_all_bin_dirs.cache_clear()
-    try:
-        yield paths
-    finally:
-        env.node_bin_dirs.cache_clear()
-        env._node_all_bin_dirs.cache_clear()
+    return paths
 
 
 def test_wsl_default_search_drops_the_windows_drive_folders(searched):
