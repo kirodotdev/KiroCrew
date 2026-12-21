@@ -508,7 +508,6 @@ export function MembersPageRosterColumn({
   } = rosterView
   const {
     patrol, automationOf, signalsOf, sortedMembers, filterCounts, narrowed, filteredOut, allHidden,
-    hiddenCount, hiddenNames,
   } = rosterSignals
   const { reduceMotion } = profileFlight
   const { openMember, pickFromRosterDrawer } = navigation
@@ -1090,26 +1089,6 @@ export function MembersPageRosterColumn({
                   </Fragment>
                 )
               })}
-              {/* The crewmates the listing rule hides, counted at the list's end
-                  (#21852): the count above covers the listed rows only, so
-                  without this a crew of three read as "2 crewmates". */}
-              {rowsReady && hiddenCount > 0 && (
-                <li className="px-4 py-3 text-xs text-muted" data-testid="member-hidden-hint">
-                  {hiddenCount <= hiddenNames.length
-                    ? t('pages.membersPage.hidden_named_hint', {
-                        count: hiddenNames.length,
-                        names: fmtList(hiddenNames),
-                      })
-                    : t('pages.membersPage.hidden_more_hint', {
-                        // "N more bots" is the list's last item, so each language
-                        // places its one conjunction and its own separator.
-                        names: fmtList([
-                          ...hiddenNames,
-                          t('pages.membersPage.hidden_more_count', { count: hiddenCount - hiddenNames.length }),
-                        ]),
-                      })}
-                </li>
-              )}
               {/* The bots on the user's other crews, in a section of their own
                   below the local list; nothing when there is no other crew. It
                   waits for the local rows, and a star, origin or status filter
