@@ -653,6 +653,67 @@ def test_main_copy_ids_map_back_to_the_original_file() -> None:
     assert g.original_id(f"{copy}::TestA::test_b[1]") == "test/metrics/test_x.py::TestA::test_b[1]"
 
 
+def _small_checkout(root: Path) -> Path:
+    """A checkout with a committed test file edited since, a staged file, an untracked
+    file and an ignored one."""
+    (root / "test").mkdir(parents=True)
+    _git(root, "init", "-q")
+    (root / ".gitignore").write_text("*.log\n")
+    (root / "test" / "test_a.py").write_text("A = 1\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    (root / "test" / "test_a.py").write_text("A = 2\n")
+    (root / "staged.txt").write_text("staged\n")
+    _git(root, "add", "staged.txt")
+    (root / "new.txt").write_text("new\n")
+    (root / "ignored.log").write_text("ignored\n")
+    return root
+
+
+def test_guard3s_private_tree_holds_the_working_tree_and_writes_nothing_back(
+    tmp_path: Path,
+) -> None:
+    """Main's copies are written into a private checkout: it holds the working tree as it
+    stands (an uncommitted edit, a staged and an untracked file, no ignored one), with the
+    same status, and a file written there never reaches the checkout. Nothing is left."""
+    repo = _small_checkout(tmp_path / "repo")
+    with g._g3.private_tree(repo) as tree:
+        assert (tree / "test" / "test_a.py").read_text() == "A = 2\n"
+        assert (tree / "staged.txt").is_file() and (tree / "new.txt").is_file()
+        assert not (tree / "ignored.log").exists()
+        assert _git(tree, "status", "--porcelain") == _git(repo, "status", "--porcelain")
+        (tree / "test" / "test_a__on_main.py").write_text("B = 1\n")
+        assert not (repo / "test" / "test_a__on_main.py").exists()
+    assert not tree.exists()
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert (repo / "test" / "test_a.py").read_text() == "A = 2\n"
+
+
+def test_guard3_runs_mains_copies_outside_the_checkout(tmp_path: Path, monkeypatch) -> None:
+    """While main's copy runs, the checkout holds no copy for another run in it to read
+    (a scan of ``test/`` there went red on one)."""
+    repo = _small_checkout(tmp_path / "repo")
+    in_checkout = repo / "test" / g.main_copy_name("test/test_a.py").split("/")[-1]
+    mains = textwrap.dedent(f"""
+        from pathlib import Path
+
+
+        def test_the_copy_runs_outside_the_checkout():
+            assert not Path({str(in_checkout)!r}).exists()
+            assert Path(__file__).resolve().parents[1] != Path({str(repo)!r}).resolve()
+        """)
+
+    def extract(rev: str, dest: Path, paths: list[str]) -> None:
+        for rel in paths:
+            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+            (dest / rel).write_text(mains)
+
+    monkeypatch.setattr(g, "REPO", repo)
+    monkeypatch.setattr(g, "extract_base", extract)
+    assert g.run_main_tests(["test/test_a.py"], "HEAD", "0", []) == ({}, 0)
+    assert not in_checkout.exists()
+
+
 def test_failed_ids_reads_junit_with_classes_and_dirs(tmp_path: Path) -> None:
     (tmp_path / "test" / "metrics").mkdir(parents=True)
     (tmp_path / "test" / "metrics" / "test_x__on_main.py").write_text("")

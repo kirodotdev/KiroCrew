@@ -201,7 +201,8 @@ src/kiro_crew/crew_image/runtime/vendor/*.whl
 /.kiro/settings/.kirocrew-cli-settings.lock
 
 # Guard 3 (`scripts/rf_switch_guards.py main-tests`) writes main's copy of each test
-# file beside it as `<name>__on_main.py` for one run and removes it after. A scan of
-# the checkout (`git ls-files --others --exclude-standard`, source_corpus.repo_files)
-# must not read a copy as a file the tree holds.
+# file beside it as `<name>__on_main.py` in a private checkout of the tree
+# (`rf_switch_guards_g3.private_tree`) for one run. A scan of that checkout run by a
+# copy (`git ls-files --others --exclude-standard`, source_corpus.repo_files) must not
+# read a copy as a file the tree holds.
 *__on_main.py

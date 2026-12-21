@@ -682,43 +682,38 @@ judge_main_tests, main_tests_red = _g3.judge_main_tests, _g3.main_tests_red
 def run_main_tests(
     files: Sequence[str], rev: str, workers: str, extra: Sequence[str]
 ) -> tuple[dict[str, str], int]:
-    """Write main's copy (at *rev*) beside each file, run only the copies switch off,
-    remove them.
+    """Write main's copy (at *rev*) beside each file in a private checkout of this one,
+    run only the copies switch off there, and remove the checkout.
 
-    Main's copy sits next to the head's file under a new name, so the head's
-    conftest and helpers apply and no file a lane edits is overwritten."""
-    created: list[Path] = []
-    with tempfile.TemporaryDirectory(prefix="rf-guard3-") as tmp:
+    Main's copy sits next to the head's file under a new name, so the head's conftest
+    and helpers apply and no file a lane edits is overwritten. The checkout is
+    :func:`rf_switch_guards_g3.private_tree`, so no other run in this one reads a copy."""
+    with tempfile.TemporaryDirectory(prefix="rf-guard3-") as tmp, _g3.private_tree(REPO) as tree:
         base = Path(tmp)
         extract_base(rev, base, list(files))
-        try:
-            for rel in files:
-                dest = REPO / main_copy_name(rel)
-                if dest.exists():
-                    raise RuntimeError(f"{dest} exists: remove it first")
-                shutil.copyfile(base / rel, dest)
-                created.append(dest)
-            junit = base / "junit.xml"
-            env = {k: v for k, v in os.environ.items() if k != ENV_LITERAL}
-            cmd = [
-                sys.executable,
-                "-m",
-                "pytest",
-                *[main_copy_name(f) for f in files],
-                "-p",
-                "no:cacheprovider",
-                "-q",
-                f"--junitxml={junit}",
-                "-o",
-                "junit_family=xunit1",
-            ]
-            if workers != "0":
-                cmd += ["-n", workers, "--dist", "loadgroup", "--max-worker-restart=2"]
-            proc = subprocess.run([*cmd, *extra], cwd=str(REPO), env=env, check=False, timeout=7200)
-            return (_g3.failure_messages(junit) if junit.is_file() else {}), proc.returncode
-        finally:
-            for dest in created:
-                dest.unlink(missing_ok=True)
+        for rel in files:
+            dest = tree / main_copy_name(rel)
+            if dest.exists():
+                raise RuntimeError(f"{dest} exists: remove it first")
+            shutil.copyfile(base / rel, dest)
+        junit = base / "junit.xml"
+        env = {k: v for k, v in os.environ.items() if k != ENV_LITERAL}
+        cmd = [
+            sys.executable,
+            "-m",
+            "pytest",
+            *[main_copy_name(f) for f in files],
+            "-p",
+            "no:cacheprovider",
+            "-q",
+            f"--junitxml={junit}",
+            "-o",
+            "junit_family=xunit1",
+        ]
+        if workers != "0":
+            cmd += ["-n", workers, "--dist", "loadgroup", "--max-worker-restart=2"]
+        proc = subprocess.run([*cmd, *extra], cwd=str(tree), env=env, check=False, timeout=7200)
+        return (_g3.failure_messages(junit, tree) if junit.is_file() else {}), proc.returncode
 
 
 # ── Guard 4: the off projection (rf_switch_guards_g4.py) ─────────────────────────

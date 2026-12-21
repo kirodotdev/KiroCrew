@@ -7,11 +7,14 @@ here, so callers keep using ``rf_switch_guards.<name>``.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
-from typing import Sequence
+from typing import Iterator, Sequence
 
 import defusedxml.ElementTree as ET
 
@@ -74,6 +77,83 @@ def runnable_main_tests(files: Sequence[str], base: str) -> tuple[list[str], lis
         else:
             keep.append(p.as_posix())
     return keep, skipped
+
+
+#: Ignored entries of the checkout a test run reads (the built dashboard, the package's
+#: metadata). The private tree links them; never the caches or the virtualenv.
+LINKED_IGNORED = ("src/kiro_crew/static/dist", "src/kirocrew.egg-info")
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        env=_git_env(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=300,
+    ).stdout
+
+
+def _place(src: Path, dest: Path) -> None:
+    """*dest* as *src*: a symlink as a symlink, a file as a hard link (a copy across
+    filesystems)."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_symlink():
+        os.symlink(os.readlink(src), dest)
+        return
+    try:
+        os.link(src, dest)
+    except OSError:
+        shutil.copy2(src, dest)
+
+
+@contextlib.contextmanager
+def private_tree(repo: Path = REPO) -> Iterator[Path]:
+    """A private checkout of *repo*'s working tree, removed on exit.
+
+    Main's copy of a test file runs beside the head's file, so the head's conftest and
+    helpers apply. Written into *repo* itself, the copy is read by every other run there
+    while it exists (a scan of ``test/``, a second suite). So it is written here: a
+    detached git worktree at *repo*'s HEAD, with *repo*'s index, holding the tracked and
+    untracked files of *repo* as they stand, and :data:`LINKED_IGNORED` linked. Each file
+    is a hard link where one filesystem holds both, else a copy, so the tree sits in the
+    temp dir or, on another filesystem, beside *repo*. Main's copy is a new file of the
+    tree: no file of *repo* is written."""
+    parent = Path(tempfile.gettempdir())
+    if os.stat(parent).st_dev != os.stat(repo).st_dev:
+        parent = repo.parent
+    holder = Path(tempfile.mkdtemp(prefix="rf-guard3-tree-", dir=parent))
+    tree = holder / "tree"
+    try:
+        _git(repo, "worktree", "add", "--detach", "--no-checkout", str(tree), "HEAD")
+        index, own = (
+            Path(_git(root, "rev-parse", "--path-format=absolute", "--git-path", "index").strip())
+            for root in (repo, tree)
+        )
+        if index.is_file():  # what is staged in *repo* is staged here
+            shutil.copyfile(index, own)
+        listed = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+        for rel in dict.fromkeys(r for r in listed.split("\0") if r):
+            src = repo / rel
+            if src.is_symlink() or src.is_file():
+                _place(src, tree / rel)
+        for rel in LINKED_IGNORED:
+            if (repo / rel).exists() and not (tree / rel).exists():
+                (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(repo / rel, tree / rel)
+        yield tree
+    finally:
+        for args in (("worktree", "remove", "--force", str(tree)), ("worktree", "prune")):
+            subprocess.run(
+                ["git", "-C", str(repo), *args],
+                env=_git_env(),
+                capture_output=True,
+                check=False,
+                timeout=300,
+            )
+        shutil.rmtree(holder, ignore_errors=True)
 
 
 def main_copy_name(rel: str) -> str:
