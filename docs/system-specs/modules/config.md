@@ -3867,6 +3867,28 @@ channel allow-list — reads `change.new.degraded_sections` and keeps its previo
 authorization state; a plain one (a timeout, a log level) adopts the default,
 which is the correct answer for it.
 
+A regular config file that cannot be READ (another program holds it open without
+sharing, no descriptor is free), or a name with no file whose open fails for such
+a reason rather than "not found", is not torn: the probe (`_document_tear`) reads
+through the loader's Windows sharing-violation retry and lists a file still
+unreadable after it with the unknown ones; a name that is not a regular file (a
+FIFO, a device), or that stat cannot resolve, is still torn. A load that fell back
+on a file (it could not read it, or the bytes it read do not parse) in a tick whose
+probe finds no tear (the probe could not read the file either, or the file changed
+between the two reads) is held like a tear above, with the `.env` diff and the
+stale retry run as for one, but no fingerprint is kept for it and no tear is
+reported for that file. The next tick reads the files again, so an edit saved
+during the hold is applied once the file can be read, and the defaults that load
+answered are not adopted over the snapshot in force. Meanwhile
+`last_error` says so, with one watcher WARNING per hold (the loader logs each read
+it cannot make), and a tick that reads nothing new keeps the snapshot object as it
+is. A file still unreadable and unchanged after 15 such ticks in a row (about 30 s: a lasting
+cause such as a permission, not a hold) settles: the tick is held the same way, the
+tear reporter is told "<path> could not be read.", and the fingerprint is kept, so
+the file is read again only once its stat changes (an edit, or a permission fix on
+POSIX), with 15 ticks again for that change. A tear the probe finds in the same
+tick takes the tear path above.
+
 A fail-closed refusal is **deferred, never dropped**: the applier raises
 `ConfigDeferred(paths)` and the watcher records those paths in the same stale
 table an applier exception lands in (logged once at WARNING, then at DEBUG while
