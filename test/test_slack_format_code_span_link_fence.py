@@ -102,22 +102,20 @@ def test_an_indented_tilde_line_inside_a_top_level_tilde_fence_does_not_close_it
 def test_many_list_nested_fences_are_read_in_one_pass(monkeypatch):
     from kiro_crew.slack import format as slack_format
 
-    seen = []
+    read = []
     real = slack_format.iter_fence_lines
 
     def counting(text):
-        for item in real(text):
-            seen.append(1)
-            yield item
+        read.append(len(text))
+        return real(text)
 
     monkeypatch.setattr(slack_format, "iter_fence_lines", counting)
     if cached := getattr(slack_format, "_read_fences", None):
         cached.cache_clear()
     text = "".join(f"- step {i}\n    ```sh\n    echo **{i}**\n    ```\n" for i in range(200))
     out = to_slack_mrkdwn(text)
-    rows = text.count("\n") + 1
     assert "    echo **199**" in out
-    assert len(seen) < 8 * rows
+    assert sum(read) < 6 * len(text)
 
 
 def test_a_link_label_holding_a_code_span_with_a_gt_stays_as_typed():

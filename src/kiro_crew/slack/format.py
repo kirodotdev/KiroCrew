@@ -1015,32 +1015,36 @@ def _dedent_nested_fences(source: str) -> str:
     A fence opened at column 0 to three spaces keeps its indented lines as body.
     """
     lines = source.split("\n")
+    candidates = [
+        i
+        for i, row in enumerate(lines)
+        if len(row.expandtabs(4)) - len(row.expandtabs(4).lstrip()) >= 4
+        and row.lstrip().startswith(("```", "~~~"))
+    ]
     pos = 0
-    while pos < len(lines):
-        # The reader is lazy: it is read only up to the next nested opener, then
-        # restarted after that fence's closer, so the whole text is read about once.
-        found = None
-        for offset, (_line, role) in enumerate(iter_fence_lines("\n".join(lines[pos:]))):
-            row = lines[pos + offset]
-            if (
-                role == FENCE_OUTSIDE
-                and len(row.expandtabs(4)) - len(row.expandtabs(4).lstrip()) >= 4
-                and row.lstrip().startswith(("```", "~~~"))
-                and next(iter_fence_lines(row.lstrip()), ("", ""))[1] == FENCE_OPEN
-            ):
-                found = pos + offset
-                break
-        if found is None:
-            break
-        lines[found] = lines[found].lstrip()
-        run = re.match(r"`{3,}|~{3,}", lines[found])
+    for at in candidates:
+        if at < pos:
+            continue
+        # Only the rows from the last settled point up to this candidate are read, so
+        # the reader sees each row about once. A fence still open keeps its rows in play.
+        found = [role for _line, role in iter_fence_lines("\n".join(lines[pos : at + 1]))]
+        found += [FENCE_OUTSIDE] * (at + 1 - pos - len(found))
+        opener = next(iter_fence_lines(lines[at].lstrip()), ("", ""))[1] == FENCE_OPEN
+        if found[-1] != FENCE_OUTSIDE or not opener:
+            settled = max(
+                (k for k, r in enumerate(found) if r in (FENCE_OUTSIDE, "close")), default=-1
+            )
+            pos += settled + 1
+            continue
+        lines[at] = lines[at].lstrip()
+        run = re.match(r"`{3,}|~{3,}", lines[at])
         closer = (
             re.compile(rf"\s*{re.escape(run.group(0)[0])}{{{len(run.group(0))},}}\s*")
             if run
             else None
         )
         pos = len(lines)
-        for j in range(found + 1, len(lines)):
+        for j in range(at + 1, len(lines)):
             if closer and closer.fullmatch(lines[j]):
                 lines[j] = lines[j].lstrip()
                 pos = j + 1
