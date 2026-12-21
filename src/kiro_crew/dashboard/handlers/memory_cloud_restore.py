@@ -1,4 +1,4 @@
-"""Load memory from another Crew instance, once, from the first-run page.
+"""Discover launch sources and stage an owner-authorized local memory restore.
 
 Two routes, both the machine owner's own browser session and nobody else's:
 
@@ -140,7 +140,7 @@ async def owner_browser_refusal(request: web.Request, operation: str) -> web.Res
         await _audit(request, operation, "denied", "app_token")
         return app_token_refusal(
             "load memory from another Crew instance",
-            "The owner does this from the first-run page of their own dashboard.",
+            "Use the machine owner’s own dashboard session.",
         )
     if relayed_by_pane(request):
         await _audit(request, operation, "denied", "relayed_pane")
@@ -211,6 +211,9 @@ async def api_memory_cloud_restore_instances(request: web.Request) -> web.Respon
     or the registration is in flight, so the page asks again by itself; ``"ask"`` when
     the owner can change it; ``""`` when there is nothing to retry.
 
+    With ``?for_launch=1`` the destination is a new Crew. The list includes the
+    parent if registered. No local restore status or terminal action is offered.
+
     ``reason`` is the list's own and nothing else. With ``status: "activation_failed"``
     the code the activation refused with is ``activation_reason``, a field of its own,
     so the page can still say why there is nothing to pick.
@@ -218,9 +221,16 @@ async def api_memory_cloud_restore_instances(request: web.Request) -> web.Respon
     refusal = await owner_browser_refusal(request, OPERATION_LIST)
     if refusal is not None:
         return refusal
-    loaded, interrupted, status = await asyncio.to_thread(_recorded)
+    # A launch only discovers account sources. Never inspect the parent as a destination.
+    for_launch = request.query.get("for_launch") == "1"
+    loaded, interrupted, status = (
+        (None, "", {}) if for_launch else await asyncio.to_thread(_recorded)
+    )
     try:
-        instances, reason = await restore_live.sources(_boot_migrating(request))
+        if for_launch:
+            instances, reason = await restore_live.launch_sources()
+        else:
+            instances, reason = await restore_live.sources(_boot_migrating(request))
     except cloud.CloudError as exc:
         instances, reason = [], _CLOUD.get(exc.kind, _CLOUD_OTHER)[1]
     except Exception as exc:  # noqa: BLE001 - the type only: a message can carry a URL
@@ -231,8 +241,8 @@ async def api_memory_cloud_restore_instances(request: web.Request) -> web.Respon
             "instances": instances,
             "reason": reason,
             "retry": restore_live.retry_of(reason),
-            "can_restore": control.host_can_restore(),
-            "terminal_restore": restore_live.terminal_restore_offered(reason),
+            "can_restore": not for_launch and control.host_can_restore(),
+            "terminal_restore": not for_launch and restore_live.terminal_restore_offered(reason),
             "loaded": loaded,
             "interrupted": interrupted,
             **status,

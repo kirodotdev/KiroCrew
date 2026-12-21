@@ -96,7 +96,7 @@ import { settingsNavDotLabel } from './nav/settingsNavDot'
 import { useConfigPendingCount } from '../pages/settings/configPendingQuery'
 import { resolveSlotOverlays, type SlotOwners } from '../apps/overlaySlots'
 import { isChatRoute, useRouteActiveModel } from './nav/routeActive'
-import { appPathname, isRelayedPane } from '../lib/basePath'
+import { appPathname } from '../lib/basePath'
 import { isDesktopAgentWindowPath, isFramedWindowPath } from '../lib/framedWindow'
 import { useAppNavHidden } from '../lib/appNavHidden'
 import { BUILTIN_SURFACE_NAV } from '../surfaces/surfaceData'
@@ -583,8 +583,6 @@ export function useAppShell() {
   const firstRun = useFirstRunChapters({
     onboarded, importOnboarded,
     themeBootReady: hostFlagsReady && ownerCheck.owner,
-    // A capability-relayed pane forwards its manager's session, not its viewer's.
-    restoreOwnerConfirmed: ownerCheck.owner && !ownerCheck.error && !authRequired && !isRelayedPane(),
     hostStateUnread: (themeBootReady && !themeBootRead && !onboarded) || !ownerCheck.owner,
     ownerCheckFailed: ownerCheck.failed && !signInSaysOwnerCheck
       && hostFlagsReady && (!importOnboarded || !onboarded),

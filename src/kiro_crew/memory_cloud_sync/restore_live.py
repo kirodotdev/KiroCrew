@@ -36,6 +36,7 @@ from kiro_crew.memory_cloud_sync import instance as sync_instance
 from kiro_crew.memory_cloud_sync import kinds, records, restore_layout, restore_record, service
 from kiro_crew.memory_cloud_sync.restore import _directory, _flush_home
 from kiro_crew.memory_cloud_sync.restore_record import STATE_LOADED
+from kiro_crew.memory_cloud_sync.restore_remote import RestoreRemote, safe_label
 from kiro_crew.memory_cloud_sync.restore_snapshot import materialize
 from kiro_crew.memory_cloud_sync.restore_stores import SnapshotRows, member_anchors
 from kiro_crew.platform_compat_files import rename_noreplace
@@ -234,6 +235,18 @@ def _control_code(refused: str) -> str:
     return UNAVAILABLE if refused == control.UNREADABLE else refused
 
 
+def _account_refusal(audit_tool: str) -> str:
+    from kiro_crew import workload_identity
+
+    if service._shared_crew():
+        return SHARED_CREW
+    if workload_identity.active():
+        return NOT_SIGNED_IN
+    # Before the sign-in is read or anything is listed: a Crew whose owner or
+    # administrator turned account memory sync off asks the Kiro service nothing.
+    return _controls(audit_tool)
+
+
 def availability(migrating: bool | None, *, audit_tool: str = "") -> str:
     """Why this home cannot take a load now, or ``""``. Local reads only; blocking.
 
@@ -241,20 +254,13 @@ def availability(migrating: bool | None, *, audit_tool: str = "") -> str:
     has not started. *audit_tool* names a caller that acts on the answer, so a refusal
     by the security policy is written to the security event log.
     """
-    from kiro_crew import workload_identity
     from kiro_crew.memory_startup import MemoryStartupUnavailable, require_memory_ready
 
     if not control.host_can_restore():
         return UNSUPPORTED
-    if service._shared_crew():
-        return SHARED_CREW
-    if workload_identity.active():
-        return NOT_SIGNED_IN
-    # Before the sign-in is read or anything is listed: a Crew whose owner or
-    # administrator turned account memory sync off asks the Kiro service nothing.
-    refused = _controls(audit_tool)
-    if refused:
-        return refused
+    reason = _account_refusal(audit_tool)
+    if reason:
+        return reason
     if migrating is not False:
         return MIGRATION_RUNNING
     try:
@@ -331,7 +337,7 @@ def _as_owner(
         raise LoadRefused(UNAVAILABLE) from None
 
 
-async def _pinned_login(audit_tool: str = "") -> tuple[str, Any]:
+async def _pinned_login(audit_tool: str = "") -> tuple[str, RestoreRemote]:
     """One captured credential, and the sign-in generation it belongs to.
 
     Each request the credential then sends asks this Crew's own controls again
@@ -356,8 +362,6 @@ async def sources(migrating: bool | None) -> tuple[list[dict[str, Any]], str]:
     Each entry is ``{id, name, synced_at}``; ``name`` is ``""`` for a label that is not
     safe to show. Raises :class:`.cloud.CloudError` when the catalog cannot be read.
     """
-    from kiro_crew.memory_cloud_sync.restore_remote import safe_label
-
     reason = await asyncio.to_thread(availability, migrating)
     if reason:
         return [], reason
@@ -374,13 +378,59 @@ async def sources(migrating: bool | None) -> tuple[list[dict[str, Any]], str]:
     except cloud.SyncRefused as refused:
         # Turned off, or forbidden, while the list was being read.
         return [], _control_code(refused.kind)
+    return _source_entries(catalog, own.id if own else None)
+
+
+def _source_entries(
+    catalog: dict[str, tuple[str, int | None]], exclude: str | None = None
+) -> tuple[list[dict[str, Any]], str]:
     found = [
         {"id": instance_id, "name": safe_label(label), "synced_at": synced_at}
         for instance_id, (label, synced_at) in catalog.items()
-        if own is None or instance_id != own.id
+        if instance_id != exclude
     ]
     found.sort(key=lambda entry: (-(entry["synced_at"] or 0), entry["id"]))
     return found, "" if found else NO_INSTANCES
+
+
+async def _launch_catalog() -> tuple[str, RestoreRemote, dict[str, tuple[str, int | None]]]:
+    # The parent is not the destination. Neither its local restore state nor its
+    # own registration excludes an account source from a new Crew's catalog.
+    audit = "memory_cloud_restore_launch"
+    reason = await asyncio.to_thread(_account_refusal, audit)
+    if reason:
+        raise LoadRefused(reason)
+    generation, remote = await _pinned_login(audit)
+    return generation, remote, await remote.catalog()
+
+
+async def launch_sources() -> tuple[list[dict[str, Any]], str]:
+    """List the pinned parent's account catalog without probing destination state."""
+    try:
+        generation, _, catalog = await _launch_catalog()
+        await asyncio.to_thread(_as_owner, lambda: None, generation)
+    except LoadRefused as refusal:
+        return [], refusal.code
+    except cloud.SyncRefused as refusal:
+        return [], _control_code(refusal.kind)
+    return _source_entries(catalog)
+
+
+async def launch_source_owner(source_id: str) -> str:
+    """Reauthorize a launch selection and return its portable KMS owner binding."""
+    if not records.is_instance_id(source_id):
+        raise LoadRefused(INVALID_INSTANCE)
+    try:
+        generation, remote, catalog = await _launch_catalog()
+        if source_id not in catalog:
+            raise LoadRefused(INVALID_INSTANCE)
+        # GetMemory supplies the service-verified account binding; neither a UI
+        # selection nor a host-local sign-in generation is portable to another Crew.
+        owner = await remote.registered_owner(source_id)
+        await asyncio.to_thread(_as_owner, lambda: None, generation)
+        return owner
+    except cloud.SyncRefused as refusal:
+        raise LoadRefused(_control_code(refusal.kind)) from None
 
 
 # ── the load ─────────────────────────────────────────────────────────────────

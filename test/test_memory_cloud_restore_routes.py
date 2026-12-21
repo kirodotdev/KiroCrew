@@ -170,7 +170,10 @@ NON_OWNERS = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("caller", NON_OWNERS)
-@pytest.mark.parametrize("path, body", [(LIST, None), (LOAD, {"instance_id": SOURCE})])
+@pytest.mark.parametrize(
+    "path, body",
+    [(LIST, None), (LIST + "?for_launch=1", None), (LOAD, {"instance_id": SOURCE})],
+)
 async def test_every_caller_but_the_owners_own_browser_is_refused_before_anything_is_read(
     gateway, monkeypatch, caller, path, body
 ) -> None:
@@ -596,3 +599,26 @@ async def test_a_failed_load_says_why_in_fixed_words_and_leaks_nothing(
     for leaked in ("4711", "/srv/crew-data", "memory.db", SAMPLE_SLACK_BOT_TOKEN, "FilesDownload"):
         assert leaked not in response.text and leaked not in caplog.text
     assert gateway.audits == [(routes.OPERATION_LOAD, "error", code)]
+
+
+@pytest.mark.asyncio
+async def test_launch_picker_skips_parent_destination_state(gateway, monkeypatch):
+    async def launch_sources():
+        return [{"id": SOURCE, "name": "Parent", "synced_at": None}], ""
+
+    monkeypatch.setattr(restore_live, "launch_sources", launch_sources)
+    monkeypatch.setattr(routes, "_recorded", lambda: pytest.fail("read parent restore state"))
+    response = await routes.api_memory_cloud_restore_instances(
+        _owner(gateway, LIST + "?for_launch=1")
+    )
+    assert response.status == 200
+    assert _json(response) == {
+        "instances": [{"id": SOURCE, "name": "Parent", "synced_at": None}],
+        "reason": "",
+        "retry": "",
+        "can_restore": False,
+        "terminal_restore": False,
+        "loaded": None,
+        "interrupted": "",
+    }
+    assert gateway.calls == []
