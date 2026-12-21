@@ -1929,6 +1929,29 @@ underscores, for example `components.tipCard.curated.interface_cli_mode_body`) i
 `npm run i18n:pseudo` in `website/`. The report is advice and has no exit code
 on findings, so it never blocks a release.
 
+### Tip drafts from the release notes
+
+Pushing a stable tag `vX.Y.Z` starts `tips-release-draft.yml`. It reads that tag's
+`CHANGELOG.md` section and what the dashboard changed since the previous stable tag, asks
+Bedrock (the role `ship-report.yml` already uses) to classify each item as new, changed,
+removed or skip and to draft tips, and opens a pull request that edits the banks:
+
+- **Add**: a card tip (with a route button when the notes name a real page, and its
+  translations in every language) or a thinking-row tip for each new feature, tagged
+  with the release as `source`.
+- **Update**: a renamed label or a moved Settings tab is rewritten by rule in English and
+  every language. Any other rewrite is listed for a person.
+- **Retire**: a tip whose route, control or label is gone, with its catalog rows.
+
+Every draft has to pass the checks CI runs (`test/test_tips_freshness.py` and the tips
+tests); a draft that fails is dropped and named in the pull request. The job never merges:
+the pull request gets the normal review (CODEOWNERS). Without the Bedrock role only the
+rule-based updates and retirements run. Re-run it for any release with
+`gh workflow run tips-release-draft.yml -f version=X.Y.Z` (an existing draft branch is kept
+unless you also pass `-f replace=true`), or locally with
+`python3 scripts/tips_from_release.py run --version X.Y.Z --out /tmp/tips`, then
+`npm --prefix website run i18n:pseudo` when it touched a catalog (the workflow does this itself).
+
 ## LTS edition releases
 
 The LTS edition (RFC crew-lts-edition, D11) ships from its own tag, `lts-vX.Y.Z`, on its own `lts` channel. `.github/workflows/release-lts.yml` runs on `lts-v*` tags only; `release.yml` runs on `v*` tags only, so neither tag reaches the other workflow. Both share the `release-publish` concurrency group.
