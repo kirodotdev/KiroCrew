@@ -4333,7 +4333,16 @@ the `mcp-*` stdio servers, `kirocrew chat`, short CLI verbs — writes through
 `_AppendOnlyLogFileHandler`, which opens the file for one record, closes it again
 and never rotates. Windows refuses to rename a file while another process holds
 it open, so a child that kept its own handle for its lifetime made every gateway
-rollover fail. A size rollover whose rename still fails (`_OwnerOnlyRotatingFileHandler`
+rollover fail. So on Windows every handle Kiro Crew opens to append to
+`gateway.log` also shares delete (`owner_only_files.open_append_only(...,
+share_delete=True)`): both handlers' streams, a detached gateway's stdout and
+stderr (`cli_server_restart._spawn_detached_gateway`, and the restart
+`service/gateway_backends.default_detached_spawn` starts), and the fds 1 and 2
+`_redirect_fds_to` re-points after each rename. Such a handle never blocks the
+rename and its writes follow the renamed file, so a detached gateway, which holds
+its own fds 1 and 2 on the file for its whole run, still rotates at its cap. Only a
+fallback open, when the append-only one is refused, holds the file the old way.
+A size rollover whose rename still fails (`_OwnerOnlyRotatingFileHandler`
 in `cli_log_files.py`) reopens the live file in append mode, writes one line into it
 naming the failure, and tries again only after `_ROLLOVER_RETRY_SECS` (60 s), so
 records keep landing past the 2 MiB cap instead of being dropped. A gateway whose
