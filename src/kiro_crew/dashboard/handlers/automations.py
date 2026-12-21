@@ -35,7 +35,7 @@ def _bot_names() -> dict[str, str]:
     return names
 
 
-def _snapshot() -> dict:
+def _snapshot(cron_running: bool) -> dict:
     """Read every store in one worker-thread call, so the answer is one point in time."""
     from kiro_crew import autonudge
     from kiro_crew.automations_inventory import collect
@@ -48,6 +48,7 @@ def _snapshot() -> dict:
         data_home(),
         workspace_dir(),
         legacy_webhook_token=bool(_legacy_hook_token()),
+        cron_running=cron_running,
         autonudge_running=autonudge.get_instance() is not None,
         subscriptions_running=resource_subscriptions._service() is not None,
         bot_names=_bot_names(),
@@ -68,7 +69,9 @@ async def api_automations(request: web.Request) -> web.Response:
             {"error": "The Automations preview is off.", "code": "preview_off"},
             status=404,
         )
-    payload = await asyncio.to_thread(_snapshot)
+    crons = getattr(request.app.get("state"), "crons", None)
+    cron_running = bool(getattr(crons, "scheduler_running", False))
+    payload = await asyncio.to_thread(_snapshot, cron_running)
     sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="automations.read",

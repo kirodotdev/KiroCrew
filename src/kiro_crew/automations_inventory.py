@@ -47,6 +47,9 @@ STORE_OK = "ok"
 STORE_MISSING = "missing"
 STORE_UNREADABLE = "unreadable"
 
+#: A saved row whose service is not running in this gateway: it fires nothing.
+_NOT_RUNNING = "not running ({service} is not running)"
+
 #: Longest name, owner or target string a row carries.
 TEXT_MAX_CHARS = 160
 
@@ -152,6 +155,12 @@ def _cron_owner(job: Any) -> str:
 
 
 def _cron_target(job: Any) -> str:
+    if getattr(job, "notify_only", False) and not (
+        getattr(job, "target_session_key", "") or getattr(job, "channel", "")
+    ):
+        # A reminder runs no agent and opens no cron chat: it goes to the
+        # dashboard bell (`cron_delivery._deliver_cron_reminder`).
+        return "notification"
     if getattr(job, "target_session_key", ""):
         return job.target_session_key
     if getattr(job, "channel", ""):
@@ -194,7 +203,12 @@ def _cron_open(
     return f"/schedule?job={quote(str(job.id), safe='')}"
 
 
-def _cron_rows(now: float, bot_names: Mapping[str, str]) -> Callable[[bytes], list[AutomationRow]]:
+def _cron_rows(
+    now: float, bot_names: Mapping[str, str], scheduler_running: bool = True
+) -> Callable[[bytes], list[AutomationRow]]:
+    """*scheduler_running*: this gateway's cron timer runs. Without it no job
+    fires, so each reads not running with no next fire, as loops do."""
+
     def build(raw: bytes) -> list[AutomationRow]:
         from kiro_crew.cron_service.schedule import compute_next_run_ts
         from kiro_crew.cron_service.store import decode_jobs
@@ -218,9 +232,15 @@ def _cron_rows(now: float, bot_names: Mapping[str, str]) -> Callable[[bytes], li
                     target=_text(
                         _check_in_target(job, bot_names) if check_in else _cron_target(job)
                     ),
-                    next_fire=_stamp(compute_next_run_ts(job, now)),
+                    next_fire=(
+                        _stamp(compute_next_run_ts(job, now)) if scheduler_running else None
+                    ),
                     last_fire=_stamp(job.last_run_ts),
-                    state=_cron_state(job),
+                    state=(
+                        _cron_state(job)
+                        if scheduler_running
+                        else _NOT_RUNNING.format(service="The cron scheduler")
+                    ),
                     open=_cron_open(job, check_in, stale_wake, bot_names),
                     managed=check_in or stale_wake,
                 )
@@ -252,10 +272,6 @@ def _loop_state(row: dict) -> str:
     if row.get("waiting_on_person") is True:
         return "held (waiting on a person)"
     return "on"
-
-
-#: A saved watch or subscription whose service is not running in this gateway.
-_NOT_RUNNING = "not running ({service} is not running)"
 
 
 def _loop_rows(raw: bytes, service_running: bool = True) -> list[AutomationRow]:
@@ -512,6 +528,7 @@ def collect(
     *,
     now: float | None = None,
     legacy_webhook_token: bool = False,
+    cron_running: bool = True,
     autonudge_running: bool = True,
     subscriptions_running: bool = True,
     bot_names: Mapping[str, str] | None = None,
@@ -521,15 +538,15 @@ def collect(
     *legacy_webhook_token* says ``hooks.webhook_token`` is set in config: intake
     accepts it whether or not the token store exists, so it is a webhook source
     row either way, unless the store is unreadable, which intake refuses too.
-    *autonudge_running* and *subscriptions_running* say the gateway holds a live
-    service: a saved row of a service that is not running is listed, as not running. The caller reads config and the
+    *cron_running*, *autonudge_running* and *subscriptions_running* say the
+    gateway runs that service: a saved row of a service that is not running is listed, as not running. The caller reads config and the
     environment; this module reads only stores. *bot_names* maps each Bot's slug
     to its roster name, for a check-in's link.
     """
     stamp = time.time() if now is None else now
     paths = store_paths(home, workspace)
     builders: dict[str, Callable[[bytes], list[AutomationRow]]] = {
-        "cron": _cron_rows(stamp, bot_names or {}),
+        "cron": _cron_rows(stamp, bot_names or {}, cron_running),
         "autonudge": lambda raw: _loop_rows(raw, autonudge_running),
         "heartbeat": _heartbeat_rows,
         "webhook_source": lambda raw: _webhook_source_rows(raw, legacy_webhook_token),

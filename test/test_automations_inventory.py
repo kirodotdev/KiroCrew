@@ -194,6 +194,33 @@ def test_a_loop_bound_to_a_messaging_session_has_no_chat_link(stores) -> None:
     assert loop["open"] is None
 
 
+def test_with_the_cron_scheduler_stopped_no_job_shows_a_next_run(stores) -> None:
+    home, workspace, _ = stores
+    crons = _by_source(inv.collect(home, workspace, cron_running=False))["cron"]
+    assert {r["state"] for r in crons} == {"not running (The cron scheduler is not running)"}
+    assert all(r["next_fire"] is None for r in crons)
+
+
+@pytest.mark.asyncio
+async def test_a_cron_service_reports_whether_its_scheduler_runs(tmp_path) -> None:
+    svc = CronService(base_dir=tmp_path)
+    assert svc.scheduler_running is False
+    await svc.start()
+    try:
+        assert svc.scheduler_running is True
+    finally:
+        await svc.stop()
+    assert svc.scheduler_running is False
+
+
+def test_a_dashboard_reminder_targets_the_notification_bell(stores) -> None:
+    home, workspace, ids = stores
+    crons = {r["id"]: r for r in _by_source(inv.collect(home, workspace))["cron"]}
+    # notify_only with no channel or session: it opens no cron chat.
+    assert crons[ids["reminder"]]["target"] == "notification"
+    assert crons[ids["daily"]]["target"] == f"cron-{ids['daily']}"
+
+
 @pytest.mark.parametrize(
     "hold", [{"approval_stalled": True}, {"waiting_on_person": True}, {"active": False}]
 )

@@ -2885,7 +2885,7 @@ the top of the tab, is the sum of the stores' rows. Rows are grouped by trigger:
 
 | Group | Section | Store (`source`) | Open |
 |---|---|---|---|
-| Time | Schedules | `crons.json` (`cron`), every job but a check-in; the stale-wake job is listed here, `managed` | the job on the Schedule page (`/schedule?job=<id>`); the stale-wake job none |
+| Time | Schedules | `crons.json` (`cron`), every job but a check-in; the stale-wake job is listed here, `managed`; a reminder with no channel or session targets `notification` (the bell, no cron chat); with the cron scheduler not running in this gateway (`--no-crons`, `CronService.scheduler_running`) every cron row reads `not running (The cron scheduler is not running)` with no next fire | the job on the Schedule page (`/schedule?job=<id>`); the stale-wake job none |
 | Time | Check-ins | `crons.json` (`cron`), kind `check-in`, `managed`: a goal check-in, which `GET /api/crons` leaves out; its target is its Bot, whose thread it wakes | the Bot (`/members?member=<name>`, the check-in's slug resolved to its roster name; none when no Bot holds the slug) |
 | Time | HEARTBEAT.md tasks | `HEARTBEAT.md` (`heartbeat`), `managed`, decoded as the heartbeat reads it (`utf-8-sig`, stripped) | none |
 | Watches | Loops, Monitors, Patrols | `autonudge.json` (`autonudge`), split by `kind`; a next fire only for a loop whose state is `on` (a stopped loop, or one held for an approval or a person, keeps its deadline but starts no turn); with no AutoNudge service in this gateway each saved row reads `not running (AutoNudge is not running)` | the chat (`/chat?slot=<slot>`); none for a loop bound to a messaging session (`is_channel_key`) |
