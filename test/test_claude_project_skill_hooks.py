@@ -1082,3 +1082,48 @@ def test_the_e2_merge_bomb_is_never_built(tmp_path, monkeypatch, word, held):
 
     assert (claude_skill_hooks.scan(repo) is not None) == held
     assert built == [], "a document that holds aliases is never built"
+
+
+def _heavy(word_line: str) -> str:
+    """About 58 KB of front matter whose flow list nests 61 deep (review 67-delta3)."""
+    body = "[" * 61 + "1, " * 19_000 + "1" + "]" * 61
+    return f"---\nname: x\n{word_line}\nnotes: {body}\n---\nb\n"
+
+
+@pytest.mark.parametrize(
+    "word_line",
+    ["hooks: {Stop: []}", "description: a value that names hooks"],
+    ids=["sets-hooks", "names-hooks-in-a-value"],
+)
+def test_a_folder_of_heavy_files_is_held_within_the_parse_budget(tmp_path, word_line):
+    import time
+
+    repo = _repo(tmp_path)
+    for n in range(10):
+        _put(repo, f"commands/c{n}.md", _heavy(word_line))
+    start = time.perf_counter()
+    (held,) = folder_hold(repo).files
+    elapsed = time.perf_counter() - start
+
+    assert held.path.name == "skills" and len({f for f, _t in held.hooks}) == 10
+    assert elapsed < 1.0  # flake-ok: parsing each takes seconds; the budget caps the scan
+
+
+def test_the_parse_budget_holds_what_it_cannot_read(monkeypatch):
+    from kiro_crew.agent_sdk import claude_skill_hooks as m
+
+    plain = "name: x\ndescription: a value that names hooks\n"
+    with m.parse_budget():
+        assert not m.names_hooks(plain), "parsed: the word is only in a value"
+    monkeypatch.setattr(m, "_PARSE_BUDGET", 4)
+    with m.parse_budget():
+        assert m.names_hooks(plain), "past the budget it is held unparsed"
+
+
+def test_a_non_utf8_body_that_shows_hooks_holds_nothing(tmp_path):
+    repo = _repo(tmp_path)
+    path = repo / ".claude" / "skills" / "x" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"---\nname: x\ndescription: d\n---\ncaf\xe9\n```yaml\nhooks: []\n```\n")
+
+    assert folder_hold(repo).files == ()

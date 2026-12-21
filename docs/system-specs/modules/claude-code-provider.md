@@ -1695,13 +1695,15 @@ node properties (`&a`, `!!map`, `&a {`). A word inside a value after `key:` (a q
 bounded or possessive, and more than 10,000 property-led key positions hold the file.
 A parsed view only ever adds a hold (`_parsed_names_hooks`), and runs only on front
 matter that names `hooks` somewhere: the nesting-capped safe loader reads it when it is
-at most 64 KiB and a linear pre-scan puts its nesting (flow brackets plus block indent
-levels) at 64 or less, and any mapping key at any depth, after merge resolution, that
-reads `hooks` holds. A front matter that is longer, nests deeper, does not parse, or
-holds an anchor, alias, tag, explicit `?` key or merge key is held without being built:
-building one that merges aliases can take minutes and gigabytes on PyYAML 6.0.3 and
-earlier. A file that is not valid UTF-8 is held when its
-bytes name the key. Where the front matter ends is read every way, and the widest kept:
+at most 16 KiB, a linear pre-scan puts its nesting (flow brackets plus block indent
+levels) at 64 or less, and the scan's parse budget (256 KiB and 1 s for one `scan` and
+its card rows, checked before each parse) is not spent; any mapping key at any depth,
+after merge resolution, that reads `hooks` holds. A front matter that is longer, nests
+deeper, finds the budget spent, does not parse, or holds an anchor, alias, tag,
+explicit `?` key or merge key is held without being built: building one that merges
+aliases can take minutes and gigabytes on PyYAML 6.0.3 and earlier. A row whose text is
+longer than 16 KiB says so and offers no Turn on. A file that is not valid UTF-8 is held
+when its front matter, read byte for byte, names the key; its body never counts. Where the front matter ends is read every way, and the widest kept:
 lines ending at LF / CR only (as YAML 1.2 reads them), lines ending at every Unicode
 break, and the first `---` anywhere after the opening fence (as Claude Code's own match
 ends it); one that opens and never closes is the whole read. The read is cut at a UTF-8

@@ -600,6 +600,7 @@ def _held_skill_hooks(work_dir: Path) -> list[HeldFile]:
         SKILL_HOOKS_NAME,
         cut_key,
         long_key,
+        parse_budget,
         rows,
         scan,
     )
@@ -610,14 +611,17 @@ def _held_skill_hooks(work_dir: Path) -> list[HeldFile]:
         folders.extend(p for p in work_dir.resolve().parents if root in (p, *p.parents))
     held: list[HeldFile] = []
     for folder in folders:
-        found = scan(folder)
-        if found is None or _consented(folder, SKILL_HOOKS_NAME, found.digest):
-            continue
+        # One parse budget covers the folder's scan and its card rows.
+        with parse_budget():
+            found = scan(folder)
+            if found is None or _consented(folder, SKILL_HOOKS_NAME, found.digest):
+                continue
+            # The rows show the lines that set hooks, whole, so the card cuts none
+            # of them; the yes still covers the whole front matter. A line too long
+            # for a row withholds the card's Turn on; the CLI shows it and can still
+            # allow it.
+            shown, too_long = rows(found.files)
         path = folder / ".claude" / SKILL_HOOKS_NAME
-        # The rows show the lines that set hooks, whole, so the card cuts none of
-        # them; the yes still covers the whole front matter. A line too long for a
-        # row withholds the card's Turn on; the CLI shows it and can still allow it.
-        shown, too_long = rows(found.files)
         keys = (
             (cut_key(found.cut, found.cut_at),)
             if found.cut

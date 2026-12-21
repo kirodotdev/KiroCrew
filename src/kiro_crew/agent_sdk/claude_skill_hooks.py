@@ -20,11 +20,15 @@ is held rather than trusted. A top-level ``- item`` after a key is that key's li
 from __future__ import annotations
 
 import codecs
+import contextlib
+import contextvars
 import errno
 import hashlib
 import json
 import os
 import re
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -67,8 +71,44 @@ def cut_key(reason: str, where: str = "") -> str:
 
 
 #: Front matter longer than this is not parsed; it is read as :func:`declares_hooks`
-#: reads one the loader refuses.
-_MAX_PARSE = 64 * 1024
+#: reads one the loader refuses. shortcut: real front matter is a few KiB (the
+#: largest of 877 surveyed is 1.1 KiB); raise it if a real one ever gets near.
+_MAX_PARSE = 16 * 1024
+#: What one :func:`scan` may spend parsing, in characters and in seconds (checked
+#: before each parse). Once spent, the rest is read as front matter the loader
+#: refuses: held when it names ``hooks``, and its card row shows the whole text.
+_PARSE_BUDGET = 256 * 1024
+_PARSE_SECONDS = 1.0
+_BUDGET: contextvars.ContextVar[list[float] | None] = contextvars.ContextVar(
+    "claude_skill_hooks_parse_budget", default=None
+)
+
+
+@contextlib.contextmanager
+def parse_budget() -> Iterator[None]:
+    """One parse budget for everything under it (a :func:`scan` and its card rows);
+    a nested call shares the outer one."""
+    if _BUDGET.get() is not None:
+        yield
+        return
+    token = _BUDGET.set([float(_PARSE_BUDGET), time.monotonic() + _PARSE_SECONDS])
+    try:
+        yield
+    finally:
+        _BUDGET.reset(token)
+
+
+def _may_parse(size: int) -> bool:
+    """Spend *size* characters of the current budget, or False when it cannot."""
+    budget = _BUDGET.get()
+    if budget is None:
+        return True
+    if budget[0] < size or time.monotonic() > budget[1]:
+        return False
+    budget[0] -= size
+    return True
+
+
 _FENCE = "---"
 #: Stands in for a frontmatter that does not close within :data:`_MAX_READ`.
 _UNCLOSED = "\0unclosed"
@@ -134,9 +174,16 @@ def rows(files: tuple[tuple[str, str], ...]) -> tuple[tuple[tuple[str, str], ...
     too_long = ""
     for name, text in files:
         chunk: list[str] = []
+        lines = hook_lines(text) or text
+        if len(lines) > _MAX_PARSE:
+            # Far past what a card shows: one row says so, and the file is named so
+            # the row offers no Turn on (the CLI still shows and allows it).
+            out.append((name, f"({len(lines)} characters of front matter: too long to show here)"))
+            too_long = too_long or name
+            continue
         # Redacted whole before the split: a credential split across rows (a PEM
         # key's body) would not be recognised in any one of them.
-        shown = redact_exfiltration_urls_then_credentials(hook_lines(text) or text)
+        shown = redact_exfiltration_urls_then_credentials(lines)
         for line in _BREAKS.split(shown):
             if len(line) > ROW_CHARS and not too_long:
                 too_long = name
@@ -186,7 +233,11 @@ def frontmatter(raw: bytes) -> str | None:
     the first ``---`` anywhere after the opening fence (as Claude Code's own match
     ends it), so no reading can leave a line of it unscanned.
     """
-    text = _decoded(raw[:_MAX_READ]).lstrip("\ufeff")
+    return _front_matter_of(_decoded(raw[:_MAX_READ]).lstrip("\ufeff"), len(raw) > _MAX_READ)
+
+
+def _front_matter_of(text: str, longer: bool) -> str | None:
+    """:func:`frontmatter` of decoded *text*; *longer* says the file runs past the read."""
     opened = [s for s in (_fence_spans(text, True), _fence_spans(text, False)) if s]
     if not opened:
         # A file that opens no front matter (a long reference doc) has none.
@@ -199,7 +250,7 @@ def frontmatter(raw: bytes) -> str | None:
     if not ends:
         # It opens and never closes: the whole read, or past the read it cannot be
         # checked whole.
-        return _UNCLOSED if len(raw) > _MAX_READ else text[body:]
+        return _UNCLOSED if longer else text[body:]
     return text[body : max(ends)].rstrip("\r\n")
 
 
@@ -340,8 +391,9 @@ def _parsed_names_hooks(text: str) -> bool:
         # A key spelled with escapes is the key scan's; a merged or aliased key
         # still spells the word somewhere. Nothing here can find hooks without it.
         return False
-    if len(text) > _MAX_PARSE or _nesting(text) > _MAX_PARSE_DEPTH:
-        # PyYAML's scanner slows on deep nesting before any cap refuses it.
+    if len(text) > _MAX_PARSE or _nesting(text) > _MAX_PARSE_DEPTH or not _may_parse(len(text)):
+        # PyYAML's scanner slows on deep nesting before any cap refuses it, and a
+        # folder of large files adds up: past the budget it is held unparsed.
         return True
     indirect = bool(_INDIRECT.search(text))
     try:
@@ -420,13 +472,15 @@ def _has_hooks_key(data: Any) -> bool:
 
 
 def _bytes_name_hooks(raw: bytes) -> bool:
-    """Whether a file that is not valid UTF-8 names ``hooks`` as a key in its read
-    bytes: its front matter is then held whatever a decoder makes of it."""
+    """Whether a file that is not valid UTF-8 names ``hooks`` in its front matter
+    read byte for byte: it is then held whatever a decoder makes of it. The body
+    after the front matter never counts."""
     head = raw[:_MAX_READ]
     try:
         codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
     except UnicodeDecodeError:
-        return names_hooks(head.decode("latin-1"))
+        text = _front_matter_of(head.decode("latin-1").lstrip("\xef\xbb\xbf"), len(raw) > _MAX_READ)
+        return text is not None and (text == _UNCLOSED or names_hooks(text))
     return False
 
 
@@ -438,7 +492,7 @@ def _clean_mapping(text: str) -> tuple[Any, bool]:
 
     from kiro_crew.yaml_safe import NestingCappedSafeLoader
 
-    if len(text) > _MAX_PARSE or _nesting(text) > _MAX_PARSE_DEPTH:
+    if len(text) > _MAX_PARSE or _nesting(text) > _MAX_PARSE_DEPTH or not _may_parse(len(text)):
         return None, False  # the card then shows the whole text
     try:
         return _parse_clean(text, yaml, NestingCappedSafeLoader)
@@ -611,6 +665,11 @@ def scan(folder: Path) -> SkillHooks | None:
 
     Blocking: call it off the loop.
     """
+    with parse_budget():
+        return _scan(folder)
+
+
+def _scan(folder: Path) -> SkillHooks | None:
     claude = folder / ".claude"
     try:
         if not claude.is_dir():
