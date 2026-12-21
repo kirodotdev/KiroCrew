@@ -73,7 +73,6 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable
 
-from kiro_crew.config import unstatable
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle with the loader at runtime
@@ -879,6 +878,8 @@ class ConfigWatch:
                 logger.exception("config watch cycle failed")
 
     async def _cycle(self) -> ConfigChange | None:
+        from kiro_crew.config import unstatable
+
         if self._cycle_lock is None:
             # Not started: a direct refresh_now() from a test or a CLI path.
             self._cycle_lock = asyncio.Lock()
