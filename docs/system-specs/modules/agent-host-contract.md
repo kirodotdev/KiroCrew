@@ -546,10 +546,10 @@ rules now refuse. The entry is checked whole at dashboard save and again at spaw
 Every detection failure resolves toward Crew's own sandbox (`sandbox.py`).
 
 **Native Windows has no Crew OS sandbox backend**, so `wrap_argv` cannot apply the
-credential mask an enforced harness depends on. Three harnesses are masked there
+credential mask an enforced harness depends on. Four harnesses are masked there
 another way, by the Windows harness mask (`sandbox_windows`, described in
-[security.md](security.md#windows-harness-mask)): Codex, OpenCode and Copilot CLI,
-the keys of `tool_gate.WINDOWS_MASK_STATE_FOLDERS`. A listed harness's adapter
+[security.md](security.md#windows-harness-mask)): Codex, OpenCode, Copilot CLI and
+Strands, the keys of `tool_gate.WINDOWS_MASK_STATE_FOLDERS`. A listed harness's adapter
 sends every child it starts through `launch.wrap_harness_child`, and its session
 host through its own plan (`SpawnPlan.wrap_child`); every other host's plan keeps
 the default, which calls the sandbox wrap as it is. `sandbox_floor_refusal` admits

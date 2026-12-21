@@ -3879,8 +3879,8 @@ under `(allow default)`, never an edition-resolved or user-writable executable.
 Native Windows has no sandbox backend: `detect_backend()` answers `none`,
 `credential_mask_applies` answers False and `wrap_argv` is unchanged, so every
 cron, hook, app backend and MCP probe keeps the Windows default described above.
-Three enforced harnesses are masked there by a narrower mechanism, so they can
-start: Codex, OpenCode and Copilot CLI, the keys of
+Four enforced harnesses are masked there by a narrower mechanism, so they can
+start: Codex, OpenCode, Copilot CLI and Strands, the keys of
 `tool_gate.WINDOWS_MASK_STATE_FOLDERS`. Membership is a claim that the harness was
 driven live under the mask on a Windows host; an enforced harness that is not
 listed keeps the refusal.
@@ -3905,7 +3905,7 @@ stdlib-only and does four things:
    the credential mask (`adapter_hidden_credential_dirs`) gets "Medium, no read
    up, no write up, no execute up", on the folder and on every entry below it. A
    file this harness is granted on every platform (`~/.ssh/known_hosts` for all
-   three, `~/.aws/config` for Codex alone, the spawn's own hand-off files) gets
+   four, `~/.aws/config` for Codex alone, the spawn's own hand-off files) gets
    "Medium, no write up". Which files are exposed is
    read from the plans of every live masked spawn in the run folder
    (`exposed_by_plans`), so one session does not hide another's hand-off file;
@@ -4044,6 +4044,24 @@ any other folder keeps its check.
   home's `browser-harness` leaf holds the programs such helpers load (the
   Browser Harness venv and its Chromium), so it is left unlabelled
   (`WINDOWS_MASK_UNHIDDEN_LEAVES`); a Low process cannot write it either way.
+  The `pi-gate` leaf is left unlabelled for the same reason: it holds sealed gate
+  programs and no secret, and the Strands child loads its gate and `.venv` from
+  `pi-gate/strands` at Low integrity. Codex, OpenCode and Copilot CLI hide that
+  leaf, so a label one of them left would stop every later Strands session. A
+  host where an earlier version already labelled it needs the label taken off
+  once by hand.
+- On Windows a Strands launch that needs provider keys (from Kiro Crew's vault
+  or a preset's flags) is refused. The one-time key file sits in the session's
+  scratch window, which another masked session of the same user can read at Low
+  integrity. Keyless and local providers run, and only a credential counts: a
+  server address, a region and the placeholder key of a keyless local server do
+  not, unless the address is not on this machine or has a user, password, query
+  or fragment. The refusal comes before the masked gate read-back, so a refused launch
+  labels nothing. For the same reason a Windows Strands launch file leaves out
+  every remote (URL) MCP server, whose path may hold a token, and every one whose
+  headers or env carry a value; every session MCP report of that launch names
+  each one it left out. A worker-only handoff for both is tracked in
+  #56055.
 - Windows Credential Manager and DPAPI are per-user, not per-level: a Low process
   of the same user reads them. Copilot CLI's own sign-in lives there.
 - The agent socket that carries a gateway capability into a masked child is
