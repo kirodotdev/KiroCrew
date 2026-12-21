@@ -303,8 +303,8 @@ closing. What covers a worker that crashed or went silent is the item's own
 wake; those also cover a worker whose process died with its session still open.
 A stall wake that carries `stopped_by=person` means a person pressed Stop on the
 idle worker and has not sent it a turn since. The conductor does not send the
-stopped work again on its own: it asks that person first, because a repeat can
-push, send or pay twice.
+stopped work again on its own: the wake says to ask that person first, because a
+repeat can push, send or pay twice.
 A wake names only the item it is about, so the conductor reads its whole open
 board in every turn it gets, and acts on each stale row and each report it has
 not answered in that turn.

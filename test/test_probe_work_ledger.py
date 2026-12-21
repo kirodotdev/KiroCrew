@@ -1931,7 +1931,7 @@ def test_a_stall_after_a_persons_stop_says_so(monkeypatch):
     base = "[work-ledger wake] item={} reason=stall last_status=progress worker=idle"
     assert sorted(briefs) == sorted(
         [
-            base.format(items["stopped"]) + " stopped_by=person",
+            f"{base.format(items['stopped'])} stopped_by=person {lw.STOPPED_BY_PERSON_RULE}",
             base.format(items["plain"]),
             base.format(items["broken"]),
         ]

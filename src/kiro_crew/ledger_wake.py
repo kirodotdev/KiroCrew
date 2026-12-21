@@ -950,6 +950,10 @@ def wake_brief(*, item_id: str, status: str) -> str:
     return f"[work-ledger wake] item={item_id} status={status or '(unset)'}"
 
 
+#: Said in the wake itself, so the conductor reads it when it acts on the stall.
+STOPPED_BY_PERSON_RULE = "(ask that person before you send this work again)"
+
+
 def stall_brief(
     *,
     item_id: str,
@@ -975,7 +979,7 @@ def stall_brief(
 
     *stopped_by_person* adds ``stopped_by=person``: a person pressed Stop on the idle
     worker and has not sent it a turn since, so the silence is their choice. The
-    conductor must ask that person before it sends the stopped work again.
+    wake tells the conductor to ask that person before it sends the stopped work again.
 
     Structural only, for the reason :func:`wake_brief` gives. The launch's own
     description is left out for the same reason: it is the command the worker ran.
@@ -988,7 +992,7 @@ def stall_brief(
         minutes = max(0, int(background_launch_secs // 60))
         text = f"{text} background_launched={minutes}m_ago"
     if stopped_by_person:
-        text = f"{text} stopped_by=person"
+        text = f"{text} stopped_by=person {STOPPED_BY_PERSON_RULE}"
     return text
 
 
