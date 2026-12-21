@@ -1004,6 +1004,7 @@ function OtherCodingAgents({
                         switching={false}
                         onRecheck={() => recheckMut.mutate(configuredProbe.id)}
                         rechecking={recheckMut.isPending && recheckMut.variables === configuredProbe.id}
+                        stillMissing={recheckMut.isSuccess && recheckMut.variables === configuredProbe.id && configuredProbe.installed === 'missing'}
                       />
                       {/* No hand-off: preserve the unsaved agent choice in picked; this
                           setup gate also hides the chat the hand-off would open. */}
@@ -1134,6 +1135,7 @@ function OtherCodingAgents({
                                 : () => recheckMut.mutate(shown.id)
                             }
                             rechecking={recheckMut.isPending && recheckMut.variables === shown.id}
+                            stillMissing={recheckMut.isSuccess && recheckMut.variables === shown.id && shown.installed === 'missing'}
                           />
                           {/* No hand-off: the agent choice failed to save, and this
                               setup gate hides the chat the hand-off would open. The
@@ -1666,6 +1668,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
         onRetryBackends={() => { void backendsQuery.refetch() }}
         onRecheck={() => kasRecheckMut.mutate(ACP_BACKEND_KAS)}
         rechecking={kasRecheckMut.isPending}
+        stillMissing={kasRecheckMut.isSuccess && kasProbe?.installed === 'missing'}
         recheckError={kasRecheckMut.isError
           ? setupMarkerErrorMessage(kasRecheckMut.error)
             ?? i18nT('components.kiroPrerequisiteGate.agent_recheck_failed', { name: acpBackendName({ id: ACP_BACKEND_KAS }) })

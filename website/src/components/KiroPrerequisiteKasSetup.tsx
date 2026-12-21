@@ -50,6 +50,7 @@ export function KasBundleSetup({
   onRetryBackends,
   onRecheck,
   rechecking,
+  stillMissing = false,
   recheckError,
   retrying,
   onRetry,
@@ -73,6 +74,8 @@ export function KasBundleSetup({
   onRetryBackends: () => void
   onRecheck: () => void
   rechecking: boolean
+  /** The last Check again finished and the engine's row still reads missing. */
+  stillMissing?: boolean
   recheckError: string | null
   retrying: boolean
   onRetry: () => void
@@ -197,7 +200,7 @@ export function KasBundleSetup({
         )}
         {recheckable && (
           <>
-            <AgentDetailActions name={name} busy={rechecking} switching={false} onRecheck={onRecheck} rechecking={rechecking} />
+            <AgentDetailActions name={name} busy={rechecking} switching={false} onRecheck={onRecheck} rechecking={rechecking} stillMissing={stillMissing} />
             <ErrorNotice
               nested
               className="text-[12px]"

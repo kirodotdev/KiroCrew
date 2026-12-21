@@ -5405,6 +5405,7 @@
       "agent_install_adapter_on_host": "{{name}} için ACP bağdaştırıcısını ({{components}}) ağ geçidi ana makinesine yükleyin.",
       "agent_cli_found": "{{name}} CLI ağ geçidi ana makinesinde bulundu.",
       "agent_install_then_check": "Yükledikten sonra, ağ geçidinin {{name}} için yeniden arama yapması amacıyla “Yeniden denetle” düğmesine basın.",
+      "agent_recheck_still_missing": "Denetlendi: {{name}} ağ geçidi ana makinesinde kullanıma hazır değil.",
       "agent_installed": "Yüklü",
       "agent_missing_components": "Eksik: {{components}}",
       "agent_not_installed": "Yüklü değil",
