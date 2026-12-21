@@ -339,19 +339,19 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "8b6a4748ad0bc09be40d5917b7d9ad214e556f5891915019c6196e3adb895670",
-    "builtin_skills/goal-conductor/SKILL.md": "015f37fed50921340ce004e5e7fa5d3c66c69c685b91e11e7d358477e5e2566e",
+    "builtin_skills/goal-conductor/SKILL.md": "16d5cf915db8263f49dd1a2af856f3dcbbb49702133eb2ca7c19f6ed26dbafaa",
     "builtin_skills/goal-conductor/references/dispatch.md": "31eb1701c9cddb7317f30340110e0ec8de96c267a0bd0185f9f433427c97ec57",
-    "builtin_skills/goal-conductor/references/patrol-statuses.md": "f997b166408cfa52c630f2c42a68addc45e614cb092cfb1c5efba0ef84d1b42f",
+    "builtin_skills/goal-conductor/references/patrol-statuses.md": "078f44e2ce1f4c013e40ca42bf6f667ba6798002c0eb5462a74736dbb8a5bd01",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
-    "docs/agent-spec-fields.md": "4cfeb5726e01b43c1904572cad48d5f2255aef7ac836daa6a5e2a5cbd18cf490",
-    "docs/configuration.md": "9e87cbb34eb2dd4e668e33b49a581a1f53454bc51b4172703a7fc4576470d21b",
+    "docs/agent-spec-fields.md": "0f4ba4e2d1bf7357ae8c5e728c3baf17cc3d90b72aab9a0b98a9154bd63815ba",
+    "docs/configuration.md": "a1c04840d07ac46597aec7d75650370fcd38962ec88931e238dd24db91824890",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
-    "docs/memory-and-learning.md": "1868db80e26b0827e9a22d3e9847b60a44d3966327b1b59bf408e8a42061583c",
+    "docs/memory-and-learning.md": "b115342e5623dcf3ffdcbe58d56d14eedffa55d1359ed4caf239ab1b0a434dce",
     "docs/session-control.md": "b9e02c47c1fa5fc6ab28226eabc8fcaf445810e5aea2792b77fabd4b01ad1828",
     "docs/subagents.md": "d9f3516290796528f37f13bf5e50e78c81b7c48b90a5d4e86360a7cc3d39f0f0",
-    "docs/work-ledger.md": "f0ece293d2ea5c9702d923ded63681c40503e4e3351bf9089c74ee47b2307d8f",
+    "docs/work-ledger.md": "99e569197de78d39a674bde62afb56c08d4faa487028aa4225fd9ca6a14e7dcc",
 }
 
 
