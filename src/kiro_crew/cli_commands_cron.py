@@ -610,6 +610,9 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         project_path = (getattr(args, "project_path", "") or "").strip()
         if project_path:
             fields["project_path"] = project_path
+        # The same for ``--strict-schedule``: only an add that turns it on carries it.
+        if getattr(args, "strict_schedule", False):
+            fields["strict_schedule"] = True
         # The same for ``--on-tab-close``: only an add that names it carries it.
         on_tab_close = getattr(args, "on_tab_close", None)
         if on_tab_close is not None:
@@ -1066,6 +1069,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             "persistent_session",
             "minimal_context",
             "hide_in_chat",
+            "strict_schedule",
             "silent",
             "on_tab_close",
         ):
