@@ -253,8 +253,10 @@ nobody watches.
   process (`kas_workflows/chat_switch.py`). When `agent.kas_workflows` changes, the
   config watch's `agent.kas_workflows` applier schedules `follow_switch`, which
   sends `session/set_config_option` `{configId: "workflows", value: "on" | "off"}`
-  once to each open chat's live session (deduplicated by `effective_session_key`,
-  under that chat's `slot_switch_session_lock`) that is a dashboard chat's Kiro
+  once to each open chat's live session (deduplicated by `effective_session_key`),
+  with the value it reads under that chat's `slot_switch_session_lock`, so a flip
+  and a flip back while a turn holds the lock send no stale value, to a session
+  that is a dashboard chat's Kiro
   Agent session on a running process and an engine at the minimum, whose agent list
   was sent the tool names (`chat.takes_workflow_switch`) and whose record differs
   from the switch; `on` also needs `workflow_sink.routes_runs`. KAS applies a set on

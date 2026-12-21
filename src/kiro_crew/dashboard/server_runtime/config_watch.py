@@ -501,17 +501,15 @@ def _register_config_watch(
         # do while no Kiro Agent session has started: the module that records them
         # is loaded only by such a start, and every later start states the switch.
         # Off the applier, like the provider switch: a chat's call waits for its
-        # session lock, which a turn's cold start can hold past the 10 s bound.
+        # session lock, which a turn's cold start can hold past the 10 s bound; each
+        # call reads the switch once it holds that lock.
         import sys
 
-        chat = sys.modules.get("kiro_crew.kas_workflows.chat")
-        if chat is None:
+        if sys.modules.get("kiro_crew.kas_workflows.chat") is None:
             return
         from kiro_crew.kas_workflows.chat_switch import follow_switch
-        from kiro_crew.kas_workflows.engine import kas_workflows_enabled
 
-        enabled = kas_workflows_enabled(change.new) and chat.dashboard_wired()
-        task = asyncio.create_task(follow_switch(state, enabled), name="kas-workflows-switch")
+        task = asyncio.create_task(follow_switch(state), name="kas-workflows-switch")
         state._background_tasks.add(task)
         task.add_done_callback(state._background_tasks.discard)
 

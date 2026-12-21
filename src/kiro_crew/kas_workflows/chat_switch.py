@@ -7,7 +7,8 @@ turn ends. So a switch flip reaches each chat at its next user, channel or
 background job turn, on the same session and process, and the turn that was running
 keeps its tools to its end.
 
-:func:`follow_switch` runs when the switch changes: each open chat whose live
+:func:`follow_switch` runs when the switch changes and sends the switch as it reads
+under each chat's session lock: each open chat whose live
 session is a Kiro Agent session on a running process, on an engine at Kiro Crew's
 minimum, whose agent list was sent the workflow tool names
 (``chat.takes_workflow_switch``) and whose record disagrees with the switch, gets
@@ -34,24 +35,29 @@ CONFIG_ID = "workflows"
 _VALUES = {True: "on", False: "off"}
 
 
-async def follow_switch(state: Any, enabled: bool) -> None:
-    """Put the switch, now *enabled*, on every open chat's running Kiro Agent session.
+async def follow_switch(state: Any) -> None:
+    """Put the switch on every open chat's running Kiro Agent session.
 
     Each chat's call runs under that chat's ``slot_switch_session_lock``, so it never
-    lands while the chat's turn settles its session or starts one. A call that fails
-    is logged; the chat's next turn sends it again (:func:`follow_switch_for_turn`).
+    lands while the chat's turn settles its session or starts one, and it sends the
+    switch as it reads once that lock is taken: a flip and a flip back while the lock
+    was held send nothing stale. A call that fails is logged; the chat's next turn
+    sends it again (:func:`follow_switch_for_turn`).
     """
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     keys = list(dict.fromkeys(effective_session_key(slot) for slot in list(state._slots.values())))
-    await asyncio.gather(*(_follow_one(state, key, enabled) for key in keys))
+    await asyncio.gather(*(_follow_one(state, key) for key in keys))
 
 
-async def _follow_one(state: Any, session_key: str, enabled: bool) -> None:
+async def _follow_one(state: Any, session_key: str) -> None:
     """:func:`follow_switch` for one chat's *session_key*."""
+    from kiro_crew.kas_workflows.chat import chat_workflows_enabled
     from kiro_crew.llm_helpers import slot_switch_session_lock
 
     async with slot_switch_session_lock(session_key):
+        # The switch's fallback reads config.json: off the loop.
+        enabled = await asyncio.to_thread(chat_workflows_enabled)
         failure = await _send_switch(state, session_key, enabled)
     if failure is not None:
         logger.warning(

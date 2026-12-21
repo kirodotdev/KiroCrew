@@ -427,6 +427,13 @@ async def _flip(state, switch, on: bool) -> None:
     Every config watch applier the gateway registers for that path runs, and the
     work it schedules on the gateway is awaited.
     """
+    scheduled = await _run_appliers(state, switch, on)
+    if scheduled:
+        await asyncio.wait_for(asyncio.gather(*scheduled), FALLBACK_TIMEOUT_SECS)
+
+
+async def _run_appliers(state, switch, on: bool) -> set[asyncio.Task]:
+    """:func:`_flip` without awaiting what the appliers schedule; returns those tasks."""
     from aiohttp import web
 
     from kiro_crew.config.live import ConfigChange
@@ -453,9 +460,7 @@ async def _flip(state, switch, on: bool) -> None:
     finally:
         for sub in app["config_watch_subscriptions"]:
             sub.cancel()
-    scheduled = set(state._background_tasks) - before
-    if scheduled:
-        await asyncio.wait_for(asyncio.gather(*scheduled), FALLBACK_TIMEOUT_SECS)
+    return set(state._background_tasks) - before
 
 
 def _off_sets(agent: _KiroAgent) -> list[tuple[str, str]]:
@@ -1333,3 +1338,45 @@ def test_the_suite_reset_leaves_no_switchable_chat_for_the_next_test(monkeypatch
 
 class _Engine:
     """A runtime the minimum's warning names."""
+
+
+# ── Row 20 ──
+
+
+@pytest.mark.parametrize("flips", ["on_then_off", "off_then_on"])
+async def test_a_flip_and_a_flip_back_while_the_session_lock_is_held_send_no_stale_value(
+    tmp_path, monkeypatch, switch, router, flips
+):
+    from kiro_crew.llm_helpers import slot_switch_session_lock
+
+    # Given: a chat on Kiro Agent session acp-1 after one turn, with the switch the
+    # opposite of its first flip
+    first = flips == "on_then_off"
+    switch.on = not first
+    agent = _KiroAgent(monkeypatch)
+    state = _state(tmp_path, agent)
+    slot = _open(state)
+    lock = slot_switch_session_lock("dashboard:chat-cov-1")
+    try:
+        await _turn(state, slot, "start")
+
+        # When: the switch flips and flips back while the chat's session lock is held,
+        # as a turn's settle or cold start holds it; the lock opens, and the person sends
+        async with lock:
+            scheduled = await _run_appliers(state, switch, first)
+            scheduled |= await _run_appliers(state, switch, not first)
+            await async_wait_until(
+                lambda: len(lock._waiters or ()) == len(scheduled),
+                describe=lambda: f"{lock._waiters=}",
+            )
+        await asyncio.wait_for(asyncio.gather(*scheduled), FALLBACK_TIMEOUT_SECS)
+        await _turn(state, slot, "next")
+    finally:
+        await state.sessions.close_all()
+
+    # Then: no set with the earlier value was sent, the chat stayed on its session, and
+    # both turns ran with the switch as it reads now
+    assert len(scheduled) == 2
+    assert _off_sets(agent) == []
+    assert agent.session_ids == ["acp-1"]
+    assert agent.had_tools() == [not first, not first]
