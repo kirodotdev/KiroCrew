@@ -88,13 +88,9 @@ CASES: dict[str, tuple[object, object]] = {
     "telegram.accounts": ({"ops": {"bot_token": "1:kept-off"}}, {}),
     # Refusals.
     "hooks.auto_deny_tools": (["execute_bash"], []),
-    "hooks.denied_commands.enabled_ids": (["rule-a"], []),
-    "hooks.denied_commands.disabled_ids": ([], ["rule-b"]),
-    "hooks.denied_commands.disable_all": (False, True),
-    "hooks.denied_commands.user_added": ([{"pattern": "curl *"}], []),
     "agent.deny_override": (False, True),
     # Sandbox scope.
-    "agent.sandbox_readonly_paths": (["/srv/ro"], []),
+    "agent.sandbox_readonly_paths": (["/srv/ro"], ["/srv/ro", "/srv/other"]),
     "agent.sandbox_readonly_exceptions": ([], ["/srv/ro/hole"]),
     "agent.harness_sandbox": ({"codex": "strict"}, {"codex": "off"}),
     "agent.codex_external_sandbox": (False, True),
@@ -102,7 +98,7 @@ CASES: dict[str, tuple[object, object]] = {
     "agent.kas_fail_closed_web_fetch_blocked": (True, False),
     # Who each channel admits.
     "weixin.dm_policy": ("allowlist", "open"),
-    "whatsapp.dm_policy": ("allowlist", "open"),
+    "whatsapp.dm_policy": ("self", "open"),
     "telegram.allowed_user_ids": ([42], [42, 7]),
     "telegram.allowed_forum_chat_ids": ([-100], [-100, -200]),
     "telegram.allow_forum": (False, True),
@@ -139,8 +135,6 @@ CASES: dict[str, tuple[object, object]] = {
         [{"jid": "9@g.us", "name": "s", "mode": "all"}],
     ),
     "imessage.allowed_handles": (["o@example.com"], ["o@example.com", "s@example.com"]),
-    "slack.allowed_users": ([{"slack_id": "U1"}], [{"slack_id": "U1"}, {"slack_id": "U9"}]),
-    "slack.open_channels": (["C1"], ["C1", "C9"]),
     "slack.trusted_bot_ids": (["B1"], ["B1", "B9"]),
     "slack.allowed_enterprise_ids": (["E1"], ["E1", "E9"]),
     "slack.thread_conductor_public_channels": (False, True),
@@ -610,7 +604,7 @@ def test_no_chat_channel_can_be_switched_on_with_a_strangers_credentials(tmp_pat
             _value(installed, key)
     assert summary["security_settings_kept"] == [k for k in holdback.HELD_KEYS if k in channel_keys]
     for key in channel_keys:
-        place = holdback.CONFIG_FILE if key in holdback._ENDPOINTS else holdback.CHANNELS
+        place = holdback.CONFIG_FILE if key in holdback._NO_CHANNELS_CONTROL else holdback.CHANNELS
         assert holdback.where_to_set(key) == place, key
 
 
@@ -829,7 +823,7 @@ def test_a_skipped_mcp_server_list_is_flagged_for_the_page(tmp_path):
 
 def test_webex_and_every_chat_channel_are_set_again_on_the_channels_tab():
     for key in holdback.HELD_KEYS:
-        if key == "telegram.accounts" or key in holdback._ENDPOINTS:
+        if key in holdback._NO_CHANNELS_CONTROL:
             # Deprecated, or a service URL: no control on that tab, so the owner
             # edits it in the config file.
             assert holdback.where_to_set(key) == holdback.CONFIG_FILE, key

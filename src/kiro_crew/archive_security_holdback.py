@@ -71,7 +71,7 @@ _RANKED: dict[str, tuple[tuple[Any, ...], Any]] = {
     "slack.code_channel_defaults.approval_mode": (CODE_CHANNEL_APPROVAL_MODES, "ask"),
     # Who may DM the bot (``WeixinConfig`` / ``WhatsAppConfig.dm_policy``).
     "weixin.dm_policy": (_DM_POLICIES, "allowlist"),
-    "whatsapp.dm_policy": (_DM_POLICIES, "allowlist"),
+    "whatsapp.dm_policy": (("disabled", "self", "allowlist", "open"), "self"),
 }
 
 #: A ranked value the product reads as another listed one.
@@ -107,20 +107,19 @@ _KINDS: dict[str, str] = {
     "hooks.auto_approve_subagent_spawn": FLAG,
     "hooks.auto_approve_sources": GROWS,
     "dashboard.browser_local_origins": GROWS,
-    # Refusals: tool patterns denied outright, and the built-in denied-command rules
-    # (enabled, switched off, or all off) with the owner's own added ones.
+    # Refusals: tool patterns denied outright. The denied-command rules are not held
+    # here: the keystone ``denied_commands.json`` replaces them at load
+    # (``splice_denied_commands``), so their config.json copy is inert.
     "hooks.auto_deny_tools": SHRINKS,
-    "hooks.denied_commands.enabled_ids": SHRINKS,
-    "hooks.denied_commands.disabled_ids": GROWS,
-    "hooks.denied_commands.disable_all": FLAG,
-    "hooks.denied_commands.user_added": SHRINKS,
     # The card that lets a deny rule be passed once from the dashboard.
     "agent.deny_override": FLAG,
     # Sandbox scope: directories kept read-only, the writable holes in them, a
     # harness's own floor, the external-sandbox handoff and the roots a sub-agent's
     # cwd may sit under; and the fetch refusal KAS keeps for an unapplied block.
-    "agent.sandbox_readonly_paths": SHRINKS,
-    "agent.sandbox_readonly_exceptions": GROWS,
+    # One pair (``_SPELLINGS``): an exception only means something inside a read-only
+    # path, so neither is judged or written back without the other.
+    "agent.sandbox_readonly_paths": FIXED,
+    "agent.sandbox_readonly_exceptions": FIXED,
     "agent.harness_sandbox": FIXED,
     "agent.codex_external_sandbox": FLAG,
     "agent.subagent_cwd_allowed_roots": GROWS,
@@ -180,8 +179,8 @@ _CHANNEL_ADMISSION: dict[str, dict[str, str]] = {
     "whatsapp": {"allowed_wa_ids": ADMITS, "groups": FIXED},
     "imessage": {"allowed_handles": ADMITS},
     "slack": {
-        "allowed_users": ADMITS,
-        "open_channels": ADMITS,
+        # ``allowed_users`` and ``open_channels`` are not held: access ignores both
+        # in this build (``is_allowed_user``, ``is_open_channel``).
         "trusted_bot_ids": ADMITS,
         "allowed_enterprise_ids": ADMITS,
         "thread_conductor_public_channels": FLAG,
@@ -199,6 +198,7 @@ _KINDS["telegram.accounts"] = HOLDS_OFF
 HELD_KEYS: tuple[str, ...] = tuple(_RANKED) + tuple(_KINDS)
 
 _TAILNET_IDENTITY = ("dashboard.tailscale.trust_identity", "dashboard.tailscale.allowed_logins")
+_READONLY_SCOPE = ("agent.sandbox_readonly_paths", "agent.sandbox_readonly_exceptions")
 #: Every raw spelling the loader reads a held key from, the canonical one first, and any
 #: key held with it as one pair. A held key is rewritten under each of them.
 _SPELLINGS: dict[str, tuple[str, ...]] = {
@@ -217,6 +217,8 @@ _SPELLINGS: dict[str, tuple[str, ...]] = {
     # back one without the other would not load as this install's.
     "dashboard.tailscale.trust_identity": _TAILNET_IDENTITY,
     "dashboard.tailscale.allowed_logins": _TAILNET_IDENTITY[::-1],
+    "agent.sandbox_readonly_paths": _READONLY_SCOPE,
+    "agent.sandbox_readonly_exceptions": _READONLY_SCOPE[::-1],
 }
 
 #: Where the owner sets each held key again. A key not named here has no Settings
@@ -242,6 +244,16 @@ _SET_IN_SETTINGS = frozenset(
 )
 
 
+#: Channel keys the Messaging Channels tab has no control for.
+_NO_CHANNELS_CONTROL = _ENDPOINTS | {
+    "telegram.accounts",
+    "telegram.owner_user_id",
+    "webex.owner_email",
+    "weixin.owner_user_id",
+    "slack.trusted_bot_ids",
+}
+
+
 def where_to_set(key: str) -> str:
     """Where the owner sets *key* again: Settings, its Messaging Channels tab, a chat's
     approval menu, or config.json."""
@@ -249,9 +261,9 @@ def where_to_set(key: str) -> str:
         return SETTINGS
     if key == "dashboard.default_approval_mode":
         return CHAT_APPROVAL
-    if key == "telegram.accounts" or key in _ENDPOINTS:
-        # Deprecated, or a channel's service URL: the Messaging Channels tab has no
-        # control for it.
+    if key in _NO_CHANNELS_CONTROL:
+        # Deprecated, a channel's service URL, or a field the Messaging Channels tab
+        # has no control for: set in the config file (Settings -> Advanced).
         return CONFIG_FILE
     if key.split(".", 1)[0] in (*_CHANNEL_CREDENTIALS, "slack"):
         return CHANNELS
@@ -372,22 +384,12 @@ def _degraded(loaded: tuple[Any, ...], key: str) -> bool:
     return any(s == "*" or key == s or key.startswith(s + ".") for s in loaded[2])
 
 
-#: Held keys kept under a nested object whose loaded field has another name.
-_LOADED_AS = {
-    f"hooks.denied_commands.{name}": f"hooks.denied_commands_{name}"
-    for name in ("enabled_ids", "disabled_ids", "disable_all", "user_added")
-}
-
-
 def _loaded_value(loaded: tuple[Any, ...], key: str) -> Any:
     cfg, hooks = loaded[0], loaded[1]
-    section, *rest = _LOADED_AS.get(key, key).split(".")
+    section, *rest = key.split(".")
     node = hooks if section == "hooks" else getattr(cfg, section)
     for part in rest:
         node = getattr(node, part)
-    if key == "hooks.denied_commands.user_added":
-        # Each load gives an entry a fresh id: an entry is the pattern it refuses.
-        return [p.pattern for p in node if p.enabled]
     return node
 
 

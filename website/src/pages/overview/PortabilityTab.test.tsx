@@ -532,6 +532,7 @@ describe('PortabilityTab restoring browser settings', () => {
   it('names a held channel endpoint by its key, not by the channel', () => {
     expect(heldSettingNames(['webex.enabled', 'webex.wdm_base'])).toEqual(['Webex', 'webex.wdm_base'])
     expect(heldSettingNames(['telegram.enabled', 'telegram.accounts'])).toEqual(['Telegram', 'telegram.accounts'])
+    expect(heldSettingNames(['telegram.allowed_user_ids', 'telegram.owner_user_id'])).toEqual(['Telegram', 'telegram.owner_user_id'])
     expect(heldSettingNames(['agent.sandbox', 'agent.sandbox_readonly_paths'])).toEqual(['sandbox', 'agent.sandbox_readonly_paths'])
     expect(heldSettingNames(['slack.code_channel_defaults.approval_mode', 'slack.shared_access.enabled', 'slack.allowed_users']))
       .toEqual([i18nT('pages.overview.portabilityTab.held_setting_slack'), 'slack.shared_access.enabled', 'slack.allowed_users'])

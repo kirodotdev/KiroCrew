@@ -61,7 +61,7 @@ def test_a_legacy_wechat_backup_keeps_wecom_on_with_the_endpoint_held(tmp_path):
 _ALIAS_CASES = [
     (key, alias, *values)
     for key, spellings in holdback._SPELLINGS.items()
-    if key not in holdback._TAILNET_IDENTITY
+    if key not in holdback._TAILNET_IDENTITY + holdback._READONLY_SCOPE
     for alias in spellings[1:]
     for values in [
         {
@@ -163,6 +163,77 @@ def test_restoring_this_installs_own_value_is_untouched(tmp_path, key, side, mod
     assert installed == doc
     assert "security_settings_kept" not in summary
     assert "config_documents_kept" not in summary
+
+
+_WSL_RO = {
+    "sandbox_readonly_paths": ["/mnt/c"],
+    "sandbox_readonly_exceptions": ["/mnt/c/Users/o/Documents"],
+}
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_a_wsl_backup_on_a_new_machine_keeps_paths_and_holes_together(tmp_path, mode):
+    """A read-only path and its writable hole are one fence: never one without the
+    other. On a new machine both stay this install's, so Documents is not left
+    read-only under an imported /mnt/c."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": {"agent": dict(_WSL_RO)}}), mode)
+
+    paths = _loaded(mc, "agent.sandbox_readonly_paths")
+    holes = _loaded(mc, "agent.sandbox_readonly_exceptions")
+    # This install has neither, so it keeps neither: never /mnt/c without its hole.
+    assert (paths, holes) == ([], [])
+    assert "agent.sandbox_readonly_paths" in summary["security_settings_kept"]
+    assert "agent.sandbox_readonly_exceptions" in summary["security_settings_kept"]
+
+
+#: Keys held as one pair, with this install's value and another for each member.
+_PAIRS = {
+    holdback._READONLY_SCOPE: ((["/srv"], ["/srv", "/opt"]), (["/srv/w"], ["/srv/w", "/srv/x"])),
+    holdback._TAILNET_IDENTITY: (
+        (True, False),
+        (["o@example.com"], ["o@example.com", "x@example.com"]),
+    ),
+}
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["first-changed", "second-changed"])
+@pytest.mark.parametrize("pair", list(_PAIRS), ids=[p[0] for p in _PAIRS])
+def test_a_change_to_one_of_a_pair_keeps_both(tmp_path, pair, which):
+    """Neither member of a pair is judged or written back alone: a change to either
+    keeps this install's values for both."""
+    values = _PAIRS[pair]
+    ours = {key: values[i][0] for i, key in enumerate(pair)}
+    theirs = {key: values[i][1 if i == which else 0] for i, key in enumerate(pair)}
+    on = {"dashboard.tailscale.enabled": True}
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps(_doc({**ours, **on})))
+
+    summary = _import(
+        mc, _zip(tmp_path / "a.zip", {"config.json": _doc({**theirs, **on})}), "replace"
+    )
+
+    for key in pair:
+        assert _loaded(mc, key) == ours[key], key
+    assert set(pair) & set(summary["security_settings_kept"])
+
+
+def test_a_whatsapp_dm_policy_tightened_from_self_imports(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"whatsapp": {"dm_policy": "self"}}))
+
+    summary = _import(
+        mc,
+        _zip(tmp_path / "a.zip", {"config.json": {"whatsapp": {"dm_policy": "disabled"}}}),
+        "replace",
+    )
+
+    assert _loaded(mc, "whatsapp.dm_policy") == "disabled"
+    assert "whatsapp.dm_policy" not in summary.get("security_settings_kept", [])
 
 
 def test_a_null_overlay_section_stays_null_when_a_key_is_held(tmp_path):

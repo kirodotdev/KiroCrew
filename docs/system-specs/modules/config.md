@@ -2065,10 +2065,17 @@ named and some channels admit everyone on an empty list; a reordering alone impo
 it is, since every reader treats it as a set), the switches that open a
 channel wider as `FLAG`, the owner it always admits and WhatsApp's group rules as
 `FIXED`, and `dm_policy` ranked `disabled` < `allowlist` < `open`. So are the refusals
-(`hooks.auto_deny_tools`, `hooks.denied_commands.*`, which may only be added to) and the
-sandbox scope (`agent.sandbox_readonly_paths` and `_exceptions`, `harness_sandbox`,
-`codex_external_sandbox`, `subagent_cwd_allowed_roots`,
-`kas_fail_closed_web_fetch_blocked`, `deny_override`). `kirocrew restore` is not
+(`hooks.auto_deny_tools`, which may only be added to; the `hooks.denied_commands.*`
+copy in `config.json` is not, since the keystone `denied_commands.json` replaces it at
+load) and the sandbox scope (`harness_sandbox`, `codex_external_sandbox`,
+`subagent_cwd_allowed_roots`, `kas_fail_closed_web_fetch_blocked`, `deny_override`, and
+`agent.sandbox_readonly_paths` with `_exceptions` held as one pair, since a writable hole
+only means something inside its read-only path). `slack.allowed_users` and
+`slack.open_channels` are not held: access ignores both in this build. WhatsApp's
+`dm_policy` ranks `disabled` < `self` < `allowlist` < `open`. A channel field the
+Messaging Channels tab has no control for (`_NO_CHANNELS_CONTROL`: the owner ids, the
+service URLs, `slack.trusted_bot_ids`, `telegram.accounts`) is sent to the config file
+and named by key. `kirocrew restore` is not
 affected.
 
 The import's **Merge** (the dashboard default) never overwrites, like every

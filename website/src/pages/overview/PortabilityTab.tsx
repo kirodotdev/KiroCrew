@@ -279,15 +279,17 @@ const CHANNEL_NAMES: Record<string, () => string> = {
 
 /**
  * Held keys named by their config key, which the backend sends to the config file: the
- * channel service URLs (`_ENDPOINTS`), the deprecated Telegram accounts block, and the
- * refusal and sandbox-scope keys.
+ * channel service URLs (`_ENDPOINTS`), the deprecated Telegram accounts block, channel
+ * fields the Messaging Channels tab has no control for, and the refusal and
+ * sandbox-scope keys.
  */
 const CHANNEL_ENDPOINT_KEYS = new Set([
   'webex.wdm_base', 'weixin.base_url', 'wecom.ws_url', 'telegram.accounts',
+  // Channel fields with no control on the Messaging Channels tab (`_NO_CHANNELS_CONTROL`).
+  'telegram.owner_user_id', 'webex.owner_email', 'weixin.owner_user_id', 'slack.trusted_bot_ids',
   // Refusals and sandbox scope set in the config file, which a shared label (the
   // `agent.sandbox` prefix) would name as another setting.
-  'hooks.auto_deny_tools', 'hooks.denied_commands.enabled_ids', 'hooks.denied_commands.disabled_ids',
-  'hooks.denied_commands.disable_all', 'hooks.denied_commands.user_added', 'agent.deny_override',
+  'hooks.auto_deny_tools', 'agent.deny_override',
   'agent.sandbox_readonly_paths', 'agent.sandbox_readonly_exceptions', 'agent.harness_sandbox',
   'agent.codex_external_sandbox', 'agent.subagent_cwd_allowed_roots', 'agent.kas_fail_closed_web_fetch_blocked',
 ])
