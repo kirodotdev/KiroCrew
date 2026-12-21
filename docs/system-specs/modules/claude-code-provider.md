@@ -1684,12 +1684,15 @@ sub-agent's front-matter hooks when it is used and runs them with no prompt, a
 the repository root whose `.claude/skills/*/SKILL.md`, `.claude/commands/**/*.md` or
 `.claude/agents/**/*.md` may set hooks gets one held row, `<folder>/.claude/skills`,
 covered by that folder's own `on`. Whether a file sets hooks is a raw-text rule
-(`claude_skill_hooks.names_hooks`): its front matter, read both with LF / CR line ends
-(as Claude Code reads it) and with every Unicode line break, the wider of the two kept,
-holds the word `hooks` in any case, as written or with its escapes and escaped line
-breaks resolved; a file that is not valid UTF-8 is held when its bytes hold the word.
-A front matter that names the word only in prose asks once. A front matter that never
-names it loads as before. The YAML loader only picks what the row shows: the hooks
+(`claude_skill_hooks.names_hooks`): its front matter names `hooks` as a key, in any case
+and quoting (after a line start, any Unicode line break, a flow `{` `,` `[` or
+whitespace, and before a `:`; or a line-leading `? hooks`), or a double-quoted key holds
+a backslash escape, which could spell it. A file that is not valid UTF-8 is held when its
+bytes name the key. Where the front matter ends is read every way, and the widest kept:
+lines ending at LF / CR only (as YAML 1.2 reads them), lines ending at every Unicode
+break, and the first `---` anywhere after the opening fence (as Claude Code's own match
+ends it); one that opens and never closes is the whole read. The read is cut at a UTF-8
+character boundary. The word `hooks` in prose, not before a `:`, loads as before. The YAML loader only picks what the row shows: the hooks
 section as stored when the text parses with no anchor, alias or tag, else the whole
 front matter. The row text is redacted whole before it is split into rows. The lines are packed
 whole into card rows of at most `ROW_CHARS`, so the card cuts none of them; a single
@@ -1705,9 +1708,10 @@ lines need no hold, since Crew's flag-tier `ask` rules outrank them outside `aut
 The command and agent walks follow links only into folders inside the repository. A
 folder past `claude_skill_hooks.MAX_FILES` files or `MAX_DIRS` folders, past `_MAX_KEPT`
 characters of hook front matter, or with a hook front matter that does not close within
-the first MiB, is held with no digest (`cut_key`, which names the limit hit): no yes
-covers it, and neither the card, the CLI nor a run's notice (`held_settings_notice`, which
-names that limit) offers one for that folder. An error the YAML loader raises only makes the
+the first MiB, is held with no digest (`cut_key`, which names the limit hit and, when one file caused
+it, that file): no yes covers it, and neither the card, the CLI nor a run's notice
+(`held_settings_notice`, which names that limit) offers one for that folder;
+`kirocrew project-settings allow` refuses there before it saves anything. An error the YAML loader raises only makes the
 row show the whole front matter, never a failed session start. A skill, command or agent entry,
 or a commands / agents folder, that cannot be read (a permission error) stays in the
 scan as an unread row covered by the yes, so a later read of it asks again, and the

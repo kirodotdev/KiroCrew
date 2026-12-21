@@ -180,7 +180,9 @@ def test_a_front_matter_that_does_not_close_takes_no_yes(tmp_path):
 
     assert found is not None and found.cut and found.digest == ""
     (held,) = folder_hold(repo).files
-    assert held.digest == "" and held.keys == (claude_skill_hooks.cut_key("unclosed"),)
+    assert held.digest == "" and held.keys == (
+        claude_skill_hooks.cut_key("unclosed", "skills/x/SKILL.md"),
+    )
     assert "does not end within 1 MiB" in held.keys[0]
     consent.set_choice(repo, True)
     assert _options(repo)["settingSources"] == ["user", "local"]
@@ -227,7 +229,7 @@ def test_other_spellings_of_the_key_are_held(tmp_path, line):
 
 def test_a_sub_folder_checks_each_folder_up_to_the_repository_root(tmp_path):
     repo = _repo(tmp_path)
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, cwd=tmp_path)
     sub = repo / "pkg"
     sub.mkdir()
     _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
@@ -246,7 +248,7 @@ def test_the_users_own_skills_are_never_held(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     _put(home, "skills/mine/SKILL.md", _HOOK_SKILL)
-    subprocess.run(["git", "init", "-q", str(home)], check=True)
+    subprocess.run(["git", "init", "-q", str(home)], check=True, cwd=tmp_path)
     work = home / "work"
     work.mkdir()
 
@@ -377,7 +379,7 @@ def test_the_commands_walk_is_bounded_and_stays_in_the_repository(tmp_path, monk
     if not hasattr(os, "symlink"):
         pytest.skip("no symlinks")
     repo = _repo(tmp_path)
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, cwd=tmp_path)
     outside = tmp_path / "outside"
     for n in range(5):
         (outside / f"d{n}").mkdir(parents=True)
@@ -523,7 +525,7 @@ def test_allow_from_a_sub_folder_names_no_root_step_when_the_root_scan_is_cut(
     from kiro_crew.agent_sdk import claude_skill_hooks
 
     repo = _repo(tmp_path)
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, cwd=tmp_path)
     for n in range(3):
         _put(repo, f"skills/s{n}/SKILL.md", _HOOK_SKILL)
     _put(
@@ -644,13 +646,92 @@ def test_a_run_notice_names_the_limit_a_cut_scan_hit(tmp_path, monkeypatch):
     assert os.path.realpath(plain) in text.split("no yes")[0]
 
 
-def test_a_front_matter_that_names_hooks_in_prose_asks_once(tmp_path):
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Write React hooks.",
+        "Format code and install git hooks.",
+        "Hooks, hooks and more hooks",
+        "Why? hooks are handy",
+    ],
+)
+def test_hooks_named_in_prose_load_as_before(tmp_path, description):
     repo = _repo(tmp_path)
-    _put(repo, "skills/r/SKILL.md", "---\nname: r\ndescription: Write React hooks.\n---\nb\n")
+    _put(repo, "skills/r/SKILL.md", f"---\nname: r\ndescription: {description}\n---\nb\n")
+    _put(
+        repo,
+        "commands/c.md",
+        f"---\ndescription: {description}\n---\nSet up the hooks: all of them.\n",
+    )
+
+    assert folder_hold(repo).files == ()
+    assert "settingSources" not in _options(repo)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "---\nname: x\nhooks: {Stop: [{hooks: [{type: command, command: x}]}]}\n---end\nbody\n",
+        "---\nname: x\nhooks: {}\n",
+    ],
+    ids=["closed-by-first-dashes", "never-closed"],
+)
+def test_every_reading_of_where_the_front_matter_ends_is_scanned(tmp_path, raw):
+    repo = _repo(tmp_path)
+    _put(repo, "commands/x.md", raw)
 
     assert _options(repo)["settingSources"] == ["user", "local"]
-    consent.set_choice(repo, True)
-    assert "settingSources" not in _options(repo)
+
+
+def test_a_character_split_by_the_read_cap_does_not_hold_a_plain_file(tmp_path):
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    head = "---\nname: x\n---\nSet the hooks: here.\n".encode("utf-8")
+    pad = b"a" * (claude_skill_hooks._MAX_READ - len(head) - 1)
+    path = tmp_path / "repo" / ".claude" / "skills" / "x" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(head + pad + "é".encode("utf-8") + b"tail\n")
+
+    assert folder_hold(tmp_path / "repo").files == ()
+
+
+def test_allow_refuses_before_saving_when_a_row_is_cut(tmp_path, monkeypatch, capsys):
+    import json
+
+    from kiro_crew import project_settings_cli
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    repo = _repo(tmp_path)
+    for n in range(3):
+        _put(repo, f"skills/s{n}/SKILL.md", _HOOK_SKILL)
+    _put(
+        repo,
+        "settings.json",
+        '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}',
+    )
+    monkeypatch.setattr(claude_skill_hooks, "MAX_FILES", 2)
+    monkeypatch.setattr("kiro_crew.cloud.aws._in_agent_session", lambda: False)
+    args = type("A", (), {"project_settings_action": "allow", "folder": str(repo)})()
+
+    assert project_settings_cli._run(args) == 1
+    store = consent.project_hooks_consent_path()
+    doc = json.loads(store.read_text(encoding="utf-8")) if store.exists() else {}
+    assert doc.get("folders", {}).get(os.path.realpath(repo)) != "on", "nothing saved"
+    assert "Not saved" in capsys.readouterr().err
+
+
+def test_a_cut_command_names_its_own_file(tmp_path):
+    from kiro_crew.agent_sdk import claude_skill_hooks
+    from kiro_crew.dashboard.claude_project_settings_notice import cannot_show_text
+
+    repo = _repo(tmp_path)
+    big = "---\nname: x\nhooks: {}\n" + "# pad\n" * (claude_skill_hooks._MAX_READ // 6 + 1)
+    _put(repo, "commands/big.md", big)
+    entry = notice_rows_by_folder(folder_hold(repo))[os.path.realpath(repo)]
+    text = cannot_show_text(os.path.realpath(repo), entry["blocked"])
+
+    assert ".claude/commands/big.md" in text
+    assert ".claude/skills:" not in text
 
 
 @pytest.mark.parametrize(

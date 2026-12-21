@@ -19,6 +19,7 @@ is held rather than trusted. A top-level ``- item`` after a key is that key's li
 
 from __future__ import annotations
 
+import codecs
 import errno
 import hashlib
 import json
@@ -52,16 +53,17 @@ ROW_CHARS = 500
 CUT_PREFIX = "(cannot be approved: "
 
 
-def cut_key(reason: str) -> str:
+def cut_key(reason: str, where: str = "") -> str:
     """The key a held row names when the scan was cut for *reason*
-    (:attr:`SkillHooks.cut`): no yes can cover it, so no step offers one."""
+    (:attr:`SkillHooks.cut`), in the file *where* under ``.claude`` when one caused
+    it: no yes can cover it, so no step offers one."""
     why = {
         "files": f"more than {MAX_FILES} skill, command or agent files",
         "dirs": f"more than {MAX_DIRS} folders under commands and agents",
         "kept": f"more than {_MAX_KEPT // (1024 * 1024)} MiB of front matter in files that set hooks",
         "unclosed": f"a front matter that does not end within {_MAX_READ // (1024 * 1024)} MiB",
     }.get(reason, "the files could not all be checked")
-    return f"{CUT_PREFIX}{why})"
+    return f"{CUT_PREFIX}{why}{f' (at .claude/{where})' if where else ''})"
 
 
 #: Front matter longer than this is not parsed; it is read as :func:`declares_hooks`
@@ -84,6 +86,8 @@ class SkillHooks:
     #: Why the scan could not read every file whole (a :func:`cut_key` reason), or
     #: ``""``: no yes can cover a cut folder.
     cut: str = ""
+    #: The file under ``.claude`` the scan was cut at, when one file caused it.
+    cut_at: str = ""
 
     @property
     def digest(self) -> str:
@@ -165,52 +169,69 @@ def frontmatter(raw: bytes) -> str | None:
     """The frontmatter text of a skill or command file, exactly as stored, or None
     when it has none.
 
-    Read both as Claude Code reads it (lines end at LF / CR only) and with every
-    Unicode line break, and the wider of the two is kept, so no reading of where the
-    front matter ends can leave a line of it unscanned.
+    Every reading of where it ends counts, and the widest is kept: lines that end at
+    LF / CR only (as YAML 1.2 reads them), lines that end at every Unicode break, and
+    the first ``---`` anywhere after the opening fence (as Claude Code's own match
+    ends it), so no reading can leave a line of it unscanned.
     """
-    text = raw[:_MAX_READ].decode("utf-8", errors="replace").lstrip("\ufeff")
+    text = _decoded(raw[:_MAX_READ]).lstrip("\ufeff")
     opened = [s for s in (_fence_spans(text, True), _fence_spans(text, False)) if s]
-    closed = [(a, b) for a, b in opened if b is not None]
-    if not closed:
-        # Only a front matter that opens can run past the read; a file that does not
-        # open one (a long reference doc) has none.
-        return _UNCLOSED if opened and len(raw) > _MAX_READ else None
-    return text[min(a for a, _b in closed) : max(b for _a, b in closed)].rstrip("\r\n")
+    if not opened:
+        # A file that opens no front matter (a long reference doc) has none.
+        return None
+    body = min(a for a, _b in opened)
+    ends = [b for _a, b in opened if b is not None]
+    first = text.find(_FENCE, body)
+    if first >= 0:
+        ends.append(first)  # where Claude Code's own match ends it
+    if not ends:
+        # It opens and never closes: the whole read, or past the read it cannot be
+        # checked whole.
+        return _UNCLOSED if len(raw) > _MAX_READ else text[body:]
+    return text[body : max(ends)].rstrip("\r\n")
 
 
-#: A YAML or JSON escape that could spell a letter of ``hooks`` in a quoted key.
-_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})")
-#: An escaped line break inside a double-quoted scalar, which YAML folds away.
-_ESCAPED_BREAK = re.compile(r"\\(?:\r\n|\r|\n|\x85|\u2028|\u2029)[ \t]*")
+def _decoded(head: bytes) -> str:
+    """*head* as UTF-8, cut at a character boundary: a character the read cap split
+    in two is dropped, not read as an error."""
+    return codecs.getincrementaldecoder("utf-8")(errors="replace").decode(head, final=False)
+
+
+#: ``hooks`` as a key: after a line start, any Unicode line break, a flow
+#: collection's ``{`` ``,`` ``[`` or whitespace, optionally quoted, before a ``:``.
+#: A line-leading ``? hooks`` complex key needs no ``:`` on its own line.
+_HOOKS_KEY = re.compile(
+    r"""(?:^|[\r\n\u2028\u2029\x85\v\f{,\[]|\s)["']?hooks["']?\s*:"""
+    r"""|(?:^|[\r\n\u2028\u2029\x85])[ \t]*\?\s*["']?hooks\b""",
+    re.IGNORECASE | re.MULTILINE,
+)
+_HOOKS_KEY_BYTES = re.compile(
+    rb"""(?:^|[\r\n\x85\x0b\x0c{,\[]|\s)["']?hooks["']?\s*:"""
+    rb"""|(?:^|[\r\n\x85])[ \t]*\?\s*["']?hooks\b""",
+    re.IGNORECASE | re.MULTILINE,
+)
+#: A double-quoted key that holds a backslash escape, which could spell ``hooks``.
+_ESCAPED_KEY = re.compile(r'"(?:[^"\\]|\\.)*\\(?:[^"\\]|\\.)*"\s*:', re.DOTALL)
 
 
 def _bytes_name_hooks(raw: bytes) -> bool:
-    """Whether a file that is not valid UTF-8 holds ``hooks`` in its read bytes: its
-    front matter is then held whatever a decoder makes of it."""
+    """Whether a file that is not valid UTF-8 names ``hooks`` as a key in its read
+    bytes: its front matter is then held whatever a decoder makes of it."""
     head = raw[:_MAX_READ]
     try:
-        head.decode("utf-8")
+        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
     except UnicodeDecodeError:
-        return b"hooks" in head.lower()
+        return bool(_HOOKS_KEY_BYTES.search(head) or _ESCAPED_KEY.search(head.decode("latin-1")))
     return False
 
 
 def names_hooks(text: str) -> bool:
-    """Whether frontmatter *text* holds the word ``hooks``, in any case, read as
-    written and with every escape and escaped line break resolved. This alone
-    decides whether a file sets hooks: a front matter that never names the word
-    cannot set the key, whatever its YAML says."""
-    if "hooks" in text.lower():
-        return True
-
-    def char(m: re.Match[str]) -> str:
-        try:
-            return chr(int(next(g for g in m.groups() if g), 16))
-        except (ValueError, OverflowError):
-            return ""
-
-    return "hooks" in _ESCAPE.sub(char, _ESCAPED_BREAK.sub("", text)).lower()
+    """Whether frontmatter *text* may set ``hooks``: the word appears as a key in
+    any case and quoting (after a line start, any Unicode line break, a flow ``{``
+    ``,`` ``[`` or whitespace, and before a ``:``), or a double-quoted key holds a
+    backslash escape, which could spell it. This alone decides whether a file sets
+    hooks. The word in prose, not before a ``:``, does not."""
+    return bool(_HOOKS_KEY.search(text) or _ESCAPED_KEY.search(text))
 
 
 def _clean_mapping(text: str) -> tuple[Any, bool]:
@@ -422,7 +443,8 @@ def scan(folder: Path) -> SkillHooks | None:
         kept += len(text)
         if text == _UNCLOSED or kept > _MAX_KEPT:
             # Not read whole, so no digest can stand for it: held, and no yes covers it.
-            return SkillHooks((), "unclosed" if text == _UNCLOSED else "kept")
+            where = path.relative_to(claude).as_posix()
+            return SkillHooks((), "unclosed" if text == _UNCLOSED else "kept", where)
         files.append((path.relative_to(claude).as_posix(), text))
     if not files and not cut:
         return None

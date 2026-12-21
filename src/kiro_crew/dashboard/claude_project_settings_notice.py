@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -137,9 +138,11 @@ def cannot_show_text(folder: str, blocked: list[tuple[str, str]]) -> str:
             parts.append(f" {path} links to a protected file; replace the link with a real file.")
         elif key.startswith(skills.CUT_PREFIX):
             why = key[len(skills.CUT_PREFIX) : -1]
+            # The row's own path is the consent name (.claude/skills); the files are
+            # anywhere under .claude, and *why* names the one that caused the cut.
             parts.append(
-                f" Kiro Crew could not check every file under {path}: {why}. Remove or "
-                "shorten some, or end the front matter."
+                f" Kiro Crew could not check every file under {os.path.dirname(path)}: "
+                f"{why}. Remove or shorten some, or end the front matter."
             )
         else:
             parts.append(f" This row cannot show what {path} sets.")

@@ -131,6 +131,21 @@ def _run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    if action == "allow":
+        from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
+
+        # A row the scan could not check whole has no digest, so no yes covers it:
+        # refused before anything is saved, not after.
+        blocked = [
+            i
+            for i in folder_hold(key).files
+            if _cut_row(i) and project_hooks_consent.folder_key(i.folder) == key
+        ]
+        if blocked:
+            for item in blocked:
+                keys = ", ".join(_shown(k) for k in item.keys)
+                print(f"❌ Not saved: {_shown(item.path)} {keys}", file=sys.stderr)
+            return 1
     try:
         if action == "allow":
             # Only what ``status`` showed: the Claude settings files.

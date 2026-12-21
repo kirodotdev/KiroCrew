@@ -613,7 +613,9 @@ def _held_skill_hooks(work_dir: Path) -> list[HeldFile]:
         # row withholds the card's Turn on; the CLI shows it and can still allow it.
         shown, whole = rows(found.files)
         keys = (
-            (cut_key(found.cut),) if found.cut else ("hooks",) if whole else ("hooks", UNREADABLE)
+            (cut_key(found.cut, found.cut_at),)
+            if found.cut
+            else ("hooks",) if whole else ("hooks", UNREADABLE)
         )
         held.append(HeldFile("project", folder, path, keys, shown, (), found.digest))
     return held
