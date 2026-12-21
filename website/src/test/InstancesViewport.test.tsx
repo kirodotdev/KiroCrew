@@ -6,6 +6,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { useLocation } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders, createTestStore } from './helpers'
+import { BrandingProvider } from '../hooks/useBranding'
 import InstancesViewport from '../components/InstancesViewport'
 import { removeWarm, setActiveId, setWarm } from '../store/instancesSlice'
 import { connectInstanceInto } from '../lib/connectInstance'
@@ -773,6 +774,28 @@ describe('InstancesViewport', () => {
     await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({
       type: 'mc-host-model', tabs: [{ id: 'cd-1', sshHost: 'i-0abc123def4567890' }],
     }))
+  })
+
+  it('relays its instance label, and since when it could not be read again', async () => {
+    const branding = vi.fn().mockResolvedValue({ bot_name: 'Kiro Crew', instance_label: 'Mac', avatar: '' })
+    Object.assign(api, { branding })
+    onTestFinished(() => { delete (api as { branding?: unknown }).branding })
+    mockConnectedCd1()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    const { queryClient } = renderWithProviders(<BrandingProvider><InstancesViewport /></BrandingProvider>, { store })
+    await waitFor(() => expect(document.querySelector('iframe')).toBeTruthy())
+    const post = vi.fn()
+    Object.defineProperty(document.querySelector('iframe'), 'contentWindow', { get: () => ({ postMessage: post }) })
+    act(() => { store.dispatch(setWarm({ id: 'cd-1', conn: { port: 7778, token: 'tok' } })) })
+    await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ localLabel: 'Mac', localLabelStaleSince: 0 }))
+    const answeredAt = queryClient.getQueryState(['branding'])?.dataUpdatedAt
+    branding.mockRejectedValueOnce(new Error('502 Bad Gateway'))
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['branding'] }) })
+    await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ localLabel: 'Mac', localLabelStaleSince: answeredAt }))
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['branding'] }) })
+    await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ localLabelStaleSince: 0 }))
   })
 
   it('relays its Remote Crews to the SSH pane in front and opens a listed one it picks from the top bar (row 72)', async () => {

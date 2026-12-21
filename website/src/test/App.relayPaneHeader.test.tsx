@@ -23,11 +23,12 @@ import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
 import type { RootState } from '../store'
 import { sseConnected } from '../store/dashboardSlice'
-import { relayHeaderInFront, relayPaneOpened, setActiveId } from '../store/instancesSlice'
+import { relayHeaderInFront, relayPaneOpened, setActiveId, setHostModel } from '../store/instancesSlice'
 import { addNotification } from '../store/notificationsSlice'
 import { dispatchLiveNotification } from '../hooks/notificationEvent'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
 import { api } from '../api/client'
+import { parseHostModel } from '../components/EmbeddedHostBridge'
 import type { RelayPaneEvent } from '../lib/relayCrewPanes'
 import type { Notification } from '../types'
 import App from '../App'
@@ -199,6 +200,17 @@ async function localWithRelayTab(preloadedState?: Partial<RootState>) {
   await shellSettled(utils.queryClient)
   return { ...utils, ...bridge }
 }
+
+describe('the notice that a name could not be read again', () => {
+  it('stands above <main>, which the pane in front covers', async () => {
+    const { store } = await localWithRelayTab()
+    act(() => { store.dispatch(setHostModel(parseHostModel({ type: 'mc-host-model', v: 1, tabs: [], localLabel: 'Mac', localLabelStaleSince: 1 }))) })
+    const main = document.getElementById('main-content')!
+    expect(main).not.toBeVisible()
+    expect(screen.getByTestId('hub-branding-refresh-notice')).toBeVisible()
+    expect(main).not.toContainElement(screen.getByTestId('hub-branding-refresh-notice'))
+  })
+})
 
 const whole = () => {
   expect(bell()).not.toBeNull()

@@ -14,6 +14,7 @@ import type { ChatFolder } from '../../types'
 import type { CrewBadge, CrewGroup, PeerFolder } from '../../hooks/useInstanceSessions'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { useBranding } from '../../hooks/useBranding'
 import { tabStatus } from '../../lib/sessionTabs'
 import { useAppDispatch } from '../../store'
 import { switchSlot } from '../../store/chatSlice'
@@ -250,10 +251,15 @@ export function useCrewEnable(enable: (id: string) => Promise<unknown>, nameOf: 
   return { onEnable, notice }
 }
 
+/** The group of this gateway's own chats, named by its `dashboard.instance_label`
+ *  when one is set: user text, so never translated. A long label wraps, breaking
+ *  inside an unbroken run when it must, so the whole name shows on a touch screen
+ *  or to a keyboard user too, neither of which can open a hover hint. */
 export function LocalGroupHeader() {
+  const label = useBranding().localName.trim()
   return (
     <div className={HEADER_CLS} data-testid="machine-group-local">
-      <span className="min-w-0 truncate">{i18nT('pages.chatSidebar.machine_group_local')}</span>
+      <span className={`min-w-0 ${label ? '[overflow-wrap:anywhere]' : 'truncate'}`}>{label || i18nT('pages.chatSidebar.machine_group_local')}</span>
     </div>
   )
 }

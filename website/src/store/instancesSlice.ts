@@ -187,6 +187,13 @@ export interface HostModel {
   dnd?: NotificationDnd
   /** The host opens its Remote Crews window on `mc-open-remote-crews`. False from an older host. */
   crewActions?: boolean
+  /** The host's `dashboard.instance_label`, which names the pane switcher's
+   *  Local entry the way it names the host's own; "" from an older host or
+   *  with no label set, and the entry then reads the translated "Local". */
+  localLabel?: string
+  /** While the host cannot read that label again, when it last did (epoch ms); 0
+   *  or absent otherwise. The pane's notice for it (`BrandingRefreshNotice`). */
+  localLabelStaleSince?: number
 }
 
 /**

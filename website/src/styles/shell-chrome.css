@@ -103,6 +103,14 @@
    the header's own overflow would otherwise square it off. */
 .topbar.topbar-phone.topbar-single{grid-template-columns:auto minmax(0,1fr) auto;gap:0}
 .topbar.topbar-phone.topbar-single .tb-trail{padding:6px 6px 0 0;margin:-6px -6px 0 0}
+/* The leading cell's `auto` track takes the switcher's full width, and nothing in
+   it folds. The Local chip's name is the user's `dashboard.instance_label` when
+   one is set, up to the name box's 140px, where the bar was laid out for "Local":
+   a long label took the centre track, the chat's title and the Sessions toggle
+   with it. Here that name is held to about the width "Local" takes, ellipsised;
+   the full label is in its hint and accessible name. An unlabeled chip carries no
+   `tb-chip-labeled` and is drawn as before. */
+.topbar.topbar-phone.topbar-single [data-testid="topbar-lead"] .tb-chip-labeled .tb-drop-crew-name{max-width:min(7ch,12vw)}
 
 /* Each side group is a size-query container. Inline-size containment also stops
    the group contributing its content width to the track it sits in, which is
@@ -285,6 +293,21 @@
    and shrinking (unlike `display:none`) is what its own measurement reads as cut
    off, so those crews' unread rolls into the aggregate badge. */
 @container (max-width:128px){ .tb-left .tb-crew-active-chip{display:none} }
+/* The rungs above count a Local chip that reads "Local". When the user sets
+   `dashboard.instance_label`, the chip reads that instead (`tb-chip-labeled`), up
+   to 50 characters capped at the name's 140px box, so at full width it pushes the
+   dropdown out of the clip box on a phone, above the 152px rung that would hide
+   the name. In the phone header only (the desktop form, `tb-measured`, folds by
+   measuring), and only while names show (above the rung; the range form leaves no
+   gap at a fractional track width such as 152.5px), that one chip gives up name
+   width and the name ellipsises. Its floor is 4ch of name plus the chip's 36px of
+   padding, border, icon and gap (see `shrinkable` in InstanceTabBar.tsx; a Local
+   chip carries no badge and no state word): no wider than the bold "Local" chip,
+   so a labeled chip fits wherever an unlabeled one does. At or below the rung the
+   name is hidden and the chip keeps its icon-only width, as before. The full label
+   stays in its hint and accessible name. A crew on screen keeps its full name
+   everywhere else. */
+@container (width > 152px){ .topbar:not(.tb-measured) .tb-left .tb-crew-active-chip.tb-chip-labeled{flex-shrink:1;min-width:calc(4ch + 36px)} }
 
 /* Desktop (`tb-measured`, set by App.tsx whenever the desktop form is rendered).
    The tracks and size containers are the ones above, so the search stays on the

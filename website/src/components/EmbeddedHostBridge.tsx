@@ -148,6 +148,11 @@ export function parseHostModel(data: unknown): HostModel | null {
     dnd: d.dnd && typeof d.dnd === 'object' ? parseNotificationDnd(d.dnd) : undefined,
     // Absence -> false: an older host would drop the pane's request.
     crewActions: d.crewActions === true,
+    // Plain text, rendered as such; capped like the host's loader caps it, so an
+    // oversized payload cannot widen the switcher row.
+    localLabel: typeof d.localLabel === 'string' ? Array.from(d.localLabel.trim()).slice(0, 50).join('') : '',
+    // Absence -> 0: an older host sends no failure, and no notice shows.
+    localLabelStaleSince: typeof d.localLabelStaleSince === 'number' && d.localLabelStaleSince > 0 ? d.localLabelStaleSince : 0,
   }
 }
 

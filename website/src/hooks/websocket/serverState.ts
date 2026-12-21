@@ -108,6 +108,25 @@ const TEMPLATES_TARGET: RefreshTarget = { queryKey: ['agent-templates'], exact: 
 // registry.
 const CREW_TARGET: RefreshTarget = { queryKey: ['kirocrew-agents'] }
 
+// The branding answer carries `dashboard.instance_label`, which names the tab
+// title, the switcher's Local chip and the sidebar's Local group. Its query never
+// goes stale on its own, and the config watcher announces every label write (the
+// CLI, $EDITOR, an agent's shell) with an `instance_label` frame.
+// So it is NOT in `ALL_TARGETS`: a turn-end frame does not re-read it, and the
+// branding endpoint's desktop-launcher probe stays off every turn's path. Only an
+// `instance_label` frame, a `refresh` frame with no kinds and each socket's first
+// frame read it.
+const BRANDING_KEY = ['branding'] as const
+
+/** Re-read the branding answer, one read at a time (`refreshDashboardReads`).
+ *  A plain invalidate is lost while the page's FIRST branding read is still out:
+ *  with no data yet, the query joins that read instead of starting another, and
+ *  its answer may predate the label the frame announces. The owed read runs
+ *  after it. */
+export function refreshBranding(qc: QueryClient): void {
+  refreshDashboardReads(qc, BRANDING_KEY)
+}
+
 // Prefix match on purpose: covers the filtered library list
 // (['artifacts', {tag, kind}]) and the tag-options read
 // (['artifacts', 'all-tags']) in one shot. The `artifact_update` frame
@@ -217,6 +236,10 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   // Pushed when an app's host is asked to go or its removal is recorded, which no
   // poll of a finished launch would see. Its reads are `CLOUD_LAUNCH_READS`.
   cloud_launches: [],
+  // Pushed when the gateway adopts a `dashboard.instance_label` change. Its one read is
+  // the branding answer (`BRANDING_KEY`): a rename re-reads no settings form, MCP list or
+  // crew registry.
+  instance_label: [],
 }
 
 /** What the Decisions card writes its lines from (`refreshDecisionsReads`). Each read of
@@ -315,7 +338,7 @@ function scheduleTurnEndCronRefresh(qc: QueryClient, onCronsStale?: () => void):
  *  frame when it starts and when it ends. */
 const REGISTRY_NEUTRAL_KINDS: readonly string[] = [
   'crons', 'cron_history', 'lessons', 'taskrunner', 'update_available', 'update_failed', 'updating',
-  'mcp_servers', 'voice', 'decisions',
+  'mcp_servers', 'voice', 'decisions', 'instance_label',
 ]
 
 /** Whether a `refresh` frame can have changed an agent, a template or a crewmate.
@@ -371,6 +394,10 @@ export function invalidateRefreshQueries(
   else if (kinds?.includes('decisions_failure')) refreshDashboardReads(qc, ['decisionsConsent'])
   // The open detail of a run: one that a person allowed later goes on after it was filed.
   if (!kinds?.length || kinds.includes('cron_history')) refreshDashboardReads(qc, ['cron-trace'])
+  // The instance label: only a `refresh` frame can carry its change (see `BRANDING_KEY`).
+  // `kinds` is undefined for the other callers: `sessions_restarting`, and `refine`, which
+  // comes up to 4 times a second while a task is refined.
+  if (kinds && (!kinds.length || kinds.includes('instance_label'))) refreshBranding(qc)
   const narrow = !!kinds?.length && kinds.every(kind => Object.prototype.hasOwnProperty.call(NARROW_KINDS, kind))
   if (!narrow) {
     const turnEnd = isTurnEndOnly(kinds)
@@ -489,6 +516,8 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // another tab, which is how the update switches learn of it) was never
   // delivered either. Only observed readers refetch.
   queryClient.invalidateQueries({ queryKey: ['kirocrewConfig'] })
+  // Not branding: this runs at open, before the gateway registers the socket.
+  // Each socket's first frame re-reads it instead (`useWebSocket`).
   queryClient.invalidateQueries({ queryKey: ['kas-login-sources'] })
   queryClient.invalidateQueries({ queryKey: ['cloud', 'provisioners'] })
   queryClient.invalidateQueries({ queryKey: ['safety-switches'] })
