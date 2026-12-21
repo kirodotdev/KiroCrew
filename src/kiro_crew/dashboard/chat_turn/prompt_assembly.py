@@ -39,6 +39,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.handlers import _prompt_read_within_root
 from kiro_crew.dashboard.responsive_chat import _held_row
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
+from kiro_crew.dashboard.turn_dispatch import bounded_turn_time
 from kiro_crew.executors import (
     EmbedAdmissionTimeout,
     acquire_embed_admission,
@@ -1502,6 +1503,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **({"auto_approves": True} if _auto_approves else {}),
                 **_reply_language_kwargs,
                 **_slack_user_kwargs,
+                turn_time=bounded_turn_time(slot),
             )
             turn.full_message = full_message
         turn_timing.mark("context_built")

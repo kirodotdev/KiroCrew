@@ -335,6 +335,7 @@ _BLOCK_ORDER_OMITTED = {
     "working_folder": "§2 per-turn table",
     "folder_path": "§2 per-turn table",
     "resource_advisory": "§2 per-turn table",
+    "turn_meter": "§2 per-turn table",
     "mcp_servers": "§2 per-turn table",
     "aws_access": "§2 per-turn table",
     "worker_mcp": "§2 per-turn table",
