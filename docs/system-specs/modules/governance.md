@@ -4137,8 +4137,8 @@ read is not audited, and every entry point above still asks `control` itself.
 
 **Policy layer only, refusals audited.** A round is process-wide and carries no session, so
 no profile is read. An entry point that acts on a refusal writes it to SEL under its own
-tool name (`memory_cloud_sync_round`, `memory_cloud_restore_load`,
-`memory_cloud_restore_activate`, `memory_restore_cli`, and the two write paths'). A permit
+tool name (`memory_cloud_sync_round`, `memory_cloud_restore_launch`, `memory_restore_cli`,
+or the name of the setting write path). A permit
 is not written: a round runs every five minutes.
 
 ### Hosted feature-video media — `capabilities.feature_videos_download`
