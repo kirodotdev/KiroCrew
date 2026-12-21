@@ -15,6 +15,10 @@ answers 2xx at once and routes the envelope after, through the same
 So who may drive the Crew is decided as in socket mode: the owner and
 ``slack.shared_access`` users, with every channel rule unchanged.
 
+An event from a channel a Bot's Slack connection claims (its
+``allow_conversations``) is journaled for that Bot's channel server instead
+(:mod:`kiro_crew.channel_host.slack_relay`), never routed to the built-in Slack.
+
 The relay waits about 2 seconds for the answer, and asks Slack to send an event
 again on a 503: the door answers 503 while the Crew cannot take an event yet (no
 Slack client, or an update restart holds new work).
@@ -136,6 +140,24 @@ class SlackRelayDoor:
             # None: the check could not run yet (the relay will have Slack send
             # the event again). False: the workspace is refused.
             return 503 if workspace is None else 403
+        bots = getattr(orch, "_bot_slack_relay", None)
+        if bots is None and not getattr(orch, "_bot_slack_settled", False):
+            from kiro_crew.channel_host.slack_relay import configured_claims
+
+            if channel in configured_claims(orch):
+                # The channel host has not built the Bots' relay yet: held, so the
+                # relay has Slack send it again, never answered by the built-in Slack.
+                return 503
+        if bots is not None and bots.claimed(channel):
+            # A channel a Bot's conversation list names is that Bot's, never the
+            # built-in Slack's: journaled for its channel server before the answer.
+            try:
+                await bots.take(kind, body, channel)
+            except OSError as exc:
+                # Not taken: the relay has Slack send it again.
+                logger.warning("a relayed Slack event for a Bot was not journaled: %s", exc)
+                return 503
+            return 200
         admitted: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         task = asyncio.create_task(self._route(kind, body, admitted), name="slack-relay-event")
         orch._handler_tasks.add(task)
@@ -262,6 +284,9 @@ def _gate(orch: GatewayOrchestrator) -> str:
     if door is not None and door.last_channel:
         return str(door.last_channel)
     configured = [*getattr(orch._cfg, "slack_channels", {}), *sorted(orch._tracking_channels)]
+    # Then a Bot's own channel: a Crew whose relayed channels are all Bots' has no other.
+    bots = getattr(orch, "_bot_slack_relay", None)
+    configured += sorted(bots.claims) if bots is not None else []
     return next((c for c in configured if isinstance(c, str) and c.startswith(("C", "G"))), "")
 
 
