@@ -570,6 +570,14 @@ class TestProvenanceTheTurnCannotProve:
     def test_a_restored_slot_starts_marked(self):
         from kiro_crew.dashboard.slot_persistence.metadata_codec import _read_participants
 
-        slot = SimpleNamespace(_others_wrote=False, _participants=[], _participants_dropped={})
-        _read_participants(SimpleNamespace(slot=slot, meta={}))
+        slot = SimpleNamespace(
+            _others_wrote=False,
+            _wake_foreign_wrote=False,
+            _participants=[],
+            _participants_dropped={},
+        )
+        # The session file is agent-editable: a "clean" line written into it is ignored.
+        forged = {"_others_wrote": False, "_wake_foreign_wrote": False, "wake_foreign_wrote": False}
+        _read_participants(SimpleNamespace(slot=slot, meta=forged))
         assert slot._others_wrote is True
+        assert slot._wake_foreign_wrote is True

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
 from kiro_crew.dashboard.background_tasks import (
     bot_wake_session,
+    creator_vouches,
     is_kas_wake_slot,
     wake_follows_chat_mode,
 )
@@ -397,7 +398,13 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
-        note_turn_opener(slot, _crew_log_actor, slot._turn_owner_sent, background=_kas_wake_turn)
+        note_turn_opener(
+            slot,
+            _crew_log_actor,
+            slot._turn_owner_sent,
+            background=_kas_wake_turn,
+            creator_sent=creator_vouches(state, slot, turn._live_sender_key),
+        )
         if _kas_wake_turn and not wake_follows_chat_mode(slot):
             # A job's wake follows the chat's mode only where its approvals do (never
             # in a Bot's chat), so no deny-rule override is answered by YOLO or Trust.

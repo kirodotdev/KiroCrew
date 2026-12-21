@@ -458,6 +458,16 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # was made: the chat's background turns then keep today's deny-rule refusal
     # (`deny_override.note_turn_opener`). In memory only; a restored slot starts True.
     self._others_wrote = False
+    # The same mark with one exception, read only by a job's wake
+    # (`background_tasks.wake_follows_chat_mode`): a live send or steer from the
+    # chat's verified creator (`background_tasks.creator_vouches`) leaves it clean.
+    # Set wherever `_others_wrote` is set otherwise. In memory only, as that is.
+    self._wake_foreign_wrote = False
+    # True only from a restore (`metadata_codec`) until a writer marks the chat
+    # (`deny_override.mark_wake_foreign`): the boot restore of a kept Trust may then
+    # give back the clean mark its signed kept-grant record holds
+    # (`chat_trust_restart`). In memory only.
+    self._wake_mark_restored = False
     # The running turn's OPENER provenance: True while a turn a channel message
     # opened (`_run_chat(_directive_channel_origin=True)`) is in flight. Set at
     # the turn's outermost start and cleared at its end, beside

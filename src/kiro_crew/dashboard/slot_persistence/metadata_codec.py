@@ -640,8 +640,13 @@ def _read_participants(r: _Read) -> None:
 
     shared_crew_participants.restore_from_metadata(r.slot, r.meta)
     # Who wrote before the restore is unknown, so its background turns keep the
-    # deny-rule refusal (``deny_override.note_turn_opener``).
-    r.slot._others_wrote = True
+    # deny-rule refusal (``deny_override.note_turn_opener``) and its job wakes take
+    # no Trust (``background_tasks.wake_follows_chat_mode``). Never read from the file:
+    # the session file is agent-editable, so a stored "clean" would be forgeable.
+    r.slot._others_wrote = r.slot._wake_foreign_wrote = True
+    # Until a writer marks it, a kept clean mark in the signed kept-grant record may
+    # clear it again (``chat_trust_restart``); the file itself never can.
+    r.slot._wake_mark_restored = True
 
 
 def _participants_value(slot: Any, folds: SaveFolds) -> object:
