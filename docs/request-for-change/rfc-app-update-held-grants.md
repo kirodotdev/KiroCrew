@@ -115,6 +115,15 @@ it back gets it approved like a new entry. Nothing records it, so nothing can ho
 This needs three releases in that order before the change ships, and the entry is still
 one of the routine families an update approves anyway.
 
+## When the replaced manifest cannot be read
+
+An update or a re-registration can find the installed `app.json` damaged, so it cannot
+tell what that version declared. It then marks the record `historyIncomplete`
+(`protected_app_state.HISTORY_INCOMPLETE`), and from then on no update of that app
+approves an added entry by itself: each one waits for the owner, as before this change.
+The mark stays until an uninstall, because one later update cannot bring back what the
+damaged version declared. This case is rare, so a prompt there is fine.
+
 ## The audit row
 
 When an update or a re-registration approves entries itself, it writes a SEL row:

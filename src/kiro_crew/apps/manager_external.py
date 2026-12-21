@@ -356,8 +356,9 @@ def register_external_app(
         try:
             # Written before any swap, as ``update_app`` does: an entry the owner left
             # waiting stays held after a version that dropped it.
+            prior_source = grant_source(prior_manifest)
             protected_app_state.declared_before_with(
-                name, _declared_grant_entries(grant_source(prior_manifest))
+                name, None if prior_source is None else _declared_grant_entries(prior_source)
             )
         except (OSError, ValueError):
             return AppResult(

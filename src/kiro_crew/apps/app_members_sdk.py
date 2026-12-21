@@ -9,7 +9,7 @@ level 36) is that shape, on the owners the dashboard's Bots already run through:
   ``ctx.members`` is ``None`` without it.
 * It is checked by the host on every call: the live manifest must still declare it, the
   owner must have approved it (an install approves what its trust prompt listed; an
-  update that adds it waits, ``members_grant``), and the owner's enable must stand, read
+  update that adds it approves it too, ``members_grant``), and the owner's enable must stand, read
   from the sandbox-sealed marker (``host_exec_grants.host_exec_granted``), never from
   ``installed.json``.
 * It reaches only the app's own Bots. A Bot is the app's own while its roster record
@@ -171,7 +171,7 @@ def grant_refusal(app_name: str) -> str:
     names that source. Otherwise the flag grant's one reading (``members_grant.MEMBERS``,
     ``flag_grant.FlagGrant.refusal``): the live manifest first, then the owner's
     approval of it (an install approves what its trust prompt listed, an update that
-    adds the grant waits for the owner), then the owner's sealed enable marker.
+    adds the grant approves it too), then the owner's sealed enable marker.
     """
     try:
         if app_name in _core_sources():

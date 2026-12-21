@@ -1385,10 +1385,10 @@ def _approved_grants_after_update(
 ) -> dict[str, list[str]]:
     """:func:`_approved_grants_after_manifest_change`, plus what the update approves itself.
 
-    An added entry that no earlier version declared (``declared_before_with``) and
-    ``update_held_grants.held_on_update`` does not hold is approved with the update. One
-    an earlier version declared waits for the owner, even after a version dropped it; an unreadable record approves nothing new; a tool the owner
-    turned off stays off. A changed ``agentTools`` entry is new, even if its old one waited.
+    An added entry no earlier version declared (``declared_before_with``) and ``held_on_update``
+    does not hold is approved; one an earlier version declared waits. An unreadable or
+    ``HISTORY_INCOMPLETE`` record approves nothing new; a tool the owner turned off stays off.
+    A changed ``agentTools`` entry is new, even if its old one waited.
     """
     approved = _approved_grants_after_manifest_change(
         existing_approved=existing_approved,
@@ -1404,7 +1404,8 @@ def _approved_grants_after_update(
     try:
         declared_before = protected_app_state.declared_before_with(name, old_declared)
     except (OSError, ValueError):
-        logger.warning("An app's declared-before record is unreadable; nothing new is approved")
+        declared_before = {protected_app_state.HISTORY_INCOMPLETE: frozenset()}
+    if protected_app_state.HISTORY_INCOMPLETE in declared_before:
         return approved
     revoked: frozenset[str] | None = None
     result: dict[str, list[str]] = {}

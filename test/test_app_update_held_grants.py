@@ -298,6 +298,47 @@ def test_the_first_update_with_no_record_seeds_it_and_approves_a_routine_entry(t
     assert "notification" in protected_app_state.read_declared_before(APP)["events"]
 
 
+def test_an_update_over_a_damaged_app_json_holds_every_added_entry_from_then_on(tmp_path):
+    from kiro_crew.apps.manager_records import app_dir
+
+    # v1 declares ``notification``; the owner leaves it waiting; then its app.json breaks.
+    assert install_app(
+        _source(tmp_path, "v1", api=[OLD_API], events=["slots:own", "notification"])
+    ).ok
+    manager_mod._write_approved_grants(APP, {"api": [OLD_API], "events": ["slots:own"]})
+    (app_dir(APP) / APP_MANIFEST_FILENAME).write_text("{not json", encoding="utf-8")
+
+    # v2 drops ``notification``; what v1 declared is lost, so the record says so.
+    assert update_app(_source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own"])).ok
+    assert protected_app_state.HISTORY_INCOMPLETE in protected_app_state.read_declared_before(APP)
+
+    # v3 brings ``notification`` back and adds ``subagent``: both wait for the owner.
+    assert update_app(
+        _source(
+            tmp_path, "v3", "3.0.0", api=[OLD_API], events=["slots:own", "notification", "subagent"]
+        )
+    ).ok
+    assert get_app(APP)["approvedGrants"]["events"] == ["slots:own"]
+
+
+def test_a_re_registration_over_a_damaged_app_json_marks_the_history_incomplete():
+    from kiro_crew.apps.manager_records import app_dir
+
+    def _register(version, events):
+        manifest = {"name": APP, "version": version, "permissions": {"events": events}}
+        return register_external_app(APP, version, "Test App", manifest_data=manifest)
+
+    # v1 declares ``subagent``; the owner leaves it waiting; then its app.json breaks.
+    assert _register("1.0.0", ["slots:own", "subagent"]).ok
+    manager_mod._write_approved_grants(APP, {"api": [], "events": ["slots:own"]})
+    (app_dir(APP) / APP_MANIFEST_FILENAME).write_text("{not json", encoding="utf-8")
+
+    assert _register("2.0.0", ["slots:own"]).ok
+    assert protected_app_state.HISTORY_INCOMPLETE in protected_app_state.read_declared_before(APP)
+    assert _register("3.0.0", ["slots:own", "subagent"]).ok
+    assert get_app(APP)["approvedGrants"]["events"] == ["slots:own"]
+
+
 def test_an_update_that_approves_entries_itself_writes_a_sel_row(tmp_path, monkeypatch):
     from kiro_crew.apps import manager_install
 

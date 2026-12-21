@@ -596,15 +596,26 @@ def read_declared_before(app_name: str) -> dict[str, frozenset[str]]:
     }
 
 
-def declared_before_with(app_name: str, entries: dict[str, list[str]]) -> dict[str, frozenset[str]]:
+HISTORY_INCOMPLETE = "historyIncomplete"
+"""The record key an update sets when it could not read the manifest it replaced."""
+
+
+def declared_before_with(
+    app_name: str, entries: dict[str, list[str]] | None
+) -> dict[str, frozenset[str]]:
     """Add *entries* (the replaced manifest's) to *app_name*'s declared-before record,
     under one lock, and return the whole record.
 
     The record only grows, and an update adds only what the replaced manifest
-    declared, so a failed update holds nothing new on a retry. Raises
-    ``OSError``/``ValueError`` when the record cannot be read or written.
+    declared, so a failed update holds nothing new on a retry. ``None`` (the
+    replaced manifest could not be read) marks the record ``HISTORY_INCOMPLETE``
+    for good: what that version declared is lost, so no later update approves an
+    added entry by itself. Raises ``OSError``/``ValueError`` when the record
+    cannot be read or written.
     """
     path = _declared_before_path(app_name)
+    if entries is None:
+        entries = {HISTORY_INCOMPLETE: ["true"]}
     with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".declared-before.lock")):
         seen = read_declared_before(app_name)
         merged = {

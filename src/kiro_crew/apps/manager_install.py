@@ -837,7 +837,10 @@ def update_app(
         # Every path that replaces the manifest records what it declared, an automatic
         # update and an adoption too: an entry the owner left waiting stays held after
         # a version that dropped it (``protected_app_state.declared_before_with``).
-        protected_app_state.declared_before_with(name, _declared_grant_entries(replaced_grants))
+        # An unreadable replaced manifest (``None``) marks the history incomplete.
+        protected_app_state.declared_before_with(
+            name, None if replaced_grants is None else _declared_grant_entries(replaced_grants)
+        )
     except (OSError, ValueError):
         return AppResult(
             ok=False,

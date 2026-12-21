@@ -3784,7 +3784,9 @@ the one-time import first, so the import's lock is the only lock needed.
   (`revoked_agent_tools_or_none`, or that list unreadable) stays off. An app installed
   before the record existed seeds it on its first update from the replaced manifest; an
   entry left waiting and then dropped before that is a stated limit
-  (`rfc-app-update-held-grants.md`). Each entry an update or a re-registration approves
+  (`rfc-app-update-held-grants.md`). An update over an unreadable installed `app.json`
+  marks the record `historyIncomplete`, and from then until an uninstall no update of
+  that app approves an added entry by itself. Each entry an update or a re-registration approves
   itself is logged as SEL `grants_approved` / `auto_on_update`
   (`update_held_grants.approved_by_update`). An automatic
   update still refuses every widening (`update_consent`), and an install's consent
