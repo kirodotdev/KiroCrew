@@ -989,12 +989,12 @@ def _build_indices() -> None:
     _DEFAULTS.clear()
     for key, entry in _REGISTRY.items():
         for provider, pid in entry.get("providers", {}).items():
-            idx = _CANONICAL_INDEX.setdefault(provider, {})
-            idx[key] = key  # canonical key resolves to itself
+            canonical_of = _CANONICAL_INDEX.setdefault(provider, {})
+            canonical_of[key] = key
             if pid:
-                idx[pid] = key  # provider id -> canonical
+                canonical_of[pid] = key
             for alias in entry.get("aliases", []):
-                idx.setdefault(alias, key)  # alias -> canonical (first wins)
+                canonical_of.setdefault(alias, key)
             if entry.get("default"):
                 _DEFAULTS.setdefault(provider, key)
     for provider, idx in _CANONICAL_INDEX.items():

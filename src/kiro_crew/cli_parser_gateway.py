@@ -26,8 +26,7 @@ from kiro_crew.cli_arg_types import non_negative_int, positive_int
 if TYPE_CHECKING:
     _Commands = argparse._SubParsersAction[argparse.ArgumentParser]
 
-# Helper for commands with examples
-_fmt = argparse.RawDescriptionHelpFormatter
+_examples_formatter = argparse.RawDescriptionHelpFormatter
 
 
 class _ModeDroppedNote(argparse.Action):
@@ -693,7 +692,7 @@ def register_usage_parser(sub: _Commands) -> None:
     usage_parser = cli_help.add_command(
         sub,
         "usage",
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
         epilog="""
 Reads this install's usage store directly; no running gateway is needed.
 
@@ -785,7 +784,7 @@ Examples:
 The dashboard port comes from the port in dashboard.url; the KIROCREW_PORT
 env var overrides it.
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     cfg_sub = cfg_parser.add_subparsers(dest="config_action")
     cfg_get = cfg_sub.add_parser("get", help="Get a config value (or all if no key)")
