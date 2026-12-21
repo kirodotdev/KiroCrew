@@ -279,7 +279,7 @@ export function createCloudEndpoints({ get, post, del, j }: ClientTransport) {
     },
     // `instance_type` launches that offered type instead of the `size_key` tier;
     // 400 `invalid_instance_type` when the Region does not offer it.
-    cloudLaunch: (body: { provider_id?: string; profile: string; region: string; size_key: string; subnet_id?: string; instance_type?: string; login_target?: KiroLoginTarget; skip_signin?: boolean }) =>
+    cloudLaunch: (body: { provider_id?: string; profile: string; region: string; size_key: string; subnet_id?: string; instance_type?: string; login_target?: KiroLoginTarget; skip_signin?: boolean; memory_source_instance_id?: string }) =>
       post('/api/cloud/launch', body).then(j) as Promise<LaunchJob>,
     cloudLaunchStatus: (id: string) =>
       get('/api/cloud/launch/' + encodeURIComponent(id)).then(j) as Promise<LaunchJob>,

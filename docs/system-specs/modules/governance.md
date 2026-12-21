@@ -4116,7 +4116,7 @@ a policy names it (`BASELINE_CONTROLS`).
 **One answer, asked before any request.** `memory_cloud_sync.control.refusal` reads the row
 through `edition_locks.policy_permits` (the row is in `POLICY_ONLY_SCOPES`) and then the
 owner's own setting `memory.cloud_sync_enabled`. Every entry point of the feature asks it
-before it signs or sends anything: the sync round, the first-run list and load, the gateway
+before it signs or sends anything: the sync round, the gateway list and load, the gateway
 start that would publish a staged load, and `kirocrew setup --restore-memory`. A forbidden
 entry point makes no registration, upload, listing or download request. The answer fails
 closed: a policy that cannot be evaluated reads as forbidden, and a configuration that

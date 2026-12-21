@@ -1,9 +1,8 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useContext, useRef } from 'react'
 import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
 import { useNavigate } from 'react-router-dom'
-import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Check, Monitor, Sun, Moon } from 'lucide-react'
-import FirstRunMemoryLoad from './FirstRunMemoryLoad'
 import { useTheme, type ModePreference, type ColorTheme } from '../hooks/useTheme'
 import { useThemeSheetsPrewarm } from '../hooks/themeSheetsPrewarm'
 import { GhostWithArm } from '../assets/onboarding/GhostIcons'
@@ -36,12 +35,6 @@ import { builtInEngineOn } from './FirstRunSignInHold'
  *                         and injected into the agent prompt ([USER PROFILE]
  *                         block in context.py) so responses match the user's
  *                         background. Also editable in Settings > General.
- *      Bring your memory — centered modal of its own, between About you and the
- *                         tour, on a first run whose host offers it: load memory
- *                         from another Crew instance of the same Kiro account
- *                         (FirstRunMemoryLoad). It is a stage of step 2, not a
- *                         numbered step, so the tour's step numbers and a saved
- *                         step mean the same with and without it.
  *   3. Schedule intro   — popover anchored to the Schedule nav item.
  *   4. Apps intro       — popover anchored to the App Store nav item.
  *   5. Sessions intro   — popover anchored to the Chat nav item, and the end of
@@ -126,9 +119,6 @@ const LAST_STEP = 5
  * `/onboarding` replay never resumes a stale step.
  */
 const TOUR_STEP_KEY = 'mc-onboarding-step'
-/** Set while the memory stage of step 2 is on screen, so a reload (the load asks
- *  for a restart) comes back to it and not to About you. Cleared with the step. */
-const TOUR_MEMORY_KEY = 'mc-onboarding-memory'
 
 function alreadyOnboarded(): boolean {
   return safeGetItem('mc-onboarded') !== null
@@ -138,10 +128,6 @@ function resumedStep(): number {
   if (alreadyOnboarded()) return 1
   const saved = Number(safeGetItem(TOUR_STEP_KEY))
   return Number.isInteger(saved) && saved >= 1 && saved <= LAST_STEP ? saved : 1
-}
-
-function resumedMemoryStage(): boolean {
-  return resumedStep() === 2 && safeGetItem(TOUR_MEMORY_KEY) !== null
 }
 
 // Step-2 profile options. Values are the slugs accepted by the
@@ -238,12 +224,10 @@ function TranslucentPanelsRow({ seedOnForFreshInstall }: {
 
 export default function OnboardingFlow({
   initialOpen,
-  offerMemoryRestore = false,
   onComplete,
   onSkipAll,
 }: {
   initialOpen: boolean
-  offerMemoryRestore?: boolean
   onComplete: () => void
   // Abandoning the tour early — "Skip all", a popover's "Skip", or Escape. Kept
   // apart from onComplete so a host can tell the two exits apart. Falls back to
@@ -263,14 +247,6 @@ export default function OnboardingFlow({
   } = useTheme()
   const [open, setOpen] = useState(initialOpen)
   const [step, setStep] = useState(() => (initialOpen ? resumedStep() : 1))
-  // The memory stage of step 2 (see the header). useTheme can fall back to browser
-  // flags on an older gateway, so the stage needs the host's own answer that first
-  // run is owed, read from the boot query without issuing another request.
-  const [memoryStage, setMemoryStage] = useState(() => initialOpen && resumedMemoryStage())
-  const hostBoot = useQuery<{ onboarded?: boolean }>({ queryKey: ['theme-boot'], queryFn: skipToken })
-  const memoryOffered = offerMemoryRestore && hostBoot.isSuccess && hostBoot.data?.onboarded === false
-  const onMemoryStage = step === 2 && memoryStage && memoryOffered
-  const customizeTotal = memoryOffered ? 3 : 2
   // Step 1 is the look picker: ready the installed packs once it is idle.
   useThemeSheetsPrewarm(open && step === 1 ? prewarmThemeSheets : undefined)
   // The gateway's word, the one the chat's sign-in prompt reads, read only for the
@@ -422,7 +398,6 @@ export default function OnboardingFlow({
       firstRunTour.current = true
       setProfileSaveError(false)
       setStep(resumedStep())
-      setMemoryStage(resumedMemoryStage())
       setOpen(true)
     } else {
       setOpen(false)
@@ -433,18 +408,13 @@ export default function OnboardingFlow({
   // "Skip all", or the server saying so on this or another machine),
   // the first run is over: a saved step must not resume a later first run.
   useEffect(() => {
-    if (!onboarded) return
-    safeRemoveItem(TOUR_STEP_KEY)
-    safeRemoveItem(TOUR_MEMORY_KEY)
+    if (onboarded) safeRemoveItem(TOUR_STEP_KEY)
   }, [onboarded])
 
   // Remember the first-run step so a reload resumes it (see TOUR_STEP_KEY).
   useEffect(() => {
-    if (!open || !firstRunTour.current || alreadyOnboarded()) return
-    safeSetItem(TOUR_STEP_KEY, String(step))
-    if (step === 2 && memoryStage) safeSetItem(TOUR_MEMORY_KEY, '1')
-    else safeRemoveItem(TOUR_MEMORY_KEY)
-  }, [open, step, memoryStage])
+    if (open && firstRunTour.current && !alreadyOnboarded()) safeSetItem(TOUR_STEP_KEY, String(step))
+  }, [open, step])
 
   // Manual re-trigger via the `/onboarding` slash command.
   useEffect(() => {
@@ -455,7 +425,6 @@ export default function OnboardingFlow({
       firstRunTour.current = false
       setProfileSaveError(false)
       setStep(1)
-      setMemoryStage(false)
       setOpen(true)
     }
     window.addEventListener('mc-start-onboarding', handler)
@@ -487,7 +456,6 @@ export default function OnboardingFlow({
     }
     setOpen(false)
     safeRemoveItem(TOUR_STEP_KEY)
-    safeRemoveItem(TOUR_MEMORY_KEY)
     if (skipped && onSkipAll) onSkipAll()
     else onComplete()
   }, [persistProfile, onComplete, onSkipAll])
@@ -608,7 +576,7 @@ export default function OnboardingFlow({
     // to <body>. Without re-seating focus when the freeze lifts, the failed-save
     // path (modal stays open with an error) would leave focus on <body>,
     // outside the dialog with no visible ring, until the next Tab re-enters it.
-    const focusKey = `${step}:${onMemoryStage ? 'memory' : ''}:${shellHost?.sectionSlot ? 1 : 0}:${savingProfile ? 1 : 0}`
+    const focusKey = `${step}:${shellHost?.sectionSlot ? 1 : 0}:${savingProfile ? 1 : 0}`
     if (initialFocusKeyRef.current !== focusKey) {
       initialFocusKeyRef.current = focusKey
       getFocusable()[0]?.focus()
@@ -643,7 +611,7 @@ export default function OnboardingFlow({
     return () => document.removeEventListener('keydown', onKeyDown)
     // shellHost?.sectionSlot: in host mode the dialog mounts a pass after the
     // flow opens, so re-run once it exists to install the trap + initial focus.
-  }, [open, crewHidden, step, onMemoryStage, skipAll, savingProfile, dialogRef, shellHost?.sectionSlot, imeLatch])
+  }, [open, crewHidden, step, skipAll, savingProfile, dialogRef, shellHost?.sectionSlot, imeLatch])
 
   if (!open) return null
 
@@ -664,11 +632,6 @@ export default function OnboardingFlow({
         return
       }
       skipDiscardArmed.current = false
-      // The answers are saved. The memory stage comes before the tour.
-      if (memoryOffered) {
-        setMemoryStage(true)
-        return
-      }
     }
     if (step < LAST_STEP) setStep(step + 1)
     else completeFlow()
@@ -678,7 +641,7 @@ export default function OnboardingFlow({
   if (step === 1) {
     return (
       <OnboardingChapterShell
-        eyebrow={i18nT('components.onboardingFlow.customize_step', { n: 1, total: customizeTotal })}
+        eyebrow={i18nT('components.onboardingFlow.customize_step', { n: 1, total: 2 })}
         ariaLabel={i18nT('components.onboardingFlow.customize_kirocrew')}
         panelHeadline={i18nT('components.onboardingFlow.make_it_yours')}
         panelBody={i18nT('components.onboardingFlow.set_your_look_and_tell_kiro_about_you_so_respons')}
@@ -759,47 +722,6 @@ export default function OnboardingFlow({
     )
   }
 
-  // ── Step 2, memory stage: bring memory over from another Crew instance ────
-  // A modal of its own, so its heading says what it is and a person who skims
-  // the look or the profile does not pass it unseen. Leaving it loads nothing.
-  if (onMemoryStage) {
-    return (
-      <OnboardingChapterShell
-        eyebrow={i18nT('components.onboardingFlow.customize_step', { n: 3, total: customizeTotal })}
-        ariaLabel={i18nT('components.onboardingFlow.customize_kirocrew')}
-        panelHeadline={i18nT('components.onboardingFlow.make_it_yours')}
-        panelBody={i18nT('components.onboardingFlow.set_your_look_and_tell_kiro_about_you_so_respons')}
-        panelFootnote={i18nT('components.onboardingFlow.change_anything_later_in_settings')}
-        header={
-          <div className="mt-6">
-            <h1 tabIndex={-1} className="text-2xl font-semibold text-text-strong outline-hidden">
-              {i18nT('components.onboardingFlow.load_memory_step_title')}
-            </h1>
-            <p className="mt-2 text-sm leading-relaxed text-muted">
-              {i18nT('components.onboardingFlow.load_memory_step_subtitle')}
-            </p>
-          </div>
-        }
-        onSkipAll={skipAll}
-        dialogRef={dialogRef}
-        footer={
-          <>
-            <Btn type="button" className="h-9 rounded-lg px-4" onClick={() => setMemoryStage(false)}>
-              {i18nT('components.onboardingFlow.back')}
-            </Btn>
-            <SendBtn type="button" className="focus-ring-accent" onClick={() => { setMemoryStage(false); setStep(3) }}>
-              {i18nT('components.onboardingFlow.continue')}
-            </SendBtn>
-          </>
-        }
-      >
-        <div className="text-sm" data-testid="onboarding-memory-step">
-          <FirstRunMemoryLoad />
-        </div>
-      </OnboardingChapterShell>
-    )
-  }
-
   // ── Step 2: About you (Customize chapter — import-setup layout) ──────────
   if (step === 2) {
     // Freeze all inputs while a save is in flight: changing a chip after Next
@@ -821,7 +743,7 @@ export default function OnboardingFlow({
     }
     return (
       <OnboardingChapterShell
-        eyebrow={i18nT('components.onboardingFlow.customize_step', { n: 2, total: customizeTotal })}
+        eyebrow={i18nT('components.onboardingFlow.customize_step', { n: 2, total: 2 })}
         ariaLabel={i18nT('components.onboardingFlow.customize_kirocrew')}
         panelHeadline={i18nT('components.onboardingFlow.make_it_yours')}
         panelBody={i18nT('components.onboardingFlow.set_your_look_and_tell_kiro_about_you_so_respons')}

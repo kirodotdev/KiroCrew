@@ -8405,7 +8405,7 @@ listing or download.
 | Entry point | When refused |
 |---|---|
 | a sync round (`service._run_round`) | `status.json` records `stopped: <code>`; the wait ends at the first visit after the control allows it again |
-| the first-run list and load (`restore_live.availability`) | the list is empty with the code as its reason, which the page words (for `sync_off` it names Settings → Memory, where the switch is); the load answers 409 (`sync_off`) or 403 (`sync_forbidden`) |
+| the gateway list and load (`restore_live.availability`) | the list is empty with the code as its reason; the load answers 409 (`sync_off`) or 403 (`sync_forbidden`) |
 | the gateway start that would publish a staged load (`restore_live._activate`) | the stage is discarded; loading takes a fresh selection |
 | `kirocrew setup --restore-memory` | exits with the reason before it lists anything |
 
@@ -8500,7 +8500,7 @@ never text. The directory is READONLY in every sandbox mode, pre-created empty a
 withheld from a foreign harness: a row decides which local item a listed removal
 deletes and which cloud record a missing local item deletes. A state file that is
 there and cannot be read fails the round. `restore.json` there records the one-time load
-into this home, if any ([below](#first-run-dashboard-import-stage-now-activate-on-restart)).
+into this home, if any ([below](#gateway-import-stage-now-activate-on-restart)).
 
 **One pass** (`engine.sync_instance`):
 
@@ -8585,9 +8585,7 @@ Choose the source by number (duplicate labels also show the instance IDs). The d
 real parent directory the owner controls. Even an empty existing directory is refused. After
 success, set `KIROCREW_HOME` to the absolute path of that new home before running normal setup.
 Keep the old home untouched. Credentials and agent settings are not copied. In the new home,
-sign in to the same account to sync. Never use `setup --clean` for a restore. The first-run
-dashboard names this command beside its own load
-([below](#first-run-dashboard-import-stage-now-activate-on-restart)); the terminal installer publishes closed
+sign in to the same account to sync. Never use `setup --clean` for a restore. The terminal installer publishes closed
 databases into a home no gateway has opened. Agent shells, workload identities and Shared
 Crew cannot restore. No HTTP route accepts a file, URL or token. The command's first act is
 the host check (`control.host_can_restore`): on a host that cannot publish a restored home it
@@ -8643,11 +8641,26 @@ prove that all source validity, recall facets and revision history were exported
 fields cannot be recovered. Explicit metadata the loader cannot reproduce is refused. Edited
 or sanitized credential-like text stays as exported; it is not reconstructed from the source.
 
-### First-run dashboard import: stage now, activate on restart
+### Creation-time import and gateway restore
 
-The machine owner's first-run page lists the signed-in account's other Crew instances. Selection,
-Back, Cancel and Skip do not submit an import. Confirm sends one `POST /api/memory/cloud-restore`
-with an instance ID, never a file, path, token or service URL. Both that route and the discovery
+In **My Crews → Add Crew → Set up a new Crew**, a new EC2 Crew with personal Kiro sign-in
+can start with the latest memory snapshot from a Crew on the same account. The wizard lists
+sources with `GET /api/memory/cloud-restore/instances?for_launch=1`, including the launching
+Crew if registered. Launch sends only the optional source ID
+(`memory_source_instance_id`); starting without a snapshot omits the field. The wizard
+does not submit a restore to the launching Crew.
+
+The launch worker rechecks the catalog and resolves the account binding before provisioning.
+After destination sign-in, the worker sends the source ID and binding over the existing SSM
+channel to the instance returned by fresh provisioning. The destination stops its gateway,
+verifies both registrations using its own vault, stages and activates the snapshot under the
+gateway lock, then restarts the gateway. The launch card reports success only after an active
+receipt matches the source, destination and account and the service is running. An unconfirmed
+sign-in, reused instance, or interrupted import cannot silently become a successful import.
+The worker does not persist the account binding or replay the import on a later sign-in.
+
+Separately, the gateway's local staging API accepts an instance ID at
+`POST /api/memory/cloud-restore`, never a file, path, token or service URL. Both that route and the discovery
 GET require the host owner's own browser session. Apps, agents, relayed panes and teammates cannot
 call them. An unconfirmed sign-in or destination registration cannot stage a generation.
 
@@ -8707,33 +8720,7 @@ There is no per-store commit, compensating rollback or completion callback to re
 CLI read does not activate anything. Later uploads still verify the registered destination and
 source and may not recreate the registration as if this were a new home.
 
-**What the owner sees.** The load is a step of its own in first run, "Bring your memory",
-after About you and before the tour (`OnboardingFlow`, a stage of step 2 so the tour's saved
-step numbers do not move); it is offered only on a first run the host confirms, to the owner,
-outside a relayed pane and a replay. The page renders the gateway's answer and decides
-nothing itself. The discovery GET supplies `restart_required`, `completed`, or
-`activation_failed` with `stage_kept` and the code the activation refused with as
-`activation_reason` (present only with `activation_failed`). `reason` is the list's own and
-nothing else, so a refused activation never replaces it; for an empty list it comes
-with `retry` (`restore_live.retry_of`): `auto` for a reason that clears by itself (memory
-still being prepared, the registration in flight, a load running), which the page asks about
-again every 3 s; `ask` for one the owner can change elsewhere (sign in, turn sync on, wait
-for the service), which gets a Try again button; empty when there is nothing to retry.
-`can_restore` says whether this host can restore at all (`control.host_can_restore`: POSIX),
-and `terminal_restore` whether the terminal command is an option here; the page names the
-command on one line only then. On a host that cannot restore the page offers neither, and
-`kirocrew setup --restore-memory` says so as its first act, before it inspects a home,
-reads a sign-in or lists a backup. The page reads the answer as three separate things. The
-outcome of the last activation (`status`) is drawn as its own notice: a kept stage asks for
-another restart and nothing else; a discarded stage's notice sits above whatever the list
-says now. The list's reason is drawn by its kind: a result (`no_instances`) and a refusal
-(this Crew, this host or the account cannot take a load, or cannot yet) as a sentence, a
-failed lookup (`unavailable`, `cloud_unavailable`, `account_unverified`, `forbidden`,
-`snapshot_expired`, `source_changed`, `not_found`) as an error notice with Try again. `retry`
-decides whether a result or a refusal offers Try again. With a discarded stage and no
-instances the reason and the retry are shown without a press on the entry point. The page
-polls while pending and reports completion only
-after publication. A refused activation leaves the original data intact. Another sign-in, a
+A refused activation leaves the original data intact. Another sign-in, a
 changed destination or an expired stage requires fresh selection and confirmation. A busy
 destination, a held vault lock or an unreadable file retains the pending stage for a later restart. An old, incomplete live-import receipt still blocks upload and
 must not be resumed with this implementation.
@@ -8767,10 +8754,9 @@ supported cutover. The terminal command remains a separate recovery path.
 
 Coverage: `test_memory_cloud_sync_restore_activation.py` kills a publisher at the rename and opens
 each store on restart; `test_memory_restore_writer_admission.py` exercises a queued legacy writer.
-`test_memory_cloud_restore_routes.py` and `FirstRunMemoryLoad.test.tsx` cover owner-only admission
-and the actual pending, refused and completed page states, the retry each reason gets and the
-host that cannot restore; `App.firstRunNeedsBootRead.test.tsx` covers the step's place in first
-run. `test_memory_cloud_sync_control.py` covers the two controls and the setting's two write
+`test_memory_cloud_restore_routes.py` covers owner-only admission. `RemoteCrewPanelMemorySource.test.tsx`
+covers the optional source on the launch request and verifies that setup never restores into the parent.
+`test_memory_cloud_sync_control.py` covers the two controls and the setting's two write
 paths; each entry point's refusal is tested beside the entry point.
 
 **Offline acceptance (repository root; no login, socket or cloud service).**

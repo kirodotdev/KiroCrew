@@ -86,6 +86,7 @@ import { readPersistedString, usePersistedString } from '../../hooks/usePersiste
 import { readCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../../utils/companySignIn'
 import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
 import { useSelectInstance } from '../../hooks/useSelectInstance'
+import { useLaunchMemorySource } from './useLaunchMemorySource'
 import { RemoteCrewWindowsNotice } from './RemoteCrewWindowsNotice'
 import { copyToClipboard } from '../../utils/clipboard'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
@@ -315,7 +316,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const identityOk =
     !identityResolving && (identityMode === 'builder_id' || (identityStartUrlOk && identityRegionOk))
   const loginTargetBody = identityMode === 'identity_center'
-    ? { login_target: { license: 'pro', start_url: identityStartUrl.trim(), region: identityRegion.trim() } }
+    ? { login_target: { license: 'pro' as const, start_url: identityStartUrl.trim(), region: identityRegion.trim() } }
     : {}
   /** A failed copy, pinned to the checklist row whose button was pressed. */
   const [copyErr, setCopyErr] = useState<{ target: 'command' | 'policy'; message: string } | null>(null)
@@ -971,7 +972,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // registered provisioner's form owns its own inputs, and the core cannot read
   // them. The built-in call site passes the panel's own profile/region/size.
   const launchMutation = useMutation({
-    mutationFn: (body: { provider_id?: string; profile: string; region: string; size_key: string; subnet_id?: string; instance_type?: string }) =>
+    mutationFn: (body: Parameters<typeof api.cloudLaunch>[0]) =>
       api.cloudLaunch(body),
     onMutate: () => { setActionErr(null); setSubnetErr(null) },
     onSuccess: job => {
@@ -1152,6 +1153,9 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     return () => clearTimeout(t)
   }, [cardTimerId, cardDoneAt, dismissLaunch])
 
+  const memory = useLaunchMemorySource(tab === 'setup' && !disabled && !notOwner && !noDrawableLane
+    && (selectedProvisioner?.id ?? BUILTIN_PROVISIONER_ID) === BUILTIN_PROVISIONER_ID
+    && !launcherNeedsPosix && signinOnLaunch)
   // What the built-in Launch sends. It names the lane that is on screen: the
   // built-in form draws EVERY `aws_ec2`-kind row, and an edition may register a
   // second one behind a different engine; omitting the id would let the server
@@ -1162,6 +1166,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     profile,
     region: region.trim(),
     size_key: sizeKey,
+    ...memory.launchFields,
     ...(subnetId.trim() ? { subnet_id: subnetId.trim() } : {}),
     ...(launchCustomType ? { instance_type: launchCustomType } : {}),
     ...(signinOnLaunch ? loginTargetBody : { skip_signin: true }),
@@ -1402,6 +1407,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           </p>
         )}
 
+        {memory.picker}
         {noDrawableLane ? (
           <Card>
             <div className="text-[13px] text-muted">{i18nT('pages.settings.remoteCrewPanel.provisioner_none_drawable')}</div>

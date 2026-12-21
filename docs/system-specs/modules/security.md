@@ -8309,7 +8309,7 @@ Crew that turned it off or was forbidden sends nothing), and the Kiro service's 
 sync switch for the account and its organization.
 The home pins the server-derived tenant/owner proof. Account changes do not rebind it. A
 Files snapshot is installed by the owner alone, in one of two ways: the owner terminal
-installs it into a new, absent home, and the first-run page stages a complete generation for an empty home. Only the
+installs it into a new, absent home, and the owner-only local restore route stages a complete generation for an empty home. Only the
 next exclusive gateway boot activates it
 (`GET /api/memory/cloud-restore/instances`, `POST /api/memory/cloud-restore`). Both routes
 admit the machine owner's own dashboard session and nothing else

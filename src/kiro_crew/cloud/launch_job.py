@@ -71,6 +71,7 @@ STEP_PREFLIGHT = "preflight"
 STEP_PROVISION = "provision"
 STEP_SIGNIN = "signin"
 STEP_CONNECT = "connect"
+STEP_IMPORT = "memory_import"
 
 _STEP_LABELS: tuple = (
     (STEP_PREFLIGHT, "Check your AWS setup"),
@@ -231,6 +232,14 @@ class LaunchJob:
     # does not drop it: run_launch acts on it first.
     cancel_requested: bool = False
     skip_requested: bool = False
+
+    # This authorization and the engine's fresh-instance handle live only for this
+    # creation worker. Persist the step, never account metadata or a replayable intent.
+    memory_selection: tuple[str, str] | None = field(default=None, repr=False)
+
+    @property
+    def import_step(self) -> LaunchStep | None:
+        return next((step for step in self.steps if step.key == STEP_IMPORT), None)
 
     @property
     def terminal(self) -> bool:
@@ -421,6 +430,7 @@ class LaunchJobStore:
         subnet_id: str = "",
         skip_signin: bool = False,
         instance_type: str = "",
+        memory_selection: tuple[str, str] | None = None,
     ) -> LaunchJob:
         """Build + persist a fresh PENDING job.
 
@@ -454,6 +464,9 @@ class LaunchJobStore:
             signin_skipped=skip_signin,
             instance_type=instance_type,
         )
+        if memory_selection is not None:
+            job.memory_selection = memory_selection
+            job.steps.append(LaunchStep(STEP_IMPORT, "Import memory into the new Crew"))
         # Claim ownership BEFORE the file exists. `reap_orphans` spares only jobs this
         # process owns, and it runs off the event loop: a reap already in flight can
         # list the job dir at any moment. Adopting in the worker instead leaves a
@@ -668,6 +681,18 @@ class LaunchJobStore:
                 reaped.append(job.id)
                 continue
             if job.terminal:
+                continue
+            if (step := job.import_step) and step.state != STEP_DONE:
+                step.state = STEP_FAILED
+                step.detail = (
+                    "Setup was interrupted. Memory import on the new Crew was not confirmed."
+                )
+                job.status = FAILED
+                job.error = step.detail + (
+                    f" Check the stack {job.tag} before launching again." if job.tag else ""
+                )
+                self.save(job)
+                reaped.append(job.id)
                 continue
             if job.step(STEP_CONNECT).state == STEP_DONE:
                 # Only a sign-in RETRY (:func:`run_signin_retry`) is non-terminal
@@ -1071,7 +1096,11 @@ def mark_signed_in(job: "LaunchJob", detail: str = "Signed in.") -> None:
     # exists to prevent. A confirmed sign-in does not make the stored bytes
     # readable.
     if not target_is_unreadable(job):
-        job.error = ""
+        job.error = (
+            job.import_step.detail
+            if job.import_step and job.import_step.state == STEP_FAILED
+            else ""
+        )
     s = job.step(STEP_SIGNIN)
     s.state = STEP_DONE
     s.detail = detail
@@ -1542,6 +1571,35 @@ def run_launch(
             # needs a human to do something.
             job.error = registration_error[:400]
 
+        if job.import_step:
+            s = _activate(STEP_IMPORT)
+            if not job.signin_detected or job.signin_skipped:
+                raise RuntimeError(
+                    "Memory was not imported: sign-in on the new Crew did not complete during setup."
+                )
+            if not job.memory_selection:
+                raise RuntimeError(
+                    "Memory import authorization expired. Check the new Crew before retrying."
+                )
+            source_id, owner_binding = job.memory_selection
+            try:
+                import_memory = getattr(engine, "import_memory")
+                import_memory(
+                    instance_id=job.instance_id,
+                    tag=job.tag,
+                    profile=job.profile,
+                    region=job.region,
+                    source_id=source_id,
+                    owner_binding=owner_binding,
+                )
+            except Exception:
+                # Provider output may contain private diagnostics; never copy it to the job.
+                raise RuntimeError(
+                    "Could not confirm memory import on the new Crew. Check the Crew before retrying."
+                ) from None
+            _check_cancel()
+            s.state = STEP_DONE
+            s.detail = "Memory is active on the new Crew."
         job.status = DONE
         store.save(job)
         return job
@@ -1759,6 +1817,10 @@ def run_signin_retry(
         s.detail = f"Could not start the Kiro sign-in: {str(exc)[:300]}"
         job.error = str(exc)[:400]
         logger.info("sign-in retry for launch job %s failed: %s", job.id, exc)
-    job.status = DONE
+    if job.import_step and job.import_step.state != STEP_DONE:
+        job.status = FAILED
+        job.error = job.import_step.detail or "Memory was not imported during setup."
+    else:
+        job.status = DONE
     store.save(job)
     return job

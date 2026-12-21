@@ -301,9 +301,10 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     /** The signed-in account's other Crew instances a new Crew can load memory
      *  from. `instances` is empty with a `reason` code when the Crew cannot take a
      *  load, nobody is signed in to Kiro, or the account has no other instance.
+     *  `forLaunch` includes the parent and skips local destination checks.
      *  The machine owner's own session only. */
-    memoryCloudRestoreInstances: () =>
-      fetch('/api/memory/cloud-restore/instances').then(j) as Promise<MemoryCloudRestoreList>,
+    memoryCloudRestoreInstances: (options?: { forLaunch: boolean }) =>
+      fetch('/api/memory/cloud-restore/instances' + (options?.forLaunch ? '?for_launch=1' : '')).then(j) as Promise<MemoryCloudRestoreList>,
     /** Stage one selected instance for the next gateway start; only discovery can report completion. */
     memoryCloudRestore: (instanceId: string) =>
       post('/api/memory/cloud-restore', { instance_id: instanceId }).then(j) as Promise<RestoreStatus<'restart_required'> & {
