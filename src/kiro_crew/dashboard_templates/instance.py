@@ -75,7 +75,7 @@ from kiro_crew.crew_log.entry_types import (
     DASHBOARD_INSTANCE_ENTRY_TYPE,
 )
 from kiro_crew.crew_log.store import log_exception_text
-from kiro_crew.dashboard_templates import catalog, instance_read
+from kiro_crew.dashboard_templates import catalog, instance_history, instance_read
 from kiro_crew.dashboard_templates.manifest import (
     MAX_FIELDS,
     ManifestError,
@@ -1061,39 +1061,6 @@ def _read_version(slug: str, version: int) -> dict[str, Any]:
 # The history fold
 
 
-def _history_start() -> dict[str, Any]:
-    """The fold's empty state: the retained rows, and how far each unit was folded."""
-    return {"schema": SCHEMA_VERSION, "rows": [], "seen": {}}
-
-
-def _history_row(data: Mapping[str, Any]) -> dict[str, Any]:
-    """One entry's contribution, clamped on the way in.
-
-    Clamped HERE as well as at the writer: these bytes come off a file this process
-    does not control, so a planted or damaged line is exactly the input the writer's
-    own rule never saw.
-    """
-    action = str(data.get("action") or "")
-    return {
-        "instance_version": int(data.get("instance_version") or 0),
-        "action": action if action in ACTIONS else "",
-        "template_id": str(data.get("template_id") or "")[:64],
-        "template_version": int(data.get("template_version") or 0),
-        "from_version": int(data.get("from_version") or 0),
-        "fields": int(data.get("fields") or 0),
-        "html_bytes": int(data.get("html_bytes") or 0),
-        "at_ms": int(data.get("at_ms") or 0),
-    }
-
-
-def _history_step(state: dict[str, Any], data: Mapping[str, Any]) -> None:
-    """Fold ONE entry in. Keeps :data:`MAX_HISTORY_ROWS`, newest last."""
-    rows = state["rows"]
-    rows.append(_history_row(data))
-    if len(rows) > MAX_HISTORY_ROWS:
-        del rows[: len(rows) - MAX_HISTORY_ROWS]
-
-
 def _read_history_state(slug: str) -> dict[str, Any] | None:
     try:
         raw = json.loads(_read_file(slug, _HISTORY_FILE).decode("utf-8"))
@@ -1113,7 +1080,7 @@ def _fold_history_from_log(slug: str, session_id: str) -> dict[str, Any]:
     ordinary read answers from the savepoint and the ordinary write steps it, so this is
     what makes the savepoint a cache of the log rather than a second record beside it.
     """
-    state = _history_start()
+    state = instance_history.start(SCHEMA_VERSION)
     if not session_id:
         return state
     try:
@@ -1129,7 +1096,7 @@ def _fold_history_from_log(slug: str, session_id: str) -> dict[str, Any]:
                 continue
             data = getattr(entry, "data", None)
             if isinstance(data, dict) and str(data.get("slug") or "") == slug:
-                _history_step(state, data)
+                instance_history.step(state, data, MAX_HISTORY_ROWS)
         state["seen"][session_id] = True
     except Exception:
         # The history is not the record: a log that cannot be read costs the rows and
@@ -1374,7 +1341,7 @@ def _append_history(slug: str, entry: dict[str, Any], session_id: str) -> None:
     a version its own history does not mention.
     """
     state = _read_history_state(slug) or _fold_history_from_log(slug, session_id)
-    _history_step(state, entry)
+    instance_history.step(state, entry, MAX_HISTORY_ROWS)
     try:
         _write(
             instance_dir(slug),
