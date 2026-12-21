@@ -12077,6 +12077,7 @@
         "tips_explore_ratio": 0.2,
         "tips_contextual": false,
         "tips_generated": false,
+        "tips_rotation": true,
         "github_hosts": [],
         "gitlab_hosts": [],
         "jira_hosts": [],
@@ -14525,7 +14526,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Tips Recency Decay",
-      "help": "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips.",
+      "help": "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips. The rotation (Rotate Tips) does not use it, except to choose among tips a context matched.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.6
@@ -14553,7 +14554,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Tips Explore Ratio",
-      "help": "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery.",
+      "help": "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery. The rotation (Rotate Tips) does not use it; it applies to installs that keep the random pick.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.2
@@ -14585,6 +14586,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.tips_rotation",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Rotate Tips",
+      "help": "Show each tip at most twice while another tip is eligible, then move to tips you have not seen. One install in five, chosen by a fixed hash of its install id, keeps the random pick even with this on, so the change can be measured, and so does an install with no install id. Off picks tips at random for everyone. No effect while tips are off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.github_hosts",
