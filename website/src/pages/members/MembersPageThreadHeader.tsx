@@ -35,6 +35,7 @@ import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
 import { BAR_STACK_FLOOR_REM, useBarStackCap } from './useBarStackCap'
 import { useBotMessagingSwitcherSlot } from './botMessaging/useBotMessaging'
+import { WorkingTranscriptMenuRow, WorkingTranscriptOpener, useBotHomeStream } from './botMessaging/BotHomeStream'
 
 interface MembersPageThreadHeaderProps {
   layout: MembersPageLayout
@@ -127,6 +128,7 @@ export function MembersPageThreadHeader({
   // bot messaging (dev builds only): a channel covering the thread hosts the
   // folded switcher in its own header, so it stays reachable there.
   const channelSwitcherSlot = useBotMessagingSwitcherSlot()
+  const home = useBotHomeStream(active.slug)
   const switcherHost = rosterPinned ? null : channelSwitcherSlot
   const { faceFlight } = profileFlight
   const { openMember } = navigation
@@ -424,7 +426,18 @@ export function MembersPageThreadHeader({
         {/* Two peers at most (`max-two-buttons-per-row`): with the channel
             chip on screen, Search is the first row of its menu; without it,
             Search is a button of its own in the chip's place. */}
-        <BotLinkedChannels slotKey={confirmedSlot} inBar={headerInBar} onOpenSearch={onOpenSearch} searchFallback={onOpenSearch && <SearchOpener inBar={headerInBar} onOpen={onOpenSearch} />} />
+        {/* With a home channel, its Working transcript switch takes Search's place:
+            the transcript is where the Bot's own chat, and its search, still are.
+            Behind a linked channel's chip it is the menu's first row. */}
+        <BotLinkedChannels
+          slotKey={confirmedSlot}
+          inBar={headerInBar}
+          onOpenSearch={home.channel && !home.transcript ? undefined : onOpenSearch}
+          leadRow={home.channel ? <WorkingTranscriptMenuRow bot={active.slug} /> : null}
+          searchFallback={home.channel
+            ? <WorkingTranscriptOpener bot={active.slug} inBar={headerInBar} />
+            : onOpenSearch && <SearchOpener inBar={headerInBar} onOpen={onOpenSearch} />}
+        />
         {showOpener && <PanelOpener inBar={headerInBar} pressed={panelVisible} onToggle={togglePanel} />}
       </div>
       {/* The unread column (issue #19045), hanging under the switcher

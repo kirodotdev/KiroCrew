@@ -38,6 +38,12 @@
  *   same warning. The press after a decline is sent as a plain stop: the
  *   backend's marker is what turns it into the reset.
  *
+ * - `pressMemo`: where the host keeps its soft press outside the component, so
+ *   a surface that mounts over the same turn (a Bot page switching between its
+ *   home channel and its transcript) still reads the press as `soft_pending`
+ *   and the next press as the force, not as a second soft press the backend
+ *   would escalate silently.
+ *
  * Both hosts pass `turnScoped`: a WS host also misses a turn boundary when a
  * slow stop reply outlives its turn (#34416). Only the embed reads the decline.
  */
@@ -104,11 +110,16 @@ export interface UseStopPressOptions {
   turnKey?: string
   /** The server's own compaction-decline marker. */
   serverStopDeclined?: boolean
+  /** The soft press of this slot's turn, kept outside the component: read on
+   *  mount, written on a soft press, cleared when nothing is pending. */
+  pressMemo?: { get: () => number | undefined; set: (at: number | undefined) => void }
 }
 
 export function useStopPress({
-  slotKey, busy, serverStopState, sendStop, turnScoped = false, turnKey, serverStopDeclined = false,
+  slotKey, busy, serverStopState, sendStop, turnScoped = false, turnKey, serverStopDeclined = false, pressMemo,
 }: UseStopPressOptions) {
+  const memoRef = useRef(pressMemo)
+  memoRef.current = pressMemo
   const softStopAtRef = useRef(0)
   const [optimistic, setOptimistic] = useState(false)
   const [error, setError] = useState('')
@@ -136,6 +147,12 @@ export function useStopPress({
   useEffect(() => {
     slotRef.current = slotKey
     startOver()
+    // A soft press another surface made on this turn is still this one's.
+    const at = memoRef.current?.get()
+    if (at) {
+      softStopAtRef.current = at
+      setOptimistic(true)
+    }
   }, [slotKey, startOver])
 
   // turnScoped: a new turn starts with no press of its own. A read with no
@@ -148,12 +165,14 @@ export function useStopPress({
     const prev = turnRef.current
     turnRef.current = { slot: slotKey, turn: turnKey }
     if (prev.slot !== slotKey || prev.turn === undefined || prev.turn === turnKey) return
+    memoRef.current?.set(undefined)
     startOver(true)
   }, [turnScoped, slotKey, turnKey, startOver])
 
   useEffect(() => {
     if (!optimistic) return
     if (!busy || isEscalationState(serverStopState)) setOptimistic(false)
+    if (!busy) memoRef.current?.set(undefined)
   }, [optimistic, busy, serverStopState])
 
   // turnScoped: a finished turn retires its failure notice and its decline,
@@ -199,6 +218,7 @@ export function useStopPress({
           // keeps the declined press's time, so a double-tap cannot spend the
           // hatch inside the arming window.
           setOptimistic(false)
+          memoRef.current?.set(undefined)
           setDeclinedAt(Date.now())
           return
         case 'lost':
@@ -208,6 +228,7 @@ export function useStopPress({
         case 'refused': {
           softStopAtRef.current = 0
           setOptimistic(false)
+          memoRef.current?.set(undefined)
           const copy = stopRefusalCopy(outcome)
           setError(copy.message)
           setErrorDetail(copy.detail)
@@ -217,7 +238,7 @@ export function useStopPress({
   }, [slotKey, sendStop, turnScoped])
 
   const onStop = useCallback(() => {
-    const soft = () => { setOptimistic(true); stop(false) }
+    const soft = () => { setOptimistic(true); memoRef.current?.set(softStopAtRef.current || Date.now()); stop(false) }
     handleStopPress(
       // After a decline the press is the hatch: debounced like a second press,
       // but sent as a plain stop.

@@ -3401,7 +3401,8 @@
       "type_to_filter": "Введите для фильтрации…",
       "earlier_conversation_show": "Начать заново в {{time}} · Показать прошлые сообщения ({{count}})",
       "earlier_conversation_hide": "Начать заново в {{time}} · Скрыть прошлые сообщения (он их больше не помнит)",
-      "preparing_catch_up": "Готовлю сводку…"
+      "preparing_catch_up": "Готовлю сводку…",
+      "read_only_kept_answer": "Неотправленный текст в этом чате"
     },
     "cliPanel": {
       "copied": "Скопировано",
@@ -22663,7 +22664,19 @@
       "system_created": "{{by}} создаёт #{{channel}}",
       "system_added": "{{by}} добавляет {{member}} в #{{channel}}",
       "system_removed": "{{by}} удаляет {{member}} из #{{channel}}",
-      "add_reaction": "Реакция"
+      "add_reaction": "Реакция",
+      "working_transcript": "Рабочая запись",
+      "back_to_messages": "Назад к сообщениям",
+      "unread_count_one": "{{count}} непрочитанное сообщение",
+      "unread_count_few": "{{count}} непрочитанных сообщения",
+      "unread_count_many": "{{count}} непрочитанных сообщений",
+      "unread_count_other": "{{count}} непрочитанного сообщения",
+      "retry": "Повторить",
+      "needs_answer": "Ответить {{name}}",
+      "chat_check_failed": "Не удалось проверить, ответил ли {{name}} в рабочей записи.",
+      "home_open_failed": "Не удалось открыть сообщения {{name}}. Вместо них показан чат.",
+      "replied_in_transcript": "{{name}} ответил в рабочей записи",
+      "show_reply": "Показать ответ"
     }
   },
   "privacyDisclosure": {

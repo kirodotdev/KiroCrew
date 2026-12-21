@@ -486,6 +486,36 @@ longer its parent.
   shows its Channels only while `bot_messaging` is on. An open channel covers the
   Bot's chat column; members, listen modes and delivery status are a drawer behind
   the header's (i), and the side panel is hidden while a channel is open.
+  With the preview on, a Bot's page keeps its header, Profile and side panel, and
+  the stream under the header is its home channel, drawn as today's Bot chat
+  (`BotHomeRows.tsx`: the chat's bubbles in its content width, a teammate's outlined on the left, and each
+  left-side run under its author's face and name once two people or more are in it,
+  and no system row; `BotHomeStream.tsx`). A reply the Bot wrote only in its own
+  chat (an assistant row after the person's post it answers, with no post by the
+  Bot in the channel since, `chatOnlyReply`) is not copied in: one muted row says
+  the Bot replied in its working transcript and opens the transcript on that reply
+  (ChatPane's `jumpTo`). The reply counts as delivered when the Bot posted in the
+  channel any time since its turn opened (matched by time: posts carry no turn id).
+  The roster row keeps its unread dot for the Bot's own chat when the home count is
+  0. The Bot's
+  status line, only while it works or waits (the identity pill's reading, with Stop for its turn, the same
+  press as the transcript's: `chat-core/stop/useSlotStop.ts` keeps a soft press per
+  slot and turn) and its
+  Background tasks bar sit over the composer, its roster row shows the channel's
+  unread, the Bot's own chat is read only while it or its Working transcript is on
+  screen (the home stream does not draw its rows),
+  home channels stay out of the Channels list, and the header's Working
+  transcript switch shows the Bot's own chat through ChatPane's opt-in `readOnly`
+  (`components/ChatPaneReadOnly.tsx`: no composer, queue, starters, Resume, file drop or Run in terminal, and
+  no press reaches a conversation card's control but its readers, and a browser card
+  shows its picture with no control over the browser; the pending question and tool approval
+  cards stay and answer the waiting turn with no chat message). The home stream's
+  "Waiting for your answer" opens the transcript at those cards. A
+  `PUT bots/{bot}/home` answered 404 (a gateway without home channels) keeps today's
+  chat; any other failure shows that chat under one plain sentence ("Couldn't open
+  radar's messages. Showing its chat instead."), Retry and the usual Ask the
+  agent hand-off (the chat below parks its draft, so leaving loses nothing). The header's switch is
+  the only Working transcript control (2026-12-21 owner decision).
 - **Approvals.** A Kiro bot messaging bot's tool prompts are answered in the dashboard, as
   every channel server's are (below).
 

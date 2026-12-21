@@ -11,6 +11,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
+import { ApiError } from '../../../api/apiError'
 import { refreshDashboardReads } from '../../../api/dashboardRefresh'
 import { useViewerIsNotOwner } from '../../../hooks/sharedCrew/useSharedCrew'
 import { usePreviewFlag } from '../../../hooks/usePreviewFlag'
@@ -26,20 +27,32 @@ export function useBotMessagingOn(): boolean {
   return on && owner
 }
 
+/** Whether a Bot's page shows its home channel: the same Feature Preview, for
+ *  everyone who can open the Bot today (the owner and Shared Crew teammates).
+ *  The reads below take this gate: the home routes admit teammates, while the
+ *  channel list and its controls stay behind `useBotMessagingOn`. */
+export function useBotHomeOn(): boolean {
+  return usePreviewFlag(PREVIEW_BOT_MESSAGING)
+}
+
 // ── Reads ────────────────────────────────────────────────────────────────
 
 const KEY = ['botMessaging'] as const
+const HOME_KEY = ['botMessagingHome'] as const
 const keys = {
   users: [...KEY, 'users'] as const,
   conversations: [...KEY, 'conversations'] as const,
   messages: (id: string) => [...KEY, 'messages', id] as const,
+  // Outside KEY: opening a home channel is a PUT (made on first use, its caller
+  // joined), so the live refresh of KEY never repeats it.
+  home: (bot: string) => [...HOME_KEY, bot] as const,
   status: [...KEY, 'status'] as const,
 }
 
 /** Any change the API reports refetches what is on screen. */
 function useLive() {
   const qc = useQueryClient()
-  const on = useBotMessagingOn()
+  const on = useBotHomeOn()
   // refreshDashboardReads, not invalidateQueries: a read slower than the poll is
   // left to finish (and followed by one more), never cancelled tick after tick.
   useEffect(() => on ? botMessagingApi.subscribe(() => { refreshDashboardReads(qc, KEY) }) : undefined, [qc, on])
@@ -47,7 +60,7 @@ function useLive() {
 
 export function useBotMessagingUsers() {
   const { t } = useTranslation()
-  const on = useBotMessagingOn()
+  const on = useBotHomeOn()
   const { data } = useQuery({ queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
   const users = data?.users ?? {}
   return {
@@ -62,18 +75,64 @@ export function useBotMessagingUsers() {
 
 export function useConversations(): Conversation[] {
   useLive()
-  const on = useBotMessagingOn()
+  const on = useBotHomeOn()
   const { data } = useQuery({ queryKey: keys.conversations, queryFn: () => botMessagingApi.listConversations(), enabled: on })
   return data ?? []
 }
 
+export interface BotHome {
+  id: string | null
+  pending: boolean
+  /** This gateway has no home channels (the route answers 404): the page keeps
+   *  today's Bot chat. */
+  unsupported: boolean
+  /** Any other failed open (the server still starting): the page says so and
+   *  offers `retry`, rather than send the reader to the Bot's own chat. */
+  error: Error | null
+  retry: () => void
+}
+
+/** Bot *bot*'s home channel (opened on first ask), or the read's state while it
+ *  is out or failed. A channel once opened stays: a later failed read never
+ *  swaps the page away from it. */
+export function useBotHome(bot: string): BotHome {
+  const on = useBotHomeOn()
+  const q = useQuery({ queryKey: keys.home(bot), queryFn: () => botMessagingApi.openHome(bot), enabled: on && !!bot, staleTime: Infinity, retry: false })
+  const failed = on && !!bot && q.isError && !q.data
+  const unsupported = failed && q.error instanceof ApiError && q.error.status === 404
+  return {
+    id: on && bot ? q.data?.id ?? null : null,
+    // The first open only: a retry after a failure keeps the chat on screen.
+    pending: on && !!bot && q.isPending && q.errorUpdateCount === 0,
+    unsupported,
+    error: failed && !unsupported ? q.error : null,
+    retry: () => { void q.refetch() },
+  }
+}
+
+/** Unread per Bot slug in its home channel, for the roster rows; null while
+ *  home channels are off. A Bot with no home channel yet is not in it. */
+export function useBotHomeUnreads(): Readonly<Record<string, number>> | null {
+  const on = useBotHomeOn()
+  const conversations = useConversations()
+  return useMemo(
+    () => (on ? Object.fromEntries(conversations.filter(c => c.homeOf).map(c => [c.homeOf as string, c.unread])) : null),
+    [on, conversations],
+  )
+}
+
+
 export function useConversation(id: string | null): Conversation | undefined {
-  return useConversations().find(c => c.id === id)
+  const listed = useConversations().find(c => c.id === id)
+  // A home channel not in the list yet (its first list read is out or failed)
+  // is the row its open returned, so its stream and the list's error notice show.
+  const opened = useQueryClient().getQueriesData<Conversation>({ queryKey: HOME_KEY }).map(([, c]) => c).find(c => c?.id === id)
+  return listed ?? opened
 }
 
 export function useMessages(id: string) {
   useLive()
-  const on = useBotMessagingOn()
+  const on = useBotHomeOn()
   return useQuery({ queryKey: keys.messages(id), queryFn: () => botMessagingApi.listMessages(id), enabled: on })
 }
 
@@ -81,7 +140,7 @@ export function useMessages(id: string) {
  *  or channel *id*'s messages, or null. Its message is the gateway's reason
  *  (blocked by the channels policy, a failed start), which the notices show. */
 export function useBotMessagingReadError(id: string | null): Error | null {
-  const on = useBotMessagingOn()
+  const on = useBotHomeOn()
   const users = useQuery({ queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
   const conversations = useQuery({ queryKey: keys.conversations, queryFn: () => botMessagingApi.listConversations(), enabled: on })
   const messages = useQuery({ queryKey: keys.messages(id ?? ''), queryFn: () => botMessagingApi.listMessages(id ?? ''), enabled: on && !!id })
@@ -207,8 +266,17 @@ interface View {
   /** The channel open over the main chat column, or null. */
   open: string | null
   newOpen: boolean
+  /** The Bot whose page shows its working transcript (its own chat, read
+   *  only) instead of its home channel, or null. */
+  transcript: string | null
+  /** The transcript was opened to answer the Bot's waiting card: take the
+   *  reader to it once it is drawn. */
+  answer: boolean
+  /** The transcript was opened at one of its messages (a reply the Bot wrote
+   *  only in its chat): land on it once it is drawn. */
+  at: { ts: string; mid?: string } | null
 }
-let view: View = { open: null, newOpen: false }
+let view: View = { open: null, newOpen: false, transcript: null, answer: false, at: null }
 const viewListeners = new Set<() => void>()
 const setView = (next: Partial<View>) => { view = { ...view, ...next }; viewListeners.forEach(l => l()) }
 const subscribeView = (l: () => void) => { viewListeners.add(l); return () => { viewListeners.delete(l) } }
@@ -221,6 +289,12 @@ export const botMessagingView = {
   openChannel(id: string) { setView({ open: id }) },
   close() { setView({ open: null }) },
   setNewOpen(newOpen: boolean) { setView({ newOpen }) },
+  setTranscript(bot: string | null) { setView({ transcript: bot, answer: false, at: null }) },
+  /** Open *bot*'s transcript at the card its turn waits on. */
+  answerInTranscript(bot: string) { setView({ transcript: bot, answer: true, at: null }) },
+  /** Open *bot*'s transcript at one of its messages. */
+  openTranscriptAt(bot: string, at: { ts: string; mid?: string }) { setView({ transcript: bot, answer: false, at }) },
+  answered() { setView({ answer: false }) },
 }
 
 // ── Unsent drafts (view state too) ───────────────────────────────────────

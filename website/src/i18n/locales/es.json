@@ -3339,7 +3339,8 @@
       "type_to_filter": "Escribe para filtrar…",
       "earlier_conversation_show": "Empezar de cero a las {{time}} · Mostrar mensajes anteriores ({{count}})",
       "earlier_conversation_hide": "Empezar de cero a las {{time}} · Ocultar mensajes anteriores (ya no los recuerda)",
-      "preparing_catch_up": "Preparando tu resumen…"
+      "preparing_catch_up": "Preparando tu resumen…",
+      "read_only_kept_answer": "Texto sin enviar en este chat"
     },
     "cliPanel": {
       "copied": "Copiado",
@@ -22147,7 +22148,18 @@
       "system_created": "{{by}} creó #{{channel}}",
       "system_added": "{{by}} añadió a {{member}} a #{{channel}}",
       "system_removed": "{{by}} quitó a {{member}} de #{{channel}}",
-      "add_reaction": "Reaccionar"
+      "add_reaction": "Reaccionar",
+      "working_transcript": "Transcripción de trabajo",
+      "back_to_messages": "Volver a los mensajes",
+      "unread_count_one": "{{count}} mensaje sin leer",
+      "unread_count_many": "{{count}} mensajes sin leer",
+      "unread_count_other": "{{count}} mensajes sin leer",
+      "retry": "Reintentar",
+      "needs_answer": "Responder a {{name}}",
+      "chat_check_failed": "No se pudo comprobar si {{name}} respondió en su transcripción de trabajo.",
+      "home_open_failed": "No se pudieron abrir los mensajes de {{name}}. Se muestra su chat en su lugar.",
+      "replied_in_transcript": "{{name}} respondió en su transcripción de trabajo",
+      "show_reply": "Ver respuesta"
     }
   },
   "privacyDisclosure": {

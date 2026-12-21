@@ -4,7 +4,7 @@
  * row, and the details drawer fits a narrow pane.
  */
 import { useState } from 'react'
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, onTestFinished, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, act, waitFor, cleanup, fireEvent, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -81,6 +81,21 @@ async function typeInBox(text: string) {
 }
 
 describe('Bot messaging channel pane', () => {
+  it('with Ctrl/Cmd+Enter as the send key, a plain Return posts nothing; Ctrl+Enter posts', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ sendOnEnter: 'ctrl-enter' }))
+    onTestFinished(() => { localStorage.removeItem('mc-chat-config') })
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue({ id: 9, by: 'owner', ts: 2, text: 'draft', reacts: {} })
+    renderPane()
+    await screen.findByText('hi')
+    const box = await typeInBox('draft')
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    expect(post).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true }) })
+    expect(post).toHaveBeenCalledWith('team', 'draft')
+    // The reads the send starts again settle before the test ends.
+    await act(async () => {})
+  })
+
   it('a picked mention inserts the Bot id, which is what the server matches', async () => {
     renderPane()
     await screen.findByText('hi')

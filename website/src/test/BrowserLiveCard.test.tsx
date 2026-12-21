@@ -977,3 +977,64 @@ describe('BrowserLiveCard under a policy that turns browsing off', () => {
     expect(screen.queryByTestId('browser-live-policy-off')).toBeNull()
   })
 })
+
+// A read-only transcript (a Bot's Working transcript) draws the card view-only:
+// the picture and the reading controls, no control over the browser.
+describe('BrowserLiveCard view-only', () => {
+  const viewOnly = () => <BrowserLiveCard sessionKey={S} anchorKey="call:1" anchorTs={null} running viewOnly />
+
+  it('live: no Take over, the picture takes no input or press, and Copy link still works', () => {
+    act(() => browserLiveStore.applyEvent(ev()))
+    render(viewOnly())
+    act(() => browserLiveStore.applyFrame(frame(1)))
+    expect(screen.queryByTestId('browser-live-take-over')).toBeNull()
+    const canvas = screen.getByTestId('browser-live-canvas')
+    expect(canvas.getAttribute('data-interactive')).toBeNull()
+    fireEvent.pointerDown(canvas)
+    fireEvent.click(canvas)
+    fireEvent.wheel(canvas, { deltaY: 40 })
+    fireEvent.keyDown(canvas, { key: 'a', code: 'KeyA' })
+    expect(writes.claim).not.toHaveBeenCalled()
+    expect(writes.input).not.toHaveBeenCalled()
+    expect(screen.getByTestId('browser-live-copy-url')).toBeInTheDocument()
+    // Unmounted before afterEach resets the store (an update outside act otherwise).
+    cleanup()
+  })
+
+  it('in control (taken elsewhere): only the plain Hand back, no note bar, and it releases', () => {
+    act(() => browserLiveStore.applyEvent(ev({ state: 'in_control' })))
+    render(viewOnly())
+    act(() => browserLiveStore.applyFrame(frame(1)))
+    expect(screen.getByTestId('browser-live-canvas').getAttribute('data-interactive')).toBeNull()
+    expect(screen.queryByTestId('browser-live-handback')).toBeNull()
+    fireEvent.click(screen.getByText(i18next.t('pages.chat.browserLiveCard.hand_back')))
+    expect(writes.release).toHaveBeenCalledWith(S)
+    cleanup()
+  })
+
+  it('waiting_allow and login_needed offer no way to act on the browser', () => {
+    act(() => browserLiveStore.applyEvent(ev({ state: 'waiting_allow' })))
+    const view = render(viewOnly())
+    expect(screen.queryByText(i18nT('pages.chat.browserLiveCard.use_kiro_browser'))).toBeNull()
+    view.unmount()
+    act(() => browserLiveStore.applyEvent(ev({ state: 'login_needed' })))
+    render(viewOnly())
+    expect(screen.queryByText(i18next.t('pages.chat.browserLiveCard.take_over'))).toBeNull()
+    // No instruction it cannot follow here: the sign-in line asks for a Take over.
+    expect(screen.queryByText(i18next.t('pages.chat.browserLiveCard.take_over_to_sign_in'))).toBeNull()
+    cleanup()
+  })
+
+  it('done: no Replay, Open live or Open in: each reaches the live browser', () => {
+    act(() => browserLiveStore.applyEvent(ev()))
+    act(() => browserLiveStore.applyFrame(frame(1)))
+    act(() => browserLiveStore.applyEvent(ev({ state: 'done', tab: 'open' })))
+    render(<BrowserLiveCard sessionKey={S} anchorKey="call:1" anchorTs={null} running={false} viewOnly />)
+    expect(screen.queryByTestId('browser-live-open-live')).toBeNull()
+    expect(screen.queryByTestId('browser-live-replay')).toBeNull()
+    expect(screen.queryByTestId('browser-live-done-thumb')).toBeNull()
+    // Nor Open in: bringing the Bot's real tab forward is not reading.
+    expect(screen.queryByText(/^Open in /)).toBeNull()
+    cleanup()
+  })
+})

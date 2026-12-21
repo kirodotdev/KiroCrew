@@ -117,6 +117,11 @@ export interface BrowserLiveCardProps {
    *  with no takeover, live, replay or expand control. The gateway refuses those
    *  routes on its own; this only stops offering them. */
   policyOff?: boolean
+  /** A read-only transcript (ChatPane `readOnly`): the card shows the picture
+   *  and reads only. No Take over, quick ask, hand-back note, Expand, Replay,
+   *  Open live, Open in, or Use Kiro browser (each reaches the live browser), and the picture takes no input; a person already in
+   *  control keeps the plain Hand back, the way out. */
+  viewOnly?: boolean
 }
 
 type View = 'allow' | 'live' | 'done'
@@ -130,7 +135,7 @@ function viewFor(turn: BrowserLiveTurn): View {
   }
 }
 
-function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, policyOff = false }: BrowserLiveCardProps) {
+function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, policyOff = false, viewOnly = false }: BrowserLiveCardProps) {
   useLanguageGeneration()
   const turn = useBrowserLiveTurn(sessionKey, anchorKey, running, anchorTs)
   const reduce = useReducedMotion()
@@ -248,7 +253,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
         {!staged && view === 'allow' && (
           <BrowserLiveAllowView
             turn={turn}
-            onUseKiroBrowser={() => goTo('/settings/browser')}
+            onUseKiroBrowser={viewOnly ? undefined : () => goTo('/settings/browser')}
           />
         )}
         {!staged && view === 'live' && (
@@ -258,9 +263,10 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
             canvasRef={canvasRef}
             onClaim={claim}
             onRelease={release}
-            onOpenInBrowser={openInBrowser}
+            onOpenInBrowser={viewOnly ? undefined : openInBrowser}
             onExpand={expand}
             onCloseLive={closeLive}
+            viewOnly={viewOnly}
           />
         )}
         {!staged && view === 'done' && (
@@ -268,9 +274,9 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
             turn={turn}
             onScreen={onScreen}
             canvasRef={canvasRef}
-            onReplay={replay}
-            onOpenInBrowser={openInBrowser}
-            canOpenLive={turn.state === 'done' && turn.tab === 'open' && isCurrent}
+            onReplay={viewOnly ? undefined : replay}
+            onOpenInBrowser={viewOnly ? undefined : openInBrowser}
+            canOpenLive={!viewOnly && turn.state === 'done' && turn.tab === 'open' && isCurrent}
             onOpenLive={openLive}
           />
         )}

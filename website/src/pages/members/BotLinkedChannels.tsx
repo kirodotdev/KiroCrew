@@ -32,7 +32,7 @@ import HeaderControl from './HeaderControl'
  * shortcut: the chip names the first link only; a Bot linked to two channels
  * still gets every row in the menu. Name them all if that becomes common.
  */
-export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, searchFallback = null }: {
+export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, searchFallback = null, leadRow = null }: {
   /** The CONFIRMED slot, or null while there is none: the rows write, so no
    *  chip shows for a slot the thread endpoint has not confirmed. The header
    *  renders this component either way, so the Search fallback keeps one place
@@ -46,6 +46,10 @@ export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, search
   /** What the header shows in the chip's place while there is no chip: the
    *  Search button, so Search stays one click away. */
   searchFallback?: ReactNode
+  /** The menu's first row in Search's place, for a header whose fallback is
+   *  not Search (a Bot's Working transcript switch), so it stays reachable
+   *  while the chip shows. */
+  leadRow?: ReactNode
 }) {
   const { t } = useTranslation()
   const link = useAppSelector(s => (slotKey ? slotRowByKey(s.dashboard.slots, slotKey) : undefined))?.links?.[0]
@@ -122,7 +126,12 @@ export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, search
         }}
       >
 
-        {onOpenSearch && (
+        {leadRow ? (
+          <>
+            {leadRow}
+            <DropdownMenuSeparator />
+          </>
+        ) : onOpenSearch && (
           <>
             <SearchMenuRow onSelect={onOpenSearch} testId="member-header-search" />
             <DropdownMenuSeparator />

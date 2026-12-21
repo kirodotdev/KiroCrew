@@ -3215,7 +3215,8 @@
       "type_to_filter": "フィルタリングするには入力…",
       "earlier_conversation_show": "{{time}} にリセットして再開 · 以前のメッセージを表示 ({{count}})",
       "earlier_conversation_hide": "{{time}} にリセットして再開 · 以前のメッセージを隠す (もう覚えていません)",
-      "preparing_catch_up": "まとめを準備しています…"
+      "preparing_catch_up": "まとめを準備しています…",
+      "read_only_kept_answer": "このチャットの未送信のテキスト"
     },
     "cliPanel": {
       "copied": "コピーしました",
@@ -21115,7 +21116,16 @@
       "system_created": "{{by}} が #{{channel}} を作成しました",
       "system_added": "{{by}} が {{member}} を #{{channel}} に追加しました",
       "system_removed": "{{by}} が {{member}} を #{{channel}} から外しました",
-      "add_reaction": "リアクション"
+      "add_reaction": "リアクション",
+      "working_transcript": "作業記録",
+      "back_to_messages": "メッセージに戻る",
+      "unread_count_other": "未読メッセージ {{count}} 件",
+      "retry": "再試行",
+      "needs_answer": "{{name}} に回答",
+      "chat_check_failed": "{{name}} が作業記録で返信したか確認できませんでした。",
+      "home_open_failed": "{{name}} のメッセージを開けませんでした。代わりにチャットを表示しています。",
+      "replied_in_transcript": "{{name}} は作業記録で返信しました",
+      "show_reply": "返信を表示"
     }
   },
   "privacyDisclosure": {

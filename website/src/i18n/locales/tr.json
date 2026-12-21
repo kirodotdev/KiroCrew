@@ -3583,7 +3583,8 @@
       "stop_failed_owner_only": "Bu çalıştırmayı yalnızca pano sahibi durdurabilir. Durdurmasını ondan isteyin.",
       "stop_failed_server": "Sunucu bir sorunla karşılaştı ve bu turu durduramadı. Durdur'a yeniden basın.",
       "stop_failed_signed_out": "Oturumunuz kapalı olduğu için hiçbir şey durdurulmadı. Yeniden oturum açın, ardından Durdur'a basın.",
-      "type_to_filter": "Filtrelemek için yazın…"
+      "type_to_filter": "Filtrelemek için yazın…",
+      "read_only_kept_answer": "Bu sohbette gönderilmemiş metin"
     },
     "cliPanel": {
       "at_limit_message": "Bu terminal açılmadı: sunucu terminal sınırına ulaştı. Başka bir terminali kapatın, ardından yeniden bağlanın.",
@@ -22356,7 +22357,17 @@
       "system_created": "{{by}}, #{{channel}} kanalını oluşturdu",
       "system_added": "{{by}}, {{member}} kişisini #{{channel}} kanalına ekledi",
       "system_removed": "{{by}}, {{member}} kişisini #{{channel}} kanalından çıkardı",
-      "add_reaction": "Tepki ver"
+      "add_reaction": "Tepki ver",
+      "working_transcript": "Çalışma dökümü",
+      "back_to_messages": "Mesajlara dön",
+      "unread_count_one": "{{count}} okunmamış mesaj",
+      "unread_count_other": "{{count}} okunmamış mesaj",
+      "retry": "Yeniden dene",
+      "needs_answer": "{{name}} için yanıtla",
+      "chat_check_failed": "{{name}} çalışma dökümünde yanıt verip vermediği kontrol edilemedi.",
+      "home_open_failed": "{{name}} mesajları açılamadı. Bunun yerine sohbeti gösteriliyor.",
+      "replied_in_transcript": "{{name}} çalışma dökümünde yanıtladı",
+      "show_reply": "Yanıtı göster"
     }
   },
   "privacyDisclosure": {

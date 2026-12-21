@@ -3215,7 +3215,8 @@
       "type_to_filter": "입력하여 필터링…",
       "earlier_conversation_show": "{{time}}에 새로 시작 · 이전 메시지 보기 ({{count}})",
       "earlier_conversation_hide": "{{time}}에 새로 시작 · 이전 메시지 숨기기 (더 이상 기억하지 않음)",
-      "preparing_catch_up": "요약을 준비하고 있어요…"
+      "preparing_catch_up": "요약을 준비하고 있어요…",
+      "read_only_kept_answer": "이 채팅에서 보내지 않은 글"
     },
     "cliPanel": {
       "copied": "복사됨",
@@ -21115,7 +21116,16 @@
       "system_created": "{{by}} 님이 #{{channel}} 채널을 만들었습니다",
       "system_added": "{{by}} 님이 {{member}} 님을 #{{channel}}에 추가했습니다",
       "system_removed": "{{by}} 님이 {{member}} 님을 #{{channel}}에서 내보냈습니다",
-      "add_reaction": "반응"
+      "add_reaction": "반응",
+      "working_transcript": "작업 기록",
+      "back_to_messages": "메시지로 돌아가기",
+      "unread_count_other": "읽지 않은 메시지 {{count}}개",
+      "retry": "다시 시도",
+      "needs_answer": "{{name}}에게 답하기",
+      "chat_check_failed": "{{name}}이(가) 작업 기록에서 답했는지 확인할 수 없습니다.",
+      "home_open_failed": "{{name}}의 메시지를 열 수 없습니다. 대신 채팅을 보여 줍니다.",
+      "replied_in_transcript": "{{name}}이(가) 작업 기록에서 답했습니다",
+      "show_reply": "답장 보기"
     }
   },
   "privacyDisclosure": {

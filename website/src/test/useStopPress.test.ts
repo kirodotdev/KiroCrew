@@ -424,3 +424,42 @@ describe('useStopPress (embed) across a queued-turn handoff', () => {
     expect(hook.result.current.stopState).toBe('idle')
   })
 })
+
+// A Bot page swaps its home channel for its transcript over one turn: two
+// components, one press. The kept press is what stops the second surface's
+// next press from reading as a fresh soft press the backend escalates silently.
+describe('useStopPress (pressMemo)', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z')) })
+  afterEach(() => { vi.useRealTimers() })
+
+  function surface(memo: { get: () => number | undefined; set: (at: number | undefined) => void }, sendStop: (force: boolean) => Promise<{ kind: 'ok' }>) {
+    return renderHook((p: { running: boolean; turn: string }) => useStopPress({
+      slotKey: 's1', busy: p.running, sendStop, turnScoped: true, turnKey: p.turn, pressMemo: memo,
+    }), { initialProps: { running: true, turn: 'g:1' } })
+  }
+
+  it('a surface mounted after the press reads it as pending, and its next press is the force', async () => {
+    let kept: number | undefined
+    const memo = { get: () => kept, set: (at: number | undefined) => { kept = at } }
+    const sendStop = vi.fn(async (_force: boolean) => ({ kind: 'ok' as const }))
+    const first = surface(memo, sendStop)
+    act(() => first.result.current.onStop())
+    await act(async () => {})
+    first.unmount()
+    const second = surface(memo, sendStop)
+    expect(second.result.current.stopState).toBe('soft_pending')
+    act(() => { vi.advanceTimersByTime(FORCE_KILL_ARMING_MS + 1) })
+    act(() => second.result.current.onStop())
+    expect(sendStop.mock.calls.map(([force]) => force)).toEqual([false, true])
+  })
+
+  it('forgets the press once the turn ends', async () => {
+    let kept: number | undefined
+    const memo = { get: () => kept, set: (at: number | undefined) => { kept = at } }
+    const first = surface(memo, async () => ({ kind: 'ok' }))
+    act(() => first.result.current.onStop())
+    await act(async () => {})
+    first.rerender({ running: false, turn: 'g:1' })
+    expect(kept).toBeUndefined()
+  })
+})

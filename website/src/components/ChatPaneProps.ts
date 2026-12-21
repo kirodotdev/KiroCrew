@@ -198,4 +198,13 @@ export interface ChatPaneProps {
    *  cannot be opened for a Bot at all. Split-view panes and a Bot's Sessions
    *  tab leave it off and draw no controls. */
   appSessionControls?: boolean
+  /** Opt-in: the chat is shown for reading only (`ChatPaneReadOnly.tsx` lists
+   *  what goes). No composer, queue, starters, Resume, quoting or threads, and
+   *  no press reaches a writing card's control; the question and approval cards a
+   *  waiting turn needs stay. *readOnlyFooter* takes the composer's place. */
+  readOnly?: boolean
+  readOnlyFooter?: React.ReactNode
+  /** Land on this message once the transcript is loaded, through the same walk
+   *  the history search's "Show in chat" takes. Each new target lands once. */
+  jumpTo?: { ts: string; mid?: string } | null
 }

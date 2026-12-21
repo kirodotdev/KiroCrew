@@ -3277,7 +3277,8 @@
       "type_to_filter": "Zum Filtern tippen…",
       "earlier_conversation_show": "Neu anfangen um {{time}} · Frühere Nachrichten zeigen ({{count}})",
       "earlier_conversation_hide": "Neu anfangen um {{time}} · Frühere Nachrichten ausblenden (nicht mehr erinnert)",
-      "preparing_catch_up": "Zusammenfassung wird vorbereitet…"
+      "preparing_catch_up": "Zusammenfassung wird vorbereitet…",
+      "read_only_kept_answer": "Nicht gesendeter Text in diesem Chat"
     },
     "cliPanel": {
       "copied": "Kopiert",
@@ -21631,7 +21632,17 @@
       "system_created": "{{by}} hat #{{channel}} erstellt",
       "system_added": "{{by}} hat {{member}} zu #{{channel}} hinzugefügt",
       "system_removed": "{{by}} hat {{member}} aus #{{channel}} entfernt",
-      "add_reaction": "Reagieren"
+      "add_reaction": "Reagieren",
+      "working_transcript": "Arbeitsprotokoll",
+      "back_to_messages": "Zurück zu den Nachrichten",
+      "unread_count_one": "{{count}} ungelesene Nachricht",
+      "unread_count_other": "{{count}} ungelesene Nachrichten",
+      "retry": "Erneut versuchen",
+      "needs_answer": "{{name}} antworten",
+      "chat_check_failed": "Ob {{name}} im Arbeitsprotokoll geantwortet hat, ließ sich nicht prüfen.",
+      "home_open_failed": "Die Nachrichten von {{name}} ließen sich nicht öffnen. Stattdessen siehst du den Chat.",
+      "replied_in_transcript": "{{name}} hat im Arbeitsprotokoll geantwortet",
+      "show_reply": "Antwort zeigen"
     }
   },
   "privacyDisclosure": {
