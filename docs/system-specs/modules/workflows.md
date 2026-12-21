@@ -1758,10 +1758,9 @@ never spawns `kiro-cli` in tests. Two production adapters:
   session and `UserPromptSubmit` before the prompt, their output in its
   `[Hook context]` block; `PostToolUse` on each call's terminal result; `Stop`
   with the redacted reply once the turn landed (`StepStopWatch.landed`), on the
-  pool after its caller wrote the turn's usage row (`fire_stop_hook`). A step of an
-  app's run, or of an agent with a profile of its own, fires none of these when
-  that profile turns `capabilities.script_hooks` off
-  (`_script_hooks_capability_denied(key, app=, agent=)`). The Hooks page's
+  pool after its caller wrote the turn's usage row (`fire_stop_hook`). A step of a
+  run an app started fires none of these (their governance would resolve the step's
+  key, not the app's profile; tracked in #56461). The Hooks page's
   informational `PreToolUse` stays `stream_and_collect`'s own fire. With `hooks.fail_closed_unattended` on (off by default), both also pass
   `unattended=True` (`unattended_fail_closed.unattended_kwargs`, read on each step),
   so a governance evaluation that raises refuses the step's call, as on a cron turn

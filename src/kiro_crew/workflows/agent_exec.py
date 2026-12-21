@@ -709,7 +709,7 @@ def build_agent_fn(
             refusals: list[str] = []
             gate_agent = step_gate_agent(sessions, key, opts.get("agent") or default_agent)
             hooks, prompt = await StepTurnHooks.open(
-                provider, key, prompt, is_new=is_new, request=request, app=app, agent=gate_agent
+                provider, key, prompt, is_new=is_new, request=request, app=app
             )
             # ── Per-turn usage row: attribute workflow spend. ──
             # One shared writer for both executors (see step_usage_row).

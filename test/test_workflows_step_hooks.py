@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -25,7 +24,6 @@ from kiro_crew.acp.types import AcpEvent
 from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
-from kiro_crew.hook_runtime.governance_gate import _script_hooks_capability_denied
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
     HOOK_EVENT_POST_TOOL_USE,
@@ -276,41 +274,35 @@ def test_an_own_session_step_submits_its_own_prompt_not_the_built_one(store):
     assert "CTX-1" in session.prompts[0] and session.prompts[0].endswith("[MEMORY] do work")
 
 
-@pytest.fixture
-def app_denies_script_hooks(monkeypatch) -> list[dict]:
-    """Governance whose ``appx`` profile turns ``capabilities.script_hooks`` off."""
-    import kiro_crew.platform.governance_profiles as governance_profiles
-
-    asked: list[dict] = []
-
-    def fake_permits(scope, item, **kw):
-        asked.append({"scope": scope, **kw})
-        return SimpleNamespace(permitted=kw.get("app") != "appx", reason="appx: no hooks")
-
-    monkeypatch.setattr(governance_profiles, "governance_permits", fake_permits)
-    return asked
-
-
-def test_the_script_hook_check_judges_the_named_app(app_denies_script_hooks):
-    assert _script_hooks_capability_denied("wf:wf1:0", app="appx") is not None
-    assert _script_hooks_capability_denied("wf:wf1:0") is None
-    assert app_denies_script_hooks[0] == {
-        "scope": "capabilities.script_hooks",
-        "session_key": "wf:wf1:0",
-        "app": "appx",
-        "agent": "",
-    }
-
-
-@pytest.mark.parametrize(("app", "fires"), [("appx", False), ("appy", True)])
-def test_a_step_of_an_app_whose_profile_denies_script_hooks_fires_none(
-    store, app_denies_script_hooks, app, fires
-):
+@pytest.mark.parametrize(
+    ("app", "fires"), [("an-app", False), ("", True)], ids=["app-run", "plain-run"]
+)
+def test_only_a_step_of_a_run_no_app_started_fires_the_lifecycle_hooks(store, app, fires):
     session = _Session()
     assert asyncio.run(_run_step(session, "do work", key="wf-pool:wf1:0", app=app)) == "DONE"
-    observed = [row for row in store.fired if row[0] != HOOK_EVENT_PRE_TOOL_USE]
-    assert bool(observed) is fires
+    observed = [row[0] for row in store.fired if row[0] != HOOK_EVENT_PRE_TOOL_USE]
+    # An app run keeps main's behaviour: only ``stream_and_collect``'s own PreToolUse.
+    assert observed == (
+        [HOOK_EVENT_USER_PROMPT_SUBMIT, HOOK_EVENT_POST_TOOL_USE, HOOK_EVENT_STOP] if fires else []
+    )
     assert ("CTX-1" in session.prompts[0]) is fires
+
+
+@pytest.mark.parametrize(
+    ("app", "fires"), [("an-app", False), ("", True)], ids=["app-run", "plain-run"]
+)
+def test_only_an_own_session_step_of_a_run_no_app_started_fires_them(store, app, fires):
+    session = _Session()
+    sessions = MagicMock()
+    sessions.get_or_create = AsyncMock(return_value=(session, False, False))
+    fn = build_agent_fn(sessions, run_id="wf1", default_agent="a1", app=app)
+    assert asyncio.run(fn("do work", {})) == "DONE"
+    assert (store.fired == _expected("wf:wf1:0", spawned=False)) is fires
+    assert [row[0] for row in store.fired if row[0] != HOOK_EVENT_PRE_TOOL_USE] == (
+        []
+        if not fires
+        else [HOOK_EVENT_USER_PROMPT_SUBMIT, HOOK_EVENT_POST_TOOL_USE, HOOK_EVENT_STOP]
+    )
 
 
 def test_a_warm_worker_writes_its_usage_row_before_the_stop_hook(store, monkeypatch):

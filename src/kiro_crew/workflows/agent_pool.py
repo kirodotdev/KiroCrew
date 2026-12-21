@@ -144,7 +144,7 @@ async def _run_step(
     refusals: list[str] = []
     opts = _STEP_OPTS.get() or {}
     hooks, prompt = await StepTurnHooks.open(
-        provider, key, prompt, is_new=is_new, request=request, app=app, agent=agent
+        provider, key, prompt, is_new=is_new, request=request, app=app
     )
     coro = stream_and_collect(
         provider,

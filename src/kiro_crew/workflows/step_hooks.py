@@ -16,17 +16,16 @@ the step agent's own spec hooks alike, under the step's session key:
 * ``Stop`` with the step's reply once the turn landed (``StepStopWatch.landed``).
 
 On a backend whose harness runs the spec's hooks itself, the spec read is empty and
-only the Hooks page's hooks fire here. A step of an app's run, or of an agent with a
-profile of its own, fires none of these when that profile turns
-``capabilities.script_hooks`` off, as the tool gate judges the step's calls under it.
+only the Hooks page's hooks fire here. A step of a run an app started fires none of
+these: their governance would resolve the step's key, not the app's own profile.
+shortcut: app runs keep the PreToolUse-only behaviour; upgrade when the hook fires
+can carry the app's profile (#56461).
 """
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
-from kiro_crew import hooks as hooks_mod
 from kiro_crew.agent_sdk import CONTEXT_EVENT_AGENT_CHANGED
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     EVENT_PERMISSION_REQUEST,
@@ -62,23 +61,16 @@ class StepTurnHooks:
         is_new: bool,
         request: Any = None,
         app: str = "",
-        agent: str = "",
     ) -> tuple[StepTurnHooks, Any]:
         """The hooks of a step turn on *provider* under *key*, and the prompt to send.
 
         Fires ``AgentSpawn`` when *is_new*, then ``UserPromptSubmit`` with *request*,
         the step's own prompt before any context was built into *prompt* (it
-        defaults to *prompt*); their output goes in front of *prompt*. *app* and
-        *agent* are the run's app and the step's agent, whose profile the tool gate
-        judges the step under; when it turns script hooks off, nothing fires.
+        defaults to *prompt*); their output goes in front of *prompt*. A step of
+        the run an *app* started fires none of them (the module docstring says why).
         """
         text = prompt if request is None else request
-        off = bool(app or agent) and (
-            await asyncio.to_thread(
-                hooks_mod._script_hooks_capability_denied, key, app=app, agent=agent
-            )
-            is not None
-        )
+        off = bool(app)
         hooks = cls(provider, key, await cls._read(provider, key, text, off=off), off=off)
         injected = await hooks._hooks.prompt_context(is_new=is_new)
         return hooks, await with_hook_context(prompt, injected)
