@@ -51,7 +51,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kiro_crew import platform_compat, user_json
+from kiro_crew import provider_check_settings, user_json
 from kiro_crew.agent_files import OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_spec_format import is_markdown_spec, iter_agent_spec_files
 from kiro_crew.config.paths import kiro_agents_dir, peek_data_home
@@ -216,22 +216,6 @@ def _colon_scan_rejects(value: str) -> bool:
     return False
 
 
-def _is_rooted_on_this_host(value: str) -> bool:
-    """Whether *value* names one place on this host whatever the current drive.
-
-    The gate for args and env values. Absolute, and on Windows with a drive
-    letter or a UNC share. A rooted value with no drive (``/c``, ``\\x``) there
-    is a ``cmd /c`` switch far more often than a path, and Python up to 3.12
-    calls it absolute while 3.13 does not; requiring the drive gives one answer
-    on every version. ``C:x`` is relative to that drive's current folder and is
-    not absolute in either version. A ``command`` is no switch and keeps
-    ``os.path.isabs``, as before.
-    """
-    if not os.path.isabs(value):
-        return False
-    return not platform_compat.IS_WINDOWS or bool(ntpath.splitdrive(value)[0])
-
-
 def _looks_like_single_absolute_path(value: str) -> bool:
     """Whether *value* looks like exactly ONE absolute path.
 
@@ -244,11 +228,16 @@ def _looks_like_single_absolute_path(value: str) -> bool:
     scoped to the POSIX list-separator shape (see
     :func:`_colon_scan_rejects`), leaving a bare drive-letter colon alone.
 
-    Only absolute paths are considered (:func:`_is_rooted_on_this_host`): a bare
-    token, a URL, a flag, a drive-less Windows switch, or a relative value is not
-    something whose absence on THIS host is meaningful.
+    Only fully qualified paths are considered
+    (:func:`provider_check_settings.is_fully_qualified`): a bare token, a URL, a
+    flag, a relative value, or a drive-less Windows value is not something whose
+    absence on THIS host is meaningful. A rooted value with no drive (``/c``,
+    ``\\x``) is a ``cmd /c`` switch far more often than a path, and Python up to
+    3.12 calls it absolute while 3.13 does not; requiring the drive gives one
+    answer on every version. A ``command`` is no switch and keeps
+    ``os.path.isabs``.
     """
-    if not value or not _is_rooted_on_this_host(value):
+    if not value or not provider_check_settings.is_fully_qualified(value):
         return False
     # Windows PATH-style list — never a single path.
     if ";" in value:
