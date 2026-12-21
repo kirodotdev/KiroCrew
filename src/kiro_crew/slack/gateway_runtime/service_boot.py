@@ -824,6 +824,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         schedule_memory_preparation=self._schedule_memory_preparation,
         approval_mode=self._approval_mode,
         headless=self._headless,
+        gateway_approval_mode=self._approval_mode or self._cfg.agent.approval_mode,
     )
     # When --port auto was requested, read the OS-assigned ephemeral port
     # back from the runner so subsequent URL building and the READY line
@@ -917,6 +918,7 @@ async def _init_api_server(self: GatewayOrchestrator) -> None:
         kiro_prerequisite_service=self._boot_kiro_service,
         conversation_log=self.conv_log,
         schedule_memory_preparation=self._schedule_memory_preparation,
+        gateway_approval_mode=self._approval_mode or self._cfg.agent.approval_mode,
     )
     if dashboard_port == 0 and self._dashboard_runner is not None:
         addresses = self._dashboard_runner.addresses
