@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -18,7 +19,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -248,3 +249,71 @@ def test_repin_counts_a_main_copy_that_fails_to_import(planted) -> None:
         "guard3 not_run: test/test_b.py [no test ran: 0 skipped]",
     } <= set(lines)
     assert needs == 3
+
+
+#: Runs the real ``main-tests`` arm on the planted repository named by argv, stdout to a
+#: file as on a box. The planted main copy writes a file when it starts, then blocks.
+_DRIVER = """
+import importlib.util
+import sys
+from pathlib import Path
+
+scripts, repo, main = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+spec = importlib.util.spec_from_file_location("rf_switch_guards", scripts / "rf_switch_guards.py")
+g = importlib.util.module_from_spec(spec)
+sys.modules["rf_switch_guards"] = g
+spec.loader.exec_module(g)
+g.REPO = g._g3.REPO = repo
+g._gm.main_in_tree = lambda root, base: (main, "planted")
+sys.exit(g.main(["main-tests", "--paths", "test/test_a.py", "-n", "0"]))
+"""
+
+_BLOCKING_TEST = """
+import os
+import threading
+
+
+def test_a():
+    with open(os.environ["RF_G3_STARTED"], "w", encoding="utf-8") as handle:
+        handle.write(str(os.getpid()))
+    threading.Event().wait(float(os.environ["RF_G3_HOLD_SECS"]))
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a Windows SIGTERM runs no handler")
+@pytest.mark.timeout(240)
+def test_a_guard_stopped_by_sigterm_mid_run_keeps_its_main_line_and_no_copy(tmp_path) -> None:
+    """``timeout`` or a cancelled job stops the guard with SIGTERM while pytest runs. The
+    main it compared with is already on stdout then, and main's copy leaves the tree."""
+    repo = tmp_path / "repo"
+    (repo / "test").mkdir(parents=True)
+    (repo / "test" / "test_a.py").write_text(_BLOCKING_TEST, encoding="utf-8")
+    (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "test")
+    _git(repo, "commit", "-q", "-m", "main")
+    main = _git(repo, "rev-parse", "HEAD")
+    (tmp_path / "driver.py").write_text(_DRIVER, encoding="utf-8")
+    started, out = tmp_path / "started", tmp_path / "out.txt"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "COV_CORE_"))}
+    env.update(RF_G3_STARTED=str(started), RF_G3_HOLD_SECS=str(FALLBACK_TIMEOUT_SECS * 3))
+    argv = [sys.executable, str(tmp_path / "driver.py"), str(REPO / "scripts"), str(repo), main]
+    with out.open("w", encoding="utf-8") as sink:
+        # Its own group: the reap below also ends a pytest child the guard left running.
+        proc = subprocess.Popen(
+            argv, cwd=repo, env=env, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True
+        )
+    try:
+        wait_until(started.is_file, timeout=FALLBACK_TIMEOUT_SECS, describe=out.read_text)
+        copy = repo / "test" / "test_a__on_main.py"
+        assert copy.is_file()
+        assert f"Guard 3 main-tests: main {main[:12]} (planted)" in out.read_text("utf-8")
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=FALLBACK_TIMEOUT_SECS) == 128 + signal.SIGTERM
+        assert not copy.exists(), out.read_text(encoding="utf-8")
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=FALLBACK_TIMEOUT_SECS)

@@ -12,15 +12,18 @@ compared with under ``build/rf-guard3/``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shlex
+import signal
 import subprocess
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Iterator, Mapping, Sequence
 
 import defusedxml.ElementTree as ET
 
@@ -292,6 +295,28 @@ def main_tests_red(verdict: dict[str, list[str]]) -> bool:
     id passes now, its all-skip file ran a test). A row left in after that would class a
     later real red under it as allowed."""
     return any(verdict.get(key) for key in RED_KEYS)
+
+
+@contextlib.contextmanager
+def exit_on_sigterm() -> Iterator[None]:
+    """While main's copies are in the tree, a SIGTERM raises ``SystemExit(143)``, so the
+    ``finally`` that removes them runs; the default action ends the process at once and
+    leaves them for a later plain pytest run to collect. A second SIGTERM is ignored
+    until the block ends. Off the main thread, where no handler can be set, it changes
+    nothing."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _exit(signum: int, _frame: object) -> None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, _exit)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
 
 
 def artifact_dir(root: Path, main: str, now: datetime | None = None) -> Path:

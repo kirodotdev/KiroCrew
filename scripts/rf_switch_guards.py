@@ -691,12 +691,14 @@ def run_main_tests(
     None when pytest wrote none.
 
     Main's copy sits next to the head's file under a new name, so the head's
-    conftest and helpers apply and no file a lane edits is overwritten."""
+    conftest and helpers apply and no file a lane edits is overwritten. A SIGTERM
+    (``timeout``, a cancelled job) removes them too (``exit_on_sigterm``), and what the
+    caller printed is flushed before pytest writes to the same stdout."""
     created: list[Path] = []
     out.mkdir(parents=True, exist_ok=True)
     junit = out / "junit.xml"
     junit.unlink(missing_ok=True)
-    with tempfile.TemporaryDirectory(prefix="rf-guard3-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rf-guard3-") as tmp, _g3.exit_on_sigterm():
         base = Path(tmp)
         extract_base(rev, base, list(files))
         try:
@@ -721,6 +723,7 @@ def run_main_tests(
                 # Always named: setup.cfg's addopts carry ``-n auto``, so "0" must say it.
                 *("-n", workers, "--dist", "loadgroup", "--max-worker-restart=2"),
             ]
+            sys.stdout.flush()
             proc = subprocess.run([*cmd, *extra], cwd=str(REPO), env=env, check=False, timeout=7200)
             return (_g3.read_junit(junit, REPO) if junit.is_file() else None), proc.returncode
         finally:
