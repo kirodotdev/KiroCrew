@@ -232,6 +232,16 @@ def test_a_run_given_pytest_arguments_is_never_green(planted, capsys) -> None:
     assert record["pytest_args"] == ["-k", "not test_b and not x"] and record["red"] is True
 
 
+def test_every_argument_after_the_first_double_dash_reaches_pytest(planted, capsys) -> None:
+    """argparse on Python 3.12.3 (Ubuntu 24.04's, the boxes' Python) and 3.10 refuses a
+    ``--`` after an option and drops a second one; the guard splits the tail off itself."""
+    code, out = planted.cli(_all_pass(), 0, capsys, "-n", "0", "--", "-x", "--", "test/a")
+    (argv,) = planted.argv
+    assert argv[argv.index("-n") + 1] == "0"
+    assert argv[-3:] == ["-x", "--", "test/a"]
+    assert "incomplete: pytest arguments after --: -x -- test/a" in out and code == 1
+
+
 def test_zero_workers_runs_pytest_without_xdist(planted, capsys) -> None:
     """setup.cfg's addopts carry ``-n auto``: "0 for none" must be passed as ``-n 0``."""
     planted.cli(_all_pass(), 0, capsys, "-n", "0")

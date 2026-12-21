@@ -828,7 +828,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="main-tests: extra pytest arguments after -- (a debugging run, never green); "
         "pin-twins: the rows to re-pin",
     )
-    args = parser.parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    # Everything after the first ``--`` is the positional tail, split off here: argparse
+    # on Python 3.12.3 (Ubuntu 24.04's) and 3.10 refuses a ``--`` that follows an option
+    # (``--paths a -- -k x``) and drops a second ``--``.
+    cut = raw.index("--") if "--" in raw else len(raw)
+    args = parser.parse_args(raw[:cut])
+    args.pytest_args = [*args.pytest_args, *raw[cut + 1 :]]
     data = load_data()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import rf_switch_guards_settings as gs
