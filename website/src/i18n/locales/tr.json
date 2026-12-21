@@ -6243,6 +6243,10 @@
         "reads_kept_after_restart_body": "{{productName}} durdurulmadan yeniden başlatıldı; bu nedenle “{{chat}}” hâlâ Okuma modunda. Başka bir mod seçilene veya {{productName}} durdurulana kadar açık kalır.",
         "reads_kept_after_restart_title": "Okuma modu yeniden başlatmadan sonra korundu",
         "reads_turned_off_by_restart_body": "{{productName}} yeniden başlatıldı ve “{{chat}}” Okuma modundan çıkmış olarak geri geldi; bu yüzden araçları yeniden onay istiyor. İçinde çalışır durumda bırakılan bir döngü veya görev bu onayı bekler. Hâlâ istiyorsanız Okuma modunu sohbette yeniden açın.",
+        "trust_turned_off_in_chats_body_one": "{{productName}} yeniden başlatıldı ve {{count}} sohbet Güven modundan çıkmış olarak geri geldi. Araçları yeniden onay istiyor. Sohbette “Güven” modunu yeniden aç düğmesi varsa ona basın.",
+        "trust_turned_off_in_chats_body_other": "{{productName}} yeniden başlatıldı ve {{count}} sohbet Güven modundan çıkmış olarak geri geldi. Araçları yeniden onay istiyor. “Güven” modunu yeniden aç düğmesinin göründüğü her sohbette ona basın.",
+        "reads_turned_off_in_chats_body_one": "{{productName}} yeniden başlatıldı ve {{count}} sohbet Okuma modundan çıkmış olarak geri geldi. Araçları yeniden onay istiyor. Sohbette “Okuma” modunu yeniden aç düğmesi varsa ona basın.",
+        "reads_turned_off_in_chats_body_other": "{{productName}} yeniden başlatıldı ve {{count}} sohbet Okuma modundan çıkmış olarak geri geldi. Araçları yeniden onay istiyor. “Okuma” modunu yeniden aç düğmesinin göründüğü her sohbette ona basın.",
         "reads_turned_off_by_restart_title": "Okuma modu yeniden başlatma nedeniyle kapandı",
         "relay_crew_added_body": "Ekip değiştiricideki Uzak Ekipler bölümünden açın.",
         "relay_crew_added_title": "{{name}} adlı ekibe eklendiniz",
@@ -8670,6 +8674,7 @@
       "list_failed": "Bu çalıştırmanın arka plan görevleri okunamadı",
       "scope_note": "Stop yalnızca o görevi bitirir. Çalıştırma sürer.",
       "stop_failed_named": "{{name}} durdurulamadı",
+      "stop_unknown_named": "{{name}} hâlâ çalışıyor olabilir. Durdur'a yeniden basın.",
       "stop_unconfirmed": "Durduruluyor… henüz onaylanmadı"
     }
   },
@@ -8928,6 +8933,7 @@
       "no_recently_closed_session": "Yakın zamanda kapatılmış oturum yok.",
       "notifications_panel": "Bildirimler paneli (metin alanları dışında)",
       "open_agent_monitor": "Ajan izleyicisini aç (alt ajanlar)",
+      "move_running_tasks_to_background": "Çalışan görevleri arka plana taşı",
       "open_settings": "Ayarları aç",
       "open_shortcuts_help": "Kısayol yardımını aç",
       "outdent_list_line": "Liste satırının girintisini azalt",
@@ -9422,7 +9428,10 @@
     "topic_memories_other": "{{formatted}} bellek kaydı",
     "topics": "Konular",
     "updated_on": "{{date}} tarihinde güncellendi",
-    "weaker_hidden": "Gizlenen zayıf eşleşmeler: {{count}}"
+    "weaker_hidden": "Gizlenen zayıf eşleşmeler: {{count}}",
+    "undecodable_files_title": "Belleğe alınmadı: geçerli UTF-8 değil",
+    "undecodable_files_fix": "Bellek klasöründeki her dosyayı UTF-8 metin olarak kaydedin: {{files}}",
+    "undecodable_files_more": "+{{more}} tane daha"
   },
   "memoryRecall": {
     "at_start": "Oturum başlangıcında",
@@ -12431,17 +12440,6 @@
         "show_the_exact_payload_escaping_preserved": "Yükü kaçış dizileri korunarak aynen göster",
         "waiting_for_approval": "Onay bekleniyor"
       },
-      "toolRiskBadge": {
-        "annotation_note": "yalnızca işaret; izin vermedi, engellemedi",
-        "annotation_title": "Karar modeli bu çağrıyı inceledi ve işaretledi. Bu, çağrıya izin verilip verilmediği konusunda hiçbir şeyi değiştirmedi: buna bu oturumun kendi izin ayarı karar verdi ve çağrı yine de reddedilmiş olabilir.",
-        "confidence_title": "Karar modelinin kendi yanıtına duyduğu güven, 0 ile 1 arasında",
-        "labelled_tier": "Karar modeli: {{tier}}",
-        "rate_label": "Yalnızca geri bildirim",
-        "rate_right_jev": "Karar modeli riski doğru değerlendirdi",
-        "rate_wrong_jev": "Karar modeli riski yanlış değerlendirdi",
-        "tier_caution": "göz atmaya değer",
-        "tier_risky": "riskli"
-      },
       "transcriptAnnouncement": {
         "approval": "{{speaker}} onayınızı bekliyor: {{operation}}",
         "spoken": "{{speaker}}: {{text}}"
@@ -12627,7 +12625,13 @@
         "move_to_background": "Arka plana taşı",
         "move_ended": "Taşınamadan bitti",
         "move_not_movable": "Bu çağrı arka plana taşınamaz",
-        "move_failed": "Arka plana taşınamadı"
+        "move_failed": "Arka plana taşınamadı",
+        "move_all_moved": "Çalışan görevler arka plana taşındı.",
+        "move_all_partial": "Çalışan görevlerin bir kısmı arka plana taşındı; diğerleri taşınamadı.",
+        "move_all_none": "Arka plana taşınabilecek çalışan görev yok.",
+        "move_all_waiting": "Onayınızı bekleyen bir görev henüz arka plana taşınamaz.",
+        "move_all_failed": "Çalışan görevler arka plana taşınamadı.",
+        "panel_keys_tip": "X, çerçeveli görevi durdurur. Shift+X, bu sohbette çalışan tüm arka plan görevlerini (henüz listelenmeyenler dahil) ve ajanın bir arka plan görevi için turunu durdurur."
       }
     },
     "chatPage": {
@@ -14086,7 +14090,6 @@
         "decisions_point_nudge_wake": "Sessiz yoklamalar: uyandır veya atla",
         "decisions_point_skills_select": "Otomatik beceri seçimi",
         "decisions_point_status_sentence": "{{what}} Durum: {{status}}",
-        "decisions_point_tool_risk": "Riskli araç çağrısı notları",
         "decisions_pointer_skills_max_triggered": "Bir turun kaç beceri ekleyebileceği, config.json dosyasındaki (varsayılan olarak ~/.kiro/crew içinde) skills.max_triggered değeriyle belirlenir.",
         "decisions_points": "Bu açıkken karar modelinin karar verdiği konular:",
         "decisions_points_unavailable": "Bu panoyu çalıştıran {{productName}} sürümü, karar modelinin nelere karar verdiğini henüz listelemiyor. <0>Ayarlar › Hakkında</0> bölümünden güncelleyin.",
@@ -14173,8 +14176,8 @@
         "decisions_tier_inherit": "Oturumun kendi modelini koru",
         "decisions_tier_medium": "Orta zorlukta tur için model",
         "decisions_tier_simple": "Basit tur için model",
-        "decisions_tool_args": "Karar modelinin riskli çağrıları işaretleyebilmesi için araç çağrısı argümanlarını da gönder",
-        "decisions_tool_args_desc": "Kendi araç çağrılarını onaylayan bir oturumda, her çağrının adını ve argümanlarını da karar modeline gönderir; model, göz atmaya değer bulduklarına bir not ekler. Parolalar ve anahtarlar, herhangi bir şey gönderilmeden önce yer tutucularla değiştirilir. Hangi araç çağrılarına izin verildiği konusunda hiçbir şeyi değiştirmez. Yukarıdaki anahtar zaten açık olsa bile, siz açana kadar kapalıdır.",
+        "decisions_tool_args": "Karar modelinin alt ajanların modelini seçebilmesi için alt ajan görevlerini de gönder",
+        "decisions_tool_args_desc": "Bir alt ajan model belirtilmeden başlarsa görevi karar modeline gönderilir ve karar modeli birini seçer. Bilinen bir anahtar veya belirteç kalıbıyla eşleşen bir görev gönderilmez.",
         "decisions_what_browser_step": "Ajan bir öğeyi adlandırmak yerine tarif ettiğinde onu sayfa ana hattından seçer; bir tıklama, yazılan bir metin veya sayfa yüklemesinden sonra da sayfanın beklendiği gibi değişip değişmediğini söyler. Her ikisi de adım için birer ipucudur; model kapalı, yavaş veya emin değilken tarayıcı tam olarak eskisi gibi çalışır.",
         "decisions_what_compaction_keep": "Bir sıkıştırmanın oturumdaki araç çağrılarından hangilerini tutacağını puanlar. Yalnızca ölçülür — sıkıştırmanın kendisi değişmez.",
         "decisions_what_memory_recall": "Asistan kendi belleğine bir soru sorduğunda, geri çağrılan bellek kayıtlarından yardımcı olmayanları atar. Yalnızca çıkarabilir, asla yenisini ekleyemez.",
@@ -14182,7 +14185,6 @@
         "decisions_what_model_route": "Bir sohbet turunun ne kadar zor olduğunu derecelendirir ve bu derece modeli seçer; yalnızca kendi model seçicisinde Otomatik (karar modeli) görünen sohbetlerde.",
         "decisions_what_nudge_wake": "İzleyen bir döngünün son denetiminden bu yana ne bulduğunu okur ve sizi uyandırmaya değip değmeyeceğine karar verir. Yalnızca bir uyandırmayı atlayabilir, asla yenisini ekleyemez; değerlendiremediği bir uyandırma yine de gerçekleşir.",
         "decisions_what_skills_select": "Az önce gönderdiğiniz mesajın becerilerinizden hangisini yüklemesi gerektiğini veya hiçbirinin uymadığını belirler.",
-        "decisions_what_tool_risk": "Kendi araç çağrılarını onaylayan bir oturumdaki araç çağrılarını ikinci kez bakmaya değer olarak işaretler. Hiçbirini asla engellemez.",
         "explore": "Keşfet",
         "explore_desc": "Üst çubuğa Keşfet'i ekler: denenecek özellikler, ilerlemeniz ve yeni sohbette bir Bugün dene kartı.",
         "folder_conductor": "Klasör şefi",
@@ -14204,6 +14206,10 @@
         "kas_background_jobs": "Kiro Agent arka plan işleri",
         "kas_background_jobs_desc": "Kendi Kiro Agent sohbetlerinizde uzun bir komut arka plana geçer ve sohbet sürer. Bittiğinde ajan sonucu okur ve yanıt verir.",
         "kas_background_jobs_cost": "Biten her iş bir tur başlatır ve kredi harcar.",
+        "kas_auto_background": "Uzun komutları otomatik olarak arka plana taşı",
+        "kas_auto_background_desc": "Kapalı: her uzun komut sen taşıyana kadar kendi turunda kalır. Değişiklikten sonra başlayan veya sürdürülen sohbetler için geçerlidir.",
+        "kas_auto_background_load_failed": "Bu anahtar yüklenemedi.",
+        "kas_auto_background_save_failed": "Anahtar kaydedilemedi. Yeniden dene.",
         "open_artifact_deploy": "Artifact Deploy'u aç",
         "open_webhooks": "Webhooks'u aç",
         "pod_host_sign_in": "Dev Fleet test makinelerinin bu bilgisayardaki girişi kullanmasına izin ver",
@@ -14921,14 +14927,13 @@
         "ingest_documents_to_build_the_entity_graph": "Varlık grafiğini oluşturmak için belgeleri içe alın",
         "load_failed": "Bilgi grafiği yüklenemedi",
         "load_failed_unknown": "Okuma, bir neden belirtilmeden başarısız oldu.",
+        "canvas_unavailable": "Bu tarayıcı grafiği çizemiyor. Liste görünümü belgelerini bulmaya devam eder.",
+        "sources_load_failed": "Kaynak adları yüklenemedi",
         "loading_graph": "Grafik yükleniyor…",
         "no_graph_data_yet": "Henüz grafik verisi yok",
         "nodes_count_one": "{{count}} düğüm",
         "nodes_count_other": "{{count}} düğüm",
-        "pause_physics": "Duraklat",
-        "recenter": "Yeniden ortala",
-        "retry": "Yeniden dene",
-        "start_physics": "Fizik"
+        "retry": "Yeniden dene"
       },
       "settings": {
         "auto_add_desc": "Ajanın normal çalışma sırasında okuduğu belgeleri Bilgi Kitaplığı'na eklemesine izin verin.",
@@ -18159,7 +18164,7 @@
     },
     "settings": {
       "aboutPanel": {
-        "a_new_version": "Yeni bir sürüm",
+        "a_new_version_is_available": "Yeni bir sürüm mevcut.",
         "a_newer_version_is_available": "Daha yeni bir sürüm mevcut.",
         "agent_request_body_latest": "Bir ajan ({{who}}) en son sürüme güncelleme istedi.",
         "agent_request_body_version": "Bir ajan ({{who}}) v{{version}} sürümüne güncelleme istedi.",
@@ -18248,7 +18253,6 @@
         "insider": "Insider",
         "install_failed_reason": "Güncelleme yüklenemedi: {{reason}}",
         "installing_version": "v{{version}} yükleniyor…",
-        "is_available": "kullanılabilir.",
         "last_checked_ago": "Son kontrol: {{ago}}",
         "loading_changelog": "Değişiklik günlüğü yükleniyor…",
         "lts": "LTS (uzun süreli destek)",
@@ -18261,6 +18265,13 @@
         "overnight_update": "Gece güncelle",
         "overnight_update_description": "Bir güncelleme hazır olduğunda {{productName}}, saat diliminize göre gece yarısından kısa süre sonra bu güncellemeyle yeniden başlar. Çalışmakta olan sohbetler kaldıkları yerden sürer ve her sohbet ayarlarını korur. Kapalıyken güncellemeler sizin yeniden başlatmanızı bekler.",
         "overnight_update_did_not_come_in": "{{version}} sürümü gece yüklenemedi. Sonraki gece yeniden denenecek veya {{productName}} uygulamasından bir sonraki çıkışınızda yüklenecek.",
+        "install_stage_checking": "{{version}} sürümünün hâlâ en yeni sürüm olduğu denetleniyor.",
+        "install_stage_stopping": "Ağ geçidi durduruluyor.",
+        "install_stage_preparing": "Güncelleme hazırlanıyor.",
+        "install_stage_closing": "Yüklemek için kapanıyor.",
+        "install_reopens": "{{productName}} kapanır, güncellemeyi yükler ve kendiliğinden yeniden açılır.",
+        "install_retry_failed": "{{version}} güncellemesi yüklenmedi.",
+        "install_again": "Yeniden yükle",
         "platform": "Platform",
         "prerelease_report_prompt": "Erken derlemeleri kullandığınız için teşekkürler. Bunlar Stable kadar test edilmediğinden bozulmalar olur — bir şey yanlış göründüğünde herkese ulaşmadan düzeltilebilmesi için lütfen <report>GitHub'da bildirin</report>.",
         "published": "{{when}} yayımlandı",
@@ -18918,6 +18929,8 @@
         "side_panel_pin_summary_needs_session_summaries": "Oturum özetleri kapalı. Özeti sabitlemek için Ayarlar → Sohbet → Oturumlar bölümünden açın.",
         "side_panel_swipe": "Yan paneli kaydırarak aç ve kapat",
         "side_panel_swipe_hint": "Masaüstünde, bir sohbetin veya Botlar sayfasının üzerinde izleme dörtgeninde iki parmakla yana kaydırmak yan paneli açar ve kapatır. Bunu durdurmak için kapatın; panel düğmesi ve klavye kısayolu çalışmaya devam eder. Bu ayar telefonda geçerli değildir.",
+        "side_panel_reclick": "Etkin oturuma tıklayarak yan paneli aç ve kapat",
+        "side_panel_reclick_hint": "Masaüstünde, oturum listesinde zaten açık olan oturuma tıklamak yan paneli açar ve kapatır. Bunu durdurmak için kapatın; panel düğmesi ve klavye kısayolu çalışmaya devam eder.",
         "sidebar_click_opens_tab": "Oturumları kendi sekmelerinde aç",
         "sidebar_click_opens_tab_desc": "Kenar çubuğundan açtığınız bir oturum veya yeni bir sohbet, etkin sekmenin oturumunun yerini almak yerine kendi sekmesinde açılır.",
         "simplified_tool_call_names": "Basitleştirilmiş araç çağrısı adları",
@@ -20638,6 +20651,7 @@
         "gov_scope_spawn": "Alt ajan başlatma",
         "gov_scope_telemetry": "Anonim telemetri",
         "gov_scope_theme_install": "Tema yükleme",
+        "gov_scope_bot_self_apply": "Botlar kendi hedef değişikliklerini uygular",
         "gov_scope_theme_persona": "Tema kişiliği",
         "gov_scope_tools": "Araçlar",
         "governance_policy": "Yönetişim ilkesi",

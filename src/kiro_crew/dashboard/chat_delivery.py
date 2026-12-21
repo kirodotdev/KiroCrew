@@ -769,7 +769,8 @@ async def steer_into_running_turn(
         getattr(slot, "_run_automation_started", True) and automation_origin
     )
     # Any text steered in, from anyone, ends "one shared user asked for this
-    # turn": its tool prompts go back to the owner alone. Before the RPC, as below.
+    # turn": its tool prompts go back to the owner alone. It also ends "this is
+    # the Bot's own check-in" (``slot._turn_goal_checkin``). Before the RPC, as below.
     forget_turn_requester(slot)
     if channel_origin:
         # NARROW the running turn's directive provenance, at admission. The turn's

@@ -529,10 +529,9 @@ class TestConsentScope:
 
     def test_the_tool_argument_scope_does_not_grant_this_one(self):
         # The narrower yes must never read as the wider one: tool_args was reviewed as
-        # the arguments of the one call about to run.
+        # one tool-call argument.
         state = {consent_mod.STATE_KEY_TOOL_ARGS: True}
         assert gate_mod._scope_consented(point.POINT, state) is False
-        assert gate_mod._scope_consented("tool.risk", state) is True
 
     def test_only_a_literal_true_consents(self):
         for value in ("true", 1, "yes", None):

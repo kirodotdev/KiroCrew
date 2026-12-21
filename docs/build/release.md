@@ -1360,7 +1360,11 @@ of the new build resumes. It does not wait for idle. With nothing staged, the
 night's first look is the lane's full check; every 15 minutes after it until
 06:00 it looks again with `check({ installedOnly: true })` (`overnight.RECHECK_MS`),
 so a build an install manager installs later that night still comes in that
-night. A managed `checkCommand` that honours `KIROCREW_UPDATE_CHECK_SCOPE`
+night. When the first tick past a night's 06:00 end finds that the night never
+ran while the app was running (the computer asleep from before its window until
+after it, say), it leaves one `[update]` line naming that night. After a sleep
+through several nights only the last is named, and a wake inside a later night's
+window runs that night and names none. A managed `checkCommand` that honours `KIROCREW_UPDATE_CHECK_SCOPE`
 makes no remote lookup for these looks; one that ignores it runs its full check,
 and the feed lane skips them. It runs on macOS, Windows
 and a Linux AppImage (`overnight.installsUnattended`); a .deb or .rpm asks for a

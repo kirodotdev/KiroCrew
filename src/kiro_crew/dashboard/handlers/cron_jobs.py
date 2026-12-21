@@ -393,7 +393,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         except CronStoreUnreadable as exc:
             store_refusal = f"Error: {exc}"
 
-    def dispatch() -> str:
+    def dispatch(refusal: str = "") -> str:
         # A tool that calls back into the gateway (cron_add creating a missing
         # folder through POST /api/cron-folders) must name the same session
         # behind an attestation, or that route answers it as a caller it cannot
@@ -422,14 +422,15 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         # tab moved on this route's loop, which this call reaches through here.
         route_call = mcp_cron.set_route_call(request, loop)
         try:
-            if store_refusal:
+            refusal = refusal or store_refusal
+            if refusal:
                 # The same validated, audited boundary the tool call takes, so the
                 # refusal is recorded as a failed invocation by this caller.
                 return call_tool_with_logging(
                     name,
                     arguments,
                     mcp_cron._validate_args,
-                    lambda _name, _args: store_refusal,
+                    lambda _name, _args: refusal,
                     session_key=actual,
                     downstream_service="kirocrew-cron",
                 )
@@ -439,11 +440,23 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             set_current_caller(previous)
 
     from kiro_crew.dashboard.cron_tools_pool import run_cron_tool_call
+    from kiro_crew.executors import CronQueueTimeout
 
     try:
         result = await run_cron_tool_call(dispatch)
-    except Exception:
-        logger.exception("Cron tool dispatch failed")
+    except Exception as exc:
+        if isinstance(exc, CronQueueTimeout):
+            # The call never started, so record it here as this caller's failed
+            # invocation, off the loop because the audit row is a write.
+            not_run = (
+                f"Error: the cron tool got no worker within {exc.waited:.0f}s and was not run."
+            )
+            try:
+                await asyncio.to_thread(dispatch, not_run)
+            except Exception:
+                logger.exception("Recording a cron tool call that was not run failed")
+        else:
+            logger.exception("Cron tool dispatch failed")
         return web.json_response(
             {
                 "error": "The cron tool did not finish. Check cron_list before retrying a mutation.",

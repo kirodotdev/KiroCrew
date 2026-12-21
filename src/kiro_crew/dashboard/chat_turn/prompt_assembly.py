@@ -51,6 +51,7 @@ from kiro_crew.messaging.dispatch import (
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
+from kiro_crew.slack.turn_requester import end_goal_checkin
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -868,6 +869,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             ) or any(m.get("role") == "assistant" for m in slot.messages):
                 slot._pending_thread_parent = None
             else:
+                # The parent is text from Slack: a check-in that gains it is not the Bot's own.
+                end_goal_checkin(slot)
                 _thread_parent_kwargs = {
                     "channel_id": _parent_channel,
                     "thread_ts": _parent_thread,

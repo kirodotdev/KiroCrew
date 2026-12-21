@@ -334,6 +334,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         d = cfg.to_dict(live=True)
         key = getattr(args, "key", None)
         _show_policy_registry_mode(d, key)
+        if isinstance(d.get("memory"), dict):
+            from kiro_crew import pinned_memory
+
+            # The runtime's reading, so a half-read config prints off here too.
+            d["memory"]["pinned_memory"] = pinned_memory.effective_mode(cfg)
         sel().log_api_access(
             caller="cli",
             operation="config_get",

@@ -530,5 +530,7 @@
   "pages.chat.backgroundTasks.count_failed",
   "pages.chat.backgroundTasks.count_stopped",
   "pages.chat.mcpLoadingBar.connecting_count",
-  "pages.chat.mcpLoadingBar.connected_count"
+  "pages.chat.mcpLoadingBar.connected_count",
+  "components.notifications.systemNote.trust_turned_off_in_chats_body",
+  "components.notifications.systemNote.reads_turned_off_in_chats_body"
 ]

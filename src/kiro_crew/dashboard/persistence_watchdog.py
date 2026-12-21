@@ -107,8 +107,8 @@ _CONFIRM_DELAY_SECS = 2.0
 # ``gateway_lock``) to make the "another gateway already serves this home" exit
 # TERMINAL, so a persistence watchdog exiting 78 would never be relaunched --
 # the opposite of what a watchdog needs. 72 is restarted like the listener
-# guard's 69 and the stale-asset watchdog's 75, and a journal histogram tells
-# all four exits apart (69 listener lost, 72 persistence lost, 75 stale assets,
+# guard's 69 and the bind refresh's 77, and a journal histogram tells all four
+# exits apart (69 listener lost, 72 persistence lost, 77 bind address refused,
 # 78 live-holder terminal).
 PERSISTENCE_LOST_EXIT_CODE = 72
 

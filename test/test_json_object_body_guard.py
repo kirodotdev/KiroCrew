@@ -311,6 +311,10 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # Moving a tool call to the background takes one tool-call id (at most 256
     # characters), so 4 KB is ample.
     "handlers/background_tasks.py::api_background_task_move": ("4096", _BOUNDED_SIZED_TO_BODY),
+    "handlers/background_tasks.py::api_background_task_cancel_all": (
+        "4096",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # agents.py tranche.
     "agent_admin/agent_config.py::api_agent_config": ("None", _UNBOUNDED_USER_CONTENT),
     "agent_admin/default_agent.py::api_default_agent": ("None", _CONTROL_FIELDS_CAP_PENDING),
@@ -546,6 +550,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/config_pending.py::_resolve": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, one entry of at most 2,000 characters and an id
     "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an id, a verdict and one more id, each at most 600 characters
+    "handlers/memory_rate.py::api_memory_rate": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # one ``submit_result`` call's arguments: a structured result held to
     # MAX_REPLY_BYTES (1 MiB) of UTF-8, which the tool posts ASCII-escaped
     "handlers/crew_api_turn_result.py::api_crew_api_turn_result": (

@@ -24,6 +24,7 @@ import { RemoteDispatchCard } from './RemoteDispatchCard'
 import { EditionPreviewRows } from './EditionPreviewRows'
 import { ReplyThreadsRow } from './ReplyThreadsRow'
 import { ChatRuntimeSharingHarnessRows } from './ChatRuntimeSharingHarnessRows'
+import { KasAutoBackgroundRow } from './KasAutoBackgroundRow'
 import { i18nT } from '../../i18n/t'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
@@ -902,16 +903,20 @@ export function FeaturePreviewsSection() {
         )}
         {/* KAS background jobs (`kas_background_jobs`): a gateway switch read at each
             KAS session start (`agent_sdk/background_tasks.preview_on`). The cost line
-            stays visible: each job that ends starts a turn. */}
+            stays visible: each job that ends starts a turn. Its Auto background
+            switch shows only while it is on, inside the same row. */}
         {!previewsOff && (
-          <SettingsToggle
-            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
-            label={i18nT('pages.developer.featurePreviewsTab.kas_background_jobs')}
-            description={i18nT('pages.developer.featurePreviewsTab.kas_background_jobs_cost')}
-            hint={i18nT('pages.developer.featurePreviewsTab.kas_background_jobs_desc')}
-            checked={kasBackgroundJobs}
-            onChange={v => setPreviewFlag(PREVIEW_KAS_BACKGROUND_JOBS, v)}
-          />
+          <div>
+            <SettingsToggle
+              /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
+              label={i18nT('pages.developer.featurePreviewsTab.kas_background_jobs')}
+              description={i18nT('pages.developer.featurePreviewsTab.kas_background_jobs_cost')}
+              hint={i18nT('pages.developer.featurePreviewsTab.kas_background_jobs_desc')}
+              checked={kasBackgroundJobs}
+              onChange={v => setPreviewFlag(PREVIEW_KAS_BACKGROUND_JOBS, v)}
+            />
+            {kasBackgroundJobs && <KasAutoBackgroundRow />}
+          </div>
         )}
         {/* Usage limit windows (`usage_limit_windows`): a gateway switch
             (`usage_limit_contract.usage_limit_windows_on`). NO ingress button: the

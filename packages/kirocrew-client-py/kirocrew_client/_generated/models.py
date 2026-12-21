@@ -241,6 +241,24 @@ class Crew(BaseModel):
     Known values: idle, running, needs_approval. Open set: a later server may send others.
     """
     title: str | None = None
+    workdir: str | None = None
+    """
+    The turn's working directory as stored, present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed).
+    """
+
+
+class ConversationWorkspace(BaseModel):
+    """
+    The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    workdir: Annotated[str, Field(max_length=1024)]
+    """
+    An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`).
+    """
 
 
 class CreateArtifactRequest(BaseModel):
@@ -1682,6 +1700,7 @@ class ConversationList(BaseModel):
 
 
 class CreateConversationRequest(BaseModel):
+    crew: ConversationWorkspace | None = None
     items: Annotated[list[Any] | None, Field(max_length=0)] = None
     """
     Initial items are not accepted (they would put a conversation that never happened into history).
@@ -2580,6 +2599,10 @@ class GrantSelf(BaseModel):
     """
     After a revocation the token stops working and this object cannot be read (401 token_revoked). Known values: active, throttled, paused. Open set: a later server may send others.
     """
+    workspace_roots: list[str] | None = None
+    """
+    The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed).
+    """
 
 
 class InputItemList(BaseModel):
@@ -2630,7 +2653,7 @@ class ScheduleList(BaseModel):
 
 class CreateResponseRequest(BaseModel):
     """
-    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
+    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
     """
 
     background: bool | None = False

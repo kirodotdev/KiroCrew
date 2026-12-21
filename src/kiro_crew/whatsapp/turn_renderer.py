@@ -62,7 +62,10 @@ from kiro_crew.messaging.approval import (
 )
 from kiro_crew.messaging.display_safety import joins_to_a_credential
 from kiro_crew.messaging.markup import (
+    _TABLE_ROW_RE,
+    _TABLE_SEP_CHARS,
     INLINE_CODE_RE,
+    _is_separator,
     open_table_start,
     open_thinking_start,
     strip_thinking_tags,
@@ -155,6 +158,14 @@ def _shown(chunks: list[str]) -> str:
     return "".join("".join(chunks).translate(_MARKS).split())
 
 
+def _reads_apart_as_whole(whole: str, above: str, below: str) -> bool:
+    """Whether *above* and *below*, read apart, keep the words *whole* keeps, in order.
+
+    Blocking: run it off the loop.
+    """
+    return _kept_words(whole) == _kept_words(above) + _kept_words(below)
+
+
 def _open_construct_start(text: str) -> int:
     """Where the first construct still open at the end of *text* starts, else its length.
 
@@ -172,16 +183,89 @@ def _open_construct_start(text: str) -> int:
     return min(starts)
 
 
-def _clean_cut(text: str, following: str, *, final: bool = False) -> int:
+def _kept_words(text: str) -> str:
+    """The words *text* keeps as the finished reply, apart from whitespace.
+
+    Complete local references cut, then screened (:func:`screened_text`) and
+    reasoning cut, read as ``to_whatsapp_text`` reads it (``strip_thinking_tags``
+    with ``hide_partial``), and no markup
+    converted: a marker, a link or a table cut at a seam changes how a line looks,
+    while these two decide which words show.
+    """
+    shown, _ = strip_thinking_tags(
+        screened_text(hide_complete_local_refs(text)), strip_whitespace=False, hide_partial=True
+    )
+    return "".join(shown.split())
+
+
+def _is_table_line(line: str) -> bool:
+    """Whether *line*, finished or still arriving (no closing pipe yet), may be a table row.
+
+    :func:`_table_start_across` asks for the separator row too, as the reduction does.
+    """
+    return line.lstrip().startswith("|")
+
+
+def _table_start_across(head: str, tail: str) -> int | None:
+    """Where a pipe table with rows on both sides of the seam ``head|tail`` starts, else ``None``.
+
+    ``flatten_pipe_tables`` reads a table whole, its header labelling every row, so rows
+    on each side of a seam convert apart. A row still arriving counts. The header is the
+    first line of the run of pipe lines that a separator row follows, as the reduction reads.
+    """
+    start = head.rfind("\n") + 1
+    rest = tail.split("\n", 2)
+    if start < len(head):  # the seam is inside a line or at its end
+        run = [head[start:] + rest[0]]
+        if not _is_table_line(run[0]):
+            return None
+        if not rest[0] and (len(rest) < 2 or not _is_table_line(rest[1])):
+            return None  # the seam ends the last row: the table is above it whole
+        run += rest[1:2]  # a header cut by the seam: its separator is below it
+    elif start and _is_table_line(rest[0]):
+        run = [rest[0]]
+    else:
+        return None
+    while start:
+        above = head.rfind("\n", 0, start - 1) + 1
+        if not _is_table_line(head[above : start - 1]):
+            break
+        run.insert(0, head[above : start - 1])
+        start = above
+    for index in range(len(run) - 1):
+        if _is_separator(run[index + 1]):
+            return start + sum(len(row) + 1 for row in run[:index])
+    return None
+
+
+def _header_awaits_separator(head: str, tail: str) -> bool:
+    """Whether the pipe row the seam ``head|tail`` cuts or ends may still get a separator row.
+
+    Until then :func:`_table_start_across` cannot tell a header, so the seal waits.
+    """
+    above = head.rfind("\n", 0, len(head) - 1) + 1  # the line the seam cuts or ends
+    line, *after = (head[above:] + tail).split("\n", 2)
+    if not after:
+        return bool(_TABLE_ROW_RE.fullmatch(line.rstrip() + " |"))
+    if len(after) > 1 or not _TABLE_ROW_RE.fullmatch(line):
+        return False
+    return set(after[0].strip()) <= _TABLE_SEP_CHARS
+
+
+def _clean_cut(text: str, following: str, *, final: bool = False, tables: bool = True) -> int:
     """The latest offset in *text* where a fold may seal it without splitting anything.
 
     *following* is the text after it, "" when none follows; a word counts as
     finished only when whitespace follows it or nothing does. With *final* the
     turn is over, so the cut's line counts as known though no newline ends it.
+    Without *tables* a cut inside a pipe table stays at its row.
 
     Before any construct still open at the end (:func:`_open_construct_start`);
     then back past a word still arriving, so neither a half word nor half a key is
-    left in the sealed bubble; then to the start of the line when an inline code
+    left in the sealed bubble; then to the first line of a pipe table that has rows
+    on both sides of the cut (:func:`_table_start_across`), since its header labels
+    every row, when text that shows precedes it and that line start is clear
+    of every construct; or to the start of the line when an inline code
     span on it runs across the cut, or, while the line is still arriving, a
     backtick before the cut pairs with nothing yet, since a span cut in two reads
     as prose on both sides, a thinking tag in it included. Only to a line start
@@ -195,6 +279,16 @@ def _clean_cut(text: str, following: str, *, final: bool = False) -> int:
         # so a long base64 blob or URL before the cut would cost its square.
         while cut > 0 and not text[cut - 1].isspace():
             cut -= 1
+    table = _table_start_across(text[:cut], text[cut:] + following) if tables else None
+    if (
+        table is not None
+        and _kept_words(text[:table])
+        and _open_construct_start(text[:table]) == table
+    ):
+        # Not when only blank or hidden text precedes the table: nothing would be
+        # sealed, and the answer is better below the receipt with the table split
+        # than edited in above it.
+        return table
     line = text.rfind("\n", 0, cut) + 1
     rest = (text[cut:] + following).split("\n", 1)
     if final or len(rest) > 1 or not rest[0]:
@@ -397,6 +491,7 @@ class WhatsAppRenderer(Renderer):
         #: Where a fold the dispatcher reported cuts the joined ``_buf``, until the
         #: next placement seals the text before it (``note_message_below``).
         self._fold_at: int | None = None
+        self._fold_waits = False  # the seal waits to read a table header's separator row
         #: The chunks earlier segments delivered, for the redaction tally.
         self._sealed_segments: list[str] = []
 
@@ -435,10 +530,20 @@ class WhatsAppRenderer(Renderer):
         raw = "".join(self._buf)
         if fold == len(raw) and not final:
             return  # nothing follows the fold yet: a fast path of the blank-text wait
+        segment = raw[self._segment_start : fold]
+        self._fold_waits = not final and _header_awaits_separator(segment, raw[fold:])
+        if self._fold_waits:
+            return  # whether the seam cuts a table header is not known yet
         # Off the loop: the construct reads scan the whole segment.
         end = self._segment_start + await asyncio.to_thread(
-            _clean_cut, raw[self._segment_start : fold], raw[fold:], final=final
+            _clean_cut, segment, raw[fold:], final=final
         )
+        if len(await self._rendered_chunks(end=end)) <= self._sealed_count:
+            # A table that began in a message already sealed: moving the cut to
+            # its header leaves this bubble nothing to seal, so it stays at the row.
+            end = self._segment_start + await asyncio.to_thread(
+                _clean_cut, segment, raw[fold:], final=final, tables=False
+            )
         # Read as it will be shown: by a frame while the turn runs, so a control tag
         # still arriving is not text, and as the finished reply at the end.
         if final:
@@ -613,6 +718,8 @@ class WhatsAppRenderer(Renderer):
         if self._finalized:
             return
         await self._seal_before_fold()
+        if self._fold_waits:
+            return  # meanwhile no text after the fold goes above its receipt
         chunks = await self._rendered_chunks(live=True)
         if not chunks or self._sealed_count >= len(chunks):
             return
@@ -776,17 +883,18 @@ class WhatsAppRenderer(Renderer):
         complete references.
 
         Below a fold the segment is read apart from the text above it. Unless the
-        whole turn read the same way shows the text above and then this segment's (a
-        block opened above whose closer went with a picture hides the rest), it is
-        read as the frames read it instead.
+        whole turn read the same way keeps the words of the text above and then
+        this segment's (:func:`_reads_apart_as_whole`; a block opened above whose
+        closer went with a picture hides the rest), it is read as the frames read
+        it instead.
         """
         chunks = await self._rendered_chunks(final=True, start=start)
         begin = self._segment_start if start is None else start
         if not begin or await asyncio.to_thread(open_ref_start, self._visible(start=start)) is None:
             return chunks
-        whole = await self._rendered_chunks(final=True, start=0)
-        above = await self._rendered_chunks(final=True, start=0, end=begin)
-        if _shown(whole) == _shown(above) + _shown(chunks):
+        whole = self._visible(start=0)
+        above = self._visible(start=0, end=begin)
+        if await asyncio.to_thread(_reads_apart_as_whole, whole, above, self._visible(start=start)):
             return chunks
         return await self._rendered_chunks(start=start)
 

@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 #: Process exit status after a stop for a refused bind address. Non-zero so a supervisor
 #: relaunches the gateway, and its own value (``EX_NOPERM`` from ``sysexits.h``) so a
-#: post-mortem tells it from the other self-initiated stops (69, 72, 75).
+#: post-mortem tells it from the other self-initiated stops (69, 72).
 BIND_REFUSED_EXIT_CODE = 77
 
 #: The first wait before a refusal checks again for an idle gateway; each later wait

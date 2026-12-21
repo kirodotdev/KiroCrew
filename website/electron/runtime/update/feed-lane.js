@@ -81,6 +81,12 @@ function createFeedLane({
   // process via update:notify-policy-governed (ipc-registrar.js) when the
   // gateway status reports a policy provider governs a bundled install.
   isPolicyGoverned = () => false,
+  // darwin: told {from, to, file} just before Squirrel is handed the update, so
+  // the next start can tell an install that did not land (install-retry.js).
+  onInstallStarting = () => {},
+  // darwin: show the install window while Squirrel stages the update, for a
+  // person who has no dashboard window in front of them. Optional.
+  showInstallWindow = () => {},
 }) {
   let updateReady = false;
   let downloading = false;
@@ -102,6 +108,8 @@ function createFeedLane({
   let stagedArmed = false;
   // A user-asked Restart now is in flight, so the quit-time install relaunches.
   let relaunchAfterInstall = false;
+  // That restart is the overnight one: the quit-time install opens no window.
+  let unattendedInstall = false;
   // Set when startDownload() is entered from the discovery handler, and read by
   // the update-downloaded handler -- the event carries no provenance of its own.
   let downloadWasAutomatic = false;
@@ -195,6 +203,18 @@ function createFeedLane({
 
   function pendingVersion() {
     return foundVersion || stagedVersion || app.getVersion();
+  }
+
+  /**
+   * One stage of the quit-time install, in the order it runs: `checking` (the
+   * freshness gate), `stopping` (the gateway), `preparing` (the platform
+   * installer has the update; on macOS Squirrel stages it, about 40s for a real
+   * build), `closing` (the installer is quitting the app). `reopens` is whether
+   * the app comes back by itself: always on macOS (Squirrel relaunches after its
+   * swap), elsewhere only for a Restart now.
+   */
+  function emitInstalling(stage) {
+    emit("installing", { version: stagedVersion, stage, reopens: osPlatform === "darwin" || relaunchAfterInstall });
   }
 
   function configureFeed() {
@@ -549,6 +569,7 @@ function createFeedLane({
         // Release first: the installer's own quit follows this event and must
         // not be held.
         releaseStagingHold();
+        emitInstalling("closing");
         if (osPlatform === "darwin") {
           awaitDarwinHandoff(reason, arm);
           return;
@@ -633,6 +654,14 @@ function createFeedLane({
     };
     const timer = setTimeout(() => {
       log.error(`[update] installer did not take over within ${STAGING_QUIT_HOLD_MAX_MS}ms (${reason}) — no longer holding quits`);
+      // A quit-time install (Restart now, or the start-time retry behind the
+      // install window) is waiting on a quit it prevented, with the gateway
+      // stopped. End it as a failed install: the quit goes on, and a Restart
+      // now comes back on this version instead of leaving the window up.
+      if (deferredInstalling) {
+        reportUpdaterFailure(new Error(`the installer did not take over within ${STAGING_QUIT_HOLD_MAX_MS}ms`), "install");
+        return;
+      }
       const held = releaseStagingHold();
       if (held) app.quit();
     }, STAGING_QUIT_HOLD_MAX_MS);
@@ -676,9 +705,20 @@ function createFeedLane({
    * the quit this triggers, and the installer then relaunches the app (the one
    * quit-time install that does); with nothing armed it is app.relaunch().
    */
-  function relaunch() {
+  function relaunch({ unattended = false } = {}) {
+    // The overnight restart owns its own retry: an earlier Restart now's
+    // start-time record is dropped first, whichever way this restart ends, so
+    // the start after it never opens the install window at night.
+    if (unattended === true && osPlatform === "darwin") {
+      try { onInstallStarting({ unattended: true }); } catch (err) {
+        log.error("[update] could not drop the start-time retry record", err);
+      }
+    }
     if (updateReady && stagedArmed) {
       relaunchAfterInstall = true;
+      // The overnight restart: nobody is at the machine, and no update window
+      // opens by itself (docs/decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md).
+      unattendedInstall = unattended === true;
       // The installer relaunches the app, so this quit is a restart, not a Quit.
       noteRelaunch();
       app.quit();
@@ -851,7 +891,7 @@ function createFeedLane({
       // Same signal as the manual path, and FIRST: main.js has already begun
       // stopping the gateway, so for the gate's round trip below the dashboard
       // would otherwise read the stoppage as an outage. A refusal quits anyway.
-      emit("installing", { version: stagedVersion });
+      emitInstalling("checking");
       // FRESHNESS GATE, before anything is torn down. This is the path the
       // stale-install bug actually took: "Later" arms this handler, the feed
       // moves on, and the quit that follows installs the superseded build
@@ -891,6 +931,7 @@ function createFeedLane({
       // is it needed for the failure path's sake: that path quits rather than
       // recovering (see reportUpdaterFailure), so there is no gateway to restore.
       log.info("[update] deferred install on quit");
+      emitInstalling("stopping");
       let stillRunning = null;
       // The stop takes seconds, and a second quit during it would find no
       // listener (this one was registered with app.once) and exit before the
@@ -970,6 +1011,18 @@ function createFeedLane({
       }
       installing = true;
       deferredInstalling = true;
+      // An overnight install that does not land stays with the overnight
+      // scheduler (one try a night, no window): it records nothing for the
+      // start-time retry (relaunch() already dropped any older record).
+      if (osPlatform === "darwin" && !unattendedInstall) {
+        try { onInstallStarting({ from: app.getVersion(), to: stagedVersion, file: stagedFile }); } catch (err) {
+          log.error("[update] could not record the install for a retry at start", err);
+        }
+      }
+      emitInstalling("preparing");
+      if (osPlatform === "darwin" && !unattendedInstall) {
+        try { showInstallWindow(stagedVersion); } catch (err) { log.error("[update] could not open the install window", err); }
+      }
       quitAndInstall();
       forceExitFailsafe("deferred install on quit");
     })();
@@ -1485,11 +1538,14 @@ function createFeedLane({
     check: (options) => (options && options.installedOnly ? Promise.resolve() : safeCheck()),
     download: () => startDownload(),
     install: () => armInstallOnQuit(),
-    relaunch: () => relaunch(),
+    relaunch: (options) => relaunch(options),
     getInfo,
     isReady: () => updateReady,
     // The staged build the next quit installs, or null; the overnight restart reads it.
     pendingVersion: () => (updateReady && !installing && !quitHandled ? stagedVersion : null),
+    // The version the last check found and offered, or null; the start-time
+    // retry reads it before it downloads anything (install-retry.js).
+    offeredVersion: () => foundVersion,
     // The lane's phase flags, read and never written: auto-update.lane-phases.test.js
     // pins each combination the lane reaches to the enum values that will hold it.
     flags: () => ({

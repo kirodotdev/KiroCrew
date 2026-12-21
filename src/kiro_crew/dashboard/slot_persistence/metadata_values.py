@@ -17,6 +17,7 @@ creator is kept only when the crew log's creation records back it.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -170,7 +171,7 @@ def _validate_autocompact_pct(raw: object) -> float | None:
             # abort the restore path.
             logger.warning("Discarding oversized persisted autocompact_pct")
             return None
-        if value != value:  # NaN
+        if math.isnan(value):
             logger.warning("Discarding NaN persisted autocompact_pct")
             return None
         return min(max(value, AUTOCOMPACT_PCT_MIN), AUTOCOMPACT_PCT_MAX)

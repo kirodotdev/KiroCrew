@@ -36,8 +36,9 @@ function rig({
     pendingVersion: () => pending,
     check: (options) => calls.push(options && options.installedOnly ? "local-check" : "check"),
     install: async () => calls.push("install"),
-    relaunch: () => calls.push("relaunch"),
+    relaunch: (options) => { calls.push("relaunch"); relaunchOptions.push(options); },
   };
+  const relaunchOptions = [];
   const gateway = {
     isOwn: async () => own,
     readSetting: async () => { calls.push("read-setting"); return setting; },
@@ -54,10 +55,16 @@ function rig({
     readSystemZone: () => ZONE,
     log: { info: (m) => logs.push(m), error: (m) => logs.push(m) },
   });
-  return { cycle, calls, store, logs, restarts: () => calls.filter((c) => c === "relaunch").length };
+  return { cycle, calls, store, logs, relaunchOptions, restarts: () => calls.filter((c) => c === "relaunch").length };
 }
 
 beforeEach(() => relaunchIntent.resetForTests());
+
+test("the overnight restart tells the lane it is unattended, so no install window opens", async () => {
+  const r = rig();
+  await r.cycle.step();
+  assert.deepStrictEqual(r.relaunchOptions, [{ unattended: true }]);
+});
 
 test("inside the window it arms and restarts once, as a relaunch (userStop=false)", async () => {
   const r = rig();
@@ -364,4 +371,78 @@ test("an install that throws before the quit spends the night but marks no versi
   assert.strictEqual(rec.to, undefined, "no target: the next start reads nothing as failed");
   overnight.settleLastNight({ store: r.store, currentVersion: "1.0.0", log: { error: () => {} } });
   assert.strictEqual(r.store.get(overnight.FAILED_KEY, ""), "");
+});
+
+// 2026-12-08 23:00 PST, the evening before NIGHT_MS's night.
+const EVENING_MS = Date.UTC(2026, 11, 9, 7, 0);
+
+function clockRig({ enabled = () => true, random = () => 0, store = memoryStore() } = {}) {
+  const clock = { at: EVENING_MS };
+  const logs = [];
+  const cycle = overnight.createOvernightUpdate({
+    lane: { pendingVersion: () => null, check: () => {}, install: async () => {}, relaunch: () => {} },
+    store,
+    gateway: { isOwn: async () => true, readSetting: async () => ({ enabled: enabled(), zone: ZONE }) },
+    currentVersion: () => "1.0.0",
+    now: () => clock.at,
+    random,
+    readSystemZone: () => ZONE,
+    log: { info: (m) => logs.push(m), error: (m) => logs.push(m) },
+  });
+  const missed = () => logs.filter((m) => m.includes("ended before the update could run"));
+  return { cycle, clock, missed };
+}
+
+test("a night the computer slept through leaves one line at the first tick after it", async () => {
+  const line = "[update] overnight update: the night of 2026-12-09 ended before the update could run (this computer may have been asleep, or its clock or time zone changed); the next night's window is 00:00 to 06:00 on 2026-12-10 (America/Los_Angeles)";
+  // Asleep from the evening before until 07:00: no tick inside the window.
+  const asleep = clockRig();
+  await asleep.cycle.step();
+  asleep.clock.at = MORNING_MS;
+  await asleep.cycle.step();
+  asleep.clock.at = MORNING_MS + 15 * 60 * 1000;
+  await asleep.cycle.step();
+  assert.deepStrictEqual(asleep.missed(), [line]);
+  // Asleep again at 00:05, before the night's 00:10 time (random 0.5 -> 10 minutes).
+  const early = clockRig({ random: () => 0.5 });
+  await early.cycle.step();
+  early.clock.at = NIGHT_MS;
+  await early.cycle.step();
+  early.clock.at = MORNING_MS;
+  await early.cycle.step();
+  assert.deepStrictEqual(early.missed(), [line]);
+});
+
+test("a night that ran, a night restarted in an earlier run, a run that began after it, and a switch off during it leave no missed-night line", async () => {
+  const ran = clockRig();
+  await ran.cycle.step();
+  ran.clock.at = NIGHT_MS; // 00:05: the night looks, nothing staged
+  await ran.cycle.step();
+  ran.clock.at = MORNING_MS;
+  await ran.cycle.step();
+  const started = clockRig();
+  started.clock.at = MORNING_MS;
+  await started.cycle.step();
+  started.clock.at = MORNING_MS + 15 * 60 * 1000;
+  await started.cycle.step();
+  let on = true;
+  const off = clockRig({ enabled: () => on });
+  await off.cycle.step();
+  on = false;
+  off.clock.at = NIGHT_MS;
+  await off.cycle.step();
+  on = true;
+  off.clock.at = MORNING_MS;
+  await off.cycle.step();
+  // The night's restart ran in the run before: this one ticks at 00:07, before its own 00:15 time
+  // (random 0.75 -> 15 minutes), and the computer sleeps until 07:00.
+  const restarted = clockRig({
+    random: () => 0.75,
+    store: memoryStore({ [overnight.RECORD_KEY]: { night: "2026-12-09", from: "1.0.0", to: "2.0.0", at: NIGHT_MS } }),
+  });
+  restarted.clock.at = NIGHT_MS + 2 * 60 * 1000;
+  await restarted.cycle.step();
+  restarted.clock.at = MORNING_MS;
+  await restarted.cycle.step();
+  assert.deepStrictEqual([...ran.missed(), ...restarted.missed(), ...started.missed(), ...off.missed()], []);
 });

@@ -20,6 +20,9 @@ import { i18nT } from '../i18n/t'
 import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { PREVIEW_KAS_BACKGROUND_JOBS } from '../utils/previewFlags'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
+import { ApiError, apiErrorCode } from '../api/apiError'
+import { isRelayedPane } from '../lib/basePath'
+import { CALLER_CHANGED_EVENT } from '../api/callerChannel'
 import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, taskLabel, taskStopCause } from '../pages/chat/backgroundTasks/BackgroundTaskParts'
 import { useBgQueryClient } from '../pages/chat/backgroundTasks/backgroundTasksData'
 
@@ -40,6 +43,11 @@ export default function RunBackgroundJobs(props: Props) {
   return usePreviewFlag(PREVIEW_KAS_BACKGROUND_JOBS) ? <RunJobsList {...props} /> : null
 }
 
+/** The run's owner alone may read this list: a teammate is refused, finally. */
+function ownerOnly(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 403 && apiErrorCode(e) === 'owner_only'
+}
+
 /** *set* with *id* added or taken out, as a new set. */
 function toggled(set: ReadonlySet<string>, id: string, on: boolean): Set<string> {
   const next = new Set(set)
@@ -58,7 +66,9 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
   const [confirmedAt, setConfirmedAt] = useState<ReadonlyMap<string, number>>(() => new Map())
   const readSeq = useRef(0)
   // Per job too: a Stop of one job neither clears nor replaces another job's failure.
-  const [stopFailed, setStopFailed] = useState<ReadonlyMap<string, { name: string; report?: ErrorReport }>>(() => new Map())
+  // `unknown`: no answer in time, or a receipt that could not be read; the engine may
+  // still stop it, so the row keeps its Stop.
+  const [stopFailed, setStopFailed] = useState<ReadonlyMap<string, { name: string; unknown: boolean; report?: ErrorReport }>>(() => new Map())
 
   // One read at a time, every few seconds while mounted; React Query drops the interval
   // with the observer. Each read carries its number, for the confirmed-Stop hold above.
@@ -66,19 +76,35 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
     queryKey: ['runBackgroundJobs', source, id],
     queryFn: async ({ signal }) => {
       const seq = ++readSeq.current
+      // Bounded in the endpoint, body included: a stalled read fails and the next starts.
       const list = await api.runBackgroundJobs(source, id, signal)
       return { jobs: list?.enabled && Array.isArray(list.jobs) ? list.jobs : [], seq }
     },
-    refetchInterval: RUN_JOBS_POLL_MS,
+    // Only the run's owner may read it (a teammate's view of the card): that refusal is
+    // the final answer, so the list asks no more.
+    refetchInterval: q => (ownerOnly(q.state.error) ? false : RUN_JOBS_POLL_MS),
+    refetchOnWindowFocus: q => !ownerOnly(q.state.error),
+    refetchOnReconnect: q => !ownerOnly(q.state.error),
     refetchIntervalInBackground: false,
     retry: false,
     gcTime: 0,
   }, client)
   const jobs = useMemo(() => query.data?.jobs ?? [], [query.data])
-  const readFailed = query.isError ? { report: reportForError(query.error) } : null
+  const refused = ownerOnly(query.error)
+  // The refusal is final only for this caller: after a sign-in (here or in another
+  // tab) the list asks again, and polls again once it is let in.
+  const { refetch } = query
+  useEffect(() => {
+    if (!refused) return
+    const again = () => { void refetch() }
+    window.addEventListener(CALLER_CHANGED_EVENT, again)
+    return () => window.removeEventListener(CALLER_CHANGED_EVENT, again)
+  }, [refused, refetch])
+  const readFailed = query.isError && !refused ? { report: reportForError(query.error) } : null
 
-  // What each new read settles: a not-confirmed Stop of a job that no longer runs, and
-  // the confirmed-Stop hold once a read started after the answer.
+  // What each new read settles: a not-confirmed Stop of a job that no longer runs, an
+  // unknown Stop's notice once the job ended, and the confirmed-Stop hold once a read
+  // started after the answer.
   useEffect(() => {
     const read = query.data
     if (!read) return
@@ -86,6 +112,10 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
     setUnconfirmed(prev => {
       const kept = [...prev].filter(j => running.has(j))
       return kept.length === prev.size ? prev : new Set(kept)
+    })
+    setStopFailed(prev => {
+      const kept = [...prev].filter(([job, f]) => !f.unknown || running.has(job))
+      return kept.length === prev.size ? prev : new Map(kept)
     })
     setConfirmedAt(prev => {
       if (prev.size === 0) return prev
@@ -115,13 +145,18 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
       setUnconfirmed(prev => toggled(prev, taskId, !confirmed))
       if (confirmed) setConfirmedAt(prev => new Map(prev).set(taskId, readSeq.current))
     } catch (e: unknown) {
-      setStopFailed(prev => new Map(prev).set(taskId, { name, report: reportForError(e) }))
+      const unknown = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AcceptedBodyUnreadable')
+      setStopFailed(prev => new Map(prev).set(taskId, { name, unknown, report: reportForError(e) }))
     } finally {
       setStopping(prev => toggled(prev, taskId, false))
     }
   }, [source, id, forgetFailure])
 
-  if (jobs.length === 0 && !readFailed) return null
+  // A relayed pane may read the list but not send a Stop (the relay keeps only a
+  // chat's own writes, `_RELAYED_WRITE_SCOPES`), so there the list is read-only.
+  const canStop = !isRelayedPane()
+  // A refusal hides the list even over jobs an earlier read (the owner's) still holds.
+  if (refused || (jobs.length === 0 && !readFailed)) return null
   return (
     // An event boundary only: a sub-agent's card is itself clickable (it selects the
     // card), so a press inside this list stays here. The buttons keep their own roles.
@@ -129,7 +164,7 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
       <section className="rounded-md border border-border/40 px-2 py-1.5" data-testid="run-background-jobs" aria-label={i18nT('pages.chat.backgroundTasks.title')}>
         <div className="text-[11px] text-muted font-medium">{i18nT('pages.chat.backgroundTasks.title')}</div>
         {/* What a row's Stop reaches, beside the run's own Pause and Cancel Run. */}
-        <div className="text-[11px] text-muted mb-1" data-testid="run-background-jobs-scope">{i18nT('components.runBackgroundJobs.scope_note')}</div>
+        {canStop && jobs.some(j => j.can_cancel) && <div className="text-[11px] text-muted mb-1" data-testid="run-background-jobs-scope">{i18nT('components.runBackgroundJobs.scope_note')}</div>}
         <ul className="flex flex-col gap-0.5 m-0 p-0 list-none">
           {jobs.map(job => {
             const cause = taskStopCause(job)
@@ -146,7 +181,7 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
                 {unconfirmed.has(job.id) && job.status === 'running' && (
                   <span className="text-[11px] text-muted" role="status" data-testid="run-background-jobs-stop-unconfirmed">{i18nT('components.runBackgroundJobs.stop_unconfirmed')}</span>
                 )}
-                {!confirmedAt.has(job.id) && <StopTaskBtn task={job} onStop={taskId => { void stop(taskId, taskLabel(job)) }} pending={stopping.has(job.id)} />}
+                {canStop && !confirmedAt.has(job.id) && <StopTaskBtn task={job} onStop={taskId => { void stop(taskId, taskLabel(job)) }} pending={stopping.has(job.id)} />}
               </li>
             )
           })}
@@ -154,8 +189,10 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
         {readFailed && (
           <ErrorNotice variant="inline" message={i18nT('components.runBackgroundJobs.list_failed')} report={readFailed.report} askAgent={askAgent} testId="run-background-jobs-read-error" />
         )}
-        {[...stopFailed].map(([taskId, failure]) => (
-          <ErrorNotice key={taskId} variant="inline" message={i18nT('components.runBackgroundJobs.stop_failed_named', { name: failure.name })} report={failure.report} askAgent={askAgent} onDismiss={() => forgetFailure(taskId)} testId="run-background-jobs-stop-error" />
+        {/* An unknown outcome is told only beside a job the latest read still shows
+            running: a late answer to a Stop of a job that ended since says nothing. */}
+        {[...stopFailed].filter(([taskId, failure]) => !failure.unknown || jobs.some(j => j.id === taskId && j.status === 'running')).map(([taskId, failure]) => (
+          <ErrorNotice key={taskId} variant="inline" message={i18nT(failure.unknown ? 'components.runBackgroundJobs.stop_unknown_named' : 'components.runBackgroundJobs.stop_failed_named', { name: failure.name })} report={failure.report} askAgent={askAgent} onDismiss={() => forgetFailure(taskId)} testId="run-background-jobs-stop-error" />
         ))}
       </section>
     </div>

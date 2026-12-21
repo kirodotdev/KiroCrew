@@ -62,6 +62,7 @@ from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surfa
     _claude_root_pattern,
     _fit_inline_own_file_asks,
     _note_own_asks_past_budget,
+    _own_ask_sets,
     _own_claude_file_asks,
 )
 from kiro_crew.acp.client_permissions import _scrub_observed
@@ -350,7 +351,7 @@ def _inline_settings_for_delivery(
     """
     settings = copy.deepcopy(inline)
     _fit_inline_own_file_asks(
-        client,
+        _own_ask_sets(client),
         settings,
         set(getattr(client, "_claude_inline_project_asks", ())),
         side=getattr(client, "_side_read_only", False),
@@ -607,6 +608,17 @@ else:
     _CLAUDE_SETTINGS_ARG_LIMIT = 1_048_576
 
 
+def _within_settings_arg_limit(inline: dict[str, Any]) -> bool:
+    """Whether *inline*, compact, fits :data:`_CLAUDE_SETTINGS_ARG_LIMIT`: in UTF-16 code
+    units on Windows, in UTF-8 bytes elsewhere."""
+    text = json.dumps(inline, ensure_ascii=False, separators=(",", ":"))
+    if platform_compat.IS_WINDOWS:
+        size = len(text.encode("utf-16-le", "surrogatepass")) // 2
+    else:
+        size = len(text.encode("utf-8", "surrogatepass"))
+    return size <= _CLAUDE_SETTINGS_ARG_LIMIT
+
+
 def _resaved_seed_asks_kept(
     client: ClaudeAcpClient, path: Path, inline: dict[str, Any]
 ) -> set[str]:
@@ -625,12 +637,7 @@ def _resaved_seed_asks_kept(
         path
     ):
         return set()
-    text = json.dumps(inline, ensure_ascii=False, separators=(",", ":"))
-    if platform_compat.IS_WINDOWS:
-        size = len(text.encode("utf-16-le", "surrogatepass")) // 2
-    else:
-        size = len(text.encode("utf-8", "surrogatepass"))
-    if size > _CLAUDE_SETTINGS_ARG_LIMIT:
+    if not _within_settings_arg_limit(inline):
         return set()
     found = _project_settings_restrictions(path) or []
     return {rule for kind, rule in found if kind == "ask"} & _own_claude_file_asks(client)
@@ -815,7 +822,7 @@ def _exclude_foreign_local_settings(
     # the tools kept.
     least = copy.deepcopy(inline)
     _fit_inline_own_file_asks(
-        self,
+        _own_ask_sets(self),
         least,
         project_asks,
         side=True,

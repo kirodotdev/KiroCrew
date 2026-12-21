@@ -2711,6 +2711,10 @@
         "reads_kept_after_restart_body": "{{productName}} restarted without being stopped, so \"{{chat}}\" is still in Read mode. It stays on until you pick another mode or stop {{productName}}.",
         "reads_turned_off_by_restart_title": "Read mode was turned off by a restart",
         "reads_turned_off_by_restart_body": "{{productName}} restarted and \"{{chat}}\" came back out of Read mode, so its tools ask for approval again. A loop or task left running in it waits for that approval. Turn Read mode back on in the chat if you still want it.",
+        "trust_turned_off_in_chats_body_one": "{{productName}} restarted and {{count}} chat came back out of Trust mode. Its tools ask for approval again. Use Turn Trust back on in the chat if it is offered.",
+        "trust_turned_off_in_chats_body_other": "{{productName}} restarted and {{count}} chats came back out of Trust mode. Their tools ask for approval again. Use Turn Trust back on in each chat where it is offered.",
+        "reads_turned_off_in_chats_body_one": "{{productName}} restarted and {{count}} chat came back out of Read mode. Its tools ask for approval again. Use Turn Reads back on in the chat if it is offered.",
+        "reads_turned_off_in_chats_body_other": "{{productName}} restarted and {{count}} chats came back out of Read mode. Their tools ask for approval again. Use Turn Reads back on in each chat where it is offered.",
         "auto_approve_kept_title": "Auto-approve was kept after a restart",
         "auto_approve_kept_until_stop_body": "{{productName}} restarted without being stopped, so auto-approve is still on. It stays on until you stop {{productName}} or pick another approval mode.",
         "auto_approve_kept_timed_body": "{{productName}} restarted without being stopped, so auto-approve is still on, with the time it had left ({{minutes}} min).",
@@ -5035,6 +5039,7 @@
       "list_failed": "Couldn't read this run's background tasks",
       "scope_note": "Stop ends only that task. The run keeps going.",
       "stop_failed_named": "Couldn't stop {{name}}",
+      "stop_unknown_named": "{{name}} may still be running. Press Stop to try again.",
       "stop_unconfirmed": "Stopping… not confirmed yet"
     }
   },
@@ -5080,6 +5085,7 @@
       "next_prompt": "Next prompt in this chat (outside text fields)",
       "notifications_panel": "Notifications panel (outside text fields)",
       "open_agent_monitor": "Open agent monitor (subagents)",
+      "move_running_tasks_to_background": "Move running tasks to the background",
       "open_settings": "Open settings",
       "open_shortcuts_help": "Open shortcuts help",
       "previous_agent": "Previous agent",
@@ -6702,17 +6708,6 @@
         "memory_detail_loading": "Loading…",
         "memory_detail_not_found": "This memory is no longer in the store."
       },
-      "toolRiskBadge": {
-        "annotation_title": "The decision model looked at this call and flagged it. That changed nothing about whether the call was allowed: this session's own permission setting decided that, and the call may still have been refused.",
-        "annotation_note": "flag only, did not allow or block",
-        "confidence_title": "The decision model's confidence in its own answer, from 0 to 1",
-        "labelled_tier": "Decision model: {{tier}}",
-        "rate_label": "Feedback only",
-        "rate_right_jev": "The decision model read the risk right",
-        "rate_wrong_jev": "The decision model read the risk wrong",
-        "tier_caution": "worth a look",
-        "tier_risky": "risky"
-      },
       "compactionKeep": {
         "summary": "The decision model would keep {{kept}} of {{total}} tool calls",
         "chars_share": "up to {{percent}} of the characters",
@@ -6919,7 +6914,13 @@
         "move_to_background": "Move to background",
         "move_ended": "It ended before it could move",
         "move_not_movable": "This call can't move to the background",
-        "move_failed": "Couldn't move it to the background"
+        "move_failed": "Couldn't move it to the background",
+        "move_all_moved": "Running tasks moved to the background.",
+        "move_all_partial": "Some running tasks moved to the background; others could not.",
+        "move_all_none": "No running task can move to the background.",
+        "move_all_waiting": "A task that waits for your approval can't move to the background yet.",
+        "move_all_failed": "Couldn't move the running tasks to the background.",
+        "panel_keys_tip": "X stops the outlined task. Shift+X stops every running background task in this chat, also one not listed yet, and the agent's turn for a background task."
       }
     },
     "chatPage": {
@@ -9267,7 +9268,14 @@
         "armed_why_host": "Only someone on the gateway host can approve this update. Once it is approved, progress appears here.",
         "overnight_update": "Update overnight",
         "overnight_update_description": "When an update is ready, {{productName}} restarts onto it shortly after midnight in your time zone. Chats that were running pick up where they stopped, and every chat keeps its settings. When off, updates wait for you to restart.",
-        "overnight_update_did_not_come_in": "Version {{version}} did not come in overnight. It is tried again the next night, or it installs the next time you quit {{productName}}."
+        "overnight_update_did_not_come_in": "Version {{version}} did not come in overnight. It is tried again the next night, or it installs the next time you quit {{productName}}.",
+        "install_stage_checking": "Checking that {{version}} is still the newest version.",
+        "install_stage_stopping": "Stopping the gateway.",
+        "install_stage_preparing": "Preparing the update.",
+        "install_stage_closing": "Closing to install.",
+        "install_reopens": "{{productName}} closes, installs the update and opens again by itself.",
+        "install_retry_failed": "Update {{version}} did not install.",
+        "install_again": "Install again"
       },
       "crewmatesSection": {
         "reply_threads": "Reply threads on bot chat messages",
@@ -10362,6 +10370,7 @@
         "gov_scope_social_share": "Share as image",
         "gov_scope_telemetry": "Anonymous telemetry",
         "gov_scope_theme_install": "Theme install",
+        "gov_scope_bot_self_apply": "Bots apply their own goal changes",
         "gov_scope_theme_persona": "Theme persona",
         "gov_scope_tools": "Tools",
         "layer_auth": "Auth",
@@ -11382,8 +11391,8 @@
         "decisions_point_logged_as": "logged as",
         "decisions_config_unavailable": "Could not read the settings, so this switch is not offered. Reload to try again.",
         "decisions_save_failed": "Could not save this change. The saved setting is unchanged, so you can try again.",
-        "decisions_tool_args": "Also send tool-call arguments so the decision model can flag risky calls",
-        "decisions_tool_args_desc": "In a session that approves its own tool calls, this also sends the name and arguments of each call to the decision model, which then puts a note on the ones it thinks are worth a look. Passwords and keys are replaced before anything is sent. It changes nothing about which tool calls are allowed. Off until you turn it on, even if the switch above is already on.",
+        "decisions_tool_args": "Also send sub-agent tasks so the decision model can pick their model",
+        "decisions_tool_args_desc": "A sub-agent started without a model has its task sent to the decision model, which picks one. A task that matches a known key or token pattern is not sent.",
         "decisions_compaction": "Also send the conversation and tool-call inputs so the decision model can score compaction",
         "decisions_compaction_desc": "Every time context fills up and {{productName}} compacts a session automatically, this sends that conversation and the inputs of the tool calls in it to the decision model, and asks which ones would have been worth keeping. Tool OUTPUT is never sent, only how many characters it was. Passwords and keys are replaced before anything is sent. It is a measurement: the compaction happens exactly as it does now whatever the decision model answers, and the answer appears as one line on the compaction notice. It is wider than sending one tool call's arguments (a whole session's conversation goes, not one call), so it is off until you turn it on, whatever else you have already agreed to.",
         "decisions_point_compaction_keep": "Which tool calls a compaction would keep (measured only)",
@@ -11392,11 +11401,9 @@
         "decisions_memory_text": "Also send snippets of recalled memories so the decision model can drop the ones that do not help",
         "decisions_memory_text_desc": "When the assistant asks its own memory a question, the entries closest in wording come back. This also sends each one's id and the first 200 characters of its text to the decision model, which then says which ones to keep. It can only remove them, never add one or reorder them, and if it is slow or unreachable they all come back as before. Passwords and keys are replaced before anything is sent. Off until you turn it on, even if the switch above is already on.",
         "decisions_scope_save_failed": "Could not save “{{switch}}”. It is showing the saved value again.",
-        "decisions_point_tool_risk": "Risky tool-call notes",
         "decisions_point_message_steer": "Mid-turn message handling",
         "decisions_point_model_route": "Model for the turn's difficulty",
         "decisions_what_skills_select": "Picks which one of your skills the message you just sent should load, or that none of them fits.",
-        "decisions_what_tool_risk": "Marks the tool calls in a session that approves its own as worth a second look. It never blocks one.",
         "decisions_what_message_steer": "Decides whether a message you send into a running turn steers that turn or waits for the next one.",
         "decisions_what_model_route": "Rates how hard a chat turn is, and that rating picks the model, only in a chat whose own model picker shows Auto (decision model).",
         "decisions_status_active": "Switched on",
@@ -11618,6 +11625,10 @@
         "kas_background_jobs": "Kiro Agent background jobs",
         "kas_background_jobs_desc": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
         "kas_background_jobs_cost": "Each job that ends starts a turn, which uses credits.",
+        "kas_auto_background": "Move long commands to the background automatically",
+        "kas_auto_background_desc": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
+        "kas_auto_background_load_failed": "Couldn't load this switch.",
+        "kas_auto_background_save_failed": "Couldn't save the switch. Try again.",
         "conductor_worker_guidance": "Worker guidance for conductor chats",
         "conductor_worker_guidance_desc": "A conductor chat follows conductor.md from {{rulesGlobal}} (by default) or the workspace's {{rulesProject}}, and can hand a worker notes from {{global}} (by default) or the workspace's {{project}}, picked per task by description. Files only add notes, never tools or access.",
         "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work"
@@ -12767,7 +12778,10 @@
     "copy_reason_provider_active": "Stopped: a memory provider replaces {{target}}'s memory.",
     "copy_reason_bot_deleted": "{{target}} was deleted. To undo this, create a bot with its memory.",
     "copy_reason_restored": "Stopped: {{store}}'s memory was restored from a backup. Copy again to continue.",
-    "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue."
+    "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue.",
+    "undecodable_files_title": "Left out of memory: not valid UTF-8",
+    "undecodable_files_fix": "Save each file in the memory folder as UTF-8 text: {{files}}",
+    "undecodable_files_more": "+{{more}} more"
   },
   "sessionEnvironments": {
     "title": "Session Environments",

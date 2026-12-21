@@ -246,6 +246,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MAX_JUDGE_CRITERION_CHARS,
         MAX_JUDGE_TARGET_CHARS,
         MAX_JUDGE_TARGETS,
+        MEMORY_RATE_SCHEMA,
         MONITOR_INSPECT_SCHEMA,
         MONITOR_START_SCHEMA,
         MONITOR_STOP_SCHEMA,

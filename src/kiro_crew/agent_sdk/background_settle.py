@@ -396,9 +396,12 @@ async def stop_running(
             bt.STORE.clear_crew_stop(session_id, task_id)
     if results is not None:
         for t in running:
-            results[t.id] = (
-                "confirmed" if t.id in confirmed else "refused" if t.id in refused else "unanswered"
-            )
+            if t.id in confirmed:
+                results[t.id] = "confirmed"
+            elif t.id in refused:
+                results[t.id] = "refused"
+            else:
+                results[t.id] = "unanswered"
     names = [(t.id in confirmed, t.description or t.id) for t in running]
     return [n for ok, n in names if ok], [n for ok, n in names if not ok]
 
@@ -415,6 +418,11 @@ async def stop_after_run(provider: Any, text: str) -> str:
     why = "the scheduled run had already ended"
     note = stopped_note(await stop_running(provider, f"Stopped: {why}."), why=why)
     return "\n\n".join(p for p in (text, note) if p)
+
+
+def _named(jobs: list[str]) -> str:
+    """*jobs*, each quoted as ``bt.one_line`` prints it, comma-separated."""
+    return ", ".join(f'"{bt.one_line(name, bt.DESCRIPTION_MAX)}"' for name in jobs)
 
 
 def stopped_note(
@@ -434,26 +442,22 @@ def stopped_note(
     job's outcome may be missing even when no job was left to stop. *error*: why the
     last such turn could not be read.
     """
-
-    def named(jobs: list[str]) -> str:
-        return ", ".join(f'"{bt.one_line(name, bt.DESCRIPTION_MAX)}"' for name in jobs)
-
     done, unconfirmed = stopped
     parts: list[str] = []
     if done:
         parts.append(
             f"Kiro Crew stopped {len(done)} background job(s) still running ({why}): "
-            f"{named(done)}."
+            f"{_named(done)}."
         )
     if unconfirmed and asked:
         parts.append(
             f"Kiro Crew asked to stop {len(unconfirmed)} background job(s) ({why}), but the "
-            f"engine did not confirm it: {named(unconfirmed)}."
+            f"engine did not confirm it: {_named(unconfirmed)}."
         )
     elif unconfirmed:
         parts.append(
             f"{len(unconfirmed)} background job(s) were still running ({why}); Kiro Crew "
-            f"asks the engine to stop them as the run ends: {named(unconfirmed)}."
+            f"asks the engine to stop them as the run ends: {_named(unconfirmed)}."
         )
     if error:
         parts.append(
@@ -501,10 +505,9 @@ def lost_note(session_key: str, provider: Any) -> str:
     ]
     if not lost:
         return ""
-    names = ", ".join(f'"{bt.one_line(name, bt.DESCRIPTION_MAX)}"' for name in lost)
     return (
         f"The engine that ran {len(lost)} background job(s) stopped while they ran, so how "
-        f"they ended is not known: {names}."
+        f"they ended is not known: {_named(lost)}."
     )
 
 

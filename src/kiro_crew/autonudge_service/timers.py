@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import dataclasses
 import functools
 import logging
 import time
@@ -48,6 +49,7 @@ from kiro_crew.autonudge_service.model import (
     note_hold_start,
     runtime_elapsed,
 )
+from kiro_crew.autonudge_service.store import _STORE_VERSION
 from kiro_crew.autonudge_service.subject import loop_subject
 from kiro_crew.monitoring.models import MONITOR_STATE_VERSION, MonitorDispatchResult
 
@@ -753,6 +755,7 @@ async def notify_cycle_failed(
     *,
     loop_id: str,
     expected_generation: int,
+    spent_limit: bool = False,
 ) -> None:
     """Record that this loop's own delivered cycle in *slot_key* ended in a fault.
 
@@ -764,14 +767,21 @@ async def notify_cycle_failed(
     human turn cannot spend the stand-down budget unless it took the loop's steered
     wake, which makes it that cycle.
 
+    *spent_limit* says the fault was a spent usage limit (``AcpError.usage_limit``).
+    Every cycle before the limit resets fails the same way, so one such fault
+    charges the whole streak: the count goes to the stand-down threshold, and
+    ``_timer`` stands the loop down before its next cycle instead of spending four
+    more turns to learn the same thing.
+
     Fenced by id AND ``config_generation`` captured at fire time (``_directive_loop_id``,
     ``_directive_loop_gen``), matched under ``_lock``. The id catches a replaced loop
     with the same slot and generation (both start at 0); the generation catches a
     revision. Either mismatch is a stale fault and is dropped.
 
-    The increment and its awaited write happen under ``_lock``; a failed write rolls
-    the count back, and a ``CancelledError`` (raised only after the write settled)
-    keeps it. The stand-down DECISION stays with ``_timer``; this only records it.
+    The charge is written under ``_lock`` from a staged copy and reaches the live loop
+    only once the write landed; a failed write leaves the count as it was, and a
+    ``CancelledError`` (raised only after the write settled) publishes it. The
+    stand-down DECISION stays with ``_timer``; this only records it.
     """
     async with self._lock:
         loop = self._loops.get(loop_id)
@@ -793,34 +803,42 @@ async def notify_cycle_failed(
             # budget, not this stand-down, so skip the charge and keep the
             # counter meaning exactly what the bound that reads it expects.
             return
-        # Persist BEFORE publishing: increment and write under the SAME lock hold,
-        # rolling back ONLY when the store refused it. Two failure modes, two handlers:
-        #   * A write error (``Exception``): the fsync did not land, so roll the live
-        #     field back to what the store holds and propagate.
-        #   * ``CancelledError`` from ``_write_monitor_snapshot_locked`` comes only
-        #     AFTER its shielded write finished, so the increment is durable and
-        #     stands; rolling it back would leave the live count one short.
-        prior = loop.consecutive_failed_cycles
-        loop.consecutive_failed_cycles = prior + 1
         # A failed turn read nothing, so the person-wait hold must not count its
         # ledger as seen; in memory only -- losing it on a restart costs one turn.
         loop.ledger_seen_fp = ""
+        # Persist BEFORE publishing: the charge is staged on a copy, written under
+        # this lock hold, and set on the live loop only once the store took it, so
+        # ``_timer`` (which reads the count without the lock) never sees a charge the
+        # store refused. A write error leaves the live count as it was and
+        # propagates. ``CancelledError`` from ``_write_monitor_snapshot_locked``
+        # comes only AFTER its shielded write finished, so the charge is durable and
+        # is published before the cancel goes on.
+        prior = loop.consecutive_failed_cycles
+        charged = max(prior + 1, _CONSECUTIVE_FAILURE_STANDDOWN_AFTER) if spent_limit else prior + 1
+        staged = dataclasses.replace(loop, consecutive_failed_cycles=charged)
+        payload = {
+            "version": _STORE_VERSION,
+            "loops": self._serialized_loops(replace={loop.id: staged}),
+        }
         try:
             # ``_write_monitor_snapshot_locked`` offloads the fsyncing
             # ``_write_state`` to a worker thread and ABSORBS cancellation until
             # the executor result is observed, so the lock scope cannot release
             # (or this method return) around a half-applied snapshot -- the one
             # cancellation-safe writer the service already uses under the lock.
-            await self._write_monitor_snapshot_locked()
+            await self._write_monitor_snapshot_locked(payload)
         except asyncio.CancelledError:
-            # The write already settled before the writer re-raised: the
-            # increment is durable, so keep it and only propagate the cancel.
+            _publish_failed_cycle_charge(loop, prior, charged)
             raise
-        except Exception:
-            # The durable write actually failed: the increment is unaccepted
-            # evidence, so unpublish it before propagating.
-            loop.consecutive_failed_cycles = prior
-            raise
+        _publish_failed_cycle_charge(loop, prior, charged)
+        if spent_limit:
+            logger.warning(
+                "AutoNudge: loop %s's cycle met a spent usage limit; every cycle "
+                "fails the same way until it resets, so it stands down before "
+                "its next cycle",
+                loop.id,
+            )
+            return
         logger.warning(
             "AutoNudge: loop %s's cycle failed (%d consecutive); it will stand "
             "down at %d unless a turn lands first",
@@ -828,6 +846,18 @@ async def notify_cycle_failed(
             loop.consecutive_failed_cycles,
             _CONSECUTIVE_FAILURE_STANDDOWN_AFTER,
         )
+
+
+def _publish_failed_cycle_charge(loop: NudgeLoop, prior: int, charged: int) -> None:
+    """Set a durably written failed-cycle charge on the live loop.
+
+    Only while the live count is still the one the charge was staged from. The
+    caller holds ``_lock``, so the one writer that can move the count meanwhile is
+    the lock-free ``notify_cycle_landed``, whose clear is newer evidence than the
+    charge and is kept; its own detached write then stores the clear.
+    """
+    if loop.consecutive_failed_cycles == prior:
+        loop.consecutive_failed_cycles = charged
 
 
 def notify_cycle_landed(self: AutoNudgeService, slot_key: str) -> None:

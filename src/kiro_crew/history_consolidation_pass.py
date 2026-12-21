@@ -1318,9 +1318,13 @@ async def _consolidate(
 
         # An empty or blank entry is the model's answer that nothing in the span
         # is worth a dated history line: write nothing, as the member store's
-        # ``apply_consolidation`` does. The marker still advances.
+        # ``apply_consolidation`` does. The marker still advances. An entry that
+        # is not UTF-8 encodable (a lone surrogate) is left out the same way:
+        # the history file is written as UTF-8, and the raise would fail the pass.
+        from kiro_crew.lesson_validation import utf8_encodable
+
         entry = result.get("history_entry")
-        if not member_memory and isinstance(entry, str) and entry.strip():
+        if not member_memory and isinstance(entry, str) and entry.strip() and utf8_encodable(entry):
             stage = "history entry"
 
             # Offloaded to a worker thread: append_history takes a blocking
@@ -1399,8 +1403,8 @@ async def _consolidate(
                 if not _is_plausible_memory_file(prefs, "# User Preferences"):
                     self._logger.warning(
                         "Discarding implausible preferences_update from "
-                        "consolidation (missing '# User Preferences' header "
-                        "or placeholder body; %d chars)",
+                        "consolidation (missing '# User Preferences' header, "
+                        "placeholder body or text that is not UTF-8; %d chars)",
                         len(prefs),
                     )
                 elif prefs.strip() != current_prefs.strip():
@@ -1431,8 +1435,8 @@ async def _consolidate(
                 if not _is_plausible_memory_file(projects, "# Active Projects"):
                     self._logger.warning(
                         "Discarding implausible projects_update from "
-                        "consolidation (missing '# Active Projects' header "
-                        "or placeholder body; %d chars)",
+                        "consolidation (missing '# Active Projects' header, "
+                        "placeholder body or text that is not UTF-8; %d chars)",
                         len(projects),
                     )
                 elif projects.strip() != current_projects.strip():

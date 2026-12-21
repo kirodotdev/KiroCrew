@@ -8,7 +8,8 @@ answers are the page adapter's shapes (``website/.../botMessaging/botMessagingAp
 =====================================  ======================================
 ``GET  users``                         ``{me, users: {id: {name, kind}}}``
 ``GET  conversations``                 ``[Conversation]``
-``GET  conversations/{id}/messages``   ``[Msg]``, oldest first
+``GET  conversations/{id}/messages``   ``[Msg]``, oldest first; each message
+                                       says whether the owner has read it
 ``POST conversations/{id}/messages``   ``{text}`` -> ``Msg``
 ``POST conversations/{id}/read``       204
 ``PUT/DELETE .../messages/{msg}/reactions/{name}``  204
@@ -161,6 +162,11 @@ def message(row: dict[str, Any]) -> dict[str, Any]:
     text gets the scrub the built-in channels give a Bot's post, the owner's too: a
     Bot can write to the chat with its own key past the facade's scrub, and the
     sender name a row carries proves nothing.
+
+    A message row read for a person (``list_messages`` with ``person``) carries
+    ``unread``: whether it is another member's message past that person's read
+    mark, as of the read that returned the row. The page takes its unread rows
+    from it, so they and the rows it shows come from one read.
     """
     from kiro_crew.security.exfil import redact_exfiltration_urls_then_credentials
 
@@ -172,6 +178,8 @@ def message(row: dict[str, Any]) -> dict[str, Any]:
         "text": text,
         "reacts": {r["name"]: list(r["users"]) for r in row.get("reactions") or []},
     }
+    if "unread" in row:
+        out["unread"] = bool(row["unread"])
     if row.get("system"):
         # The Crew API's own writes are the owner's.
         by = _owner() if row["user"] == "crew-api" else row["user"]
@@ -218,7 +226,9 @@ TIMELINE_PAGE = 200
 
 async def _messages(request: web.Request) -> web.Response:
     channel = request.match_info["conversation_id"]
-    args: dict[str, Any] = {"conversation": channel, "limit": TIMELINE_PAGE}
+    # person: each message row says whether the owner has read it, from the same
+    # read as the rows (the channel list's count is an earlier read).
+    args: dict[str, Any] = {"conversation": channel, "limit": TIMELINE_PAGE, "person": _owner()}
     before = request.query.get("before")
     if before is not None:
         # As through (_read): ASCII digits, at most 18 (an SQLite integer), above 0.

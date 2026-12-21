@@ -21,6 +21,7 @@ import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import mcp_quarantine, platform_compat
 from kiro_crew.agent import (
     AGENT_FILENAME,
+    CrewConfigUnreadable,
     SharedAgentHomeRefused,
     _atomic_json_write,
     _declares_server,
@@ -362,6 +363,8 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     from kiro_crew.mcp_discovery import (  # noqa: F811
+        AgentHomeDeclined,
+        AgentSpecNotSynced,
         kirocrew_managed_names,
         sync_discovered_servers,
     )
@@ -382,7 +385,15 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     # event loop — the sync is blocking file I/O, and sync_discovered_servers'
     # mutex is what keeps this handler and the sessions-restart pre-sync from
     # interleaving their read-modify-writes of the same files.
-    to_sync = await asyncio.to_thread(sync_discovered_servers)
+    try:
+        to_sync = await asyncio.to_thread(sync_discovered_servers)
+    except AgentHomeDeclined:
+        return _agent_home_not_owned_response("servers")
+    except (AgentSpecNotSynced, CrewConfigUnreadable):
+        # The rebuild kept the agent spec unwritten (or its sibling pass raised on
+        # an unreadable config.json): nothing below may write or count these servers.
+        logger.warning("mcp servers sync: the agent spec was not rewritten", exc_info=True)
+        return _mcp_config_unreadable("the agent spec or a file it is built from")
     synced = len(to_sync)
     if to_sync:
         # Also add to global mcp.json (what ACP actually reads)

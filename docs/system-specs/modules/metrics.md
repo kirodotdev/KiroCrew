@@ -2556,8 +2556,9 @@ still start a wake that binds during the trace call's thread hop and misses the 
 leaving it for the next patrol turn until a post-append, pre-publication hook closes
 that window. A wake
 steered into a turn already running adds no links (a span's links are fixed at its
-start); those wait for the next patrol turn. A whole-board `work_ledger_read` puts
-counts on the reading turn's span: `kirocrew.work.open_items`, `stale_items`,
+start); those wait for the next patrol turn. A whole-board `work_ledger_read`, or
+one filtered to `state=open` alone (the patrol's read: the counts are over open
+items, which it keeps), puts counts on the reading turn's span: `kirocrew.work.open_items`, `stale_items`,
 `orphaned_items`, `pending_overdue_items` and `undelivered_items`, the read's own
 derived flags.
 

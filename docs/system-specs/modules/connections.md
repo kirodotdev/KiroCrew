@@ -1620,6 +1620,21 @@ the card's verdict reads the vault, the digest of the vault's tokens entry at th
 (`mcp_grant_kas.kas_grant_fingerprint`, ciphertext only, never decrypted), so a new
 sign-in in either store reads as a different grant.
 
+**The gateway raises that card itself when a Crew-held sign-in stops working**
+(`dashboard/connect_card_raise.py`, RFC `rfc-crew-oauth-sign-in-redesign` §7.3). When the
+Connection proxy refuses a `tools/call` with `needs_auth` (no usable token, or the
+provider answered 401 to a fresh one), it remembers the stored grant's vault revision as
+dead and proposes `connection.connect` for that slug in the calling session's chat,
+through `propose_in_slot`. Only a turn the person sent in the dashboard gets one, by the
+card route's own admission (`dashboard_user_turn_slot`): a sub-agent, a cron or workflow
+slot, an app's session, a channel turn and a turn the person did not send raise none.
+A chat keeps one open card per provider: while one waits, a second refusal proposes
+nothing and does not redraw it. A refused `initialize` or `tools/list` raises no card.
+The refusal text gains "A Connect card is shown to the user." only when a card is in
+the chat. While the stored revision is the dead one, the card reads `needs_auth` and
+offers "Reconnect <slug>" instead of refusing `no_change`; a new sign-in writes a new
+revision. The record is in gateway memory: a restart forgets it until the next refusal.
+
 A row whose sign-in Crew holds (`dashboard.feature_previews.crew_oauth` while chats run
 on a bridged harness, `ACP_BACKENDS_CREW_OAUTH_BRIDGE`) carries
 `crewHeld` instead, and the card offers no Test: Test enumerates through Kiro

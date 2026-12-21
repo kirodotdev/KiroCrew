@@ -592,7 +592,17 @@ The update coordinator (`update_schedule._run_update_checks`) checks at boot,
 every 12 hours and once a night: `update_overnight.sleep_until_next` wakes it at
 the interval or at the next local 00:00 plus a per-host jitter (up to 20 minutes,
 seeded from the install id, else from the host name and data home when no id was
-minted), whichever comes first. With `overnight_update` on, it
+minted), whichever comes first. The night follows the configured zone, else the
+host's (read afresh at each wait), else the process's current UTC offset (`local`).
+A night whose window closed before the wait woke, because the host slept or its
+clock or zone moved, is skipped. While the gateway runs its own night
+(`overnight_update` on and no desktop app hosting it, which runs its own), one
+INFO line names the first skipped night and the next night to run (also the first
+night whose time came after the update check before the wait began, when its
+window ended before the check did: the coordinator passes the check's start as
+`since`), and each wait
+that follows `local` says so; both pass the log's default WARNING gate
+(`log_gate.info_past_default_gate`). With `overnight_update` on, it
 builds a new version BESIDE the running install and leaves it staged. That is only
 possible on a `cli.sh` managed-venv install; a git checkout (`git reset`) and a
 policy `apply_command` rewrite the tree the process serves from, so
@@ -692,6 +702,12 @@ task, so the check, a staging build and the restart never overlap:
   closed window ends the looks; the once-a-night guard is unchanged. A look that
   finds the same nothing logs below the default level, so a night still logs one
   line. A night whose staging build was put off keeps its short retry instead.
+- the line: `Overnight update: <text>` at WARNING, where
+  `update_overnight.said` reads the returned word as a sentence (the words stay
+  the return values `look_again_tonight` reads). A `nothing` night names why: the
+  last reason a route read gave (`relaunch_first`'s for the offer, with the last
+  check's status, and on its own route; otherwise `waiting_version`'s, such as
+  no update build staged). `test_update_overnight_line.py` pins both.
 - the restart waits for nothing (decision entry
   `2026-12-13-the-overnight-restart-waits-for-nothing-and-resumes-every-chat.md`,
   superseding the grace and the waits of 2026-12-08): it reads why the gateway is busy for the

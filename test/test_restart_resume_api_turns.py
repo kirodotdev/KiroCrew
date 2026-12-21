@@ -47,4 +47,4 @@ def test_the_prefix_is_the_one_the_responses_route_names_its_session_with():
     source = crew_api_responses.__file__
     with open(source, encoding="utf-8") as handle:
         text = handle.read()
-    assert f'get_or_create_slot("{restart_resume.ONE_REQUEST_API_PREFIX}" +' in text
+    assert f'slot_key = ("{restart_resume.ONE_REQUEST_API_PREFIX}" if grant is None' in text

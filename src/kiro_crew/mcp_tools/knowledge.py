@@ -71,6 +71,8 @@ _KEYWORD_ONLY_NOTE = " (vector path unavailable; keyword results only)"
 #: (``test_mcp_gateway_inflight_report.py`` pins the relation).
 _ADD_DOCUMENT_TIMEOUT_SECS = 180.0
 
+_MIN_CONFIDENCE_SCORE = 0.012
+
 
 def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, LOCAL_KNOWLEDGE_SEARCH_SCHEMA)
@@ -144,9 +146,7 @@ def _search(
 
     results = retriever.search(query, limit=limit, source_id=source_id, namespace=namespace)
 
-    # Filter by minimum confidence score
-    min_score = 0.012
-    results = [r for r in results if r.get("score", 0) >= min_score]
+    results = [r for r in results if r.get("score", 0) >= _MIN_CONFIDENCE_SCORE]
 
     # Remote leg: registered bedrock_kb sources are queried live (they hold
     # no local items) under a hard timeout and fail OPEN -- local results

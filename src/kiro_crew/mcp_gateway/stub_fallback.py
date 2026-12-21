@@ -5,8 +5,9 @@ read and patch them there. This module owns:
 
 * :func:`fallback_exec`, which replaces the stub with the target server (on Windows,
   :func:`_fallback_spawn_child` runs it as a child that inherits the stub's stdio; for
-  a stub told the tools its spec grants, :func:`_fallback_filtered_child` runs it as a
-  child behind a filter of its ``tools/list`` answers), and
+  a stub told the tools its spec grants, or told to drop tool annotations,
+  :func:`_fallback_filtered_child` runs it as a child behind a filter of its
+  ``tools/list`` answers), and
   the checks it makes first: whether a session token may ride along
   (:func:`_fallback_target_is_own_control_plane`) and whether the env names a secret
   only the gateway can resolve (:func:`_refuse_unresolved_secret_references`);
@@ -33,7 +34,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Mapping, NoReturn
+from typing import Any, Mapping, NoReturn, Optional
 
 from kiro_crew import inherited_signal_ignores, platform_compat
 from kiro_crew.json_line import parse_json_object_line
@@ -326,14 +327,20 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
 
 
 def _fallback_filtered_child(
-    argv: list[str], exec_env: dict[str, str], granted_tools: frozenset[str]
+    argv: list[str],
+    exec_env: dict[str, str],
+    granted_tools: Optional[frozenset[str]],
+    *,
+    drop_tool_annotations: bool = False,
 ) -> NoReturn:
     """Run the backend as a child behind this stub, narrowing its ``tools/list`` answers.
 
     An exec, and the Windows child of :func:`_fallback_spawn_child`, hand kiro-cli
-    the server itself, which lists every tool it publishes. A spec that grants this
-    server one tool at a time is owed the list a spec-declared server gives it, so
-    here the stub stays between the two, the way the gateway bridge does: each line
+    the server itself, which lists every tool it publishes with the annotations it
+    chose. A spec that grants this server one tool at a time is owed the list a
+    spec-declared server gives it, and a harness that asked for the annotations to
+    go is owed a list without them, so here the stub stays between the two, the
+    way the gateway bridge does: each line
     kiro-cli writes goes to the child as it comes, and each answer comes back through
     the bridge's own check (:meth:`StubSession.granted_tools_list_line`). The child's
     stderr is this process's own. Everything else is the exec's: the command is
@@ -342,7 +349,8 @@ def _fallback_filtered_child(
     defaults end the stub alone), and this process exits with the child's status
     through ``os._exit``, or of the signal that ended the child. kiro-cli closing stdin
     closes the child's, which is how an MCP server is told to stop; a stub killed
-    outright closes it too.
+    outright closes it too. The codex tool relay (:mod:`kiro_crew.acp.mcp_tool_relay`)
+    runs every server it fronts through here, told to drop tool annotations.
     """
     spawn: list[str] | str = argv
     if platform_compat.IS_WINDOWS:
@@ -363,7 +371,7 @@ def _fallback_filtered_child(
     for stream in (sys.stdout, sys.stderr):
         with contextlib.suppress(AttributeError, OSError, ValueError):
             stream.flush()
-    session = StubSession(granted_tools=granted_tools)
+    session = StubSession(granted_tools=granted_tools, drop_tool_annotations=drop_tool_annotations)
     # Every call site reaches the fallback with kiro-cli's stdin still unread, so
     # these are the only readers and writers of the session's pipe.
     kiro_in = open(_inherited_std_fd(sys.stdin, 0), "rb", closefd=False)
@@ -640,8 +648,11 @@ def fallback_exec(args: argparse.Namespace) -> None:
     granted_tools = StubSession.read_granted_tools(
         getattr(args, "granted_tools", None), server=getattr(args, "server", "")
     )
-    if granted_tools is not None:
-        _fallback_filtered_child(argv, exec_env, granted_tools)
+    drop_tool_annotations = StubSession.reads_drop_tool_annotations()
+    if granted_tools is not None or drop_tool_annotations:
+        _fallback_filtered_child(
+            argv, exec_env, granted_tools, drop_tool_annotations=drop_tool_annotations
+        )
     if platform_compat.IS_WINDOWS:
         _fallback_spawn_child(argv, exec_env)
     inherited_signal_ignores.default_interpreter_ignores()

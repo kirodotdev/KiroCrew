@@ -112,7 +112,8 @@ def test_recall_budget_counts_the_dated_line_it_renders(env):
     tier = env.tiers[""]
     for index in range(12):
         tier.set_semantic(f"project.database_{index}", "PostgreSQL database", 1.0, "user_explicit")
-    for cap in (300, 600, 3000):
+    # 310: the smallest cap whose fact share holds one dated line with its @version.
+    for cap in (310, 600, 3000):
         result = tier.recall("PostgreSQL database", cap=cap)
         assert result["retrieval"]["facts"]
         assert "(recorded " in result["semantic_context"]
@@ -261,7 +262,9 @@ async def test_long_episode_is_a_snippet_in_actual_http_and_mcp_json(
     assert "PRIVATE_TAIL_SENTINEL" not in result
     selected = json.loads(result)
     assert selected["retrieval"]["episodes"] == [
-        {key: value for key, value in row.items() if key != "text"} for row in evidence
+        # The model reads the version in the context line, not in the row.
+        {key: value for key, value in row.items() if key not in {"text", "version"}}
+        for row in evidence
     ]
     assert selected["episodic_context"].count(evidence[0]["text"]) == 1
     assert tier.get_episodic_list()[0]["text"] == source
@@ -390,9 +393,10 @@ async def test_actual_stdio_frame_counts_nested_json_escaping_and_content_wrappe
     )
     for row in selected["retrieval"]["facts"]:
         assert "snippet" not in row
-        head = context_line_head(row, episodic=False)
-        assert head in selected["semantic_context"]
         source = next(item for item in payload["retrieval"]["facts"] if item["id"] == row["id"])
+        # The gateway's row carries the version the context line shows; the model's does not.
+        head = context_line_head(source, episodic=False)
+        assert head in selected["semantic_context"]
         line = selected["semantic_context"].split(head, 1)[1].split("\n", 1)[0]
         body = line.removesuffix("… [truncated]")
         assert body and source["snippet"].startswith(body)

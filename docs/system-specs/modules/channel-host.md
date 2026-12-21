@@ -143,7 +143,13 @@ longer its parent.
   second read after either. `list_messages` pages: the Crew API reads up to
   `TIMELINE_PAGE` (200) rows, the latest or, with `?before=<row id>`, the ones above
   that row; the page shows "Show older" while a full page may have more above it,
-  and marks a channel read only once every unread message is loaded. Its state (key files, cursors, queue, store, routes) lives in its own folder,
+  and marks a channel read only once every unread message is loaded. With
+  `person` (the Crew API passes the owner), each message row carries `unread`:
+  whether it is another member's message past that person's read mark, read
+  just before the rows. The page takes its unread rows from that field, not from
+  the channel list's count, which is an earlier read: a reply that lands between
+  the two reads is in the rows and stays unread until its own row is shown. The
+  field is additive; against rows without it the page falls back to the count. Its state (key files, cursors, queue, store, routes) lives in its own folder,
   `<data home>/channel-host/builtin` (`boot.BUILTIN_DIRNAME`), and its facade passes
   `connect --builtin` to read its key file there, so a `channel_servers.servers`
   entry named `bot-messaging` shares nothing with it.
@@ -324,7 +330,12 @@ file): its `capabilities.messaging` grant and its `channels` member for the entr
 error and sending nothing, and it passes every string argument through
 `redact_exfiltration_urls_then_credentials`, the scrub the built-in channel posts
 get. A bot the entry does not name has no key: `connect` exits 2 with one line and
-the session has no such server.
+the session has no such server. Every request carries the bot's key, and the facade
+read the URL once, so each connection it opens writes nothing until the server that
+accepted it runs as the facade's own OS user, read from that connection's own server
+end (`platform_compat.loopback_peer_is_this_users`), never from whatever listens on
+the port by then; a server of another user, or one whose owner cannot be read, fails
+that request as unreachable, and the key is not sent.
 
 The server filters `tools/list` per bearer key, so a bot lists only model tools
 (send, reply in a thread, edit, react, read history, and the like), and its
@@ -429,10 +440,13 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   entry bound to a `"session"` key by hand gives no grant, as the decision covers
   a Bot's own chat), the sender's id is written in the
   Bot's `allow_senders` (a sender heard only through `*` does not count), it is
-  a person's plain message, and the running Slack server received it itself. The
+  a person's plain message, and the running Slack server read it from Slack
+  itself: off its socket, or from Slack's history when it reads what was said
+  while no socket was open (a backfill). The
   gateway runs on Linux and the Slack server is the Python one: elsewhere, and
-  with the Rust build, no message is proven live. Anything else, a restart in
-  between included, still arrives, as an untrusted turn (Delivery, below).
+  with the Rust build, no message is proven live. Anything else, a message the
+  server journaled before a restart included, still arrives, as an untrusted
+  turn (Delivery, below).
   The chat's Trust counts however it was set: a Bot that has no mode set opens
   its chat in Trust, as its Settings page shows, and that Trust counts for such
   a turn too. Nothing about the Trust is judged when the message is delivered;
@@ -492,21 +506,30 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
     nothing, since the server could as well exit just after it while the turn
     runs on. A message the session cannot take yet is held, and the shim takes
     it again from a new poll under the start then running.
-  - **`live: [bool, ...]`**, one per event in the page's order: the server took
-    that message off its own connection to the chat app in this process. No
+  - **`live: [bool, ...]`**, one per event in the page's order: the server read
+    that message from the chat app itself in this process. No
     list, one of another length, or a value that is not `true` marks none; a Stop
     press is never marked. The Python Slack server keeps the mark in memory only:
-    `SocketFeed._live` holds, by `update_id`, the message of each row it took off
-    the socket on its first delivery, and `Inbox._live` holds each event object
+    `SocketFeed._live` holds, by `update_id`, the message of each row
+    `SocketFeed.take` journaled in this process (a socket envelope, one Slack
+    sent again whose first delivery was not journaled, a message a backfill read
+    from Slack's history), and `Inbox._live` holds each event object
     built from one with its record as built. A row or an event whose record
     differs from the kept one is not live. Nothing is saved, and nothing is read
     from `inbox.json` or the journal, which a chat outside Kiro Crew's own sandbox
-    can still write.
+    can still write. Such a chat can also write the backfill marks
+    (`socket-journal.jsonl.marks`) and the journal: with both changed and the
+    server restarted, a backfill reads an old message again from Slack and marks
+    it. That replays a listed sender's own earlier words to the Bot once more; it
+    names no sender Slack did not. No time limit guards it: a message sent while
+    the server was down must follow the Bot's Trust too. The host's
+    events shim drops an event id among the last 2,000 it handed on
+    (`EventsShim._seen`, kept in memory only).
   - **`workspace`**: the organization, else the workspace, the server's token
     signed in to (its own `auth.test`).
 
-  So a message read back after a server restart, one read from Slack's history
-  (a backfill), an envelope Slack sent again, and every event of a server that
+  So a message read back from the journal or `inbox.json` after a server
+  restart, and every event of a server that
   hands over no secret (the Rust build, any server off Linux) starts an
   untrusted turn. So does an entry that does not talk to the chat app itself
   (no `CHANNEL_REAL=1`): one pointed at a loopback stand-in hears whatever
@@ -627,7 +650,14 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   or the session's own per-chat YOLO (`deliver._yolo_holds`); another chat's own
   YOLO holds nothing here. A session that cannot
   take it (closed, no dashboard) leaves the cursor before that event, and the shim
-  retries with back-off.
+  retries with back-off: the wait doubles from 0.5 s to 30 s (`shim.RETRY_FIRST_SECS`,
+  `RETRY_CAP_SECS`) and starts again from 0.5 s once an event of the page was
+  taken before the held one (`EventsShim.run`, the auto events shim's too). A wait
+  behind a running turn ends when that turn ends: the host hands the shim the
+  chat's running turn (`running_turn` in `boot.start_channel_host`, the slot's task), read as the message
+  is refused, and `EventsShim._wait_held` waits on it and the timer. A hold with
+  no running turn (a closed or paused session, a live grant) waits the timer out.
+  Whether the message is taken on that try is still `deliver_to_session`'s answer.
 
 ## Auto events shim (prototype)
 
@@ -831,6 +861,13 @@ decision through, rather than on a second relay.
   On one uid the bot's own shell can still read the key file and the server's
   `/proc/<pid>/environ`; the OS sandbox is the boundary for that, as for every
   local MCP server.
+- A key goes only to a server run by the gateway's own OS user, the user the key
+  files are restricted to, judged on each connection's own server end before
+  anything is written on it: readiness, each respawn's readiness, the events shims,
+  `set_posting`, the UI calls (`ChannelHost.ui_call`), and the bot facade. Another local user who binds the server's
+  port first, before a start or in a respawn gap, gets no key file and no key. A
+  server of the gateway's own user is not refused: it can read the key file anyway,
+  and the OS sandbox is the boundary there.
 - The server and host run outside the agents' sandbox, and an agent can write
   in the data home, so their state writes never follow a link planted there: a
   replaced file is written through `atomic_write` (a random `O_EXCL` temp renamed
@@ -865,12 +902,20 @@ passes that member to the server as `CHANNEL_TYPE`, and the shipped Slack server
 refuses to start on real Slack unless it is `slack`, so naming an entry otherwise
 cannot move it out from under an administrator's Slack deny or posture. The host starts each server in its
 own process group on a free loopback port, writes the key file once it listens
-(a failed write reaps the child). Every 30 s it asks the `channels` policy for the
+(a failed write reaps the child). It listens only when a connect to the port
+succeeds and the server that accepted that connection runs as the gateway's own OS
+user (`platform_compat.loopback_peer_is_this_users`, which on Linux reads the
+socket's owner, since the shipped server is non-dumpable by then and its descriptors
+are closed to the host); a server of another user, or one whose owner cannot be read, is logged
+and the start fails like one that never listened. Every 30 s it asks the `channels` policy for the
 entry's `channel_type` and stops a server whose app is now denied, starting it again
 once allowed, so the deny holds on the server itself, not only in the facade. It
 respawns it with back-off (1 s doubling to
 60 s) when it exits; keys and the port are kept across a respawn, because a running
-facade holds the URL it read once. Any exception from one server's start or wait,
+facade holds the URL it read once. What keeps the host's own calls to the server
+(each bot's events shim, `set_posting`, the UI calls) and their key from a port that changed hands
+is that each new connection their client opens is checked the same way before a
+request is written on it. Any exception from one server's start or wait,
 or from one bot's events poll, is logged and retried with back-off, never raised:
 every server and shim runs in one `TaskGroup`, so a raise would stop them all. `stop_channel_host`, called from `_shutdown` before the MCP
 broker stops, cancels the host, which stops every server
