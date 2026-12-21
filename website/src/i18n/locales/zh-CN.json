@@ -8425,6 +8425,8 @@
       "loading_changes": "正在加载更改…",
       "line_cut": "这一行有 {{size}}，因此只显示开头部分。",
       "line_cut_unknown": "这一行太长，无法完整显示，因此只显示开头部分。",
+      "line_part_next": "显示下一部分",
+      "line_part_range": "第 {{from}} 到 {{to}} 字节，共 {{total}} 字节",
       "hunks_failed": "无法加载这部分差异。",
       "lines_failed": "无法加载这些行。",
       "unchanged_hidden": "已隐藏未更改的行：{{hidden}}",

@@ -7,6 +7,7 @@ import gzip
 import io
 import lzma
 import math
+import struct
 import tarfile
 import tracemalloc
 import zipfile
@@ -656,3 +657,167 @@ def test_media_ignores_the_deadline(tmp_path):
         "image", "media", src, tmp_path, deadline=_PASSED  # flake-ok: -inf, every reading passed
     )
     assert result.ok
+
+
+def test_json_lines_past_the_parse_ceiling_still_reindent_record_by_record(tmp_path, monkeypatch):
+    monkeypatch.setattr(formats_stream, "STRUCTURED_MAX_BYTES", 64)
+    src = tmp_path / "log.jsonl"
+    src.write_bytes(b"".join(b'{"n": %d, "msg": "ok"}\r\n' % index for index in range(20)))
+    result, dst = _run("json", "pretty", src, tmp_path)
+    assert result.ok, result.reason
+    assert dst.read_text(encoding="utf-8").count('"msg": "ok"') == 20
+    # One record past the ceiling is refused, counted in bytes before it is decoded.
+    src.write_bytes(b'{"n": 1}\n{"msg": "' + "é".encode() * 40 + b'"}\n')
+    result, _dst = _run("json", "pretty", src, tmp_path)
+    assert (result.ok, result.reason) == (False, "too_large")
+
+
+def test_one_parsed_value_past_the_container_budget_is_too_large(tmp_path, monkeypatch):
+    monkeypatch.setattr(formats_stream, "PARSE_MAX_CONTAINERS", 3)
+    src = tmp_path / "a.json"
+    src.write_text('[{"a": 1}, {"a": 1}, {"a": "[{[{"}]', encoding="utf-8")
+    result, _dst = _run("json", "pretty", src, tmp_path)
+    assert (result.ok, result.reason) == (False, "too_large")
+    # Brackets inside strings are not counted, and the budget is per record, so
+    # JSON Lines whose records each fit still reindent.
+    src.write_text('{"a": "[[[[[[["}\n{"b": [1]}\n{"c": {}}\n', encoding="utf-8")
+    result, dst = _run("json", "pretty", src, tmp_path)
+    assert result.ok, result.reason
+    assert dst.read_text(encoding="utf-8").count("\n}") == 3
+
+
+def test_a_flat_array_of_many_scalars_past_the_value_budget_is_too_large(tmp_path, monkeypatch):
+    # One container holds millions of scalars; each is kept as an object, so the values are
+    # counted too. Commas inside strings are not counted.
+    monkeypatch.setattr(formats_stream, "PARSE_MAX_VALUES", 5)
+    src = tmp_path / "a.json"
+    src.write_text("[-0, 1, 2, 3, 4, 5, 6]", encoding="utf-8")
+    result, _dst = _run("json", "pretty", src, tmp_path)
+    assert (result.ok, result.reason) == (False, "too_large")
+    src.write_text('["a,b,c,d,e,f,g,h", 1, 2]', encoding="utf-8")
+    result, dst = _run("json", "pretty", src, tmp_path)
+    assert result.ok, result.reason
+    # Each value is counted once. `[[], [], 1, 2]` holds five values (the root, two empty
+    # arrays and two scalars): it fits a budget of five, where counting an empty array as
+    # a container and again as a sibling would make it six. A container of strings is not
+    # empty: `[[""], 1, 2]` holds five values, not four.
+    for text, fits in (
+        ("[[], [], 1, 2]", True),
+        ("[[], [], 1, 2, 3]", False),
+        ('[[""], 1, 2]', True),
+        ('[[""], 1, 2, 3]', False),
+    ):
+        src.write_text(text, encoding="utf-8")
+        result, _dst = _run("json", "pretty", src, tmp_path)
+        assert (result.ok, result.reason) == ((True, "") if fits else (False, "too_large")), text
+
+
+def _zip_with_undeclared_records(members: int, first_name: str = "m0") -> bytes:
+    """A zip whose end record declares one member while its directory holds *members*."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for index in range(members):
+            zf.writestr(first_name if index == 0 else f"m{index}", b"")
+    data = bytearray(buf.getvalue())
+    eocd = data.rfind(b"PK\x05\x06")
+    data[eocd + 8 : eocd + 12] = (1).to_bytes(2, "little") * 2
+    return bytes(data)
+
+
+def test_listing_counts_the_directory_records_zipfile_would_build(tmp_path, monkeypatch):
+    monkeypatch.setattr(formats_archive, "LISTING_MAX_MEMBERS", 3)
+    data = _zip_with_undeclared_records(5)
+    assert len(zipfile.ZipFile(io.BytesIO(data)).infolist()) == 5  # what zipfile builds
+    formats_docs.vet_zip_handle(io.BytesIO(data), max_members=3)  # the vet lets it pass
+    src = tmp_path / "under.zip"
+    src.write_bytes(data)
+    result, _dst = _run("archive", "listing", src, tmp_path)
+    assert (result.ok, result.reason) == (False, "too_large")
+    src.write_bytes(_zip_with_undeclared_records(3))
+    result, dst = _run("archive", "listing", src, tmp_path)
+    assert result.ok and dst.read_text(encoding="utf-8").count("\n") == 3
+
+
+@pytest.mark.parametrize("tail", ["", "\\"])
+def test_the_container_precount_reads_an_unterminated_string_once(tail):
+    # A quote, then 15,000 escaped quotes and no closing quote (30,001 bytes, a lone
+    # backslash after them too): a pattern that fails there is retried at every later
+    # quote, quadratic in the size. Every match must succeed instead, so the whole
+    # text is one match and each byte is read once (the work is linear in the size).
+    text = '"' + '\\"' * 15_000 + tail
+    spans = [match.span() for match in formats_stream._JSON_STRING.finditer(text)]
+    assert spans == [(0, len(text))]
+    # Strings that close are still read one by one, their brackets skipped.
+    closed = '["[", "\\"{", {}]'
+    found = [match.group() for match in formats_stream._JSON_STRING.finditer(closed)]
+    assert found == ['"["', '"\\"{"']
+    with pytest.raises(ValueError):
+        formats_stream.parse_json(text)
+
+
+def _zip64_with_undeclared_records(members: int) -> bytes:
+    """A ZIP64 zip whose ZIP64 end record declares one member; its directory holds *members*."""
+    data = _zip_with_undeclared_records(members)
+    eocd = data.rfind(b"PK\x05\x06")
+    size = int.from_bytes(data[eocd + 12 : eocd + 16], "little")
+    offset = int.from_bytes(data[eocd + 16 : eocd + 20], "little")
+    record = struct.pack("<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, 1, 1, size, offset)
+    locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, eocd, 1)
+    return data[:eocd] + record + locator + data[eocd:]
+
+
+def _zip64_with_first_record_of(members: int, first_name: str) -> bytes:
+    data = _zip_with_undeclared_records(members, first_name)
+    eocd = data.rfind(b"PK\x05\x06")
+    size = int.from_bytes(data[eocd + 12 : eocd + 16], "little")
+    offset = int.from_bytes(data[eocd + 16 : eocd + 20], "little")
+    record = struct.pack("<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, 1, 1, size, offset)
+    locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, eocd, 1)
+    return data[:eocd] + record + locator + data[eocd:]
+
+
+def _emulate_pre_fix_zipfile(monkeypatch) -> None:
+    """``zipfile._EndRecData64`` as it was before its ZIP64 fix: it leaves the location
+    at the classic end record (that ``zipfile`` subtracted the 76 bytes itself)."""
+    fixed = zipfile._EndRecData64
+
+    def pre_fix(fpin, offset, endrec):
+        location = endrec[zipfile._ECD_LOCATION]
+        result = fixed(fpin, offset, endrec)
+        result[zipfile._ECD_LOCATION] = location
+        return result
+
+    monkeypatch.setattr(zipfile, "_EndRecData64", pre_fix)
+
+
+@pytest.mark.parametrize("pre_fix", [False, True])
+def test_the_zip_record_count_finds_a_zip64_directory_on_either_zipfile(monkeypatch, pre_fix):
+    monkeypatch.setattr(formats_archive, "LISTING_MAX_MEMBERS", 3)
+    data = _zip64_with_undeclared_records(5)
+    endrec = zipfile._EndRecData(io.BytesIO(data))
+    assert endrec[zipfile._ECD_SIGNATURE] == b"PK\x06\x06"
+    assert endrec[zipfile._ECD_ENTRIES_TOTAL] == 1
+    if pre_fix:
+        _emulate_pre_fix_zipfile(monkeypatch)
+        assert zipfile._EndRecData(io.BytesIO(data))[zipfile._ECD_LOCATION] == len(data) - 22
+    sink = formats_docs.Sink(io.StringIO(), _NEVER, max_chars=2000)
+    with pytest.raises(formats_docs.NormalizeStop) as stop:
+        formats_archive._count_zip_records(io.BytesIO(data), sink)
+    assert stop.value.reason == "too_large"
+    # At the cap the count passes on either layout.
+    formats_archive._count_zip_records(io.BytesIO(_zip64_with_undeclared_records(3)), sink)
+
+
+def test_the_zip_record_count_does_not_guess_the_layout_from_a_record_boundary(monkeypatch):
+    # The first record is exactly 76 bytes (46 + a 30-byte name), the length of the ZIP64
+    # tail: starting 76 bytes late on a pre-fix zipfile lands on the second record's
+    # signature and would count one record fewer. The layout is read from the end records.
+    _emulate_pre_fix_zipfile(monkeypatch)
+    monkeypatch.setattr(formats_archive, "LISTING_MAX_MEMBERS", 3)
+    first = "m" + "0" * 29
+    assert len(first) == 30
+    sink = formats_docs.Sink(io.StringIO(), _NEVER, max_chars=2000)
+    with pytest.raises(formats_docs.NormalizeStop) as stop:
+        formats_archive._count_zip_records(io.BytesIO(_zip64_with_first_record_of(4, first)), sink)
+    assert stop.value.reason == "too_large"
+    formats_archive._count_zip_records(io.BytesIO(_zip64_with_first_record_of(3, first)), sink)

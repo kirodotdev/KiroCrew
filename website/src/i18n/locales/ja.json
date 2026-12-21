@@ -8425,6 +8425,8 @@
       "loading_changes": "変更を読み込んでいます…",
       "line_cut": "この行は {{size}} あるため、先頭だけを表示しています。",
       "line_cut_unknown": "この行は長すぎて全体を表示できないため、先頭だけを表示しています。",
+      "line_part_next": "次の部分を表示",
+      "line_part_range": "{{total}} バイト中 {{from}} から {{to}} バイト",
       "hunks_failed": "差分のこの部分を読み込めませんでした。",
       "lines_failed": "これらの行を読み込めませんでした。",
       "unchanged_hidden": "変更のない非表示の行: {{hidden}}",
