@@ -174,6 +174,10 @@ def _report_kas_bundle(issues: list[str]) -> None:
             )
         else:
             print("  auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in; no Kiro Crew sign-in)")
+        # The spawn row above is the base argv; this launch also carries the preload.
+        print(
+            f"  preload:     --require {kas_bundle.key_preload_path()} (added after the node binary)"
+        )
         _report_kas_bundle_spec_permissions(installed.version, issues)
         return
     print("  auth owner:  Kiro Crew vault (the only owner on this route)")
