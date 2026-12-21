@@ -24,6 +24,7 @@ from kiro_crew.dashboard.theme_validate import (
     _theme_asset_descriptor,
     _validate_audio_manifest,
     _validate_overlay_decls,
+    _validate_overlay_html,
     _validate_overrides_css,
     _validate_theme_dir,
     _validate_topbar_decls,
@@ -352,6 +353,37 @@ class TestOverridesLayoutDenylist:
         # seen and rejected.
         css = '.bar{content:"a;b";z-index:12345}'
         assert _validate_overrides_css(css) is not None
+
+    @pytest.mark.parametrize(
+        ("css", "named", "line"),
+        [
+            (".a { color: red; }\n.b { color: blue; }\n@import url(x.css);\n", "@import", 3),
+            # The comment spans two lines, so the rule's line must count them.
+            (
+                ".a { color: red; }\n/* a\n note */\n.b { color: blue; }\n.foo { display: none }\n",
+                "'.foo'",
+                5,
+            ),
+            # A statement before the rule is not part of it.
+            ('@charset "UTF-8";\n\n.foo { display: none }\n', "'.foo'", 3),
+        ],
+    )
+    def test_install_refusal_names_the_failing_rule_and_line(
+        self, tmp_path: Path, css: str, named: str, line: int
+    ) -> None:
+        # The refusal names what it found and where, so the pack's author can fix
+        # the file in one pass.
+        d = _make_tiered(tmp_path, level=1, extra={"styles/overrides.css": css})
+        summary, err = _validate_theme_dir(d, installing=True)
+        assert summary is None and err is not None
+        assert named in err and f"line {line}" in err, err
+
+
+def test_overlay_html_refusal_names_the_pattern_and_line() -> None:
+    err = _validate_overlay_html(
+        "<div>x</div>\n<script>document.cookie</script>", "overlays/a.html"
+    )
+    assert err is not None and "document.cookie" in err and "line 2" in err, err
 
 
 class TestThemeAssetDescriptor:
