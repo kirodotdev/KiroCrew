@@ -28,10 +28,15 @@ _BLOB_STORE = "kiro_crew.dashboard.file_diff.blob_store"
 def _isolate_file_diff_jobs(_floor_monkeypatch):
     """Give each test its own table of running file diffs, and leave no queued capture.
 
+    A diff's base allowance is the suite's fallback bound, so a test that does not
+    test the deadline never sees a ``timeout`` refusal from the host's speed. A test
+    of the deadline sets the allowance it needs, or forces a passed deadline.
+
     Read from ``sys.modules`` so a test that never imports the engine pays nothing.
     """
     engine = sys.modules.get(_ENGINE)
     if engine is not None:
+        _floor_monkeypatch.setattr(engine, "DEADLINE_BASE_SECS", FALLBACK_TIMEOUT_SECS)
         _floor_monkeypatch.setattr(engine, "_jobs", {})
         _floor_monkeypatch.setattr(engine, "_slots", {})
         _floor_monkeypatch.setattr(engine, "_withheld", {})

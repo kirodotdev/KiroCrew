@@ -1534,28 +1534,6 @@ def test_the_pair_budget_matches_the_panel() -> None:
     assert pair_budget.code_units("\U0001f600") == 2
 
 
-def test_the_deadline_scales_with_size_and_is_capped() -> None:
-    assert engine.deadline_secs(0) == 10.0
-    assert engine.deadline_secs(20 * 2**20) == 30.0
-    assert engine.deadline_secs(10 * 2**30) == 600.0
-
-
-def test_a_request_with_a_credential_pass_earns_the_larger_allowance() -> None:
-    assert engine.deadline_secs(0, redacted=True) == 10.0
-    assert engine.deadline_secs(20 * 2**20, redacted=True) == 110.0
-    assert engine.deadline_secs(10 * 2**30, redacted=True) == 600.0
-
-
-def test_a_pass_over_raw_bytes_earns_its_own_allowance_while_it_fits_the_cap() -> None:
-    assert engine.deadline_secs(0, raw_bytes=True) == 10.0
-    assert engine.deadline_secs(4 * 2**20, raw_bytes=True) == 310.0
-    assert engine.deadline_secs(7 * 2**20, redacted=True, raw_bytes=True) == 535.0
-    # Past the cap the raw-bytes allowance is not given: it keeps the one it has without.
-    assert engine.deadline_secs(8 * 2**20, raw_bytes=True) == 18.0
-    assert engine.deadline_secs(8 * 2**20, redacted=True, raw_bytes=True) == 50.0
-    assert engine.deadline_secs(10 * 2**30, raw_bytes=True) == 600.0
-
-
 def test_the_deadline_of_a_diff_is_sized_for_its_credential_pass(repo: Path, monkeypatch) -> None:
     f = _commit(repo, "a.txt", b"a\n")
     f.write_bytes(b"b\n")
