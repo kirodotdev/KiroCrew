@@ -826,9 +826,7 @@ async def test_under_trust_or_yolo_no_step_request_passes_and_the_next_turn_has_
 
 
 @pytest.mark.parametrize("on", [False, True])
-async def test_a_cold_load_states_the_switch_and_the_chat_does_not_restart(
-    monkeypatch, switch, on
-):
+async def test_a_cold_load_states_the_switch_and_the_chat_does_not_restart(monkeypatch, switch, on):
     # Given: a chat whose session sid-1 loaded with the switch the other way, on a
     # process that has since ended
     switch.on = not on
