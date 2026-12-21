@@ -12967,6 +12967,7 @@
       "bulk_switch_switched_other": "{{count}} oturum değiştirildi: {{names}}",
       "cancel": "İptal",
       "chat_with_folder": "{{folder}} ile sohbet et",
+      "open_bot_of_folder": "Aç: {{name}}",
       "checking": "Denetleniyor…",
       "checking_remote_instances": "Uzak ekipler denetleniyor…",
       "checks_failed": "Denetimler başarısız",

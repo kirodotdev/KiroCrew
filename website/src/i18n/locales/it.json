@@ -12978,6 +12978,7 @@
       "muted": "Silenziata: niente suono, avviso o badge",
       "process_released": "In pausa: si riattiva al prossimo messaggio",
       "chat_with_folder": "Chat con {{folder}}",
+      "open_bot_of_folder": "Apri {{name}}",
       "conductor_tag": "conductor",
       "models": "Filtra per modello",
       "model_default_label": "Nessun modello scelto (predefinito dell’agente)",

@@ -12659,6 +12659,7 @@
       "muted": "Stumm: kein Ton, keine Meldung, kein Badge",
       "process_released": "Ruht: wacht bei der nächsten Nachricht auf",
       "chat_with_folder": "Chat mit {{folder}}",
+      "open_bot_of_folder": "{{name}} öffnen",
       "conductor_tag": "Conductor",
       "models": "Nach Modell filtern",
       "model_default_label": "Kein Modell gewählt (Agent-Standard)",

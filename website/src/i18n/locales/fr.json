@@ -12978,6 +12978,7 @@
       "muted": "En sourdine : ni son, ni notification, ni badge",
       "process_released": "En veille : se réveille au prochain message",
       "chat_with_folder": "Chat avec {{folder}}",
+      "open_bot_of_folder": "Ouvrir {{name}}",
       "conductor_tag": "conducteur",
       "models": "Filtrer par modèle",
       "model_default_label": "Aucun modèle choisi (défaut de l’agent)",

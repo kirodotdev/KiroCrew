@@ -7385,6 +7385,7 @@
       "muted": "Muted: no chime, toast or badge",
       "process_released": "Asleep: wakes on the next message",
       "chat_with_folder": "Chat with {{folder}}",
+      "open_bot_of_folder": "Open {{name}}",
       "conductor_tag": "conductor",
       "filter_crew": "Conductor mode",
       "filter_crew_hint": "A conductor mode chat's crew members are not listed here; the chat is.",

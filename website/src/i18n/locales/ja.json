@@ -12340,6 +12340,7 @@
       "muted": "ミュート中: 音・通知・バッジなし",
       "process_released": "休止中: 次のメッセージで再開",
       "chat_with_folder": "{{folder}} とチャット",
+      "open_bot_of_folder": "{{name}} を開く",
       "conductor_tag": "コンダクター",
       "models": "モデルで絞り込む",
       "model_default_label": "モデル未選択（エージェントの既定）",
