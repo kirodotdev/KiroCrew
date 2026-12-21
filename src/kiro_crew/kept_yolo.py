@@ -236,7 +236,13 @@ def keeps(source: str) -> bool:
 
 
 def commit_grant(
-    source: str, *, permanent: bool, ttl: int, at: float, install: Callable[[], bool]
+    source: str,
+    *,
+    permanent: bool,
+    ttl: int,
+    at: float,
+    install: Callable[[], bool],
+    fence: Callable[[], bool] | None = None,
 ) -> bool | None:
     """Put the record of a grant about to be armed on disk, then arm it with *install*.
 
@@ -258,7 +264,10 @@ def commit_grant(
     itself) or the disk refuses that rewrite, this arm removes only its own record,
     while still the file in place, never one another write put there, and the record
     folder is synced before this returns, so that unlink or the other one's is
-    durable unless the disk refuses that sync too. Never raises.
+    durable unless the disk refuses that sync too.
+    *fence*, when given, is asked under the record's writer lock first, then before
+    the write, the rename and *install*: False arms nothing and answers as a newer
+    change does, and it leaves the generation alone. Never raises.
     """
     home = config_dir()
     body = {
@@ -270,6 +279,9 @@ def commit_grant(
     }
     global _gen, _owners
     with _io_lock:
+        if fence is not None and not fence():
+            # Refused before it counts as a change, so it cancels no newer arm.
+            return kept_grants.STALE
         # A change of its own: a sync queued earlier, from state without this grant,
         # must not remove the record this arm puts in place.
         _gen += 1
@@ -306,7 +318,7 @@ def commit_grant(
         "yolo",
         lambda: body,
         lock=_io_lock,
-        still=_still,
+        still=lambda: (fence is None or fence()) and _still(),
         publish=_publish,
         on_rename=_renamed,
         home=home,

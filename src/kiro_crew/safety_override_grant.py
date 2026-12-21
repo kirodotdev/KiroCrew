@@ -87,8 +87,9 @@ class SafetyOverride:
     # Class-level default lock for instances created via object.__new__() (e.g. tests).
     # Each real instance gets its own lock in __init__; this is just a safe fallback.
     _lock: threading.Lock
-    # Bumped by every deactivate, grant or none: a kept restore (``fence``) that
-    # sampled it before an owner's off-switch is refused at commit.
+    # Bumped by every deactivate, grant or none: a kept restore (``fence``) or an
+    # ad-hoc arm (``off_fence``) that sampled it before an owner's off-switch is
+    # refused at commit.
     _off_epoch: int = 0
 
     def __init__(self) -> None:
@@ -364,12 +365,19 @@ class SafetyOverride:
         Returns:
             ActivationResult with effective TTL and wall-clock activation time.
         """
+        # Read before anything else: an Off that lands while this arm is audited or
+        # saved is newer than the arm, so the arm is refused (``off_fence``).
+        off_fence = self._off_epoch
         if ttl is None:
             ttl, until_shutdown = self.current_adhoc_duration()
             if until_shutdown:
-                return self._commit_activation(source, ttl=0, permanent=True, keep=True)
+                return self._commit_activation(
+                    source, ttl=0, permanent=True, keep=True, off_fence=off_fence
+                )
         ttl = min(ttl, self._MAX_TTL)
-        return self._commit_activation(source, ttl=ttl, permanent=False, keep=True)
+        return self._commit_activation(
+            source, ttl=ttl, permanent=False, keep=True, off_fence=off_fence
+        )
 
     def activate_declared(self, source: str = _DECLARED_SOURCE) -> ActivationResult:
         """Activate a NON-EXPIRING override for an operator-declared grant.
@@ -410,6 +418,7 @@ class SafetyOverride:
         fence: int | None = None,
         age: float = 0.0,
         keep: bool = False,
+        off_fence: int | None = None,
     ) -> ActivationResult:
         """Shared activation commit: audit fail-closed, then install the grant.
 
@@ -417,6 +426,10 @@ class SafetyOverride:
         before the grant is installed, and a record that cannot be saved refuses it.
         A declared grant and a boot restore do not pass it; the declared grant is
         armed again by every boot, and a restore puts back a record already on disk.
+
+        *off_fence* is the ad-hoc arm's ``_off_epoch`` read when it began: a
+        ``deactivate`` since then refuses the arm. Unlike *fence* (a restore's), it
+        does not refuse an arm while a grant is live, so a re-arm still extends one.
         """
         # Policy gate: an ``approval_modes`` deny of ``yolo`` disables YOLO
         # entirely, so arming is refused here BEFORE any commit — this covers the
@@ -498,6 +511,14 @@ class SafetyOverride:
         from kiro_crew import kept_yolo
 
         kept = keep and kept_yolo.keeps(source)
+        # Set when an Off since the arm began refused it, so the audit names that.
+        overtaken: list[bool] = []
+
+        def _not_overtaken() -> bool:
+            if off_fence is None or off_fence == self._off_epoch:
+                return True
+            overtaken.append(True)
+            return False
 
         def _install() -> bool:
             nonlocal permanent, ttl
@@ -507,6 +528,7 @@ class SafetyOverride:
                 if not (
                     _yolo_policy_permitted_now()
                     and (fence is None or (fence == self._off_epoch and not self._active))
+                    and _not_overtaken()
                     and not (cap and left <= 0)
                 ):
                     return False
@@ -555,10 +577,11 @@ class SafetyOverride:
                     ttl=ttl,
                     at=now_wall.timestamp(),
                     install=_install_kept,
+                    fence=_not_overtaken,
                 )
                 is True
             )
-            if not committed and not tried:
+            if not committed and not tried and not overtaken:
                 # Audited "enabled" above, so the trail reads "enabled, then denied".
                 self._log_sel(
                     caller="safety_override",
@@ -570,6 +593,15 @@ class SafetyOverride:
         else:
             committed = _install()
 
+        if not committed and overtaken:
+            # Audited "enabled" above, so the trail reads "enabled, then denied".
+            self._log_sel(
+                caller="safety_override",
+                operation="safety_override:activate",
+                outcome="denied",
+                resources=f"source:{source}, scope:session, reason:off_since_arm",
+            )
+            return ActivationResult(active=False, ttl=0, source=source, activated_at_iso="")
         if not committed:
             # Audited outside the lock (it writes to the SEL). The trail reads
             # "enabled, then denied": the enabled event is written before the commit

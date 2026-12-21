@@ -432,33 +432,6 @@ class TestAnOffStopsTheOldYoloMove:
         assert order == ["gateway:start", "gateway:end", "off:start", "off:end"]
 
 
-class TestTheGatewayGrantRecordOrder:
-    """Pins a base gap deferred to https://github.com/kirodotdev/KiroCrew/issues/55021.
-
-    The record is saved before the grant goes live (``test_gateway_yolo_record.py``);
-    an ad-hoc arm is still not fenced by an Off that lands during its audit.
-    """
-
-    def test_an_ad_hoc_activation_is_not_fenced_by_an_off_while_it_audits(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Pins a base gap: an off during the audit does not refuse the activation."""
-        kept_yolo.restore_at_boot()
-        grant = so.safety_override()
-        real_log = grant._log_sel
-        fired: list[bool] = []
-
-        def _log_then_off(*args, **kwargs):
-            if not fired:
-                fired.append(True)
-                grant.deactivate("dashboard")  # a newer Off from another surface
-            return real_log(*args, **kwargs)
-
-        monkeypatch.setattr(grant, "_log_sel", _log_then_off)
-        assert grant.activate("dashboard").active
-        assert fired
-
-
 class TestTheOldYoloMoves:
     def test_an_old_picker_record_moves_to_trust_on_all_chats(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
