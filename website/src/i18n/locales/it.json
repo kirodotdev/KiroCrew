@@ -4290,6 +4290,8 @@
       "auto_pause_after_failures": "Metti in pausa dopo N errori consecutivi",
       "auto_pause_after_failures_description": "0 significa non mettere mai in pausa. Dal 5° errore consecutivo, un'attività impostata a 0 o a più di 5 attende 5 minuti prima della prossima esecuzione, raddoppiando fino a un'ora.",
       "auto_pause_after_failures_invalid": "Il limite di pausa automatica deve essere un numero intero da 0 a 10000.",
+      "auto_pause_after_failures_next_failure": "Questa attività ha già almeno questo numero di errori consecutivi. Se prima nessuna esecuzione va a buon fine, il prossimo errore conteggiato la mette in pausa.",
+      "auto_pause_after_failures_next_failure_sign_in": "Questa attività ha già almeno questo numero di errori consecutivi. Se prima nessuna esecuzione va a buon fine, il prossimo errore conteggiato la mette in pausa, a meno che quell'errore non sia dovuto al fatto che l'agente ha bisogno che tu acceda di nuovo.",
       "alert_after_failures": "Invia il messaggio di errore dopo N errori consecutivi",
       "alert_after_failures_description": "1 lo invia alla prima esecuzione fallita. Gli errori precedenti suonano comunque la campanella del pannello; un rifiuto dei criteri e l'esecuzione che mette in pausa l'attività lo inviano sempre.",
       "alert_after_failures_invalid": "La soglia di avviso deve essere un numero intero da 1 a 10000.",

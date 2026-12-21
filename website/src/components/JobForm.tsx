@@ -468,6 +468,16 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   // stopped the save. Kept apart from `error` so it is never shown through
   // ErrorNotice (errors-use-error-notice).
   const [autoPauseHint, setAutoPauseHint] = useState('')
+  // A saved limit acts when a later failure is counted and never pauses on Save. When
+  // an enabled job's streak already reached a typed limit that Save would send (a
+  // whole number from 1 to AUTO_PAUSE_MAX), the note says that, unless a run succeeds
+  // first, its next counted failure pauses it. An agent job's note adds that a failure
+  // needing a new sign-in never auto-pauses; command and script jobs never fail that way.
+  const typedAutoPause = Number(autoPause.trim())
+  const autoPauseAtNextFailure = !!job?.enabled && autoPause.trim() !== initialAutoPause &&
+    typedAutoPause !== job?.auto_pause_after_failures &&
+    Number.isInteger(typedAutoPause) && typedAutoPause >= 1 && typedAutoPause <= AUTO_PAUSE_MAX &&
+    typedAutoPause <= (job?.consecutive_failures ?? 0)
   const showAlertAfter = !!job && typeof job.alert_after_failures === 'number'
   const [initialAlertAfter] = useState(() => (showAlertAfter ? String(job?.alert_after_failures) : ''))
   const [alertAfter, setAlertAfter] = useState(initialAlertAfter)
@@ -1317,7 +1327,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
               min={0}
               max={AUTO_PAUSE_MAX}
               step={1}
-              aria-describedby={autoPauseHint ? 'jobform-auto-pause-help jobform-auto-pause-hint' : 'jobform-auto-pause-help'}
+              aria-describedby={['jobform-auto-pause-help', autoPauseHint && 'jobform-auto-pause-hint', autoPauseAtNextFailure && 'jobform-auto-pause-next'].filter(Boolean).join(' ')}
               aria-invalid={autoPauseHint ? true : undefined}
               className="w-full sm:w-32 flex-none"
               value={autoPause}
@@ -1326,6 +1336,11 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             {/* Plain text, not an ErrorNotice: see `autoPauseHint`. */}
             {autoPauseHint && (
               <span id="jobform-auto-pause-hint" className="text-[11px] text-text">{autoPauseHint}</span>
+            )}
+            {autoPauseAtNextFailure && (
+              <span id="jobform-auto-pause-next" className="text-[11px] text-text">
+                {isLlmless ? i18nT('components.jobForm.auto_pause_after_failures_next_failure') : i18nT('components.jobForm.auto_pause_after_failures_next_failure_sign_in')}
+              </span>
             )}
           </div>
         )}
