@@ -421,8 +421,7 @@ async def workflow_start(
     Below the minimum it gets neither, and a chat that wants them is named in one
     warning line per process.
     """
-    from kiro_crew.acp.kas_engine_features import engine_switches_workflows
-    from kiro_crew.acp.workflow_sink import routes_runs
+    from kiro_crew.agent_sdk.kas_workflows_driver import engine_switches_workflows, routes_runs
 
     wants = await wants_workflows(session_key)
     if not is_chat_session_key(session_key) or not agent_allows_workflows(agents, active_agent):
@@ -438,7 +437,7 @@ async def workflow_start(
 
 def _warn_below_floor(runtime: Any, harness: Any) -> None:
     """Say once for *runtime*'s process that its engine is too old for workflows."""
-    from kiro_crew.acp.kas_engine_features import (
+    from kiro_crew.agent_sdk.kas_workflows_driver import (
         KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION,
         engine_version_text,
     )

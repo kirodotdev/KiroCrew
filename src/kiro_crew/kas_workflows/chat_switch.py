@@ -82,7 +82,7 @@ async def follow_switch_for_turn(state: Any, session_key: str) -> None:
 
     # The switch's fallback reads config.json: off the loop.
     enabled = await asyncio.to_thread(chat_workflows_enabled)
-    from kiro_crew.acp.transport_errors import AcpTimeoutError
+    from kiro_crew.agent_sdk.kas_workflows_driver import AcpTimeoutError
 
     failure = await _send_switch(state, session_key, enabled)
     if failure is not None:
@@ -137,8 +137,7 @@ def _takes_the_call(session_key: str, provider: Any, enabled: bool) -> bool:
     (``chat.switch_unsettled``); for on, also on a process whose sink routes runs.
     """
     from kiro_crew import runtime_ownership
-    from kiro_crew.acp.kas_engine_features import engine_switches_workflows
-    from kiro_crew.acp.workflow_sink import routes_runs
+    from kiro_crew.agent_sdk.kas_workflows_driver import engine_switches_workflows, routes_runs
     from kiro_crew.kas_workflows import chat
     from kiro_crew.kas_workflows.router_base import session_binding
 
