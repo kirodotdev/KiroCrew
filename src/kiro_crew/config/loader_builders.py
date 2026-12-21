@@ -1647,6 +1647,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         tips_explore_ratio=section.read("tips_explore_ratio", _safe_float, lo=0.0, hi=1.0),
         tips_contextual=section.read("tips_contextual", _safe_bool),
         tips_generated=section.read("tips_generated", _safe_bool),
+        tips_rotation=section.read("tips_rotation", _safe_bool),
         github_hosts=github_hosts,
         gitlab_hosts=gitlab_hosts,
         jira_hosts=jira_hosts,
