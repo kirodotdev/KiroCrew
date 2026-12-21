@@ -46,7 +46,7 @@ class _Records(logging.Handler):
 
 
 class _Fixture:
-    def __init__(self, exit_after: float) -> None:
+    def __init__(self, exit_after: float, *, real_reader: bool = False) -> None:
         self.clock = _Clock()
         self.arms: list[float] = []
         self.exits: list[float] = []
@@ -65,7 +65,9 @@ class _Fixture:
             arm_later=self.arms.append,
             cancel_later=lambda: None,
             loop_major_faults=lambda tid: None if tid is None else self._read("faults"),
-            loop_progress=lambda tid: None if tid is None else self._read("progress"),
+            loop_progress=(
+                None if real_reader else lambda tid: None if tid is None else self._read("progress")
+            ),
             enrich=lambda _s: [],
             log=log,
             exit_now=lambda: self.exits.append(self.clock.t - self.wd._last_beat),
@@ -259,6 +261,51 @@ def test_the_busy_deferral_stops_at_its_grace_cap(monkeypatch: pytest.MonkeyPatc
         fx.poll_at(30.0, add=1)  # 5 s of the 35 s cap left
         fx.poll_at(40.0, add=1)  # the cap is spent
         assert fx.arms == [5.0]
+    finally:
+        fx.wd.stop()
+
+
+def _rising_reader(monkeypatch: pytest.MonkeyPatch) -> list[int | None]:
+    """Stand in for the real reader: each read rises 40 and records the thread asked."""
+    reads: list[int | None] = []
+
+    def read(tid: int | None) -> int:
+        reads.append(tid)
+        return 40 * len(reads)
+
+    monkeypatch.setattr(loop_watchdog_fabric, "read_thread_progress", read)
+    return reads
+
+
+def test_a_poll_stepped_on_the_loop_thread_reads_no_progress(monkeypatch: pytest.MonkeyPatch):
+    """The thread running the poll is the loop thread: its counters count the poll."""
+    reads = _rising_reader(monkeypatch)
+    fx = _Fixture(_DESKTOP_BUDGET, real_reader=True)
+    try:
+        for silence in (10.0, 15.0, 20.0):
+            fx.poll_at(silence)
+        assert reads == []
+        assert fx.arms == []
+        assert fx.busy_lines() == []
+    finally:
+        fx.wd.stop()
+
+
+def test_the_daemon_threads_poll_reads_the_loop_threads_progress(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    reads = _rising_reader(monkeypatch)
+    fx = _Fixture(_DESKTOP_BUDGET, real_reader=True)
+    try:
+        for silence in (10.0, 15.0, 20.0):
+            fx.clock.t = fx.wd._last_beat + silence
+            poll = threading.Thread(target=fx.wd.check, name="watchdog-poll")
+            poll.start()
+            poll.join(timeout=30.0)
+            assert not poll.is_alive()
+        assert reads == [threading.get_native_id()] * 3
+        assert fx.arms == [_DESKTOP_BUDGET, _DESKTOP_BUDGET]
+        assert len(fx.busy_lines()) == 1
     finally:
         fx.wd.stop()
 

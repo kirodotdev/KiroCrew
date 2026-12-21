@@ -12,6 +12,7 @@ watchdog thread never runs this module's import.
 from __future__ import annotations
 
 import sys
+import threading
 from typing import TYPE_CHECKING
 
 from kiro_crew import start_pause
@@ -84,7 +85,11 @@ def defer_exit_while_busy(watchdog: LoopStallWatchdog, silence: float) -> None:
     ``exit_after + BUSY_GRACE_MAX_SECS`` of silence, so a thread spinning for
     good still ends the process. Applies to every budget, the desktop one
     included. Nothing is deferred while the beat is withheld for a wedged
-    default executor: the loop thread is running then.
+    default executor: the loop thread is running then. Nor is anything deferred
+    on the real counters when the poll runs on the loop thread itself, as a
+    ``check()`` stepped by hand does: that thread is running the poll, so its
+    counters rise with the poll's own work. The watchdog's daemon thread, which
+    makes every poll of a running gateway, reads them.
     """
     wd = watchdog
     exit_after = wd._exit_after
@@ -94,7 +99,12 @@ def defer_exit_while_busy(watchdog: LoopStallWatchdog, silence: float) -> None:
     if silence < 2 * wd._poll_interval:
         wd._progress_baseline = None
         return
-    reader = wd._loop_progress or read_thread_progress
+    reader = wd._loop_progress
+    if reader is None:
+        if threading.get_native_id() == wd._loop_native_thread_id:
+            wd._progress_baseline = None
+            return
+        reader = read_thread_progress
     progress = reader(wd._loop_native_thread_id)
     baseline, wd._progress_baseline = (
         wd._progress_baseline,
