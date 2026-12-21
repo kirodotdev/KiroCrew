@@ -1695,12 +1695,12 @@ function ChatInput({
                   {i18nT('components.chatInput.resume')}
                 </button>
               ) : readingOffline ? (
-                <button type="button" disabled aria-disabled="true" data-testid="composer-send-when-back"
+                <Btn type="button" disabled aria-disabled="true" data-testid="composer-send-when-back"
                   title={i18nT('components.offlineReading.send_when_back_title')}
-                  className="h-8 px-3 rounded-full border border-border bg-bg-elevated text-muted inline-flex items-center gap-1.5 text-[12px] font-medium leading-none cursor-not-allowed">
+                  className="h-8 px-3 rounded-full border-border bg-bg-elevated text-muted text-[12px] font-medium leading-none disabled:opacity-100">
                   <CloudOff size={14} aria-hidden="true" />
                   {i18nT('components.offlineReading.send_when_back')}
-                </button>
+                </Btn>
               ) : (
               <button
                 className="primary w-8 h-8 rounded-full bg-accent text-accent-fg border-none flex items-center justify-center cursor-pointer hover:bg-accent-hover disabled:opacity-30 disabled:cursor-not-allowed transition-all"

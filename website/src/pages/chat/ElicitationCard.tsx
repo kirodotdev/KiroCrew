@@ -561,6 +561,6 @@ const ElicitationCardInner = memo(function ElicitationCard({ message, slot }: { 
   )
 })
 
-export default memo(function OfflineAwareElicitationCard(props: { message: ChatMessage; slot: string | null }) {
+export default function OfflineAwareElicitationCard(props: { message: ChatMessage; slot: string | null }) {
   return <OfflineInert><ElicitationCardInner {...props} /></OfflineInert>
-})
+}

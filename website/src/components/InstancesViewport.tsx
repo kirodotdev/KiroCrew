@@ -98,6 +98,7 @@ import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_I
 import { isEmbeddedPane } from '../lib/embedded'
 import { PANE_ACTIVE_SLOT_TYPE, readPaneSlot, rememberPaneSlot } from '../lib/paneLastSlot'
 import ErrorNotice from './ErrorNotice'
+import { Btn } from './ui'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
 import { instancesPollInterval } from '../utils/instancesDisabled'
@@ -1877,16 +1878,17 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
             {' · '}{i18nT('components.instancesViewport.connection_error')}
             {panelError ? <span className="block truncate text-muted">{panelError}</span> : null}
           </span>
-          <button
+          <Btn
+            primary
             type="button"
             disabled={panelConnecting}
             // Reconnect the tunnel only. The panel's Retry also reloads the
             // pane, which would drop the page this card keeps readable.
             onClick={() => connectMutation.mutate({ id: activeId, rebuild: false })}
-            className="shrink-0 inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-accent-fg disabled:opacity-60"
+            className="shrink-0 px-2.5 py-1 text-xs"
           >
             <RefreshCw size={12} className={panelConnecting ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" /> {i18nT('components.instancesViewport.retry')}
-          </button>
+          </Btn>
         </div>
       )}
       {showLoading && !showNonLoopbackCard && !activeRelayMintError && activeId && (
