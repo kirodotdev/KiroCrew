@@ -1153,6 +1153,65 @@ def test_only_a_hello_s_pass_reads_the_start_window(tmp_path: Path) -> None:
     assert feed.gaps == {} and not feed._filling
 
 
+@pytest.mark.parametrize("reconnects", [False, True])
+def test_a_listing_that_times_out_is_asked_again_from_the_hello_s_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reconnects: bool
+) -> None:
+    from kiro_crew.testing.clock import ManualClock
+    from kirocrew_channel_slack import socket_feed
+
+    logs: list[str] = []
+    feed = _feed(tmp_path, log=lambda event, /, **kw: logs.append(event))
+    feed.seed_since_s = 60
+    _roots(feed, 1)  # the bot holds a mark for D1 and none for D2
+    clock = ManualClock(start=5000.0, monotonic_start=1000.0)
+    clock.install(monkeypatch, socket_feed)
+    listed: list[float] = []
+    asked: list[tuple[str, str, int]] = []
+
+    def rest(secs: float) -> None:
+        clock.sleep(secs)
+        if reconnects:
+            # Meanwhile D2 brought a live message and the socket came back once more:
+            # that hello pins D2 from the live message.
+            key, message = message_update(
+                {"type": "message", "channel": "D2", "ts": "5200.0", "text": "live"}, "UBOT"
+            ) or ("", {})
+            feed.take(key, message)
+            feed._on_raw('{"type": "hello"}')
+
+    def conversations(**kw: Any) -> dict[str, Any]:
+        listed.append(clock.time())
+        if len(listed) == 1:
+            raise TimeoutError("timed out")
+        return {"channels": [{"id": "D1", "is_im": True}, {"id": "D2", "is_im": True}]}
+
+    def history(channel: str, oldest: str, **kw: Any) -> dict[str, Any]:
+        asked.append((channel, oldest, len(listed)))  # the last number is the pass
+        return {"messages": []}
+
+    feed._clock, feed._sleep = clock.monotonic, rest
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        users_conversations=conversations,
+        conversations_history=history,
+        conversations_replies=lambda **kw: {"messages": []},
+    )
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    # The listing timed out, so the pass after the rest asked Slack again.
+    assert listed == [5000.0, 5300.0] and clock.sleeps == (300.0,)
+    assert logs == ["seed_failed", "backfill_pass", "backfill_pass"]
+    # The first pass still read D1 from its mark, and the second did not read it
+    # again for the window, only for a second hello. D2 is read from 60 s before
+    # the first hello: not before the pass that listed it 300 s later, and not
+    # from its live message.
+    again = [("D1", "100.0", 2)] if reconnects else []
+    assert asked == [("D1", "100.0", 1), *again, ("D2", "4940.000000", 2)]
+    assert feed.gaps == {} and not feed._filling
+    # Slack answered, so a later pass does not list again.
+    assert feed.backfill(pin=False, seed=False) and len(listed) == 2
+
+
 @pytest.mark.parametrize(("header", "wait"), [("7", 7.0), ("99999", 3600.0), (None, 30.0)])
 def test_the_next_backfill_waits_as_long_as_slack_asked(
     tmp_path: Path, header: str | None, wait: float
@@ -1370,6 +1429,63 @@ def test_a_timed_out_gap_moves_behind_the_other_conversations(tmp_path: Path) ->
     assert list(_feed(tmp_path).gaps) == [("D2", ""), ("D1", "")]
     assert feed.backfill(pin=False)
     assert asked == ["D1", "D2", "D1"] and feed.gaps == {}
+
+
+def test_a_history_read_that_always_times_out_does_not_hold_back_a_thread(
+    tmp_path: Path,
+) -> None:
+    feed = _feed(tmp_path)
+    feed.gaps = {("D1", ""): "100.0", ("D2", ""): "200.0", ("C1", "300.0"): "300.0"}
+    asked: list[str] = []
+    feed._clock = lambda: 1000.0
+    feed._sleep = lambda secs: None
+
+    def history(channel: str, **kw: Any) -> dict[str, Any]:
+        asked.append(channel)
+        if channel == "D1":
+            raise TimeoutError("timed out")
+        return {"messages": []}
+
+    def replies(ts: str, **kw: Any) -> dict[str, Any]:
+        asked.append(ts)
+        return {"messages": []}
+
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=history, conversations_replies=replies
+    )
+    with pytest.raises(TimeoutError):
+        feed.backfill(pin=False)
+    # D1 went behind the thread too, so the next pass reads the thread before it
+    # meets the same timeout.
+    assert list(feed.gaps) == [("D2", ""), ("C1", "300.0"), ("D1", "")]
+    with pytest.raises(TimeoutError):
+        feed.backfill(pin=False)
+    assert asked == ["D1", "D2", "300.0", "D1"]
+    assert feed.gaps == {("D1", ""): "100.0"} and _feed(tmp_path).gaps == feed.gaps
+
+
+def test_a_rate_limited_thread_read_does_not_hold_back_a_history_read(tmp_path: Path) -> None:
+    from slack_sdk.errors import SlackApiError
+
+    feed = _feed(tmp_path)
+    feed.gaps = {("C1", "300.0"): "300.0", ("D1", ""): "100.0"}
+    asked: list[str] = []
+    feed._clock = lambda: 1000.0
+    feed._sleep = lambda secs: None
+
+    def replies(ts: str, **kw: Any) -> dict[str, Any]:
+        asked.append(ts)
+        raise SlackApiError("limited", {"error": "ratelimited"})
+
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda channel, **kw: asked.append(channel) or {"messages": []},
+        conversations_replies=replies,
+    )
+    assert not feed.backfill(pin=False)
+    assert list(_feed(tmp_path).gaps) == [("D1", ""), ("C1", "300.0")]
+    assert not feed.backfill(pin=False)
+    assert asked == ["300.0", "D1", "300.0"]
+    assert feed.gaps == {("C1", "300.0"): "300.0"}
 
 
 def test_the_backfill_reads_with_a_client_that_does_not_retry_a_429(tmp_path: Path) -> None:
