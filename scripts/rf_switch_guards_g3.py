@@ -3,8 +3,9 @@
 Guard 3 runs main's copy of each test file the branch modified, switch off, and sorts
 the failing ids against ``GUARD3_KNOWN``. A green also needs the run to be complete
 (:func:`judge_completeness`): pytest finished, every collection error counts as a
-failing id, and each file ran a test unless ``GUARD3_ALL_SKIP`` lists it. Each run leaves
-its junit report and the main it compared with under ``build/rf-guard3/``.
+failing id, each file ran a test unless ``GUARD3_ALL_SKIP`` lists it, and no pytest
+argument was added after ``--``. Each run leaves its junit report and the main it
+compared with under ``build/rf-guard3/``.
 ``rf_switch_guards`` re-exports the names its callers use, so they keep using
 ``rf_switch_guards.<name>``.
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -223,13 +225,25 @@ UNFINISHED_EXIT = {
 
 
 def judge_completeness(
-    report: JunitReport | None, code: int, files: Sequence[str], all_skip: Mapping[str, str]
+    report: JunitReport | None,
+    code: int,
+    files: Sequence[str],
+    all_skip: Mapping[str, str],
+    extra: Sequence[str] = (),
 ) -> dict[str, list[str]]:
     """Whether the run proves anything about *files*: pytest finished (exit 0 or 1, a
-    junit report, and an exit 1 the report names a failing id for) and each file ran a
-    test. A file whose main copy may legitimately skip every test is a row of *all_skip*
-    (path -> reason); a row whose file ran a test is ``skip_runs``, to drop."""
+    junit report, and an exit 1 the report names a failing id for), each file ran a
+    test, and pytest got no *extra* argument. An extra argument can narrow the run
+    (``-k``, ``-m``, ``-x``, a node id) and the junit report holds no trace of what it
+    left out, so any is ``incomplete``. A file whose main copy may legitimately skip
+    every test is a row of *all_skip* (path -> reason); a row whose file ran a test is
+    ``skip_runs``, to drop."""
     out: dict[str, list[str]] = {"incomplete": [], "not_run": [], "skip_runs": []}
+    if extra:
+        out["incomplete"].append(
+            f"pytest arguments after --: {shlex.join(extra)}: a debugging run, it may have "
+            "run fewer tests"
+        )
     if code not in (0, 1):
         out["incomplete"].append(f"pytest exit {code}: {UNFINISHED_EXIT.get(code, 'unknown')}")
     if report is None:
@@ -255,11 +269,12 @@ def judge_run(
     known: Sequence[tuple[str, str, str, str]],
     must_be_zero: frozenset[str],
     all_skip: Mapping[str, str],
+    extra: Sequence[str] = (),
 ) -> dict[str, list[str]]:
     """The whole verdict of one Guard 3 run: :func:`judge_completeness`, then
     :func:`judge_main_tests` over the files that ran a test, so a reviewed id of a file
     that did not run is not read as passing now."""
-    verdict = judge_completeness(report, code, files, all_skip)
+    verdict = judge_completeness(report, code, files, all_skip, extra)
     failing = report.failing if report is not None else {}
     ran = {rel for rel in files if report is not None and report.ran.get(rel)}
     return {**judge_main_tests(failing, ran, known, must_be_zero), **verdict}

@@ -21,8 +21,9 @@ The guards, one data module (``test/runtime_fabric_guard_data.py``, the seam tab
     Main's version of the test files the branch modified runs against the working
     tree with the switch off; the failing ids are compared with ``GUARD3_KNOWN``, and
     a listed id that passes now is red too, until its row is dropped. A run that did
-    not finish, a collection error and a file that ran no test are red as well. It
-    prints the main it compared with and leaves ``build/rf-guard3/<time>-<main>/``.
+    not finish, a collection error, a file that ran no test and a run given pytest
+    arguments after ``--`` are red as well. It prints the main it compared with and
+    leaves ``build/rf-guard3/<time>-<main>/``.
 ``off-projection`` / ``pin`` (Guard 4, ``rf_switch_guards_g4.py``)
     Each seam's function folded off equals its pinned row in
     ``test/runtime_fabric_guard4_rows.tsv``; ``pin`` writes the rows.
@@ -821,7 +822,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "pytest_args",
         nargs="*",
-        help="main-tests: extra pytest arguments after --; pin-twins: the rows to re-pin",
+        help="main-tests: extra pytest arguments after -- (a debugging run, never green); "
+        "pin-twins: the rows to re-pin",
     )
     args = parser.parse_args(argv)
     data = load_data()
@@ -915,16 +917,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Guard 3 main-tests: no file to run")
         return 0
     out = _g3.artifact_dir(REPO, held)
-    report, code = run_main_tests(files, held, args.workers, args.pytest_args, out)
+    extra = list(args.pytest_args)
+    report, code = run_main_tests(files, held, args.workers, extra, out)
     verdict = judge_run(
-        report, code, files, data.GUARD3_KNOWN, data.MUST_BE_ZERO, data.GUARD3_ALL_SKIP
+        report, code, files, data.GUARD3_KNOWN, data.MUST_BE_ZERO, data.GUARD3_ALL_SKIP, extra
     )
     for key in _g3.VERDICT_LINES:
         for line in verdict[key]:
             print(f"{key}: {line}")
     red = main_tests_red(verdict)
     record = {"main": held, "main_why": held_why, "files": files, "pytest_exit": code}
-    _g3.write_artifact(out, REPO, {**record, "verdict": verdict, "red": red})
+    _g3.write_artifact(out, REPO, {**record, "pytest_args": extra, "verdict": verdict, "red": red})
     print(
         "Guard 3 main-tests: "
         + json.dumps({k: len(v) for k, v in verdict.items()})

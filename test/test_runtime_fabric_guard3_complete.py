@@ -213,8 +213,22 @@ def test_a_complete_run_is_green_and_leaves_its_main_and_junit(planted, capsys) 
         "pytest_exit": 0,
     }
     assert record["files"] == list(FILES) and record["red"] is False
+    assert record["pytest_args"] == []
     assert (evidence / "junit.xml").read_text(encoding="utf-8") == _all_pass()
     assert not [p for p in planted.repo.rglob("*__on_main.py")]
+
+
+def test_a_run_given_pytest_arguments_is_never_green(planted, capsys) -> None:
+    """An argument after ``--`` can narrow the run (``-k``, ``-m``, ``-x``, a node id) and
+    junit holds no trace of what it left out, so the run proves nothing."""
+    code, out = planted.cli(_all_pass(), 0, capsys, "--", "-k", "not test_b and not x")
+    assert "incomplete: pytest arguments after --: -k 'not test_b and not x'" in out
+    assert code == 1
+    (argv,) = planted.argv
+    assert argv[-2:] == ["-k", "not test_b and not x"]
+    (evidence,) = (planted.repo / "build" / "rf-guard3").iterdir()
+    record = json.loads((evidence / "run.json").read_text(encoding="utf-8"))
+    assert record["pytest_args"] == ["-k", "not test_b and not x"] and record["red"] is True
 
 
 def test_zero_workers_runs_pytest_without_xdist(planted, capsys) -> None:
