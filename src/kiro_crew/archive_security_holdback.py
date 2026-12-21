@@ -45,8 +45,10 @@ SHRINKS = "shrinks"
 #: for): an archive may not empty it.
 HOLDS_OFF = "holds_off"
 #: A list of who or what is admitted (a channel's allowed senders, rooms or channels):
-#: an archive may remove entries, never add one, and never empty a list this install
-#: fills, since on some channels an empty list admits everyone.
+#: any change to its members keeps this install's. Growing it admits someone, and so
+#: can shrinking it: a lone allowed sender is the channel's owner when none is named
+#: (``messaging.commands.is_channel_owner``), and on some channels an empty list admits
+#: everyone. The readers treat it as a set, so a reordering alone is no change.
 ADMITS = "admits"
 #: A key whose every change can loosen (a channel's credential). Judged on the raw
 #: documents: the loader may fill a credential from the environment on both sides.
@@ -451,14 +453,15 @@ def _looser(key: str, incoming: Any, current: Any) -> bool:
     if kind == HOLDS_OFF:
         return bool(current) and not bool(incoming)
     if kind == ADMITS:
-        theirs_set = (
-            {_canon(v) for v in incoming}
-            if isinstance(incoming, (list, set, frozenset, tuple))
-            else set()
-        )
-        ours_list = list(current) if isinstance(current, (list, set, frozenset, tuple)) else []
-        ours_set = {_canon(v) for v in ours_list}
-        return bool(theirs_set - ours_set) or (not theirs_set and bool(ours_set))
+
+        def members(value: Any) -> set[str]:
+            return (
+                {_canon(v) for v in value}
+                if isinstance(value, (list, set, frozenset, tuple))
+                else set()
+            )
+
+        return members(incoming) != members(current)
     if kind == FIXED:
         # Unequal already (checked above): any addition or change is held.
         return True

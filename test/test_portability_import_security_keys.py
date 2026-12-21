@@ -154,7 +154,7 @@ NAMED = list(holdback.HELD_KEYS)
 
 #: Held keys whose every change is held (a channel credential), tighter-looking or not.
 HELD_ON_ANY_CHANGE = frozenset(
-    k for k in CASES if holdback._KINDS.get(k) in (holdback.ANY, holdback.FIXED)
+    k for k in CASES if holdback._KINDS.get(k) in (holdback.ANY, holdback.FIXED, holdback.ADMITS)
 )
 
 #: Held only against a value this install has; a new host has none, and the loose case
@@ -339,6 +339,45 @@ def test_an_archive_that_keeps_this_installs_subagent_approvals_applies(tmp_path
 
     assert json.loads((mc / "config.json").read_text())["hooks"] == archive["hooks"]
     assert "security_settings_kept" not in summary
+
+
+ADMISSION_KEYS = [k for k in CASES if holdback._KINDS.get(k) == holdback.ADMITS]
+
+
+def _another(entry: object) -> object:
+    """A third member shaped like *entry*, which the loader keeps."""
+    if isinstance(entry, dict):
+        return {k: f"{v}3" if isinstance(v, str) else v for k, v in entry.items()}
+    if isinstance(entry, int):
+        return entry - 3 if entry < 0 else entry + 3
+    return f"{entry}3" if not str(entry).isdigit() else str(int(entry) + 3)
+
+
+@pytest.mark.parametrize(
+    "change,held",
+    [
+        pytest.param(lambda two: two + [_another(two[0])], True, id="grow"),
+        pytest.param(lambda two: two[:1], True, id="shrink-to-one"),
+        pytest.param(lambda two: [], True, id="shrink-to-empty"),
+        pytest.param(lambda two: list(reversed(two)), False, id="reorder-only"),
+    ],
+)
+@pytest.mark.parametrize("key", ADMISSION_KEYS)
+def test_any_admission_list_change_keeps_this_installs(tmp_path, key, change, held):
+    """Growing admits someone; shrinking can too (a lone sender is the owner, an empty
+    list admits everyone on some channels). Only a reordering of the same members,
+    which every reader treats as a set, imports as it is."""
+    two = CASES[key][1]
+    theirs = change(copy.deepcopy(two))
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps(_doc({key: two})))
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": _doc({key: theirs})}), "replace")
+
+    installed = json.loads((mc / "config.json").read_text())
+    assert _value(installed, key) == (two if held else theirs), key
+    assert (key in summary.get("security_settings_kept", [])) is held, key
 
 
 def test_the_channels_place_is_the_settings_tabs_own_label():

@@ -2059,8 +2059,10 @@ channels tab by its own label (`settings.tabs.channels.label`) for chat channels
 those files. A skipped `mcp.json` sets `mcp_server_list_skipped`, which the dashboard
 shows as its own warning line (`import_mcp_server_list_skipped`). Who each channel
 admits is held too (`_CHANNEL_ADMISSION`): every sender, room and channel allow-list as
-`ADMITS` (an archive may remove entries, never add one or empty a list this install
-fills, since some channels admit everyone on an empty list), the switches that open a
+`ADMITS` (any change to its members keeps this install's list: growing it admits
+someone, and so can shrinking it, since a lone allowed sender is the owner when none is
+named and some channels admit everyone on an empty list; a reordering alone imports as
+it is, since every reader treats it as a set), the switches that open a
 channel wider as `FLAG`, the owner it always admits and WhatsApp's group rules as
 `FIXED`, and `dm_policy` ranked `disabled` < `allowlist` < `open`. So are the refusals
 (`hooks.auto_deny_tools`, `hooks.denied_commands.*`, which may only be added to) and the
