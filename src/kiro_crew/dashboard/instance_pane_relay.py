@@ -25,11 +25,11 @@ import asyncio
 import hashlib
 import logging
 import secrets
-import time
 from dataclasses import dataclass, field
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.handlers_instances_gate import (
     _audit,
@@ -114,7 +114,7 @@ class PaneCapabilityStore:
     def is_live_digest(self, digest: str, *, now: float | None = None) -> bool:
         """Whether the pane capability with this hash is still live. A doc
         capability holds its pane capability only by hash, and dies with it."""
-        now = time.monotonic() if now is None else now
+        now = platform_compat.deadline_now() if now is None else now
         entry = self._by_hash.get(digest)
         return entry is not None and entry.is_live(now)
 
@@ -137,7 +137,7 @@ class PaneCapabilityStore:
         """Mint a capability for one pane and return its secret. The secret is
         the only time the plaintext exists outside the caller; the store keeps
         only its hash."""
-        now = time.monotonic() if now is None else now
+        now = platform_compat.deadline_now() if now is None else now
         self._prune(now)
         while len(self._by_hash) >= CAPABILITY_MAX_LIVE:
             # Insertion order is mint order, so the first key is the oldest.
@@ -175,7 +175,7 @@ class PaneCapabilityStore:
         ``mint`` starts a new hour, so re-minting each tick would hold authority
         forever). The binding (instance, forward generation, port, peer) is
         untouched, so the capability is no broader after renewal than before."""
-        now = time.monotonic() if now is None else now
+        now = platform_compat.deadline_now() if now is None else now
         digest = _hash_capability(capability)
         entry = self._by_hash.get(digest)
         if entry is None or not entry.is_live(now):
@@ -192,7 +192,7 @@ class PaneCapabilityStore:
         gets, so a caller cannot tell the two apart by the reply. (The 256-bit
         random secret, not a constant-time path, is what makes the capability
         unguessable; this does not claim timing indistinguishability.)"""
-        now = time.monotonic() if now is None else now
+        now = platform_compat.deadline_now() if now is None else now
         digest = _hash_capability(capability)
         entry = self._by_hash.get(digest)
         if entry is None:

@@ -33,10 +33,10 @@ import logging
 import os
 import secrets
 import threading
-import time
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.config.sections import EXTERNAL_TERMINAL_APPS
 from kiro_crew.dashboard.handlers import terminal
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
@@ -62,7 +62,7 @@ GRANT_TTL_SECS = 30.0
 #: Outstanding grants kept at most; the oldest is dropped past this.
 _MAX_GRANTS = 16
 
-# grant -> (app id, resolved directory, monotonic expiry). Guarded by a thread
+# grant -> (app id, resolved directory, deadline-clock expiry). Guarded by a thread
 # lock because the directory check runs off the event loop.
 _grants: dict[str, tuple[str, str, float]] = {}
 _grants_lock = threading.Lock()
@@ -95,7 +95,7 @@ def resolve_directory(cwd: object) -> str | None:
 
 def _mint_grant(app: str, cwd: str) -> str:
     grant = secrets.token_urlsafe(32)
-    now = time.monotonic()
+    now = platform_compat.deadline_now()
     with _grants_lock:
         for key in [k for k, (_a, _c, exp) in _grants.items() if exp <= now]:
             del _grants[key]
@@ -111,7 +111,7 @@ def _take_grant(grant: str) -> tuple[str, str] | None:
     if entry is None:
         return None
     app, cwd, expiry = entry
-    if expiry <= time.monotonic():
+    if expiry <= platform_compat.deadline_now():
         return None
     return app, cwd
 
