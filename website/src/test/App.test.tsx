@@ -333,7 +333,9 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
-      expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+      // The write goes out before React commits the chapter's close, so the
+      // removal is waited for on its own; one read here can see the old DOM.
+      await waitFor(() => expect(screen.queryByText('Pick your look')).not.toBeInTheDocument())
     })
 
     it('"Skip all" in Import setup ends first run there', async () => {
@@ -348,6 +350,10 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
+      // Same race as the Customize "Skip all": the chapter closes after the
+      // write, so the checks below read the DOM only once it has.
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument())
       expect(screen.queryByRole('dialog', { name: 'Privacy' })).not.toBeInTheDocument()
       expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
     })
@@ -364,6 +370,8 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument())
       expect(screen.queryByRole('dialog', { name: 'Privacy' })).not.toBeInTheDocument()
       expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
     })
