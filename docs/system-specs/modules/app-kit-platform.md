@@ -8946,7 +8946,9 @@ and posts nothing, so `mcp_tools/app_tools.py` is in `REFLEXIVE_TOOL_MODULES`. A
 tool's post carries the lenient key, as every core post does.
 
 A name any other `kirocrew-core` domain declares is never an app's: the domain drops it,
-so a core tool keeps its name, its schema and its handler.
+so a core tool keeps its name, its schema and its handler. That holds in every session,
+also for the names only some sessions list: `sessions_overview`, `sessions_find` and
+`open_in_app` (the desktop agent's chat alone) are never an app's.
 
 **The call.** `app_agent_tool` posts `{"tool", "arguments"}` to `POST /api/app-tools/call`,
 one fixed core route in `_STRICT_INTERNAL_API_PATHS`, and waits the tool's

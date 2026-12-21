@@ -266,6 +266,17 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "ADDRESSED_MAX_BODY_BYTES",
         _BOUNDED_SIZED_TO_BODY,
     ),
+    # The desktop agent's open_in_app: one target of at most 256 characters, so the
+    # route caps the body at 4 KiB.
+    "handlers/desktop_agent_sessions_routes.py::api_desktop_agent_open_in_app": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The panel's answer to an open: an id and one flag, so the same 4 KiB cap.
+    "handlers/desktop_agent_sessions_routes.py::api_desktop_agent_opened": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # An app page's media button: a session key, an action and one number, so the
     # route caps the body at 1 KiB, well under the shared default.
     "handlers/browser_media.py::api_browser_media": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),

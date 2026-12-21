@@ -1477,4 +1477,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "window so a key is seen whole; a key the read cut is withheld, and a "
         "redaction that fails shows nothing.",
     ),
+    (
+        "The desktop agent's session reads",
+        "dashboard/desktop_agent_sessions.py",
+        "The person's session titles, cached summaries, folders and tags, and the "
+        "session search snippets, served by the `/api/desktop-agent-sessions` routes "
+        "to the desktop agent's own chat. Session text a model reads, so it can carry "
+        "a credential a tool printed: every string passes the credential and "
+        "exfiltration-URL redactors (`search_shown_text.installed_text`) "
+        "before it is put on one line, and again before it is cut.",
+    ),
 )
