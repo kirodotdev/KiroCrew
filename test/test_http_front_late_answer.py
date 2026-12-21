@@ -1,0 +1,193 @@
+"""An answer that comes after its call stopped waiting reaches no MCP session.
+
+Every request the front sends goes out through ``_VirtualSession.request``, so a
+server answer (an ``id`` and no ``method``) that finds no waiter is late: its call
+was cancelled by its client (``notifications/cancelled``), cancelled by its
+session's close on a per-chat copy that runs on for another grant
+(``PerChatSession._cancel_outstanding``), or its caller hung up. A server that
+answers anyway, or whose answer was already on its way, is ignored, as MCP has the
+canceller do: a GET stream carries no response, and on a per-chat copy the answer,
+under the copy's own id, would otherwise be broadcast to every session of the chat.
+
+Each case runs the session's real reader (``_pump``) and, for a per-chat copy, the
+copy's real relay, then feeds the late answer followed by a notification: the
+notification is the first frame any session gets.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from typing import Any, Iterator
+
+import pytest
+
+from kiro_crew.mcp_gateway import http_front, http_per_chat
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import await_until, finished
+
+_KEY = "copy-late-answer"
+_NOTE = {"jsonrpc": "2.0", "method": "notifications/message", "params": {"data": "after"}}
+
+
+class _Wire:
+    """What the session writes to its daemon end; ``wrote`` is set on each frame."""
+
+    def __init__(self) -> None:
+        self.frames: list[dict[str, Any]] = []
+        self.wrote = asyncio.Event()
+
+    async def write(self, frame: dict[str, Any]) -> None:
+        self.frames.append(frame)
+        self.wrote.set()
+
+    def calls(self) -> list[dict[str, Any]]:
+        return [f for f in self.frames if f.get("method") == "tools/call"]
+
+    def cancels(self) -> list[dict[str, Any]]:
+        return [f for f in self.frames if f.get("method") == "notifications/cancelled"]
+
+
+def _virtual() -> tuple[http_front._VirtualSession, asyncio.StreamReader, _Wire]:
+    """A session whose daemon end is a stream this test feeds, read by its real ``_pump``."""
+    grant = SimpleNamespace(
+        caller=None, pid=UNALLOCATABLE_PID, stub_session_token="t", pid_start_id=None, sessions={}
+    )
+    session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
+    wire = _Wire()
+    session._write = wire.write  # type: ignore[method-assign]
+    reader = asyncio.StreamReader()
+    session.tasks.append(asyncio.ensure_future(session._pump(reader)))
+    return session, reader, wire
+
+
+def _feed(reader: asyncio.StreamReader, *frames: dict[str, Any]) -> None:
+    reader.feed_data(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
+
+
+def _late(req_id: Any) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "result": {"content": [{"type": "text", "text": "done"}]},
+    }
+
+
+def _call(req_id: Any) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "wait"}}
+
+
+async def _sent_call(wire: _Wire) -> dict[str, Any]:
+    while not wire.calls():
+        wire.wrote.clear()
+        await await_until(wire.wrote, what="the call written to the daemon")
+    return wire.calls()[-1]
+
+
+@pytest.fixture(autouse=True)
+def _no_copies_left() -> Iterator[None]:
+    yield
+    for copy in list(http_per_chat._COPIES.values()):
+        copy.close()
+    http_per_chat._HOLDERS.pop(_KEY, None)
+
+
+# -- a shared or private session: its own GET stream -------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped_by", ["client cancel", "caller hung up"])
+async def test_a_late_answer_never_reaches_the_sessions_own_stream(stopped_by: str) -> None:
+    session, reader, wire = _virtual()
+    call = asyncio.ensure_future(session.request(_call(7)))
+    await _sent_call(wire)
+    if stopped_by == "client cancel":
+        params = {"requestId": 7, "reason": "client"}
+        await session.send(
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}
+        )
+        assert (await await_until(call, what="the cancelled call"))["error"]["message"] == (
+            "request cancelled"
+        )
+    else:
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    assert session.waiters == {}
+
+    _feed(reader, _late(7), _NOTE)
+
+    assert await finished(session.events.get(), "the session's next event") == _NOTE
+    assert session.events.empty() and not session.closed
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_an_answer_a_call_awaits_still_reaches_that_call() -> None:
+    session, reader, wire = _virtual()
+    call = asyncio.ensure_future(session.request(_call(7)))
+    await _sent_call(wire)
+
+    _feed(reader, _late(7), _NOTE)
+
+    assert await await_until(call, what="the call's answer") == _late(7)
+    assert await finished(session.events.get(), "the session's next event") == _NOTE
+    session.close()
+
+
+# -- a per-chat copy: every session of the chat ------------------------------
+def _running_copy(virtual: http_front._VirtualSession) -> http_per_chat.PerChatCopy:
+    """A chat's copy two grants hold, running on *virtual* with its real relay."""
+    for digest in ("grant-x", "grant-y"):
+        http_per_chat.hold(_KEY, digest)
+    copy = http_per_chat.copy_for(_KEY, "browser", "rk", lambda: (virtual, None))
+    copy.virtual = virtual
+    copy._pump = asyncio.ensure_future(copy._relay(virtual))
+    return copy
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped_by", ["grant revoked", "client cancel", "caller hung up"])
+async def test_a_late_answer_on_a_per_chat_copy_reaches_no_session_of_the_chat(
+    stopped_by: str,
+) -> None:
+    virtual, reader, wire = _virtual()
+    copy = _running_copy(virtual)
+    x = http_per_chat.PerChatSession(copy, lambda sid: None)
+    y = http_per_chat.PerChatSession(copy, lambda sid: None)
+    call = asyncio.ensure_future(x.request(_call(7)))
+    inner = (await _sent_call(wire))["id"]
+    assert inner != 7  # the copy's own id, which no session of the chat ever sent
+
+    if stopped_by == "grant revoked":
+        # What ``http_front._drop`` does: the grant's sessions close, then the copy
+        # is released, and grant-y still holds it.
+        x.close()
+        http_per_chat.release(_KEY, "grant-x")
+        reply = await await_until(call, what="the revoked session's call")
+        assert reply["error"]["message"] == "request cancelled"
+        assert [c["params"]["requestId"] for c in wire.cancels()] == [inner]
+        listeners = [y]
+    elif stopped_by == "client cancel":
+        params = {"requestId": 7, "reason": "client"}
+        await x.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params})
+        reply = await await_until(call, what="the cancelled call")
+        assert reply == {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "error": {"code": -32603, "message": "request cancelled"},
+        }
+        listeners = [x, y]
+    else:
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        listeners = [x, y]
+    assert virtual.waiters == {} and copy.running
+
+    _feed(reader, _late(inner), _NOTE)
+
+    for session in listeners:
+        assert await finished(session.events.get(), "the session's next event") == _NOTE
+        assert session.events.empty()
+    assert not copy.orphaned and not x.outstanding
+    virtual.close()

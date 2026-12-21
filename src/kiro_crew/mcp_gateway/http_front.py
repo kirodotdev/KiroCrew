@@ -892,7 +892,18 @@ class _VirtualSession:
                     waiter = self.waiters.pop(_id_key(msg.get("id")), None)
                     if waiter is not None and not waiter.done():
                         waiter.set_result(msg)
-                        continue
+                    else:
+                        # Every request goes out through :meth:`request`, so an answer
+                        # no call waits for is a late one: its call was cancelled
+                        # (:meth:`send`) or its caller hung up. MCP has the canceller
+                        # ignore it, and a GET stream carries no response, so neither
+                        # this session's stream nor a per-chat copy's sessions get it.
+                        logger.debug(
+                            "http_front: %r answered %r, which no call awaits; dropped",
+                            self.server,
+                            msg.get("id"),
+                        )
+                    continue
                 if self.events.full():
                     await self._refuse_evicted(self.events.get_nowait())
                 self.events.put_nowait(msg)
