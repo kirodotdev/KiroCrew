@@ -471,9 +471,9 @@ through a card you press. The one exception is yours to turn on: list `goal`
 check-ins (the Heartbeat, or a daily, weekly or monthly check-in) that nobody
 steered into, you included, that change is applied at once, written to the
 security log first, and shown in its chat with an Undo. Every other turn still
-puts it on a card, and so does a milestone change that would end or thin an
-Undo of a removal you still have open: that one waits on a card for you to
-press. The list is empty by default, any other entry is left out
+puts it on a card, and so does a goal or milestone change that would end or
+thin an Undo of a removal you still have open: that one waits on a card for
+you to press. The list is empty by default, any other entry is left out
 with a warning, the Bot cannot change it, and an organisation policy can turn
 it off (`capabilities.bot_self_apply`). That policy row is on by default, but
 off in the LTS baseline: there the list alone does nothing, and every change
