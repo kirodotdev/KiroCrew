@@ -541,7 +541,7 @@
       "label": "Hard context threshold % (Teams)",
       "tab": "channels",
       "route": "/settings/channels/teams?highlight=key%3Ateams.hard_threshold_pct",
-      "hint": "Compact automatically at this percentage, even without a reply, so the context window never overflows.",
+      "hint": "Compact automatically at this percentage, even without a reply. This keeps the context window from overflowing.",
       "configKey": "teams.hard_threshold_pct",
       "guidable": true
     },
@@ -1100,7 +1100,7 @@
       "label": "Include Subfolder Contents in Folder Counts",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.include-subfolder-contents-in-folder-counts",
-      "hint": "A folder's count adds up everything inside its subfolders too, so a collapsed folder shows how much it holds",
+      "hint": "A folder's count includes everything in its subfolders. A collapsed folder shows how much it holds.",
       "guidable": true
     },
     {
@@ -1142,7 +1142,7 @@
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.link-previews",
       "description": "Each linked site sees a request from your IP address.",
-      "hint": "Show a favicon and page title instead of the raw URL. This machine then fetches every link the model outputs, so each linked site sees a request from your IP address.",
+      "hint": "Show a favicon and page title instead of the raw URL. This machine then fetches every link the model outputs, and each linked site sees a request from your IP address.",
       "guidable": true
     },
     {
@@ -1246,7 +1246,7 @@
       "label": "Pin forks of pinned sessions",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.pin-forks-of-pinned-sessions",
-      "hint": "A fork of a pinned session is pinned too, so it stays beside the original.",
+      "hint": "A fork of a pinned session is pinned too and stays beside the original.",
       "guidable": true
     },
     {
@@ -1295,7 +1295,7 @@
       "label": "Prevent sleep while running",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Adashboard.prevent_sleep",
-      "hint": "Keep your computer awake while a task is running. On some Windows laptops (Modern Standby), locking the screen can still let it sleep, so keep the screen on for long tasks.",
+      "hint": "Keep your computer awake while a task is running. On some Windows laptops (Modern Standby), locking the screen can still let it sleep. Keep the screen on for long tasks.",
       "configKey": "dashboard.prevent_sleep",
       "guidable": true
     },

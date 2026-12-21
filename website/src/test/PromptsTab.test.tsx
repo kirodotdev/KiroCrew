@@ -658,7 +658,7 @@ describe('PromptsTab feedback', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'This project' }))
     fireEvent.click(screen.getByText('Create'))
 
-    expect(await screen.findByText(/nowhere to save/)).toBeInTheDocument()
+    expect(await screen.findByText(/needs an open project/)).toBeInTheDocument()
     expect(screen.queryByText(/local scope/)).not.toBeInTheDocument()
   })
 

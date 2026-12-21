@@ -233,7 +233,7 @@ try {
     await note.waitFor({ state: 'visible', timeout: 15000 })
     // The fact leads; the file is its own, smaller line under it.
     const lead = ((await note.locator(':scope > span').first().textContent()) || '').trim()
-    if (lead !== 'Set by a local config file, so it can’t be changed here. New sessions use atlas.') throw new Error(`${theme} overridden: lead text was ${JSON.stringify(lead)}`)
+    if (lead !== 'A local config file sets this. New sessions use atlas.') throw new Error(`${theme} overridden: lead text was ${JSON.stringify(lead)}`)
     const fileLine = ((await note.getByTestId('default-template-overridden-file').textContent()) || '').trim()
     if (fileLine !== `File: ${OVERRIDE_PATH}`) throw new Error(`${theme} overridden: file line was ${JSON.stringify(fileLine)}`)
     const triggerO = barO.getByRole('combobox', { name: BAR_LABEL })

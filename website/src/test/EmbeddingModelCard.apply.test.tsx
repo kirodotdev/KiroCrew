@@ -142,7 +142,7 @@ describe('EmbeddingModelCard Apply label follows the path it will submit', () =>
     fireEvent.click(applyButton())
     dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('Change the embedding model?')
-    expect(dialog).toHaveTextContent('Stored memory vectors were produced by the current model, so they cannot be compared with the new one. They will be cleared and rebuilt.')
+    expect(dialog).toHaveTextContent('Stored memory vectors from the current model cannot be compared with the new model\'s. They will be cleared and rebuilt.')
     expect(dialog).not.toHaveTextContent('This reloads the configured model')
     expect(within(dialog).getByRole('button', { name: 'Change model' })).toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'Rebuild memory vectors' })).not.toBeInTheDocument()

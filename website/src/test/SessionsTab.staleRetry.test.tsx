@@ -96,7 +96,7 @@ describe('SessionsTab could-not-read panel', () => {
     const qc = mountWithNoRows()
     const panel = await screen.findByTestId('sessions-error')
     // The failure reads through ErrorNotice, the one error surface.
-    expect(within(panel).getByRole('alert').textContent).toContain('we can’t tell what is running')
+    expect(within(panel).getByRole('alert').textContent).toContain('What is running is unknown')
     const button = within(panel).getByRole('button', { name: 'Retry' })
     button.focus()
 

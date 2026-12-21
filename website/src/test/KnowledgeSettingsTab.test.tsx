@@ -475,7 +475,7 @@ describe('KnowledgeSettingsTab', () => {
       wrap()
       const trigger = await screen.findByRole('combobox', { name: 'Extraction effort' })
       await waitFor(() => expect(trigger).toHaveAttribute('data-disabled'))
-      expect(screen.getAllByText(/Applies only on reasoning-capable models/)).not.toHaveLength(0)
+      expect(screen.getAllByText(/Applies only to reasoning models/)).not.toHaveLength(0)
       expect(patchConfigMock).not.toHaveBeenCalled()
     })
   })

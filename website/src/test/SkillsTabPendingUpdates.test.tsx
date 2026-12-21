@@ -284,7 +284,7 @@ describe('SkillsTab pending updates', () => {
     renderWithQuery()
     fireEvent.click(await screen.findByText('Review'))
     expect(
-      await screen.findByText(/would undo those newer changes/),
+      await screen.findByText(/would undo the newer changes/),
     ).toBeTruthy()
     // The backend refuses a stale approval, so the button must not invite it.
     expect(screen.getByText('Approve').closest('button')!.disabled).toBe(true)
@@ -303,7 +303,7 @@ describe('SkillsTab pending updates', () => {
     renderWithQuery()
     fireEvent.click(await screen.findByText('Review'))
     expect(
-      await screen.findByText(/no longer exists, so there is nothing/),
+      await screen.findByText(/no longer exists\. Dismiss this candidate/),
     ).toBeTruthy()
     expect(screen.queryByTestId('diff')).toBeNull()
     // Approving an orphaned update would 409 — the button must stay disabled.

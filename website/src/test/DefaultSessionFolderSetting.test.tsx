@@ -95,7 +95,7 @@ describe('DefaultSessionFolderSetting', () => {
       return calls === 1 ? Promise.reject(new Error('down')) : Promise.resolve(original)
     }
     renderSetting()
-    expect(await screen.findByText('Your sidebar folders could not be loaded, so they are not listed here.')).toBeTruthy()
+    expect(await screen.findByText('Your sidebar folders could not be loaded. Press Retry to load them again.')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     const el = await select()
     await waitFor(() => expect(optionTexts(el)).toContain('Work › Inbox'))

@@ -116,7 +116,7 @@ describe('Feishu', () => {
   it('no install channel: only the unsupported notice, no startup failure', async () => {
     get.feishu.mockResolvedValue({ ...FEISHU, sdk_installed: false, sdk_install_supported: false, sdk_install_command: '' })
     renderWithProviders(<FeishuPanel />)
-    await screen.findByText(/cannot install extra packages/i)
+    await screen.findByText(/can't install extra packages/i)
     expect(text()).not.toMatch(/failed to start/)
     expect(text()).not.toContain("pip install 'lark-oapi")
   })

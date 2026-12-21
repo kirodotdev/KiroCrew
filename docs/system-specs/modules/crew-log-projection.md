@@ -1824,8 +1824,8 @@ creating to the ancestor would name a session that did not do it. A created row 
 could NOT be nested (nothing open above it, a cycle)
 says who opened it as VISIBLE text under its name, and the text names the
 creator by its display name, never by a raw slot id. A creator that still has a
-live row reads "Created by {name} (not running, so shown top-level)"; the
-parenthetical names the one reason a created row is top-level that real creation
+live row reads "Created by {name}, shown at the top level while it is not running"; the
+trailing clause names the one reason a created row is top-level that real creation
 order can produce (a cycle is the other, and cannot arise from ``session_create``,
 which never lets a child create its own ancestor). A creator that has closed is
 named by its LAST-KNOWN title when the payload carries one: "Created by {title}

@@ -83,7 +83,7 @@ describe('Feature previews section, refused toggles', () => {
     renderSection()
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
     await act(async () => { screen.getAllByRole('switch', { name: /webhooks/i })[0].click() })
-    await waitFor(() => expect(notice()).toMatch(/couldn’t save “webhooks”, so it was switched back/i))
+    await waitFor(() => expect(notice()).toMatch(/couldn’t save “webhooks”\. press its switch again to retry/i))
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalledTimes(2))
   })
 })
