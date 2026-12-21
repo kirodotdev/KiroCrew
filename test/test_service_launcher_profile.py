@@ -763,6 +763,7 @@ class TestLauncherStatusTellsTheTruth:
 
         self._restricted(monkeypatch, aa)
         monkeypatch.setattr(aa, "installed_attachment", lambda: None)
+        monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
 
         ok, detail = aa.launcher_status("/home/u/Apps/kirocrew.AppImage")
 

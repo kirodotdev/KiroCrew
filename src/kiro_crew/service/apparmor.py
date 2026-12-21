@@ -80,7 +80,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import shlex
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -215,25 +214,13 @@ class BlockedReason(str):
     """A ``should_install`` reason for a host that needs the profile but cannot get it."""
 
 
-def parser_remedy(rerun: str | None = None) -> str:
+def parser_remedy() -> str:
     """The fix for an unusable parser.
 
-    An install caller passes no *rerun*: it cannot know how the operator started the
-    command (bundled CLI path, port override), so it says to repeat that command.
-    Status names the command to run.
+    It cannot name the command: the operator may have started it by the bundled CLI
+    path or with a port override, so it says to repeat that command.
     """
-    again = "run the same command again"
-    if rerun:
-        again = f"re-run `{rerun}` with the same options as before"
-    return f"Install apparmor-utils (apparmor_parser 4.x or newer), then {again}."
-
-_LAUNCHER_RERUN = "kirocrew sandbox install-profile"
-
-
-def _launcher_rerun(exec_path: str | None) -> str:
-    """The launcher command, keeping an explicit ``--path`` so the re-run has its target."""
-    return f"{_LAUNCHER_RERUN} --path {shlex.quote(exec_path)}" if exec_path else _LAUNCHER_RERUN
-
+    return "Install apparmor-utils (apparmor_parser 4.x or newer), then run the same command again."
 
 def skipped_outcome(reason: str) -> ProfileOutcome:
     """The outcome for ``should_install`` saying no: not needed, or needed but blocked."""
@@ -1340,7 +1327,6 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
     attached = installed_attachment()
     target = exec_path or default_exec_path()
     _needed, blocked = should_install()
-    rerun = _launcher_rerun(exec_path)
     if attached is None:
         if not target:
             # The service profile needs the same parser, so name it first.
@@ -1359,12 +1345,12 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
         if isinstance(blocked, BlockedReason):
             return (
                 False,
-                f"no launcher profile can be installed: {blocked}. {parser_remedy(rerun)}",
+                f"no launcher profile can be installed: {blocked}. {parser_remedy()}",
             )
         return (
             False,
             f"no launcher profile is installed, so {target} runs unconfined and the "
-            f"agent sandbox cannot be built. Run `{rerun}`.",
+            "agent sandbox cannot be built. Run `kirocrew sandbox install-profile`.",
         )
     if not target:
         return (True, f"launcher profile is installed and attached to {attached}")
@@ -1377,13 +1363,13 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
                 f"the installed launcher profile attaches to {attached}, but this app is "
                 f"running from {current}, so the profile does not apply"
                 + (f" ({problem})" if problem else "")
-                + f", and a new one cannot be installed: {blocked}. {parser_remedy(rerun)}",
+                + f", and a new one cannot be installed: {blocked}. {parser_remedy()}",
             )
         return (
             False,
             f"the installed launcher profile attaches to {attached}, but this app "
             f"is running from {current}, so the profile does not apply"
             + (f" ({problem})" if problem else "")
-            + f". Re-run `{rerun}` to re-point it.",
+            + ". Re-run `kirocrew sandbox install-profile` to re-point it.",
         )
     return (True, f"launcher profile is installed and attached to {current}")

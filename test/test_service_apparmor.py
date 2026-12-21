@@ -104,7 +104,7 @@ class TestAppArmorGate:
         status_ok, status = aa.launcher_status("/opt/kiro/App.AppImage")
         assert status_ok is False
         assert "apparmor-utils" in status
-        assert "Run `kirocrew sandbox install-profile" not in status
+        assert "Run `kirocrew sandbox install-profile`" not in status
         # No target (a CLI user): the prerequisite is named before the service advice.
         monkeypatch.delenv("APPIMAGE", raising=False)
         _, bare = aa.launcher_status(None)
@@ -114,7 +114,7 @@ class TestAppArmorGate:
         stale_ok, stale = aa.launcher_status("/opt/kiro/App.AppImage")
         assert stale_ok is False
         assert "apparmor-utils" in stale
-        assert "same options as before" in stale
+        assert "run the same command again" in stale
 
     def test_install_remedy_says_to_repeat_the_command(self, monkeypatch):
         """An install cannot know how it was started, so it never names a bare command."""
