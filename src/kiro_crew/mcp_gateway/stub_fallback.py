@@ -438,7 +438,11 @@ def _fallback_filtered_child(
 
 
 def _fallback_target_is_own_control_plane(
-    args: argparse.Namespace, target_args: list[str], exec_env: Mapping[str, str]
+    args: argparse.Namespace,
+    target_args: list[str],
+    exec_env: Mapping[str, str],
+    *,
+    spec_gate: bool = True,
 ) -> bool:
     """Whether the process this fallback is about to exec is Kiro Crew's own control plane.
 
@@ -499,6 +503,7 @@ def _fallback_target_is_own_control_plane(
                 env=verdict_env,
                 work_dir=os.getcwd(),
                 denial=denial,
+                spec_gate=spec_gate,
             )
         )
     except Exception:

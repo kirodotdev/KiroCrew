@@ -2621,4 +2621,7 @@ deny rule is in force; the other five withhold a narrowed server whole, the stub
 included. A spec-described entry for one of these servers, an unbound or foreign
 stub, and every other identity-bound server (`kirocrew-mate` included) stay
 withheld. So an opencode user gets Computer Use and the guide by listing them in
-`mcp_gateway.stub_servers`, as long as the agent spec's `tools` grants them.
+`mcp_gateway.stub_servers`, as long as the agent spec's `tools` grants them. An
+opencode session is confined, so each admitted stub keeps the gateway path only as
+an attested control plane (mcp-gateway-daemon-lifecycle.md); the computer stub
+does, so its server runs outside the session's mask where the keystone is readable.

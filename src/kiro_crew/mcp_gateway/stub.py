@@ -547,6 +547,11 @@ def _attested_control_plane(args: argparse.Namespace) -> bool:
     the authenticated gateway path. A reserved name with any other launch runs per
     chat like a third-party server. The env judged is the server's declared env,
     not this stub's inherited one. Fails closed. Imported only on this branch.
+
+    The ``spec_gate`` is not asked here. This runs inside the session's mask, where
+    a gate that reads a withheld keystone (``computer_use.json``) answers closed,
+    and it only chooses the path: gatewayd re-runs the gated check at spawn, with
+    the keystone readable, before it hands the backend any token.
     """
     from kiro_crew.mcp_gateway import stub_fallback, stub_register
 
@@ -558,6 +563,7 @@ def _attested_control_plane(args: argparse.Namespace) -> bool:
             # (daemon/launch.py env_target_resolver), the only keys the verdict
             # reads, so only the declared env can deny it.
             stub_register._parse_env_file(getattr(args, "env_file", "") or ""),
+            spec_gate=False,
         )
     except Exception:  # noqa: BLE001 -- not attested: the closed side
         return False
