@@ -96,6 +96,10 @@ def _call_name(node: ast.AST) -> str | None:
     return None
 
 
+def _is_name(node: ast.AST, name: str) -> bool:
+    return isinstance(node, ast.Name) and node.id == name
+
+
 def _argv_target(target: ast.AST) -> str | None:
     """The name bound to the ARGV of an assignment (first element of a tuple)."""
     if isinstance(target, ast.Name):
@@ -128,9 +132,15 @@ def _double_wraps(source: str) -> list[int]:
         for node in ast.walk(fn):
             if not isinstance(node, ast.Call) or not node.args:
                 continue
-            if _call_name(node) != "cgroup_scope_argv":
+            args = node.args
+            # ``asyncio.to_thread(cgroup_scope_argv, argv)``: the wrap is the first argument.
+            if _call_name(node) == "to_thread" and _is_name(args[0], "cgroup_scope_argv"):
+                args = args[1:]
+            elif _call_name(node) != "cgroup_scope_argv":
                 continue
-            arg = node.args[0]
+            if not args:
+                continue
+            arg = args[0]
             if _call_name(arg) in _CHOKEPOINTS:
                 hits.append(node.lineno)
                 continue
@@ -157,8 +167,11 @@ class TestNoCallerReWrapsTheChokepoint:
             "    cmd, env, c = await sandboxed_spawn_argv_async(argv)\n"
             "    cmd, c = await wrap_argv_async(argv)\n"
             "    return cgroup_scope_argv(cmd)\n"
+            "async def e(argv):\n"
+            "    cmd, env, c = await sandboxed_spawn_argv_async(argv)\n"
+            "    return await asyncio.to_thread(cgroup_scope_argv, cmd)\n"
         )
-        assert _double_wraps(source) == [3, 6, 8]
+        assert _double_wraps(source) == [3, 6, 8, 15]
 
     def test_no_function_in_src_scopes_a_chokepoint_result_twice(self):
         offenders = []
@@ -176,3 +189,38 @@ class TestNoCallerReWrapsTheChokepoint:
             "collides on the outer scope's unit name. Drop the second wrap at:\n  "
             + "\n  ".join(offenders)
         )
+
+
+class TestTtsSpawnCarriesOneScope:
+    def test_the_system_voice_spawn_has_one_systemd_run_layer(
+        self, cgroup_backend_available, real_chokepoint_without_os_sandbox, monkeypatch
+    ):
+        """Read aloud (``_run_tts_subprocess``) spawned a nested scope that systemd refused."""
+        import asyncio
+
+        import kiro_crew.voice_reply as vr
+
+        spawned: list[list[str]] = []
+
+        class _Proc:
+            returncode = 0
+
+            async def communicate(self, _input=None):
+                return b"", b""
+
+        async def fake_spawn(*argv, **_kw):
+            spawned.append(list(argv))
+            return _Proc()
+
+        monkeypatch.setattr(vr, "create_subprocess_limited", fake_spawn)
+        monkeypatch.setattr(vr, "_produced_audio", lambda _p: True)
+        asyncio.run(
+            vr._run_tts_subprocess(
+                ["/usr/bin/espeak-ng", "-w", "/tmp/x.wav"],
+                "/tmp/x.wav",
+                label="espeak-ng",
+                display="espeak-ng",
+            )
+        )
+        assert len(spawned) == 1
+        assert _scope_layers(spawned[0]) == 1, spawned[0]
