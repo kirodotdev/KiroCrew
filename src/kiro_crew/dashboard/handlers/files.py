@@ -83,11 +83,14 @@ from kiro_crew.config.loader import (  # noqa: F401
     update_config_locked,
 )
 from kiro_crew.config.sections import (  # noqa: F401
+    ALL_CHATS_CHOICES,
     DEFAULT_APPROVAL_MODES,
     LINK_PATTERN_PATTERN_MAX_LEN,
     LINK_PATTERN_URL_MAX_LEN,
     LINK_PATTERNS_MAX,
     PREFERRED_LANGUAGES,
+    all_chats_choice,
+    all_chats_stored,
     link_pattern_url_ok,
 )
 from kiro_crew.config.sections_dashboard import dashboard_replacing_non_object  # noqa: F401
