@@ -27,7 +27,11 @@ from kiro_crew.apps.manager_records import (
     STAGED_GRANT_FAMILIES,
     _approved_grants_after_update,
 )
-from kiro_crew.apps.update_held_grants import ROUTINE_FAMILIES, held_on_update
+from kiro_crew.apps.update_held_grants import (
+    ROUTINE_FAMILIES,
+    approved_by_update,
+    held_on_update,
+)
 from kiro_crew.dashboard import token_auth
 
 APP = "test-app"
@@ -512,3 +516,13 @@ def test_crew_api_entitlements_and_bot_scopes_are_held(entry, held):
 @pytest.mark.parametrize("entry", ["/api/chat", "=/api/chat/slots", "/api/*", "/v1/x", "*"])
 def test_every_added_api_entry_is_held(entry):
     assert held_on_update("api", entry)
+
+
+def test_the_audit_text_names_only_new_entries_and_is_cut_at_its_cap():
+    hosts = [f"h{i}.example" for i in range(20_000)]
+    assert approved_by_update({"linkPreviewHosts": hosts}, {"linkPreviewHosts": hosts}) == ""
+    text = approved_by_update({"events": ["slots:own"]}, {"events": ["slots:own", "subagent"]})
+    assert text == "families=events events=['subagent']"
+    long = approved_by_update({}, {"linkPreviewHosts": hosts})
+    assert long.endswith("...")
+    assert len(long) < 500

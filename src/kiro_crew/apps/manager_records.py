@@ -1412,7 +1412,7 @@ def _approved_grants_after_update(
     for family in STAGED_GRANT_FAMILIES:
         kept = set(approved[family])
         before = set(old_declared[family]) | declared_before.get(family, frozenset())
-        added = []
+        added: set[str] = set()
         for entry in declared[family]:
             if entry in kept or entry in before or held_on_update(family, entry):
                 continue
@@ -1423,7 +1423,7 @@ def _approved_grants_after_update(
                         break
                 if entry.partition("@")[0] in revoked:
                     continue
-            added.append(entry)
+            added.add(entry)
         result[family] = [e for e in declared[family] if e in kept or e in added]
     return result
 

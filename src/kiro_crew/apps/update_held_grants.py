@@ -108,9 +108,10 @@ def approved_by_update(
     it as ``grants_approved`` / ``auto_on_update``, so a grant an update approves
     without the owner is audited as one the owner approves on the app's page is.
     """
-    prior = before or {}
+    # One set per family: a link-preview provider may list any number of hosts.
+    prior = {family: set(entries) for family, entries in (before or {}).items()}
     added = {
-        family: [e for e in entries if e not in set(prior.get(family, ()))]
+        family: [e for e in entries if e not in prior.get(family, set())]
         for family, entries in sorted((after or {}).items())
     }
     added = {family: entries for family, entries in added.items() if entries}
