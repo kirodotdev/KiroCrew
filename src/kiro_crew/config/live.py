@@ -1167,15 +1167,15 @@ class ConfigWatch:
 
     @staticmethod
     def _current_fingerprint() -> tuple:
-        from kiro_crew.config import loader
+        from kiro_crew.config import loader, unstatable
 
-        return loader._config_fingerprint()
+        return unstatable.warn_unstatable(loader._config_fingerprint())
 
     @staticmethod
     def _current_env_fingerprint() -> tuple:
-        from kiro_crew.config import loader
+        from kiro_crew.config import loader, unstatable
 
-        return loader.env_fingerprint()
+        return unstatable.warn_unstatable((loader.env_fingerprint(),))[0]
 
     @staticmethod
     def _read_env_credentials() -> "tuple[dict[str, str], bool]":
