@@ -302,6 +302,8 @@ from kiro_crew.dashboard.server_runtime.listener import (  # noqa: F401
     _export_bound_port,
     _export_reserved_bind_evidence,
     _holds_every_loopback_family,
+    _is_windows_port_refusal,
+    _log_port_refused,
     _log_port_still_in_use,
     _port_wait_message,
     _register_unix_socket_cleanup,
@@ -717,6 +719,10 @@ _APP_WINDOWS_SUBDIR = "src/apps"
 # this budget ONLY on Windows and ONLY when the reclaim probe found no live
 # holder — see _reserve_dashboard_port.
 _TIME_WAIT_BUDGET_SECS = 240
+
+# Winsock's WSAEACCES, the ``winerror`` of a bind Windows refuses: an excluded
+# port range, or a holder whose bind bars ours. See _is_windows_port_refusal.
+_WSAEACCES = 10013
 
 
 SECONDARY_LOOPBACK_FOR = {

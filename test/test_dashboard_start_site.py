@@ -153,6 +153,111 @@ async def test_start_site_reraises_non_eaddrinuse() -> None:
     site.stop.assert_not_awaited()
 
 
+def _windows_port_refusal() -> PermissionError:
+    """The bind error Windows raises for a port it refuses: errno 13, WinError 10013.
+
+    Built by hand so the test runs on every platform, since ``OSError`` fills
+    ``winerror`` only on Windows.
+    """
+    exc = PermissionError(errno.EACCES, "access forbidden")
+    exc.winerror = 10013
+    return exc
+
+
+def _assert_one_refusal_message(caplog: pytest.LogCaptureFixture, port: int) -> None:
+    """One error names the port, says Windows refused it, and gives netsh for both
+    address families, a port outside the listed ranges and ``--port auto``."""
+    errors = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == _SERVER_LOG and r.levelno == logging.ERROR
+    ]
+    assert len(errors) == 1
+    assert f"Port {port} was refused by Windows (WinError 10013" in errors[0]
+    # Windows keeps IPv4 and IPv6 exclusions apart, and a bind to ::1 meets the IPv6
+    # ones: both lists, or the user may pick a port inside the range that refused it.
+    assert "netsh interface ipv4 show excludedportrange protocol=tcp" in errors[0]
+    assert "netsh interface ipv6 show excludedportrange protocol=tcp" in errors[0]
+    assert "a port outside every listed range: kirocrew gateway --port <port>" in errors[0]
+    assert "KIROCREW_PORT=<port>" in errors[0]
+    assert "kirocrew gateway --port auto" in errors[0]
+    # Windows excludes contiguous ranges, so the neighbour of a refused port is most
+    # often refused too: the message must not send the user there.
+    for neighbour in (port - 1, port + 1):
+        assert f"--port {neighbour}" not in errors[0]
+        assert f"KIROCREW_PORT={neighbour}" not in errors[0]
+    assert "kirocrew stop" not in errors[0]
+    # A refusal is not a busy port: no "waiting" notice.
+    assert not [r for r in caplog.records if r.name == _SERVER_LOG and r.levelno == logging.WARNING]
+
+
+@pytest.mark.asyncio
+async def test_reserve_port_windows_refusal_gives_up_at_once_with_a_message(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A port Windows refuses ends the start with a message, no reclaim and no retry."""
+    from kiro_crew.dashboard.server import _reserve_dashboard_port
+
+    refusal = _windows_port_refusal()
+    reclaim = AsyncMock(return_value="no_holder")
+    with (
+        patch("kiro_crew.dashboard.server._bind_once", side_effect=refusal) as bind,
+        caplog.at_level(logging.INFO, logger=_SERVER_LOG),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        await _reserve_dashboard_port("127.0.0.1", 50000, retries=3, delay=0, reclaim=reclaim)
+
+    assert exc_info.value.code == 1
+    assert exc_info.value.__cause__ is refusal
+    # One bind and no probe: a retry would bind again.
+    assert bind.call_count == 1
+    reclaim.assert_not_awaited()
+    _assert_one_refusal_message(caplog, 50000)
+
+
+@pytest.mark.asyncio
+async def test_reserve_port_reraises_a_posix_eacces() -> None:
+    """An EACCES with no WinError (a privileged POSIX port) still re-raises as it is."""
+    from kiro_crew.dashboard.server import _reserve_dashboard_port
+
+    denied = PermissionError(errno.EACCES, "Permission denied")
+    reclaim = AsyncMock(return_value="no_holder")
+    with (
+        patch("kiro_crew.dashboard.server._bind_once", side_effect=denied),
+        pytest.raises(PermissionError) as exc_info,
+    ):
+        await _reserve_dashboard_port("127.0.0.1", 80, retries=3, delay=0, reclaim=reclaim)
+
+    assert exc_info.value is denied
+    reclaim.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_start_site_windows_refusal_gives_up_at_once_with_a_message(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """_start_site gives the same refusal message and releases the half-started site."""
+    site = _make_site()
+    refusal = _windows_port_refusal()
+    site.start.side_effect = refusal
+    reclaim = AsyncMock(return_value="no_holder")
+
+    with (
+        caplog.at_level(logging.INFO, logger=_SERVER_LOG),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        await _start_site(site, 7777, retries=5, delay=0, reclaim=reclaim)
+
+    assert exc_info.value.code == 1
+    assert exc_info.value.__cause__ is refusal
+    # One start and no probe: a retry would start the site again.
+    site.start.assert_awaited_once()
+    site._server.close.assert_called_once()
+    site.stop.assert_not_awaited()
+    reclaim.assert_not_awaited()
+    _assert_one_refusal_message(caplog, 7777)
+
+
 @pytest.mark.asyncio
 async def test_start_site_logs_warning_once() -> None:
     """A single WARNING is logged on the first EADDRINUSE, not on every retry."""
