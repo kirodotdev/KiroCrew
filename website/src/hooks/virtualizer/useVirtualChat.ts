@@ -373,7 +373,34 @@ export function useVirtualChat<T>(
   useMeasurementScopeReseed({ heightIndex, canMeasure, measurement })
 
   // ---- Recompute window when item count changes ----
-  const { recomputeWindow } = ops
+  const { recomputeWindow, entryFillRef } = ops
+  const { stickRef } = follow
+  // The opened session's first frame covers its viewport. A session that opens
+  // at the bottom lands its page with the tail window, overscan + 1 rows, and
+  // short rows do not fill the viewport with it. The recompute that widens it
+  // is the passive effect below, and an update from a passive effect renders in
+  // a later task, which a browser often runs after it has painted the frame:
+  // the first frame then showed the spacer above the first row (7-8 of 10 cold
+  // opens of a chat of one-line messages, 104 px in Chromium). So while that
+  // session fills (the entry fill, see WindowOperations.entryFillRef), a commit
+  // whose rows do not reach the top of the viewport recomputes in its layout
+  // phase, and React renders that update before the frame is painted. Under
+  // `eagerFirstMeasure` (the chat page's) the rows it mounts are measured by
+  // their ref seeds in the commit that mounts them, and that commit checks
+  // again, until the rows cover the viewport at their real heights; each step
+  // mounts at most FOLLOW_UNMEASURED_STEP unmeasured rows. Only the viewport:
+  // once it is covered, the rows above it are left to their stages
+  // (stageLeadingOverscan), so the open renders the rows it shows and no more.
+  // It only grows the window, as a height change does on the resize path.
+  useLayoutEffect(() => {
+    // No spacer above row 0: what is mounted from it is all there is to show.
+    if (!entryFillRef.current || !stickRef.current || windowRange.start <= 0) return
+    const el = scrollerRef.current
+    const idx = heightIndexRef.current
+    if (!el || !idx) return
+    if (idx.totalHeight() - idx.offsetOf(windowRange.start) >= el.clientHeight) return
+    recomputeWindow(true)
+  }, [itemCount, windowRange.start, heightCommit, recomputeWindow, entryFillRef, stickRef, scrollerRef, heightIndexRef])
   useEffect(() => {
     recomputeWindow()
   }, [itemCount, recomputeWindow])

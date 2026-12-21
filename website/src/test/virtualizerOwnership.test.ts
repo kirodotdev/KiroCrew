@@ -107,6 +107,7 @@ describe('phase order (source guard)', () => {
       'useWindowEdgeTriggers',
       'useReadingPositionRestore', // the last placing layout effect: slot entry
       'useMeasurementScopeReseed', // after placement: width-scope reseed (measurements only)
+      'useLayoutEffect', // the opening fill's pre-paint recompute, after every placement
       'useEffect', // recompute on count
       'useEffect', // the dev probe
       'useEffect', // the unmount teardown
