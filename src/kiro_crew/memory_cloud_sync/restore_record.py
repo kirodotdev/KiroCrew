@@ -18,19 +18,51 @@ STATE_APPLYING = "applying"  # Earlier live importer: never resume its partial s
 STATE_PENDING = "pending"
 STATE_LOADED = "loaded"
 
+# What a staged generation may hold. Staging measures its tree with these before it
+# publishes, so the one pass a gateway start makes over a published stage ends within
+# them whatever the directory holds by then. A snapshot is at most 64 MiB of rows for at
+# most 129 stores and 366 history documents; the limits leave room for each store's
+# schema, its text index and the copies a row's text is kept in.
+MAX_STAGE_ENTRIES = 4096
+MAX_STAGE_BYTES = 1 << 30
+_MAX_STAGE_DEPTH = 8
+
+
+def _euid() -> int:
+    # getattr: os.geteuid is absent on Windows; -1 owns no file, so the check refuses there.
+    return getattr(os, "geteuid", lambda: -1)()
+
 
 def _regular(fd: int) -> os.stat_result:
     info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != _euid() or info.st_nlink != 1:
         raise ValueError("Unsafe restore file")
     return info
 
 
-def tree_digest(fd: int, *, root: bool = True) -> str:
-    """Hash the closed stage, including names and directory boundaries, without following links."""
+def tree_digest(fd: int) -> str:
+    """Hash the closed stage, including names and directory boundaries, without following links.
+
+    Reads at most :data:`MAX_STAGE_ENTRIES` names and :data:`MAX_STAGE_BYTES` bytes and
+    raises ``ValueError`` past either, for the tree being staged and for a published one alike.
+    """
+    return _digest(fd, [MAX_STAGE_ENTRIES, MAX_STAGE_BYTES], 0)
+
+
+def _digest(fd: int, budget: list[int], depth: int) -> str:
+    """*budget* is ``[names left, bytes left]`` for the whole tree, spent as the walk goes."""
+    if depth > _MAX_STAGE_DEPTH:
+        raise ValueError("Oversize restore stage")
+    names = []
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            budget[0] -= 1
+            if budget[0] < 0:
+                raise ValueError("Oversize restore stage")
+            names.append(entry.name)
     h = hashlib.sha256()
-    for name in sorted(os.listdir(fd)):
-        if root and name == RECORD_FILE:
+    for name in sorted(names):
+        if depth == 0 and name == RECORD_FILE:
             continue
         meta = os.stat(name, dir_fd=fd, follow_symlinks=False)
         directory = stat.S_ISDIR(meta.st_mode)
@@ -38,14 +70,17 @@ def tree_digest(fd: int, *, root: bool = True) -> str:
         child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | flags, dir_fd=fd)
         try:
             info = os.fstat(child)
-            if not os.path.samestat(meta, info) or info.st_uid != os.geteuid():
+            if not os.path.samestat(meta, info) or info.st_uid != _euid():
                 raise ValueError("Unsafe restore stage")
             if directory:
-                digest = tree_digest(child, root=False)
+                digest = _digest(child, budget, depth + 1)
             else:
                 _regular(child)
                 file_hash = hashlib.sha256()
                 while chunk := os.read(child, 1 << 20):
+                    budget[1] -= len(chunk)
+                    if budget[1] < 0:
+                        raise ValueError("Oversize restore stage")
                     file_hash.update(chunk)
                 digest = file_hash.hexdigest()
             h.update(os.fsencode(name) + b"\0" + bytes([directory]) + digest.encode("ascii"))

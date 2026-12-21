@@ -119,14 +119,8 @@ def test_unavailable_publication_does_not_create_a_parent(
     assert not (stable / "memory-generation").exists()
 
 
-@pytest.mark.parametrize("name", ["active", "pending"])
-@pytest.mark.parametrize("platform,mode", [("linux", "off"), ("darwin", "standard")])
-def test_unmasked_launch_only_accepts_an_unpublished_empty_home(
-    homes, monkeypatch, name, platform, mode
-):
-    _, stable = homes
-    parent = stable / "memory-generation"
-    parent.mkdir(mode=0o700)
+def _unmasked_launch(monkeypatch, platform: str) -> None:
+    """Make ``wrap_argv`` take a branch that hands back an unwrapped child."""
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
     monkeypatch.setattr(sandbox, "_warn_mode_off_unconfined", lambda *_: None)
@@ -137,10 +131,46 @@ def test_unmasked_launch_only_accepts_an_unpublished_empty_home(
     monkeypatch.setattr(
         sandbox, "_delegate_to_kiro_internal_sandbox", lambda *_a, **_k: (["kiro-cli"], None)
     )
+
+
+@pytest.mark.parametrize("name", ["active", "pending"])
+@pytest.mark.parametrize("platform,mode", [("linux", "off"), ("darwin", "standard")])
+def test_a_home_that_loaded_memory_still_launches_without_the_mask(
+    homes, monkeypatch, name, platform, mode
+):
+    """Turning the sandbox off after a load must not stop the Crew: an unmasked agent
+    can already read the whole home, so a refusal here would protect nothing."""
+    _, stable = homes
+    generation = stable / "memory-generation" / name
+    generation.mkdir(mode=0o700, parents=True)
+    _unmasked_launch(monkeypatch, platform)
     assert sandbox.wrap_argv(["kiro-cli"], mode=mode, is_kiro_cli=True) == (["kiro-cli"], None)
-    (parent / name).mkdir(mode=0o700)
-    with pytest.raises(sandbox.SandboxCeilingUnsealable, match="private memory generation"):
-        sandbox.wrap_argv(["kiro-cli"], mode=mode, is_kiro_cli=True)
+    assert [entry.name for entry in (stable / "memory-generation").iterdir()] == [name]
+    assert list(generation.iterdir()) == []
+
+
+@pytest.mark.parametrize("platform,mode", [("linux", "off"), ("darwin", "standard")])
+def test_an_unmasked_launch_writes_nothing_into_a_home_that_never_loaded(
+    homes, monkeypatch, platform, mode
+):
+    _, stable = homes
+    _unmasked_launch(monkeypatch, platform)
+    assert sandbox.wrap_argv(["kiro-cli"], mode=mode, is_kiro_cli=True) == (["kiro-cli"], None)
+    assert list(stable.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory publication")
+def test_a_load_can_start_after_an_unmasked_launch(homes, monkeypatch):
+    """Admission reads the host as it is now. No earlier launch is on record."""
+    from kiro_crew import sandbox_memory_generation as gen
+
+    _, stable = homes
+    _unmasked_launch(monkeypatch, "linux")
+    assert sandbox.wrap_argv(["kiro-cli"], mode="off", is_kiro_cli=True) == (["kiro-cli"], None)
+    monkeypatch.setattr(gen, "require_generation_publication_platform", lambda: None)
+    with gen.pinned_generation_parent() as fd:
+        assert os.listdir(fd) == []
+    assert [entry.name for entry in stable.iterdir()] == ["memory-generation"]
 
 
 @pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="native Crew sandbox required")
@@ -153,7 +183,7 @@ def test_publisher_and_sandbox_share_parent_without_selecting_a_generation(homes
     _, stable = homes
     root = stable / "memory-generation"
     with pinned_generation_parent() as fd:
-        assert os.listdir(fd) == [".launch-policy"]
+        assert os.listdir(fd) == []
         identity = os.fstat(fd)
     assert stat.S_IMODE(identity.st_mode) == 0o700
     assert str(root) not in sandbox._materialize_maskable_dirs()  # Already present.
@@ -277,21 +307,3 @@ for phase in ('pending', 'active'):
         assert os.path.samestat(os.fstat(fd), root.stat())
         assert (root / "active/sentinel").read_bytes() == b"synthetic"
         assert not (root / "write-probe").exists()
-
-
-@pytest.mark.skipif(os.name != "posix", reason="POSIX exclusive launch admission")
-@pytest.mark.parametrize("unmasked_first", [False, True])
-def test_first_admission_prevents_an_inflight_conflicting_launch(
-    homes, monkeypatch, unmasked_first
-):
-    from kiro_crew import sandbox_memory_generation as gen
-
-    monkeypatch.setattr(gen, "require_generation_publication_platform", lambda: None)
-    if unmasked_first:
-        gen.require_empty_generation_for_unmasked_launch()
-        with pytest.raises(sandbox.SandboxCeilingUnsealable), gen.pinned_generation_parent():
-            pytest.fail("published after an unmasked launch was admitted")
-    else:
-        with gen.pinned_generation_parent():
-            with pytest.raises(sandbox.SandboxCeilingUnsealable):
-                gen.require_empty_generation_for_unmasked_launch()

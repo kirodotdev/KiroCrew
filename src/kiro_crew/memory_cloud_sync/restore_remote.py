@@ -4,13 +4,17 @@ All public operations are async. Download into disposable staging: on *any* erro
 must discard it. The snapshot reader validates its header, instance id and records, then calls
 ``verify_unchanged`` with the header version and staged record revisions immediately before install.
 No operation registers an instance, initializes a namespace, or updates local sync state.
+
+No coroutine here writes a file. A download hands each chunk to the caller's :data:`Sink`
+and waits for it, so where and on which thread the bytes land is the caller's decision, and
+a slow disk slows the download instead of filling memory.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import AsyncIterator, Mapping
-from io import BytesIO
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any, BinaryIO, TypeGuard
 
 import aiohttp
@@ -34,6 +38,23 @@ _MAX_SESSION_BYTES = 64 * 1024
 _CHUNK_BYTES = 64 * 1024
 _FILES_TIMEOUT = aiohttp.ClientTimeout(total=120, connect=10, sock_read=30)
 _CLIENT = f"kirocrew/{__version__}"
+
+#: Where a response body goes, one chunk at a time. The reader awaits each call before
+#: it reads the next chunk from the network. Raises ``OSError`` when a chunk cannot be kept.
+Sink = Callable[[bytes], Awaitable[None]]
+
+
+def file_sink(destination: BinaryIO) -> Sink:
+    """A :data:`Sink` that writes each chunk to *destination* in a worker thread.
+
+    The caller keeps *destination* open until the download has returned or raised.
+    """
+
+    async def write(chunk: bytes) -> None:
+        if await asyncio.to_thread(destination.write, chunk) != len(chunk):
+            raise OSError("short write to the download staging file")
+
+    return write
 
 
 def _valid_id(value: object) -> TypeGuard[str]:
@@ -92,12 +113,17 @@ def _synced_at(row: dict) -> int | None:
 
 async def _copy_body(
     response: aiohttp.ClientResponse,
-    destination: BinaryIO,
+    write: Sink,
     limit: int,
     operation: str,
     media_type: str,
 ) -> None:
-    """Bound bytes even for chunked bodies. Never follow redirects or accept partial content."""
+    """Bound bytes even for chunked bodies. Never follow redirects or accept partial content.
+
+    One chunk is in flight at a time: the next read starts only once *write* has returned.
+    Meanwhile aiohttp fills its own bounded buffer and then stops reading the socket, so
+    a slow sink holds a few chunks in memory, never the body.
+    """
     if response.status != 200:
         kind = {
             401: cloud.KIND_SIGN_IN,
@@ -120,8 +146,9 @@ async def _copy_body(
     size = 0
     async for chunk in response.content.iter_chunked(_CHUNK_BYTES):
         size += len(chunk)
-        if size > maximum or destination.write(chunk) != len(chunk):
+        if size > maximum:
             raise cloud.CloudError(operation, cloud.KIND_INVALID)
+        await write(chunk)
     if size == 0 or (declared is not None and size != declared):
         raise cloud.CloudError(operation, cloud.KIND_INVALID)
 
@@ -149,13 +176,17 @@ async def _files_session(
     url = origin + "/v1/session"
     headers = {k: signed.headers[k] for k in ("Authorization", "X-Kiro-Profile-Arn")}
     headers["TokenType"] = token_type
-    body = BytesIO()
+    body = bytearray()
+
+    async def keep(chunk: bytes) -> None:
+        body.extend(chunk)  # at most _MAX_SESSION_BYTES, held in memory
+
     async with http.post(
         url, headers=headers, proxy=resolve_proxy(url), allow_redirects=False
     ) as r:
-        await _copy_body(r, body, _MAX_SESSION_BYTES, "FilesSession", "application/json")
+        await _copy_body(r, keep, _MAX_SESSION_BYTES, "FilesSession", "application/json")
     try:
-        reply = json.loads(body.getvalue())
+        reply = json.loads(bytes(body))
     except (ValueError, RecursionError):
         raise cloud.CloudError("FilesSession", cloud.KIND_INVALID) from None
     token = reply.get("session_token") if isinstance(reply, dict) else None
@@ -267,11 +298,13 @@ class RestoreRemote:
             raise cloud.CloudError("GetMemory", cloud.KIND_ACCOUNT_UNVERIFIED)
         return owner
 
-    async def download(self, instance_id: str, destination: BinaryIO) -> str:
+    async def download(self, instance_id: str, write: Sink) -> str:
         """Stream to caller-owned staging only after rechecking the owner's registration.
 
         Files decides each read with the Crew policy owner, using this same login: a refusal
         there is ``forbidden`` here even though the registration check above just passed.
+        At most ``MAX_SNAPSHOT_BYTES`` reach *write*; a longer body is refused before the
+        chunk that crosses the limit is handed over.
         """
         owner = await self.registered_owner(instance_id)
         url = self._origin + _SNAPSHOT_PATH_PREFIX + instance_id
@@ -298,9 +331,7 @@ class RestoreRemote:
                     proxy=resolve_proxy(url),
                     allow_redirects=False,
                 ) as r:
-                    await _copy_body(
-                        r, destination, MAX_SNAPSHOT_BYTES, "FilesDownload", _SNAPSHOT_MEDIA
-                    )
+                    await _copy_body(r, write, MAX_SNAPSHOT_BYTES, "FilesDownload", _SNAPSHOT_MEDIA)
         except (aiohttp.ClientError, TimeoutError, ValueError, OSError):
             raise cloud.CloudError("FilesDownload", cloud.KIND_UNAVAILABLE) from None
 

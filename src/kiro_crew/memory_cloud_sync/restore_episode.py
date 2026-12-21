@@ -15,6 +15,7 @@ from typing import Any
 
 from kiro_crew import memory_record_metadata, memory_schema
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.memory_cloud_sync import kinds
 
 NATIVE_EPISODE_FIELDS = (
     "conversation_id",
@@ -103,9 +104,8 @@ def episode_from_record(
         and not row["scopes"]
         and created <= updated
     )
-    local = meta["crew.id"]
-    uid = local.removeprefix("episode:")
-    require(uid != local and str(uuid.UUID(uid)) == uid and 10 <= len(row["content"]) <= 2000)
+    uid = kinds.EPISODE.key(meta["crew.id"])
+    require(str(uuid.UUID(uid)) == uid and 10 <= len(row["content"]) <= 2000)
     tags = json.loads(meta.get("crew.tags", "[]"))
     require(
         isinstance(tags, list)

@@ -14,7 +14,13 @@ with an id that is its key (a lesson, a fact) or minted (an episode).
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 from kiro_crew.apps.kiro_calls import KiroCallError
 from kiro_crew.memory_cloud_sync import records
@@ -40,6 +46,8 @@ class FakeBff:
         self.records: dict[str, dict[str, dict[str, Any]]] = {}
         self.log: dict[str, list[tuple[str, str]]] = {}
         self.calls: list[tuple[str, str]] = []
+        #: Every request body sent, in order, as JSON text (to search for a value).
+        self.payloads: list[str] = []
         self.clock = 1_000_000.0
         #: Raise this for the next call of the operation it is keyed by, once.
         self.fail_next: dict[str, KiroCallError] = {}
@@ -66,6 +74,7 @@ class FakeBff:
     async def __call__(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         namespace = payload["namespace"]
         self.calls.append((operation, payload.get("clientToken") or payload.get("memoryId") or ""))
+        self.payloads.append(json.dumps(payload, sort_keys=True, default=str))
         pending = self.fail_next.pop(operation, None)
         if pending is not None:
             raise pending
@@ -158,6 +167,70 @@ def fake_login(monkeypatch, bff: FakeBff, *, pin: str = "a" * 64):
     return session
 
 
+class FakeSignIn:
+    """A Kiro sign-in as the upload session reads it: a credential and whose it is.
+
+    ``renew_token`` changes the access token only, as a renewal inside the refresh
+    margin does. ``generation``, ``profile``, ``idp`` and ``base_url`` are the
+    identity: a test assigns one to stand for a new sign-in, a profile choice,
+    another provider or another endpoint. ``sent`` lists ``(operation, bearer)`` for
+    every request that reached the service, in order.
+    """
+
+    service = "ExampleService"
+
+    def __init__(self) -> None:
+        from kiro_crew.testing.synthetic_credentials import synth
+
+        self._synth = synth
+        self._renewals = 0
+        self.token: str = synth(48, seed=21)
+        self.generation = "gen-1"
+        self.profile = "arn:aws:codewhisperer:us-east-1:123456789012:profile/EXAMPLE"
+        self.idp = "Google"
+        self.base_url = "https://kiro.example"
+        self.sent: list[tuple[str, str]] = []
+
+    def renew_token(self) -> str:
+        """Replace the access token with a new value; the identity stays as it is."""
+        self._renewals += 1
+        self.token = self._synth(48, seed=21 + self._renewals)
+        return self.token
+
+    async def sign(self, *, rejected: Any = None) -> Any:
+        from kiro_crew.apps.kiro_calls import SignedCall
+
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "X-Kiro-Idp": self.idp,
+            "X-Kiro-Profile-Arn": self.profile,
+        }
+        return SignedCall(base_url=self.base_url, headers=headers, rejected=self.token)
+
+
+def signed_login(monkeypatch, bff: FakeBff) -> FakeSignIn:
+    """The real upload session over a :class:`FakeSignIn`, with *bff* as the service.
+
+    Unlike :func:`fake_login`, the session's own identity check runs: the vault read,
+    the signing and the pin are the code under test, and only the transport is *bff*.
+    """
+    from kiro_crew.apps import kiro_calls
+    from kiro_crew.memory_cloud_sync import cloud, service
+
+    login = FakeSignIn()
+
+    async def send(operation: str, payload: Any, *, signed: Any = None, upstream: Any = None):
+        assert signed is not None, "an upload names the signed call it is sent with"
+        login.sent.append((operation, signed.headers["Authorization"].removeprefix("Bearer ")))
+        return await bff(operation, payload)
+
+    monkeypatch.setattr(kiro_calls, "KIRO_UPSTREAM", login)
+    monkeypatch.setattr(kiro_calls, "call_kiro_as_crew", send)
+    monkeypatch.setattr(cloud, "stored_sign_in", lambda: login.generation)
+    monkeypatch.setattr(service, "_sign_in", lambda: login.generation or None)
+    return login
+
+
 def _item_id(item: NewItem, minted: str) -> str:
     if item.kind in ("preference", "fact"):
         return f"fact:{item.title}"
@@ -224,3 +297,69 @@ class FakeInstance:
             return False
         self.forget(entry)
         return True
+
+
+def owner_only(path: Path) -> bool:
+    """Whether *path* is private to its owner, where the mode bits say so.
+
+    Windows reports ``0o666`` for every file and keeps privacy in the ACL, which the
+    product sets through ``platform_compat.restrict_to_owner``; the mode says nothing there.
+    """
+    return os.name != "posix" or path.stat().st_mode & 0o077 == 0
+
+
+# ── this Crew's own controls ─────────────────────────────────────────────────
+
+
+def turn_sync_setting(home: Path, on: bool) -> None:
+    """Write the owner's ``memory.cloud_sync_enabled`` into the home's ``config.json``."""
+    from kiro_crew.config import loader
+
+    path = loader.config_path()
+    assert path.is_relative_to(home)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document.setdefault("memory", {})["cloud_sync_enabled"] = on
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def install_sync_policy(monkeypatch: pytest.MonkeyPatch, enabled: bool | None) -> None:
+    """Install a security policy that names ``capabilities.memory_cloud_sync``.
+
+    ``None`` installs a context with no policy, as on a machine without one.
+    """
+    from kiro_crew.platform import context, governance_profiles
+    from kiro_crew.platform.governance import parse_policy
+
+    ceiling = None
+    if enabled is not None:
+        ceiling = parse_policy(
+            {
+                "version": 1,
+                "boot": {},
+                "capabilities": {"memory_cloud_sync": {"enabled": enabled}},
+            }
+        )
+    ctx = SimpleNamespace(governance=ceiling)
+    monkeypatch.setattr(context, "current_context", lambda: ctx)
+    monkeypatch.setattr(context, "installed_context", lambda: ctx)
+    monkeypatch.setattr(governance_profiles, "resolve_active_scope", lambda *a, **k: None)
+
+
+def refuse_sync(monkeypatch: pytest.MonkeyPatch, home: Path, how: str) -> str:
+    """Turn account memory sync off by the *how* control; return the code it answers."""
+    from kiro_crew.memory_cloud_sync import control
+
+    if how == "setting":
+        turn_sync_setting(home, False)
+        return control.OFF_SETTING
+    assert how == "policy"
+    install_sync_policy(monkeypatch, False)
+    return control.OFF_POLICY
+
+
+def allow_sync(monkeypatch: pytest.MonkeyPatch, home: Path, how: str) -> None:
+    """Undo :func:`refuse_sync` for the same control."""
+    if how == "setting":
+        turn_sync_setting(home, True)
+    else:
+        install_sync_policy(monkeypatch, True)

@@ -268,6 +268,7 @@ def test_normal_provider_reads_three_authorities_and_exact_native_values(stage):
         ("crew.session_key", "session:billing"),
         ("crew.id", "fact:../escape"),
         ("crew.id", "lesson:user.timezone"),
+        ("crew.id", "fact:team.oncall"),  # a key namespace the source home's configuration added
         ("crew.store", "member:../escape"),
         ("crew.store", "member:default"),
         ("crew.store", "member:Mate"),

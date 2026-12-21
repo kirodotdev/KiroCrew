@@ -52,6 +52,40 @@ def _owner_terminal() -> None:
         raise _Refused("Cannot establish a local operator outside an agent session.")
 
 
+def _restore_available() -> None:
+    """Refuse a host that cannot restore, before a home is inspected or a sign-in read."""
+    from kiro_crew.memory_cloud_sync import control
+
+    if not control.host_can_restore():
+        raise _Refused(
+            "Memory restore is not available on this operating system. "
+            "It needs Linux or macOS. Nothing was restored."
+        )
+
+
+def _sync_allowed() -> None:
+    """Refuse when this Crew's own controls turn account memory sync off.
+
+    Called once the signed-in home's policy is installed and before anything is
+    listed, so a refused restore sends no request.
+    """
+    from kiro_crew.memory_cloud_sync import control
+
+    refused = control.refusal(audit_tool="memory_restore_cli")
+    if refused == control.OFF_POLICY:
+        raise _Refused(
+            "Your administrator's security policy does not allow memory sync with the "
+            f"Kiro account ({control.SCOPE}). Nothing was restored."
+        )
+    if refused == control.OFF_SETTING:
+        raise _Refused(
+            f"Memory sync with the Kiro account is turned off in this Crew ({control.SETTING}). "
+            "Turn it on to restore. Nothing was restored."
+        )
+    if refused:
+        raise _Refused("Could not read this Crew's settings. Nothing was restored.")
+
+
 def _destination(home: Path, name: str) -> Path:
     # A sibling, not an arbitrary path relative to the current directory or a
     # subdirectory inside a gateway's live home. Reserve device names on all OSes.
@@ -74,7 +108,8 @@ def _destination(home: Path, name: str) -> Path:
         ):
             raise unsafe
     else:
-        uid = os.geteuid()
+        # getattr: os.geteuid is absent on Windows; -1 owns no file, so the check refuses there.
+        uid = getattr(os, "geteuid", lambda: -1)()
         for part in (*reversed(home.parents), home):
             try:
                 node = part.lstat()
@@ -102,7 +137,7 @@ _T = TypeVar("_T")
 
 
 def _as_signed_in_owner(
-    store: TokenStore, action: Callable[[], _T], expected: str | None = None
+    store: TokenStore, action: Callable[[], _T], expected: str | None = None, *, wait: bool = True
 ) -> tuple[str, _T]:
     """Bind one synchronous operation to a completed sign-in, not its display label.
 
@@ -113,6 +148,10 @@ def _as_signed_in_owner(
     A logout/login takes this same lock. The cloud call may renew its credential
     under a refresh lock (the vault's supported lock order); do not hold the
     sign-out lock while the owner is at the prompt.
+
+    With ``wait=False`` a lock somebody else holds is a refusal (``in_progress``)
+    and *action* does not run: a gateway start must not wait behind a restore that
+    keeps the lock for its whole download.
     """
     result: tuple[str, _T] | None = None
 
@@ -136,7 +175,10 @@ def _as_signed_in_owner(
             )
         result = generation, action()
 
-    store.with_signout_lock(run)
+    if wait:
+        store.with_signout_lock(run)
+    elif not store.try_with_signout_lock(run):
+        raise _Refused("The Kiro sign-in is in use by another command. Try again.", "in_progress")
     assert result is not None
     return result
 
@@ -179,6 +221,7 @@ def _pick(instances: dict[str, str]) -> str | None:
 def restore_memory(name: str) -> None:
     """Run the restore-only setup branch. Never fall through to the normal wizard."""
     try:
+        _restore_available()
         home = peek_data_home()
         # Identity resolution can consult files in the current home. Verify it
         # exists and belongs to the operator BEFORE that lookup can create it.
@@ -190,6 +233,7 @@ def restore_memory(name: str) -> None:
 
         if _shared_crew():
             raise _Refused("Restore needs a verified personal Crew home.")
+        _sync_allowed()
         store = default_token_store()
         generation, instances = _as_signed_in_owner(store, list_instances)
         selected = _pick(instances)

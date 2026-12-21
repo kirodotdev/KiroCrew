@@ -5,6 +5,10 @@ this instance's saved memory up to the signed-in person's Kiro account, where Ki
 Files shows it and a new Crew instance can load it. One change comes down: a memory
 the person deleted in Kiro Files is deleted here.
 
+* :mod:`.control` is whether this Crew may exchange memory with the account at all:
+  the owner's setting and the installed security policy.
+* :mod:`.kinds` names the kinds of item, and sends a kind only when a delete made in
+  Kiro Files can be applied to it here and a restore can rebuild it.
 * :mod:`.instance` is which Crew instance this data home is.
 * :mod:`.records` names the instance's cloud partitions and maps an item to a record.
 * :mod:`.cloud` is the memory operations of the Kiro BFF.

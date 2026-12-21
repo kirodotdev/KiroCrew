@@ -32,10 +32,9 @@ from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
 from kiro_crew.config import live
-from kiro_crew.config.document_paths import base_config_path
 from kiro_crew.config.fields import _safe_nonnegative_int
 from kiro_crew.config.loader import read_merged_config_files
-from kiro_crew.config.paths import config_dir
+from kiro_crew.config.paths import base_config_path, config_dir
 from kiro_crew.config.section_builders import coerce_extraction_pool_size
 from kiro_crew.effort import (
     EFFORT_LEVELS,

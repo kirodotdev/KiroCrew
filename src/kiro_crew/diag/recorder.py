@@ -1013,7 +1013,7 @@ class Recorder:
             base = self._config_dir()
         except Exception:  # noqa: BLE001
             return
-        from kiro_crew.config.document_paths import config_leaf_path
+        from kiro_crew.config.paths import config_leaf_path
 
         for name in WATCHED_CONFIG_FILES:
             try:

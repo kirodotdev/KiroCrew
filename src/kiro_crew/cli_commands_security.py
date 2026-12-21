@@ -211,7 +211,7 @@ def _security(args: argparse.Namespace) -> None:
             )
             for p in turned_off:
                 print(f"  - {p}")
-        from kiro_crew.config.document_paths import base_config_path
+        from kiro_crew.config.paths import base_config_path
 
         cfg_path = base_config_path(config_dir())
         local_path = config_dir() / "config.local.json"

@@ -58,21 +58,32 @@ export function memoryAuditParams(store: string, query?: Partial<MemoryAuditQuer
 
 /** One earlier Crew instance of the account. `name` is `''` when its label is not safe to show. */
 export type MemoryCloudRestoreInstance = { id: string; name: string; synced_at: number | null }
-type RestoreOutcome = 'restart_required' | 'completed' | 'activation_failed'
-type RestoreStatus<S extends RestoreOutcome> = {
+type RestoreStatus<S extends 'restart_required' | 'completed' | 'activation_failed'> = {
   status: S
   instanceId: string
   importedRecords: number
 }
 
 /** `GET /api/memory/cloud-restore/instances`. `loaded` is a finished load; `interrupted`
- *  is the instance an unfinished load must be finished from. */
+ *  is the instance an unfinished load must be finished from. The gateway also says how
+ *  the page comes back from `reason` (`retry`: `'auto'` asks again by itself, `'ask'`
+ *  offers a retry, `''` offers none), whether this host can restore at all
+ *  (`can_restore`) and whether the terminal command is an option here
+ *  (`terminal_restore`). A refused activation says whether its stage waits for the
+ *  next restart (`stage_kept`) or was discarded. */
 export type MemoryCloudRestoreList = {
   instances: MemoryCloudRestoreInstance[]
   reason: string
+  retry: '' | 'auto' | 'ask'
+  can_restore: boolean
+  terminal_restore: boolean
   loaded: { count: number; loaded_at: number | null } | null
   interrupted: string
-} & (RestoreStatus<RestoreOutcome> | { status?: undefined })
+} & (
+  | RestoreStatus<'restart_required' | 'completed'>
+  | (RestoreStatus<'activation_failed'> & { stage_kept: boolean })
+  | { status?: undefined }
+)
 
 /** A box in layout units: `[x0, y0, x1, y1]`. */
 export type GraphBbox = [number, number, number, number]

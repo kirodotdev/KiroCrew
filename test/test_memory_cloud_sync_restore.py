@@ -46,9 +46,9 @@ class Offline:
         self.downloads = 0
         self.checks = []
 
-    async def download(self, instance_id, destination):
+    async def download(self, instance_id, write):
         self.downloads += 1
-        destination.write(self.data)
+        await write(self.data)
         return OWNER
 
     async def verify_unchanged(self, instance_id, version, *, record_revisions):

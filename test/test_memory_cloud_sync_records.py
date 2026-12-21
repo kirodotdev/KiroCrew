@@ -12,6 +12,7 @@ import json
 import re
 
 import pytest
+from memory_cloud_sync_helpers import owner_only
 
 from kiro_crew.memory_cloud_sync import records
 from kiro_crew.memory_cloud_sync import state as sync_state
@@ -179,10 +180,29 @@ def test_a_preference_is_typed_as_one_for_the_service() -> None:
     ],
 )
 def test_an_item_past_the_services_bounds_is_refused_by_name_never_cut(item, reason) -> None:
+    item_id = "fact:user.k" if item.kind == "fact" else "lesson:lesson.abc"
     with pytest.raises(records.Unsendable) as refused:
-        records.put_input("CREW-" + INSTANCE, "crew-x-0", "global", "id", item)
+        records.put_input("CREW-" + INSTANCE, "crew-x-0", "global", item_id, item)
 
     assert refused.value.reason == reason
+
+
+@pytest.mark.parametrize(
+    ("kind", "item_id"),
+    [
+        ("rule", "lesson:jsonl.0123456789abcdef"),  # a row of the lessons file
+        ("fact", "fact:team.oncall"),  # a key namespace this home's configuration adds
+        ("fact", "lesson:lesson.abc"),  # the kind and the id name different things
+        ("note", "note:1"),  # a kind nobody registered
+    ],
+)
+def test_an_item_of_a_kind_without_both_ways_back_is_never_a_record(kind, item_id) -> None:
+    with pytest.raises(records.Unsendable) as refused:
+        records.put_input(
+            "CREW-" + INSTANCE, "crew-x-0", "global", item_id, NewItem(kind=kind, text="text")
+        )
+
+    assert refused.value.reason == "unsupported_kind"
 
 
 def test_the_instance_record_names_the_instance_and_its_namespace() -> None:
@@ -219,7 +239,7 @@ def test_a_state_comes_back_from_disk_as_it_was_saved(tmp_path) -> None:
     assert loaded.rows == state.rows
     assert loaded.for_local("fact:a").record_id == "r1"
     assert loaded.next_generation("fact:b") == 3 and loaded.next_generation("fact:a") == 0
-    assert state.path.stat().st_mode & 0o077 == 0
+    assert owner_only(state.path)
 
 
 def test_a_missing_state_is_empty_and_a_damaged_one_is_refused(tmp_path) -> None:

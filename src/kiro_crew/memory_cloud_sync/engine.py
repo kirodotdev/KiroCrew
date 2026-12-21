@@ -4,11 +4,16 @@ The local stores stay the memory Crew reads and writes. A pass makes the instanc
 cloud namespace hold what the stores hold, and applies one kind of change the other
 way: a memory the person deleted in Kiro Files.
 
-1. **Read** every saved item of every sent store once, each with its digest.
+1. **Read** every saved item of every sent store once, each with its digest. Only
+   kinds with both ways back are read and sent (:mod:`.kinds`): the ones a delete in
+   Kiro Files can be applied to here and a restore can rebuild.
 2. **Pull removals.** Every record id the cloud lists as removed since the stored
    cursor deletes the local item paired with it, changed here or not: the person
-   deleted it. Nothing else comes down: a record the cloud lists as written is this
-   instance's own write coming back. A listing from the start (the first one, or
+   deleted it. A document or history day the store holds with nothing in it
+   (:attr:`.local.LocalItem.vacant`) has nothing left to delete, so the removal is
+   settled and text saved there afterwards is a new memory. Nothing else comes
+   down: a record the cloud lists as written is this instance's own write coming
+   back. A listing from the start (the first one, or
    after the cloud dropped the cursor) names no removal, and a record just sent may
    not be in it yet, so absence from it deletes nothing by itself: each sent record
    the listing does not name is asked for by id, and only one the cloud answers as
@@ -131,6 +136,8 @@ class _Pass:
         self.entries: dict[str, LocalItem] = {}
         self.digests: dict[str, str] = {}
         self.tombstones: set[str] = set()
+        #: Documents and history days the stores hold with nothing saved in them.
+        self.vacant: set[str] = set()
         self._unsaved = 0
 
     async def _save(self, *, force: bool = False) -> None:
@@ -196,7 +203,7 @@ class _Pass:
     async def _apply_removal(self, row: Row) -> None:
         entry = self.entries.get(row.local_id)
         if entry is None:
-            if row.local_id not in self.tombstones:
+            if row.local_id not in self.tombstones and row.local_id not in self.vacant:
                 return  # Missing from a listing does not prove it is gone.
         else:
             if not await self.local.delete(entry):
@@ -348,7 +355,10 @@ async def sync_instance(
     """
     run = _Pass(local, cloud, state, sleep=sleep, max_writes=max_writes)
     for entry in await local.items():
-        run.hold(entry)
+        if entry.vacant:
+            run.vacant.add(entry.local_id)
+        else:
+            run.hold(entry)
     run.result.items = len(run.entries)
     missing = {
         row.local_id

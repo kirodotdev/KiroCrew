@@ -81,7 +81,7 @@ def _read_knowledge_config() -> dict:
     request-chosen paths use. A missing, unreadable, malformed or wrong-typed file or
     block reads as ``{}``.
     """
-    from kiro_crew.config.document_paths import base_config_path
+    from kiro_crew.config.paths import base_config_path
 
     cfg_path = base_config_path(data_home())
     try:

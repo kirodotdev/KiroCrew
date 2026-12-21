@@ -48,10 +48,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "memory_cloud_sync/restore_layout.py::_copy_worker",
         "memory_cloud_sync/restore_layout.py::_sqlite_fence",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run``, which drives
-        # the owner terminal's restore and the boot activation's cloud checks in-process.
+        # the owner terminal's restore in-process.
         "memory_cloud_sync/restore.py::list_instances",
         "memory_cloud_sync/restore.py::restore_instance",
-        "memory_cloud_sync/restore_live.py::_activate",
         # `kirocrew eval run --suite tasks` (rfc-builtin-eval.md §3-§5). Every argv
         # below is built by the runner from fixed strings, the suite's case files
         # and paths the runner created; none comes from the agent or the model.

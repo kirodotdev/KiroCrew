@@ -123,9 +123,8 @@ async def api_config_pending_list(request: web.Request) -> web.Response:
 
 
 def _config_writer(leaf: str, apply: bool, signature: str) -> Callable[[], None]:
-    from kiro_crew.config.document_paths import config_leaf_path
     from kiro_crew.config.loader import update_config_locked
-    from kiro_crew.config.paths import config_dir
+    from kiro_crew.config.paths import config_dir, config_leaf_path
 
     def _write() -> None:
         def _mutate(endorsed: dict) -> dict:

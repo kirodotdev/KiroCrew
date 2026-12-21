@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import mcp_core
-from kiro_crew.config.document_paths import base_config_path
+from kiro_crew.config.paths import base_config_path
 from kiro_crew.knowledge import store as knowledge_store
 from kiro_crew.mcp_tools.catalog.knowledge import (  # noqa: F401
     schemas,

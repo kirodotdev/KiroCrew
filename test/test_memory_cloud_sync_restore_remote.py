@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from io import BytesIO
 from unittest.mock import AsyncMock
 
@@ -151,7 +153,7 @@ async def test_catalog_download_verify_all_use_one_login(wire):
     ]
     assert await signed.instances() == {ID: "This home", OTHER_ID: "Other home"}
     dest = BytesIO()
-    await signed.download(ID, dest)
+    await signed.download(ID, remote.file_sink(dest))
     assert dest.getvalue() == raw
     await signed.verify_unchanged(ID, VERSION, record_revisions={})
     assert not wire.replies
@@ -223,7 +225,7 @@ async def test_external_token_type_and_no_requester_endpoint(wire):
     headers.update({"X-Kiro-Idp": "ExternalOIDC", "TokenType": "EXTERNAL_IDP"})
     signed = await remote.RestoreRemote.from_login()
     wire.replies = [bff({"memory": registration()}), mint(), Response([b"data"])]
-    await signed.download(ID, BytesIO())
+    await signed.download(ID, remote.file_sink(BytesIO()))
     assert wire.calls[1][2]["headers"]["TokenType"] == "EXTERNAL_IDP"
     assert wire.calls[2][2]["headers"]["TokenType"] == "EXTERNAL_IDP"
     assert wire.calls[2][2]["headers"]["X-Kiro-Token"] == "host-only"
@@ -241,7 +243,7 @@ async def test_external_token_type_and_no_requester_endpoint(wire):
 async def test_reject_bad_id_before_lookup(wire, instance_id):
     signed = await remote.RestoreRemote.from_login()
     with pytest.raises(cloud.CloudError, match="invalid"):
-        await signed.download(instance_id, BytesIO())
+        await signed.download(instance_id, remote.file_sink(BytesIO()))
     assert not wire.calls
 
 
@@ -263,7 +265,7 @@ async def test_cached_catalog_never_authorizes_a_download(wire, row):
     wire.replies = [bff({"memories": [registration()]}), bff({"memory": row})]
     assert ID in await signed.instances()
     with pytest.raises(cloud.CloudError, match="forbidden"):
-        await signed.download(ID, BytesIO())
+        await signed.download(ID, remote.file_sink(BytesIO()))
     assert [url for _, url, _ in wire.calls] == [BFF + "ListMemories", BFF + "GetMemory"]
 
 
@@ -340,7 +342,7 @@ async def test_rejected_exchange_never_reaches_download(wire, bad_session):
     signed = await remote.RestoreRemote.from_login()
     wire.replies = [bff({"memory": registration()}), bad_session]
     with pytest.raises(cloud.CloudError):
-        await signed.download(ID, BytesIO())
+        await signed.download(ID, remote.file_sink(BytesIO()))
     assert len(wire.calls) == 2
 
 
@@ -366,9 +368,80 @@ async def test_bad_stream_must_be_discarded_and_never_writes_over_limit(
     wire.replies = [bff({"memory": registration()}), mint(), reply]
     dest = BytesIO()
     with pytest.raises(cloud.CloudError):
-        await signed.download(ID, dest)
+        await signed.download(ID, remote.file_sink(dest))
     assert dest.getvalue() == written
     assert len(wire.calls) == 3
+
+
+async def test_the_next_chunk_is_read_only_once_the_last_one_is_kept(wire):
+    """One chunk in flight: a slow disk slows the download, it does not fill memory."""
+    signed = await remote.RestoreRemote.from_login()
+    reply = Response([b"ab", b"cd", b"ef"])
+    wire.replies = [bff({"memory": registration()}), mint(), reply]
+    order: list[tuple[str, int]] = []
+
+    async def slow(chunk: bytes) -> None:
+        order.append(("handed " + chunk.decode(), reply.reads))
+        for _ in range(3):  # a reader that did not wait would read on in these turns
+            await asyncio.sleep(0)
+        order.append(("kept " + chunk.decode(), reply.reads))
+
+    await signed.download(ID, slow)
+    assert order == [
+        ("handed ab", 1),
+        ("kept ab", 1),
+        ("handed cd", 2),
+        ("kept cd", 2),
+        ("handed ef", 3),
+        ("kept ef", 3),
+    ]
+
+
+async def test_the_chunk_that_crosses_the_limit_never_reaches_the_sink(wire, monkeypatch):
+    monkeypatch.setattr(remote, "MAX_SNAPSHOT_BYTES", 5)
+    signed = await remote.RestoreRemote.from_login()
+    wire.replies = [bff({"memory": registration()}), mint(), Response([b"abc", b"def", b"ghi"])]
+    kept = bytearray()
+
+    async def keep(chunk: bytes) -> None:
+        kept.extend(chunk)
+
+    with pytest.raises(cloud.CloudError) as exc:
+        await signed.download(ID, keep)
+    assert (exc.value.operation, exc.value.kind) == ("FilesDownload", cloud.KIND_INVALID)
+    assert bytes(kept) == b"abc"
+
+
+async def test_a_file_sink_writes_in_a_worker_and_a_chunk_it_cannot_keep_ends_the_download(wire):
+    loop_thread = threading.get_ident()
+
+    class Disk(BytesIO):
+        def __init__(self, full_after: int) -> None:
+            super().__init__()
+            self.threads: list[int] = []
+            self.full_after = full_after
+
+        def write(self, chunk) -> int:
+            self.threads.append(threading.get_ident())
+            if len(self.threads) > self.full_after:
+                raise OSError(28, "synthetic: no space left")
+            return super().write(chunk)
+
+    signed = await remote.RestoreRemote.from_login()
+    wire.replies = [bff({"memory": registration()}), mint(), Response([b"ab", b"cd"])]
+    disk = Disk(full_after=2)
+    await signed.download(ID, remote.file_sink(disk))
+    assert disk.getvalue() == b"abcd"
+    assert len(disk.threads) == 2 and loop_thread not in disk.threads
+
+    reply = Response([b"ab", b"cd", b"ef"])
+    wire.replies = [bff({"memory": registration()}), mint(), reply]
+    full = Disk(full_after=1)
+    with pytest.raises(cloud.CloudError) as exc:
+        await signed.download(ID, remote.file_sink(full))
+    assert (exc.value.operation, exc.value.kind) == ("FilesDownload", cloud.KIND_UNAVAILABLE)
+    # The failed chunk ends the read: nothing after it is fetched or written.
+    assert full.getvalue() == b"ab" and reply.reads == 2 and loop_thread not in full.threads
 
 
 @pytest.mark.parametrize("active", [set(), {"x"}, {"x", "y", "z"}, {"x", "y"}])
@@ -400,7 +473,7 @@ async def test_unbound_or_deleted_registration_never_mints_a_session(wire):
     signed = await remote.RestoreRemote.from_login()
     wire.replies = [bff({"__type": "ResourceNotFoundException"}, 404)]
     with pytest.raises(cloud.CloudError, match="not_found"):
-        await signed.download(ID, BytesIO())
+        await signed.download(ID, remote.file_sink(BytesIO()))
     assert len(wire.calls) == 1
 
 
@@ -421,7 +494,7 @@ async def test_registry_without_server_owner_binding_refuses_exchange(wire):
     del row["metadata"][records.META_OWNER_BINDING]
     wire.replies = [bff({"memory": row})]
     with pytest.raises(cloud.CloudError, match="account_unverified"):
-        await signed.download(ID, BytesIO())
+        await signed.download(ID, remote.file_sink(BytesIO()))
     assert len(wire.calls) == 1
 
 
@@ -446,7 +519,7 @@ async def test_files_policy_refusal_stages_nothing_and_is_not_replayed(wire, sta
     ]
     dest = BytesIO()
     with pytest.raises(cloud.CloudError) as exc:
-        await signed.download(ID, dest)
+        await signed.download(ID, remote.file_sink(dest))
     assert (exc.value.operation, exc.value.kind) == ("FilesDownload", kind)
     assert "do-not-display" not in str(exc.value) and "host-only" not in str(exc.value)
     assert dest.getvalue() == b""
@@ -465,5 +538,5 @@ async def test_a_login_that_is_not_one_bearer_token_sends_nothing_to_files(wire,
     signed._signed.headers["Authorization"] = authorization
     wire.replies = [bff({"memory": registration()})]
     with pytest.raises(cloud.CloudError, match="sign_in"):
-        await signed.download(ID, BytesIO())
+        await signed.download(ID, remote.file_sink(BytesIO()))
     assert [url for _, url, _ in wire.calls] == [BFF + "GetMemory"]

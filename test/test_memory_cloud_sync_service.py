@@ -1,8 +1,9 @@
 """Memory cloud sync: when a round runs, what it covers, and what it leaves on record.
 
 ``memory_cloud_sync.service.gateway_visit`` is called from the gateway's memory repair
-loop every visit. It has no switch of its own: a round runs when one is due and Crew
-holds a Kiro sign-in, covers the stores that are one person's own memory, keeps the
+loop every visit. A round runs when one is due, this Crew's own controls allow it (the
+owner's setting, on by default, and the installed security policy) and Crew holds a
+Kiro sign-in. It covers the stores that are one person's own memory, keeps the
 instance's identity and its state for the account they were made with, and must not
 keep calling a service that said to stop.
 """
@@ -15,9 +16,19 @@ from types import SimpleNamespace
 
 import pytest
 from member_memory_helpers import forget_declared_stores, write_member_home
-from memory_cloud_sync_helpers import FakeBff, bff_error, fake_login
+from memory_cloud_sync_helpers import (
+    FakeBff,
+    allow_sync,
+    bff_error,
+    fake_login,
+    install_sync_policy,
+    owner_only,
+    refuse_sync,
+    signed_login,
+    turn_sync_setting,
+)
 
-from kiro_crew.memory_cloud_sync import cloud, instance, records, service
+from kiro_crew.memory_cloud_sync import cloud, control, instance, records, service
 from kiro_crew.memory_cloud_sync import state as sync_state
 from kiro_crew.memory_cloud_sync.cloud import CloudError
 from kiro_crew.memory_cloud_sync.engine import PassResult
@@ -72,10 +83,11 @@ def _visit() -> bool:
     return asyncio.run(service.gateway_visit(ORCHESTRATOR))
 
 
-def test_a_round_runs_with_no_switch_once_crew_is_signed_in(rounds, home) -> None:
+def test_a_round_runs_by_default_once_crew_is_signed_in(rounds, home) -> None:
     from kiro_crew.config.loader import KiroCrewConfig
 
-    assert not hasattr(KiroCrewConfig.load().memory, "cloud_sync")
+    # Nothing in this home names the setting or a policy: the default is on.
+    assert KiroCrewConfig.load().memory.cloud_sync_enabled is True
     assert _visit() is True
 
     status = service.read_status()
@@ -85,6 +97,112 @@ def test_a_round_runs_with_no_switch_once_crew_is_signed_in(rounds, home) -> Non
     assert status["stopped"] == "" and rounds.records == [instance_id]
 
 
+# ── this Crew's own controls ─────────────────────────────────────────────────
+
+
+def _nothing_left_the_machine(rounds, home) -> None:
+    assert rounds.bff.calls == [] and rounds.passes == []
+    assert not (home / "memory_cloud_sync" / instance.INSTANCE_FILE).exists()
+
+
+def _no_sign_in_is_read(monkeypatch) -> None:
+    monkeypatch.setattr(service, "_sign_in", lambda: pytest.fail("a refused round read the vault"))
+
+    async def no_login(cls):
+        pytest.fail("a refused round signed a request")
+
+    monkeypatch.setattr(cloud.UploadSession, "from_login", classmethod(no_login))
+
+
+@pytest.mark.parametrize("how", ["setting", "policy"])
+def test_a_round_this_crew_turned_off_reads_no_sign_in_and_sends_nothing(
+    rounds, home, monkeypatch, how
+) -> None:
+    """No registration request, no upload: the round stops before the vault is read."""
+    code = refuse_sync(monkeypatch, home, how)
+    _no_sign_in_is_read(monkeypatch)
+
+    assert _visit() is True
+
+    status = service.read_status()
+    assert status["stopped"] == code and status["sign_in"] == "" and "error" not in status
+    assert status["next_round_at"] - status["finished_at"] == service.REFUSED_RETRY_SECS
+    _nothing_left_the_machine(rounds, home)
+
+
+def test_a_policy_that_forbids_sync_wins_over_a_setting_that_is_on(
+    rounds, home, monkeypatch
+) -> None:
+    turn_sync_setting(home, True)
+    install_sync_policy(monkeypatch, False)
+    _no_sign_in_is_read(monkeypatch)
+
+    assert _visit() is True
+
+    assert service.read_status()["stopped"] == control.OFF_POLICY
+    _nothing_left_the_machine(rounds, home)
+
+
+def test_a_policy_that_names_the_row_as_on_changes_nothing(rounds, home, monkeypatch) -> None:
+    install_sync_policy(monkeypatch, True)
+
+    assert _visit() is True
+
+    assert service.read_status()["stopped"] == "" and len(rounds.passes) == 1
+
+
+@pytest.mark.parametrize("how", ["setting", "policy"])
+def test_allowing_sync_again_ends_the_wait_without_waiting_an_hour(
+    rounds, home, monkeypatch, how
+) -> None:
+    refuse_sync(monkeypatch, home, how)
+    assert _visit() is True
+    # Still refused and not due: no second round, and no second status write.
+    refused = service.read_status()
+    assert _visit() is False and service.read_status() == refused
+
+    allow_sync(monkeypatch, home, how)
+
+    assert _visit() is True
+    assert service.read_status()["stopped"] == "" and len(rounds.passes) == 1
+
+
+def test_settings_that_cannot_be_read_send_nothing(rounds, home, monkeypatch) -> None:
+    """The loader then serves defaults, and the default is on: the owner's choice is unknown."""
+    from kiro_crew.config import loader
+
+    loader.config_path().write_text("{ not json", encoding="utf-8")
+    _no_sign_in_is_read(monkeypatch)
+
+    assert _visit() is True
+
+    assert service.read_status()["stopped"] == control.UNREADABLE
+    _nothing_left_the_machine(rounds, home)
+
+
+def test_a_refusal_by_the_policy_is_written_to_the_security_log_and_a_permit_is_not(
+    home, monkeypatch
+) -> None:
+    from kiro_crew import edition_locks
+
+    audited: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        edition_locks,
+        "_audit_policy_decision",
+        lambda tool, scope, item, permitted, layer: audited.append((tool, permitted)),
+    )
+    install_sync_policy(monkeypatch, True)
+    assert control.refusal(audit_tool="memory_cloud_sync_round") == ""
+    assert audited == []
+
+    install_sync_policy(monkeypatch, False)
+    assert (
+        control.refusal() == control.OFF_POLICY and audited == []
+    )  # a read asks, and writes nothing
+    assert control.refusal(audit_tool="memory_cloud_sync_round") == control.OFF_POLICY
+    assert audited == [("memory_cloud_sync_round", False)]
+
+
 def test_the_instance_id_is_minted_once_and_kept(home) -> None:
     directory = home / "memory_cloud_sync"
 
@@ -92,7 +210,7 @@ def test_the_instance_id_is_minted_once_and_kept(home) -> None:
     again = instance.load_or_create(directory, credential_pin="a" * 64, sign_in="gen-1")
 
     assert first == again and records.is_instance_id(first.id) and first.name
-    assert (directory / instance.INSTANCE_FILE).stat().st_mode & 0o077 == 0
+    assert owner_only(directory / instance.INSTANCE_FILE)
 
 
 @pytest.mark.parametrize("body", ["not json", "[]", '{"id": "short"}'])
@@ -322,20 +440,312 @@ def test_first_registration_precedes_even_the_first_item_write(home, monkeypatch
     assert bff.calls == [("PutMemory", iid), ("GetMemory", iid), ("PutMemory", "r")]
 
 
-def test_registration_failure_never_sends_items_and_a_restart_cannot_rebind(
+def test_registration_failure_never_sends_items_and_another_sign_in_cannot_finish_it(
     rounds, monkeypatch
 ) -> None:
     rounds.bff.fail_next["PutMemory"] = bff_error(503, "ServiceUnavailableException")
     first = asyncio.run(service.run_round())
+    old = first["instance"]["id"]
     assert first["stopped"] == cloud.KIND_UNAVAILABLE and not rounds.passes
-    assert rounds.bff.calls == [("PutMemory", first["instance"]["id"])]
-    other = FakeBff()
+    assert rounds.bff.calls == [("PutMemory", old)]
+    # Another sign-in never finishes or rebinds that registration: it begins its own.
+    other = FakeBff(owner_binding="2" * 64)
     fake_login(monkeypatch, other, pin="b" * 64)
-    assert asyncio.run(service.run_round())["stopped"] == cloud.KIND_ACCOUNT_UNVERIFIED
-    assert not other.calls and not rounds.passes
+    second = asyncio.run(service.run_round())
+    new = second["instance"]["id"]
+    assert "error" not in second and new != old, second
+    assert other.calls[:2] == [("PutMemory", new), ("GetMemory", new)]
+    assert not any(old in payload for payload in other.payloads) and len(rounds.passes) == 1
+    # The first sign-in, back again, meets an instance that has an owner: nothing is sent.
     fake_login(monkeypatch, rounds.bff)
-    resumed = asyncio.run(service.run_round())
-    assert "error" not in resumed and len(rounds.passes) == 1
+    back = asyncio.run(service.run_round())
+    assert back["stopped"] == cloud.KIND_ACCOUNT_UNVERIFIED and len(rounds.passes) == 1
+    assert rounds.bff.calls[1:] == [("GetMemory", new)]
+
+
+# ── a sign-in keeps its identity while its token is renewed ──────────────────────
+
+
+@pytest.fixture
+def login(home, monkeypatch):
+    """The real upload session over a sign-in a test can renew or replace."""
+    bff = FakeBff()
+    monkeypatch.setattr(service, "targets", lambda: [])
+    return SimpleNamespace(bff=bff, sign_in=signed_login(monkeypatch, bff))
+
+
+IDENTITY_CHANGES = ["sign_in", "profile", "provider", "endpoint"]
+
+
+def _become_another_identity(sign_in, changed: str) -> None:
+    if changed == "sign_in":
+        sign_in.generation = "gen-2"
+    elif changed == "profile":
+        sign_in.profile = sign_in.profile.replace("EXAMPLE", "OTHER")
+    elif changed == "provider":
+        sign_in.idp = "Github"
+    else:
+        sign_in.base_url = "https://other.example"
+    sign_in.renew_token()
+
+
+def _item(memory, record_id: str) -> dict[str, str]:
+    return {"namespace": memory.namespace, "clientToken": record_id, "content": "private A"}
+
+
+def test_a_renewed_token_finishes_the_registration_the_service_first_refused(login) -> None:
+    login.bff.fail_next["PutMemory"] = bff_error(403, "MemorySyncDisabledException")
+    first = asyncio.run(service.run_round())
+    iid = first["instance"]["id"]
+    assert first["stopped"] == cloud.KIND_DISABLED
+    assert first["next_round_at"] - first["finished_at"] == service.REFUSED_RETRY_SECS
+    stale = login.sign_in.token
+
+    # The hour's wait outlives the access token; the sign-in itself is the same.
+    renewed = login.sign_in.renew_token()
+    second = asyncio.run(service.run_round())
+
+    assert "error" not in second and second["stopped"] == "", second
+    assert login.bff.calls[:3] == [("PutMemory", iid), ("PutMemory", iid), ("GetMemory", iid)]
+    assert login.sign_in.sent[0] == ("PutMemory", stale)
+    assert {bearer for _operation, bearer in login.sign_in.sent[1:]} == {renewed}
+    saved = json.loads((service._dir() / instance.INSTANCE_FILE).read_text())
+    assert saved["owner_binding"] == login.bff.owner_binding and "credential_pin" not in saved
+
+
+# Where the first round stopped: before the registry record was written, or after it
+# was written and before the service's owner proof was read back.
+UNFINISHED_AT = ["PutMemory", "GetMemory"]
+
+
+def _leave_a_registration_unfinished(login, stopped_at: str) -> str:
+    login.bff.fail_next[stopped_at] = bff_error(403, "MemorySyncDisabledException")
+    first = asyncio.run(service.run_round())
+    saved = json.loads((service._dir() / instance.INSTANCE_FILE).read_text())
+    assert first["stopped"] == cloud.KIND_DISABLED and "owner_binding" not in saved
+    assert ("instance_record_at" in first) == (stopped_at == "GetMemory")
+    return first["instance"]["id"]
+
+
+async def _upload_one_item(local, memory, state):
+    await memory.put(_item(memory, "r1"))
+    return PassResult(pushed=1)
+
+
+@pytest.mark.parametrize("stopped_at", UNFINISHED_AT)
+def test_the_same_person_signing_out_and_in_before_registration_finishes_registers_and_uploads(
+    login, monkeypatch, stopped_at
+) -> None:
+    old = _leave_a_registration_unfinished(login, stopped_at)
+    sent = len(login.bff.calls)
+    monkeypatch.setattr(service, "sync_instance", _upload_one_item)
+
+    # The same profile, provider and endpoint: only the vault's sign-in generation moved.
+    _become_another_identity(login.sign_in, "sign_in")
+    second = asyncio.run(service.run_round())
+
+    new = second["instance"]["id"]
+    assert "error" not in second and second["stopped"] == "", second
+    assert records.is_instance_id(new) and new != old and second["pass"]["pushed"] == 1
+    assert login.bff.calls[sent:] == [("PutMemory", new), ("GetMemory", new), ("PutMemory", "r1")]
+    assert login.bff.contents(records.namespace_for_instance(new)) == ["private A"]
+    assert not any(old in payload for payload in login.bff.payloads[sent:])
+    saved = json.loads((service._dir() / instance.INSTANCE_FILE).read_text())
+    assert saved["id"] == new and saved["owner_binding"] == login.bff.owner_binding
+    assert "credential_pin" not in saved and "first_sign_in" not in saved
+    # The home is an ordinary registered one from here on.
+    third = asyncio.run(service.run_round())
+    assert "error" not in third and third["instance"]["id"] == new
+
+
+@pytest.mark.parametrize("stopped_at", UNFINISHED_AT)
+@pytest.mark.parametrize("changed", IDENTITY_CHANGES)
+def test_another_identity_begins_its_own_registration_and_never_sends_the_old_instance_id(
+    login, monkeypatch, changed, stopped_at
+) -> None:
+    old = _leave_a_registration_unfinished(login, stopped_at)
+    sent, signed = len(login.bff.calls), len(login.sign_in.sent)
+    monkeypatch.setattr(service, "sync_instance", _upload_one_item)
+
+    _become_another_identity(login.sign_in, changed)
+    login.bff.owner_binding = "2" * 64  # the service's proof for the identity now signed in
+    second = asyncio.run(service.run_round())
+    third = asyncio.run(service.run_round())
+
+    new = second["instance"]["id"]
+    assert "error" not in second and second["stopped"] == "", second
+    assert "error" not in third and third["instance"]["id"] == new, third
+    assert records.is_instance_id(new) and new != old
+    # The registration the first identity began is never finished and never named again.
+    assert all(memory_id != old for _operation, memory_id in login.bff.calls[sent:])
+    assert not any(old in payload for payload in login.bff.payloads[sent:])
+    assert login.bff.calls[sent : sent + 3] == [
+        ("PutMemory", new),
+        ("GetMemory", new),
+        ("PutMemory", "r1"),
+    ]
+    assert {bearer for _operation, bearer in login.sign_in.sent[signed:]} == {login.sign_in.token}
+    saved = json.loads((service._dir() / instance.INSTANCE_FILE).read_text())
+    assert saved["id"] == new and saved["owner_binding"] == "2" * 64
+    assert old not in (service._dir() / service.STATUS_FILE).read_text()
+
+
+@pytest.mark.parametrize("changed", IDENTITY_CHANGES)
+def test_another_identity_never_takes_over_a_registration_the_service_confirmed(
+    login, changed
+) -> None:
+    first = asyncio.run(service.run_round())
+    assert "error" not in first and first["stopped"] == "", first
+    path = service._dir() / instance.INSTANCE_FILE
+    before, sent = path.read_bytes(), len(login.bff.calls)
+
+    _become_another_identity(login.sign_in, changed)
+    login.bff.owner_binding = "2" * 64
+    second = asyncio.run(service.run_round())
+
+    # An instance with an owner keeps its id and its record; the other identity sends no item.
+    assert second["stopped"] == cloud.KIND_ACCOUNT_UNVERIFIED, second
+    assert path.read_bytes() == before
+    assert [operation for operation, _id in login.bff.calls[sent:]] == ["GetMemory"]
+
+
+def test_an_unfinished_registration_is_replaced_only_when_nothing_was_sent_under_it(home) -> None:
+    directory = home / "memory_cloud_sync"
+    began = instance.load_or_create(directory, credential_pin="a" * 64, sign_in="gen-1")
+    path = directory / instance.INSTANCE_FILE
+    forgotten: list[str] = []
+
+    def forget() -> None:
+        forgotten.append(json.loads(path.read_text())["id"])
+
+    def again(pin: str = "b" * 64):
+        return instance.begin_again(directory, credential_pin=pin, sign_in="gen-2", forget=forget)
+
+    # The sign-in that began it has nothing to replace.
+    assert again("a" * 64) is None and forgotten == []
+    # Sync state for a namespace means an item pass ran: the record stays, and stays refused.
+    state = directory / f"{records.namespace_for_instance(began.id)}.json"
+    state.write_text("{}")
+    assert again() is None and forgotten == []
+    with pytest.raises(CloudError):
+        instance.load_or_create(directory, credential_pin="b" * 64, sign_in="gen-2")
+    state.unlink()
+    # A record with no owner that names no sign-in is not an unfinished registration.
+    unfinished = path.read_text()
+    path.write_text(json.dumps({"id": began.id, "name": "old", "created_at": 1.0}))
+    assert again() is None and forgotten == []
+    with pytest.raises(CloudError):
+        instance.load_or_create(directory, credential_pin="b" * 64, sign_in="gen-2")
+    path.write_text(unfinished)
+
+    replaced = again()
+
+    # What the caller keeps about the old id is dropped while the old record is still there.
+    assert forgotten == [began.id]
+    assert replaced is not None and replaced.id != began.id and replaced.name == began.name
+    assert (replaced.first_sign_in, replaced.credential_pin) == ("gen-2", "b" * 64)
+    assert instance.load_or_create(directory, credential_pin="b" * 64, sign_in="gen-2") == replaced
+    assert owner_only(path)
+
+
+def test_a_replacement_that_cannot_forget_the_old_id_leaves_the_old_record(home) -> None:
+    directory = home / "memory_cloud_sync"
+    instance.load_or_create(directory, credential_pin="a" * 64, sign_in="gen-1")
+    path = directory / instance.INSTANCE_FILE
+    before = path.read_bytes()
+
+    def forget() -> None:
+        raise OSError("the status could not be written")
+
+    with pytest.raises(OSError):
+        instance.begin_again(directory, credential_pin="b" * 64, sign_in="gen-2", forget=forget)
+    assert path.read_bytes() == before
+
+
+def test_a_token_renewed_in_the_middle_of_a_pass_does_not_stop_the_pass(login, monkeypatch) -> None:
+    stale = login.sign_in.token
+
+    async def renew_between_items(local, memory, state):
+        await memory.put(_item(memory, "r1"))
+        login.sign_in.renew_token()
+        await memory.put(_item(memory, "r2"))
+        return PassResult(pushed=2)
+
+    monkeypatch.setattr(service, "sync_instance", renew_between_items)
+    status = asyncio.run(service.run_round())
+
+    assert "error" not in status and status["pass"]["pushed"] == 2, status
+    assert login.bff.calls[-2:] == [("PutMemory", "r1"), ("PutMemory", "r2")]
+    # The request after the renewal carries the renewed token, not the lapsing one.
+    assert login.sign_in.sent[-2:] == [("PutMemory", stale), ("PutMemory", login.sign_in.token)]
+    assert login.sign_in.token != stale
+
+
+@pytest.mark.parametrize("changed", IDENTITY_CHANGES)
+def test_another_identity_in_the_middle_of_a_pass_is_refused_and_sends_nothing(
+    login, monkeypatch, changed
+) -> None:
+    first_identity = login.sign_in.token
+
+    async def change_between_items(local, memory, state):
+        await memory.put(_item(memory, "r1"))
+        _become_another_identity(login.sign_in, changed)
+        await memory.put(_item(memory, "r2"))
+        return PassResult(pushed=2)
+
+    monkeypatch.setattr(service, "sync_instance", change_between_items)
+    status = asyncio.run(service.run_round())
+
+    assert status["stopped"] == cloud.KIND_ACCOUNT_UNVERIFIED and "pass" not in status
+    assert login.bff.calls[-1] == ("PutMemory", "r1")
+    assert {bearer for _operation, bearer in login.sign_in.sent} == {first_identity}
+
+
+class _Vault:
+    """The vault calls :func:`cloud.stored_sign_in` makes, with the lock made visible."""
+
+    def __init__(self, generation: str = "gen-1", signed_in: bool = True) -> None:
+        self.generation, self.signed_in, self.locked = generation, signed_in, False
+        self.read_locked: list[bool] = []
+
+    def with_signout_lock(self, action) -> None:
+        self.locked = True
+        try:
+            action()
+        finally:
+            self.locked = False
+
+    def resolve(self):
+        self.read_locked.append(self.locked)
+        return object() if self.signed_in else None
+
+    def signin_generation(self) -> str:
+        self.read_locked.append(self.locked)
+        return self.generation
+
+
+def test_the_sign_in_is_read_under_the_lock_a_sign_in_saves_under(monkeypatch) -> None:
+    from kiro_crew.auth import bridge
+    from kiro_crew.auth.store import TokenStoreError
+
+    vault = _Vault()
+    monkeypatch.setattr(bridge, "default_token_store", lambda: vault)
+
+    # A generation read outside the lock can belong to a sign-in whose credential
+    # is not saved yet, while the vault still answers with the one before it.
+    assert cloud.stored_sign_in() == "gen-1" and service._sign_in() == "gen-1"
+    assert vault.read_locked and all(vault.read_locked)
+
+    vault.signed_in = False
+    assert cloud.stored_sign_in() == "" and service._sign_in() is None
+
+    def busy(action) -> None:
+        raise TokenStoreError("could not take the sign-out lock")
+
+    vault.signed_in, vault.with_signout_lock = True, busy
+    with pytest.raises(CloudError) as failed:
+        cloud.stored_sign_in()
+    assert failed.value.kind == cloud.KIND_UNAVAILABLE and service._sign_in() is None
 
 
 def test_old_exact_pin_home_can_adopt_proof_only_under_original_credential(
@@ -426,7 +836,7 @@ def restored(account, home, monkeypatch):
     identity = instance.create_restored(directory, account.iid, account.bff.owner_binding)
     assert records.is_instance_id(identity.id) and identity.id != account.iid
     assert identity.source_id == account.iid and not account.bff.calls
-    assert (directory / instance.INSTANCE_FILE).stat().st_mode & 0o077 == 0
+    assert owner_only(directory / instance.INSTANCE_FILE)
     monkeypatch.setattr(service, "_dir", lambda: directory)
 
     async def send_item(local, memory, state):

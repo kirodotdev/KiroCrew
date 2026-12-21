@@ -2,10 +2,12 @@
 
 :func:`gateway_visit` is called from the gateway's memory repair loop. A round runs
 when one is due (:data:`ROUND_INTERVAL_SECS` after the last, longer after the cloud
-said to stop) and Crew's vault holds a Kiro sign-in; there is no switch of its own.
-The Kiro service decides whether the account and its organization allow memory sync
-and refuses the round when they do not. The outcome is recorded in ``status.json``
-beside the state.
+said to stop), this Crew's own controls allow it (:mod:`.control`: the owner's
+setting and the installed security policy) and Crew's vault holds a Kiro sign-in.
+A round those controls refuse reads no sign-in and sends nothing. The Kiro service
+decides whether the account and its organization allow memory sync and refuses
+the round when they do not. The outcome is recorded in ``status.json`` beside the
+state.
 
 A round is one pass (:func:`.engine.sync_instance`) over the global store and each
 crewmate's private store (:func:`.records.store_label`), into the instance's own
@@ -17,9 +19,12 @@ namespace. The first round registers the instance before sending any items. It l
   memory stays as it was until the owner switches back;
 * everything while the boot migration still runs.
 
-**One owner per home.** Every round captures one credential and verifies the
-instance registration's server-derived owner binding before exchanging memory.
-A restored home verifies its source before registering its own fresh instance.
+**One owner per home.** Every round pins one sign-in identity
+(:func:`.cloud.identity_pin`) and verifies the instance registration's
+server-derived owner binding before exchanging memory. A registration the service
+did not finish is finished only by the sign-in that began it; its token may have
+been renewed since. A restored home verifies its source before registering its own
+fresh instance.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.memory_cloud_sync import control
 from kiro_crew.memory_cloud_sync import instance as sync_instance_id
 from kiro_crew.memory_cloud_sync import records, restore_record
 from kiro_crew.memory_cloud_sync import state as sync_state
@@ -46,6 +52,7 @@ from kiro_crew.memory_cloud_sync.cloud import (
     CloudError,
     CloudMemory,
     UploadSession,
+    stored_sign_in,
 )
 from kiro_crew.memory_cloud_sync.engine import PassResult, sync_instance
 from kiro_crew.memory_cloud_sync.local import InstanceLocal, StoreLocal
@@ -64,7 +71,11 @@ REFUSED_RETRY_SECS = 3600.0
 #: instance is still in use.
 INSTANCE_RECORD_SECS = 24 * 3600.0
 STATUS_FILE = sync_instance_id.STATUS_FILE
+# What the status keeps about this instance's registry record, carried from round to round.
+_RECORD_KEYS = ("instance_record_at", "instance_record_name")
 _REFUSED_KINDS = frozenset((KIND_SIGN_IN, KIND_ACCOUNT_UNVERIFIED, KIND_DISABLED, KIND_FORBIDDEN))
+#: The name a refused round is written under in the security event log.
+AUDIT_ROUND = "memory_cloud_sync_round"
 
 
 #: One user of the home's stores at a time: a round, or the dashboard's one-time load
@@ -113,13 +124,11 @@ def _shared_crew() -> bool:
 
 
 def _sign_in() -> str | None:
-    """The vault's sign-in generation, or ``None`` when it stores no sign-in."""
-    from kiro_crew.auth.bridge import default_token_store
-
-    store = default_token_store()
-    if store.resolve() is None:
+    """The vault's sign-in generation, or ``None`` when no sign-in can be read from it."""
+    try:
+        return stored_sign_in() or None
+    except CloudError:
         return None
-    return store.signin_generation() or None
 
 
 def _crew_version() -> str:
@@ -223,7 +232,7 @@ async def _verify_registration(
                 raise
             # A prior create may have landed without returning its reply. Do not
             # overwrite it. Continue only with an owner-verified read of that id.
-    # The same captured bearer must read this *destination* record, even after a
+    # The same pinned identity must read this *destination* record, even after a
     # successful Put. An old server, copied registry, or changed tenant cannot pass.
     registration = await registry.registration(instance.id)
     await asyncio.to_thread(instance.confirm_owner, _dir(), registration.owner_binding)
@@ -252,6 +261,29 @@ async def _put_instance_record(
     status["instance_record_name"] = instance.name
 
 
+def _round_instance(
+    credential_pin: str, sign_in: str, status: dict[str, Any]
+) -> sync_instance_id.Instance:
+    """This home's instance for the round, minted or begun again when it has to be.
+
+    A registration that never finished and that another sign-in began is replaced by
+    one with a new id (:func:`.instance.begin_again`). What the status holds about the
+    registry record belongs to the discarded id and is dropped first, on disk too:
+    kept, it would make the new id look registered and its first round would skip the
+    registration.
+    """
+
+    def forget() -> None:
+        for key in _RECORD_KEYS:
+            status.pop(key, None)
+        kept = {k: v for k, v in read_status().items() if k not in (*_RECORD_KEYS, "instance")}
+        _write_status(kept)
+
+    return sync_instance_id.begin_again(
+        _dir(), credential_pin=credential_pin, sign_in=sign_in, forget=forget
+    ) or sync_instance_id.load_or_create(_dir(), credential_pin=credential_pin, sign_in=sign_in)
+
+
 async def run_round() -> dict[str, Any]:
     """Run and record a personal-home pass. A refused home is left untouched."""
     async with store_lock():
@@ -263,12 +295,17 @@ async def run_round() -> dict[str, Any]:
 async def _run_round() -> dict[str, Any]:
     previous = await asyncio.to_thread(read_status)
     status: dict[str, Any] = {"started_at": time.time(), "stopped": ""}
-    for key in ("instance_record_at", "instance_record_name"):
+    for key in _RECORD_KEYS:
         if key in previous:
             status[key] = previous[key]
-    sign_in = await asyncio.to_thread(_sign_in)
+    # This Crew's own controls come first: a refused round reads no sign-in, signs
+    # nothing and sends nothing.
+    refused = await asyncio.to_thread(control.refusal, audit_tool=AUDIT_ROUND)
+    sign_in = None if refused else await asyncio.to_thread(_sign_in)
     status["sign_in"] = sign_in or ""
-    if await asyncio.to_thread(restore_record.upload_blocked, _dir()):
+    if refused:
+        status["stopped"] = refused
+    elif await asyncio.to_thread(restore_record.upload_blocked, _dir()):
         status["stopped"] = "restore_incomplete"
     elif sign_in is None:
         status["stopped"] = KIND_SIGN_IN
@@ -278,10 +315,7 @@ async def _run_round() -> dict[str, Any]:
             if (await asyncio.to_thread(_sign_in)) != sign_in:
                 raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
             instance = await asyncio.to_thread(
-                sync_instance_id.load_or_create,
-                _dir(),
-                credential_pin=session.credential_pin,
-                sign_in=sign_in,
+                _round_instance, session.credential_pin, sign_in, status
             )
             status["instance"] = {"id": instance.id, "name": instance.name}
             result = await _sync(instance, sign_in, session, status)
@@ -306,7 +340,7 @@ async def _run_round() -> dict[str, Any]:
         logger.info("cloud sync round stopped: %s", stopped)
     wait = (
         REFUSED_RETRY_SECS
-        if stopped in _REFUSED_KINDS
+        if stopped in _REFUSED_KINDS or stopped in control.REFUSALS
         else RETRY_SECS if stopped else ROUND_INTERVAL_SECS
     )
     status["finished_at"] = time.time()
@@ -328,9 +362,14 @@ async def gateway_visit(orchestrator: Any) -> bool:
     status = await asyncio.to_thread(read_status)
     due = status.get("next_round_at")
     if isinstance(due, (int, float)) and not isinstance(due, bool) and time.time() < due:
-        if status.get("stopped") not in _REFUSED_KINDS:
+        stopped = status.get("stopped")
+        if stopped in control.REFUSALS:
+            # Waiting on this Crew's own controls: the wait ends when they allow it.
+            if await asyncio.to_thread(control.refusal):
+                return False
+        elif stopped not in _REFUSED_KINDS:
             return False
         # Waiting on the person: a sign-in made since ends the wait.
-        if (await asyncio.to_thread(_sign_in) or "") == status.get("sign_in", ""):
+        elif (await asyncio.to_thread(_sign_in) or "") == status.get("sign_in", ""):
             return False
     return (await run_round()).get("stopped") != "shared_crew"

@@ -17,6 +17,9 @@ this module.
 **Id.** A record's id is derived from the store, the item's id in it and a
 generation. The cloud never takes a deleted id again, so an item saved again after a
 delete is sent under the next generation.
+
+**Which items.** :mod:`.kinds` says which kinds of item a record may carry: the ones
+a delete in Kiro Files can be applied to here and a restore can rebuild.
 """
 
 from __future__ import annotations
@@ -26,12 +29,11 @@ import json
 import re
 from typing import Any, TypeGuard
 
+from kiro_crew.memory_cloud_sync import kinds
 from kiro_crew.memory_provider.contract import MemoryItem, NewItem, was_cut
 
-#: The kinds a pass sends: every saved item Crew's own memory lists.
-SYNC_KINDS: frozenset[str] = frozenset(
-    ("rule", "finding", "preference", "fact", "episode", "document", "summary")
-)
+#: The provider kinds a record can carry (:data:`.kinds.SENT_ITEM_KINDS`).
+SYNC_KINDS: frozenset[str] = kinds.SENT_ITEM_KINDS
 
 INSTANCES_NAMESPACE = "CREW-INSTANCES"
 INSTANCE_NAMESPACE_PREFIX = "CREW-"
@@ -198,8 +200,17 @@ def put_input(
 ) -> dict[str, Any]:
     """The ``PutMemory`` input that carries *item* (as :func:`outbound` made it).
 
-    Raises :class:`Unsendable` for an item past the cloud's bounds; it is never cut.
+    Raises :class:`Unsendable` for an item of a kind that is not sent
+    (:attr:`.kinds.Kind.sent`), for one without the meta its kind needs to be restored,
+    and for one past the cloud's bounds; it is never cut.
     """
+    kind = kinds.classify(item.kind, item_id)
+    if kind is None or not kind.sent:
+        # Sent, it could not be deleted here from Kiro Files, or would make a restore
+        # refuse the whole snapshot.
+        raise Unsendable("unsupported_kind")
+    if not kind.needs <= item.meta.keys():
+        raise Unsendable("unrestorable")
     if was_cut(item.text):
         # Read past its kind's cap and shortened: a short copy is never sent as the item.
         raise Unsendable("too_long")

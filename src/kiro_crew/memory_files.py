@@ -307,7 +307,12 @@ class LocalMemoryFiles:
         # choice below) landed one level up, and a later write staging inside
         # the still-absent directory raised FileNotFoundError.
         directory = path
-        directory.mkdir(parents=True, exist_ok=True)
+        # Created the way ``mkdir`` creates it (0700 inside the data home): a writer
+        # that takes this lock before it seeds the directory must not leave the
+        # directory readable by others.
+        from kiro_crew.owner_only_files import ensure_directory
+
+        ensure_directory(directory)
         name = ".append.lock" if directory == self._roots.history_dir else ".write.lock"
         lock_fd = self._open_lock_nofollow(directory / name)
         try:

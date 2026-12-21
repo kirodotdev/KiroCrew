@@ -419,7 +419,7 @@ def write_backend_config(settings: Settings) -> Path:
     if os.path.lexists(settings.config_dir / "memory-generation"):
         # Only a backend supporting this layout can safely prepare it. Use its
         # locked, endorsing writer so its own loader sees the required floor.
-        from kiro_crew.config.document_paths import base_config_path
+        from kiro_crew.config.paths import base_config_path
 
         path = base_config_path(settings.config_dir)
     if path.parent != settings.config_dir:

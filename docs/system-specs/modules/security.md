@@ -8176,7 +8176,10 @@ pairs a local item with a cloud record, a pass deletes the item of a record the 
 deleted in Kiro Files and the record of an item with a confirmed local tombstone, so a writable state would let
 an agent pick memory for a pass to delete, on this machine or in the owner's account. What
 leaves the machine goes to the signed-in person's own Kiro account, redacted of credentials,
-and only when the Kiro service finds memory sync allowed for the account and its organization.
+and only when three controls allow it: the owner's setting `memory.cloud_sync_enabled`, the
+security policy's `capabilities.memory_cloud_sync` (read before any request is signed, so a
+Crew that turned it off or was forbidden sends nothing), and the Kiro service's own memory
+sync switch for the account and its organization.
 The home pins the server-derived tenant/owner proof. Account changes do not rebind it. A
 Files snapshot is installed by the owner alone, in one of two ways: the owner terminal
 installs it into a new, absent home, and the first-run page stages a complete generation for an empty home. Only the

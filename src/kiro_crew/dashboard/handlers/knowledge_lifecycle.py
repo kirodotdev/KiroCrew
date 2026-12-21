@@ -76,7 +76,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
 def _create_embedder(app):
     """Create embedder from Kiro Crew config. Returns None if disabled/unavailable."""
-    from kiro_crew.config.document_paths import base_config_path
+    from kiro_crew.config.paths import base_config_path
 
     cfg_path = base_config_path(config_dir())
     try:

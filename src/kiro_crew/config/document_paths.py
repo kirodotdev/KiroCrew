@@ -1,7 +1,11 @@
-"""Canonical config paths for a supplied (stable) Crew data home.
+"""Canonical config paths for a supplied (stable) Crew data home that has a memory generation.
 
 Only the base document participates in memory-generation publication. Never
 infer a vault, runtime, overlay or other host-local path from its parent.
+
+Callers use the functions of the same names in :mod:`kiro_crew.config.paths`, which
+answer a home with no ``memory-generation`` directory themselves and import this
+module only for a home that has one.
 """
 
 from __future__ import annotations
@@ -40,8 +44,3 @@ def is_retired_base(path: Path) -> bool:
         return False
     shadow = home / "config.json"
     return path == shadow or path.resolve() == shadow.resolve()
-
-
-def config_leaf_path(home: Path, leaf: str) -> Path:
-    """Locate a known config/provenance leaf; only ``config.json`` moves."""
-    return base_config_path(home) if leaf == "config.json" else home / leaf

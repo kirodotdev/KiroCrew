@@ -11,32 +11,46 @@ import asyncio
 import json
 import os
 import re
-from contextlib import closing
+import threading
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from member_memory_helpers import env  # noqa: F401 -- a fixture used by name
-from memory_cloud_sync_helpers import FakeBff, fake_login
+from memory_cloud_sync_helpers import FakeBff, fake_login, refuse_sync
 from test_memory_cloud_sync_restore import OWNER, SOURCE, VERSION, _jsonl
 from test_memory_cloud_sync_restore_stores import UPDATED, _doc, _fact, _lesson
 
-from kiro_crew import memory_stores
+from kiro_crew import memory_stores, sandbox_memory_generation
+from kiro_crew import snapshot as snapshot_facade
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config import loader
 from kiro_crew.context import ContextBuilder
 from kiro_crew.gateway_lock import GatewayLock
 from kiro_crew.memory import MemoryStore
-from kiro_crew.memory_cloud_sync import cloud, engine
+from kiro_crew.memory_cloud_sync import (
+    cloud,
+    control,
+    engine,
+)
 from kiro_crew.memory_cloud_sync import instance as sync_instance
-from kiro_crew.memory_cloud_sync import records, restore, restore_layout, restore_live, service
+from kiro_crew.memory_cloud_sync import (
+    records,
+    restore,
+    restore_layout,
+    restore_live,
+    restore_record,
+    restore_remote,
+    service,
+)
 from kiro_crew.memory_cloud_sync.restore_snapshot import InvalidSnapshot
 from kiro_crew.memory_generation import memory_home
 from kiro_crew.memory_provider.builtin import BUILTIN
 from kiro_crew.memory_provider.contract import NewItem, ProviderScope
 from kiro_crew.sqlite_uri import read_only_uri
-from kiro_crew.testing.wait import await_until, finished
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, finished
 from kiro_crew.vector_memory import VectorMemoryStore, open_member_database
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="the load requires POSIX publication")
@@ -92,17 +106,25 @@ class Remote:
         self.listed = catalog if catalog is not None else {SOURCE: ("Old laptop", 1_800_000_000)}
         self.downloads = 0
         self.checks: list = []
+        #: What the account answers for one registration instead of ``owner``: another
+        #: owner's binding, or the error to raise. Keyed by instance id.
+        self.registrations: dict = {}
+        self.lookups: list = []
 
     async def catalog(self):
         return dict(self.listed)
 
-    async def download(self, instance_id, destination):
+    async def download(self, instance_id, write):
         self.downloads += 1
-        destination.write(self.data)
+        await write(self.data)
         return self.owner
 
     async def registered_owner(self, instance_id):
-        return self.owner
+        self.lookups.append(instance_id)
+        answer = self.registrations.get(instance_id, self.owner)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     async def verify_unchanged(self, instance_id, version, *, record_revisions):
         self.checks.append((instance_id, version, dict(record_revisions)))
@@ -115,13 +137,20 @@ class Remote:
 def registered_destination(env, monkeypatch, request):  # noqa: F811 -- the imported fixture
     """Default to a real, confirmed sync registration in this synthetic home."""
     monkeypatch.setattr(service, "_shared_crew", lambda: False)
+    # These tests are about staging and activation, on any host. Whether this host
+    # has Crew's native sandbox is test_sandbox_memory_generation.py's subject.
+    monkeypatch.setattr(
+        sandbox_memory_generation, "require_generation_publication_platform", lambda: None
+    )
     vault = _Vault(["gen"])
     _real_sign_in_check(monkeypatch, vault)
     monkeypatch.setattr(service, "_sign_in", vault.signin_generation)
     bff = FakeBff(owner_binding=OWNER)
     fake_login(monkeypatch, bff)
     monkeypatch.setattr(engine, "WRITE_PAUSE_SECS", 0.0)
-    state = SimpleNamespace(remote=None, tiers=env.tiers, path=env.home, bff=bff, vault=vault)
+    state = SimpleNamespace(
+        remote=None, tiers=env.tiers, path=env.home, bff=bff, vault=vault, booting=False
+    )
 
     def memory_for(memory_store=None, **_kwargs):
         name = memory_store or ""
@@ -136,6 +165,9 @@ def registered_destination(env, monkeypatch, request):  # noqa: F811 -- the impo
     )
 
     async def login():
+        # A gateway start reads this machine only. Capturing a credential there is the
+        # first step of any request, so it fails the test instead of answering.
+        assert not state.booting, "a gateway start asked for a Kiro credential"
         assert state.remote is not None
         return state.remote
 
@@ -151,8 +183,15 @@ def registered_destination(env, monkeypatch, request):  # noqa: F811 -- the impo
         return caught.value.code
 
     def activate():
-        with GatewayLock(env.home) as lock:
-            restore_live.activate_pending(lock)
+        sent, waited = list(bff.calls), vault.waited
+        state.booting = True
+        try:
+            with GatewayLock(env.home) as lock:
+                restore_live.activate_pending(lock)
+        finally:
+            state.booting = False
+        assert bff.calls == sent, "a gateway start called the Kiro service"
+        assert vault.waited == waited, "a gateway start waited for the sign-out lock"
 
     def close_stores():
         for tier in env.tiers.values():
@@ -293,7 +332,9 @@ def test_the_whole_instance_is_visible_after_boot_each_store_apart(home) -> None
         and saved.id == home.own_id != SOURCE
     )
     assert not list((home.path / "transfer-staging").glob("*"))
-    assert home.remote.checks == [(SOURCE, VERSION, {r["id"]: r["revision"] for r in ROWS})] * 2
+    # Asked once, when the load was confirmed. The gateway start asked nothing.
+    assert home.remote.checks == [(SOURCE, VERSION, {r["id"]: r["revision"] for r in ROWS})]
+    assert home.remote.lookups == [home.own_id]
 
 
 def test_a_crewmate_this_home_does_not_have_gets_a_private_store_as_a_restored_home_does(home):
@@ -332,9 +373,18 @@ class _Vault:
 
     def __init__(self, generations) -> None:
         self.generations = list(generations)
+        self.held_elsewhere = False  # another command holds the sign-out lock
+        self.waited = 0  # acquisitions that would wait for that holder
 
     def with_signout_lock(self, action):
+        self.waited += 1
         action()
+
+    def try_with_signout_lock(self, action):
+        if self.held_elsewhere:
+            return False
+        action()
+        return True
 
     def signin_generation(self):
         return self.generations.pop(0) if len(self.generations) > 1 else self.generations[0]
@@ -365,6 +415,43 @@ def test_nobody_signed_in_lists_nothing_and_loads_nothing(home, monkeypatch) -> 
     with pytest.raises(restore_live.LoadRefused, match=restore_live.NOT_SIGNED_IN):
         asyncio.run(restore_live.load(SOURCE, False))
     assert home.remote.downloads == 0 and _fingerprint(home.path) == before
+
+
+@pytest.mark.parametrize("how", ["setting", "policy"])
+def test_a_crew_with_account_sync_off_lists_nothing_and_asks_the_service_nothing(
+    home, monkeypatch, how
+) -> None:
+    """The reason reaches the page; the vault is not read and no credential is captured."""
+    code = refuse_sync(monkeypatch, home.path, how)
+    before = _fingerprint(home.path)
+    home.remote = Remote(_jsonl(ROWS))
+    monkeypatch.setattr(restore, "_login", lambda: pytest.fail("no credential may be captured"))
+    monkeypatch.setattr(
+        home.vault, "signin_generation", lambda: pytest.fail("the vault may not be read")
+    )
+
+    assert asyncio.run(restore_live.sources(False)) == ([], code)
+    with pytest.raises(restore_live.LoadRefused, match=code):
+        asyncio.run(restore_live.load(SOURCE, False))
+
+    assert home.remote.downloads == 0 and home.remote.lookups == []
+    assert home.bff.calls == [] and _fingerprint(home.path) == before
+
+
+def test_settings_that_cannot_be_read_make_the_load_unavailable(home, monkeypatch) -> None:
+    monkeypatch.setattr(control, "refusal", lambda **_: control.UNREADABLE)
+    monkeypatch.setattr(restore, "_login", lambda: pytest.fail("no credential may be captured"))
+
+    assert asyncio.run(restore_live.sources(False)) == ([], restore_live.UNAVAILABLE)
+
+
+def test_a_host_that_cannot_restore_is_told_before_anything_else_is_read(home, monkeypatch) -> None:
+    monkeypatch.setattr(control, "host_can_restore", lambda: False)
+    monkeypatch.setattr(control, "refusal", lambda **_: pytest.fail("asked past the host check"))
+    monkeypatch.setattr(restore, "_login", lambda: pytest.fail("no credential may be captured"))
+
+    assert asyncio.run(restore_live.sources(False)) == ([], restore_live.UNSUPPORTED)
+    assert home.refused() == restore_live.UNSUPPORTED
 
 
 def test_a_workload_identity_is_not_a_persons_sign_in(home, monkeypatch) -> None:
@@ -654,8 +741,8 @@ def test_a_memory_deleted_in_the_cloud_after_the_snapshot_is_never_loaded(home) 
                 }
             return {"namespace": namespace, "from": VERSION, "to": VERSION, "changes": []}
 
-        async def download(self, instance_id, destination):
-            destination.write(_jsonl(ROWS))  # Files still serves the older snapshot
+        async def download(self, instance_id, write):
+            await write(_jsonl(ROWS))  # Files still serves the older snapshot
             return OWNER
 
     before = _fingerprint(home.path)
@@ -714,3 +801,314 @@ def test_disconnect_does_not_release_store_lock_while_confirmed_load_is_running(
     asyncio.run(run())
     assert home.remote.downloads == 1 and (home.path / "memory-generation/pending").is_dir()
     assert _get("default", "fact:user.timezone") is None
+
+
+# ── where the load's file work runs ──────────────────────────────────────────
+
+
+def _nothing_staged(home) -> None:
+    """No published stage, no receipt, and no scratch tree left under the staging root."""
+    assert not (home.path / "memory-generation/pending").exists()
+    assert not (home.path / "memory-generation/active").exists()
+    assert not list((home.path / "transfer-staging").glob("*"))
+    assert restore_live.read_record() == {}
+
+
+class _FileWork:
+    """Which thread each piece of a load's file work ran on, while :meth:`watching`.
+
+    Two layers. The named steps are the load's own: pinning the generation parent,
+    the scratch tree, the raw download, the build, the digest, the rename. The ``os``
+    calls are everything beneath them, so a step added later is seen without a name.
+    """
+
+    _OS_CALLS = ("open", "mkdir", "fsync", "unlink", "rmdir", "rename", "replace")
+
+    def __init__(self, monkeypatch) -> None:
+        self.threads: dict[str, set[int]] = {}
+        self._on = False
+        for name in self._OS_CALLS:
+            self._call(monkeypatch, os, name, "os." + name)
+        self._call(monkeypatch, restore_live, "materialize", "decode the download")
+        self._call(monkeypatch, restore_layout, "fingerprint", "inspect the home")
+        self._call(monkeypatch, restore_layout, "build", "build the generation")
+        self._call(monkeypatch, restore_live, "_flush_home", "flush the generation")
+        self._call(monkeypatch, restore_record, "tree_digest", "hash the generation")
+        self._call(monkeypatch, restore_live, "rename_noreplace", "publish the generation")
+        self._scope(monkeypatch, restore_live, "pinned_generation_parent", "generation parent")
+        self._scope(monkeypatch, snapshot_facade, "scratch_tree", "scratch tree")
+        real_file, note = restore_live.tempfile.TemporaryFile, self._note
+
+        class Download:
+            """The raw download, with the thread of every use recorded."""
+
+            def __init__(self, **kwargs) -> None:
+                note("create the download")
+                self._file = real_file(**kwargs)
+
+            def __enter__(self):
+                self._file.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                note("discard the download")
+                return self._file.__exit__(*exc)
+
+            def write(self, chunk):
+                note("write the download")
+                return self._file.write(chunk)
+
+            def seek(self, offset):
+                note("rewind the download")
+                return self._file.seek(offset)
+
+            def readline(self, limit):
+                note("read the download")
+                return self._file.readline(limit)
+
+        monkeypatch.setattr(restore_live.tempfile, "TemporaryFile", Download)
+
+    def _note(self, name: str) -> None:
+        if self._on:
+            self.threads.setdefault(name, set()).add(threading.get_ident())
+
+    def _call(self, monkeypatch, owner, attribute: str, name: str) -> None:
+        real = getattr(owner, attribute)
+
+        def recorded(*args, **kwargs):
+            self._note(name)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, attribute, recorded)
+
+    def _scope(self, monkeypatch, owner, attribute: str, name: str) -> None:
+        real = getattr(owner, attribute)
+
+        @contextmanager
+        def recorded(*args, **kwargs):
+            self._note("enter the " + name)
+            with real(*args, **kwargs) as value:
+                try:
+                    yield value
+                finally:
+                    self._note("leave the " + name)
+
+        monkeypatch.setattr(owner, attribute, recorded)
+
+    @contextmanager
+    def watching(self):
+        self._on = True
+        try:
+            yield
+        finally:
+            self._on = False
+
+
+_STAGING_STEPS = {
+    "enter the generation parent",
+    "leave the generation parent",
+    "enter the scratch tree",
+    "leave the scratch tree",
+    "create the download",
+    "write the download",
+    "rewind the download",
+    "read the download",
+    "discard the download",
+    "decode the download",
+    "inspect the home",
+    "build the generation",
+    "flush the generation",
+    "hash the generation",
+    "os.open",
+    "os.mkdir",
+    "os.fsync",
+    "os.unlink",
+    "os.rmdir",
+}
+
+
+@pytest.mark.parametrize("outcome", ["staged", "refused after the build"])
+def test_no_file_work_of_a_load_runs_on_the_event_loop(home, monkeypatch, outcome) -> None:
+    """Open, download, build, flush, hash, publish and removal: the loop only awaits."""
+    work = _FileWork(monkeypatch)
+    final = None if outcome == "staged" else cloud.CloudError("ListMemoryChanges", "conflict")
+    home.remote = Remote(_jsonl(ROWS), final=final)
+    loop_thread: list[int] = []
+
+    async def run():
+        loop_thread.append(threading.get_ident())
+        with work.watching():
+            return await restore_live.load(SOURCE, False)
+
+    if outcome == "staged":
+        assert asyncio.run(run())["loaded"] == len(ROWS)
+        assert (home.path / "memory-generation/pending").is_dir()
+        expected = _STAGING_STEPS | {"publish the generation"}
+    else:
+        with pytest.raises(cloud.CloudError):
+            asyncio.run(run())
+        # The scratch tree removed here is the whole built generation, stores included.
+        _nothing_staged(home)
+        expected = _STAGING_STEPS
+    assert expected <= work.threads.keys(), expected - work.threads.keys()
+    on_loop = sorted(name for name, threads in work.threads.items() if loop_thread[0] in threads)
+    assert on_loop == []
+    assert not list((home.path / "transfer-staging").glob("*"))
+
+
+class _Streamed(Remote):
+    """Answers the snapshot through the real body reader, in chunks, as Files does."""
+
+    def __init__(self, data: bytes, chunk: int = 1024) -> None:
+        super().__init__(data)
+        self.chunk = chunk
+        self.handed = 0
+
+    async def download(self, instance_id, write):
+        self.downloads += 1
+        data, size = self.data, self.chunk
+        parts = [data[at : at + size] for at in range(0, len(data), size)]
+
+        class Body:
+            status = 200
+            content_type = "application/x-ndjson"
+            content_length = None  # a chunked body: only the reader's own count bounds it
+            headers: dict = {}
+
+            async def iter_chunked(self, _size):
+                for part in parts:
+                    yield part
+
+        body = Body()
+        body.content = body
+
+        async def counted(chunk: bytes) -> None:
+            self.handed += len(chunk)
+            await write(chunk)
+
+        await restore_remote._copy_body(
+            body,
+            counted,
+            restore_remote.MAX_SNAPSHOT_BYTES,
+            "FilesDownload",
+            "application/x-ndjson",
+        )
+        return self.owner
+
+
+def test_a_download_past_the_size_limit_is_refused_and_stages_nothing(home, monkeypatch) -> None:
+    data = _jsonl(ROWS)
+    before = _fingerprint(home.path)
+    limit = len(data) - 1
+    with monkeypatch.context() as patch:
+        patch.setattr(restore_remote, "MAX_SNAPSHOT_BYTES", limit)
+        remote = _Streamed(data)
+        with pytest.raises(cloud.CloudError) as refused:
+            home.load(remote=remote)
+    assert refused.value.kind == cloud.KIND_INVALID
+    # Nothing past the limit reached the disk, and the load asked for no final check.
+    assert 0 < remote.handed <= limit and not remote.checks
+    _nothing_staged(home)
+    assert _fingerprint(home.path) == before
+    # The same body inside the limit loads: the refusal left nothing in its way.
+    assert home.load(remote=_Streamed(data))["loaded"] == len(ROWS)
+    assert (home.path / "memory-generation/pending").is_dir()
+
+
+@pytest.mark.parametrize(
+    "failing",
+    ["download", "snapshot", "build", "final check", "destination", "sign-in", "publication"],
+)
+def test_a_load_that_fails_at_any_step_removes_its_scratch_tree(home, monkeypatch, failing):
+    before = _fingerprint(home.path)
+    remote = Remote(_jsonl(ROWS))
+    raised: type[BaseException] = cloud.CloudError
+    if failing == "download":
+
+        async def broken(instance_id, write):
+            await write(remote.data[:100])
+            raise cloud.CloudError("FilesDownload", cloud.KIND_UNAVAILABLE)
+
+        monkeypatch.setattr(remote, "download", broken)
+    elif failing == "snapshot":
+        remote.data, raised = remote.data[:-40], InvalidSnapshot
+    elif failing == "build":
+
+        def refuse(*_args, **_kwargs):
+            raise restore_live.LoadRefused(restore_live.CREWMATE_CONFLICT)
+
+        monkeypatch.setattr(restore_layout, "build", refuse)
+        raised = restore_live.LoadRefused
+    elif failing == "final check":
+        remote.final = cloud.CloudError("ListMemoryChanges", cloud.KIND_GONE)
+    elif failing == "destination":
+        remote.registrations[home.own_id] = cloud.CloudError("GetMemory", cloud.KIND_FORBIDDEN)
+    elif failing == "sign-in":
+        home.vault.generations = ["gen", "gen", "other"]
+        raised = restore_live.LoadRefused
+    else:
+
+        def full(*_args, **_kwargs):
+            raise OSError(28, "synthetic: no space left")
+
+        monkeypatch.setattr(restore_live, "rename_noreplace", full)
+        raised = OSError
+    with pytest.raises(raised):
+        home.load(remote=remote)
+    _nothing_staged(home)
+    assert _fingerprint(home.path) == before
+
+
+def test_a_load_cancelled_mid_build_waits_for_the_build_then_removes_its_tree(
+    home, monkeypatch
+) -> None:
+    """A step in its thread cannot be stopped: the removal waits for it, in a worker."""
+    entered, release, closing = threading.Event(), threading.Event(), threading.Event()
+    events: list[str] = []
+    seen: dict = {}
+    real_build, real_close = restore_layout.build, restore_live._Staging.close
+
+    def held(stage, *args, **kwargs):
+        seen["stage"] = stage
+        entered.set()
+        assert release.wait(default_timeout()), "the test never released the build"
+        added = real_build(stage, *args, **kwargs)
+        events.append("built")
+        return added
+
+    def close(staging) -> None:
+        seen["closing thread"] = threading.get_ident()
+        closing.set()
+        real_close(staging)
+        events.append("removed")
+
+    monkeypatch.setattr(restore_layout, "build", held)
+    monkeypatch.setattr(restore_live._Staging, "close", close)
+
+    async def run() -> None:
+        home.remote = Remote(_jsonl(ROWS))
+        caller = asyncio.create_task(restore_live.load(SOURCE, False))
+        await async_wait_until(entered.is_set, describe=lambda: "the build has not started")
+        assert restore_live._active_load is not None
+        restore_live._active_load.cancel()
+        await async_wait_until(closing.is_set, describe=lambda: "the removal has not started")
+        # The removal is in its thread and the build has not returned: the tree stands.
+        assert seen["stage"].is_dir() and events == []
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert seen["closing thread"] != threading.get_ident()
+
+        async def released() -> None:
+            async with service.store_lock():
+                pass
+
+        await finished(released(), "the store lock to be released")
+
+    asyncio.run(run())
+    assert events == ["built", "removed"]
+    assert not seen["stage"].exists()
+    _nothing_staged(home)
+    assert restore_live._active_load is None
+    # The home takes the next load: nothing of the cancelled one is in its way.
+    assert home.load()["loaded"] == len(ROWS)

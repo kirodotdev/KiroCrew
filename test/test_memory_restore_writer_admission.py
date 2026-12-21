@@ -214,7 +214,7 @@ def test_queued_writer_refuses_retired_binding(stores, monkeypatch, writer):
                 pending = parent / "pending"
                 pending.mkdir(mode=0o700)
                 (pending / "config.json").write_text("{}")
-                pending.rename(parent / "active")
+                pending.rename(parent / "active")  # rename-ok: a freshly staged directory
             refusal = {
                 "named lifetime": ArchiveLayoutError,
                 "merge archive": UnsafeComponentRoot,

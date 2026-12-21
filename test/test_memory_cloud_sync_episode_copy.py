@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+import os
 from io import BytesIO
 from types import SimpleNamespace
 
+import pytest
 from member_memory_helpers import env  # noqa: F401 - isolated V1/V2 stores
 
 from kiro_crew._sqlite_compat import sqlite3
@@ -13,6 +15,8 @@ from kiro_crew.memory_cloud_sync.local import StoreLocal
 from kiro_crew.memory_cloud_sync.records import outbound, put_input, remote_id
 from kiro_crew.memory_cloud_sync.restore_snapshot import materialize
 from kiro_crew.memory_schema import MemoryFacets
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="staging checks POSIX owner and mode")
 
 
 def test_episode_copy_preserves_native_id_scope_and_value(env, tmp_path, monkeypatch):  # noqa: F811

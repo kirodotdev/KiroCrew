@@ -46,6 +46,7 @@ from kiro_crew.dashboard.handlers.core_config_view import (
     _kas_in_use,
 )
 from kiro_crew.dashboard.handlers.core_security import _sel
+from kiro_crew.memory_cloud_sync.control import SETTING as MEMORY_CLOUD_SYNC_SETTING
 from kiro_crew.metrics import kiro_export as _kiro_export
 from kiro_crew.update_deferral import SkipListFull, merge_update_nudge_record
 
@@ -139,6 +140,19 @@ def _tailnet_governance_pinned_off() -> bool:
     from kiro_crew.dashboard import tailnet  # noqa: F811 - local: keeps the import edge lazy
 
     return tailnet.is_governance_pinned_off(audit_tool="config_patch_dashboard_tailnet")
+
+
+def _memory_cloud_sync_forbidden() -> bool:
+    """Whether the security policy forbids account memory sync (blocking).
+
+    Delegates to ``memory_cloud_sync.control.policy_forbids``, the answer the sync
+    round and the first-run load act on, so this write gate cannot disagree with
+    them. An enforcement decision (it refuses the write with a 403), so it is
+    audited under its own tool name.
+    """
+    from kiro_crew.memory_cloud_sync import control
+
+    return control.policy_forbids(audit_tool="config_patch_dashboard_memory_cloud_sync")
 
 
 class _ConfigKeyAlreadySet(Exception):
@@ -733,6 +747,19 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
         if pinned:
             return _deny(
                 "tailnet access is disabled by your administrator's security policy",
+                f"{path_key}={value}",
+                403,
+            )
+
+    # Same rule, same direction, for account memory sync. `false` stays writable
+    # under a policy that forbids it: the owner's narrower choice composes with the
+    # ceiling. The 403 keeps a forbidden host from storing `true` behind a switch
+    # that does nothing, since the round and the first-run load already refuse.
+    if path_key == MEMORY_CLOUD_SYNC_SETTING and value is True:
+        if await asyncio.to_thread(_memory_cloud_sync_forbidden):
+            return _deny(
+                "memory sync with the Kiro account is disabled by your "
+                "administrator's security policy",
                 f"{path_key}={value}",
                 403,
             )

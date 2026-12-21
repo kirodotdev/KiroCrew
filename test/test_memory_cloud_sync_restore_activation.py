@@ -1,4 +1,8 @@
-"""A staged restore has one commit point: the pending -> active directory rename."""
+"""A staged restore has one commit point: the pending -> active directory rename.
+
+The gateway start that makes that rename reads this machine only. ``home.activate``
+fails a test when the start captures a Kiro credential or sends the service a request.
+"""
 
 from __future__ import annotations
 
@@ -7,10 +11,12 @@ import json
 import multiprocessing
 import os
 import signal
+import socket
 from contextlib import closing
 
 import pytest
 from member_memory_helpers import env  # noqa: F401 -- dependency of the imported home fixture
+from memory_cloud_sync_helpers import refuse_sync
 from test_memory_cloud_sync_restore_live import (  # noqa: F401 -- shared registered home fixture
     EPISODE_ID,
     OWNER,
@@ -27,13 +33,25 @@ from test_memory_cloud_sync_restore_live import (  # noqa: F401 -- shared regist
 
 from kiro_crew import memory_stores
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.apps import kiro_calls
 from kiro_crew.config import loader
-from kiro_crew.memory_cloud_sync import cloud
+from kiro_crew.gateway_lock import GatewayLock
+from kiro_crew.memory_cloud_sync import (
+    cloud,
+)
 from kiro_crew.memory_cloud_sync import instance as sync_instance
-from kiro_crew.memory_cloud_sync import records, restore_live, service
+from kiro_crew.memory_cloud_sync import (
+    records,
+    restore,
+    restore_live,
+    restore_record,
+    restore_remote,
+    service,
+)
 from kiro_crew.memory_generation import memory_home
 from kiro_crew.memory_provider.contract import NewItem
 from kiro_crew.sqlite_uri import read_only_uri
+from kiro_crew.testing.clock import ManualClock
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires POSIX fork and publication")
 
@@ -229,9 +247,10 @@ def test_sigkill_at_switch_never_exposes_a_mixed_home(home, side):
 
             assert not upload_blocked(service._dir())
         home.remote.checks.clear()
+        home.remote.lookups.clear()
         home.activate()
-        checks = [(SOURCE, VERSION, {r["id"]: r["revision"] for r in SNAPSHOT})]
-        assert home.remote.checks == (checks if side == "before" else [])
+        # The retried start publishes from the receipt; it asks the source nothing.
+        assert home.remote.checks == [] and home.remote.lookups == []
         _assert_view(home, active=True)
         home.reopen()
         try:
@@ -284,23 +303,276 @@ def test_local_write_after_post_is_not_lost_at_boot(home, change):
         assert loader.KiroCrewConfig.load().agents["bob"].display_name == "Local edit"
 
 
-@pytest.mark.parametrize("changed", ["outdated", "foreign", "login", "signed out"])
-def test_activation_recaptures_login_and_rechecks_the_staged_revision_set(home, changed):
-    _stage(home)
-    # The boot capture sees a DIFFERENT remote object from the POST's; reusing
-    # the old session would pass its freshness check and publish stale data.
+def _nothing_staged(home):
+    assert not (home.path / "memory-generation/pending").exists()
+    assert not (home.path / "memory-generation/active").exists()
+    assert not list((home.path / "transfer-staging").glob("*"))
+    assert restore_live.read_record() == {} and memory_home(home.path) == home.path
+
+
+@pytest.mark.parametrize(
+    "changed", ["outdated", "foreign", "destination lost", "destination foreign"]
+)
+def test_what_only_the_kiro_service_can_confirm_is_refused_before_anything_is_staged(home, changed):
+    """The source's revisions and owner, and this home's registration, as the account holds them.
+
+    A gateway start does not ask again, so a load that fails one of these must never
+    leave a stage for a start to find.
+    """
     remote = Remote(_jsonl(SNAPSHOT))
-    home.remote = remote
+    kind = cloud.KIND_ACCOUNT_UNVERIFIED
     if changed == "outdated":
         remote.final = cloud.CloudError("ListMemoryChanges", cloud.KIND_CONFLICT)
+        kind = cloud.KIND_CONFLICT
     elif changed == "foreign":
         remote.final = "b" * 64
+    elif changed == "destination lost":
+        remote.registrations[home.own_id] = cloud.CloudError("GetMemory", cloud.KIND_NOT_FOUND)
+        kind = cloud.KIND_NOT_FOUND
+    else:
+        remote.registrations[home.own_id] = "b" * 64
+    with pytest.raises(cloud.CloudError) as refused:
+        home.load(SNAPSHOT, remote=remote)
+    assert refused.value.kind == kind
+    # The whole generation was built, checked once against the source, and removed.
+    assert remote.downloads == 1
+    assert remote.checks == [(SOURCE, VERSION, {r["id"]: r["revision"] for r in SNAPSHOT})]
+    _nothing_staged(home)
+    home.close_stores()
+    home.activate()
+    _nothing_staged(home)
+
+
+@pytest.mark.parametrize("changed", ["login", "signed out", "token gone"])
+def test_a_sign_in_that_changed_since_confirm_is_refused_from_the_vault_alone(
+    home, monkeypatch, changed
+):
+    _stage(home)
+    asked = (list(home.remote.checks), list(home.remote.lookups), home.remote.downloads)
+    if changed == "token gone":
+        monkeypatch.setattr(home.vault, "resolve", lambda: None)
     else:
         home.vault.generations = ["other" if changed == "login" else ""]
     _attempt_refused_boot(home)
-    if changed in ("outdated", "foreign"):
-        assert remote.checks == [(SOURCE, VERSION, {r["id"]: r["revision"] for r in SNAPSHOT})]
-    assert remote.downloads == 0
+    assert restore_live.activation_failure() == dict(
+        status="activation_failed",
+        reason=restore_live.SIGN_IN_CHANGED if changed == "login" else restore_live.NOT_SIGNED_IN,
+        stage_kept=False,
+        instanceId=SOURCE,
+        importedRecords=len(SNAPSHOT),
+    )
+    # The stage was verified for another sign-in: it is discarded, not kept for a retry.
+    assert not (home.path / "memory-generation/pending").exists()
+    assert not list((home.path / "transfer-staging").glob("*"))
+    assert asked == (home.remote.checks, home.remote.lookups, home.remote.downloads)
+
+
+@pytest.mark.parametrize("how", ["setting", "policy"])
+def test_a_stage_is_not_published_once_account_sync_is_turned_off(home, monkeypatch, how):
+    """The stage is memory fetched from the account. Off or forbidden since confirmation,
+    it is discarded, and loading again takes a fresh selection once sync is allowed."""
+    _stage(home)
+    code = refuse_sync(monkeypatch, home.path, how)
+    _attempt_refused_boot(home)
+    assert restore_live.activation_failure() == dict(
+        status="activation_failed",
+        reason=code,
+        stage_kept=False,
+        instanceId=SOURCE,
+        importedRecords=len(SNAPSHOT),
+    )
+    assert not (home.path / "memory-generation/pending").exists()
+    assert not (home.path / "memory-generation/active").exists()
+    assert not list((home.path / "transfer-staging").glob("*"))
+
+
+def test_a_gateway_start_never_waits_for_a_vault_another_command_holds(home):
+    """A terminal restore keeps the sign-out lock for its whole download. A start that
+    finds it held leaves the stage where it is, and the next start publishes it."""
+    _stage(home)
+    home.vault.held_elsewhere = True
+    _attempt_refused_boot(home)
+    assert restore_live.activation_failure() == dict(
+        status="activation_failed",
+        reason=restore_live.IN_PROGRESS,
+        stage_kept=True,
+        instanceId=SOURCE,
+        importedRecords=len(SNAPSHOT),
+    )
+    assert (home.path / "memory-generation/pending").is_dir()
+
+    home.vault.held_elsewhere = False
+    home.activate()
+    home.reopen()
+    _assert_view(home, active=True)
+    assert restore_live.activation_failure() == {}
+
+
+@pytest.mark.parametrize("receipt", ["old", "ahead of the clock", "undated"])
+def test_a_stage_confirmed_more_than_a_day_from_now_is_discarded_at_the_start(
+    home, monkeypatch, receipt
+):
+    """The stage is the source as it was at confirmation. Past the limit, or with a
+    confirmation time this clock cannot place within it, a fresh selection is required
+    and nothing of the stage is left."""
+    clock = ManualClock()
+    clock.install(monkeypatch, restore_live)
+    _stage(home)
+    limit = restore_live.STAGE_MAX_AGE_SECS
+    if receipt == "old":
+        clock.advance(limit + 61)
+    else:
+        path = home.path / "memory-generation/pending" / restore_record.RECORD_FILE
+        record = json.loads(path.read_text())
+        if receipt == "undated":
+            del record["confirmed_at"]
+        else:
+            record["confirmed_at"] = clock.time() + limit + 61
+        path.write_text(json.dumps(record))
+    _attempt_refused_boot(home)
+    assert restore_live.activation_failure() == dict(
+        status="activation_failed",
+        reason=restore_live.STAGE_EXPIRED,
+        stage_kept=False,
+        instanceId=SOURCE,
+        importedRecords=len(SNAPSHOT),
+    )
+    _nothing_staged(home)
+
+
+def test_a_stage_restarted_within_a_day_is_published(home, monkeypatch):
+    clock = ManualClock()
+    clock.install(monkeypatch, restore_live)
+    _stage(home)
+    clock.advance(restore_live.STAGE_MAX_AGE_SECS - 60)
+    home.close_stores()
+    home.activate()
+    home.reopen()
+    _assert_view(home, active=True)
+
+
+def test_a_gateway_start_activates_a_staged_load_without_one_call_to_the_kiro_service(
+    home, monkeypatch
+):
+    _register_source(home)
+    _stage(home)
+    home.close_stores()
+
+    def asked(*_args, **_kwargs):
+        raise AssertionError("a gateway start called the Kiro service")
+
+    with monkeypatch.context() as patch:
+        # Every way a load or a sync round leaves this process: the credential capture,
+        # the signed call, the Files session, name resolution, a connection, and the
+        # event loop each of them needs.
+        for owner, name in (
+            (restore, "_login"),
+            (restore_remote.RestoreRemote, "from_login"),
+            (cloud.UploadSession, "from_login"),
+            (kiro_calls.KiroSignIn, "sign"),
+            (kiro_calls, "call_kiro_as_crew"),
+            (restore_remote.aiohttp, "ClientSession"),
+            (socket, "getaddrinfo"),
+            (socket, "create_connection"),
+            (asyncio, "run"),
+            (asyncio, "new_event_loop"),
+        ):
+            patch.setattr(owner, name, asked)
+        for name in ("catalog", "download", "registered_owner", "verify_unchanged"):
+            patch.setattr(home.remote, name, asked)
+        patch.setattr(home.bff, "__call__", asked, raising=False)
+        with GatewayLock(home.path) as lock:
+            restore_live.activate_pending(lock)
+    assert restore_live.activation_failure() == {}
+    _assert_view(home, active=True)
+    home.reopen()
+    try:
+        _assert_upload_after_restart(home)
+    finally:
+        home.close_stores()
+
+
+@pytest.mark.parametrize("change", ["edited", "added", "removed"])
+def test_a_staged_tree_that_differs_from_its_receipt_is_not_published(home, change):
+    _stage(home)
+    staged = home.path / "memory-generation/pending"
+    if change == "edited":
+        with open(staged / "workspace/memory/preferences.md", "a", encoding="utf-8") as out:
+            out.write("Not in the snapshot.\n")
+    elif change == "added":
+        (staged / "memory_stores/extra.md").write_text("Not in the snapshot.\n")
+    else:
+        (staged / "workspace/memory/history/2026-11-08.md").unlink()
+    _attempt_refused_boot(home)
+    assert restore_live.activation_failure()["reason"] == restore_live.UNAVAILABLE
+    assert staged.is_dir()
+
+
+@pytest.mark.parametrize("limit", ["MAX_STAGE_BYTES", "MAX_STAGE_ENTRIES"])
+def test_a_gateway_start_stops_reading_a_staged_tree_at_the_stage_limits(home, monkeypatch, limit):
+    """The limits staging publishes within are the most a start reads of ``pending``."""
+    _stage(home)
+    staged = home.path / "memory-generation/pending"
+    read = {"bytes": 0, "names": 0}
+    real_read, real_scandir = os.read, os.scandir
+
+    def counted_read(fd, size):
+        chunk = real_read(fd, size)
+        read["bytes"] += len(chunk)
+        return chunk
+
+    class Counted:
+        """A directory listing that counts the names it hands out."""
+
+        def __init__(self, target):
+            self.entries = real_scandir(target)
+
+        def __enter__(self):
+            self.entries.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self.entries.__exit__(*exc)
+
+        def __iter__(self):
+            for entry in self.entries:
+                read["names"] += 1
+                yield entry
+
+    if limit == "MAX_STAGE_BYTES":
+        with open(staged / "padding.bin", "wb") as out:
+            out.truncate(8 << 20)
+        monkeypatch.setattr(restore_record, limit, 4 << 20)
+    else:
+        for index in range(64):
+            (staged / f"extra-{index}").touch()
+        monkeypatch.setattr(restore_record, limit, 16)
+    home.close_stores()
+    with monkeypatch.context() as patch:
+        patch.setattr(restore_record.os, "read", counted_read)
+        patch.setattr(restore_record.os, "scandir", Counted)
+        read.update(bytes=0, names=0)
+        with pytest.raises(ValueError, match="Oversize restore stage"):
+            fd = os.open(staged, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                restore_record.tree_digest(fd)
+            finally:
+                os.close(fd)
+    if limit == "MAX_STAGE_BYTES":
+        # One read may cross the limit; nothing is read after it.
+        assert read["bytes"] <= (4 << 20) + (1 << 20)
+    else:
+        assert read["names"] <= 16 + 1
+    _attempt_refused_boot(home)
+    assert restore_live.activation_failure()["reason"] == restore_live.UNAVAILABLE
+    assert staged.is_dir()
+
+
+def test_a_tree_past_the_stage_limits_is_never_published(home, monkeypatch):
+    monkeypatch.setattr(restore_record, "MAX_STAGE_BYTES", 1024)
+    with pytest.raises(ValueError, match="Oversize restore stage"):
+        home.load(SNAPSHOT)
+    _nothing_staged(home)
 
 
 @pytest.mark.parametrize("changed", ["missing", "unconfirmed", "replaced"])
@@ -342,7 +614,7 @@ def test_copied_pending_tree_cannot_select_a_different_control_directory(home):
     _stage(home)
     home.close_stores()
     control = home.path / "memory-generation"
-    control.rename(home.path / "saved-control")
+    control.rename(home.path / "saved-control")  # rename-ok: POSIX-only, no handle is held
     shutil.copytree(home.path / "saved-control", control)
     with pytest.raises(restore_live.LoadRefused):
         home.activate()
@@ -350,22 +622,24 @@ def test_copied_pending_tree_cannot_select_a_different_control_directory(home):
     _assert_upload_blocked(home)
 
 
-def test_lost_remote_destination_is_never_reregistered_to_activate(home, monkeypatch):
+def test_a_destination_lost_in_the_cloud_after_confirm_is_never_registered_again(home):
+    """A start cannot see the account. The first sync round does, before it sends anything."""
+    _register_source(home)
     _stage(home)
     home.close_stores()
-
-    async def gone(destination):
-        assert destination == home.own_id
-        raise cloud.CloudError("GetMemory", cloud.KIND_NOT_FOUND)
-
-    monkeypatch.setattr(home.remote, "registered_owner", gone)
+    registry = home.bff.records[records.INSTANCES_NAMESPACE]
+    registry[home.own_id]["retired"] = True
     home.activate()
-    assert memory_home(home.path) == home.path
-    assert not (home.path / "memory-generation/pending").exists()
-    assert restore_live.activation_failure() == dict(
-        status="activation_failed",
-        reason="not_found",
-        instanceId=SOURCE,
-        importedRecords=len(SNAPSHOT),
-    )
-    assert sync_instance.recorded(service._dir()).id == home.own_id
+    _assert_view(home, active=True)
+    home.reopen()
+    try:
+        home.bff.calls.clear()
+        status = asyncio.run(service.run_round())
+        assert status["error"] == status["stopped"] == cloud.KIND_ACCOUNT_UNVERIFIED, status
+        # Read, refused, and nothing written: no registration, no item of the loaded memory.
+        assert {op for op, _ in home.bff.calls} == {"GetMemory"}
+        assert registry[home.own_id]["retired"]
+        assert not home.bff.live(records.namespace_for_instance(home.own_id))
+        assert sync_instance.recorded(service._dir()).id == home.own_id
+    finally:
+        home.close_stores()

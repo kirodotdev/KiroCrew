@@ -21,7 +21,6 @@ from kiro_crew import beacon, platform_compat
 from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
-from kiro_crew.config.document_paths import base_config_path
 from kiro_crew.config.loader import (
     ConfigReadError,
     ConfigWriteRefused,
@@ -31,7 +30,7 @@ from kiro_crew.config.loader import (
     update_config_locked,
     workspace_dir_from_entry,
 )
-from kiro_crew.config.paths import config_dir
+from kiro_crew.config.paths import base_config_path, config_dir
 from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
     _deep_merge,
@@ -58,6 +57,7 @@ from kiro_crew.config.superseded_defaults import (
 )
 from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
+from kiro_crew.memory_cloud_sync import control as memory_cloud_sync_control
 from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom, wide_bom_reason
 from kiro_crew.windows_programs import editor_launch
@@ -595,6 +595,24 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                         "❌ Tailnet dashboard access is pinned OFF by your "
                         "administrator's security policy "
                         "(capabilities.tailnet_origin).",
+                        file=sys.stderr,
+                    )
+                    print(
+                        "   Not writing config — the setting would have no effect.",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+            # Same shape for account memory sync, before the local/base split for the
+            # same reason. Only the enable direction is refused, matching the PATCH
+            # 403; the round and the first-run load refuse on their own.
+            if key == memory_cloud_sync_control.SETTING and parsed is True:
+                if memory_cloud_sync_control.policy_forbids(
+                    audit_tool="config_set_cli_memory_cloud_sync"
+                ):
+                    print(
+                        "❌ Memory sync with the Kiro account is turned OFF by your "
+                        "administrator's security policy "
+                        f"({memory_cloud_sync_control.SCOPE}).",
                         file=sys.stderr,
                     )
                     print(

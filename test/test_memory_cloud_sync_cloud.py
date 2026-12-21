@@ -24,6 +24,8 @@ from kiro_crew.memory_cloud_sync import cloud
 from kiro_crew.testing.synthetic_credentials import synth
 
 TOKEN = synth(48, seed=11)
+RENEWED = synth(48, seed=12)
+PROFILE = "arn:aws:codewhisperer:us-east-1:123456789012:profile/EXAMPLE"
 NAMESPACE = "CREW-GLOBAL"
 OURS = {"crew.sync": "1", "crew.kind": "fact", "crew.id": "fact:user.tz"}
 
@@ -53,20 +55,35 @@ class Bff:
 
 
 class Provider:
+    """The stored sign-in: ``token`` is its credential, the other fields are whose it is."""
+
     def __init__(self, signed_in: bool = True) -> None:
         self.signed_in = signed_in
         self.token = TOKEN
+        self.generation = "gen-1"
+        self.provider = "Google"
+        self.profile_arn: str | None = None
+        self.auth_method: str | None = None
 
     async def current(self, *, rejected_access_token: str | None = None) -> Any:
         if not self.signed_in:
             raise NotAuthenticated("no stored Kiro credential")
         return SimpleNamespace(
             access_token=self.token,
-            provider="Google",
+            provider=self.provider,
             identity="social",
-            profile_arn=None,
-            auth_method=None,
+            profile_arn=self.profile_arn,
+            auth_method=self.auth_method,
         )
+
+
+def _sign_in(monkeypatch: pytest.MonkeyPatch, origin: str) -> Provider:
+    """Make *origin* the service of a stored sign-in the test can renew or replace."""
+    provider = Provider()
+    upstream = kiro_calls.KiroSignIn(provider=lambda: provider, origins={"us-east-1": origin})
+    monkeypatch.setattr(kiro_calls, "KIRO_UPSTREAM", upstream)
+    monkeypatch.setattr(cloud, "stored_sign_in", lambda: provider.generation)
+    return provider
 
 
 @pytest_asyncio.fixture
@@ -101,9 +118,7 @@ async def test_upload_never_replays_a_refused_payload_under_the_next_login(
     bff, monkeypatch, status, operation
 ) -> None:
     fake, origin = bff
-    provider = Provider()
-    upstream = kiro_calls.KiroSignIn(provider=lambda: provider, origins={"us-east-1": origin})
-    monkeypatch.setattr(kiro_calls, "KIRO_UPSTREAM", upstream)
+    provider = _sign_in(monkeypatch, origin)
     session = await cloud.UploadSession.from_login()
     namespace = "CREW-INSTANCES" if operation == "GetMemory" else NAMESPACE
     memory = cloud.CloudMemory(namespace, session.call)
@@ -112,7 +127,9 @@ async def test_upload_never_replays_a_refused_payload_under_the_next_login(
     post = kiro_calls._post
 
     async def switch_during_post(url, body, signed):
-        provider.token = synth(48, seed=12)
+        # The next login: another credential under a sign-in generation of its own.
+        provider.token = RENEWED
+        provider.generation = "gen-2"
         return await post(url, body, signed)
 
     monkeypatch.setattr(kiro_calls, "_post", switch_during_post)
@@ -137,6 +154,150 @@ async def test_upload_never_replays_a_refused_payload_under_the_next_login(
 
 def _error(kind: str) -> dict[str, str]:
     return {"__type": f"com.example.portal#{kind}", "message": "refused"}
+
+
+ITEM = {"namespace": NAMESPACE, "clientToken": "r", "content": "private A"}
+
+
+@pytest.mark.asyncio
+async def test_a_renewed_token_of_the_pinned_sign_in_is_what_the_next_request_carries(
+    bff, monkeypatch
+) -> None:
+    fake, origin = bff
+    provider = _sign_in(monkeypatch, origin)
+    session = await cloud.UploadSession.from_login()
+    memory = cloud.CloudMemory(NAMESPACE, session.call)
+
+    await memory.put(ITEM)
+    provider.token = RENEWED
+    await memory.put(ITEM)
+
+    # The stale token is not sent again: the service would refuse it once it lapses.
+    assert [r["headers"]["Authorization"] for r in fake.seen] == [
+        f"Bearer {TOKEN}",
+        f"Bearer {RENEWED}",
+    ]
+    assert (await cloud.UploadSession.from_login()).credential_pin == session.credential_pin
+
+
+def _become(provider: Provider, changed: str) -> None:
+    if changed == "sign_in":
+        provider.generation = "gen-2"
+    elif changed == "profile":
+        provider.profile_arn = PROFILE.replace("EXAMPLE", "OTHER")
+    elif changed == "provider":
+        provider.provider = "Github"
+    else:
+        provider.auth_method = "external_idp"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["sign_in", "profile", "provider", "token_type"])
+@pytest.mark.parametrize("renewed", [False, True])
+async def test_another_identity_between_two_requests_is_refused_and_sends_nothing(
+    bff, monkeypatch, changed, renewed
+) -> None:
+    fake, origin = bff
+    provider = _sign_in(monkeypatch, origin)
+    provider.profile_arn, provider.auth_method = PROFILE, "IdC"
+    session = await cloud.UploadSession.from_login()
+    memory = cloud.CloudMemory(NAMESPACE, session.call)
+    await memory.put(ITEM)
+
+    _become(provider, changed)
+    if renewed:
+        provider.token = RENEWED
+    with pytest.raises(cloud.CloudError) as refused:
+        await memory.put(ITEM)
+
+    assert refused.value.kind == cloud.KIND_ACCOUNT_UNVERIFIED
+    assert [r["headers"]["Authorization"] for r in fake.seen] == [f"Bearer {TOKEN}"]
+    assert (await cloud.UploadSession.from_login()).credential_pin != session.credential_pin
+
+
+@pytest.mark.asyncio
+async def test_a_profile_of_another_region_is_another_endpoint_and_is_refused(
+    bff, monkeypatch
+) -> None:
+    fake, origin = bff
+    provider = Provider()
+    provider.profile_arn = PROFILE
+    upstream = kiro_calls.KiroSignIn(
+        provider=lambda: provider,
+        origins={"us-east-1": origin, "eu-central-1": f"{origin}/eu"},
+    )
+    monkeypatch.setattr(kiro_calls, "KIRO_UPSTREAM", upstream)
+    monkeypatch.setattr(cloud, "stored_sign_in", lambda: provider.generation)
+    session = await cloud.UploadSession.from_login()
+
+    provider.profile_arn = PROFILE.replace("us-east-1", "eu-central-1")
+    with pytest.raises(cloud.CloudError) as refused:
+        await cloud.CloudMemory(NAMESPACE, session.call).put(ITEM)
+
+    assert refused.value.kind == cloud.KIND_ACCOUNT_UNVERIFIED and fake.seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moment", ["capture", "request"])
+async def test_a_sign_in_that_completes_while_a_call_is_signed_is_refused(
+    bff, monkeypatch, moment
+) -> None:
+    fake, origin = bff
+    provider = _sign_in(monkeypatch, origin)
+    session = await cloud.UploadSession.from_login()
+    sign = kiro_calls.KIRO_UPSTREAM.sign
+
+    async def sign_in_lands(**kwargs):
+        # The credential read here is the earlier sign-in's; the vault then moves on.
+        signed = await sign(**kwargs)
+        provider.generation = "gen-2"
+        return signed
+
+    monkeypatch.setattr(kiro_calls.KIRO_UPSTREAM, "sign", sign_in_lands)
+    with pytest.raises(cloud.CloudError) as refused:
+        if moment == "capture":
+            await cloud.UploadSession.from_login()
+        else:
+            await cloud.CloudMemory(NAMESPACE, session.call).put(ITEM)
+
+    assert refused.value.kind == cloud.KIND_ACCOUNT_UNVERIFIED and fake.seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_vault_without_a_sign_in_signs_nothing(bff, monkeypatch) -> None:
+    fake, origin = bff
+    provider = _sign_in(monkeypatch, origin)
+    session = await cloud.UploadSession.from_login()
+    signed: list[object] = []
+
+    async def never(**kwargs):
+        signed.append(kwargs)
+        raise AssertionError("nothing is signed without a stored sign-in")
+
+    monkeypatch.setattr(kiro_calls.KIRO_UPSTREAM, "sign", never)
+    provider.generation = ""
+    with pytest.raises(cloud.CloudError) as refused:
+        await cloud.CloudMemory(NAMESPACE, session.call).put(ITEM)
+
+    assert refused.value.kind == cloud.KIND_SIGN_IN and signed == [] and fake.seen == []
+
+
+@pytest.mark.asyncio
+async def test_the_pin_covers_every_signed_header_but_the_credential(bff) -> None:
+    _fake, origin = bff
+    provider = Provider()
+    provider.profile_arn, provider.auth_method = PROFILE, "IdC"
+    upstream = kiro_calls.KiroSignIn(provider=lambda: provider, origins={"us-east-1": origin})
+
+    signed = await upstream.sign()
+
+    # A header the upstream adds is the credential or names the identity. One that
+    # is neither listed here nor in the pin would be an identity change nobody compares.
+    assert set(signed.headers) == {"Authorization", *cloud.IDENTITY_HEADERS}
+    pin = cloud.identity_pin(signed, "gen-1")
+    provider.token = RENEWED
+    assert cloud.identity_pin(await upstream.sign(), "gen-1") == pin
+    assert cloud.identity_pin(signed, "gen-2") != pin
 
 
 @pytest.mark.asyncio

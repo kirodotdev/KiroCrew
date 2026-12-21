@@ -12,7 +12,6 @@ from pathlib import Path
 
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config import migration as _migration
-from kiro_crew.config.document_paths import base_config_path
 from kiro_crew.config.loader_document import (
     _invalidate_config_cache,
     _lock_target,
@@ -24,7 +23,7 @@ from kiro_crew.config.loader_document import (
 )
 from kiro_crew.config.loader_locations import config_local_path, read_endorsed_config_text
 from kiro_crew.config.loader_snapshots import dispatch_kiro_agent
-from kiro_crew.config.paths import config_dir
+from kiro_crew.config.paths import base_config_path, config_dir
 from kiro_crew.config.superseded_defaults import record_adoptions
 
 logger = logging.getLogger("kiro_crew.config.loader")

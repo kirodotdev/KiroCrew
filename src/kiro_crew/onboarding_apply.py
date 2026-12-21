@@ -40,8 +40,8 @@ from typing import Any, Iterator
 from kiro_crew import onboarding_scan, platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config import write_provenance
-from kiro_crew.config.document_paths import base_config_path
 from kiro_crew.config.loader import ConfigReadError, update_config_locked
+from kiro_crew.config.paths import base_config_path
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.onboarding_plan import _SAFE_NAME_RE, _merge_missing
 from kiro_crew.onboarding_scan import _Item

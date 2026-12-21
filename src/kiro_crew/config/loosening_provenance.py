@@ -95,8 +95,7 @@ from typing import Any
 
 from kiro_crew import pinned_fs, sandbox_launch_mark
 from kiro_crew.atomic_write import atomic_write, atomic_write_at, on_event_loop
-from kiro_crew.config.document_paths import config_leaf_path
-from kiro_crew.config.paths import config_dir, peek_data_home
+from kiro_crew.config.paths import config_dir, config_leaf_path, peek_data_home
 from kiro_crew.user_json import strict_json_equal, strip_utf8_bom
 
 logger = logging.getLogger("kiro_crew.config.loader")

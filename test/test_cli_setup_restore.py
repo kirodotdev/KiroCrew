@@ -309,3 +309,86 @@ def test_same_named_instances_remain_distinguishable(setup, monkeypatch, capsys)
     output = capsys.readouterr().out
     assert f"Laptop ({left})" in output and f"Laptop ({right})" in output
     setup.remote.restore_instance.assert_called_once_with(right, destination=setup.target)
+
+
+def test_a_caller_that_must_not_wait_is_refused_while_the_vault_lock_is_held(tmp_path):
+    """The sign-out lock of a real store: a holder makes the non-waiting form answer
+    at once, without running the action, and the lock is free again afterwards."""
+    from kiro_crew.auth.store import TokenStore
+
+    store = TokenStore(tmp_path)
+    ran: list[str] = []
+    seen: list[bool] = []
+
+    store.with_signout_lock(
+        lambda: seen.append(store.try_with_signout_lock(lambda: ran.append("held")))
+    )
+
+    assert seen == [False] and ran == []
+    assert store.try_with_signout_lock(lambda: ran.append("free")) is True
+    assert ran == ["free"]
+    # Released: the waiting form is not left behind a lock nobody holds.
+    store.with_signout_lock(lambda: ran.append("again"))
+    assert ran == ["free", "again"]
+
+
+def test_the_owner_check_without_waiting_refuses_a_held_vault_as_in_progress(setup):
+    setup.store.try_with_signout_lock.return_value = False
+    action = Mock()
+
+    with pytest.raises(picker._Refused) as refused:
+        picker._as_signed_in_owner(setup.store, action, wait=False)
+
+    assert refused.value.code == "in_progress"
+    action.assert_not_called()
+    setup.store.with_signout_lock.assert_not_called()
+
+
+def test_a_host_that_cannot_restore_is_told_so_before_anything_is_listed(
+    setup, monkeypatch, capsys
+) -> None:
+    """Windows, where publication has no form: the command says so first, and neither
+    reads the sign-in nor lists a backup the owner could never restore."""
+    from kiro_crew.memory_cloud_sync import control
+
+    monkeypatch.setattr(control, "host_can_restore", lambda: False)
+    monkeypatch.setattr(picker, "peek_data_home", lambda: pytest.fail("inspected the home"))
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("asked for a choice"))
+
+    with pytest.raises(SystemExit) as stopped:
+        picker.restore_memory("new-home")
+
+    assert "not available on this operating system" in str(stopped.value)
+    assert "sign-in" not in str(stopped.value)
+    setup.remote.list_instances.assert_not_called()
+    setup.remote.restore_instance.assert_not_called()
+    setup.store.with_signout_lock.assert_not_called()
+    assert not setup.target.exists() and capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "refused, named",
+    [("sync_off", "memory.cloud_sync_enabled"), ("sync_forbidden", "security policy")],
+)
+def test_a_crew_with_account_sync_off_restores_nothing_and_lists_nothing(
+    setup, monkeypatch, refused, named
+) -> None:
+    from kiro_crew.memory_cloud_sync import control
+
+    asked: list[str] = []
+
+    def refusal(*, audit_tool=""):
+        asked.append(audit_tool)
+        return refused
+
+    monkeypatch.setattr(control, "refusal", refusal)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("asked for a choice"))
+
+    with pytest.raises(SystemExit) as stopped:
+        picker.restore_memory("new-home")
+
+    assert named in str(stopped.value) and "Nothing was restored" in str(stopped.value)
+    assert asked == ["memory_restore_cli"]
+    setup.remote.list_instances.assert_not_called()
+    setup.store.with_signout_lock.assert_not_called()
+    assert not setup.target.exists()

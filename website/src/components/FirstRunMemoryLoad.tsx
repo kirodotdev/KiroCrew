@@ -1,11 +1,14 @@
 /**
  * First run's choice to load memory from an earlier Crew instance of the same
- * Kiro account into this new Crew, once. The gateway checks the owner, the
- * snapshot and that this Crew is still empty; this is the list, the confirm
- * step and the outcome. Skipping it (Next, or closing the step) loads nothing.
+ * Kiro account into this new Crew, once. The gateway decides everything: whether
+ * this host and this Crew can take a load, what is staged, and how the page comes
+ * back from an answer that is not final. This renders that answer: the list, the
+ * confirm step and the outcome. Skipping it (Continue, or closing the step) loads
+ * nothing.
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Trans } from 'react-i18next'
 import { apiErrorCode } from '../api/apiError'
 import { api } from '../api/client'
 import type { MemoryCloudRestoreInstance, MemoryCloudRestoreList } from '../api/client/memory'
@@ -16,11 +19,13 @@ import { RadioChipGroup, radioChip } from './RadioChipGroup'
 import { Btn } from './ui'
 
 const RESTART_COMMAND = 'kirocrew restart --when-idle'
+/** How often the list is asked again while the gateway says its answer will change. */
+const ASK_AGAIN_MS = 3000
 
 export const MEMORY_LOAD_INSTANCES_KEY = ['memory', 'cloud-restore', 'instances'] as const
 
-/** Why the list is empty or a load was refused: one sentence per case the owner can act on. */
-function reasonText(code: string): string {
+/** Why the list is empty or a load was refused: the cause, or the owner's next step. */
+function reasonText(code: string, hostCanRestore = true): string {
   switch (code) {
     case 'not_signed_in':
     case 'sign_in_changed':
@@ -35,12 +40,23 @@ function reasonText(code: string): string {
       return i18nT('components.onboardingFlow.load_memory_reason_shared_crew')
     case 'provider_managed':
       return i18nT('components.onboardingFlow.load_memory_reason_provider_managed')
+    case 'sync_off':
+      return i18nT('components.onboardingFlow.load_memory_reason_sync_off')
+    case 'sync_forbidden':
+      return i18nT('components.onboardingFlow.load_memory_reason_sync_forbidden')
+    case 'sync_disabled':
+      return i18nT('components.onboardingFlow.load_memory_reason_account_sync_off')
     case 'migration_running':
     case 'sync_pending':
     case 'in_progress':
       return i18nT('components.onboardingFlow.load_memory_reason_busy')
     case 'interrupted':
       return i18nT('components.onboardingFlow.load_memory_reason_interrupted')
+    case 'cloud_unavailable':
+      return i18nT('components.onboardingFlow.load_memory_failed_cloud')
+    case 'unsupported':
+      if (!hostCanRestore) return i18nT('components.onboardingFlow.load_memory_reason_unsupported_host')
+      return i18nT('components.onboardingFlow.load_memory_reason_refused')
     default:
       return i18nT('components.onboardingFlow.load_memory_reason_refused')
   }
@@ -50,9 +66,10 @@ const REFUSALS = new Set([
   'not_signed_in', 'sign_in_changed', 'not_empty', 'already_loaded', 'shared_crew', 'provider_managed',
   'migration_running', 'sync_pending', 'in_progress', 'interrupted', 'unsupported', 'unavailable',
   'crewmate_conflict', 'invalid_instance', 'own_instance', 'region_unsupported', 'sync_disabled',
+  'sync_off', 'sync_forbidden',
 ])
 
-/** The sentence for a rejected load: a refusal's reason, else what failed. Nothing was loaded. */
+/** The sentence for a rejected load: a refusal's reason, else what failed. */
 function failureText(error: unknown): string {
   const code = apiErrorCode(error)
   if (REFUSALS.has(code)) return reasonText(code)
@@ -84,18 +101,38 @@ function lastSynced(instance: MemoryCloudRestoreInstance): string {
   })
 }
 
+/** The terminal command, on one line, where the gateway says it is an option. */
+function TerminalRestore({ offered }: { offered: boolean | undefined }) {
+  if (!offered) return null
+  return (
+    <p className="mt-3 text-muted" data-testid="memory-load-terminal">
+      <Trans
+        i18nKey="components.onboardingFlow.load_memory_terminal"
+        values={{ command: 'kirocrew setup --restore-memory NEW_HOME_NAME' }}
+        components={{ command: <code dir="ltr" translate="no" className="break-words" /> }}
+      />
+    </p>
+  )
+}
+
 export default function FirstRunMemoryLoad() {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [picked, setPicked] = useState('')
   const [confirming, setConfirming] = useState(false)
+  const confirmRow = useRef<HTMLDivElement>(null)
   const list = useQuery({
     queryKey: MEMORY_LOAD_INSTANCES_KEY,
     queryFn: () => api.memoryCloudRestoreInstances(),
-    // The owner may return after staging or restarting. Only a pending import
-    // polls; a failed read during downtime keeps the last known pending status.
+    // The owner may return after staging or restarting, and Crew may still be
+    // preparing its memory. The gateway says when its answer will change by
+    // itself: a staged load waiting for its restart, or `retry: 'auto'`. A failed
+    // read during downtime keeps the last answer, so the asking goes on.
     staleTime: 0,
-    refetchInterval: query => query.state.data?.status === 'restart_required' ? 3000 : false,
+    refetchInterval: query => {
+      const answer = query.state.data
+      return answer?.status === 'restart_required' || answer?.retry === 'auto' ? ASK_AGAIN_MS : false
+    },
     retry: false,
   })
   const load = useMutation({
@@ -105,11 +142,17 @@ export default function FirstRunMemoryLoad() {
       setPicked('') // A refused activation requires a fresh, explicit selection.
       await queryClient.cancelQueries({ queryKey: MEMORY_LOAD_INSTANCES_KEY })
       queryClient.setQueryData<MemoryCloudRestoreList>(MEMORY_LOAD_INSTANCES_KEY, previous =>
-        previous && { ...previous, instances: [], status, instanceId, importedRecords })
+        previous && { ...previous, instances: [], reason: '', retry: '', status, instanceId, importedRecords })
     },
     onError: () => { void queryClient.invalidateQueries({ queryKey: MEMORY_LOAD_INSTANCES_KEY }) },
     onSettled: () => setConfirming(false),
   })
+
+  // The confirm row opens below the list, inside a scrolling step: bring both of
+  // its buttons into view instead of leaving them cut off at the edge.
+  useEffect(() => {
+    if (confirming) confirmRow.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [confirming])
 
   const instances = list.data?.instances ?? []
   const duplicated = new Set(instances.map(instanceName).filter((name, i, all) => all.indexOf(name) !== i))
@@ -129,17 +172,18 @@ export default function FirstRunMemoryLoad() {
     )
   }
 
+  // The gateway says whether a refused activation kept its stage. A kept stage
+  // needs another restart. A discarded one must be selected and confirmed again.
+  // Neither a failed start nor its staged count is a completion.
   const failed = receipt?.status === 'activation_failed'
-  // A retained stage needs another boot. A discarded one must be selected and
-  // confirmed again. Neither a failed boot nor its staged count is a completion.
-  const retryBoot = failed && ['in_progress', 'migration_running', 'sync_pending', 'cloud_unavailable', 'unavailable'].includes(receipt.reason)
+  const stageKept = failed && receipt.stage_kept
   const refusalNotice = failed && (
     <ErrorNotice variant="inline" noHandoffReason="First run has no chat yet."
-      message={retryBoot
+      message={stageKept
         ? i18nT('components.onboardingFlow.load_memory_activation_restart', { command: RESTART_COMMAND })
         : i18nT('components.onboardingFlow.load_memory_activation_reselect')} />
   )
-  if (failed && (retryBoot || !instances.length)) {
+  if (failed && (stageKept || !instances.length)) {
     return <div data-testid="memory-load">{refusalNotice}</div>
   }
   if (!open) {
@@ -149,8 +193,7 @@ export default function FirstRunMemoryLoad() {
         <Btn type="button" onClick={() => setOpen(true)} data-testid="memory-load-open">
           {i18nT('components.onboardingFlow.load_memory_open')}
         </Btn>
-        <p className="mt-3 text-muted">{i18nT('components.onboardingFlow.restore_memory_terminal', { name: 'NEW_HOME_NAME' })}</p>
-        <code dir="ltr" translate="no" className="mt-1 block break-words">kirocrew setup --restore-memory NEW_HOME_NAME</code>
+        <TerminalRestore offered={list.data?.terminal_restore} />
       </>
     )
   }
@@ -175,7 +218,16 @@ export default function FirstRunMemoryLoad() {
           {/* No hand-off: first run has no chat to hand an error to yet. */}
           <ErrorNotice variant="inline" message={load.isError ? failureText(load.error) : null} />
           {instances.length === 0 ? (
-            <p data-testid="memory-load-reason">{reasonText(list.data.reason)}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p data-testid="memory-load-reason" role={list.data.retry === 'auto' ? 'status' : undefined}>
+                {reasonText(list.data.reason, list.data.can_restore)}
+              </p>
+              {list.data.retry === 'ask' && (
+                <Btn type="button" disabled={list.isFetching} onClick={() => void list.refetch()} data-testid="memory-load-refresh">
+                  {i18nT('components.onboardingFlow.load_memory_retry')}
+                </Btn>
+              )}
+            </div>
           ) : (
             <>
               {list.data.interrupted && <p data-testid="memory-load-reason">{reasonText('interrupted')}</p>}
@@ -199,7 +251,7 @@ export default function FirstRunMemoryLoad() {
                 ))}
               </RadioChipGroup>
               {chosen && confirming ? (
-                <div className="mt-2" data-testid="memory-load-confirm">
+                <div ref={confirmRow} className="mt-2 scroll-mb-4" data-testid="memory-load-confirm">
                   <p>{i18nT('components.onboardingFlow.load_memory_confirm', { name: instanceName(chosen) })}</p>
                   <div className="mt-1.5 flex gap-2">
                     <Btn type="button" primary onClick={() => load.mutate(chosen.id)}>{i18nT('components.onboardingFlow.load_memory_confirm_action')}</Btn>
@@ -213,6 +265,7 @@ export default function FirstRunMemoryLoad() {
               )}
             </>
           )}
+          <TerminalRestore offered={list.data.terminal_restore} />
         </>
       )}
     </div>

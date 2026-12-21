@@ -1,9 +1,16 @@
 """Stage an owner-confirmed import, then select the closed generation at exclusive boot.
 
-The serving gateway never opens a live database for writing here. Both confirmation
-and activation verify the source version and sign-in. A single no-replace rename
-publishes the roster, every store, documents and receipt. The vault, singleton lock,
-service home and the registered destination id stay at their original paths.
+The serving gateway never opens a live database for writing here. A single no-replace
+rename publishes the roster, every store, documents and receipt. The vault, singleton
+lock, service home and the registered destination id stay at their original paths.
+
+Where the work runs is one rule. Staging asks the Kiro service everything the load
+depends on (the source's owner, that the source did not change while it was fetched,
+this home's own registration) before ``pending`` exists, and every file it touches is
+touched in a worker thread: the event loop only awaits. Activation asks the service
+nothing and waits for nobody. It compares what the receipt recorded with this machine
+(how long ago the stage was confirmed, the vault's sign-in, the home and its
+registration, that the home still holds no memory, the staged tree's digest) and renames.
 """
 
 from __future__ import annotations
@@ -14,17 +21,19 @@ import json
 import logging
 import os
 import tempfile
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, BinaryIO, TypeVar
 
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.gateway_lock import GatewayLock
-from kiro_crew.memory_cloud_sync import cloud
+from kiro_crew.memory_cloud_sync import cloud, control
 from kiro_crew.memory_cloud_sync import instance as sync_instance
-from kiro_crew.memory_cloud_sync import records, restore_layout, restore_record, service
+from kiro_crew.memory_cloud_sync import kinds, records, restore_layout, restore_record, service
 from kiro_crew.memory_cloud_sync.restore import _directory, _flush_home
 from kiro_crew.memory_cloud_sync.restore_record import STATE_LOADED
 from kiro_crew.memory_cloud_sync.restore_snapshot import materialize
@@ -51,6 +60,37 @@ OWN_INSTANCE = "own_instance"
 IN_PROGRESS = "in_progress"
 INTERRUPTED = "interrupted"
 NO_INSTANCES = "no_instances"
+SYNC_OFF = control.OFF_SETTING
+SYNC_FORBIDDEN = control.OFF_POLICY
+STAGE_EXPIRED = "stage_expired"
+
+# How long a confirmed stage may wait for its restart. The stage is a copy of the source
+# as the Kiro service held it at confirmation and a gateway start asks the service
+# nothing, so this bounds how old that copy can be when it becomes this home's memory.
+STAGE_MAX_AGE_SECS = 24 * 3600.0
+
+#: Reasons that clear without the owner doing anything: the page asks again by itself.
+CLEARS_ALONE = frozenset((MIGRATION_RUNNING, SYNC_PENDING, IN_PROGRESS))
+#: Reasons nothing the owner does on this home changes: the page offers no retry.
+FINAL = frozenset(
+    (
+        UNSUPPORTED,
+        SHARED_CREW,
+        PROVIDER_MANAGED,
+        ALREADY_LOADED,
+        NOT_EMPTY,
+        CREWMATE_CONFLICT,
+        INTERRUPTED,
+        SYNC_FORBIDDEN,
+    )
+)
+#: Refused activations that keep the stage for the next gateway start. Every other
+#: refusal discards it, and loading takes a fresh selection.
+STAGE_KEPT = frozenset((IN_PROGRESS, SYNC_PENDING, UNAVAILABLE))
+
+#: The names a refused load or publication is written under in the security event log.
+AUDIT_LOAD = "memory_cloud_restore_load"
+AUDIT_ACTIVATE = "memory_cloud_restore_activate"
 
 _T = TypeVar("_T")
 
@@ -171,33 +211,46 @@ def _stores(config: Any) -> list[_Store]:
 
 
 def _seeded(store: _Store) -> dict[str, str]:
-    from kiro_crew.memory import (
-        _DEFAULT_PREFERENCES,
-        _DEFAULT_PROJECTS,
-        PREFERENCES_FILE,
-        PROJECTS_FILE,
-    )
+    """The two documents as a store with nothing saved holds them (:mod:`.kinds`)."""
+    from kiro_crew.memory import PREFERENCES_FILE, PROJECTS_FILE
 
     if store.label == records.GLOBAL_STORE:
-        return {PREFERENCES_FILE: _DEFAULT_PREFERENCES, PROJECTS_FILE: _DEFAULT_PROJECTS}
+        return {
+            filename: kinds.blank_documents(False, name)[0]
+            for name, filename in zip(
+                kinds.DOCUMENT_NAMES, (PREFERENCES_FILE, PROJECTS_FILE), strict=True
+            )
+        }
     return {name: str(text) for name, text in member_anchors({}).items()}
 
 
-def availability(migrating: bool | None) -> str:
+def _controls(audit_tool: str = "") -> str:
+    """This Crew's own controls (:mod:`.control`) as a load's refusal code, or ``""``."""
+    refused = control.refusal(audit_tool=audit_tool)
+    return UNAVAILABLE if refused == control.UNREADABLE else refused
+
+
+def availability(migrating: bool | None, *, audit_tool: str = "") -> str:
     """Why this home cannot take a load now, or ``""``. Local reads only; blocking.
 
     *migrating* is the gateway's answer about its boot migration; ``None`` when memory
-    has not started.
+    has not started. *audit_tool* names a caller that acts on the answer, so a refusal
+    by the security policy is written to the security event log.
     """
     from kiro_crew import workload_identity
     from kiro_crew.memory_startup import MemoryStartupUnavailable, require_memory_ready
 
-    if os.name != "posix":
+    if not control.host_can_restore():
         return UNSUPPORTED
     if service._shared_crew():
         return SHARED_CREW
     if workload_identity.active():
         return NOT_SIGNED_IN
+    # Before the sign-in is read or anything is listed: a Crew whose owner or
+    # administrator turned account memory sync off asks the Kiro service nothing.
+    refused = _controls(audit_tool)
+    if refused:
+        return refused
     if migrating is not False:
         return MIGRATION_RUNNING
     try:
@@ -224,24 +277,54 @@ def availability(migrating: bool | None) -> str:
     return ""
 
 
+def retry_of(reason: str) -> str:
+    """How the page comes back from *reason*: ``"auto"``, ``"ask"`` or ``""``.
+
+    ``"auto"`` for a reason that clears by itself, so the page asks again without the
+    owner. ``"ask"`` for one the owner can change elsewhere (sign in, turn sync on, wait
+    for the service), so the page offers a retry. ``""`` when there is nothing to retry.
+    """
+    if reason in CLEARS_ALONE:
+        return "auto"
+    return "" if not reason or reason in FINAL else "ask"
+
+
+def terminal_restore_offered(reason: str) -> bool:
+    """Whether the page may name the terminal command beside its own answer.
+
+    The command builds a separate new home, so it stays an option when this home
+    cannot take a load. It is not one on a host that cannot restore, in a Shared
+    Crew, or while this Crew's own controls turn account sync off: the command
+    refuses each of those itself.
+    """
+    return control.host_can_restore() and reason not in (SHARED_CREW, SYNC_OFF, SYNC_FORBIDDEN)
+
+
 # ── the sign-in ──────────────────────────────────────────────────────────────
 
 
-def _as_owner(action: Callable[[], _T], expected: str | None = None) -> tuple[str, _T]:
+def _as_owner(
+    action: Callable[[], _T], expected: str | None = None, *, wait: bool = True
+) -> tuple[str, _T]:
     """Run *action* under the vault's sign-out lock, for a completed, usable sign-in.
 
     The terminal restore's own check and its own vault, so both read one sign-in.
-    Blocking. A refusal carries a code and no text.
+    Blocking. A refusal carries a code and no text. With ``wait=False`` a lock that
+    somebody else holds refuses with ``in_progress`` at once.
     """
     from kiro_crew import cli_setup_restore as owner_terminal
+    from kiro_crew.auth.store import TokenStoreError
 
     try:
         return owner_terminal._as_signed_in_owner(
-            owner_terminal.default_token_store(), action, expected
+            owner_terminal.default_token_store(), action, expected, wait=wait
         )
     except owner_terminal._Refused as refusal:
-        code = SIGN_IN_CHANGED if refusal.code == SIGN_IN_CHANGED else NOT_SIGNED_IN
+        code = refusal.code if refusal.code in (SIGN_IN_CHANGED, IN_PROGRESS) else NOT_SIGNED_IN
         raise LoadRefused(code) from None
+    except TokenStoreError:
+        # The vault could not be locked or read. Nothing about the sign-in is known.
+        raise LoadRefused(UNAVAILABLE) from None
 
 
 async def _pinned_login() -> tuple[str, Any]:
@@ -336,113 +419,208 @@ def _pin(generation: str) -> str:
     return hashlib.sha256(generation.encode()).hexdigest()
 
 
-async def _load(instance_id: str, migrating: bool | None) -> dict[str, Any]:
-    from kiro_crew.snapshot import scratch_tree
+@dataclass(frozen=True)
+class _Built:
+    """A closed, flushed stage and what its snapshot said."""
 
+    version: str
+    revisions: dict[str, int]
+    added: int  # crewmates this home did not have
+    binding: str  # the empty destination layout the stage was built for
+    digest: str
+
+
+class _Staging:
+    """What one load holds on disk: the pinned parent, a scratch tree, the raw download.
+
+    Every step runs in a worker thread through :meth:`run`, one at a time. Leaving takes
+    the same lock, so a load cancelled while a step is still in its thread waits there
+    for that step and then removes the tree: it never deletes under a builder, and a
+    step that had not started finds the staging closed and touches nothing.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._scope = ExitStack()
+        self._closed = False
+        self._parent = -1
+        self._scratch = Path()
+        self._raw: BinaryIO | None = None
+
+    async def run(self, step: Callable[..., _T], *args: Any) -> _T:
+        def locked() -> _T:
+            with self._lock:
+                if self._closed:
+                    raise LoadRefused(UNAVAILABLE)
+                return step(*args)
+
+        return await asyncio.to_thread(locked)
+
+    def open(self) -> None:
+        from kiro_crew.snapshot import scratch_tree
+
+        # No cleartext stage on an unsupported host. The original parent stays pinned
+        # until publication: a swapped parent must never acquire the confirmed stage.
+        self._parent = self._scope.enter_context(pinned_generation_parent())
+        self._scratch = self._scope.enter_context(scratch_tree("crew-memory-load-"))
+        self._raw = self._scope.enter_context(tempfile.TemporaryFile(dir=self._scratch))
+
+    def close(self) -> None:
+        """Remove everything that was not published. Blocking; waits for a running step."""
+        with self._lock:
+            self._closed = True
+            self._scope.close()
+
+    async def write(self, chunk: bytes) -> None:
+        """Keep one downloaded chunk. The download waits here for the disk."""
+        assert self._raw is not None
+        if await self.run(self._raw.write, chunk) != len(chunk):
+            raise OSError("short write to the download staging file")
+
+    def build(self, instance_id: str) -> _Built:
+        """Decode the download and build the whole generation, flushed and measured."""
+        assert self._raw is not None
+        self._raw.seek(0)
+        rows = _Rows()
+        version, revisions = materialize(self._raw, instance_id, None, rows=rows)
+        stage = self._scratch / "generation"
+        stage.mkdir(mode=0o700)
+        config = _load_config()
+        stores = _stores(config)
+        binding = restore_layout.fingerprint(config, stores)
+        added = restore_layout.build(
+            stage, rows.groups, config, stores, expected_fingerprint=binding
+        )
+        # Flushed and hashed here, so that only a receipt and one rename stand between
+        # the service's last answer and publication.
+        _flush_home(stage)
+        with _directory(stage) as staged:
+            digest = restore_record.tree_digest(staged)
+        return _Built(version, revisions, added, binding, digest)
+
+    def publish(
+        self,
+        own: sync_instance.Instance,
+        source: str,
+        owner: str,
+        generation: str,
+        built: _Built,
+    ) -> None:
+        """Write the receipt and give the stage its published name. Under the sign-out lock."""
+        from kiro_crew.atomic_write import atomic_write_at
+
+        if read_record() or own != _registered(source):
+            raise LoadRefused(IN_PROGRESS)
+        stage = self._scratch / "generation"
+        with (
+            pinned_generation_parent() as parent,
+            _directory(self._scratch) as work,
+            _directory(stage) as staged,
+        ):
+            if not os.path.samestat(os.fstat(parent), os.fstat(self._parent)):
+                raise LoadRefused(UNAVAILABLE)
+            control = os.fstat(parent)
+            meta = dict(
+                control=[control.st_dev, control.st_ino],
+                source_id=source,
+                destination=own.id,
+                version=built.version,
+                revisions=built.revisions,
+                owner=owner,
+                login=_pin(generation),
+                binding=built.binding,
+                count=len(built.revisions),
+                confirmed_at=time.time(),
+                digest=built.digest,
+            )
+            atomic_write_at(
+                staged, restore_record.RECORD_FILE, json.dumps(meta), fsync=True, mode=0o600
+            )
+            os.fsync(staged)
+            rename_noreplace(stage.name, "pending", src_dir_fd=work, dst_dir_fd=parent)
+            os.fsync(parent)
+
+
+@asynccontextmanager
+async def _staging() -> AsyncIterator[_Staging]:
+    """One load's staging, opened and removed in worker threads, cancelled or not."""
+    staging = _Staging()
+    try:
+        await staging.run(staging.open)
+        yield staging
+    finally:
+        # Shielded: a cancellation delivered here ends this wait only. Unshielded it
+        # would also drop a removal still queued for a thread, and leave the tree.
+        await asyncio.shield(asyncio.to_thread(staging.close))
+
+
+async def _load(instance_id: str, migrating: bool | None) -> dict[str, Any]:
     global _boot_failure
-    reason = await asyncio.to_thread(availability, migrating)
+    reason = await asyncio.to_thread(availability, migrating, audit_tool=AUDIT_LOAD)
     if reason:
         raise LoadRefused(reason)
     own = await asyncio.to_thread(_registered, instance_id)
     generation, remote = await _pinned_login()
-    # No cleartext stage on an unsupported host. Keep the original parent pin
-    # until confirmation; a swapped parent must never acquire the confirmed stage.
-    with (
-        pinned_generation_parent() as original_parent,
-        scratch_tree("crew-memory-load-") as scratch,
-        tempfile.TemporaryFile(dir=scratch) as raw,
-    ):
-        owner = await remote.download(instance_id, raw)
+    async with _staging() as staging:
+        owner = await remote.download(instance_id, staging.write)
         if not records.is_owner_binding(owner) or own.owner_binding != owner:
             raise cloud.CloudError("Restore", cloud.KIND_ACCOUNT_UNVERIFIED)
-        raw.seek(0)
-        rows = _Rows()
-        version, revisions = await asyncio.to_thread(materialize, raw, instance_id, None, rows=rows)
-        stage = scratch / "generation"
-        stage.mkdir(mode=0o700)
-
-        def prepare() -> tuple[int, str]:
-            config = _load_config()
-            stores = _stores(config)
-            binding = restore_layout.fingerprint(config, stores)
-            return (
-                restore_layout.build(
-                    stage, rows.groups, config, stores, expected_fingerprint=binding
-                ),
-                binding,
-            )
-
-        added, binding = await asyncio.to_thread(prepare)
-        confirmed = await remote.verify_unchanged(instance_id, version, record_revisions=revisions)
+        built = await staging.run(staging.build, instance_id)
+        # The last questions for the Kiro service, asked of the finished stage: the
+        # source still holds exactly these revisions, it and this home's registration
+        # belong to one owner. A gateway start asks none of them again.
+        confirmed = await remote.verify_unchanged(
+            instance_id, built.version, record_revisions=built.revisions
+        )
         if confirmed != owner or await remote.registered_owner(own.id) != owner:
             raise cloud.CloudError("Restore", cloud.KIND_ACCOUNT_UNVERIFIED)
-
-        def confirm() -> None:
-            from kiro_crew.atomic_write import atomic_write_at
-
-            if read_record() or own != _registered(instance_id):
-                raise LoadRefused(IN_PROGRESS)
-            with (
-                pinned_generation_parent() as parent,
-                _directory(scratch) as work,
-                _directory(stage) as staged,
-            ):
-                if not os.path.samestat(os.fstat(parent), os.fstat(original_parent)):
-                    raise LoadRefused(UNAVAILABLE)
-                control = os.fstat(parent)
-                meta = dict(
-                    control=[control.st_dev, control.st_ino],
-                    source_id=instance_id,
-                    destination=own.id,
-                    version=version,
-                    revisions=revisions,
-                    owner=owner,
-                    login=_pin(generation),
-                    binding=binding,
-                    count=len(revisions),
-                    confirmed_at=time.time(),
-                    digest=restore_record.tree_digest(staged),
-                )
-                atomic_write_at(
-                    staged, restore_record.RECORD_FILE, json.dumps(meta), fsync=True, mode=0o600
-                )
-                _flush_home(stage)
-                rename_noreplace(stage.name, "pending", src_dir_fd=work, dst_dir_fd=parent)
-                os.fsync(parent)
-
-        await asyncio.to_thread(_as_owner, confirm, generation)
+        await staging.run(
+            _as_owner,
+            lambda: staging.publish(own, instance_id, owner, generation, built),
+            generation,
+        )
     _boot_failure = None
     return dict(
         status="restart_required",
         instanceId=instance_id,
-        importedRecords=len(revisions),
-        loaded=len(revisions),
-        crewmates_added=added,
+        importedRecords=len(built.revisions),
+        loaded=len(built.revisions),
+        crewmates_added=built.added,
     )
 
 
 def _activate(record: dict[str, Any], lock: GatewayLock) -> None:
-    """Boot only: caller holds GatewayLock, before starting stores, HTTP or sync."""
+    """Boot only: caller holds GatewayLock, before starting stores, HTTP or sync.
+
+    Local reads and one rename. Nothing here asks the Kiro service or waits for it: the
+    stage was verified against the service when it was confirmed, and what could change
+    on this machine since is compared with the receipt below.
+    """
     from kiro_crew import workload_identity
 
     if service._shared_crew() or workload_identity.active():
         raise LoadRefused(UNSUPPORTED)
-
-    async def verify() -> str:
-        generation, remote = await _pinned_login()
-        if _pin(generation) != record["login"]:
-            raise LoadRefused(SIGN_IN_CHANGED)
-        owner = await remote.verify_unchanged(
-            record["source_id"], record["version"], record_revisions=record["revisions"]
-        )
-        if (
-            owner != record["owner"]
-            or await remote.registered_owner(record["destination"]) != owner
-        ):
-            raise cloud.CloudError("Restore", cloud.KIND_ACCOUNT_UNVERIFIED)
-        return generation
-
-    generation = asyncio.run(verify())
+    # A stage is memory fetched from the account. Turned off or forbidden since it was
+    # confirmed, it is not published.
+    refused = _controls(AUDIT_ACTIVATE)
+    if refused:
+        raise LoadRefused(refused)
+    # A stage confirmed more than the limit away from this clock, in either direction,
+    # is not published: its age cannot be shown to be within the limit.
+    confirmed = record.get("confirmed_at")
+    if (
+        isinstance(confirmed, bool)
+        or not isinstance(confirmed, (int, float))
+        or not abs(time.time() - confirmed) <= STAGE_MAX_AGE_SECS
+    ):
+        raise LoadRefused(STAGE_EXPIRED)
+    # The sign-in the stage was verified under, read from the vault alone. A sign-out,
+    # or any sign-in since confirmation, leaves the stage unpublished. A start never
+    # waits for the vault: a restore in a terminal keeps this lock for its whole
+    # download, and the stage is still there for the next start.
+    generation, _ = _as_owner(lambda: None, wait=False)
+    if _pin(generation) != record["login"]:
+        raise LoadRefused(SIGN_IN_CHANGED)
 
     def publish() -> None:
         own = _registered(record["source_id"])
@@ -478,11 +656,12 @@ def _activate(record: dict[str, Any], lock: GatewayLock) -> None:
             finally:
                 os.close(fd)
 
-    _as_owner(publish, generation)
+    _as_owner(publish, generation, wait=False)
 
 
 # Boot diagnostics are scoped to this gateway instance. A rejected confirmation
-# is not replayed; a transient failure retains the same stage for the next boot.
+# is not replayed; a refusal that can clear on its own (a writer still holding a store,
+# an unreadable file) retains the same stage for the next boot.
 _boot_failure: tuple[Path, dict[str, Any]] | None = None
 
 
@@ -508,17 +687,12 @@ def activate_pending(lock: GatewayLock) -> None:
     except LoadRefused as exc:
         reason = exc.code
     except cloud.CloudError as exc:
-        reason = {
-            cloud.KIND_CONFLICT: "source_changed",
-            cloud.KIND_ACCOUNT_UNVERIFIED: "account_unverified",
-            cloud.KIND_NOT_FOUND: "not_found",
-            cloud.KIND_FORBIDDEN: "forbidden",
-            cloud.KIND_GONE: "snapshot_expired",
-            cloud.KIND_SIGN_IN: NOT_SIGNED_IN,
-        }.get(exc.kind, "cloud_unavailable")
+        # Raised by the read of this home's own instance record, never by a request:
+        # the record does not carry the registration the stage was confirmed for.
+        reason = "account_unverified" if exc.kind == cloud.KIND_ACCOUNT_UNVERIFIED else UNAVAILABLE
     except (ValueError, OSError):
         reason = UNAVAILABLE
-    if reason not in (IN_PROGRESS, SYNC_PENDING, UNAVAILABLE, "cloud_unavailable"):
+    if reason not in STAGE_KEPT:
         # A fresh selection is required. Unpublish precisely this request into
         # a private disposable scratch tree; never delete a caller-supplied path.
         with (
@@ -533,6 +707,7 @@ def activate_pending(lock: GatewayLock) -> None:
     _boot_failure = service._dir(), dict(
         status="activation_failed",
         reason=reason,
+        stage_kept=reason in STAGE_KEPT,
         instanceId=record["source_id"],
         importedRecords=record["count"],
     )

@@ -1073,6 +1073,9 @@ def main() -> None:
             # start refused above must never rotate a running gateway's log.
             # Resolve a confirmed import only in the successor, with the singleton
             # already held and before a store, listener, or sync task can open.
+            # A start with nothing staged pays one lexists. A staged load costs local
+            # checks and one rename, sized by the staged generation: the Kiro service
+            # was asked everything when the load was confirmed and is not asked here.
             if os.path.lexists(config_dir() / "memory-generation" / "pending"):
                 from kiro_crew.memory_cloud_sync.restore_live import activate_pending
 

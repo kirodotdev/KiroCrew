@@ -338,7 +338,7 @@ class ConfigReadError(Exception):
 
 def _refuse_retired_base(path: Path) -> None:
     """A pre-publication path held by a caller must not edit the old base."""
-    from kiro_crew.config.document_paths import is_retired_base
+    from kiro_crew.config.paths import is_retired_base
 
     if is_retired_base(path):
         raise ConfigWriteRefused("The base configuration moved; reload it before saving.")

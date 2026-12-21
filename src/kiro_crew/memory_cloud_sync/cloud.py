@@ -1,18 +1,25 @@
 """The Kiro memory service as a sync pass calls it.
 
-Four operations of the Kiro BFF, sent through its bounded CBOR transport using
-one credential captured for the round: ``PutMemory`` (an upsert by
+Four operations of the Kiro BFF, sent through its bounded CBOR transport as the
+one sign-in identity pinned for the round: ``PutMemory`` (an upsert by
 record id), ``DeleteMemory``, ``GetMemory`` (registry owner proof, or an item liveness check) and ``ListMemoryChanges`` (read for the ids it lists, never for content: a
 pass sends memory up and takes only removals down). The BFF decides whether the
 person's account and organization allow memory sync, and answers
 ``MemorySyncDisabledException`` when they do not.
 
+**Which sign-in a round is.** :func:`identity_pin` is the one definition: the
+vault's sign-in generation, the endpoint, and the headers that name the identity
+provider, the profile and the token type. The access token is no part of it. A
+sign-in renews its token many times and stays the same identity; a new sign-in, a
+profile choice, another provider or another endpoint is a different one.
+
 Every failure is a :class:`CloudError` whose ``kind`` is what the pass acts on.
-Upload calls keep one credential in memory only. No error carries credentials or memory text.
+An upload session holds no credential. No error carries credentials or memory text.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
@@ -113,20 +120,81 @@ class Registration:
 Call = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
-class UploadSession:
-    """Pin the exact bearer, routing headers and destination for every upload operation."""
+#: The signed headers that name who a call is sent as: the identity provider, the
+#: profile and the token type. ``Authorization`` carries the credential and is left out.
+IDENTITY_HEADERS = ("X-Kiro-Idp", "X-Kiro-Profile-Arn", "TokenType")
 
-    def __init__(self, signed: SignedCall) -> None:
-        self._signed = signed
-        material = json.dumps([signed.base_url, signed.headers], sort_keys=True).encode()
-        self.credential_pin = hashlib.sha256(material).hexdigest()
+
+def identity_pin(signed: SignedCall, sign_in: str) -> str:
+    """The fingerprint of the sign-in identity *signed* was made for.
+
+    *sign_in* is the vault's sign-in generation, which every completed sign-in and
+    profile choice moves and a token renewal leaves alone. Two accounts of one kind
+    can share a profile and a provider, so the generation is what tells them apart;
+    the endpoint and :data:`IDENTITY_HEADERS` bind where the call goes and as whom.
+    Nothing here is read from the access token, so the pin of one sign-in is the
+    same before and after its token is renewed.
+    """
+    headers = {name.lower(): value for name, value in signed.headers.items()}
+    named = [headers.get(name.lower(), "") for name in IDENTITY_HEADERS]
+    material = json.dumps([sign_in, signed.base_url, named]).encode()
+    return hashlib.sha256(material).hexdigest()
+
+
+def stored_sign_in() -> str:
+    """The vault's sign-in generation, ``""`` when it stores no sign-in. Blocking file I/O.
+
+    Read under the vault's sign-out lock. A sign-in holds that lock from the moment
+    it moves the generation until its credential is saved, so a read made here never
+    pairs one sign-in's generation with the credential of the one before it. Raises
+    ``unavailable`` when the lock cannot be taken.
+    """
+    from kiro_crew.auth.bridge import default_token_store
+    from kiro_crew.auth.store import TokenStoreError
+
+    store = default_token_store()
+    read: list[str] = []
+
+    def generation() -> None:
+        if store.resolve() is not None:
+            read.append(store.signin_generation())
+
+    try:
+        store.with_signout_lock(generation)
+    except TokenStoreError:
+        raise CloudError("UploadLogin", KIND_UNAVAILABLE) from None
+    return read[0] if read else ""
+
+
+async def _sign(operation: str) -> tuple[SignedCall, str]:
+    """A call signed with the stored credential, and the sign-in generation it belongs to.
+
+    The generation is read before and after signing. Equal readings mean no sign-in
+    completed in between, so the credential is that generation's own.
+    """
+    from kiro_crew.apps import kiro_calls
+
+    sign_in = await asyncio.to_thread(stored_sign_in)
+    if not sign_in:
+        raise CloudError(operation, KIND_SIGN_IN)
+    signed = await kiro_calls.KIRO_UPSTREAM.sign()
+    if await asyncio.to_thread(stored_sign_in) != sign_in:
+        raise CloudError(operation, KIND_ACCOUNT_UNVERIFIED)
+    return signed, sign_in
+
+
+class UploadSession:
+    """Pin one sign-in identity and its destination for every upload operation."""
+
+    def __init__(self, signed: SignedCall, sign_in: str) -> None:
+        self.credential_pin = identity_pin(signed, sign_in)
 
     @classmethod
     async def from_login(cls) -> UploadSession:
-        from kiro_crew.apps.kiro_calls import KIRO_UPSTREAM, KiroCallError
+        from kiro_crew.apps.kiro_calls import KiroCallError
 
         try:
-            return cls(await KIRO_UPSTREAM.sign())
+            return cls(*await _sign("UploadLogin"))
         except KiroCallError as exc:
             raise CloudError("UploadLogin", _kind_of(exc)) from None
 
@@ -135,11 +203,14 @@ class UploadSession:
 
         if operation not in ("GetMemory", "PutMemory", "DeleteMemory", "ListMemoryChanges"):
             raise ValueError("unknown upload operation")
-        # Check the vault again, but send with the captured credential. A login
-        # between the check and the POST cannot redirect this payload to its account.
-        if await kiro_calls.KIRO_UPSTREAM.sign() != self._signed:
+        # Sign again for every request: a long pass outlives an access token, and a
+        # renewed token of the pinned identity is the one the service accepts. The
+        # request is sent with exactly the call that was compared, so a sign-in that
+        # lands between the comparison and the POST cannot take this payload.
+        signed, sign_in = await _sign(operation)
+        if identity_pin(signed, sign_in) != self.credential_pin:
             raise CloudError(operation, KIND_ACCOUNT_UNVERIFIED)
-        return await kiro_calls.call_kiro_as_crew(operation, payload, signed=self._signed)
+        return await kiro_calls.call_kiro_as_crew(operation, payload, signed=signed)
 
 
 def _kind_of(exc: Exception) -> str:

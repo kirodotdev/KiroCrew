@@ -64,7 +64,6 @@ from kiro_crew.channel_spec_hooks import (  # noqa: F401 - read by the owners
     pre_tool_refusal as spec_pre_tool_refusal,
 )
 from kiro_crew.channel_spec_hooks import turn_spec as spec_turn  # noqa: F401 - read by the owners
-from kiro_crew.config.document_paths import base_config_path
 from kiro_crew.config.live import ConfigChange, ConfigDeferred  # noqa: F401 - read by the owners
 from kiro_crew.config.loader import (  # noqa: F401 - read by the owners
     ACTIVATION_REVIEW,
@@ -79,7 +78,7 @@ from kiro_crew.config.loader import (  # noqa: F401 - read by the owners
     read_merged_config_files,
     update_config_locked,
 )
-from kiro_crew.config.paths import kiro_agents_dir, peek_data_home
+from kiro_crew.config.paths import base_config_path, kiro_agents_dir, peek_data_home
 from kiro_crew.config.resolution import _deep_merge  # noqa: F401 - read by the owners
 from kiro_crew.constants import (  # noqa: F401 - read by the owners
     DENY_CAUSE_APPROVAL_TIMEOUT,

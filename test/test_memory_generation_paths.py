@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,7 @@ from kiro_crew import memory, memory_stores, security
 from kiro_crew.config import loader
 from kiro_crew.learn import Lesson, LessonStore
 from kiro_crew.memory_paths import RetiredMemoryPath
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kiro_crew.vector_memory import VectorMemoryStore
 
 
@@ -51,7 +54,10 @@ def test_global_reads_writes_and_heartbeat_use_distinct_roots(tmp_path, monkeypa
     store.init()
     assert store.write_preferences("- after restore\n")
     assert memory.legacy_memory_present()
-    assert store.read_preferences() == store.markdown_snapshot()["preferences"]["content"]
+    # Both readers see the file the write went to. Compared by lines: on Windows the
+    # snapshot reads the bytes as written and the other reader translates newlines.
+    snapshot = store.markdown_snapshot()["preferences"]["content"]
+    assert store.read_preferences().splitlines() == snapshot.splitlines() == ["- after restore"]
     assert store.read_preferences() == "- after restore\n"
     assert (active / "workspace/memory/preferences.md").read_text() == store.read_preferences()
     assert shadow.read_text() == "- before restore\n"
@@ -145,3 +151,84 @@ def test_generation_ownership_does_not_authorize_document_aliases(tmp_path, monk
     (root / "memory_stores").symlink_to(tmp_path)
     with pytest.raises(memory_stores.UnknownMemoryStore, match="redirected"):
         memory_stores.memory_stores_root()
+
+
+_GENERATION_CODE = ("kiro_crew.config.document_paths", "kiro_crew.memory_generation")
+
+_READ_THE_CONFIG = """
+import json, sys
+from kiro_crew.config import loader, paths
+
+config = loader.config_path()
+loader.read_config_text(config)
+loader.read_config_for_update(config)
+paths.config_leaf_path(paths.peek_data_home(), "config.json")
+print(json.dumps({"config": str(config), "loaded": [m for m in sys.argv[1:] if m in sys.modules]}))
+"""
+
+
+def _read_the_config_in_a_new_process(home: Path) -> dict:
+    env = {**os.environ, "KIROCREW_HOME": str(home)}
+    done = subprocess.run(
+        [sys.executable, "-c", _READ_THE_CONFIG, *_GENERATION_CODE],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=True,
+    )
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def test_a_home_that_never_loaded_memory_reads_its_config_without_the_generation_code(tmp_path):
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+
+    seen = _read_the_config_in_a_new_process(tmp_path)
+
+    assert Path(seen["config"]) == tmp_path / "config.json"
+    assert seen["loaded"] == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a published generation is POSIX-only")
+def test_a_home_with_a_generation_reads_its_config_through_the_generation_code(tmp_path):
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    root = _publish(tmp_path)
+
+    seen = _read_the_config_in_a_new_process(tmp_path)
+
+    assert Path(seen["config"]) == root / "config.json"
+    assert sorted(seen["loaded"]) == sorted(_GENERATION_CODE)
+
+
+def test_the_config_paths_and_the_generation_name_the_same_directory():
+    from kiro_crew import memory_generation
+    from kiro_crew.config import paths
+
+    assert paths._MEMORY_GENERATION_DIR_NAME == memory_generation.PARENT
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a published generation is POSIX-only")
+@pytest.mark.parametrize("shape", ["a file", "a link", "an empty directory"])
+def test_a_generation_directory_that_is_not_a_published_one_is_never_read_as_absent(
+    tmp_path, shape
+):
+    from kiro_crew.config import paths
+
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    parent = tmp_path / "memory-generation"
+    if shape == "a file":
+        parent.write_text("", encoding="utf-8")
+    elif shape == "a link":
+        parent.symlink_to(tmp_path / "elsewhere")
+    else:
+        parent.mkdir(mode=0o700)
+
+    assert not paths._memory_generation_absent(tmp_path)
+    if shape == "an empty directory":
+        # No ``active`` below it: nothing was published, the home's own config answers.
+        assert paths.base_config_path(tmp_path) == tmp_path / "config.json"
+        assert not paths.is_retired_base(tmp_path / "config.json")
+    else:
+        with pytest.raises(ValueError, match="Unsafe memory generation directory"):
+            paths.base_config_path(tmp_path)

@@ -128,8 +128,8 @@ def _read_operator_keep(log_dir: Path, seen: set[str]) -> tuple[bool, int | None
     about, so each warning is logged once per process.
     """
     # Imported here: config loading itself writes SEL events.
-    from kiro_crew.config.document_paths import config_leaf_path
     from kiro_crew.config.loader_locations import read_endorsed_config_text
+    from kiro_crew.config.paths import config_leaf_path
     from kiro_crew.config.resolution import _deep_merge
 
     merged: dict = {}

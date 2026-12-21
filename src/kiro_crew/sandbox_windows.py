@@ -175,9 +175,6 @@ def mask_argv(
     Blocking: resolves every path and writes the plan. Raises ``OSError`` when the
     plan cannot be written; nothing starts without it.
     """
-    from kiro_crew.sandbox_memory_generation import require_empty_generation_for_unmasked_launch
-
-    require_empty_generation_for_unmasked_launch()
     home = os.path.realpath(os.path.expanduser("~"))
     plan = {
         "version": launcher.PLAN_VERSION,

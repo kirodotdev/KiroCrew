@@ -31,8 +31,13 @@ _MAX_DB_BYTES = 32 << 20
 _MAX_CONFIG_BYTES = 8 << 20
 
 
+def _euid() -> int:
+    # getattr: os.geteuid is absent on Windows; -1 owns no file, so the check refuses there.
+    return getattr(os, "geteuid", lambda: -1)()
+
+
 def _regular(st: os.stat_result) -> bool:
-    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == _euid()
 
 
 def _stamp(st: os.stat_result) -> tuple[int, ...]:
@@ -740,7 +745,7 @@ def build(
         _refuse()
     with _directory(stage) as fd, ExitStack() as cleanup:
         info = os.fstat(fd)
-        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700 or os.listdir(fd):
+        if info.st_uid != _euid() or stat.S_IMODE(info.st_mode) != 0o700 or os.listdir(fd):
             _refuse()
         _check_groups(groups)
         binding, raw, anchors, boot_event = _inspect(config, stores, home)

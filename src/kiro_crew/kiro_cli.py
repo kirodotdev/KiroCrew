@@ -917,8 +917,8 @@ def _account_type_source() -> tuple[object, ...]:
     sign-in. ``stat`` and an in-memory read only: the on-loop probe computes this
     too, so no config is parsed here.
     """
-    from kiro_crew.config.document_paths import base_config_path
     from kiro_crew.config.loader import config_dir
+    from kiro_crew.config.paths import base_config_path
     from kiro_crew.crewmate_harness import kiro_cli_session_started
     from kiro_crew.members import _SESSION_BACKEND_PICKS
 

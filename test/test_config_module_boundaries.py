@@ -367,14 +367,10 @@ _OWNER_CONFIG_IMPORTS = {
     # it reads the data home and the generation only inside its functions.
     "kiro_crew.config.document_paths": set(),
     "kiro_crew.config.loader_locations": {
-        "kiro_crew.config.document_paths",
         "kiro_crew.config.loosening_provenance",
         "kiro_crew.config.paths",
     },
-    "kiro_crew.config.write_provenance": {
-        "kiro_crew.config.document_paths",
-        "kiro_crew.config.paths",
-    },
+    "kiro_crew.config.write_provenance": {"kiro_crew.config.paths"},
     "kiro_crew.config.loader_document": {
         "kiro_crew.config.loader_locations",
         "kiro_crew.config.loosening_provenance",
@@ -402,7 +398,6 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.sections",
     },
     "kiro_crew.config.loader_writeback": {
-        "kiro_crew.config.document_paths",
         "kiro_crew.config.loader_document",
         "kiro_crew.config.loader_locations",
         "kiro_crew.config.loader_snapshots",

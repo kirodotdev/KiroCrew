@@ -31,7 +31,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.dashboard.app_token_refusal import app_token_refusal
-from kiro_crew.memory_cloud_sync import cloud, restore_live
+from kiro_crew.memory_cloud_sync import cloud, control, restore_live
 from kiro_crew.memory_cloud_sync.restore_snapshot import InvalidSnapshot
 
 from ._shared import _audit, read_bounded_json, require_owner_dashboard_request
@@ -63,6 +63,14 @@ _REFUSALS: dict[str, tuple[int, str]] = {
     restore_live.INTERRUPTED: (
         409,
         "An earlier live import is incomplete. Use a new home.",
+    ),
+    restore_live.SYNC_OFF: (
+        409,
+        "Memory sync with the Kiro account is turned off in this Crew's settings.",
+    ),
+    restore_live.SYNC_FORBIDDEN: (
+        403,
+        "Your administrator's security policy does not allow memory sync with the Kiro account.",
     ),
 }
 
@@ -191,6 +199,14 @@ async def api_memory_cloud_restore_instances(request: web.Request) -> web.Respon
     cannot take a load, nobody is signed in, or the account has no other instance.
     ``loaded`` is the finished load, if any; ``interrupted`` names the instance an
     unfinished load must be finished from.
+
+    The page renders this answer and decides nothing itself. ``can_restore`` says
+    whether this host can restore at all, and ``terminal_restore`` whether the
+    terminal command is an option here, so a host that cannot restore is offered
+    neither. ``retry`` says how the page comes back from ``reason``
+    (:func:`.restore_live.retry_of`): ``"auto"`` while memory is still being prepared
+    or the registration is in flight, so the page asks again by itself; ``"ask"`` when
+    the owner can change it; ``""`` when there is nothing to retry.
     """
     refusal = await owner_browser_refusal(request, OPERATION_LIST)
     if refusal is not None:
@@ -207,6 +223,9 @@ async def api_memory_cloud_restore_instances(request: web.Request) -> web.Respon
         {
             "instances": instances,
             "reason": reason,
+            "retry": restore_live.retry_of(reason),
+            "can_restore": control.host_can_restore(),
+            "terminal_restore": restore_live.terminal_restore_offered(reason),
             "loaded": loaded,
             "interrupted": interrupted,
             **status,

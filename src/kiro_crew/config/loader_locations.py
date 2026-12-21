@@ -18,12 +18,12 @@ from typing import TYPE_CHECKING
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.config import loosening_provenance
-from kiro_crew.config.document_paths import base_config_path
 from kiro_crew.config.paths import (
     _WORKSPACE_DIR_NAME,
     OUTBOX_DIR_NAME,
     _default_workspace_base,
     _safe_dir_name,
+    base_config_path,
     config_dir,
     config_package_dir,
 )
@@ -351,7 +351,7 @@ def read_config_text(path: Path) -> str:
     ``agent._load_json`` strip the same mark with
     :func:`~kiro_crew.user_json.strip_utf8_bom` directly.
     """
-    from kiro_crew.config.document_paths import is_retired_base
+    from kiro_crew.config.paths import is_retired_base
 
     if is_retired_base(path):
         raise RuntimeError("The base configuration moved; reload the active path.")

@@ -6,6 +6,10 @@ until the owner changes it. The id names the instance's cloud namespace
 (:func:`.records.namespace_for_instance`), so it never changes: a file that is there
 and cannot be read is an error, never a reason to mint a second id, which would
 start a second copy of this instance's memory in the account.
+
+The one record that is replaced is a registration that never finished
+(:func:`begin_again`): the service confirmed no owner for it, so no memory was sent
+under its id, and the sign-in that began it is not the one signed in.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ import re
 import secrets
 import socket
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -38,15 +43,17 @@ class Instance:
     id: str
     name: str
     created_at: float
-    # Only an unfinished registration keeps a credential fingerprint. A restored
-    # home starts with a verified source, and has no registration login yet.
+    # Only an unfinished registration keeps the sign-in that began it: its generation
+    # and its identity pin (:func:`.cloud.identity_pin`), which holds nothing of the
+    # access token, so a renewed token of that sign-in can finish the registration.
+    # A restored home starts with a verified source, and has no registration login yet.
     first_sign_in: str | None = None
     credential_pin: str | None = None
     owner_binding: str | None = None
     source_id: str | None = None
 
     def pin_first_login(self, directory: Path, credential_pin: str, sign_in: str) -> Instance:
-        """Remember which login may retry the new restored registration after a crash."""
+        """Remember which sign-in may retry the new restored registration after a crash."""
         return _save(directory, replace(self, first_sign_in=sign_in, credential_pin=credential_pin))
 
     def record_source(self, directory: Path, source_id: str, owner_binding: str) -> Instance:
@@ -95,8 +102,11 @@ def _host_name() -> str:
 def load_or_create(directory: Path, *, credential_pin: str, sign_in: str) -> Instance:
     """The instance recorded in *directory*, minted on the first call.
 
-    A changed credential on a home with no server proof raises ``CloudError``;
-    a malformed instance raises ``ValueError``. Neither path creates a new instance.
+    *credential_pin* is the round's sign-in identity (:func:`.cloud.identity_pin`).
+    Another identity on a home with no server proof raises ``CloudError``; a renewed
+    token of the same sign-in is the same identity. A malformed instance raises
+    ``ValueError``. Neither path creates a new instance; a round asks
+    :func:`begin_again` first, which replaces a registration that never finished.
     """
     if not re.fullmatch(r"[0-9a-f]{64}", credential_pin) or not sign_in:
         raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
@@ -104,6 +114,49 @@ def load_or_create(directory: Path, *, credential_pin: str, sign_in: str) -> Ins
     if found is None:
         return _create(directory, first_sign_in=sign_in, credential_pin=credential_pin)
     return found
+
+
+def begin_again(
+    directory: Path, *, credential_pin: str, sign_in: str, forget: Callable[[], None]
+) -> Instance | None:
+    """Replace a registration that never finished and that another sign-in began.
+
+    The pin protects an instance that has an owner. A record with no owner binding was
+    never confirmed by the service, and a round sends items only after that, so nothing
+    was uploaded under its id. When the round's sign-in is not the one that began it (a
+    sign-out and sign-in, the same person's included, or another identity), that record
+    is discarded and a registration with a new id begins under the round's sign-in: the
+    old id is never reused, and never finished under another identity.
+
+    Returns ``None`` when there is nothing to replace: no record, an owner, or the
+    sign-in that began it. A record with no owner and no pin (it names no sign-in to
+    compare) and one beside a namespace's sync state (an item pass ran) stay refused by
+    :func:`load_or_create`. *forget* runs before the record is replaced and durably
+    drops what the caller keeps about the discarded id, so a crash between the two
+    leaves either the old record (replaced on the next round) or the new one with
+    nothing of the old.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", credential_pin) or not sign_in:
+        raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
+    found = _read(directory, None)
+    if (
+        found is None
+        or found.owner_binding is not None
+        or found.first_sign_in is None
+        or found.credential_pin == credential_pin
+        or any(directory.glob(f"{INSTANCE_NAMESPACE_PREFIX}*.json"))
+    ):
+        return None
+    forget()
+    new_id = secrets.token_hex(16)
+    while new_id == found.id:
+        new_id = secrets.token_hex(16)
+    return _save(
+        directory,
+        Instance(
+            new_id, found.name, time.time(), first_sign_in=sign_in, credential_pin=credential_pin
+        ),
+    )
 
 
 def recorded(directory: Path) -> Instance | None:
@@ -145,7 +198,8 @@ def _read(directory: Path, credential_pin: str | None) -> Instance | None:
             pin is not None and (not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin))
         )
         or (first_sign_in is not None and (not isinstance(first_sign_in, str) or not first_sign_in))
-        # Without independent owner proof, only the original exact login may bootstrap it.
+        # Without independent owner proof, only the sign-in identity that began the
+        # registration may finish it. The pin is compared, never a token value.
         or (credential_pin is not None and owner is None and pin != credential_pin)
     ):
         raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)

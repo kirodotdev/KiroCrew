@@ -27,8 +27,8 @@ from kiro_crew import user_json
 from kiro_crew.atomic_write import atomic_write_at
 from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.config import loosening_provenance
-from kiro_crew.config.document_paths import base_config_path
 from kiro_crew.config.loosening_provenance import LEAF_CONFIG
+from kiro_crew.config.paths import base_config_path
 from kiro_crew.identity_stores import StoreMapping, store_mappings
 from kiro_crew.platform_compat import is_link_or_junction, open_file_no_reparse, pin_directory
 from kiro_crew.pod import home_liveness, launchd, runtime

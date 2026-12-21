@@ -5,6 +5,9 @@ clocks describe the cloud record; ``crew.*_at`` are the local item's clocks. The
 snapshot contains neither credentials nor the original agent configurations. A member
 gets a minimal local roster entry keyed by its immutable ID and a new private store.
 The caller owns account/freshness checks, wire limits, and installation of the home.
+
+:mod:`.kinds` names the kinds a row can be and which decoder rebuilds each; a row of
+any other kind, or of a kind a pass does not send, refuses the whole snapshot.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import re
 import shutil
 import stat
 import uuid
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -22,6 +26,7 @@ from pathlib import Path
 
 from kiro_crew import memory_record_metadata, memory_schema
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import peek_data_home
 from kiro_crew.memory import (
     HISTORY_DIR_NAME,
@@ -31,7 +36,7 @@ from kiro_crew.memory import (
     WORKSPACE_DIR_NAME,
     MemoryStore,
 )
-from kiro_crew.memory_cloud_sync import records
+from kiro_crew.memory_cloud_sync import kinds, records
 from kiro_crew.memory_cloud_sync.restore_episode import Episode, episode_from_record
 from kiro_crew.memory_provider import builtin
 from kiro_crew.memory_provider.contract import NewItem, was_cut
@@ -67,8 +72,6 @@ _ENVELOPE = {
 # A single row can allocate an entire SQLite schema. Bound the disk amplification
 # separately from the caller's NDJSON byte and row limits.
 _MAX_MEMBERS = 128
-# The new home has the built-in semantic namespaces, not the old home's custom policy.
-_KEY = re.compile(r"(?:user|pref|project|lesson)\.[a-z0-9_.]*[a-z0-9]")
 _LOCAL_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)", re.ASCII)
 
 
@@ -162,17 +165,15 @@ class _Semantic:
         )
 
 
-def _semantic(row: dict, meta: dict, created: str, updated: str) -> _Semantic:
-    kind, item_id = meta[records.META_KIND], meta[records.META_ITEM_ID]
-    prefix, _, key = item_id.partition(":")
-    lesson = key.startswith("lesson.")
-    _require(
-        prefix == ("lesson" if lesson else "fact")
-        and bool(_KEY.fullmatch(key))
-        and len(key) <= 100
-        and ".." not in key,
-        "Unsupported native semantic key",
-    )
+def _semantic(
+    kind: kinds.Kind, row: dict, meta: dict, created: str, updated: str
+) -> tuple[str, _Semantic]:
+    item_kind, item_id = meta[records.META_KIND], meta[records.META_ITEM_ID]
+    # The kind admits the keys of the built-in namespaces only: the new home has
+    # those, not the old home's custom policy.
+    key = kind.key(item_id)
+    lesson = kind is kinds.LESSON
+    _require(created <= updated, "Unsupported native timestamp ordering")
     raw = meta[records.META_VALUE]
     value = json.loads(raw, object_pairs_hook=_unique_fields)
     # Validate the decoded tree too (escaped surrogates, exponent overflow, NaN).
@@ -247,11 +248,11 @@ def _semantic(row: dict, meta: dict, created: str, updated: str) -> _Semantic:
     }
     _require(
         item is not None
-        and (kind, item_id, row["content"], row.get("title", ""), row["scopes"], extra)
+        and (item_kind, item_id, row["content"], row.get("title", ""), row["scopes"], extra)
         == (item.kind, item.id, item.text, item.title or "", list(item.scopes), item.meta),
         "Snapshot fields do not match the native semantic row",
     )
-    return _Semantic(key, raw, source, confidence, created, updated, facets, policy)
+    return key, _Semantic(key, raw, source, confidence, created, updated, facets, policy)
 
 
 @dataclass(frozen=True)
@@ -280,48 +281,76 @@ class _Document:
                 "Filesystem cannot represent the document timestamp",
             )
             if replace:
-                os.replace(target, path)
+                replace_with_retry(target, path)
         except BaseException:
             if replace:
                 target.unlink(missing_ok=True)
             raise
 
 
-def _document(row: dict, meta: dict, created: str, updated: str) -> _Document:
-    kind, item_id, title = meta[records.META_KIND], meta[records.META_ITEM_ID], row["title"]
-    _require(
-        row["scopes"] == [],
-        "Markdown records must not carry scopes",
-    )
-    if kind == "document":
-        _require(
-            title in ("preferences", "projects")
-            and item_id == f"doc:{title}"
-            and created == updated,
-            "Invalid global document identity or timestamps",
-        )
-        filename, expected = title + ".md", {"crew.doc": title}
-    else:
-        _require(
-            re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", title) is not None
-            and item_id == f"doc:history.{title}"
-            and date.fromisoformat(title).isoformat() == title
-            and created == title + "T00:00:00.000000+00:00",
-            "Invalid global history identity or date",
-        )
-        filename, expected = "history/" + title + ".md", {"crew.source": "history"}
+def _markdown(row: dict, meta: dict, filename: str, updated: str, expected: dict) -> _Document:
+    _require(row["scopes"] == [], "Markdown records must not carry scopes")
     _require(
         {k: v for k, v in meta.items() if k not in _ENVELOPE} == expected,
-        "Unrepresentable global document metadata",
+        "Unrepresentable Markdown metadata",
     )
     return _Document(filename, row["content"], updated)
 
 
-def _decode(row: dict) -> tuple[str, str, _Semantic | _Document | Episode]:
+def _document(
+    kind: kinds.Kind, row: dict, meta: dict, created: str, updated: str
+) -> tuple[str, _Document]:
+    # The file name is the kind's own key, never the record's title.
+    name = kind.key(meta[records.META_ITEM_ID])
+    _require(row["title"] == name and created == updated, "Invalid document identity or timestamps")
+    filename = name + ".md"
+    return filename, _markdown(row, meta, filename, updated, {"crew.doc": name})
+
+
+def _history_day(
+    kind: kinds.Kind, row: dict, meta: dict, created: str, updated: str
+) -> tuple[str, _Document]:
+    day = kind.key(meta[records.META_ITEM_ID])
+    _require(
+        row["title"] == day
+        and date.fromisoformat(day).isoformat() == day
+        and created == day + "T00:00:00.000000+00:00",
+        "Invalid history identity or date",
+    )
+    filename = "history/" + day + ".md"
+    return filename, _markdown(row, meta, filename, updated, {"crew.source": "history"})
+
+
+def _episode(
+    kind: kinds.Kind, row: dict, meta: dict, created: str, updated: str
+) -> tuple[str, Episode]:
+    episode = episode_from_record(row, meta, created, updated, _ENVELOPE)
+    return "episode:" + episode.id, episode
+
+
+_Record = _Semantic | _Document | Episode
+_Restore = Callable[[kinds.Kind, dict, dict, str, str], tuple[str, _Record]]
+# What rebuilds a row of each kind, and the key the row has within its store.
+_RESTORES: Mapping[str, _Restore] = kinds.handlers(
+    "restore",
+    {
+        kinds.RESTORE_SEMANTIC: _semantic,
+        kinds.RESTORE_EPISODE: _episode,
+        kinds.RESTORE_DOCUMENT: _document,
+        kinds.RESTORE_HISTORY_DAY: _history_day,
+    },
+)
+
+
+def _decode(row: dict) -> tuple[str, str, _Record]:
     _require(not row.keys() - _FIELDS and row["status"] == "active", "Unsupported Files row")
     meta = row["metadata"]
     kind, label = meta[records.META_KIND], meta[records.META_STORE]
     _require(meta[records.META_FORMAT] == records.FORMAT_VERSION, "Unsupported Crew format")
+    known = kinds.classify(kind, meta[records.META_ITEM_ID])
+    if known is None or known.restore is None or not known.sent:
+        # A pass sends no such row, so nothing here knows how to rebuild it.
+        raise ValueError("Unsupported Crew item kind")
     if label != records.GLOBAL_STORE:
         member = label.removeprefix(records.MEMBER_STORE_PREFIX)
         _require(
@@ -343,19 +372,9 @@ def _decode(row: dict) -> tuple[str, str, _Semantic | _Document | Episode]:
     )
     _require(bool(row["content"].strip()), "Cannot store an empty memory")
     created, updated = (_stamp(meta[k]) for k in (records.META_CREATED_AT, records.META_UPDATED_AT))
-    if kind == "episode":
-        _require("crew.record_meta" in meta, "Episode missing native recall eligibility")
-        episode = episode_from_record(row, meta, created, updated, _ENVELOPE)
-        return label, "episode:" + episode.id, episode
-    if kind in {"document", "summary"}:
-        result = _document(row, meta, created, updated)
-        return label, result.filename, result
-    _require(
-        kind in {"rule", "finding", "fact", "preference"} and created <= updated,
-        "Unsupported native row kind or timestamp ordering",
-    )
-    record = _semantic(row, meta, created, updated)
-    return label, record.key, record
+    _require(known.needs <= meta.keys(), "Row lacks what its kind needs to be rebuilt")
+    key, record = _RESTORES[known.restore](known, row, meta, created, updated)
+    return label, key, record
 
 
 def _create_global(db: sqlite3.Connection) -> None:
@@ -422,12 +441,11 @@ def global_documents(items: dict) -> list[_Document]:
 def member_anchors(items: dict) -> dict[str, _Document | str]:
     """A private store's two manual anchors: the snapshot's document, or the blank heading."""
     found: dict[str, _Document | str] = {}
-    for filename, heading in (
-        (PREFERENCES_FILE, "# Member Preferences\n"),
-        (PROJECTS_FILE, "# Member Projects\n"),
-    ):
+    for name, filename in zip(kinds.DOCUMENT_NAMES, (PREFERENCES_FILE, PROJECTS_FILE), strict=True):
         anchor = items.get(filename)
-        found[filename] = anchor if isinstance(anchor, _Document) else heading
+        found[filename] = (
+            anchor if isinstance(anchor, _Document) else kinds.new_member_document(name)
+        )
     return found
 
 
@@ -467,9 +485,7 @@ class SnapshotRows:
     """
 
     def __init__(self) -> None:
-        self._groups: dict[str, dict[str, _Semantic | _Document | Episode]] = {
-            records.GLOBAL_STORE: {}
-        }
+        self._groups: dict[str, dict[str, _Record]] = {records.GLOBAL_STORE: {}}
         self._state = "new"
 
     def _begin(self) -> None:
@@ -531,7 +547,7 @@ class RestoreStores(SnapshotRows):
             os.name == "posix"
             and not self._home.is_relative_to(peek_data_home().resolve())
             and stat.S_ISDIR(st.st_mode)
-            and st.st_uid == os.geteuid()
+            and st.st_uid == getattr(os, "geteuid", lambda: -1)()
             and stat.S_IMODE(st.st_mode) == 0o700
             and not any(self._home.iterdir()),
             "Restore requires a private empty staging directory",

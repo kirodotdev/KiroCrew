@@ -1,6 +1,9 @@
 /**
  * First run's "Load memory from another Crew instance": the list, the pick, the
  * confirm step, progress, the outcome, and every state in which nothing loads.
+ * The gateway's answer drives each of them: how the page comes back from a reason
+ * (`retry`), whether the terminal command is an option (`terminal_restore`), and
+ * whether a refused activation kept its stage (`stage_kept`).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
@@ -16,18 +19,30 @@ const LAPTOP = 'a'.repeat(32)
 const DESKTOP = 'b'.repeat(32)
 const TWIN = 'c'.repeat(32)
 
-function listOf(patch: Partial<Pick<MemoryCloudRestoreList, 'instances' | 'reason' | 'loaded' | 'interrupted'>> = {}): MemoryCloudRestoreList {
+type ListFields = 'instances' | 'reason' | 'retry' | 'can_restore' | 'terminal_restore' | 'loaded' | 'interrupted'
+
+function listOf(patch: Partial<Pick<MemoryCloudRestoreList, ListFields>> = {}): MemoryCloudRestoreList {
   return {
     instances: [
       { id: LAPTOP, name: 'Old laptop', synced_at: NOW / 1000 - 2 * 3600 },
       { id: DESKTOP, name: 'Desktop', synced_at: null },
     ],
     reason: '',
+    retry: '',
+    can_restore: true,
+    terminal_restore: true,
     loaded: null,
     interrupted: '',
     ...patch,
   }
 }
+
+/** A start that refused the staged load: the gateway says whether the stage is still there. */
+const refusedStart = (reason: string, stage_kept: boolean, patch: Parameters<typeof listOf>[0] = {}): MemoryCloudRestoreList => ({
+  ...listOf({ reason, ...patch }), status: 'activation_failed', stage_kept, instanceId: LAPTOP, importedRecords: 17,
+})
+
+const RESTORE_COMMAND = 'kirocrew setup --restore-memory NEW_HOME_NAME'
 
 const staged = (count: number) => ({
   ok: true, loaded: count, crewmates_added: 0,
@@ -143,18 +158,21 @@ describe('the first-run memory load', () => {
     expect(api.memoryCloudRestore).not.toHaveBeenCalled()
   })
 
-  it.each(['in_progress', 'cloud_unavailable'])('shows restart recovery on mount after a %s boot refusal', async reason => {
-    vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue({
-      ...listOf({ instances: [], reason }), status: 'activation_failed', instanceId: LAPTOP, importedRecords: 17,
-    })
+  it.each(['in_progress', 'sync_pending', 'unavailable'])('asks for another restart when a start refused with %s and kept the stage', async reason => {
+    vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue(refusedStart(reason, true, { instances: [] }))
     renderWithProviders(<FirstRunMemoryLoad />)
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Your original memory is unchanged')
-    expect(alert).toHaveTextContent('kirocrew restart --when-idle')
-    expect(alert).toHaveTextContent('reload this page')
+    expect(alert).toHaveTextContent('Run kirocrew restart --when-idle again in the same Crew home to finish loading the staged memory.')
     expect(screen.queryByText(/Records imported|Records ready to import/)).toBeNull()
     expect(screen.queryByTestId('memory-load-open')).toBeNull()
     expect(api.memoryCloudRestore).not.toHaveBeenCalled()
+  })
+
+  it('believes the gateway, not the reason, about whether the stage was kept', async () => {
+    // A reason this page has never heard of, with the stage kept: still a restart.
+    vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue(refusedStart('a_new_reason', true, { instances: [] }))
+    renderWithProviders(<FirstRunMemoryLoad />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('kirocrew restart --when-idle')
   })
 
   it('stops polling on stale refusal and lets the owner explicitly re-select before staging again', async () => {
@@ -162,7 +180,7 @@ describe('the first-run memory load', () => {
     vi.setSystemTime(NOW)
     vi.spyOn(api, 'memoryCloudRestoreInstances')
       .mockResolvedValueOnce(listOf())
-      .mockResolvedValue({ ...listOf({ reason: 'source_changed' }), status: 'activation_failed', instanceId: LAPTOP, importedRecords: 7 })
+      .mockResolvedValue(refusedStart('stage_expired', false))
     renderWithProviders(<FirstRunMemoryLoad />)
     const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
     await tick(10)
@@ -173,8 +191,7 @@ describe('the first-run memory load', () => {
     await tick(10)
     expect(screen.getByRole('heading', { name: 'Restart required' })).toBeInTheDocument()
     await tick(3000)
-    expect(screen.getByRole('alert')).toHaveTextContent('Your original memory is unchanged')
-    expect(screen.getByRole('alert')).toHaveTextContent('Reload this page and select a source again')
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose an instance again: the staged memory was discarded without being loaded.')
     expect(screen.queryByText(/kirocrew restart|Import complete|Records imported/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Load memory' })).toBeDisabled()
     expect(screen.queryByTestId('memory-load-confirm')).toBeNull()
@@ -187,12 +204,11 @@ describe('the first-run memory load', () => {
     expect(api.memoryCloudRestore).toHaveBeenCalledTimes(1)
   })
 
-  it('explains how to reload after a hard boot refusal even without a selectable source', async () => {
-    vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue({
-      ...listOf({ instances: [], reason: 'not_empty' }), status: 'activation_failed', instanceId: LAPTOP, importedRecords: 0,
-    })
+  it('says the stage was discarded after a hard boot refusal even without a selectable source', async () => {
+    vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue(refusedStart('not_empty', false, { instances: [] }))
     renderWithProviders(<FirstRunMemoryLoad />)
-    expect(await screen.findByRole('alert')).toHaveTextContent('Reload this page and select a source again')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose an instance again')
+    expect(screen.queryByText(/kirocrew restart/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Load memory' })).toBeNull()
     expect(api.memoryCloudRestore).not.toHaveBeenCalled()
   })
@@ -209,10 +225,14 @@ describe('the first-run memory load', () => {
   it.each([
     ['not_signed_in', 'Sign in to Kiro to load memory from another Crew instance.'],
     ['no_instances', 'No other Crew instance has synced memory to this Kiro account.'],
-    ['not_empty', 'This Crew already holds memory, so nothing can be loaded into it.'],
+    ['not_empty', 'This Crew already holds memory.'],
     ['already_loaded', 'Memory was already loaded into this Crew.'],
     ['shared_crew', 'A Shared Crew can’t load one person’s memory.'],
-    ['provider_managed', 'A memory provider replaces this Crew’s memory, so nothing can be loaded.'],
+    ['provider_managed', 'A memory provider replaces this Crew’s memory.'],
+    ['sync_off', 'Turn on memory sync with the Kiro account in this Crew’s settings to load memory.'],
+    ['sync_forbidden', 'Your administrator’s security policy doesn’t allow memory sync with the Kiro account.'],
+    ['sync_disabled', 'Turn on memory sync for your Kiro account to load memory.'],
+    ['cloud_unavailable', 'Try again: Kiro couldn’t be reached.'],
     ['migration_running', 'Crew is still getting its memory ready. Try again in a moment.'],
     ['sync_pending', 'Crew is still getting its memory ready. Try again in a moment.'],
     ['unsupported', 'Memory can’t be loaded into this Crew right now.'],
@@ -237,18 +257,20 @@ describe('the first-run memory load', () => {
   })
 
   it.each([
-    [409, 'not_empty', 'This Crew already holds memory, so nothing can be loaded into it.'],
+    [409, 'not_empty', 'This Crew already holds memory.'],
+    [409, 'sync_off', 'Turn on memory sync with the Kiro account in this Crew’s settings to load memory.'],
+    [403, 'sync_forbidden', 'Your administrator’s security policy doesn’t allow memory sync with the Kiro account.'],
     [409, 'already_loaded', 'Memory was already loaded into this Crew.'],
     [409, 'sign_in_changed', 'Sign in to Kiro to load memory from another Crew instance.'],
     [409, 'in_progress', 'Crew is still getting its memory ready. Try again in a moment.'],
     [409, 'crewmate_conflict', 'Memory can’t be loaded into this Crew right now.'],
     [500, 'interrupted', 'An earlier load stopped partway. Load the same instance again to finish it.'],
-    [409, 'source_changed', 'That instance changed while loading. Nothing was loaded. Try again in a few minutes.'],
-    [409, 'snapshot_expired', 'That instance changed while loading. Nothing was loaded. Try again in a few minutes.'],
-    [502, 'cloud_unavailable', 'Kiro couldn’t be reached. Nothing was loaded.'],
-    [422, 'invalid_snapshot', 'That instance’s memory can’t be read. Nothing was loaded.'],
-    [409, 'account_unverified', 'That instance couldn’t be verified as yours. Nothing was loaded.'],
-    [500, 'failed', 'The load didn’t finish. Nothing was loaded.'],
+    [409, 'source_changed', 'Try again in a few minutes: that instance changed while loading.'],
+    [409, 'snapshot_expired', 'Try again in a few minutes: that instance changed while loading.'],
+    [502, 'cloud_unavailable', 'Try again: Kiro couldn’t be reached.'],
+    [422, 'invalid_snapshot', 'Choose another instance: this one’s memory can’t be read.'],
+    [409, 'account_unverified', 'That instance couldn’t be verified as yours.'],
+    [500, 'failed', 'Try loading again.'],
   ])('reports a load the gateway answered %i %s in its own fixed words', async (status, code, sentence) => {
     vi.spyOn(api, 'memoryCloudRestore').mockRejectedValue(refusal(status, code))
     renderWithProviders(<FirstRunMemoryLoad />)
@@ -257,6 +279,8 @@ describe('the first-run memory load', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load memory' }))
     fireEvent.click(within(screen.getByTestId('memory-load-confirm')).getByRole('button', { name: 'Load memory' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(sentence)
+    // The picker is back on screen: the line does not repeat that nothing was loaded.
+    expect(screen.getByRole('alert')).not.toHaveTextContent('Nothing was loaded')
     // The gateway's own sentence is never shown: the page words every code itself.
     expect(screen.queryByText(/fixed gateway wording/)).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Import complete' })).toBeNull()
@@ -268,9 +292,110 @@ describe('the first-run memory load', () => {
     vi.spyOn(api, 'memoryCloudRestoreInstances').mockRejectedValueOnce(refusal(502, 'cloud_unavailable'))
     renderWithProviders(<FirstRunMemoryLoad />)
     open()
-    expect(await screen.findByRole('alert')).toHaveTextContent('Kiro couldn’t be reached. Nothing was loaded.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Try again: Kiro couldn’t be reached.')
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await screen.findByRole('radiogroup', { name: 'Crew instance to load memory from' })
     await waitFor(() => expect(api.memoryCloudRestoreInstances).toHaveBeenCalledTimes(2))
+  })
+
+  it.each(['migration_running', 'sync_pending', 'in_progress'])('keeps asking while the gateway says %s clears by itself, then shows the list', async reason => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    vi.spyOn(api, 'memoryCloudRestoreInstances')
+      .mockResolvedValueOnce(listOf({ instances: [], reason, retry: 'auto' }))
+      .mockResolvedValueOnce(listOf({ instances: [], reason, retry: 'auto' }))
+      .mockResolvedValue(listOf())
+    renderWithProviders(<FirstRunMemoryLoad />)
+    const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await tick(10)
+    open()
+    expect(screen.getByRole('status')).toHaveTextContent('Crew is still getting its memory ready.')
+    // The page asks again on its own: there is nothing for the owner to press.
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    await tick(3000)
+    expect(api.memoryCloudRestoreInstances).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('radiogroup')).toBeNull()
+    await tick(3000)
+    expect(screen.getAllByRole('radio')).toHaveLength(2)
+    expect(screen.queryByTestId('memory-load-reason')).toBeNull()
+    // An answer that is not changing is not asked for again.
+    await tick(12000)
+    expect(api.memoryCloudRestoreInstances).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['not_signed_in', 'no_instances', 'sync_off', 'cloud_unavailable'])('offers a retry for %s, which the owner can change elsewhere, and reads the list again', async reason => {
+    vi.spyOn(api, 'memoryCloudRestoreInstances')
+      .mockResolvedValueOnce(listOf({ instances: [], reason, retry: 'ask' }))
+      .mockResolvedValue(listOf())
+    renderWithProviders(<FirstRunMemoryLoad />)
+    open()
+    await screen.findByTestId('memory-load-reason')
+    expect(api.memoryCloudRestoreInstances).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findAllByRole('radio')).toHaveLength(2)
+    expect(api.memoryCloudRestoreInstances).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['not_empty', 'already_loaded', 'shared_crew', 'provider_managed', 'sync_forbidden'])('offers no retry for %s, which nothing on this page changes', async reason => {
+    vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue(listOf({ instances: [], reason, retry: '' }))
+    renderWithProviders(<FirstRunMemoryLoad />)
+    open()
+    await screen.findByTestId('memory-load-reason')
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.getByTestId('memory-load-reason')).not.toHaveAttribute('role')
+  })
+
+  it('names the terminal command on one line, beside the entry point and beside the list', async () => {
+    renderWithProviders(<FirstRunMemoryLoad />)
+    const command = await screen.findByText(RESTORE_COMMAND, { selector: 'code' })
+    expect(command.closest('button, a, form')).toBeNull()
+    expect(screen.getByTestId('memory-load-terminal')).toHaveTextContent(`Or run ${RESTORE_COMMAND} in a terminal to load into a new home.`)
+    open()
+    await screen.findByRole('radiogroup')
+    expect(screen.getByTestId('memory-load-terminal')).toHaveTextContent(RESTORE_COMMAND)
+  })
+
+  it('offers neither its own load nor the terminal command on a host that cannot restore', async () => {
+    vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue(
+      listOf({ instances: [], reason: 'unsupported', retry: '', can_restore: false, terminal_restore: false }),
+    )
+    renderWithProviders(<FirstRunMemoryLoad />)
+    await waitFor(() => expect(api.memoryCloudRestoreInstances).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText(RESTORE_COMMAND)).toBeNull()
+    open()
+    expect(await screen.findByTestId('memory-load-reason')).toHaveTextContent('Loading memory needs Linux or macOS.')
+    expect(screen.queryByText(RESTORE_COMMAND)).toBeNull()
+    expect(screen.queryByRole('button', { name: /Load memory$|Try again/ })).toBeNull()
+  })
+
+  it.each(['sync_off', 'sync_forbidden', 'shared_crew'])('does not name the terminal command where it would refuse too: %s', async reason => {
+    vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue(
+      listOf({ instances: [], reason, retry: '', terminal_restore: false }),
+    )
+    renderWithProviders(<FirstRunMemoryLoad />)
+    open()
+    await screen.findByTestId('memory-load-reason')
+    expect(screen.queryByText(RESTORE_COMMAND)).toBeNull()
+  })
+
+  it('brings the confirm row and both of its buttons into view when it opens', async () => {
+    const scrolled: Element[] = []
+    const scrollIntoView = vi.fn(function (this: Element) { scrolled.push(this) })
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scrollIntoView
+    try {
+      renderWithProviders(<FirstRunMemoryLoad />)
+      open()
+      fireEvent.click(await screen.findByRole('radio', { name: /Old laptop/ }))
+      expect(scrollIntoView).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Load memory' }))
+      const confirm = screen.getByTestId('memory-load-confirm')
+      await waitFor(() => expect(scrolled).toEqual([confirm]))
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+      expect(within(confirm).getByRole('button', { name: 'Load memory' })).toBeInTheDocument()
+      expect(within(confirm).getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
   })
 })

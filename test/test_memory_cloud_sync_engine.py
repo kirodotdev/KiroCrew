@@ -19,8 +19,13 @@ from memory_cloud_sync_helpers import FakeBff, FakeInstance, bff_error
 from kiro_crew.memory_cloud_sync import engine, records
 from kiro_crew.memory_cloud_sync import state as sync_state
 from kiro_crew.memory_cloud_sync.cloud import CloudError, CloudMemory, Listing
-from kiro_crew.memory_cloud_sync.local import InstanceLocal, StoreLocal
-from kiro_crew.memory_provider.contract import NewItem, ProviderScope, ProviderUnavailable
+from kiro_crew.memory_cloud_sync.local import InstanceLocal, LocalItem, StoreLocal
+from kiro_crew.memory_provider.contract import (
+    MemoryItem,
+    NewItem,
+    ProviderScope,
+    ProviderUnavailable,
+)
 
 NAMESPACE = "CREW-" + "a" * 32
 
@@ -64,7 +69,12 @@ def a(bff, tmp_path) -> Machine:
 
 LESSON = NewItem(kind="rule", text="Run the linter before every push.")
 FACT = NewItem(kind="fact", text="Pacific time", title="user.timezone")
-EPISODE = NewItem(kind="episode", text="Moved the billing job to the nightly queue.")
+EPISODE = NewItem(
+    kind="episode",
+    text="Moved the billing job to the nightly queue.",
+    # What the store reader adds for an episode it can prove is still recalled.
+    meta={"crew.record_meta": '{"status":"active","valid_from":"","valid_until":""}'},
+)
 MEMBER = "member:mate"
 
 
@@ -477,6 +487,44 @@ def test_a_delete_the_store_refuses_keeps_the_item_and_does_not_send_it_again(a,
 
     assert refused.removed_here == 0 and a.memory.texts() == ["# Preferences\n"]
     assert refused.pushed == again.pushed == 0 and bff.contents(NAMESPACE) == []
+
+
+def _emptied(a, entry) -> None:
+    """The store still holds the document *entry* was, with nothing saved in it."""
+    blank = MemoryItem(id=entry.item.id, kind=entry.item.kind, text="")
+    a.memory.held[entry.local_id] = LocalItem(entry.store, blank, vacant=True)
+
+
+def test_a_vacant_document_is_never_sent_and_is_no_proof_of_a_deletion(a, bff) -> None:
+    document = NewItem(kind="document", text="# Preferences\n\n- Tabs.\n", title="preferences")
+    entry = a.memory.save(document)
+    a.sync()
+    _emptied(a, entry)
+    bff.calls.clear()
+
+    emptied = a.sync()
+
+    assert (emptied.items, emptied.pushed, emptied.pushed_removed) == (0, 0, 0)
+    assert _writes(bff) == [] and bff.contents(NAMESPACE) == [document.text]
+
+
+def test_a_removal_listed_for_a_vacant_document_is_settled_and_spares_text_saved_afterwards(
+    a, bff
+) -> None:
+    document = NewItem(kind="document", text="# Preferences\n\n- Tabs.\n", title="preferences")
+    entry = a.memory.save(document)
+    a.sync()
+    _emptied(a, entry)
+    removed = bff.user_deletes(NAMESPACE, document.text)
+
+    settled = a.sync()
+    rewritten = a.memory.save(NewItem(kind="document", text="# Spaces\n", title="preferences"))
+    sent = a.sync()
+
+    assert settled.removed_here == 0 and a.state().get(removed).status == sync_state.DEAD
+    assert (sent.removed_here, sent.pushed) == (0, 1)
+    assert a.memory.texts() == ["# Spaces\n"] == bff.contents(NAMESPACE)
+    assert a.state().for_local(rewritten.local_id).generation == 1
 
 
 def test_a_put_conflict_defers_a_refused_local_delete_instead_of_minting_a_new_id(

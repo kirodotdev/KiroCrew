@@ -28,7 +28,7 @@ from kiro_crew.dashboard.handlers import memory_cloud_restore as routes
 from kiro_crew.dashboard.instance_pane_allow_data import PANE_ALLOW_ROUTES
 from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
 from kiro_crew.dashboard.token_auth import internal_path_matches
-from kiro_crew.memory_cloud_sync import cloud, restore_live
+from kiro_crew.memory_cloud_sync import cloud, control, restore_live
 from kiro_crew.memory_cloud_sync.restore_snapshot import InvalidSnapshot
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
@@ -54,6 +54,8 @@ def gateway_auth(monkeypatch):
 
     monkeypatch.setattr(routes, "_audit", audit)
     monkeypatch.setattr(routes, "require_owner_dashboard_request", owner_gate_audit)
+    # The answer is the same on every host the suite runs on; one test turns it off.
+    monkeypatch.setattr(control, "host_can_restore", lambda: True)
     state = SimpleNamespace(owner_id="owner", _memory_boot_migrating=lambda: False)
     return SimpleNamespace(state=state, audits=audits, calls=[])
 
@@ -236,6 +238,9 @@ async def test_the_list_answers_the_instances_and_the_gateways_migration_state(g
     assert _json(response) == {
         "instances": [{"id": SOURCE, "name": "Old laptop", "synced_at": 1_800_000_000}],
         "reason": "",
+        "retry": "",
+        "can_restore": True,
+        "terminal_restore": True,
         "loaded": None,
         "interrupted": "",
     }
@@ -249,7 +254,14 @@ async def test_the_list_answers_the_instances_and_the_gateways_migration_state(g
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "reason", [restore_live.NOT_SIGNED_IN, restore_live.NO_INSTANCES, restore_live.NOT_EMPTY]
+    "reason",
+    [
+        restore_live.NOT_SIGNED_IN,
+        restore_live.NO_INSTANCES,
+        restore_live.NOT_EMPTY,
+        restore_live.SYNC_OFF,
+        restore_live.SYNC_FORBIDDEN,
+    ],
 )
 async def test_an_empty_list_carries_its_reason(gateway, monkeypatch, reason) -> None:
     async def none(migrating):
@@ -258,7 +270,92 @@ async def test_an_empty_list_carries_its_reason(gateway, monkeypatch, reason) ->
     monkeypatch.setattr(restore_live, "sources", none)
     response = await routes.api_memory_cloud_restore_instances(_owner(gateway, LIST))
     assert response.status == 200
-    assert _json(response) == {"instances": [], "reason": reason, "loaded": None, "interrupted": ""}
+    answer = _json(response)
+    assert answer == {
+        "instances": [],
+        "reason": reason,
+        "retry": answer["retry"],
+        "can_restore": True,
+        "terminal_restore": answer["terminal_restore"],
+        "loaded": None,
+        "interrupted": "",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason, retry, terminal",
+    [
+        # Clears by itself: the page asks again without the owner.
+        (restore_live.MIGRATION_RUNNING, "auto", True),
+        (restore_live.SYNC_PENDING, "auto", True),
+        (restore_live.IN_PROGRESS, "auto", True),
+        # The owner can change it elsewhere: the page offers a retry.
+        (restore_live.NOT_SIGNED_IN, "ask", True),
+        (restore_live.NO_INSTANCES, "ask", True),
+        (restore_live.UNAVAILABLE, "ask", True),
+        (restore_live.SYNC_OFF, "ask", False),
+        ("cloud_unavailable", "ask", True),
+        ("sync_disabled", "ask", True),
+        # Nothing to retry in this home. The terminal builds a separate one.
+        (restore_live.NOT_EMPTY, "", True),
+        (restore_live.ALREADY_LOADED, "", True),
+        (restore_live.PROVIDER_MANAGED, "", True),
+        (restore_live.UNSUPPORTED, "", True),
+        (restore_live.INTERRUPTED, "", True),
+        (restore_live.SHARED_CREW, "", False),
+        (restore_live.SYNC_FORBIDDEN, "", False),
+    ],
+)
+async def test_the_list_says_how_the_page_comes_back_from_each_reason(
+    gateway, monkeypatch, reason, retry, terminal
+) -> None:
+    async def none(migrating):
+        return [], reason
+
+    monkeypatch.setattr(restore_live, "sources", none)
+    answer = _json(await routes.api_memory_cloud_restore_instances(_owner(gateway, LIST)))
+    assert (answer["reason"], answer["retry"], answer["terminal_restore"]) == (
+        reason,
+        retry,
+        terminal,
+    )
+
+
+def test_every_reason_the_list_can_answer_is_classified() -> None:
+    """A new refusal code is a decision about the page: retried, asked for, or final."""
+    codes = {
+        value
+        for name, value in vars(restore_live).items()
+        if name.isupper() and isinstance(value, str) and value in routes._REFUSALS
+    }
+    codes.add(restore_live.NO_INSTANCES)
+    asked = {
+        restore_live.NOT_SIGNED_IN,
+        restore_live.SIGN_IN_CHANGED,
+        restore_live.UNAVAILABLE,
+        restore_live.INVALID_INSTANCE,
+        restore_live.OWN_INSTANCE,
+        restore_live.NO_INSTANCES,
+        restore_live.SYNC_OFF,
+    }
+    assert codes == restore_live.CLEARS_ALONE | restore_live.FINAL | asked
+    assert {restore_live.retry_of(code) for code in asked} == {"ask"}
+    assert restore_live.retry_of("") == ""
+
+
+@pytest.mark.asyncio
+async def test_the_list_says_when_this_host_cannot_restore_at_all(gateway, monkeypatch) -> None:
+    """The page then offers neither its own load nor the terminal command."""
+
+    async def none(migrating):
+        return [], restore_live.UNSUPPORTED
+
+    monkeypatch.setattr(restore_live, "sources", none)
+    monkeypatch.setattr(control, "host_can_restore", lambda: False)
+    answer = _json(await routes.api_memory_cloud_restore_instances(_owner(gateway, LIST)))
+    assert (answer["can_restore"], answer["terminal_restore"]) == (False, False)
+    assert (answer["reason"], answer["retry"]) == (restore_live.UNSUPPORTED, "")
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires staged POSIX restore")
@@ -323,7 +420,15 @@ async def test_a_list_that_cannot_be_read_is_a_reason_not_an_upstream_message(
     with caplog.at_level(logging.DEBUG):
         response = await routes.api_memory_cloud_restore_instances(_owner(gateway, LIST))
     assert response.status == 200
-    assert _json(response) == {"instances": [], "reason": reason, "loaded": None, "interrupted": ""}
+    assert _json(response) == {
+        "instances": [],
+        "reason": reason,
+        "retry": "ask",
+        "can_restore": True,
+        "terminal_restore": True,
+        "loaded": None,
+        "interrupted": "",
+    }
     assert SAMPLE_SLACK_BOT_TOKEN not in response.text and SAMPLE_SLACK_BOT_TOKEN not in caplog.text
     assert "example.invalid" not in caplog.text
 
@@ -373,6 +478,8 @@ async def test_the_load_takes_an_instance_id_and_nothing_else(gateway, body) -> 
         (restore_live.OWN_INSTANCE, 400),
         (restore_live.IN_PROGRESS, 409),
         (restore_live.UNSUPPORTED, 409),
+        (restore_live.SYNC_OFF, 409),
+        (restore_live.SYNC_FORBIDDEN, 403),
     ],
 )
 async def test_a_refused_load_answers_its_code_with_fixed_wording(

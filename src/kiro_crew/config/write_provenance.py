@@ -44,8 +44,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.config.document_paths import config_leaf_path
-from kiro_crew.config.paths import config_dir
+from kiro_crew.config.paths import config_dir, config_leaf_path
 
 logger = logging.getLogger("kiro_crew.config.loader")
 

@@ -35,11 +35,6 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import crew_teams
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
-from kiro_crew.memory_paths import (  # noqa: F401 - the import path callers use
-    memory_store_writer,
-    named_store_operation,
-    store_admission,
-)
 
 if TYPE_CHECKING:
     from kiro_crew.member_config_guards import (  # noqa: F401 -- typed re-exports
@@ -49,6 +44,11 @@ if TYPE_CHECKING:
         _refuse_moved_approval_mode,
         check_member_approval_mode,
         check_member_starters,
+    )
+    from kiro_crew.memory_paths import (  # noqa: F401 -- typed re-exports
+        memory_store_writer,
+        named_store_operation,
+        store_admission,
     )
 
 logger = logging.getLogger(__name__)
@@ -64,6 +64,9 @@ _GUARD_NAMES = {
     "_refuse_moved_approval_mode": _GUARD_OWNER,
     "check_member_approval_mode": _GUARD_OWNER,
     "check_member_starters": _GUARD_OWNER,
+    "memory_store_writer": "kiro_crew.memory_paths",  # admission decorators, same terms
+    "named_store_operation": "kiro_crew.memory_paths",
+    "store_admission": "kiro_crew.memory_paths",
 }
 
 

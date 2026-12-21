@@ -11,8 +11,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from kiro_crew.config.paths import peek_data_home
-from kiro_crew.memory_cloud_sync import cloud, instance, records
-from kiro_crew.memory_cloud_sync.restore_remote import RestoreRemote
+from kiro_crew.memory_cloud_sync import cloud, control, instance, records
+from kiro_crew.memory_cloud_sync.restore_remote import RestoreRemote, file_sink
 from kiro_crew.memory_cloud_sync.restore_snapshot import materialize
 from kiro_crew.platform_compat_files import rename_noreplace
 
@@ -28,7 +28,7 @@ def _directory(path: Path) -> Iterator[int]:
 
 def _check_target(destination: Path) -> None:
     # No fallback to an in-place multi-file install on unsupported platforms.
-    if os.name != "posix":
+    if not control.host_can_restore():
         raise NotImplementedError("Memory restore requires POSIX exclusive directory publication.")
     active = peek_data_home().resolve()
     parent = destination.parent
@@ -40,7 +40,8 @@ def _check_target(destination: Path) -> None:
         or active.is_relative_to(destination)
     ):
         raise ValueError("Restore needs a separate new home under an existing real directory.")
-    uid = os.geteuid()
+    # getattr: os.geteuid is absent on Windows; -1 owns no file, so the check refuses there.
+    uid = getattr(os, "geteuid", lambda: -1)()
     for ancestor in (parent, *parent.parents):
         st = ancestor.lstat()
         if not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, uid):
@@ -83,7 +84,7 @@ async def _install(remote: RestoreRemote, instance_id: str, destination: Path) -
         home = work / "home"
         home.mkdir(mode=0o700)
         with tempfile.TemporaryFile(mode="w+b", dir=work) as raw:
-            owner = await remote.download(instance_id, raw)
+            owner = await remote.download(instance_id, file_sink(raw))
             if not records.is_owner_binding(owner):
                 raise cloud.CloudError("Restore", cloud.KIND_ACCOUNT_UNVERIFIED)
             raw.seek(0)
