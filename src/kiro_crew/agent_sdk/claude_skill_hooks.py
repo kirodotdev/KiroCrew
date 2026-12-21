@@ -111,30 +111,41 @@ def _head(path: Path) -> bytes | str | None:
         return None if exc.errno == errno.ELOOP else _UNREAD
 
 
-def rows(files: tuple[tuple[str, str], ...]) -> tuple[tuple[tuple[str, str], ...], bool]:
-    """The card's ``(file, lines)`` rows for *files*, and whether each fits whole.
+#: How the key a row names starts when one of its lines is too long to show.
+LONG_PREFIX = "(a line too long for this row: "
+
+
+def long_key(name: str) -> str:
+    """The key a held row names when a line of ``.claude/<name>`` is too long for it."""
+    return f"{LONG_PREFIX}.claude/{name})"
+
+
+def rows(files: tuple[tuple[str, str], ...]) -> tuple[tuple[tuple[str, str], ...], str]:
+    """The card's ``(file, lines)`` rows for *files*, and the first file with a line
+    too long for a row (``""`` when every line fits).
 
     Each file's :func:`hook_lines` are packed, whole lines only, into rows of at most
-    :data:`ROW_CHARS`, so the card cuts none of them. A single line longer than that
-    cannot be shown whole: the second value is then False.
+    :data:`ROW_CHARS`, so the card cuts none of them. A single longer line cannot be
+    shown whole.
     """
     from kiro_crew.security.exfil import redact_exfiltration_urls_then_credentials
 
     out: list[tuple[str, str]] = []
-    whole = True
+    too_long = ""
     for name, text in files:
         chunk: list[str] = []
         # Redacted whole before the split: a credential split across rows (a PEM
         # key's body) would not be recognised in any one of them.
         shown = redact_exfiltration_urls_then_credentials(hook_lines(text) or text)
-        for line in shown.split("\n"):
-            whole = whole and len(line) <= ROW_CHARS
+        for line in _BREAKS.split(shown):
+            if len(line) > ROW_CHARS and not too_long:
+                too_long = name
             if chunk and len("\n".join([*chunk, line])) > ROW_CHARS:
                 out.append((name, "\n".join(chunk)))
                 chunk = []
             chunk.append(line)
         out.append((name, "\n".join(chunk)))
-    return tuple(out), whole
+    return tuple(out), too_long
 
 
 def _fence_spans(text: str, strict: bool) -> tuple[int, int | None] | None:
@@ -142,27 +153,28 @@ def _fence_spans(text: str, strict: bool) -> tuple[int, int | None] | None:
     *text*, split into lines on LF / CR only (*strict*, as YAML 1.2 and Claude Code
     do) or on every Unicode line break, each fence line read loosely; None when this
     reading finds no opening fence; ``(start, None)`` when it opens and never closes."""
-    pieces = re.split(r"(\r\n|\r|\n)", text) if strict else text.splitlines(keepends=True)
-    lines: list[tuple[int, str]] = []
-    offset = 0
-    if strict:
-        for i in range(0, len(pieces), 2):
-            lines.append((offset, pieces[i]))
-            offset += len(pieces[i]) + (len(pieces[i + 1]) if i + 1 < len(pieces) else 0)
-    else:
-        for piece in pieces:
-            lines.append((offset, piece.rstrip("\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")))
-            offset += len(piece)
-    first = 0
-    while first < len(lines) and not lines[first][1].strip():
-        first += 1
-    if first >= len(lines) or lines[first][1].strip() != _FENCE:
+    opening, closing = _FENCES_STRICT if strict else _FENCES_LOOSE
+    opened = opening.match(text)
+    if opened is None:
         return None
-    body = lines[first + 1][0] if first + 1 < len(lines) else len(text)
-    for start, line in lines[first + 1 :]:
-        if line.strip() in (_FENCE, "..."):
-            return body, start
-    return body, None
+    body = opened.end()
+    closed = closing.search(text, body)
+    return body, closed.start() if closed else None
+
+
+def _fence_res(breaks: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """The opening and closing fence lines when lines end at any of *breaks*; a
+    fence line may carry other blanks. Each repetition stops at a break, so the
+    match is linear."""
+    blank = rf"[^\S{breaks}]"
+    # Blank lines first: any run of whitespace, so no two ways to split it.
+    opening = re.compile(rf"\s*+---{blank}*+(?:\r\n|[{breaks}]|\Z)")
+    closing = re.compile(rf"(?<=[{breaks}]){blank}*+(?:---|\.\.\.){blank}*+(?=[{breaks}]|\Z)")
+    return opening, closing
+
+
+_FENCES_STRICT = _fence_res("\r\n")
+_FENCES_LOOSE = _fence_res("\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
 
 def frontmatter(raw: bytes) -> str | None:
@@ -197,21 +209,157 @@ def _decoded(head: bytes) -> str:
     return codecs.getincrementaldecoder("utf-8")(errors="replace").decode(head, final=False)
 
 
-#: ``hooks`` as a key: after a line start, any Unicode line break, a flow
-#: collection's ``{`` ``,`` ``[`` or whitespace, optionally quoted, before a ``:``.
-#: A line-leading ``? hooks`` complex key needs no ``:`` on its own line.
-_HOOKS_KEY = re.compile(
-    r"""(?:^|[\r\n\u2028\u2029\x85\v\f{,\[]|\s)["']?hooks["']?\s*:"""
-    r"""|(?:^|[\r\n\u2028\u2029\x85])[ \t]*\?\s*["']?hooks\b""",
+#: Every character any reader may end a line at: a key can start after each.
+_BREAKS = re.compile("\r\n|[\r\n\x0b\x0c\x85\u2028\u2029]")
+#: The line breaks PyYAML counts in a mark's line number.
+_LOADER_BREAKS = re.compile("\r\n|[\r\n\x85\u2028\u2029]")
+#: The most node properties (``- ``, ``? ``, ``!tag``, ``&anchor``) read before a
+#: key, and the longest one: each key position costs a bounded amount of work, so
+#: the whole scan stays linear in the text.
+_MAX_PROPS = 8
+_MAX_PROP = 128
+#: The longest double-quoted key looked into for an escape.
+_MAX_QUOTED_KEY = 256
+
+
+def _key_at(line: str, i: int) -> bool:
+    """Whether a key that may be ``hooks`` starts at *line*[*i*] (a key position).
+
+    Skips blanks and up to :data:`_MAX_PROPS` node properties, then reads the key:
+    ``hooks`` in any case, bare or quoted, before a ``:`` (or after ``?`` with
+    none), or a double-quoted key holding a backslash escape, which could spell it.
+    Bounded work per call.
+    """
+    complex_key = False
+    for _ in range(_MAX_PROPS):
+        while line[i : i + 1] in (" ", "\t"):
+            i += 1
+        if line[i : i + 1] in ("-", "?") and line[i + 1 : i + 2] in (" ", "\t", "\n", ""):
+            complex_key = complex_key or line[i] == "?"
+            i += 1
+            continue
+        if line[i : i + 1] in ("!", "&"):
+            end = i
+            while end < len(line) and end - i < _MAX_PROP and line[end] not in " \t\n":
+                end += 1
+            if end - i >= _MAX_PROP:
+                return True  # a property this long is no real key's: held
+            i = end
+            continue
+        break
+    quote = line[i : i + 1] if line[i : i + 1] in ("'", '"') else ""
+    if quote == '"':
+        eol = line.find("\n", i, i + 1 + _MAX_QUOTED_KEY)
+        stop = eol if eol >= 0 else i + 1 + _MAX_QUOTED_KEY
+        end = line.find('"', i + 1, stop)
+        inner = line[i + 1 : end if end >= 0 else stop]
+        after = line[end + 1 : end + 1 + _MAX_PROP].lstrip(" \t") if end >= 0 else ""
+        if "\\" in inner and (end < 0 or after.startswith(":")):
+            return True  # an escape, or an escaped line break, could spell hooks
+    j = i + len(quote)
+    if line[j : j + 5].lower() != "hooks":
+        return False
+    j += 5
+    if quote:
+        if line[j : j + 1] != quote:
+            return False
+        j += 1
+    rest = line[j : j + _MAX_PROP].lstrip(" \t")
+    return rest.startswith(":") or (complex_key and (rest == "" or rest[0] in "#,}]\n"))
+
+
+#: A key position (a line start or right after a flow ``{`` ``[`` ``,``) holding,
+#: with no node property, ``hooks`` bare or quoted before ``:``, or a double-quoted
+#: key with a backslash escape (closed before ``:``, or running to the line end).
+#: Each repetition is bounded and its alternatives cannot overlap, so a search is
+#: linear in the text.
+_FAST_KEY = re.compile(
+    r"""(?:^|[{\[,])[ \t]*+(?:"""
+    r"""(?:"hooks"|'hooks'|hooks|"[^"\n\\]{0,256}\\(?:[^"\n\\]|\\.){0,256}")[ \t]*:"""
+    r"""|"[^"\n\\]{0,256}\\(?:[^"\n\\]|\\.){0,256}$)""",
     re.IGNORECASE | re.MULTILINE,
 )
-_HOOKS_KEY_BYTES = re.compile(
-    rb"""(?:^|[\r\n\x85\x0b\x0c{,\[]|\s)["']?hooks["']?\s*:"""
-    rb"""|(?:^|[\r\n\x85])[ \t]*\?\s*["']?hooks\b""",
-    re.IGNORECASE | re.MULTILINE,
-)
-#: A double-quoted key that holds a backslash escape, which could spell ``hooks``.
-_ESCAPED_KEY = re.compile(r'"(?:[^"\\]|\\.)*\\(?:[^"\\]|\\.)*"\s*:', re.DOTALL)
+#: A key position whose key starts with a node property (``-`` ``?`` ``!`` ``&``):
+#: read by :func:`_key_at`, a bounded amount each.
+_PROP_KEY = re.compile(r"(?:^|[{\[,])[ \t]*+[-?!&]", re.MULTILINE)
+#: More property-led key positions than this hold the file: no real front matter
+#: has so many, and each costs a bounded Python read.
+_MAX_PROP_KEYS = 10_000
+
+
+def _names_hooks_anywhere(text: str) -> bool:
+    """:func:`names_hooks` at every line start and flow ``{`` ``[`` ``,`` position,
+    at any depth: for a front matter whose top level a merge key or a root flow
+    collection can fill from anywhere. *text* has ``\\n`` line ends only."""
+    if _FAST_KEY.search(text):
+        return True
+    for n, m in enumerate(_PROP_KEY.finditer(text)):
+        if n >= _MAX_PROP_KEYS or _key_at(text, m.end() - 1):
+            return True
+    return False
+
+
+#: What can bring a nested key up to the top level: a merge key, in any spelling
+#: or by tag. A front matter that holds one is scanned at every depth.
+_MERGE = re.compile(r"<<|!!merge|tag:yaml\.org|!<", re.IGNORECASE)
+#: The first content line (not blank, not a comment): its indent is the top level.
+_FIRST_CONTENT = re.compile(r"^([ \t]*+)[^ \t\n#]", re.MULTILINE)
+#: A line that may hold a top-level key, a flow collection, or a tab in its indent.
+_CANDIDATE_LINE = re.compile(r"^( *+)(?:[\t\"'!&?\-hH]|[^\n]*[{\[,])", re.MULTILINE)
+_FLOW_CHAR = re.compile(r"[{}\[\],]")
+#: More flow characters than this on one top-level line hold the file.
+_MAX_FLOW_CHARS = 4096
+
+
+def _flow_key(line: str) -> bool:
+    """Whether *line* holds a ``hooks`` key right after a ``{`` ``[`` or ``,`` inside
+    a flow collection that opens on this line (quotes not tracked: a stray bracket
+    can only make more positions count)."""
+    depth = 0
+    for n, m in enumerate(_FLOW_CHAR.finditer(line)):
+        if n >= _MAX_FLOW_CHARS:
+            return True
+        c = m.group()
+        if c in "}]":
+            depth = max(0, depth - 1)
+            continue
+        if c in "{[":
+            depth += 1
+        if depth >= 1 and _key_at(line, m.end()):
+            return True
+    return False
+
+
+def names_hooks(text: str) -> bool:
+    """Whether frontmatter *text* may set ``hooks`` at the top level of its mapping.
+
+    A key there reads ``hooks``, in any case and quoting, on a line at the top
+    indent (after any line break any reader knows, blanks and ``- `` / ``? `` /
+    tag / anchor properties) or right after a ``{`` ``[`` ``,`` of a flow
+    collection on such a line; or a double-quoted key there holds a backslash
+    escape. A line indented deeper (a block scalar's text, a nested value) does
+    not count, nor does the word inside a value: prose, or a quoted
+    ``"React hooks: x"``. A front matter with a merge key, or that is itself a flow
+    collection, is scanned at every depth (:func:`_names_hooks_anywhere`). This
+    alone decides whether a file sets hooks. Linear in the text."""
+    text = _BREAKS.sub("\n", text)
+    first = _FIRST_CONTENT.search(text)
+    if first is None:
+        return False
+    if _MERGE.search(text) or text[first.end() - 1] in "{[":
+        return _names_hooks_anywhere(text)
+    top = len(first.group(1))
+    for n, m in enumerate(_CANDIDATE_LINE.finditer(text)):
+        if n >= _MAX_PROP_KEYS:
+            return True  # no real front matter has so many such lines
+        lead = len(m.group(1))
+        if lead > top and text[m.end(1) : m.end(1) + 1] != "\t":
+            continue
+        eol = text.find("\n", m.start())
+        line = text[m.start() : eol if eol >= 0 else len(text)]
+        if _key_at(line, 0) or _flow_key(line):
+            return True
+    return False
 
 
 def _bytes_name_hooks(raw: bytes) -> bool:
@@ -221,17 +369,8 @@ def _bytes_name_hooks(raw: bytes) -> bool:
     try:
         codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
     except UnicodeDecodeError:
-        return bool(_HOOKS_KEY_BYTES.search(head) or _ESCAPED_KEY.search(head.decode("latin-1")))
+        return names_hooks(head.decode("latin-1"))
     return False
-
-
-def names_hooks(text: str) -> bool:
-    """Whether frontmatter *text* may set ``hooks``: the word appears as a key in
-    any case and quoting (after a line start, any Unicode line break, a flow ``{``
-    ``,`` ``[`` or whitespace, and before a ``:``), or a double-quoted key holds a
-    backslash escape, which could spell it. This alone decides whether a file sets
-    hooks. The word in prose, not before a ``:``, does not."""
-    return bool(_HOOKS_KEY.search(text) or _ESCAPED_KEY.search(text))
 
 
 def _clean_mapping(text: str) -> tuple[Any, bool]:
@@ -297,14 +436,15 @@ def hook_lines(text: str) -> str:
 
     if not clean or not isinstance(node, yaml.MappingNode) or node.flow_style:
         return text
-    lines = text.split("\n")
+    # Split where the loader counts a line break (CRLF, CR, LF, NEL, U+2028/9), so
+    # its line numbers index these lines.
+    lines = _LOADER_BREAKS.split(text)
     spans = [
         (k.start_mark.line, v.end_mark.line if v.end_mark.column else v.end_mark.line - 1)
         for k, v in node.value
         if _hook_key(k.value if isinstance(k, yaml.ScalarNode) else k)
     ]
-    if not spans or "\r" in text or any(c in text for c in "\x85\u2028\u2029"):
-        # The loader's line numbers count other breaks than "\n": show it all.
+    if not spans:
         return text
     kept: list[str] = []
     for start, end in spans:

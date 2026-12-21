@@ -42,7 +42,7 @@ def claude_project_settings_text(
         TOO_LARGE,
         UNREADABLE,
     )
-    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_PREFIX
+    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_PREFIX, LONG_PREFIX
 
     files = ", ".join(paths)
     tail = (
@@ -65,7 +65,8 @@ def claude_project_settings_text(
     shown = [
         k
         for k in keys
-        if k not in (UNREADABLE, TOO_LARGE, SENSITIVE) and not k.startswith(CUT_PREFIX)
+        if k not in (UNREADABLE, TOO_LARGE, SENSITIVE)
+        and not k.startswith((CUT_PREFIX, LONG_PREFIX))
     ]
     words = [key_words(k) for k in shown[:_KEYS_NAMED]]
     if len(shown) > _KEYS_NAMED:
@@ -145,7 +146,15 @@ def cannot_show_text(folder: str, blocked: list[tuple[str, str]]) -> str:
                 f"{why}. Remove or shorten some, or end the front matter."
             )
         else:
-            parts.append(f" This row cannot show what {path} sets.")
+            if key.startswith(skills.LONG_PREFIX):
+                # The row's own path is the consent name; name the file itself.
+                name = key[len(skills.LONG_PREFIX) : -1]
+                parts.append(
+                    f" This row cannot show all of {os.path.dirname(os.path.dirname(path))}"
+                    f"/{name}: a line of it is too long."
+                )
+            else:
+                parts.append(f" This row cannot show what {path} sets.")
     if any(
         key in (gate.TOO_LARGE, gate.SENSITIVE) or key.startswith(skills.CUT_PREFIX)
         for _path, key in blocked
@@ -169,7 +178,7 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
         TOO_LARGE,
         UNREADABLE,
     )
-    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_PREFIX
+    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_PREFIX, LONG_PREFIX
     from kiro_crew.dashboard.claude_settings_words import value_row
 
     _UNSHOWABLE = (UNREADABLE, TOO_LARGE, SENSITIVE)
@@ -183,7 +192,9 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
         # A file the row cannot show carries one marker key: kept per file, so the
         # row can name the file and the one change it needs.
         entry["blocked"].extend(
-            (str(held.path), k) for k in held.keys if k in _UNSHOWABLE or k.startswith(CUT_PREFIX)
+            (str(held.path), k)
+            for k in held.keys
+            if k in _UNSHOWABLE or k.startswith((CUT_PREFIX, LONG_PREFIX))
         )
         if getattr(held, "digest", ""):
             entry["prints"][held.path.name] = held.digest

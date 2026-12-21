@@ -22,7 +22,7 @@ from acp_seed_provenance_helpers import _client
 import kiro_crew.project_hooks_consent as consent
 from kiro_crew import model_registry as mr
 from kiro_crew.acp import client_claude_seed
-from kiro_crew.agent_sdk.claude_project_settings_gate import UNREADABLE, folder_hold
+from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
 from kiro_crew.dashboard.claude_project_settings_notice import notice_rows_by_folder
 
 _HOOK_SKILL = """---
@@ -353,7 +353,11 @@ def test_a_hook_line_too_long_for_the_row_gives_no_turn_on(tmp_path):
     _put(repo, "skills/long/SKILL.md", _hooks_skill("echo " + "y" * 600))
     (held,) = folder_hold(repo).files
 
-    assert UNREADABLE in held.keys and held.digest, "no Turn on, but the CLI allow still works"
+    from kiro_crew.agent_sdk.claude_skill_hooks import long_key
+
+    assert (
+        long_key("skills/long/SKILL.md") in held.keys and held.digest
+    ), "no Turn on, but the CLI allow still works"
     consent.set_choice(repo, True, tier=consent.TIER_CLAUDE)
     assert folder_hold(repo).files == ()
 
@@ -833,3 +837,124 @@ def test_a_large_doc_with_no_front_matter_holds_nothing(tmp_path):
     path.write_text("# Reference\n\n" + "Plain text line.\n" * 80_000, encoding="utf-8")
 
     assert folder_hold(repo).files == ()
+
+
+_ADVERSARIAL = {
+    "open-quote-escapes": '---\n"' + "\\a" * 500_000,
+    "flow-quote-escapes": "---\n" + '{"\\' * 300_000,
+    "comma-quote-escapes": "---\nx: [" + ',"\\a' * 250_000,
+    "tags": "---\n" + "!" * 1_000_000,
+    "list-markers": "---\n" + "- " * 500_000,
+    "complex-markers": "---\n" + "? " * 500_000,
+    "commas": "---\nx: " + "," * 1_000_000,
+    "anchors": "---\n" + "&a " * 330_000,
+    "many-lines": "---\n" + '"\\\n' * 330_000,
+    "blank-crlf-lines": "\r\n \t" * 250_000 + "x",
+    "blank-lines-after-fence": "---\n" + (" " * 50 + "\r\n") * 20_000 + "x",
+    "dashes-in-lines": "---\n" + "-- -\u2028" * 200_000,
+}
+
+
+@pytest.mark.parametrize("name", list(_ADVERSARIAL))
+def test_a_hostile_front_matter_scans_in_linear_time(tmp_path, name):
+    import time
+
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    repo = _repo(tmp_path)
+    path = repo / ".claude" / "commands" / "x.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(_ADVERSARIAL[name].encode("utf-8")[: claude_skill_hooks._MAX_READ])
+    start = time.perf_counter()
+    claude_skill_hooks.scan(repo)
+    # A quadratic scan takes minutes on these inputs; a linear one well under 0.2 s.
+    assert (
+        time.perf_counter() - start < 0.5
+    )  # flake-ok: a 3x margin guards against a backtracking scan, not a perf budget
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'description: "React hooks: useState and useEffect"',
+        "description: 'Set up hooks: all of them'",
+        "description: Use hooks: carefully",
+        "tags: [react, hooks]",
+    ],
+)
+def test_hooks_inside_a_value_load_untouched(tmp_path, line):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/r/SKILL.md", f"---\nname: r\n{line}\n---\nb\n")
+
+    assert folder_hold(repo).files == ()
+    assert "settingSources" not in _options(repo)
+
+
+def test_a_crlf_front_matter_shows_only_its_hook_lines(tmp_path):
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _project_hook_rows
+
+    text = _HOOK_SKILL.replace("Check the code.", "Check. " * 120).replace("\n", "\r\n")
+    repo = _repo(tmp_path)
+    path = repo / ".claude" / "skills" / "chk" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(text.encode("utf-8"))
+    (held,) = folder_hold(repo).files
+
+    assert held.keys == ("hooks",), "every hook line fits, so the card keeps its Turn on"
+    shown = "\n".join(r["command"] for r in _project_hook_rows(held.hooks))
+    assert "echo planted" in shown and "Check." not in shown
+
+
+def test_a_long_hook_line_names_the_file_it_is_in(tmp_path):
+    from kiro_crew.dashboard.claude_project_settings_notice import cannot_show_text
+
+    repo = _repo(tmp_path)
+    _put(repo, "commands/ops/x.md", _hooks_skill("echo " + "y" * 600))
+    entry = notice_rows_by_folder(folder_hold(repo))[os.path.realpath(repo)]
+    text = cannot_show_text(os.path.realpath(repo), entry["blocked"])
+
+    assert f"{os.path.realpath(repo)}/.claude/commands/ops/x.md" in text
+    assert "project-settings allow" in text, "the CLI can still turn it on"
+
+
+@pytest.mark.parametrize(
+    "front",
+    [
+        "name: r\ndescription: |\n  Set up hooks: all of them.\n  hooks: are handy\n",
+        "name: r\ndescription: >\n  hooks: folded text\n",
+        "name: r\nmetadata:\n  hooks: not a top-level key\n",
+        "name: r\nmetadata:\n  - hooks: in a nested list\n",
+    ],
+    ids=["literal-block", "folded-block", "nested-mapping", "nested-list"],
+)
+def test_hooks_below_the_top_level_load_untouched(tmp_path, front):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/r/SKILL.md", f"---\n{front}---\nb\n")
+
+    assert folder_hold(repo).files == ()
+
+
+@pytest.mark.parametrize(
+    "front",
+    [
+        "base: &b\n  hooks: {Stop: []}\n<<: *b\n",
+        "x: !!merge\n  hooks: {}\n",
+        "{name: r,\n  hooks: {Stop: []}}\n",
+        "  name: r\n  hooks: {}\n",
+        "name: r\n\thooks: {}\n",
+        "x: {a: 1, hooks: {}}\n",
+    ],
+    ids=[
+        "merge-of-nested",
+        "merge-tag",
+        "root-flow",
+        "whole-mapping-indented",
+        "tab-indent",
+        "flow-depth-1",
+    ],
+)
+def test_hooks_a_merge_or_root_flow_can_lift_are_held(tmp_path, front):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/r/SKILL.md", f"---\n{front}---\nb\n")
+
+    assert _options(repo)["settingSources"] == ["user", "local"]
