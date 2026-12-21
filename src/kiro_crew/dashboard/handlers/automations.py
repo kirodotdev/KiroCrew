@@ -48,8 +48,8 @@ def _snapshot() -> dict:
         data_home(),
         workspace_dir(),
         legacy_webhook_token=bool(_legacy_hook_token()),
-        autonudge_on=autonudge.enabled(),
-        subscriptions_on=resource_subscriptions._switch_on(),
+        autonudge_running=autonudge.get_instance() is not None,
+        subscriptions_running=resource_subscriptions._service() is not None,
         bot_names=_bot_names(),
     )
 

@@ -3,8 +3,8 @@
  * Preview `automations`, default off): everything that starts work on its own,
  * read-only, grouped by trigger.
  *
- * - Time: the person's schedules, Bot check-ins (and the stale-wake job) and
- *   HEARTBEAT.md tasks; the last two are marked managed.
+ * - Time: schedules (the stale-wake job among them, marked managed), Bot
+ *   check-ins and HEARTBEAT.md tasks, both marked managed.
  * - Watches: AutoNudge loops, monitors and conductor patrols.
  * - Events: webhook sources, `register_hook` callbacks and resource subscriptions.
  *
@@ -45,8 +45,8 @@ const GROUPS: readonly { id: GroupId; title: () => string; sections: readonly Se
     id: 'time',
     title: () => i18nT('pages.automationsPage.group_time'),
     sections: [
-      { id: 'schedules', store: 'cron', title: () => i18nT('pages.automationsPage.section_schedules'), holds: r => r.source === 'cron' && !r.managed },
-      { id: 'check_ins', store: 'cron', title: () => i18nT('pages.automationsPage.section_check_ins'), holds: r => r.source === 'cron' && r.managed },
+      { id: 'schedules', store: 'cron', title: () => i18nT('pages.automationsPage.section_schedules'), holds: r => r.source === 'cron' && r.kind !== 'check-in' },
+      { id: 'check_ins', store: 'cron', title: () => i18nT('pages.automationsPage.section_check_ins'), holds: r => r.source === 'cron' && r.kind === 'check-in' },
       { id: 'heartbeat', store: 'heartbeat', title: () => i18nT('pages.automationsPage.section_heartbeat'), holds: r => r.source === 'heartbeat' },
     ],
   },

@@ -24,7 +24,7 @@ const row = (overrides: Partial<AutomationRow>): AutomationRow => ({
 const payload: AutomationsResponse = {
   now: 1_900_000_000,
   stores: [
-    { source: 'cron', path: '/h/crons.json', state: 'ok', error: '', rows: 2 },
+    { source: 'cron', path: '/h/crons.json', state: 'ok', error: '', rows: 3 },
     { source: 'autonudge', path: '/h/autonudge.json', state: 'ok', error: '', rows: 2 },
     { source: 'heartbeat', path: '/w/HEARTBEAT.md', state: 'missing', error: '', rows: 0 },
     { source: 'webhook_source', path: '/h/webhooks.json', state: 'unreadable', error: 'not valid JSON', rows: 0 },
@@ -33,12 +33,13 @@ const payload: AutomationsResponse = {
   ],
   rows: [
     row({ id: 'c1', name: 'Morning digest', open: '/schedule?job=c1' }),
-    row({ id: 'c2', name: 'Daily Goal Reminder', owner: 'check-in (daily)', open: '/members?member=scout', managed: true }),
+    row({ id: 'c2', kind: 'check-in', name: 'Daily Goal Reminder', owner: 'check-in (daily)', open: '/members?member=scout', managed: true }),
+    row({ id: 'c3', name: 'stale wake', managed: true }),
     row({ source: 'autonudge', id: 'l1', kind: 'loop', name: 'Keep going', owner: 'chat-1-1', open: '/chat?slot=chat-1-1' }),
     row({ source: 'autonudge', id: 'p1', kind: 'patrol', name: 'patrol01', owner: 'gateway', open: '/chat?slot=chat-3-3' }),
     row({ source: 'resource_subscription', id: 'r1', kind: 'resource subscription', name: 'file:///notes.md' }),
   ],
-  total: 5,
+  total: 6,
 }
 
 vi.mock('../api/client', () => ({ api: { automations: vi.fn() } }))
@@ -54,7 +55,7 @@ describe('AutomationsTab', () => {
 
   it('shows the total of every store and groups rows by trigger, Time open and the rest closed', async () => {
     renderWithProviders(<AutomationsTab />)
-    expect(await screen.findByTestId('automations-total')).toHaveTextContent('Total 5')
+    expect(await screen.findByTestId('automations-total')).toHaveTextContent('Total 6')
 
     expect(screen.getByTestId('automations-group-time-toggle')).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('automations-group-watches-toggle')).toHaveAttribute('aria-expanded', 'false')
@@ -70,7 +71,10 @@ describe('AutomationsTab', () => {
     // Time: a schedule opens its job; a check-in is marked managed and opens its Bot.
     const schedules = screen.getByTestId('automations-schedules')
     expect(within(schedules).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/schedule?job=c1')
-    expect(within(schedules).queryByText('Managed')).toBeNull()
+    // A managed maintenance job is a schedule, not a check-in: listed here, marked.
+    expect(within(schedules).getByText('stale wake')).toBeInTheDocument()
+    expect(within(schedules).getAllByText('Managed')).toHaveLength(1)
+    expect(within(screen.getByTestId('automations-check_ins')).queryByText('stale wake')).toBeNull()
     const checkIns = screen.getByTestId('automations-check_ins')
     expect(within(checkIns).getByText('Managed')).toBeInTheDocument()
     expect(within(checkIns).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/members?member=scout')

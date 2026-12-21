@@ -169,6 +169,13 @@ def _cron_state(job: Any) -> str:
     return f"on, last {status}" if status else "on"
 
 
+def _check_in_target(job: Any, bot_names: Mapping[str, str]) -> str:
+    """A check-in wakes its Bot's own thread (``goal_reminder.fire`` resolves the
+    Bot's DM binding at fire time), not the job's cron session."""
+    slug = str(job.managed_by).split(":", 1)[-1]
+    return f"Bot {bot_names.get(slug) or slug}"
+
+
 def _cron_open(
     job: Any, check_in: bool, stale_wake: bool, bot_names: Mapping[str, str]
 ) -> str | None:
@@ -205,10 +212,12 @@ def _cron_rows(now: float, bot_names: Mapping[str, str]) -> Callable[[bytes], li
                 AutomationRow(
                     source="cron",
                     id=_text(job.id),
-                    kind=_cron_kind(job),
+                    kind="check-in" if check_in else _cron_kind(job),
                     name=_text(job.name),
                     owner=_text(_cron_owner(job)),
-                    target=_text(_cron_target(job)),
+                    target=_text(
+                        _check_in_target(job, bot_names) if check_in else _cron_target(job)
+                    ),
                     next_fire=_stamp(compute_next_run_ts(job, now)),
                     last_fire=_stamp(job.last_run_ts),
                     state=_cron_state(job),
@@ -245,13 +254,18 @@ def _loop_state(row: dict) -> str:
     return "on"
 
 
-#: A saved watch, subscription or source the gateway is not running reads as this.
-_SERVICE_OFF = "off ({service} is off)"
+#: A saved watch or subscription whose service is not running in this gateway.
+_NOT_RUNNING = "not running ({service} is not running)"
 
 
-def _loop_rows(raw: bytes, service_on: bool = True) -> list[AutomationRow]:
-    """*service_on* is AutoNudge's own switch (``autonudge.enabled``): off, the
-    gateway starts no loop, so a saved one shows off with no next fire."""
+def _loop_rows(raw: bytes, service_running: bool = True) -> list[AutomationRow]:
+    """*service_running*: this gateway holds a live AutoNudge service. Without one
+    no saved loop fires, so each reads not running.
+
+    A next fire is shown only for a loop whose state is ``on``: a stopped loop, or
+    one held for an approval or a person, keeps its stored deadline but starts no
+    turn at it, so showing the deadline would promise a fire that will not come.
+    """
     from kiro_crew.autonudge_service.model import is_channel_key
 
     doc = json.loads(raw.decode("utf-8"))
@@ -265,7 +279,7 @@ def _loop_rows(raw: bytes, service_on: bool = True) -> list[AutomationRow]:
         slot = row.get("slot_key") if isinstance(row.get("slot_key"), str) else ""
         monitor = row.get("monitor")
         target = (monitor.get("target") if isinstance(monitor, dict) else None) or slot
-        active = row.get("active") is True and service_on
+        state = _loop_state(row) if service_running else _NOT_RUNNING.format(service="AutoNudge")
         rows.append(
             AutomationRow(
                 source="autonudge",
@@ -274,9 +288,9 @@ def _loop_rows(raw: bytes, service_on: bool = True) -> list[AutomationRow]:
                 name=_text(row.get("banner") or ""),
                 owner=_text("gateway" if row.get("default_patrol") is True else slot),
                 target=_text(target),
-                next_fire=_stamp(row.get("next_due_ts")) if active else None,
+                next_fire=_stamp(row.get("next_due_ts")) if state == "on" else None,
                 last_fire=_stamp(row.get("last_fire_ts")),
-                state=_loop_state(row) if service_on else _SERVICE_OFF.format(service="AutoNudge"),
+                state=state,
                 # A loop bound to a messaging session (`slack:<ts>`) has no dashboard
                 # slot of that key, so it gets no link, as `_chat_link` does.
                 open=(
@@ -429,10 +443,12 @@ def _chat_link(session_key: str) -> str | None:
     return f"/chat?sid={quote(session_key.removeprefix('dashboard:'), safe='')}"
 
 
-def _resource_rows(raw: bytes, service_on: bool = True) -> list[AutomationRow]:
+def _resource_rows(raw: bytes, service_running: bool = True) -> list[AutomationRow]:
     """Each held and each paused URI, in the state the subscription list itself
     shows (``resource_subscriptions._row``: a per-holder or per-URI pause, or the
-    daily wake limit). *service_on* is ``mcp_gateway.resource_subscriptions.enabled``."""
+    daily wake limit). *service_running*: this gateway holds a live subscription
+    service; the configured switch alone is not read, since a change to it takes
+    effect only when the gateway restarts."""
     from kiro_crew.dashboard.handlers.resource_subscriptions import rows_for
     from kiro_crew.mcp_gateway.resource_subscription_store import HolderRecord
 
@@ -443,8 +459,8 @@ def _resource_rows(raw: bytes, service_on: bool = True) -> list[AutomationRow]:
     records = [r for r in (HolderRecord.from_json(entry) for entry in holders) if r is not None]
     rows = []
     for sub in rows_for(records):
-        if not service_on:
-            state = _SERVICE_OFF.format(service="Resource subscriptions")
+        if not service_running:
+            state = _NOT_RUNNING.format(service="Resource subscriptions")
         elif sub["state"] == "paused":
             state = _text(f"paused ({sub['reason']})")
         else:
@@ -496,8 +512,8 @@ def collect(
     *,
     now: float | None = None,
     legacy_webhook_token: bool = False,
-    autonudge_on: bool = True,
-    subscriptions_on: bool = True,
+    autonudge_running: bool = True,
+    subscriptions_running: bool = True,
     bot_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Every store's rows and state; ``total`` is the sum of the stores' row counts.
@@ -505,8 +521,8 @@ def collect(
     *legacy_webhook_token* says ``hooks.webhook_token`` is set in config: intake
     accepts it whether or not the token store exists, so it is a webhook source
     row either way, unless the store is unreadable, which intake refuses too.
-    *autonudge_on* and *subscriptions_on* are the services' own switches: a saved
-    row of a service that is off is listed, as off. The caller reads config and the
+    *autonudge_running* and *subscriptions_running* say the gateway holds a live
+    service: a saved row of a service that is not running is listed, as not running. The caller reads config and the
     environment; this module reads only stores. *bot_names* maps each Bot's slug
     to its roster name, for a check-in's link.
     """
@@ -514,11 +530,11 @@ def collect(
     paths = store_paths(home, workspace)
     builders: dict[str, Callable[[bytes], list[AutomationRow]]] = {
         "cron": _cron_rows(stamp, bot_names or {}),
-        "autonudge": lambda raw: _loop_rows(raw, autonudge_on),
+        "autonudge": lambda raw: _loop_rows(raw, autonudge_running),
         "heartbeat": _heartbeat_rows,
         "webhook_source": lambda raw: _webhook_source_rows(raw, legacy_webhook_token),
         "register_hook": _register_hook_rows,
-        "resource_subscription": lambda raw: _resource_rows(raw, subscriptions_on),
+        "resource_subscription": lambda raw: _resource_rows(raw, subscriptions_running),
     }
     reports = [_report(source, paths[source], build) for source, build in builders.items()]
     hooks = next(r for r in reports if r.source == "webhook_source")

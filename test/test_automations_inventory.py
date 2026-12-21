@@ -143,6 +143,11 @@ def test_each_row_says_what_it_is_and_where_it_is_controlled(stores) -> None:
     assert crons[ids["reminder"]]["kind"] == "reminder"
     assert crons[ids["reminder"]]["owner"] == "app:demo"
     assert crons[ids["checkin"]]["owner"] == "check-in (daily)"
+    # A check-in wakes its Bot's own thread, not the job's cron session.
+    assert (crons[ids["checkin"]]["kind"], crons[ids["checkin"]]["target"]) == (
+        "check-in",
+        "Bot Scout Bot",
+    )
     assert crons[ids["paused"]]["state"] == "paused"
     assert crons[ids["paused"]]["next_fire"] is None
     # A check-in is managed (the Schedule page does not list it) and opens its Bot.
@@ -187,6 +192,20 @@ def test_a_loop_bound_to_a_messaging_session_has_no_chat_link(stores) -> None:
     nudge.write_text(json.dumps(doc), encoding="utf-8")
     (loop,) = _by_source(inv.collect(home, workspace))["autonudge"]
     assert loop["open"] is None
+
+
+@pytest.mark.parametrize(
+    "hold", [{"approval_stalled": True}, {"waiting_on_person": True}, {"active": False}]
+)
+def test_a_held_or_stopped_loop_shows_no_next_fire(stores, hold) -> None:
+    home, workspace, _ = stores
+    nudge = home / "autonudge.json"
+    doc = json.loads(nudge.read_text(encoding="utf-8"))
+    doc["loops"][0].update(hold)
+    nudge.write_text(json.dumps(doc), encoding="utf-8")
+    (loop,) = _by_source(inv.collect(home, workspace))["autonudge"]
+    # The stored deadline stays, but no turn starts at it.
+    assert loop["state"] != "on" and loop["next_fire"] is None
 
 
 def test_a_check_in_whose_bot_is_gone_has_no_open_link(stores) -> None:
@@ -284,14 +303,14 @@ def test_the_same_uri_in_two_chats_is_two_rows_with_distinct_ids(tmp_path) -> No
     assert sorted(str(r["open"]) for r in rows) == ["/chat?sid=chat-1", "None"]
 
 
-def test_a_service_that_is_off_lists_its_saved_rows_as_off(stores) -> None:
+def test_a_service_that_is_not_running_lists_its_saved_rows_as_not_running(stores) -> None:
     home, workspace, _ = stores
-    payload = inv.collect(home, workspace, autonudge_on=False, subscriptions_on=False)
+    payload = inv.collect(home, workspace, autonudge_running=False, subscriptions_running=False)
     rows = _by_source(payload)
     (loop,) = rows["autonudge"]
-    assert (loop["state"], loop["next_fire"]) == ("off (AutoNudge is off)", None)
+    assert (loop["state"], loop["next_fire"]) == ("not running (AutoNudge is not running)", None)
     assert {r["state"] for r in rows["resource_subscription"]} == {
-        "off (Resource subscriptions is off)"
+        "not running (Resource subscriptions is not running)"
     }
     # Still counted: the rows are saved, and the count is of saved rows.
     assert payload["total"] == sum(s["rows"] for s in payload["stores"])
