@@ -45,6 +45,8 @@ def _frame(token: str = TOKEN, **extra: Any) -> dict[str, Any]:
         "stub_session_token": f"stub-{token[:4]}",
         "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
         "servers": {"time": []},
+        # No organization sandbox rule is in force for the chat (``http_rule``).
+        "rule": "not_in_force",
         **extra,
     }
 

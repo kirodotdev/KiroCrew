@@ -43,7 +43,7 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from kiro_crew import kas_mcp_lazy
 from kiro_crew.mcp_gateway import per_chat_record
@@ -227,13 +227,23 @@ class PerChatCopy:
     def running(self) -> bool:
         return self.virtual is not None and not self.virtual.closed
 
-    async def _ensure(self, open_virtual: Optional[Callable[[], Any]] = None) -> Optional[str]:
+    async def _ensure(
+        self,
+        open_virtual: Optional[Callable[[], Any]] = None,
+        admit: Optional[Callable[[], Awaitable[Optional[str]]]] = None,
+    ) -> Optional[str]:
         """Start the copy when none runs. ``None`` when it runs, else why it does not.
 
         *open_virtual* is the connection maker of the session whose request starts
         it: that session's grant is live (a grant's end closes its sessions), so a
         copy that outlived its first grant restarts on a live one of its chat.
+        *admit* is that session's gate under the organization's sandbox rule
+        (``http_rule.held_back``): what it refuses starts nothing and reaches no copy.
         """
+        if admit is not None:
+            refusal = await admit()
+            if refusal is not None:
+                return refusal
         self._ensuring += 1
         self.last_activity = time.monotonic()
         try:
@@ -530,7 +540,7 @@ class PerChatCopy:
 
     async def forward(self, session: "PerChatSession", msg: dict[str, Any]) -> dict[str, Any]:
         """Send *session*'s request to the copy, starting it first; the answer in its own id."""
-        failure = await self._ensure(session.open_virtual)
+        failure = await self._ensure(session.open_virtual, session.admit)
         if failure is not None:
             return _error(msg.get("id"), failure)
         if self.closed:
@@ -759,6 +769,9 @@ class PerChatSession:
         #: The grant's caller (``http_front._per_chat_session``): this session's calls
         #: are audited as sent by it, though forwarded as the copy's caller.
         self.caller: Any = None
+        #: The grant's gate under the organization's sandbox rule, asked before the
+        #: copy starts for this session (:meth:`PerChatCopy._ensure`).
+        self.admit: Optional[Callable[[], Awaitable[Optional[str]]]] = None
         #: Refusals of the server requests queued at :meth:`close`, held until done.
         self._refusals: set[asyncio.Future[None]] = set()
         copy.sessions[self.session_id] = self
@@ -820,7 +833,7 @@ class PerChatSession:
         answered = await self.copy.answer_from_record(msg)
         if answered is not None:
             return answered
-        failure = await self.copy._ensure(self.open_virtual)
+        failure = await self.copy._ensure(self.open_virtual, self.admit)
         if failure is not None and self.copy._failures == 1:
             # A first start lost (a config save between its sandbox pass and pin):
             # the engine drops a server whose handshake fails, so wait for the
@@ -830,7 +843,7 @@ class PerChatSession:
                 await asyncio.sleep(left)  # a timer may fire up to the clock's grain early
             if self.closed:
                 return _error(msg.get("id"), "the chat's session ended")
-            failure = await self.copy._ensure(self.open_virtual)
+            failure = await self.copy._ensure(self.open_virtual, self.admit)
         if failure is not None:
             return _error(msg.get("id"), failure)
         answered = await self.copy.answer_from_record(msg)

@@ -47,6 +47,11 @@ Who may call
   requests past 75 s, is closed.
 * A POST body must be one JSON-RPC 2.0 message (``"jsonrpc": "2.0"``); anything else
   is ``400`` and reaches no backend.
+* A request to a server that is not Kiro Crew's waits for the session's verdict under
+  the organization's sandbox rule and is served only when no sandbox is required
+  (:mod:`kiro_crew.mcp_gateway.http_rule`); a per-chat copy starts under the same gate.
+  One to Kiro Crew's own servers never waits, and is refused only when the engine could
+  not read the rules.
 
 After a restart
 ---------------
@@ -71,6 +76,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -83,6 +89,7 @@ from collections.abc import Callable, Coroutine, Sequence
 from typing import Any, Optional
 
 from kiro_crew.mcp_caller import ORIGINS, CallerContext
+from kiro_crew.mcp_gateway import http_rule
 from kiro_crew.mcp_gateway.http_front_stream import _handle_get, _next_event  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -207,6 +214,10 @@ class _Grant:
         self.init_params: Optional[dict[str, Any]] = None
         #: Old session id -> its rebuild, until the rebuild's handshake is answered.
         self.rebuilding: dict[str, asyncio.Future[Any]] = {}
+        #: The session's verdict under the organization's sandbox rule, and its
+        #: arrival; every server that is not Kiro Crew's waits for it (``http_rule``).
+        self.rule = http_rule.PENDING
+        self.rule_known = asyncio.Event()
 
 
 _GRANTS: dict[str, _Grant] = {}
@@ -440,6 +451,7 @@ def apply_grant(
     held = _GRANTS.get(digest)
     if held is not None and held.pid == pid and held.stub_session_token == stub_token:
         # The same grant again (a re-grant this daemon already has): keep its sessions.
+        http_rule.take_from_frame(held, frame)
         return _granted(frame, served=sorted(held.registers), per_chat=sorted(held.per_chat))
     _drop(digest, "replaced by a new grant")
     grant = _Grant(
@@ -459,6 +471,7 @@ def apply_grant(
         return {"type": "http-refused", "reason": "full"}
     grant.per_chat = per_chat
     grant.rejoined = rejoin
+    http_rule.take_from_frame(grant, frame)
     if rejoin and isinstance(frame.get("init_params"), dict):
         # Its engine's own handshake, as this daemon's predecessor took it, whole.
         grant.init_params = frame["init_params"]
@@ -591,6 +604,7 @@ def _granted(
         "daemon_pid": _daemon_pid(),
         "served": served,
         "per_chat": list(per_chat),
+        "rule_gate": http_rule.FRONT_RULE_VERSION,
     }
 
 
@@ -1063,6 +1077,7 @@ def _per_chat_session(grant: _Grant, server: str, session_id: Optional[str] = No
         copy, lambda sid: grant.sessions.pop(sid, None), open_virtual, session_id
     )
     session.caller = grant.caller
+    session.admit = functools.partial(http_rule.held_back, grant, server)
     # One row per MCP session on a copy, as a stub's Register writes for its own.
     facade._audit_peer_allowed(grant.caller.session_key, f"{server} (per-chat copy)")
     return session
@@ -1218,6 +1233,9 @@ async def _handle_post(request: Any) -> Any:
         # Kiro Crew's servers speak the session protocol; KAS then initializes.
         error = {"code": -32601, "message": "server/discover is not supported"}
         return web.json_response({"jsonrpc": "2.0", "id": msg.get("id"), "error": error})
+    refusal = await http_rule.held_back(grant, server)
+    if refusal is not None:
+        return http_rule.refused(request, grant, msg, refusal)
     session = grant.sessions.get(session_id) if session_id else None
     if session_id and (session is None or session_id in grant.rebuilding):
         session = await _rejoin(request, grant, server, session_id)

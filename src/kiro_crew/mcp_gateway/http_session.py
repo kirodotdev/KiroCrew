@@ -33,8 +33,9 @@ from kiro_crew.call_origin import ORIGIN_ENV
 from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON
-from kiro_crew.mcp_gateway import http_listener, transport
+from kiro_crew.mcp_gateway import http_listener, http_rule, transport
 from kiro_crew.mcp_gateway.claim import build_claim_frame
+from kiro_crew.mcp_gateway.http_rule import FRONT_RULE_VERSION
 from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
 
 logger = logging.getLogger(__name__)
@@ -224,7 +225,10 @@ async def _grant(
 
     ``served`` is ``None`` from a daemon whose answer names no list; it served the
     control plane only. ``per_chat`` names the served servers that run one copy per
-    chat (``http_per_chat``); empty from a daemon that names none.
+    chat (``http_per_chat``); empty from a daemon that names none. A daemon whose
+    answer does not name the organization rule's gate (``http_rule``) serves the
+    control plane only: no server that is not Kiro Crew's reaches a front that would
+    serve it whatever the rule says.
     """
     answer = await _ask(socket_path, frame)
     if isinstance(answer, dict) and answer.get("type") == "http-granted":
@@ -232,6 +236,11 @@ async def _grant(
         daemon_pid = answer.get("daemon_pid")
         served = answer.get("served")
         per_chat = answer.get("per_chat")
+        if answer.get("rule_gate") != FRONT_RULE_VERSION:
+            served = (
+                [n for n in served if n in _CONTROL_PLANE] if isinstance(served, list) else None
+            )
+            per_chat = []
         if isinstance(port, int) and 0 < port < 65536:
             return (
                 port,
@@ -356,6 +365,9 @@ def note_http_session(runtime: Any, session_id: str, stub_session_token: str) ->
         return
     tokens = runtime.__dict__.setdefault(_SESSION_STUB_TOKENS, {})
     tokens[session_id] = stub_session_token
+    # The session's verdict under the organization's sandbox rule, from the frames
+    # its start received, goes to gatewayd with the grant's stub token.
+    http_rule.bind(runtime, session_id, stub_session_token)
 
 
 def revoke_http_session(runtime: Any, session_id: str) -> None:
@@ -367,6 +379,7 @@ def revoke_http_session(runtime: Any, session_id: str) -> None:
     tokens = getattr(runtime, "__dict__", {}).get(_SESSION_STUB_TOKENS)
     stub = tokens.pop(session_id, "") if isinstance(tokens, dict) else ""
     _GRANTED.pop(stub, None)
+    http_rule.forget(runtime, session_id)
     _send_revoke(runtime, stub)
 
 
