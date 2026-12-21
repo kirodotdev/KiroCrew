@@ -348,6 +348,8 @@ async def test_kiro_chromium_is_launched_with_a_mock_keystore(
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", fake_launch)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", fake_launch, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", fake_launch)
     monkeypatch.setattr(supervisor.platform_compat, "effective_uid", lambda: 501)
     sup = HarnessSupervisor(tmp_path, base_env={})
@@ -424,6 +426,8 @@ async def test_kiro_chromium_launch_clears_the_tabs_it_would_reopen(
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", fake_launch)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", fake_launch, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", fake_launch)
     monkeypatch.setattr(supervisor.platform_compat, "effective_uid", lambda: 501)
     state = install.InstallState(
