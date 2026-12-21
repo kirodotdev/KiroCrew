@@ -1650,7 +1650,8 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "name": "crew_list",
         "description": "Preview. List the remote crews registered on this hub: id, name, connection "
         "state, version match, a headroom snapshot (free memory and disk, load, "
-        "open hub workers), its tags, the crew's agent and model names, and the "
+        "open hub workers), its tags, the crew's agent and model names, its default "
+        "model, and the "
         "names of its user's own skills and MCP servers. "
         "Read-only. Before your first crew or work_item call, read "
         "references/remote-dispatch.md in the goal-conductor skill's directory "
