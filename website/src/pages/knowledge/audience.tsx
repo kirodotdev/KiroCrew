@@ -80,9 +80,6 @@ export function addAudienceBot(audience: string): string | undefined {
   return audience && audience !== GLOBAL_VIEW ? audience : undefined
 }
 
-/** The Bot list's option rows: labels wrap anywhere, and the text may shrink to the row. */
-export const AUDIENCE_LIST_WRAP = '[&_[role=option]]:[overflow-wrap:anywhere] [&_[role=option]>span]:min-w-0'
-
 export function AudiencePicker({ value, onChange, bots }: {
   value: string
   onChange: (value: string) => void
@@ -101,8 +98,9 @@ export function AudiencePicker({ value, onChange, bots }: {
       ]}
       // A bot name can be long and unbroken; on a phone the list is as narrow as
       // the trigger, so each label wraps, inside a word too, rather than being
-      // cut off where two names may differ only at the end.
-      contentClassName={AUDIENCE_LIST_WRAP}
+      // cut off where two names may differ only at the end. The text may shrink
+      // to the row.
+      contentClassName="[&_[role=option]]:[overflow-wrap:anywhere] [&_[role=option]>span]:min-w-0"
       value={value}
       onChange={onChange}
       aria-label={i18nT('pages.knowledge.audience.show_documents_for')}

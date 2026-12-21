@@ -131,8 +131,13 @@ def join_bot_sources(bundle: dict) -> dict:
     if BOT_ENTITIES_KEY in bundle:
         held, entities = out.pop(BOT_ENTITIES_KEY), bundle.get("entities", [])
         if isinstance(held, list) and isinstance(entities, list):
-            ids = {e.get("id") for e in held if isinstance(e, dict)}
-            bare = [e for e in entities if not (isinstance(e, dict) and e.get("id") in ids)]
+            # String ids only: any other id is left for the bundle checks to refuse.
+            ids = {e["id"] for e in held if isinstance(e, dict) and isinstance(e.get("id"), str)}
+            bare = [
+                e
+                for e in entities
+                if not (isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"] in ids)
+            ]
             out["entities"] = [*bare, *held]
         else:
             out["entities"] = held if isinstance(entities, list) else entities

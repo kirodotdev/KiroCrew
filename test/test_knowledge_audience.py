@@ -935,3 +935,23 @@ def test_a_source_held_here_for_other_readers_is_refused_in_the_not_found_words(
             {"sources": [{"id": "s2", "uri": a_uri, "name": "x", "source_type": "local_folder"}]}
         )
     assert str(refused.value) == NOT_IN_BUNDLE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bundle",
+    [
+        {"bot_entities": [{"id": []}], "entities": []},
+        {"bot_entities": [{"id": "e1"}], "entities": [{"id": {}}]},
+    ],
+    ids=["held id a list", "bare id a dict"],
+)
+async def test_an_entity_id_that_is_no_string_is_refused_as_a_malformed_bundle(library, bundle):
+    """Reading the held entities back never raises: the bundle checks refuse the row."""
+    from aiohttp.test_utils import TestClient, TestServer
+
+    store, _, _ = library
+    async with TestClient(TestServer(_page_app(store, {"app": "", "user": "owner"}))) as client:
+        resp = await client.post("/api/knowledge/import", json=bundle)
+        assert resp.status == 400
+        assert (await resp.json())["code"] == "malformed_knowledge_bundle"
