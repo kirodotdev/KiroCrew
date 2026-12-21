@@ -827,7 +827,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     {"error": "user message not found for ts", "code": "user_message_not_found"},
                     status=400,
                 )
-        elif isinstance(index, int) and 0 <= index < len(msgs):
+        elif isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(msgs):
             if msgs[index].get("role") != "user":
                 return web.json_response(
                     {"error": "index is not a user message", "code": "index_not_user_message"},
