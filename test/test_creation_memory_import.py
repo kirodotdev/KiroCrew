@@ -7,20 +7,22 @@ from types import SimpleNamespace
 
 import pytest
 from member_memory_helpers import env  # noqa: F401 -- fixture dependency
+from test_memory_cloud_sync_restore_live import registered_destination  # noqa: F401 -- fixture
 from test_memory_cloud_sync_restore_live import (
     OWNER,
     ROWS,
     SOURCE,
     Remote,
     _jsonl,
-    registered_destination,  # noqa: F401 -- fixture
 )
 
-from kiro_crew.cloud import launch_engine, launch_memory_import as transport
+from kiro_crew.cloud import launch_engine
+from kiro_crew.cloud import launch_memory_import as transport
 from kiro_crew.memory_cloud_sync import (
     cloud,
     instance,
     launch_import,
+    launch_sources,
     restore_live,
     service,
 )
@@ -150,7 +152,7 @@ case "$TEST_OUTCOME" in active) echo "$TEST_RECEIPT";; pending) echo staged;; cr
         res = subprocess.run(
             ["/bin/bash", "-c", script],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             env=dict(
                 PATH=f"{tmp_path}:/usr/bin:/bin",
                 TEST_HOME=str(tmp_path),
@@ -201,7 +203,7 @@ def test_create_route_through_provisioner_to_readable_destination(
     )
     monkeypatch.setattr(engine, "begin_signin", lambda **_: FakeHandle())
     monkeypatch.setattr(engine, "register", lambda **_: None)
-    monkeypatch.setattr(restore_live, "launch_source_owner", AsyncMock(return_value=OWNER))
+    monkeypatch.setattr(launch_sources, "launch_source_owner", AsyncMock(return_value=OWNER))
     backup = (
         service._dir().parent
         / "memory_stores"

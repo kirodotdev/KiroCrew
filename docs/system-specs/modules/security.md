@@ -8308,15 +8308,7 @@ security policy's `capabilities.memory_cloud_sync` (read before any request is s
 Crew that turned it off or was forbidden sends nothing), and the Kiro service's own memory
 sync switch for the account and its organization.
 The home pins the server-derived tenant/owner proof. Account changes do not rebind it. A
-Files snapshot is installed by the owner alone, in one of two ways: the owner terminal
-installs it into a new, absent home, and the owner-only local restore route stages a complete generation for an empty home. Only the
-next exclusive gateway boot activates it
-(`GET /api/memory/cloud-restore/instances`, `POST /api/memory/cloud-restore`). Both routes
-admit the machine owner's own dashboard session and nothing else
-(`handlers/memory_cloud_restore.owner_browser_refusal`): the internal transport (kiro-cli,
-an MCP server, a subagent, a cron), an app token, a relayed pane, a Shared Crew teammate and
-every other session are refused before anything is read; neither path is an internal API
-path, and the pane relay never forwards them. No dashboard or agent RPC accepts import
+Files snapshot can be imported in the owner terminal into a new home, or while creating a new EC2 Crew in the wizard. The source catalog and the launch selection both require the machine owner's browser session (`handlers/launch_sources.owner_browser_refusal`). Internal callers, app tokens, relayed panes and teammates cannot select a source. No dashboard or agent RPC accepts import
 bytes, destination paths, or credentials
 ([memory-skills-hooks](memory-skills-hooks.md#memory-cloud-sync-memory_cloud_sync)). Planning,
 running, resuming or rolling back a move, and an import, are the owner's alone. A Shared Crew refuses external providers. Provider calls are

@@ -84,12 +84,11 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/memory/backup", handlers.api_memory_backup)
     app.router.add_post("/api/memory/restore", handlers.api_memory_restore)
     app.router.add_post("/api/memory/restore/cancel", handlers.api_memory_restore_cancel)
-    # The first-run load from another Crew instance (handlers/memory_cloud_restore.py):
+    # The new-Crew wizard’s account source list (handlers/launch_sources.py):
     # the machine owner's own browser session only.
     app.router.add_get(
         "/api/memory/cloud-restore/instances", handlers.api_memory_cloud_restore_instances
     )
-    app.router.add_post("/api/memory/cloud-restore", handlers.api_memory_cloud_restore)
     app.router.add_get("/api/memory/recall", handlers.api_memory_recall)
     app.router.add_post("/api/memory/seed", handlers.api_memory_seed)
     app.router.add_get("/api/memory/copy-jobs", handlers.api_memory_copy_jobs)

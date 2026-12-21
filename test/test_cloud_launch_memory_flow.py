@@ -7,7 +7,7 @@ from test_cloud_handlers import FakeEngine, FakeHandle, _body, _req, _state
 
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.dashboard import handlers_cloud as hc
-from kiro_crew.memory_cloud_sync import restore_live
+from kiro_crew.memory_cloud_sync import launch_sources
 
 SOURCE = "1" * 32
 OWNER = "2" * 64
@@ -35,7 +35,7 @@ async def test_creation_request(tmp_path, monkeypatch, mode):
     async def authorize(source):
         events.append(("authorize", source))
         if mode == "foreign":
-            raise restore_live.LoadRefused(restore_live.INVALID_INSTANCE)
+            raise launch_sources.LoadRefused(launch_sources.INVALID_INSTANCE)
         return OWNER
 
     class Engine(FakeEngine):
@@ -54,7 +54,7 @@ async def test_creation_request(tmp_path, monkeypatch, mode):
             if mode == "activation":
                 raise RuntimeError("sensitive diagnostics")
 
-    monkeypatch.setattr(restore_live, "launch_source_owner", authorize)
+    monkeypatch.setattr(launch_sources, "launch_source_owner", authorize)
     state = _state(tmp_path)
     state.cloud_launch_engine = FakeEngine() if mode == "unsupported" else Engine()
     body = {"size_key": "balanced", "region": "us-east-1", "profile": "synthetic"}

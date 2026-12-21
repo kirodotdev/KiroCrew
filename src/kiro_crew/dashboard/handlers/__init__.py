@@ -236,6 +236,9 @@ from kiro_crew.dashboard.handlers.kiro_prerequisite import (  # noqa: E402, F401
     api_kiro_prerequisite_status,
     api_kiro_prerequisite_update_cli,
 )
+from kiro_crew.dashboard.handlers.launch_sources import (  # noqa: E402, F401
+    api_memory_cloud_restore_instances,
+)
 from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402, F401
     _bg_mcp_probe,
     _sync_mcp_to_agent,
@@ -321,10 +324,6 @@ from kiro_crew.dashboard.handlers.memory_admin import (  # noqa: E402, F401
     api_memory_retired,
     api_memory_retired_restore,
     api_memory_stores,
-)
-from kiro_crew.dashboard.handlers.memory_cloud_restore import (  # noqa: E402, F401
-    api_memory_cloud_restore,
-    api_memory_cloud_restore_instances,
 )
 from kiro_crew.dashboard.handlers.memory_copy_jobs import (  # noqa: E402, F401
     api_memory_copy_job_start,

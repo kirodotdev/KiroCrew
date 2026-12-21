@@ -228,13 +228,6 @@ def _start_memory_after_ready(self: GatewayOrchestrator) -> None:
         self._auto_migrate_task = asyncio.create_task(self._auto_migrate_memory())
         self._background_tasks.add(self._auto_migrate_task)
         self._auto_migrate_task.add_done_callback(self._background_tasks.discard)
-    dashboard_state = getattr(self, "dashboard_state", None)
-    if dashboard_state is not None:
-        # The dashboard's one-time memory load (handlers/memory_cloud_restore.py) stays
-        # out of the boot migration's way, as a sync round does.
-        dashboard_state._memory_boot_migrating = lambda: (
-            self._auto_migrate_task is not None and not self._auto_migrate_task.done()
-        )
     if self._memory_repair_task is None:
         self._memory_repair_task = asyncio.create_task(self._repair_member_memory())
         self._background_tasks.add(self._memory_repair_task)

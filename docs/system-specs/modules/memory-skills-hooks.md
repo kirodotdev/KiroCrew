@@ -8405,7 +8405,7 @@ listing or download.
 | Entry point | When refused |
 |---|---|
 | a sync round (`service._run_round`) | `status.json` records `stopped: <code>`; the wait ends at the first visit after the control allows it again |
-| the gateway list and load (`restore_live.availability`) | the list is empty with the code as its reason; the load answers 409 (`sync_off`) or 403 (`sync_forbidden`) |
+| launch source discovery and authorization (`launch_sources`) | the list is empty; a submitted selection is refused before provisioning |
 | the gateway start that would publish a staged load (`restore_live._activate`) | the stage is discarded; loading takes a fresh selection |
 | `kirocrew setup --restore-memory` | exits with the reason before it lists anything |
 
@@ -8500,7 +8500,7 @@ never text. The directory is READONLY in every sandbox mode, pre-created empty a
 withheld from a foreign harness: a row decides which local item a listed removal
 deletes and which cloud record a missing local item deletes. A state file that is
 there and cannot be read fails the round. `restore.json` there records the one-time load
-into this home, if any ([below](#gateway-import-stage-now-activate-on-restart)).
+into this home, if any ([below](#creation-time-import)).
 
 **One pass** (`engine.sync_instance`):
 
@@ -8539,8 +8539,7 @@ since ends that wait). A round opens each crewmate's private store it sends
 (`ContextBuilder.ensure_store`). Nothing runs in a Shared Crew (the stores hold several
 people's memory and the sign-in is one person's), for a store a provider replaces
 (`builtin_background_allowed`), while the boot migration runs, while this Crew's own
-controls refuse it (above), or while Crew's vault holds no Kiro sign-in. A round and the dashboard's one-time load hold one lock
-(`service.store_lock`), so neither reads stores the other is writing. `status.json` in the
+controls refuse it (above), or while Crew's vault holds no Kiro sign-in. Creation import stops the gateway before changing the destination stores. `status.json` in the
 state directory records the round: the
 instance, the pass's counts or its error kind, `stopped`, and `next_round_at`.
 
@@ -8645,7 +8644,7 @@ prove that all source validity, recall facets and revision history were exported
 fields cannot be recovered. Explicit metadata the loader cannot reproduce is refused. Edited
 or sanitized credential-like text stays as exported; it is not reconstructed from the source.
 
-### Creation-time import and gateway restore
+### Creation-time import
 
 In **My Crews → Add Crew → Set up a new Crew**, a new EC2 Crew with personal Kiro sign-in
 can start with the latest memory snapshot from a Crew on the same account. The wizard lists
@@ -8663,105 +8662,9 @@ receipt matches the source, destination and account and the service is running. 
 sign-in, reused instance, or interrupted import cannot silently become a successful import.
 The worker does not persist the account binding or replay the import on a later sign-in.
 
-Separately, the gateway's local staging API accepts an instance ID at
-`POST /api/memory/cloud-restore`, never a file, path, token or service URL. Both that route and the discovery
-GET require the host owner's own browser session. Apps, agents, relayed panes and teammates cannot
-call them. An unconfirmed sign-in or destination registration cannot stage a generation.
+The catalog and launch selection both require the machine owner's own browser session. No dashboard route stages a selection in an existing home. The EC2 worker stages the snapshot in private storage and activates the staged stores before it returns its receipt. Vault, installed engine and admission state remain in the provisioned home.
 
-**Before restart.** `restore_live` uses the terminal restore's pinned Files/BFF credential,
-snapshot parser, revision-set comparison and native store writers. `restore_layout` builds the
-complete Global database and document index, markdown tree, private stores and endorsed base config
-in masked scratch. It retains existing member store names, adds minimal declarations for new
-members, and refuses unsupported or nonempty destinations rather than hiding independent data.
-The local overlay, vault, sync checkpoint, instance ID, service definition and gateway lock stay
-in their original home. No live database receives imported rows.
-
-After checking both registrations' server-supplied owner bindings and the unchanged source view,
-confirmation flushes the closed generation, publishes it exclusively at `memory-generation/pending`,
-and syncs the parent. The receipt inside that directory binds the destination ID, control directory
-inode, sign-in, source ID/version/revisions, destination fingerprint and staged contents. The POST
-returns `restart_required`, `instanceId` (source), and `importedRecords`. The existing readers still
-see the original stores, and sync sends nothing while pending. Reloading the page recovers this
-state. Restart **the same Crew home** with `kirocrew restart --when-idle`.
-
-**Where the work runs.** Staging touches no file on the gateway's event loop. The pinned
-generation parent, the scratch tree, the raw download, the build, the flush, the digest, the
-receipt, the rename and the removal of an unpublished tree each run in a worker thread, one step
-at a time (`restore_live._Staging`). The download hands each chunk to that worker and waits for it
-before it reads the next (`restore_remote.download` takes a sink, never a file), so a slow disk
-slows the download; at most 64 MiB reach the disk. A load that fails or is cancelled removes its
-scratch tree in a worker, after any step still in its thread has returned, and leaves nothing
-under `memory-generation/pending`. Everything the load needs from the Kiro service is asked before
-`pending` exists: the source's owner binding, that the source holds exactly the staged revisions
-at the staged version, and that this home's registration belongs to the same owner. The source
-check is the last step before publication.
-
-**Activation.** Before opening stores or serving HTTP, the successor must own both the gateway lock
-and its home-directory anchor. Activation asks the Kiro service nothing and waits for nobody. It
-compares the receipt with this machine: the receipt's age, the vault's sign-in generation and a
-usable stored token, the gateway lock and the control directory, the local instance record's id
-and owner, the destination fingerprint under the writer fences, and the staged tree's digest.
-That pass reads at most 4,096 names and 1 GiB (`restore_record.MAX_STAGE_ENTRIES`,
-`MAX_STAGE_BYTES`), the limits staging publishes within. The vault's sign-out lock is taken only
-if it is free (`TokenStore.try_with_signout_lock`): a terminal restore keeps that lock for its
-whole download, so a start that finds it held leaves the stage for the next start
-(`in_progress`). A start with nothing staged pays one `lexists`.
-
-**The copy is the source at confirmation.** A record edited or deleted in the source after
-confirmation and before the restart is loaded as it was at confirmation; a start does not ask
-again. The window is bounded: a stage whose `confirmed_at` is more than 24 hours from the
-starting gateway's clock, in either direction, or that carries no such time, is discarded
-(`stage_expired`, `restore_live.STAGE_MAX_AGE_SECS`) and a fresh selection is required. The first
-sync round after activation reads both registrations before it sends anything and never recreates
-the destination's.
-
-Under the sign-out, namespace, configuration, document,
-store-lifetime and SQLite writer fences, activation rechecks the local destination and stage. One exclusive
-`pending` → `active` directory rename selects the config, all stores, documents and receipt; the
-parent is fsynced. A process death just before that rename leaves the original view with the pending
-upload gate; immediately after, the complete new view and source binding are already effective.
-There is no per-store commit, compensating rollback or completion callback to recover. A normal
-CLI read does not activate anything. Later uploads still verify the registered destination and
-source and may not recreate the registration as if this were a new home.
-
-A refused activation leaves the original data intact. Another sign-in, a
-changed destination or an expired stage requires fresh selection and confirmation. A busy
-destination, a held vault lock or an unreadable file retains the pending stage for a later restart. An old, incomplete live-import receipt still blocks upload and
-must not be resumed with this implementation.
-
-**Supported boundary.** First-run personal homes on local POSIX storage, with a native Crew sandbox
-and cooperating writer versions. The private parent never moves.
-
-**The sandbox is checked when a load starts, and nowhere else.**
-`sandbox_memory_generation.require_generation_publication_platform` reads the host as it is at
-that moment (Linux namespace or macOS Seatbelt, not delegated, mask applied) and writes nothing.
-On any other host the load is refused before anything is staged, so a refusal costs the owner
-nothing. No record of an earlier launch is kept, and a later launch is never judged by one:
-
-- A home that never loads memory is not written to. A launch without the mask creates no
-  `memory-generation/`. A sandboxed launch still makes the empty directory first, as it does for
-  `memory_stores` and `transfer-staging`, because a mask can only cover a name that exists when
-  the sandbox starts.
-- A home that loaded memory keeps launching agents after the owner turns the sandbox off, moves
-  the home to a host with no backend, or lets a harness use its own sandbox. The threat the mask
-  answers is a confined agent reading or seeding the private generation. An agent that runs
-  without the mask is not confined: it can already read and write every file in the home, the
-  original layout's memory included. Refusing its launch would stop a working Crew and protect
-  nothing, so the launch is allowed and the generation is as exposed to it as the rest of the home.
-- With the sandbox on, the mask hides the generation from every sandboxed launch, and
-  `refuse_generation_grants` refuses an explicit window onto it.
-
-Before upgrading a machine, stop older clients and unconfined agents with access to the home,
-including agents from other homes under that OS user. A per-home lock cannot revoke another
-process's existing filesystem authority. A copied or hand-constructed runtime layout is not a
-supported cutover. The terminal command remains a separate recovery path.
-
-Coverage: `test_memory_cloud_sync_restore_activation.py` kills a publisher at the rename and opens
-each store on restart; `test_memory_restore_writer_admission.py` exercises a queued legacy writer.
-`test_memory_cloud_restore_routes.py` covers owner-only admission. `RemoteCrewPanelMemorySource.test.tsx`
-covers the optional source on the launch request and verifies that setup never restores into the parent.
-`test_memory_cloud_sync_control.py` covers the two controls and the setting's two write
-paths; each entry point's refusal is tested beside the entry point.
+Coverage: `test_launch_source_routes.py` covers the catalog's owner gate. `test_creation_memory_import.py` runs the launch worker with a synthetic destination and checks the two stores through their normal readers.
 
 **Offline acceptance (repository root; no login, socket or cloud service).**
 
