@@ -11087,6 +11087,7 @@
         "seed_from_conductor": "মূল চ্যাট থেকে",
         "seed_from_worker": "একজন দলের সদস্যের কাছ থেকে",
         "seed_from_session": "অন্য চ্যাট থেকে",
+        "seed_from_bot": "Bot {{name}} থেকে",
         "speaker_heading": "তুমি"
       },
       "workflowCompletionCard": {

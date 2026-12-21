@@ -10838,6 +10838,7 @@
         "seed_from_conductor": "메인 채팅에서",
         "seed_from_worker": "크루원에게서",
         "seed_from_session": "다른 채팅이 보냄",
+        "seed_from_bot": "Bot {{name}}이(가) 보냄",
         "speaker_heading": "나"
       },
       "workflowCompletionCard": {

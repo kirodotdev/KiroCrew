@@ -1308,9 +1308,10 @@ def test_a_drained_peer_send_carries_meta_relay_on_its_queue_pop(tmp_path):
     assert pops[-1]["content"].startswith(envelope)
 
 
-def _merged_drain_row(tmp_path, monkeypatch, sends):
-    """Queue *sends* ``(caller, via)`` on a busy ``chat-2``, drain them merged,
-    and return the one user row the drain writes."""
+def _merged_drain_row(tmp_path, monkeypatch, sends, *, merged=True):
+    """Queue *sends* ``(caller, via)`` on a busy ``chat-2``, drain once with
+    merging on, and return the one user row the drain writes (merged unless
+    *merged* is false)."""
     from test_queue_drain_preserve_attachments import _drain_once
 
     state = _make_state(tmp_path)
@@ -1342,7 +1343,7 @@ def _merged_drain_row(tmp_path, monkeypatch, sends):
         for m in target.messages
         if m.get("role") == "user" and "merged part" in m.get("content", "")
     ]
-    assert rows and "queued messages merged" in rows[-1]["content"]
+    assert rows and ("queued messages merged" in rows[-1]["content"]) is merged
     return rows[-1]
 
 
@@ -1373,13 +1374,19 @@ def test_a_merged_drain_of_one_sender_keeps_its_sender_across_delivery_verbs(tmp
     assert kept == "[2 queued messages merged]\n\nmerged part 0\n\nmerged part 1"
 
 
-def test_a_merged_drain_of_two_senders_drops_the_sender(tmp_path, monkeypatch):
-    """Two sessions' queued sends merge into one row of both their words: no one
-    sender is true of it, so the row carries no ``relay``."""
+def test_two_senders_queued_sends_drain_as_separate_rows_each_keeping_its_sender(
+    tmp_path, monkeypatch
+):
+    """Two sessions' queued sends never merge: the first drains alone and keeps
+    its ``relay``, so each row wears its own sender's card."""
     row = _merged_drain_row(
-        tmp_path, monkeypatch, [("chat-1", "session_send"), ("chat-3", "session_send")]
+        tmp_path,
+        monkeypatch,
+        [("chat-1", "session_send"), ("chat-3", "session_send")],
+        merged=False,
     )
-    assert "relay" not in (row.get("meta") or {})
+    assert row["content"].endswith("merged part 0")
+    assert (row.get("meta") or {}).get("relay", {}).get("senderKey") == "chat-1"
 
 
 def test_a_queue_pop_carries_no_relay_for_an_entry_without_a_sender(tmp_path):

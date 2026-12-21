@@ -1225,7 +1225,11 @@ def build_config(
                         raw_approval_mode,
                         ", ".join(_sections.MEMBER_APPROVAL_MODES),
                     )
-                from kiro_crew.config.sections_agent_fields import clean_self_apply
+                from kiro_crew.config.sections_agent_fields import (
+                    DM_FROM_MAX_ENTRIES,
+                    clean_dm_from,
+                    clean_self_apply,
+                )
 
                 self_apply, self_apply_dropped = clean_self_apply(crew.get("self_apply"))
                 if doc.disk_read and self_apply_dropped:
@@ -1235,6 +1239,15 @@ def build_config(
                         "key_results can be applied without a card",
                         name,
                         ", ".join(self_apply_dropped),
+                    )
+                dm_from, dm_from_dropped = clean_dm_from(crew.get("dm_from"))
+                if doc.disk_read and dm_from_dropped:
+                    logger.warning(
+                        "config: agents[%r].dm_from: %s left out; each entry is a Bot's "
+                        "name or id, at most %d",
+                        name,
+                        ", ".join(dm_from_dropped),
+                        DM_FROM_MAX_ENTRIES,
                     )
                 agents[name] = KiroCrewAgentConfig(
                     member_id=crew.get("member_id"),
@@ -1265,6 +1278,7 @@ def build_config(
                     acp_backend=crew.read("acp_backend", _safe_str).strip(),
                     approval_mode=approval_mode,
                     self_apply=self_apply,
+                    dm_from=dm_from,
                     display_name=(
                         raw_display_name
                         if isinstance(raw_display_name, str)

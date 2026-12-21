@@ -25,6 +25,7 @@ from kiro_crew.dashboard.relay_archive import (
     is_relay_archive,
 )
 from kiro_crew.dashboard.session_control_parts.app_reach import prewarm_app_reach
+from kiro_crew.dashboard.session_control_parts.bot_dm import bot_dm_pair, read_bot_dm_config
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     SessionControlError,
     _audit,
@@ -263,7 +264,9 @@ async def send_to_target(
     because :func:`broadcast_to_targets` delivers through this function, and a
     worker told something every sibling was also told must be able to see that:
     the same sentence means one thing addressed to one session and another
-    addressed to eight. It never affects authorization or delivery.
+    addressed to eight. It never affects delivery, and it affects authorization in
+    one way: only a direct ``session_send`` may reach another Bot's chat by that
+    Bot's ``dm_from`` (``bot_dm``), never a broadcast's per-target send.
 
     The delivery path is the same queue-vs-run decision the dashboard composer
     uses (``enqueue_or_run_prompt``): an idle target starts a turn immediately,
@@ -337,6 +340,12 @@ async def send_to_target(
         logger.warning("session-control SEL prewarm failed", exc_info=True)
     await prewarm_app_reach(state)
     await prewarm_enabled_check()
+    # Only a direct ``session_send`` may reach another Bot's chat by its ``dm_from``;
+    # its config is read here, off the loop, as the LAST suspension before the gate:
+    # an edit landing during an earlier await is then the config the gate judges, and
+    # the read warms the same `KiroCrewConfig.load` cache the enabled check reads.
+    bot_dm = via == "session_send"
+    bot_dm_config = await read_bot_dm_config() if bot_dm else None
 
     body = message.strip()
     if not body:
@@ -353,6 +362,7 @@ async def send_to_target(
         caller_session_key=caller_session_key,
         target=target,
         operation="send",
+        bot_dm_config=bot_dm_config,
         precomputed_ownership_fenced=caller_fenced,
     )
 
@@ -444,6 +454,9 @@ async def send_to_target(
         if caller_key
         else uuid.uuid4().hex[:16]
     )
+    # A message from one Bot's chat to another's (``bot_dm``). Every allowed reply
+    # below, a same-steer re-send included, carries the Bot-to-Bot receipt shape.
+    bot_to_bot = bot_dm and bot_dm_pair(state.get_slot(caller_key), slot) is not None
 
     def _same_steer() -> dict[str, Any]:
         # Nothing is delivered this time, but the send was authorized: record it like
@@ -461,8 +474,11 @@ async def send_to_target(
                 "pending_steer": reply["pending_steer"],
                 "same_steer": True,
                 "chars": len(body),
+                **({"steer_id": steer_id} if bot_to_bot else {}),
             },
         )
+        if bot_to_bot:
+            reply["bot_dm"] = True
         return reply
 
     # The prompts both steer verbs build for this caller and body differ only in the
@@ -591,11 +607,13 @@ async def send_to_target(
         ) -> bool:
             await prewarm_app_reach(state)
             await prewarm_enabled_check()
+            regate_config = await read_bot_dm_config() if bot_dm else None
             regated = authorize_target(
                 state,
                 caller_session_key=caller_session_key,
                 target=target,
                 operation="send",
+                bot_dm_config=regate_config,
                 precomputed_ownership_fenced=bool(caller_fenced)
                 or _caller_is_ownership_fenced(state, caller_key),
             )
@@ -653,12 +671,14 @@ async def send_to_target(
                 return deferred_steer.QUEUED if queued else deferred_steer.DROPPED
             await prewarm_app_reach(state)
             await prewarm_enabled_check()
+            regate_config = await read_bot_dm_config() if bot_dm else None
             try:
                 regated = authorize_target(
                     state,
                     caller_session_key=caller_session_key,
                     target=target,
                     operation="send",
+                    bot_dm_config=regate_config,
                     precomputed_ownership_fenced=bool(caller_fenced)
                     or _caller_is_ownership_fenced(state, caller_key),
                 )
@@ -889,16 +909,20 @@ async def send_to_target(
             # stalling every other session while a file is read and validated. Warming
             # again here is what `prewarm_enabled_check`'s own docstring prescribes for
             # a gate that sits after an await.
-            async def _prewarm_regate() -> None:
+            # The Bot DM config is read last and handed back, so that read is the
+            # last suspension before the gate and the gate judges the newest config.
+            async def _prewarm_regate() -> Any:
                 await prewarm_app_reach(state)
                 await prewarm_enabled_check()
+                return await read_bot_dm_config() if bot_dm else None
 
-            await _await_authorized_delivery(_prewarm_regate())
+            regate_config = await _await_authorized_delivery(_prewarm_regate())
             regated = authorize_target(
                 state,
                 caller_session_key=caller_session_key,
                 target=target,
                 operation="send",
+                bot_dm_config=regate_config,
                 precomputed_ownership_fenced=caller_fenced,
             )
             if regated is not slot:
@@ -1043,11 +1067,18 @@ async def send_to_target(
             # text, and the audience fence recorded before the RPC still withholds
             # cross-surface publication whether or not the stop took.
             **({"steer_containment_stop_failed": True} if steer_containment_stop_failed else {}),
+            # A message from one Bot's chat to another's (``bot_dm``): the steer id the
+            # sender's receipt carries; the record's caller and target name both Bots.
+            **({"steer_id": steer_id} if bot_to_bot else {}),
         },
     )
     reply = {"ok": True, "target": slot.key, "started": started, "steered": steered}
     if pending_steer:
         reply.update(pending_steer=True, steer_id=steer_id, steer_state=deferred_steer.PENDING)
+    if bot_to_bot:
+        # The sender cannot read the receiving Bot's chat, so its tool reply says
+        # this receipt is all it gets.
+        reply["bot_dm"] = True
     return reply
 
 

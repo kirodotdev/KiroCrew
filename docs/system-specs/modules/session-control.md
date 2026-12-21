@@ -1752,6 +1752,45 @@ a wait early") binds every caller class, owner sessions included,
 and `session_set_color` and `session_set_note`, whose creator fences also bind
 every caller class.
 
+#### One Bot's chat to another's: the one send past both walls
+
+A Bot's chat is fenced and sits in its own workspace, so another Bot's chat is
+refused as a target (`workspace_mismatch`, plus `not_creator`). `bot_dm.py` holds
+the one admission past both, read in `authorize_target` after every containment
+refusal (live-target, mirror, app-reach) has run. It admits when ALL hold:
+`cfg.agent.session_control` is on (the `agent.member_dispatch` bypass covers
+only workers the Bot created, so it never carries this send);
+the send is a direct `session_send` (`authorize_target(bot_dm_config=cfg)`, the
+config `send_to_target` reads off the loop with `read_bot_dm_config` before each
+gate, after the app-reach and enabled-check warms as the last suspension
+before it, only for `via == "session_send"`, so a
+broadcast's per-target send passes `None` and keeps both walls; the synchronous
+gate reads no config for it); `operation == "send"`; the caller key IS a
+pinned Bot chat (`is_member_thread`), never a worker of one; the target is a
+different Bot's pinned chat; each Bot's id names exactly one Bot on the roster
+(an id two roster Bots share admits neither); and the receiving
+Bot's `agents.<name>.dm_from` has an entry that names exactly one Bot, the
+sender, by roster name (case-folded, `canonical_member_key`) or by id
+(`member_slug`). An entry that is one Bot's name and another Bot's id admits
+neither. The list is owner-written, empty by default and one-way. A config that
+could not be read (`None`), whose read lost the rows naming the Bots
+(`slot_ownership.bot_rows_unreadable`), or that skipped a layer it could not open
+(`_config_layer_unread`, a dangling `config.local.json` symlink), admits nothing. A Bot cannot
+know another Bot's generation-suffixed key, so for a Bot caller's direct send
+(`bot_pause.is_bot_thread_key`) a
+bare `member-<id>` that is not itself an open slot key resolves to that Bot's
+one open chat (`resolve_bot_thread`); when a title or transcript name resolves
+the same string to a different slot, the send is refused `ambiguous_target`
+(409). Delivery is the ordinary `send_to_target` path, steer and receipts
+included; its `allowed` SEL record, whose caller and target already name both
+Bots, adds the `steer_id`, and the reply carries `bot_dm: true`, so the
+`session_send` tool tells the sender its result is the whole receipt: it points at
+no `session_read_message` or `session_status`, which cannot see that chat. A
+`dm_from` entry longer than `DM_FROM_MAX_ENTRY_CHARS` (a roster name's cap) is
+left out, and the load's warning names at most `DM_FROM_DROPPED_SAMPLE` entries
+and counts the rest. This is the minimal shape
+recorded in docs/decisions/2026-09-13-crew-members-message-through-session-send-not-an-inbox.md.
+
 #### The owner's Conductor: the same bypass, the same fence
 
 The shipped Conductor (`kirocrew-conductor`, and its deprecated alias

@@ -10838,6 +10838,7 @@
         "seed_from_conductor": "メインチャットから",
         "seed_from_worker": "クルーメンバーから",
         "seed_from_session": "別のチャットから",
+        "seed_from_bot": "Bot {{name}} から",
         "speaker_heading": "あなた"
       },
       "workflowCompletionCard": {

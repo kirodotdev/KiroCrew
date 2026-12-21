@@ -11336,6 +11336,7 @@
         "seed_from_conductor": "Del chat principal",
         "seed_from_worker": "De un miembro del equipo",
         "seed_from_session": "De otro chat",
+        "seed_from_bot": "Del Bot {{name}}",
         "speaker_heading": "Tú"
       },
       "workflowCompletionCard": {

@@ -636,6 +636,18 @@ that Bot's memory, it only inherits the caller's — from a default-crew
 orchestrator that is the default store, which is how one Bot's work ends up
 somewhere it does not belong.
 
+### Messaging another Bot's chat
+
+A Bot's own chat can send a message into another Bot's chat with
+`session_send(target="member-<id>", message=..., steer=true)` once the owner
+lists the sender in the receiving Bot's `agents.<name>.dm_from` in `config.json`
+(Bot names or ids; empty by default, so no Bot is reachable until you name one).
+A busy receiver gets it in its running turn, and the row shows which Bot sent it.
+The list is one-way: for replies, list each Bot on the other. Only the Bot's own
+chat may send, never its workers, and the other chat cannot be read, stopped or
+closed this way. Each message is written to the security log with both Bots.
+See [Session Control](session-control.md#session_send).
+
 ### How triggers are matched
 
 Triggers are comma-separated phrases. A phrase scores as the fraction of its own

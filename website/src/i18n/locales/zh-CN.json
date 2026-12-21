@@ -10838,6 +10838,7 @@
         "seed_from_conductor": "来自主对话",
         "seed_from_worker": "来自团队成员",
         "seed_from_session": "来自另一个对话",
+        "seed_from_bot": "来自 Bot {{name}}",
         "speaker_heading": "你"
       },
       "workflowCompletionCard": {

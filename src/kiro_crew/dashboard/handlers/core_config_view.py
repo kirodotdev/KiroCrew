@@ -83,7 +83,7 @@ _AGENT_UNTRUSTED_TEXT_FIELDS = (
 # value the field mask would change is left out of the list rather than shown as the
 # sentinel, because a press on a conversation starter sends its text. Same ratchet as
 # the tuple above, over the ``list[str]`` fields.
-_AGENT_UNTRUSTED_TEXT_LIST_FIELDS = ("starters",)
+_AGENT_UNTRUSTED_TEXT_LIST_FIELDS = ("starters", "dm_from")
 
 
 def _mask_agent_free_text_list(value: object) -> object:

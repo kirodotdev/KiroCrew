@@ -521,6 +521,23 @@ class KiroCrewAgentConfig:
             "off (capabilities.bot_self_apply).",
         ),
     )
+    dm_from: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Messages from other Bots",
+            "The other Bots on this crew whose own chat may message this Bot's chat "
+            "with session_send, by name or id. A listed Bot's chat can steer text "
+            "into this Bot's running turn, which runs under this Bot's own approval "
+            "setting (Trust included), so text that Bot read from a channel or the "
+            "web reaches this one. Each message is shown in this chat as from that "
+            "Bot and written to the security log. Only that Bot's own chat "
+            "may send, never its workers, and nothing else of this chat is "
+            "reachable: no read, stop or close. One-way: for replies, list this "
+            "Bot on the other one too. Empty (the default) means no Bot can "
+            "message this one, and none can while Session control is off. Set "
+            "by the owner; the Bot cannot change it.",
+        ),
+    )
     display_name: str = field(
         default="",
         metadata=_meta(

@@ -882,7 +882,9 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
     expansions, and where the injected-text mark (:data:`TEXT_INJECTED_META_KEY`)
     changes, so a typed message keeps its pictures, and where the Slack sender
     (``slack.sender_label``) changes, so each person's words run under their own
-    name; an entry that starts no run pops alone.
+    name, and where the relay sender (``meta.relay.senderKey``) changes, so each
+    session's sends keep their own "From" card; an entry that starts no run pops
+    alone.
     """
     group = not selected and slot._queue and slot._queue[0].get(PUT_BACK_KEY)
     if len(slot._queue) > 1 and (merge_enabled or group):
@@ -892,6 +894,11 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
         # circular import: chat_delivery imports chat_utils, which loads this module.
         from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
         from kiro_crew.slack.sender_label import label_of
+
+        def relay_sender_of(item: dict) -> Any:
+            meta = item.get("meta")
+            relay = meta.get("relay") if isinstance(meta, dict) else None
+            return relay.get("senderKey") if isinstance(relay, dict) else None
 
         to_merge: list[dict] = []
         for item in list(slot._queue):
@@ -930,6 +937,10 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
             # A turn tells the agent one Slack sender, so another person's words
             # start their own turn.
             if to_merge and label_of(item) != label_of(to_merge[0]):
+                break
+            # A row wears one session's "From" card, so another sender's queued
+            # sends start their own turn.
+            if to_merge and relay_sender_of(item) != relay_sender_of(to_merge[0]):
                 break
             # Text the person did not type goes out as context; typed words keep
             # the pictures they name, so the two never share a turn.

@@ -14,6 +14,11 @@ from kiro_crew.dashboard.session_control_parts.app_reach import (
     app_admits_reach,
     app_reach_caller_refusal,
 )
+from kiro_crew.dashboard.session_control_parts.bot_dm import (
+    BOT_DM_OPERATION,
+    bot_dm_admits,
+    resolve_bot_thread,
+)
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     LINEAGE_UNAVAILABLE,
     LINEAGE_UNAVAILABLE_MESSAGE,
@@ -1124,6 +1129,7 @@ def authorize_target(
     skip_enabled_check: bool = False,
     precomputed_ownership_fenced: bool | None = None,
     allow_self: bool = False,
+    bot_dm_config: Any = None,
 ) -> "_ChatSlot":
     """Resolve *target* and decide whether *caller* may act on it.
 
@@ -1172,6 +1178,13 @@ def authorize_target(
     itself acts on nothing but its own sidebar label. It waives nothing else -- an ephemeral, app-scoped or
     channel-linked caller is still refused, and a target that is not the caller is
     still judged by every rule above.
+
+    ``bot_dm_config`` is the config a direct ``session_send`` read off the loop
+    (``bot_dm.read_bot_dm_config``). Only when it is given may a Bot's own chat name
+    another Bot's chat by its bare ``member-<id>`` and be admitted by that Bot's
+    ``dm_from`` (``bot_dm.py``); this gate reads no config for it. Every other
+    caller of this function, a broadcast's per-target send included, and a send
+    whose read failed, leaves it ``None`` and keeps both walls.
     """
 
     deny = _deny_factory(caller_session_key=caller_session_key, operation=operation, target=target)
@@ -1187,6 +1200,38 @@ def authorize_target(
         slot = _resolve_slot(state, target)
     except SessionControlError as exc:
         raise deny(exc.message, exc.code, status=exc.status) from exc
+    from kiro_crew.bot_pause import is_bot_thread_key
+
+    if (
+        bot_dm_config is not None
+        and operation == BOT_DM_OPERATION
+        and is_bot_thread_key(caller_key)
+        and state.get_slot(target) is None
+    ):
+        # Another Bot's chat key carries its memory generation, which the sending
+        # Bot cannot know; the bare ``member-<id>`` names it. A title or transcript
+        # name that resolves to a different slot makes the address ambiguous rather
+        # than letting either one shadow the other. The alias counts only when the
+        # caller is admitted to that Bot's chat: otherwise it names nothing, so an
+        # unlisted sender cannot tell an open Bot chat from a closed one, and it does
+        # not compete with a title match. Every containment refusal still runs below.
+        bot_thread = resolve_bot_thread(state, target)
+        if bot_thread is not None and not bot_dm_admits(
+            cfg=bot_dm_config,
+            caller_key=caller_key,
+            caller_slot=state.get_slot(caller_key),
+            target_slot=bot_thread,
+            operation=operation,
+        ):
+            bot_thread = None
+        if slot is not None and bot_thread is not None and slot is not bot_thread:
+            raise deny(
+                f"2 sessions match {target!r} (as a Bot's chat and as a session key, "
+                "transcript name, or title) — address it by its session key instead",
+                "ambiguous_target",
+                status=409,
+            )
+        slot = slot or bot_thread
     if slot is None:
         # 404 rather than 403: naming a session that is not open is a mistake,
         # not an authorization failure. Only sessions the dashboard currently
@@ -1244,6 +1289,21 @@ def authorize_target(
         and not self_addressed
         and _outside_reach(state, slot, caller_key, operation)
     )
+    if (
+        bot_dm_config is not None
+        and (other_workspace or outside_fence)
+        and bot_dm_admits(
+            cfg=bot_dm_config,
+            caller_key=caller_key,
+            caller_slot=caller_slot,
+            target_slot=slot,
+            operation=operation,
+        )
+    ):
+        # One Bot's own chat messaging another Bot's own chat that lists it in
+        # ``dm_from``: the one send admitted past both walls (``bot_dm.py``). Every
+        # containment refusal above has already run.
+        return slot
     if other_workspace:
         reason = "target session belongs to a different workspace"
         if outside_fence:

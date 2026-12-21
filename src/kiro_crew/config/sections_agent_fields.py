@@ -541,6 +541,49 @@ def clean_self_apply(raw: object) -> tuple[list[str], list[str]]:
     return [r for r in SELF_APPLY_REQUESTS if r in named], dropped
 
 
+#: At most this many senders are read from one Bot's ``dm_from``.
+DM_FROM_MAX_ENTRIES = 64
+#: Longest entry kept: a Bot's roster name is at most ``MEMBER_NAME_MAX_CHARS``
+#: (``constants.MAX_SHORT_STRING``) characters, so a longer entry names no Bot. A
+#: literal, because this family binds no name from ``kiro_crew.constants``; a test
+#: holds the two equal.
+DM_FROM_MAX_ENTRY_CHARS = 500
+#: At most this many left-out entries are named in the load's warning; the rest
+#: are counted.
+DM_FROM_DROPPED_SAMPLE = 8
+
+
+def clean_dm_from(raw: object) -> tuple[list[str], list[str]]:
+    """``agents.<name>.dm_from`` as ``(kept, dropped)``.
+
+    *kept* holds each non-blank string of at most :data:`DM_FROM_MAX_ENTRY_CHARS`
+    characters once, stripped, in the order written, up to
+    :data:`DM_FROM_MAX_ENTRIES`. *dropped* is the load's warning sample: the first
+    :data:`DM_FROM_DROPPED_SAMPLE` other entries, each cut to 64 characters, then
+    ``"+<n> more"`` when more were left out. A value that is not a list keeps
+    nothing, so a typo never opens a Bot.
+    """
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], [repr(raw)[:64]]
+    kept: list[str] = []
+    dropped: list[str] = []
+    more = 0
+    for value in raw:
+        name = value.strip() if isinstance(value, str) else ""
+        if not name or len(name) > DM_FROM_MAX_ENTRY_CHARS or len(kept) >= DM_FROM_MAX_ENTRIES:
+            if len(dropped) < DM_FROM_DROPPED_SAMPLE:
+                dropped.append((value if isinstance(value, str) else repr(value))[:64])
+            else:
+                more += 1
+        elif name not in kept:
+            kept.append(name)
+    if more:
+        dropped.append(f"+{more} more")
+    return kept, dropped
+
+
 def coerce_refusal_fallback_model(raw: object) -> str:
     """Normalize the content-filter fallback model (agent.refusal_fallback_model).
 

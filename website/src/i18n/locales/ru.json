@@ -11585,6 +11585,7 @@
         "seed_from_conductor": "Из главного чата",
         "seed_from_worker": "От участника команды",
         "seed_from_session": "Из другого чата",
+        "seed_from_bot": "От Bot {{name}}",
         "speaker_heading": "Ты"
       },
       "workflowCompletionCard": {

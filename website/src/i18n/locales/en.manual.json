@@ -6454,6 +6454,7 @@
         "seed_from_conductor": "From the main chat",
         "seed_from_worker": "From a crew member",
         "seed_from_session": "From another chat",
+        "seed_from_bot": "From Bot {{name}}",
         "speaker_heading": "You"
       },
       "earlierMessagesBar": {

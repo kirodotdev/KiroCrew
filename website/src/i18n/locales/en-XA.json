@@ -10588,6 +10588,7 @@
         "seed_from_conductor": "[Ƒŕøɱ ţĥè ɱàìñ çĥàţ ················]",
         "seed_from_worker": "[Ƒŕøɱ à çŕèẁ ɱèɱƀèŕ ················]",
         "seed_from_session": "[Ƒŕøɱ àñøţĥèŕ çĥàţ ···············]",
+        "seed_from_bot": "[Ƒŕøɱ Ɓøţ {{name}} ··············]",
         "speaker_heading": "[Ýøù ·····]"
       },
       "workflowCompletionCard": {

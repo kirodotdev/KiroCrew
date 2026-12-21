@@ -12501,6 +12501,7 @@
         "redirecting_the_running_turn_not_yet_confirmed": "Çalışan tur yönlendiriliyor — henüz doğrulanmadı.",
         "seed_from_conductor": "Ana sohbetten",
         "seed_from_session": "Başka bir sohbetten",
+        "seed_from_bot": "Bot {{name}} tarafından",
         "seed_from_worker": "Bir ekip üyesinden",
         "send": "Gönder",
         "send_enter": "Gönder (Enter)",

@@ -1134,6 +1134,10 @@ _NON_CONTAINMENT_REFUSALS = {
     "session_control_disabled",
     "target_not_found",
     "self_target",
+    # A name that resolves to two different slots is refused before any entry is
+    # queued; a queued entry is keyed by its slot, so the drain has no name left
+    # to resolve.
+    "ambiguous_target",
 }
 
 # Comparison detail rather than constraints: both are set by the mirror probe to

@@ -1211,7 +1211,9 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "result says which happened. The message lands in the target's "
         "transcript tagged as sent by your session, so the person reading "
         "it can tell it from their own typing. Use session_read_message "
-        "afterwards to watch what the target did with it.",
+        "afterwards to watch what it did, except in another Bot's chat: a Bot's "
+        "chat reaches it as target=member-<id> when its dm_from lists you, and "
+        "the result is your only receipt.",
         "schema": {
             "type": "object",
             "properties": {

@@ -11087,6 +11087,7 @@
         "seed_from_conductor": "मुख्य चैट से",
         "seed_from_worker": "एक टीम सदस्य से",
         "seed_from_session": "दूसरी चैट से",
+        "seed_from_bot": "Bot {{name}} से",
         "speaker_heading": "तुम"
       },
       "workflowCompletionCard": {

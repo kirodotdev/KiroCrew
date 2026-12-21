@@ -7,6 +7,8 @@ import { describe, it, expect, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import { sseSlots } from '../store/dashboardSlice'
 import { Provider } from 'react-redux'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 import UserMessage from '../pages/chat/UserMessage'
 import { createTestStore } from './helpers'
 import { parseSessionSeed, senderInitials, withoutSessionSeed } from '../lib/crewSeed'
@@ -210,3 +212,38 @@ describe('a delivered message carrying the gateway-set sender (meta.relay)', () 
   })
 })
 
+
+describe('a message a Bot delivered from its own chat (meta.relay)', () => {
+  const BOT_RELAY = { relay: { senderKey: 'member-alpha.memory-x', via: 'session_send' } }
+  const LINE = '[sent by session member-alpha.memory-x via session_send]\n\nping'
+
+  it('names the Bot by the id its key carries when no roster lists it, and makes no link', () => {
+    render(<UserMessage content={LINE} meta={BOT_RELAY} renderContent={renderContent} slotKey="member-beta" sessions={new Map()} onSessionOpen={vi.fn()} />)
+    const from = screen.getByTestId('session-seed-from')
+    expect(from).toHaveTextContent('From Bot alpha')
+    expect(from).not.toHaveTextContent('From another chat')
+    expect(screen.queryByTestId('session-seed-sender-link')).toBeNull()
+  })
+
+  it('names the Bot by its display name when the Bots roster is loaded', () => {
+    const client = new QueryClient()
+    client.setQueryData(MEMBERS_ROSTER_QUERY_KEY, [{ name: 'alpha', slug: 'alpha', slot_key: 'member-alpha.memory-x', running: false, display_name: 'Alpha Scout' }])
+    render(<QueryClientProvider client={client}><UserMessage content={LINE} meta={BOT_RELAY} renderContent={renderContent} slotKey="member-beta" /></QueryClientProvider>)
+    expect(screen.getByTestId('session-seed-from')).toHaveTextContent('From Bot Alpha Scout')
+  })
+
+  it('reads "From the main chat" in a worker the Bot\'s own chat leads', () => {
+    const store = createTestStore({
+      dashboard: {
+        slots: [
+          { key: 'member-alpha.memory-x', crew_mode_root: true },
+          { key: 'chat-15', crew_root: 'member-alpha.memory-x' },
+        ],
+      },
+    } as never)
+    render(<Provider store={store}><UserMessage content={LINE} meta={BOT_RELAY} renderContent={renderContent} slotKey="chat-15" /></Provider>)
+    const from = screen.getByTestId('session-seed-from')
+    expect(from).toHaveTextContent('From the main chat')
+    expect(from).not.toHaveTextContent('From Bot')
+  })
+})
