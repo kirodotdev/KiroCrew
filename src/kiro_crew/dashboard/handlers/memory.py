@@ -149,18 +149,36 @@ def _memory_document_changed_response() -> web.Response:
     )
 
 
-def _memory_content_not_encodable_response(request: web.Request, operation: str) -> web.Response:
+async def _memory_content_not_encodable_response(
+    request: web.Request, operation: str
+) -> web.Response:
     """The coded 400 for text with no UTF-8 form (a lone surrogate).
 
-    Submits one best-effort audit event for the rejected write first.
+    Submits one best-effort audit event for the rejected write first, off the event
+    loop only when it could block (the gate ``decisions._audit`` uses): a failed
+    boot-time warm makes the next ``sel()`` retry the log's initialisation on the
+    caller's thread.
     """
-    _sel().log_api_access(
-        caller=_read_session_key(request),
-        operation=operation,
-        outcome="rejected",
-        source="dashboard",
-        resources="content_not_encodable",
-    )
+    from kiro_crew.sel import sel_is_warm
+
+    caller = _read_session_key(request)
+
+    def _write() -> None:
+        _sel().log_api_access(
+            caller=caller,
+            operation=operation,
+            outcome="rejected",
+            source="dashboard",
+            resources="content_not_encodable",
+        )
+
+    try:
+        if sel_is_warm():
+            _write()
+        else:
+            await asyncio.to_thread(_write)
+    except Exception:
+        logger.warning("SEL logging failed for %s", operation, exc_info=True)
     return web.json_response(
         {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
         status=400,
@@ -385,7 +403,7 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
                 {"error": "content must be a string", "code": "invalid_memory_content"}, status=400
             )
         if _utf8_or_none(content) is None:
-            return _memory_content_not_encodable_response(request, operation)
+            return await _memory_content_not_encodable_response(request, operation)
         # Offloaded to a worker thread: write_preferences does synchronous
         # atomic file I/O plus an FTS index update, and this handler runs on
         # the gateway event loop — inline, a slow filesystem stalls every
@@ -482,7 +500,7 @@ async def api_memory_projects(request: web.Request) -> web.Response:
                 {"error": "content must be a string", "code": "invalid_memory_content"}, status=400
             )
         if _utf8_or_none(content) is None:
-            return _memory_content_not_encodable_response(request, operation)
+            return await _memory_content_not_encodable_response(request, operation)
         # Offloaded for the same reason as api_memory_preferences above.
         private = getattr(mem, "_memory_version", 1) == 2
         write_lock = _profile_write_lock if private else _projects_write_lock
@@ -585,7 +603,7 @@ async def api_memory_history(request: web.Request) -> web.Response:
                 {"error": "content must be a string", "code": "invalid_memory_content"}, status=400
             )
         if _utf8_or_none(content) is None:
-            return _memory_content_not_encodable_response(request, operation)
+            return await _memory_content_not_encodable_response(request, operation)
 
         # Write to today's history file. Offloaded like the two handlers
         # above (synchronous file I/O on the event loop stalls every other

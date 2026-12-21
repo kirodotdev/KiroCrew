@@ -11,6 +11,7 @@ that raises shows as a status the assertions read.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -167,7 +168,7 @@ def _seed_credential(memory) -> None:
 @pytest.mark.parametrize("path", ROUTES)
 async def test_lone_surrogate_on_a_read_only_document_is_judged_by_its_text(plain_env, path):
     memory = plain_env.state.context_builder.memory
-    _seed_credential(memory)
+    await asyncio.to_thread(_seed_credential, memory)
     async with TestClient(TestServer(_app(plain_env.state))) as client:
         shown = await (await client.get(path, headers=HEADERS)).json()
         assert shown["content_redacted"] is True
@@ -181,7 +182,7 @@ async def test_lone_surrogate_on_a_read_only_document_is_judged_by_its_text(plai
 @pytest.mark.parametrize("path", ROUTES)
 async def test_control_read_only_document_keeps_its_other_refusals(plain_env, path):
     """Control: a number as content and an ordinary text keep their answers on that document."""
-    _seed_credential(plain_env.state.context_builder.memory)
+    await asyncio.to_thread(_seed_credential, plain_env.state.context_builder.memory)
     async with TestClient(TestServer(_app(plain_env.state))) as client:
         number = await _put(client, path, {}, _body(7))
         ordinary = await _put(client, path, {}, _body("notes plain end"))
