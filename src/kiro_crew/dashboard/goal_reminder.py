@@ -1088,7 +1088,7 @@ async def fire(state: Any, job: Any) -> str:
         return "skipped: the Bot's thread is not open"
     if crew_pause.holds_slot(slot):
         return bot_pause.PAUSED_SKIP  # a Pause that landed during the reads above
-    dispatch_hidden_turn(
+    started = dispatch_hidden_turn(
         state,
         slot,
         with_language(prompt, language, in_thread=True),
@@ -1097,8 +1097,9 @@ async def fire(state: Any, job: Any) -> str:
         sound_automation=True,
         goal_checkin=True,
     )
-    if upgrade:
-        # Said once per page version: a wake that never started says it again next time.
+    if upgrade and started:
+        # Said once per page version: a wake that never started (the dispatch refused
+        # it, as during a restart's final drain) says it again next time.
         from kiro_crew.dashboard import page_upgrade
 
         await asyncio.to_thread(page_upgrade.mark_noted, slug, upgrade_version)
