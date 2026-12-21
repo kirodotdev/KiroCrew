@@ -10,10 +10,12 @@ layer behind the agent-SDK boundary and matches names as KAS's tool does.
 
 from __future__ import annotations
 
+import fnmatch
 import glob
+import itertools
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -55,22 +57,24 @@ def with_named_skill_allows(
     file through its own folder's real path. When *globs* match more files than
     one walk reads (``kas_skill_scope._MAX_SKILL_FILES``), the names they reach
     are not all known, so *globs* come back unchanged and a warning names the
-    agent. When ``~/.kiro/skills`` or the workspace's tree holds more skill files
-    than one walk reads, the skills found before that bound can still join. One
-    warning then names the agent. When two files in the trees share a name, the
-    first in tree order that no check keeps out counts. Each added path is
-    escaped.
+    agent. The same holds when the walk below a glob's prefix (:func:`_span_files`)
+    lists more folders than that. When ``~/.kiro/skills`` or the workspace's tree
+    holds more skill files than one walk reads, the skills found before that bound
+    can still join. One warning then names the agent. When two files in the trees
+    share a name, the first in tree order that no check keeps out counts. Each
+    added path is escaped.
 
     The literal prefix of a glob is the path before its first wildcard. The
     catalog's walk of a mapping does not descend a folder that
     ``skills_discovery._skippable_skill_dir`` names. Such a name starts with
     ".", or is ``node_modules``, ``__pycache__`` or ``site-packages``. A glob of
     *globs* is not listed when a part after that prefix is such a name, or when
-    the prefix lies inside the ``.kiro`` folder of *project_dir*. The function
-    also skips a glob whose literal prefix the path fence refuses
-    (``_root_admitted``). The catalog serves no file of such a glob. The names of
-    the files that a skipped glob matches are not among the names the scope
-    already reaches.
+    the prefix lies inside the ``.kiro/skills`` folder of *project_dir*. The
+    function also skips a glob whose literal prefix the path fence refuses
+    (``_root_admitted``). The catalog's walk of a mapping serves no file of such a
+    glob. When the prefix of a glob lies elsewhere in the ``.kiro`` folder of
+    *project_dir*, *globs* come back unchanged and a warning names the agent,
+    because the catalog walks such a mapping and this function does not.
 
     The ``.kiro`` folder of *project_dir* counts spelled as given and under its
     canonical trust key. On Windows, which gives no canonical trust key, a glob
@@ -82,24 +86,37 @@ def with_named_skill_allows(
     name below its literal prefix (:func:`_walk_skips`), because the catalog
     serves no file that way. The file still counts toward
     ``kas_skill_scope._MAX_SKILL_FILES``. A glob whose prefix itself ends inside
-    such a folder is read in full.
+    such a folder is read in full. A listed glob with a wildcard also holds the
+    names of the ``SKILL.md`` files below its prefix that ``fnmatch`` matches against
+    it (:func:`_span_files`). A ``*`` there also matches a path separator, and the
+    catalog's walk serves each such file.
 
     The confined walk of ``skills_discovery._iter_skill_files`` (with
     ``confine_to``) lists a trusted workspace's ``.kiro/skills``. That walk skips
-    a linked entry. A skill stays out unless the read of each companion returns
-    its name, or the companion's folder is not a link and :func:`_may_exist` then
-    finds no entry at the companion's path. A broken link, a workspace file past
+    a linked entry. Each file it lists, at any depth, that a glob of *globs* or its
+    companions matches holds its name and folder name, because the catalog serves
+    it. A skill stays out unless the read of each companion returns its name, or
+    the companion's folder is not a link and :func:`_may_exist` then finds no
+    entry at the companion's path. A broken link, a workspace file past
     ``kas_skill_scope._MAX_SKILL_FILES`` and a file or folder the process cannot
     read are such cases. Every linked companion in the workspace tree is another,
-    because that walk skips it. Only the top-level skills of that tree count, as
-    KAS reads the tree.
+    because that walk skips it. Only the top-level skills of that tree are added,
+    as KAS reads the tree.
+
+    The names the scope reaches leave out one kind of file. The catalog also
+    matches a glob against the skills of its other roots, such as Crew's own
+    skills folder, a ``skills.extra_paths`` root or an app's skills folder. When
+    such a root lies inside a folder that ``_skippable_skill_dir`` names below a
+    glob's prefix, the read does not reach its skills. A skill added by name can
+    then share a folder name with one of them, and a ``$`` token of that name then
+    resolves to neither.
 
     Blocking file I/O: reads the names of the files that *globs* and their
-    companions match. It reads the trees only when *spec* allows a name
-    that none of those files has, and skips the files already read. It then
-    reads the companions of each candidate whose name the scope does not hold
-    yet. It resolves the paths of a candidate that passes the name and rule
-    checks.
+    companions match, and walks the folders below the prefix of each glob with a
+    wildcard. It reads the trees only when *spec* allows a name that none of
+    those files has, and skips the files already read. It then reads the
+    companions of each candidate whose name the scope does not hold yet. It
+    resolves the paths of a candidate that passes the name and rule checks.
     """
     from kiro_crew import skills as sk
     from kiro_crew.acp.default_crew_servers import is_custom_agent
@@ -107,6 +124,7 @@ def with_named_skill_allows(
         _MAX_SKILL_FILES,
         _allowed_default_tree_files,
         _authored_skill_allows,
+        _matches,
         _restricted_by_author,
         _skill_files,
     )
@@ -117,26 +135,60 @@ def with_named_skill_allows(
     if not allowed or not is_custom_agent(agent, spec):
         return globs
     kiro_folders = _workspace_kiro_folders(project_dir)
-    walked = [
-        g
-        for g in with_companion_skills(globs)
-        if not _skipped(g, kiro_folders) and _root_admitted(g)
-    ]
-    read, complete = _skill_files(walked, ordered=False, prune=_walk_skips)
-    if not complete:
+    scope = with_companion_skills(globs)
+    if any(_outside_skill_tree(g, kiro_folders) for g in scope):
         logger.warning(
-            "Skill scope of agent %r: more than %d skill files matched; "
+            "Skill scope of agent %r: a skill:// entry lies in the workspace's .kiro folder "
+            "outside its skills folder, which this read does not walk; "
             "no default-tree skill it allows by name is added",
             agent,
+        )
+        return globs
+    walked = [g for g in scope if not _skipped(g, kiro_folders) and _root_admitted(g)]
+    walked_globs = set(walked)
+    spans: dict[str, tuple[list[str], str]] = {}
+    for g in walked:
+        prefix = _span_prefix(g)
+        if prefix is None:
+            continue
+        key = os.path.join(glob.escape(prefix), "**", "SKILL.md")
+        if key not in walked_globs:
+            spans.setdefault(key, ([], prefix))[0].append(g)
+
+    def prune(pattern: str) -> Callable[[str], bool] | None:
+        if pattern not in spans:
+            return _walk_skips(pattern)
+        spanned = spans[pattern][0]
+        return lambda match: not any(fnmatch.fnmatch(match, g) for g in spanned)
+
+    def walk(pattern: str) -> Iterator[tuple[str, str]]:
+        return _span_files(spans[pattern][1]) if pattern in spans else _matches(pattern)
+
+    def unknown() -> list[str]:
+        logger.warning(
+            "Skill scope of agent %r: more than %d skill files matched, or a walk listed "
+            "more than %d folders; no default-tree skill it allows by name is added",
+            agent,
+            _MAX_SKILL_FILES,
             _MAX_SKILL_FILES,
         )
         return globs
+
+    read, complete = _skill_files([*walked, *spans], ordered=False, prune=prune, walk=walk)
+    if not complete:
+        return unknown()
     taken = {name for name in read.values() if name}
+    if allowed <= taken:
+        return globs
+    workspace, held, workspace_complete = _trusted_workspace_files(project_dir, scope)
+    if held is None:
+        return unknown()
+    read.update(held)
+    taken |= {name for name in held.values() if name}
     if allowed <= taken:
         return globs
     home, home_complete = _allowed_default_tree_files(spec, None, skip=read.keys(), replica=False)
     candidates = [(name, path) for name, path in home if name not in taken]
-    workspace, workspace_complete = _trusted_workspace_files(project_dir)
     candidates += [
         (other, path)
         for path, other in workspace.items()
@@ -261,6 +313,82 @@ def _walk_skips(pattern: str) -> Callable[[str], bool] | None:
     return skips
 
 
+def _outside_skill_tree(pattern: str, folders: tuple[str, ...]) -> bool:
+    """Whether *pattern*'s literal prefix lies in one of the ``.kiro`` *folders* but
+    not in that folder's ``skills`` folder.
+
+    The catalog walks such a mapping from its prefix
+    (``skill_runtime.catalog._scoped_entries``), and :func:`_skipped` leaves it out of
+    the read, so the names it reaches are not known.
+    """
+    from kiro_crew import skills as sk
+
+    parts, literal = sk._literal_split(pattern)
+    if not folders or literal == 0:
+        return False
+    prefix = os.path.abspath(str(Path(*parts[:literal])))
+    return any(
+        sk._within_any(prefix, (folder,))
+        and not sk._within_any(prefix, (os.path.join(folder, "skills"),))
+        for folder in folders
+    )
+
+
+def _span_prefix(pattern: str) -> str | None:
+    """The literal prefix of *pattern*, or ``None`` when *pattern* has no wildcard part
+    or starts with one.
+
+    The catalog's walk of a mapping lists every ``SKILL.md`` file below that prefix.
+    It keeps each file that ``fnmatch`` matches against *pattern*. In ``fnmatch``, a
+    ``*`` also matches a path separator. The walk can therefore keep a file that
+    glob's reading of *pattern* misses.
+    """
+    from kiro_crew import skills as sk
+
+    parts, literal = sk._literal_split(pattern)
+    if literal == 0 or literal == len(parts):
+        return None
+    return str(Path(*parts[:literal]))
+
+
+def _span_files(prefix: str) -> Iterator[tuple[str, str]]:
+    """The ``SKILL.md`` files that the catalog's walk of a mapping lists below the
+    folder *prefix*, with the paths to probe them by.
+
+    The pairs have the form of ``kas_skill_scope._matches`` pairs. The walk does not
+    descend a folder that ``skills_discovery._skippable_skill_dir`` names, as the
+    catalog's walk does not. It follows a link to a folder. On Windows it lists each
+    folder through ``kas_skill_scope._folder_entries``, which checks each link before
+    anything runs through it. It lists at most ``kas_skill_scope._MAX_SKILL_FILES``
+    folders and then raises ``kas_skill_scope._WalkTooWide``.
+    """
+    from kiro_crew.acp import kas_skill_scope as ks
+    from kiro_crew.skills_discovery import _skippable_skill_dir
+
+    listings = itertools.count(1)
+    if not ks._SCREENS_WINDOWS_LINKS:
+        for folder, folders, files in os.walk(prefix, followlinks=True):
+            if next(listings) > ks._MAX_SKILL_FILES:
+                raise ks._WalkTooWide(folder)
+            folders[:] = [name for name in folders if not _skippable_skill_dir(name)]
+            if "SKILL.md" in files:
+                path = os.path.join(folder, "SKILL.md")
+                yield path, path
+        return
+    start = ks._admitted(prefix)
+    pending = [] if start is None else [(prefix, start)]
+    while pending:
+        spelled, probe = pending.pop()
+        for name, child, kind in ks._folder_entries(
+            probe, listings, folders_only=False, hidden=False
+        ):
+            if kind or (kind is None and os.path.isdir(child)):
+                if not _skippable_skill_dir(name):
+                    pending.append((os.path.join(spelled, name), child))
+            elif name == "SKILL.md":
+                yield os.path.join(spelled, name), child
+
+
 def _root_admitted(pattern: str) -> bool:
     """Whether the path fence admits *pattern*'s literal prefix, where its walk starts.
 
@@ -292,35 +420,67 @@ def _may_exist(path: str) -> bool:
     return True
 
 
-def _trusted_workspace_files(
-    project_dir: str | Path | None,
-) -> tuple[dict[str, str | None], bool]:
-    """Each ``<folder>/SKILL.md`` file of a trusted workspace's ``.kiro/skills``,
-    mapped to the name ``kas_skill_scope._skill_name`` reads, and whether the map
-    holds every such file.
+def _reaches(pattern: str, folder: str) -> bool:
+    """Whether ``fnmatch`` can match *pattern* against a path below *folder*.
 
-    A ``SKILL.md`` file at the tree's root, or below a nested folder, does not
-    count, because KAS reads only ``<entry>/SKILL.md`` in that tree
-    (``kas_skill_scope._workspace_skill_files``). The tree counts only when
-    ``skills_discovery.project_skill_tree_present`` admits it. Each path is
-    spelled under the tree's canonical trust key (``skill_trust.canonical_key``).
-    It reads at most ``kas_skill_scope._MAX_SKILL_FILES`` names, the first ones in
-    the walk's sorted order.
+    A matched path starts with the literal prefix of *pattern*, so that prefix must
+    lie in *folder* or above it. A pattern that starts with a wildcard can match.
+    """
+    from kiro_crew import skills as sk
+
+    parts, literal = sk._literal_split(pattern)
+    if literal == 0:
+        return True
+    prefix = os.path.abspath(str(Path(*parts[:literal])))
+    return sk._within_any(prefix, (folder,)) or sk._within_any(folder, (prefix,))
+
+
+def _trusted_workspace_files(
+    project_dir: str | Path | None, scope: list[str]
+) -> tuple[dict[str, str | None], dict[str, str | None] | None, bool]:
+    """The files of a trusted workspace's ``.kiro/skills`` that
+    :func:`with_named_skill_allows` reads, as three values.
+
+    Each path is spelled under the tree's canonical trust key
+    (``skill_trust.canonical_key``). The tree counts only when
+    ``skills_discovery.project_skill_tree_present`` admits it.
+
+    - The first value maps each ``<folder>/SKILL.md`` file to the name
+      ``kas_skill_scope._skill_name`` reads. It leaves out a file at the tree's root
+      or below a nested folder, because KAS reads only ``<entry>/SKILL.md`` in that
+      tree (``kas_skill_scope._workspace_skill_files``). It reads at most
+      ``kas_skill_scope._MAX_SKILL_FILES`` names, the first ones in the walk's sorted
+      order.
+    - The second value maps each file at any depth that a glob of *scope* matches,
+      in the same way, because the catalog serves each such file. A path matches
+      when ``fnmatch`` matches it against a glob, or against the glob with its prefix
+      spelled under the trust key (``skill_runtime.catalog._project_prefix``), as the
+      catalog matches the tree's rows. It is ``None`` when more than
+      ``kas_skill_scope._MAX_SKILL_FILES`` files match.
+    - The third value says whether the first map holds every ``<folder>/SKILL.md``
+      file.
     """
     if not project_dir:
-        return {}, True
+        return {}, {}, True
     from kiro_crew import skill_trust
     from kiro_crew import skills as sk
     from kiro_crew.acp.kas_skill_scope import _MAX_SKILL_FILES, _skill_name
 
     key = skill_trust.canonical_key(project_dir)
     if key is None or not sk.project_skill_tree_present(project_dir):
-        return {}, True
+        return {}, {}, True
     tree = Path(key) / ".kiro" / "skills"
-    found = [
-        str(path)
-        for folder, path in sk._iter_skill_files(tree, confine_to=(key,))
-        if folder != "." and "/" not in folder
-    ]
+    walk = [(folder, str(path)) for folder, path in sk._iter_skill_files(tree, confine_to=(key,))]
+    found = [path for folder, path in walk if folder != "." and "/" not in folder]
     names = {path: _skill_name(Path(path)) for path in found[:_MAX_SKILL_FILES]}
-    return names, len(found) <= _MAX_SKILL_FILES
+    spellings = dict.fromkeys(
+        spelling
+        for g in scope
+        for spelling in (g, sk._glob_with_prefix(g, sk._project_prefix(g, project_dir, key)))
+    )
+    patterns = [pattern for pattern in spellings if _reaches(pattern, str(tree))]
+    matched = [path for _folder, path in walk if any(fnmatch.fnmatch(path, p) for p in patterns)]
+    if len(matched) > _MAX_SKILL_FILES:
+        return names, None, len(found) <= _MAX_SKILL_FILES
+    held = {path: names[path] if path in names else _skill_name(Path(path)) for path in matched}
+    return names, held, len(found) <= _MAX_SKILL_FILES

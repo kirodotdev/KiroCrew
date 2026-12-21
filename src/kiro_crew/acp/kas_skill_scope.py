@@ -294,9 +294,11 @@ def _skill_files(
     ordered: bool = True,
     skip: Collection[str] = (),
     prune: Callable[[str], Callable[[str], bool] | None] | None = None,
+    walk: Callable[[str], Iterator[tuple[str, str]]] | None = None,
 ) -> tuple[dict[str, str | None], bool]:
     """Each skill file *globs* match, as its path mapped to its :func:`_skill_name`,
-    and whether the walk read every match.
+    and whether the walk read every match. *walk*, when given, walks each pattern in
+    place of :func:`_matches`, and must yield the same pairs and check links the same way.
 
     A file two globs match is read and counted once. A path in *skip* counts
     without being read or listed. A match whose ``stat`` fails, such as one behind
@@ -317,7 +319,7 @@ def _skill_files(
     pruned: set[str] = set()
     for pattern in globs:
         skips = prune(pattern) if prune is not None else None
-        matches = _matches(pattern)
+        matches = (walk or _matches)(pattern)
         try:
             for match, probe in sorted(matches) if ordered else matches:
                 if match in counted and match not in pruned:

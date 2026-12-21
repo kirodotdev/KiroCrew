@@ -9384,8 +9384,12 @@ also apply to the companion, unless the scope already holds that same file. A sk
 or companion whose file resolves outside its tree, and outside the roots
 `skills_discovery._trusted_skill_roots` trusts (the installed `kiro_crew` package
 and the data home's `apps` folder), is left out, as the catalog's walk of that tree
-leaves out such a link. A `skill://` entry inside the workspace's `.kiro` folder is
-not read for the names the scope holds. On Windows, which gives no canonical trust
+leaves out such a link. A `skill://` entry inside the workspace's `.kiro/skills`
+folder is not read for the names the scope holds. Instead, each file of the trusted
+tree's confined walk, at any depth, that any entry matches holds its name, because
+the catalog serves it. An entry elsewhere in the workspace's `.kiro` folder makes
+the step add no named skill, and one warning names the agent, because the catalog
+walks such a mapping and the step does not. On Windows, which gives no canonical trust
 key, an entry counts as inside that folder only when it spells the folder as the
 session's project path does. The catalog's walk of a mapping does not descend a
 folder whose name starts with `.`, or a `node_modules`, `__pycache__` or
@@ -9397,10 +9401,15 @@ that a wildcard matches through such a folder below the entry's literal prefix h
 no name, because the catalog does not serve it. The file still counts toward
 `kas_skill_scope._MAX_SKILL_FILES`, the most skill files one read covers. An entry whose literal
 prefix itself ends inside such a folder, such as
-`skill://~/src/node_modules/*/SKILL.md`, still holds the names of its files. The
-catalog still matches either kind of entry against the rows its other roots list, such as
-the trusted workspace's `.kiro/skills`, so a skill it selects that way holds no
-name, and a named skill of that name can join beside it. An entry that
+`skill://~/src/node_modules/*/SKILL.md`, still holds the names of its files. An
+entry with a wildcard also holds the names of the `SKILL.md` files below its literal
+prefix that `fnmatch` matches against it, because a `*` there also matches a path
+separator and the catalog's walk of the mapping serves such a file. The catalog also
+matches an entry against the rows of its other roots, such as Crew's own skills
+folder, a `skills.extra_paths` root or an app's skills. When such a root lies inside
+a folder that `_skippable_skill_dir` names below an entry's literal prefix, its
+skills hold no name, and a named skill of the same folder name can join beside
+them. An entry that
 reaches the `.kiro` folder by another path, such as through a link outside it, is
 read. An entry whose literal prefix the path fence refuses, such as a UNC folder on
 Windows outside the temp folder, the data home and the kiro agents folder, is not
@@ -9415,7 +9424,8 @@ rules leave out every skill whose
 companion folder or file is a link, because the confined walk lists neither. When
 the scope matches more skill files than one
 read covers (`kas_skill_scope._MAX_SKILL_FILES`), the names it holds are unknown,
-and no named skill is added. When `~/.kiro/skills` or the workspace's tree holds
+and no named skill is added. The same holds when the walk below an entry's literal
+prefix lists more folders than that. When `~/.kiro/skills` or the workspace's tree holds
 more skill files than one read covers, a skill past that bound is not added, and
 one warning names the agent. An
 unsigned caller searches the global installed catalog, without borrowing a session.
