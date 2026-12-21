@@ -3692,9 +3692,13 @@ widens the record for one item. It is a memory
 and start-time measure, not a permission fence: every call still meets the gate.
 Details: [session-control](../system-specs/modules/session-control.md).
 
-Main drops the three fields: its `to_record` has none of them, so after a rollback to
-main one more turn on a narrowed worker rewrites its payload without them, and back on
-the worker reads as no selection. A write on puts the generation mark
+Main drops the three fields where it rewrites the payload, since its `to_record` has
+none of them, and back on the session then reads as no selection. After a rollback to
+main that is a sub-agent run's first continue (`update_execution_context`, through
+`bind_session_execution`, rewrites its `state.json` payload on every continue), and a
+chat only where main publishes its execution again (`bind_session_execution`: an agent
+or member switch, a privacy tightening); a person's ordinary turn on a dispatched
+worker does not rewrite it, so its fields stay. A write on puts the generation mark
 `execution_mcp_generation` beside the payload of a chat's metadata line or a sub-agent
 run's `state.json` while that payload carries a field
 (`execution_context_fabric.stamp_mcp_mark`, from `history_projection.metadata_record_for_update`

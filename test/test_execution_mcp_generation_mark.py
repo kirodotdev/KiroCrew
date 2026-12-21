@@ -3,11 +3,13 @@
 An on run writes ``mcp_selection``, ``mcp_granted`` and ``mcp_bare`` into the payload.
 Main's writers rewrite that payload from main's ``to_record``, which has none of them,
 and merge it into the record (a chat's metadata line, a sub-agent run's
-``state.json``), so after a rollback to main and one more turn the fields are gone
-and back on the worker reads as no selection: every server, main's answer. The mark
-(``execution_context_fabric.MCP_MARK_KEY``) sits beside the payload, so main's merge
-keeps it: the first read on logs the loss once, and the answer stays main's. Off,
-nothing writes or reads the mark.
+``state.json``), so after a rollback to main a rewrite drops the fields and back on the
+session reads as no selection: every server, main's answer. Main rewrites a sub-agent
+run's payload on its first continue, and a chat's only where it publishes its execution
+again (an agent or member switch, a privacy tightening), not on a person's ordinary
+turn. The mark (``execution_context_fabric.MCP_MARK_KEY``) sits beside the payload, so
+main's merge keeps it: the first read on logs the loss once, and the answer stays
+main's. Off, nothing writes or reads the mark.
 
 The main writer here is the off merge, which ``rf_switch_guards.py off-projection``
 pins equal to main's ``metadata_record_for_update``, fed main's record bytes.
@@ -62,7 +64,7 @@ def _line(key: str = KEY) -> dict:
 
 
 def _main_rewrites(monkeypatch, key: str = KEY) -> None:
-    """One turn on main: its writer merges main's payload into the record."""
+    """A rewrite on main (an agent switch, say): its writer merges main's payload in."""
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     ConversationLog().update_metadata(key, {EXECUTION_CONTEXT_KEY: dict(_MAIN_PAYLOAD)})
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")

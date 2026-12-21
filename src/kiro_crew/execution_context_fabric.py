@@ -8,12 +8,14 @@ over the string bound, as it refuses an oversized id.
 
 It also keeps the generation mark (:data:`MCP_MARK_KEY`) beside the payload of a
 session's record. Main's writers rewrite the payload from main's ``to_record``, which
-has no MCP fields, so a rollback to main followed by one more turn on a narrowed worker
-drops them, and back on the worker reads as no selection: every server, main's answer.
-Main merges into the record rather than rebuilding it, so the mark outlives that
-rewrite. With the mark set and the fields gone, the first read on logs it once
-(:func:`note_lost_mcp_fields`); the answer stays main's, nothing is narrowed. This
-module loads only on.
+has no MCP fields, so after a rollback to main a rewrite drops them, and back on the
+session reads as no selection: every server, main's answer. A sub-agent run's payload
+is rewritten on its first continue (``update_execution_context``); a chat's only where
+main publishes its execution again (``bind_session_execution``: an agent or member
+switch, a privacy tightening), not on a person's ordinary turn. Main merges into the
+record rather than rebuilding it, so the mark outlives that rewrite. With the mark set
+and the fields gone, the first read on logs it once (:func:`note_lost_mcp_fields`); the
+answer stays main's, nothing is narrowed. This module loads only on.
 """
 
 from __future__ import annotations
