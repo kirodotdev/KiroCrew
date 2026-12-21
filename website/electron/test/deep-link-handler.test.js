@@ -187,8 +187,9 @@ describe("createDeepLinkHandler", () => {
 });
 
 describe("createDeepLinkHandler: the Ask app's link", () => {
-  /** A desktop agent whose `ask` answers *shows* (or throws it, when it is an Error). */
-  function fakeAgent(shows = true) {
+  /** A desktop agent whose `ask` answers *shows* (or throws it, when it is an Error),
+   *  and whose `askAppQuit` throws *quitThrows* when it is an Error. */
+  function fakeAgent(shows = true, quitThrows = null) {
     const calls = [];
     return {
       calls,
@@ -196,6 +197,10 @@ describe("createDeepLinkHandler: the Ask app's link", () => {
         calls.push("ask");
         if (shows instanceof Error) throw shows;
         return shows;
+      },
+      askAppQuit: () => {
+        calls.push("quit");
+        if (quitThrows instanceof Error) throw quitThrows;
       },
     };
   }
@@ -285,6 +290,40 @@ describe("createDeepLinkHandler: the Ask app's link", () => {
     assert.deepEqual(calls, []);
   });
 
+  it("ask/quit goes to the agent at once, ready or not, opens no route and keeps a held ask and route", () => {
+    const { fn, calls } = fakeDeliver();
+    const agent = fakeAgent();
+    const logs = [];
+    const h = createDeepLinkHandler({ deliver: fn, desktopAgent: agent, log: (m) => logs.push(m) });
+    h.handleUrl("kirocrew://ask");
+    assert.equal(h.handleUrl("kirocrew://ask/quit"), true, "applied before the agent is ready");
+    assert.deepEqual(agent.calls, ["quit"]);
+    assert.ok(logs.includes("deep link: applied desktop agent kind=ask-quit"), logs.join("\n"));
+    assert.equal(h.desktopAgentReady(), true, "the held ask is left as it is");
+    assert.deepEqual(agent.calls, ["quit", "ask"]);
+    assert.equal(h.handleUrl("kirocrew://ask/quit"), true);
+    assert.deepEqual(agent.calls, ["quit", "ask", "quit"]);
+
+    h.handleUrl("kirocrew://chat?sid=s-1");
+    h.handleUrl("kirocrew://ask/quit");
+    assert.equal(h.pending(), "/chat?sid=s-1", "a held route is left as it is");
+    assert.equal(h.navigateReady(), true);
+    assert.deepEqual(calls, ["/chat?sid=s-1"], "the quit raised and navigated no window");
+  });
+
+  it("ask/quit with no agent, or an agent that throws, opens nothing and logs no payload", () => {
+    for (const desktopAgent of [undefined, fakeAgent(true, new Error("panel gone"))]) {
+      const { fn, calls } = fakeDeliver();
+      const logs = [];
+      const h = createDeepLinkHandler({ deliver: fn, desktopAgent, log: (m) => logs.push(m) });
+      h.navigateReady();
+      assert.equal(h.handleUrl("kirocrew://ask/quit"), true);
+      assert.deepEqual(calls, []);
+      assert.equal(h.pending(), null);
+      if (desktopAgent) assert.ok(logs.includes("deep link: desktop agent quit failed: panel gone"), logs.join("\n"));
+    }
+  });
+
   it("the latest link wins between a held route and a held ask", () => {
     const agent = fakeAgent();
     const routes = fakeDeliver();
@@ -327,6 +366,10 @@ describe("createDeepLinkHandler: the Ask app's link", () => {
       [["kirocrew://ask", "kirocrew://"], [], false],
       [["kirocrew://ask"], ["kirocrew://"], false],
       [["kirocrew://ask", "kirocrew://", "kirocrew://ask"], [], false],
+      // The Ask app's Quit is no ask: a launch it started builds its window shown.
+      [["kirocrew://ask/quit"], [], false],
+      [["kirocrew://ask/quit", "kirocrew://ask"], [], false],
+      [["kirocrew://ask", "kirocrew://ask/quit"], [], true],
     ];
     for (const [before, after, expected] of cases) {
       const h = createDeepLinkHandler({ deliver: fakeDeliver().fn, desktopAgent: fakeAgent() });

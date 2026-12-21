@@ -611,6 +611,49 @@ def test_stop_all_stops_the_agents_turn_once_and_never_as_a_hard_stop(
     assert seen_by_engine == [2]
 
 
+def test_a_persons_stop_holds_live_in_one_helper_both_stops_call():
+    """The chat's Stop and Stop all's wake stop run one hold sequence, so a change to
+    how a person's Stop holds sub-agent reports or a Bot thread's next wake cannot
+    land in one of them only."""
+    import ast
+    from pathlib import Path
+
+    import kiro_crew
+    from kiro_crew.dashboard.chat_api import turn_stop
+
+    src = Path(kiro_crew.__file__).parent
+    holds: list[str] = []
+    for path in sorted(src.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            owner = node.func.value
+            name = owner.id if isinstance(owner, ast.Name) else ""
+            if (name, node.func.attr) in {
+                ("mate_thread_wakes", "hold_after_stop"),
+                ("stop_report_hold", "hold"),
+            }:
+                holds.append(f"{path.relative_to(src).as_posix()}:{node.func.attr}")
+    assert holds == [
+        "dashboard/chat_api/turn_stop.py:hold_after_stop",
+        "dashboard/chat_api/turn_stop.py:hold",
+    ]
+
+    def callers(module: Any, func: str) -> set[str]:
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        fn = next(
+            n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == func
+        )
+        return {
+            n.func.id
+            for n in ast.walk(fn)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        }
+
+    assert "stop_slot_turn_for_person" in callers(turn_stop, "api_chat_slot_stop")
+    assert "stop_slot_turn_for_person" in callers(routes, "_stop_wake")
+
+
 def test_stop_all_leaves_a_persons_turn_alone_and_needs_no_job_cancel_for_the_wake(
     wired, monkeypatch, _fresh_store
 ):

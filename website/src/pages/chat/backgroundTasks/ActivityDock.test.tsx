@@ -548,7 +548,7 @@ describe('BackgroundTasksPanel', () => {
     await flush()
     // The keys are named in an info tip, not a line under the heading.
     const hint = screen.getByTestId('background-tasks-keys-hint')
-    expect(hint.querySelector('button')?.getAttribute('title')).toBe('X stops the task that has focus. Shift+X stops all tasks.')
+    expect(hint.querySelector('button')?.getAttribute('title')).toBe("X stops the outlined task. Shift+X stops every running background task in this chat, also one not listed yet, and the agent's turn for a background task.")
     const [first] = screen.getAllByTestId('background-task-card')
     fireEvent.keyDown(first, { key: 'x' })
     await flush()
@@ -560,8 +560,9 @@ describe('BackgroundTasksPanel', () => {
     await flush()
     expect(api.backgroundTaskCancel).toHaveBeenCalledTimes(1)
     expect(api.backgroundTaskCancelAll).toHaveBeenCalledTimes(1)
-    expect(api.backgroundTaskCancelAll).toHaveBeenCalledWith(SLOT, false)
-    // No turn runs in this chat, so Stop all stops no turn.
+    // It asks for the wake turn even before the panel has seen one start: the
+    // gateway stops only a turn the agent started for a job.
+    expect(api.backgroundTaskCancelAll).toHaveBeenCalledWith(SLOT, true)
     expect(api.stopChatSlot).not.toHaveBeenCalled()
   })
 
@@ -635,7 +636,7 @@ describe('BackgroundTasksPanel', () => {
     expect(api.backgroundTaskCancel).toHaveBeenCalledWith(SLOT, 'toolu_1')
     fireEvent.keyDown(screen.getByTestId('background-tasks-panel'), { key: 'Ч', code: 'KeyX', shiftKey: true })
     await flush()
-    expect(api.backgroundTaskCancelAll).toHaveBeenCalledWith(SLOT, false)
+    expect(api.backgroundTaskCancelAll).toHaveBeenCalledWith(SLOT, true)
   })
 
   it('a second X while the first stop is pending sends nothing more', async () => {

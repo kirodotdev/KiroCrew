@@ -1439,6 +1439,8 @@ _EXPECTED_DECLARED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py": [
         ("session_tool_policy", "dashboard")
     ],
+    # The gateway-start copy of kiro-cli's MCP sign-ins serves no one channel.
+    "kiro_crew/mcp_grant_import.py": [("mcp_grant_import", "unknown")],
 }
 
 

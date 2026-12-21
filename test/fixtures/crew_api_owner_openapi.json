@@ -921,6 +921,7 @@
           "requested_scopes": {"type": "array", "items": {"type": "string"}},
           "requested_bots": {"type": "array", "items": {"type": "string"}, "description": "The Bot names the app sends as the repeated bots query parameter of GET /oauth/authorize, one Bot per occurrence, without splitting; empty when omitted. The app is expected to send the exact model id from GET /v1/models. Names follow kiro_crew.members.is_dispatchable_member_name with the MEMBER_NAME_MAX_CHARS length limit; duplicates are refused. Asking checks format, never existence. Malformed bots gives 400 invalid_request even with an invalid scope. Asking again requires the same bots values in the same order. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The request must fit aiohttp's 8190-byte request line. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list."},
           "requested_entitlements": {"type": "array", "items": {"type": "string"}, "description": "The entitlements the app asked for; empty when it asked for none."},
+          "requested_workspace_roots": {"type": "array", "items": {"type": "string"}, "description": "The work folders the app asked for; empty when it asked for none."},
           "created_at": {"type": "integer"},
           "expires_at": {"type": "integer"},
           "decided_at": {"type": ["integer", "null"]},
@@ -944,6 +945,7 @@
           "granted_memory_global": {"type": "boolean", "description": "Only when approved; whether the owner turned on the Global memory switch"},
           "granted_bots": {"type": "array", "items": {"type": "string"}, "description": "Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection; no route enforces it yet."},
           "granted_entitlements": {"type": "array", "items": {"type": "string"}, "description": "Only when approved: the entitlements the owner gave, which may be none."},
+          "granted_workspace_roots": {"type": "array", "items": {"type": "string"}, "description": "Only when approved: the work folders the owner gave, which may be none."},
           "grant_id": {"type": ["string", "null"], "pattern": "^grt_", "description": "Set once the app redeemed its code"}
         }
       },
@@ -1013,6 +1015,7 @@
             }
           },
           "rate_limit_per_minute": {"type": "integer", "minimum": 1, "maximum": 600, "description": "The requests the grant may make in any 60 seconds: 600, or fewer when the owner lowered it"},
+          "workspace_roots": {"type": "array", "items": {"type": "string"}, "description": "The work folders the owner gave a local grant."},
           "created_at": {"type": "integer"},
           "expires_at": {"type": "integer", "description": "The latest the grant can last; it ends earlier when its refresh token runs out unused"}
         }
@@ -1059,6 +1062,7 @@
         "properties": {
           "status": {"const": "paused"},
           "rate_limit_per_minute": {"type": "integer", "minimum": 1, "maximum": 600, "description": "The grant's requests in any 60 seconds from its next request; may be set back up to 600, never above. Any other value is 400 invalid_request."},
+          "workspace_roots": {"type": "array", "items": {"type": "string"}, "description": "The new full list; it may only drop work folders the grant holds."},
           "entitlements": {"type": "array", "items": {"type": "string"}, "description": "The new full list; it may only drop entitlements the grant holds."},
           "bots": {
             "type": "object",

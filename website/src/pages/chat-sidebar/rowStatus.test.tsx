@@ -8,7 +8,7 @@ import { RowStatusContext, createRowStatusStore, rowStatusOf, useActiveRowAmong,
 import type { Slot } from './types'
 
 const status = (over: Partial<RowStatus> = {}): RowStatus => ({
-  activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, unread: new Set(), forking: new Set(), ...over,
+  activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, reclickOff: false, unread: new Set(), forking: new Set(), ...over,
 })
 const slots: Slot[] = Array.from({ length: 6 }, (_, i) => ({ key: `s${i}` } as Slot))
 
@@ -59,11 +59,14 @@ describe('row status', () => {
     expect(renders).toEqual({ s0: 0, s1: 0, s2: 0, s3: 0, s4: 2, s5: 0 })
   })
 
-  it('withholds the open-row reclick in Split View and after a failed open', () => {
+  it('withholds the open-row reclick in Split View, after a failed open and when Settings turns it off', () => {
     const slot = slots[2]
     expect(rowStatusOf(status({ activeSlot: 's2' }), slot).reclickPanel).toBe(true)
     expect(rowStatusOf(status({ activeSlot: 's2', splitMode: true }), slot).reclickPanel).toBe(false)
     expect(rowStatusOf(status({ activeSlot: 's2', openFailed: true }), slot).reclickPanel).toBe(false)
+    expect(rowStatusOf(status({ activeSlot: 's2', reclickOff: true }), slot).reclickPanel).toBe(false)
+    // The switch changes nothing else about the open row.
+    expect(rowStatusOf(status({ activeSlot: 's2', reclickOff: true }), slot).isActive).toBe(true)
   })
 
   it('keeps the raw active test when a crew window covers the pane', () => {

@@ -309,6 +309,28 @@ def test_ten_workers_reach_the_gateway_wake_cap_before_their_own(monkeypatch, co
     assert len(notices) == 1
 
 
+def test_a_gateway_pause_past_a_thread_overshoot_ends_once_the_window_is_under_the_cap(
+    monkeypatch, manual_clock
+):
+    manual_clock.install(monkeypatch, dash_bt)
+    monkeypatch.setattr(dash_bt, "_notice", lambda *_a: None)
+    keys = [f"chat-w{n}" for n in range(10)]
+    state = _State([*keys, "chat-x"])
+    assert dash_bt.GATEWAY_WAKE_CAP // len(keys) < dash_bt.WAKE_CAP
+    for n in range(dash_bt.GATEWAY_WAKE_CAP):
+        assert dash_bt.wake_allowed(state, keys[n % len(keys)]) is True
+        manual_clock.advance(10)
+    # A thread's admitted wake counts with no second check: one past the cap.
+    dash_bt.count_thread_wake(state, "slack:1700000000.000100")
+    reg = dash_bt._registry(state)
+    assert len(reg["gateway_wakes"]) == dash_bt.GATEWAY_WAKE_CAP + 1
+    assert dash_bt.wake_allowed(state, "chat-x") is False
+    ends = reg["paused_until"]["chat-x"][0]
+    manual_clock.advance(ends - manual_clock.monotonic() + 1)
+    # The announced end is when the window is under the cap, not when its oldest left.
+    assert dash_bt.wake_allowed(state, "chat-x") is True
+
+
 def test_ten_workers_reach_the_running_job_cap(monkeypatch, conductors):
     stopped: list[str] = []
     monkeypatch.setattr(

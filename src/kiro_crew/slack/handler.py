@@ -939,7 +939,7 @@ _background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
 # requester (in addition to bot owner) to act on their own drafts.
 # Bounded with TTL to prevent memory leaks from abandoned drafts.
 _REVIEW_PLACEHOLDER_TS = "review_placeholder"
-_REVIEW_DRAFT_TTL = 3600  # 1 hour
+_REVIEW_DRAFT_TTL = 60 * 60
 _REVIEW_DRAFT_MAX = 1024
 # key → (draft, requester_user_id, timestamp)
 _review_drafts: dict[str, tuple[str, str, float]] = {}

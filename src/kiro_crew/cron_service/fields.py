@@ -20,6 +20,7 @@ import uuid
 from typing import Any
 
 from kiro_crew import cron_script
+from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.execution import _SUBPROC_CLEANUP_ALLOWANCE_SECS
 from kiro_crew.cron_service.identity import agent_sequence_dispatches
 from kiro_crew.cron_service.model import (
@@ -441,9 +442,7 @@ def build_job(
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
-    valid_approval_modes = ("", "auto")
-    if approval_mode not in valid_approval_modes:
-        raise ValueError(f"Invalid approval_mode: {approval_mode!r}")
+    approval_mode = job_modes.normalize(approval_mode)
     refuse_policy_denied_auto(approval_mode)
     # Writer mirror of _job_from_record's representable-number type-shape
     # check: the reader may skip a record with a non-representable
@@ -600,11 +599,9 @@ def apply_job_update(
         raise ValueError(_APP_JOB_RENAME_REFUSED)
     # Validate approval_mode if provided
     if "approval_mode" in kwargs:
-        valid_approval_modes = ("", "auto")
-        if kwargs["approval_mode"] not in valid_approval_modes:
-            raise ValueError(f"Invalid approval_mode: {kwargs['approval_mode']!r}")
-        if job.approval_mode != "auto":
-            # Refuse only a NEW ``auto``: an edit that resends the stored value must
+        kwargs["approval_mode"] = job_modes.normalize(kwargs["approval_mode"])
+        if job.approval_mode != kwargs["approval_mode"]:
+            # Refuse only a NEW grant: an edit that resends the stored value must
             # still save; the fire path already runs it as asking.
             refuse_policy_denied_auto(kwargs["approval_mode"])
     # Validate before any mutations
@@ -827,10 +824,13 @@ def apply_job_update(
         job.target_id = kwargs["target_id"] or ""
     if "approval_mode" in kwargs:
         job.approval_mode = kwargs["approval_mode"] or ""
-        from kiro_crew.cron_service.auto_vouch import STRIPPED_NOTE
+        from kiro_crew.cron_service.auto_vouch import LEGACY_STRIPPED_NOTE, STRIPPED_NOTE
 
-        # The owner turned auto back on: the "auto was turned off" note is answered.
-        if job.approval_mode == "auto" and job.last_error == STRIPPED_NOTE:
+        # The owner turned a grant back on: the "auto was turned off" note is answered.
+        if job_modes.is_grant(job.approval_mode) and job.last_error in (
+            STRIPPED_NOTE,
+            LEGACY_STRIPPED_NOTE,
+        ):
             job.last_error = None
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
@@ -953,18 +953,19 @@ def apply_job_update(
 
 
 def refuse_policy_denied_auto(approval_mode: str) -> None:
-    """Refuse a job's ``auto`` when the ``permission_mode`` policy denies ``trust``.
+    """Refuse a job's grant when the ``permission_mode`` policy denies its session mode.
 
     ``auto`` approves every tool of the job's own session without asking, which is a
-    session Trust. The fire path re-checks (:func:`effective_job_approval_mode`), so a
-    job saved before the policy landed asks instead of auto-approving.
+    session Trust; ``trust_reads`` approves its read-only calls, a session Reads
+    (``approval_modes``). The fire path re-checks (:func:`effective_job_approval_mode`),
+    so a job saved before the policy landed asks instead of auto-approving.
 
     The refusal is a governance decision, not input validation, so it is audited
     here, once, for every writer (CLI, apps SDK, dashboard, import). The audit is
     best-effort: the refusal outranks it, as in ``mcp_cron._log_cron_denial``.
     """
-    if approval_mode == "auto" and not cron_job_auto_permitted():
-        msg = "approval_mode 'auto' is disabled by your organization's policy"
+    if job_modes.is_grant(approval_mode) and not job_mode_permitted(approval_mode):
+        msg = f"approval_mode {approval_mode!r} is disabled by your organization's policy"
         try:
             from kiro_crew import cron as seams  # the facade holds the patched names
 
@@ -973,7 +974,7 @@ def refuse_policy_denied_auto(approval_mode: str) -> None:
                 operation="cron.approval_mode",
                 outcome="denied",
                 source="cron",
-                resources="approval_mode=auto",
+                resources=f"approval_mode={approval_mode}",
                 error=msg,
             )
         except Exception:
@@ -985,19 +986,57 @@ def refuse_policy_denied_auto(approval_mode: str) -> None:
 
 def cron_job_auto_permitted() -> bool:
     """Whether a job's ``approval_mode="auto"`` may auto-approve now. From memory."""
+    return job_mode_permitted(job_modes.TRUST)
+
+
+def job_mode_permitted(approval_mode: str) -> bool:
+    """Whether the policy lets a job's stored grant *approval_mode* hold now. From memory."""
     from kiro_crew.approval_mode_policy import session_mode_permitted
 
-    return session_mode_permitted("trust")
+    return session_mode_permitted(job_modes.session_mode(approval_mode))
 
 
 def effective_job_approval_mode(approval_mode: str) -> str:
-    """The mode a job fires with: its own, minus an ``auto`` the policy now denies,
+    """The mode a job fires with: its own, minus a grant the policy now denies,
     or one the host cannot check against its approval record (``auto_vouch``)."""
     from kiro_crew.cron_service.auto_vouch import auto_withheld
 
-    if approval_mode == "auto" and (not cron_job_auto_permitted() or auto_withheld()):
+    if job_modes.is_grant(approval_mode) and (
+        not job_mode_permitted(approval_mode) or auto_withheld()
+    ):
         return ""
     return approval_mode
+
+
+def job_session_approval_policy(approval_mode: str) -> str:
+    """The run session's stored policy: ``"auto"`` for the job's Trust, else ``""``.
+
+    A session's ``approval_policy`` knows only ``"auto"`` (its sub-agents inherit
+    it), so a Reads job's session keeps ``""``.
+    shortcut: a Reads job's spawn_run children ask for every call; carry Reads to
+    children once a session's stored policy can name it.
+    """
+    return "auto" if effective_job_approval_mode(approval_mode) == job_modes.TRUST else ""
+
+
+def settle_job_session_policy(sessions: Any, key: str, approval_mode: str) -> None:
+    """Give the run session *key* the stored policy the job's mode means now.
+
+    ``get_or_create`` writes a policy onto a retained session only when it is
+    non-empty, so a persistent job switched off Trust would keep the ``"auto"`` an
+    earlier fire stored, and children this run starts would inherit it. This
+    clears it for any job not on Trust (``set_approval_policy`` also stamps the
+    revocation a starting sub-agent reads); a Trust job's acquire already wrote it.
+    """
+    # Cleared unconditionally: the getter masks an "auto" the policy denies now,
+    # which a compare would miss and a later policy would show again.
+    if job_session_approval_policy(approval_mode) != job_modes.TRUST:
+        sessions.set_approval_policy(key, job_modes.NORMAL)
+
+
+def reads_job_holds(job: Any) -> bool:
+    """Whether *job*'s Reads still holds for the call being asked about. From memory."""
+    return effective_job_approval_mode(getattr(job, "approval_mode", "")) == job_modes.READS
 
 
 def auto_job_approver(fallback: Any, holds: Any = None) -> Any:

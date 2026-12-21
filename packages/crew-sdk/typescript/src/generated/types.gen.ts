@@ -951,6 +951,10 @@ export type Grant = {
         day?: string;
     }>;
     wake_limits?: WakeLimits;
+    /**
+     * The work folders the owner gave a local grant and has not taken back with PATCH, as given; empty for an installed App's grant, whose work folder is its own (GET /v1/crew/grant) (work folder amendment, 2026-12-20, proposed).
+     */
+    workspace_roots?: Array<string>;
 };
 
 /**
@@ -1034,6 +1038,10 @@ export type GrantRequest = {
      * Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
      */
     granted_scopes?: Array<string>;
+    /**
+     * Only when approved; the work folders the owner gave, which may be none (work folder amendment, 2026-12-20, proposed).
+     */
+    granted_workspace_roots?: Array<string>;
     id: string;
     /**
      * The group this record belongs to. Stored on every record; today it has one fixed value.
@@ -1053,6 +1061,10 @@ export type GrantRequest = {
      */
     requested_entitlements?: Array<Entitlement>;
     requested_scopes: Array<string>;
+    /**
+     * The folders the app asks its conversations may work in (POST /v1/conversations crew.workdir), sent as the repeated workspace_roots query parameter of GET /oauth/authorize, one folder per occurrence; empty when it sent none. Each is an absolute path written without . or .., at most 1024 characters, with no repeat and at most 32 of them; any other value redirects with error=invalid_request. Asking reads no filesystem, and asking again requires the same values in the same order (work folder amendment, 2026-12-20, proposed).
+     */
+    requested_workspace_roots?: Array<string>;
     /**
      * Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them, so the owner sees what titles show (amendment, 2026-12-06, proposed).
      */
@@ -1100,6 +1112,10 @@ export type GrantRequestDecision = {
      * Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03).
      */
     scopes?: Array<string>;
+    /**
+     * Only with approve: the work folders to give, a subset of requested_workspace_roots with no repeat; one the app did not ask for is 400 invalid_request. Left out: none, because a folder is never given by default. Each must be an existing directory now (400 mount_not_found) reached through no symbolic link (400 mount_is_link), and may not be, hold or sit in the Kiro Crew data home or the folder that holds the installed Apps' own work folders, <workspace root>/apps (403 mount_forbidden). The grant keeps each with the identity it has now, and a folder gives a working directory only while the same directory is at that path: one moved, replaced or turned into a link gives none until the owner gives it again in a new consent (work folder amendment, 2026-12-20, proposed).
+     */
+    workspace_roots?: Array<string>;
 };
 
 /**
@@ -1156,7 +1172,7 @@ export type GrantSelf = {
      */
     status: 'active' | 'throttled' | 'paused';
     /**
-     * The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed).
+     * The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home (workspace amendment, 2026-12-18, proposed). A local grant has the folders the owner gave it in the decision, each while the same directory is at its path (work folder amendment, 2026-12-20, proposed).
      */
     workspace_roots?: Array<string>;
 };
@@ -2135,6 +2151,10 @@ export type UpdateGrantRequest = {
      */
     status?: 'paused';
     wake_limits?: WakeLimits;
+    /**
+     * The new full list; it may only drop work folders the grant holds. Naming one it does not hold is 403 insufficient_scope, and the grant is not changed; an installed App's grant is 422 capability_unavailable. A conversation made in a dropped folder is refused from its next turn with 403 workspace_not_granted (work folder amendment, 2026-12-20, proposed).
+     */
+    workspace_roots?: Array<string>;
 };
 
 export type UpdateScheduleRequest = {

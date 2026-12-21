@@ -1786,3 +1786,17 @@ def test_the_global_mcp_file_follows_kiro_home(tmp_path):
     ).stdout.split()
 
     assert out == [str(kiro.resolve() / "settings" / "mcp.json")] * 3
+
+
+def test_a_server_muted_with_a_non_boolean_stays_per_chat(toggle_home):
+    """Muted fail-closed (``mcp_entry_is_muted``), so no consent-free share is recorded for it."""
+    _agents(
+        toggle_home,
+        a={
+            "text-off": {"command": "npx", "args": ["-y", "@acme/a-mcp"], "disabled": "true"},
+            "text-false": {"command": "npx", "args": ["-y", "@acme/b-mcp"], "disabled": "false"},
+            "on": {"command": "npx", "args": ["-y", "@acme/c-mcp"]},
+        },
+    )
+
+    assert auto_share.share_declared_servers() == ["on"]

@@ -290,7 +290,9 @@ class TestCronApprovalModeValidation:
             )
         # 'auto' is the owner's switch (Schedule page): a tool call is refused
         # before anything is written.
-        assert result.startswith("Error: approval_mode 'auto' can only be turned on by the owner")
+        assert result.startswith(
+            "Error: approval_mode 'trust' (or 'auto') and 'trust_reads' can only be turned on"
+        )
         mock_svc.return_value.add_job.assert_not_called()
 
     def test_valid_empty(self) -> None:

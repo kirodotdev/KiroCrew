@@ -1153,6 +1153,11 @@ async def _run_chat(
     # ``session_send``. ``None`` lets the structural actor decide; a queue drain
     # passes True or False because its per-entry all() outranks the batch actor.
     _sound_automation: bool | None = None,
+    # The caller slot key the gateway resolved for a peer's live ``session_send``
+    # that starts this turn now (``session_deliver._deliver_peer``). In memory only:
+    # a queued, recovered or restored turn never carries it. Read once at the turn's
+    # start (``background_tasks.creator_vouches``).
+    _live_sender_key: str = "",
     # The agent started this turn itself between prompts (``agent_started``): the
     # turn sends no prompt and reads the session's pending turn instead. Set only
     # by ``agent_started._on_agent_turn``, with an empty *message*.
@@ -1214,6 +1219,7 @@ async def _run_chat(
         _slack_voice=_slack_voice,
         _turn_actor=_turn_actor or ("app" if _app_wrote and not _directive_self_wake else ""),
         _sound_automation=_sound_automation,
+        _live_sender_key=_live_sender_key,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
         _on_irreversibly_consumed=_on_irreversibly_consumed,

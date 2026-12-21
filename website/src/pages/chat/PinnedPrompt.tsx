@@ -810,7 +810,7 @@ function PinnedPromptCard({
 
   return (
     <div
-      className={`relative px-4 py-1 mx-auto w-full pointer-events-none flex items-start ${other ? 'justify-start' : 'justify-end'}`}
+      className={`relative pl-rail-offset-4 pr-rail-offset-4 py-1 mx-auto w-full pointer-events-none flex items-start ${other ? 'justify-start' : 'justify-end'}`}
       // The whole band (card, mask fill, fade): what a browser takeover sets aside
       // (`browserLiveClearance.holdPinnedPromptAside`).
       data-pinned-prompt-band=""

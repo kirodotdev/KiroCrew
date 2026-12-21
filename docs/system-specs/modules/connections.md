@@ -595,6 +595,41 @@ the KAS engine, but the grant the row reads as Signed in is one the KAS vault do
 (a kiro-cli mint wrote it), so the row says to sign in again. Any other row has no key and no
 line.
 
+**The Kiro CLI harness's sign-ins are copied once.** On an install that used Kiro CLI
+(`kiro_cli_install.install_used_kiro_cli`: a saved `"kiro"` harness choice or Bot pin,
+remembered in `<data_home>/kas/used-kiro-cli` at the first gateway start),
+`mcp_grant_import.copy_kiro_cli_sign_ins` runs post-bind on a worker thread
+(`maintenance._kick_kiro_cli_carry_over`, both entrypoints). kiro-cli names each pair only
+by a hash of the server's url, so the servers come from Kiro Crew's configuration
+(`mcp_grant_import._servers`): the main spec (`mint_kas.kas_sign_in_servers`), the mcp.json
+files a KAS chat reads outside any workspace (`kas_settings_mcp.settings_file_servers`:
+Crew's global file and the one under `KIRO_HOME`), and every agent spec in the agents
+directory (`agent_discovery.iter_declared_specs`). A server only a workspace's mcp.json
+names is not copied: no workspace is known at gateway start. The whole pass, from listing
+the servers to the last vault write, holds the MCP config lock a Disconnect holds
+(`_get_mcp_lock_sync`), so a server disconnected during a start is purged and its pair
+unlinked either before the pass lists it or after the pass wrote its entries, which the
+Disconnect then removes; a lock that cannot be taken leaves the pass for the next start. A
+url whose kiro-cli cache key cannot be derived (a port that is not a number) is skipped by
+name, and the other servers are still copied. For each of those servers the
+rule above routes to the KAS engine (`mint_kas.kas_sign_in_urls`, the same predicate as
+`kas_sign_in_routes`), when the vault holds none of the server's saved sign-in entries, it
+reads kiro-cli's v2 pair (`mcp_grant.grant_artifact_paths`) without following a
+link, at most 64 KiB each, as a JSON object, and writes the engine's `client` and `tokens`
+entries in one vault write (`SecretVault.set_many_if_absent_sync`, which checks the names
+again under the store lock, so a sign-in the engine saved meanwhile wins). `created_at` is
+each file's mtime, and `expires_at` the token file's mtime plus its `expires_in`. An expired
+token with no refresh token, a token without `access_token`/`token_type` and a registration
+without `client_id` are not copied. Each file read is an SEL audit-only read event
+(`mcp_grant_import.kiro_cli_sign_in`), fail-closed on `success`; kiro-cli's files are never
+changed, its 3.x `~/.kiro/secrets.json` is never read, and the log names servers and a count
+only. A pass that cannot finish (chats not on KAS, persistence off, nothing configured, an
+mcp.json, the agents directory, the vault or a file unreadable, an audit not recorded)
+records nothing; a finished one creates
+`<data_home>/kas/copied-kiro-cli-mcp-sign-ins` and the copy never runs again. A copied row
+then reads as signed in on the vault, so it carries no `again`. Decision: `2026-12-19-kiro-crew-copies-the-mcp-sign-ins-the-kiro-cli-harness-kept.md` in
+`docs/decisions/`.
+
 The same lists stamp `harnessSignInUnused` (`mcp_probe._annotate_harness_sign_in`) on the
 same rows (OAuth asked, Crew does not hold the sign-in) while `agent.acp_backend` names a
 backend whose capability record does not honour remote MCP OAuth
@@ -1620,6 +1655,21 @@ the card's verdict reads the vault, the digest of the vault's tokens entry at th
 (`mcp_grant_kas.kas_grant_fingerprint`, ciphertext only, never decrypted), so a new
 sign-in in either store reads as a different grant.
 
+**The gateway raises that card itself when a Crew-held sign-in stops working**
+(`dashboard/connect_card_raise.py`, RFC `rfc-crew-oauth-sign-in-redesign` §7.3). When the
+Connection proxy refuses a `tools/call` with `needs_auth` (no usable token, or the
+provider answered 401 to a fresh one), it remembers the stored grant's vault revision as
+dead and proposes `connection.connect` for that slug in the calling session's chat,
+through `propose_in_slot`. Only a turn the person sent in the dashboard gets one, by the
+card route's own admission (`dashboard_user_turn_slot`): a sub-agent, a cron or workflow
+slot, an app's session, a channel turn and a turn the person did not send raise none.
+A chat keeps one open card per provider: while one waits, a second refusal proposes
+nothing and does not redraw it. A refused `initialize` or `tools/list` raises no card.
+The refusal text gains "A Connect card is shown to the user." only when a card is in
+the chat. While the stored revision is the dead one, the card reads `needs_auth` and
+offers "Reconnect <slug>" instead of refusing `no_change`; a new sign-in writes a new
+revision. The record is in gateway memory: a restart forgets it until the next refusal.
+
 A row whose sign-in Crew holds (`dashboard.feature_previews.crew_oauth` while chats run
 on a bridged harness, `ACP_BACKENDS_CREW_OAUTH_BRIDGE`) carries
 `crewHeld` instead, and the card offers no Test: Test enumerates through Kiro
@@ -1659,7 +1709,14 @@ codex, copilot, pi and strands are bridged too. Their child runs under a credent
 mask that withholds `kas-mcp-launch`, so bridge snapshots live in their own leaf,
 `crew-oauth-bridge` (slug, port, per-bridge token; no vendor credential), which that
 child may read. codex's `{server, tool, arguments}` raw input is unwrapped, and the
-proxy strips `annotations` from `tools/list` so a `readOnlyHint` tool still asks. pi
+proxy strips `annotations` from `tools/list` so a `readOnlyHint` tool still asks.
+On every harness the proxy also leaves the MCP Apps extension
+(`io.modelcontextprotocol/ui`) out of the `initialize` it forwards
+(`crew_oauth_proxy.without_ui_extension`): it refuses `resources/read`, so a
+Connection's `ui://` view cannot be read, and a view's own call carries no approval.
+A vendor told the client renders apps can answer a call with a form only the host
+shows and never make the call: GitHub's `issue_write` does so for an issue's create.
+Told nothing, it runs the call behind the permission card. pi
 gets the Connection in its broker-only composition (a same-named server in pi's own
 `mcp.json` is refused and reported by the gate extension's registration receipt);
 its approval binds the server and tool Crew's gate extension names from

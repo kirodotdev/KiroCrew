@@ -109,8 +109,8 @@ export interface WorkBoardItem {
   /** Where a discussion this item's worker hosts stands, from its last report
    *  (`work_vocab.coerce_discussion`). Absent when the worker hosts none. */
   discussion?: WorkDiscussion | null
-  /** The worker guidance file the item was dispatched with (the
-   *  `conductor_worker_guidance` preview). Absent when it ran with none. */
+  /** The worker guidance file the item was dispatched with
+   *  (`worker_guidance.py`). Absent when it ran with none. */
   guidance?: WorkItemGuidance | null
 }
 

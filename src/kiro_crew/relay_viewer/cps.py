@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import string
 import time
 from collections.abc import Iterable
@@ -366,7 +367,7 @@ def _refusal_code(answer: _Answer) -> tuple[str, Optional[float]]:
         wait = float(answer.retry_after or "")
     except ValueError:
         return code, None
-    if wait != wait:  # NaN
+    if math.isnan(wait):
         return code, None
     return code, min(max(wait, RETRY_AFTER_MIN_SECONDS), RETRY_AFTER_MAX_SECONDS)
 

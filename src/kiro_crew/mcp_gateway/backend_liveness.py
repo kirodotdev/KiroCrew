@@ -357,9 +357,10 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
     Returns one of:
 
     * ``"gone"``   -- the OS has already reaped the subprocess
-      (``process.returncode is not None``), or a liveness ping write hit
-      a broken pipe. Marked dead; every attached stub receives a
-      synthetic error via :meth:`_broadcast_backend_gone`.
+      (``process.returncode is not None``), a liveness ping write hit
+      a broken pipe, or a backend with nothing in flight has a closing
+      stdin. Marked dead; every request still waiting gets a synthetic
+      error via :meth:`_broadcast_backend_gone`.
     * ``"idle"``   -- no stubs attached (``refcount == 0``). LEFT ALONE:
       the idle-sweep owns eviction of these on its own timer. Recycling
       idle-but-healthy backends here would over-reap them, killing
@@ -371,11 +372,12 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
       of ping freshness. Shared backends (kirocrew-core) host long tools
       like ``wait`` (60-1800s) and ``spawn_sub_agents``; recycling them on
       request age alone kills healthy-but-slow backends.
-    * ``"alive"``  -- everything else. A best-effort JSON-RPC ``ping`` is
-      written under the reserved :data:`HEARTBEAT_PING_ID`; the response is
-      swallowed in :meth:`_route_backend_line`. A failed ping write
-      (broken pipe) is itself a liveness failure and downgrades to
-      ``"gone"``.
+    * ``"alive"``  -- everything else. While a request is in flight a
+      best-effort JSON-RPC ``ping`` is written under the reserved
+      :data:`HEARTBEAT_PING_ID`; the response is swallowed in
+      :meth:`_route_backend_line`. A failed ping write (broken pipe) is
+      itself a liveness failure and downgrades to ``"gone"``. A backend
+      with nothing in flight and an open stdin is sent nothing.
     """
     # 1. Process already reaped by the OS.
     if self.process.returncode is not None:
@@ -489,7 +491,17 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
     if self._warned_slow_ids:
         self._warned_slow_ids &= set(self._pending_requests.keys())
 
-    # 4. Alive: probe with a reserved-id ping.
+    # 4. Alive: probe with a reserved-id ping, only while a request is in
+    # flight (the wedge rule above reads the reply only then). An idle backend
+    # gets no traffic: a server that answers an expired sign-in by starting a
+    # new one would otherwise do it on every sweep. A closed stdin is read off
+    # the transport, with nothing written.
+    if not self._pending_requests:
+        if self.stdin.is_closing():
+            self._dead_reason = "heartbeat found stdin closed"
+            await self._broadcast_backend_gone(self._dead_reason)
+            return "gone"
+        return "alive"
     try:
         await _write_json_line(
             self.stdin,

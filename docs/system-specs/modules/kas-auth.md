@@ -33,8 +33,10 @@
 > On the bundle route (`agent.kas_bundle`, [acp-client.md](acp-client.md) § KAS bundle
 > route) Crew spawns its own installed engine and is the auth owner: the callback
 > reaches Crew, and there is no `--auth-method cli` to fall back to. The one
-> exception is the operator's opt-in `agent.kas_api_key_sign_in` (default off,
-> `restart=True`): when it is on, KAS machine mode is off (`agent.kas_auth` `machine`
+> exception is `agent.kas_api_key_sign_in` (default on, `restart=True`; a `false` a
+> 0.17 or older release wrote on its own is removed once on load as a superseded default,
+> and the operator's own `false` turns it off): when
+> it is on, KAS machine mode is off (`agent.kas_auth` `machine`
 > under the `crew_client` preview wins: the engine reads its token file and the key
 > is stripped), the vault holds no identity and `KIRO_API_KEY` is
 > set in the gateway's environment or the data home's `.env`
@@ -46,7 +48,33 @@
 > later Kiro sign-in retires the process. A stored sign-in still wins, even an
 > expired one, unless `agent.kas_api_key_first` (default off, `restart=True`) puts
 > the key before it (never on a workload-identity host); the stored sign-in is then
-> kept and unused. With the setting off an ambient key keeps being stripped. While a
+> kept and unused. With the setting off an ambient key keeps being stripped.
+>
+> **On by default, the key signs in.**
+> `auth.bridge.api_key_sign_in_setting`, which every reader of the setting reaches
+> through `api_key_sign_in_applies` and `api_key_waits_on_sign_out` (the spawn plan,
+> `engine_sign_in` and so the Settings card, `kirocrew kas whoami`, `kirocrew doctor`,
+> credit usage), answers the loaded value: unset is on, and a `false` saved in
+> `config.json` or `config.local.json` is off (Stop using key and Remove key write it
+> into a file stamped by this build, which the one-shot removal below never reads as
+> earlier, so no ack is due: `superseded_defaults.ack_explicit_write`, `stamp_bounded`). Every release from
+> v0.14.0 to v0.17.0-rc.3 wrote `false` on a whole-document save, so the
+> `agent.kas_api_key_sign_in` row of `config/superseded_defaults.py` (`auto_adopt`)
+> removes a stored `false` from `config.json` once, recorded in the adoption ledger,
+> but only from a file whose `meta.lastTouchedVersion` names a 0.17 or older build
+> (`_written_before_key_controls`). A 0.18.0 nightly or insider build already had Stop
+> using key, which wrote its `false` with no ack, so a file one last wrote keeps its
+> `false`, even one an earlier pre-release wrote on its own: the two cannot be told
+> apart, and off is the safe side (`kirocrew config set agent.kas_api_key_sign_in true`
+> turns it on). A file with no stamp was written by hand or mounted, and keeps its
+> `false` too; the stamp sits in `config.json`, which the agent sandbox seals, unlike
+> the ack sidecar. A `false` set after that stays. A present non-bool reads `false`
+> (`loader_pipeline`'s fail-closed agent switches), and an unreadable or degraded
+> config answers off. A whole-config `save()` drops the undeclared key
+> (`loader_document._RESOLVED_DEFAULT_AGENT_KEYS`), so the default is never written.
+> Decision: `2026-12-20-a-kiro-api-key-signs-kiro-crew-in-on-every-install-unless-the-owner-turned-it-off.md` in `docs/decisions/`.
+>
+> While a
 > stored sign-in keeps a set key out (`auth.bridge.api_key_waits_on_sign_out`), the
 > bundle spawn records it on its route (`KasRoute.key_waits`), and a KAS sign-in
 > message for that engine and `kirocrew doctor`'s `auth owner:` row end with the way
@@ -1126,7 +1154,7 @@ bundle route a new process still asks the callback and finds nothing, so a KAS
 turn fails with the Kiro sign-in prompt until someone
 signs in again; the failure comes at session start or at its first prompt (`acp/harness/kas.py` `resolve_spawn`, `acp/runtime_session_load.py`, § Refresh; ordinary sends are not gated,
 `dashboard/kiro_readiness.py`).
-Two exceptions: with `agent.kas_api_key_sign_in` on and `KIRO_API_KEY` set, the new
+Two exceptions: with `agent.kas_api_key_sign_in` on (the default) and `KIRO_API_KEY` set, the new
 process signs in with the key, and new work runs on the key's account; and a bundle
 engine in a pod given its host's sign-in socket is answered with the host's sign-in
 (`pod_host_sign_in`). On the relay
@@ -1462,8 +1490,7 @@ started in a new process, runs on whatever account the vault holds then.
   in no frame and is not polled again, so that caller's row never gains Resume; the
   composer's Resume, or sending the message again, still reruns the turn.
   Its intro sentence says Kiro Agent and
-  other Kiro features run as this account whichever harness is picked, and that
-  Kiro CLI keeps its own kiro-cli login. It is deliberately NOT on Settings >
+  other Kiro features run as this account whichever harness is picked. It is deliberately NOT on Settings >
   Overview: a provider chooser on the landing page read as a required step to
   every user, first-run installs included. Overview links to it from its health
   line only, and only while the main agent runs on KAS and cannot reply for want

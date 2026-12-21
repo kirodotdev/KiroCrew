@@ -186,7 +186,7 @@ Attachments follow the same answer: files are downloaded only for numbers that
 group admits.
 
 A turn from anyone other than you runs with no tools at all, and only the default
-`kiro-cli` backend and `kas` can run such a turn. On any other
+`kas` backend can run such a turn. On any other
 `agent.acp_backend`, every message from someone else is refused with "This
 account cannot answer you on its current setup. Ask its owner." The gateway warns
 about this at startup when your settings admit other people. It also warns when

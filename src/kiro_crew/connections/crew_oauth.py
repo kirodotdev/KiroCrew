@@ -701,6 +701,10 @@ class TokenStore:
     def present(self, slug: str) -> bool:
         return token_entry_name(slug) in self._vault.list_names()
 
+    def revision(self, slug: str) -> str | None:
+        """The stored entry's revision, the one :meth:`read` pairs; never decrypted."""
+        return self._vault.revision_of(token_entry_name(slug))
+
     def commit(self, slug: str, tokens: Tokens, expected: str | None) -> str | None:
         """Write *tokens* only over *expected* (``None``: only if absent)."""
         return self._vault.set_if_revision_sync(token_entry_name(slug), tokens.to_json(), expected)

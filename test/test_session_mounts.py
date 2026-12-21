@@ -753,8 +753,10 @@ async def client(tmp_path, monkeypatch, root):
     monkeypatch.setattr(responses, "sel", lambda: audit)
     monkeypatch.setattr(crew_api_conversations, "sel", lambda: audit)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    grants = Mock(spec=["bots_a_turn_may_run", "memory_setting"])
+    grants = Mock(spec=["bots_a_turn_may_run", "memory_setting", "workspace_roots"])
     grants.bots_a_turn_may_run.side_effect = lambda grant_id, now_is: [BOT]
+    # A local grant the owner gave no work folder.
+    grants.workspace_roots.return_value = ()
     grants.memory_setting.return_value = "read"
     monkeypatch.setattr(la, "gateway_local_authorization", lambda: grants)
     monkeypatch.setattr(crew_api_grant_turn, "_bot_identities", lambda cfg: dict(ROSTER))
@@ -838,9 +840,17 @@ async def test_a_conversation_without_crew_runs_as_before(client) -> None:
 
 @pytest.mark.asyncio
 async def test_a_working_directory_needs_a_grant_that_gives_folders(client, root) -> None:
-    for headers in (LOCAL, {}):
-        status, body = await _make(client, {"workdir": os.path.join(root, "proj-a")}, headers)
-        assert (status, body["error"]["code"]) == (403, "workspace_not_granted")
+    status, body = await _make(client, {"workdir": os.path.join(root, "proj-a")}, LOCAL)
+    assert (status, body["error"]["code"]) == (403, "workspace_not_granted")
+
+
+@pytest.mark.asyncio
+async def test_the_machine_owner_works_inside_the_workspace_root(client, root) -> None:
+    status, body = await _make(client, {"workdir": os.path.join(root, "proj-a")}, {})
+    assert status == 200, body
+    assert body["crew"]["workdir"] == os.path.join(root, "proj-a")
+    status, body = await _make(client, {"workdir": os.path.abspath(os.sep + "etc")}, {})
+    assert (status, body["error"]["code"]) == (403, "mount_outside_grant")
 
 
 @pytest.mark.asyncio
@@ -1009,8 +1019,7 @@ def test_an_installed_apps_grant_gives_its_own_work_folder(workspace_base, tmp_p
     assert os.path.isdir(folder)
     # Outside the data home, where a Bot's project may live.
     assert not folder.startswith(str(tmp_path.resolve() / ".kiro"))
-    assert crew_api_conversations.workspace_roots(SimpleNamespace(kind=KIND_LOCAL, app="")) == ()
-    assert crew_api_conversations.workspace_roots(None) == ()
+    assert crew_api_conversations.workspace_roots(None) == (str(workspace_base),)
 
 
 def test_a_volume_that_ignores_case_gives_the_work_folder_its_spelling_on_disk(

@@ -93,6 +93,8 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_ssh_bodies`` -- the ssh floor's reading of substitution bodies
 #   ``argv_floor_tar`` -- the tar grammar the git/tar floor reads a tar argv with
 #   ``argv_floor_git_grammar`` -- the git grammar the git/tar floor reads a git argv with
+#   ``argv_floor_git_tar_programs`` -- the program words the git/tar floor reads as git or tar,
+#   and whether a line could run git, tar or ssh beyond a git command that opens no transport
 #   ``argv_floor_git_tar_carried`` -- the git/tar floor's reads of a command git or tar carries
 #   ``argv_floor_git_tar_local_forms`` -- the fixed local file-operation forms a whole line
 #   is recognised by, for the git/tar floor's refusal of a line its two readings split on
@@ -117,6 +119,7 @@ _OWNERS = (
     "kiro_crew.security.argv_floor_git_tar_local_forms",
     "kiro_crew.security.argv_floor_git_tar_parallel",
     "kiro_crew.security.argv_floor_git_grammar",
+    "kiro_crew.security.argv_floor_git_tar_programs",
     "kiro_crew.security.argv_floor_git_tar_carried",
     "kiro_crew.security.argv_floor_git_tar",
     "kiro_crew.security.argv_floor_git",
@@ -194,7 +197,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _EXACT_VARS,
         _FRAME_ESCAPE_RE,
         _FRAME_EXPANSION_RE,
-        _FRAME_VERB_WORD_RE,
         _GIT_TAR_REPLAY_WORK_CAP,
         _GLUE_SPLIT,
         _command_value_dials_self,
@@ -207,7 +209,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _git_tar_read,
         _git_tar_read_passes,
         _git_tar_readings,
-        _git_tar_verbs,
         _git_tokens_target_self,
         _is_git_tar_to_self,
         _is_parallel,
@@ -255,6 +256,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _parallel_runs,
         _rewrites_any,
         _unmasked,
+    )
+    from kiro_crew.security.argv_floor_git_tar_programs import (  # noqa: F401
+        _FRAME_VERB_WORD_RE,
+        _can_name_git_tar,
+        _git_tar_verbs,
+        _runs_git_tar_unseen,
     )
     from kiro_crew.security.argv_floor_hosts import (  # noqa: F401
         _DNS_CANDIDATE_RE,

@@ -1388,6 +1388,7 @@ describe('AgentBackendTab check again', () => {
     await waitFor(() => expect(acpBackendRecheckMock).toHaveBeenCalledWith('claude'))
     await waitFor(() => expect(useButton('Claude Code')).toBeEnabled())
     expect(screen.queryByText(/Missing on this machine/)).toBeNull()
+    expect(screen.queryByTestId('agent-recheck-still-missing')).toBeNull()
   })
 
   it('splices the one re-checked row and leaves the others as they were', async () => {
@@ -1452,6 +1453,25 @@ describe('AgentBackendTab check again', () => {
     expect(useButton('Claude Code')).toBeDisabled()
     expect(panel().getByText('Install Claude Code on the gateway host.')).toBeInTheDocument()
     expect(panel().getByText('npm i -g @zed-industries/claude-code-acp')).toBeInTheDocument()
+  })
+
+  it('says the check ran when the re-probe still finds the harness missing', async () => {
+    // The re-probed row is the one already shown, so without this line a press that
+    // found nothing new leaves the card exactly as it was before the click.
+    missingClaude()
+    acpBackendRecheckMock.mockResolvedValue({
+      backend: probeRow('claude', { installed: 'missing', missing_components: ['claude-agent-acp'], ...card() }),
+    })
+    wrap()
+    await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
+    highlight('Claude Code')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled())
+    expect(screen.queryByTestId('agent-recheck-still-missing')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByTestId('agent-recheck-still-missing')).toHaveTextContent(
+      'Checked: Claude Code is not ready to use on the gateway host.',
+    )
+    expect(screen.getByTestId('agent-recheck-still-missing')).toHaveAttribute('role', 'status')
   })
 
   it('still reports restart_required when a re-probe comes back with it set', async () => {

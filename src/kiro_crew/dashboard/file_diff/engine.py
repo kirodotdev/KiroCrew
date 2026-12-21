@@ -80,8 +80,9 @@ logger = logging.getLogger(__name__)
 #: one. "5": a workbook's ``cells`` view dates serial 60 as 1900-02-29, so a Cells
 #: diff cached before is computed again. "6": a notebook's ``cells`` view lists
 #: markdown attachments and ends every text with a newline, and a ``listing``
-#: keeps same-name entries in archive order.
-ENGINE_VERSION = "6"
+#: keeps same-name entries in archive order. "7": a ``listing`` hashes an old
+#: GNU sparse tar member instead of writing ``-``.
+ENGINE_VERSION = "7"
 DEADLINE_BASE_SECS = 10.0
 DEADLINE_PER_MB_SECS = 1.0
 #: The same, for a request whose sides go through a credential pass. The pass and

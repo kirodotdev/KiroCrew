@@ -170,12 +170,17 @@ def mask_argv(
     session works in, which the launcher refuses when it is, or holds, the user
     folder or the data home. The plan also names the folders this gateway's own
     program runs from (its package, its interpreter's environment): a folder the
-    harness writes must neither hold one nor sit in one.
+    harness writes must neither hold one nor sit in one. The data-home leaves the mask
+    leaves unlabelled (``WINDOWS_MASK_UNHIDDEN_LEAVES``) count as program folders too.
 
     Blocking: resolves every path and writes the plan. Raises ``OSError`` when the
     plan cannot be written; nothing starts without it.
     """
+    from kiro_crew.agent_sdk.tool_gate import WINDOWS_MASK_UNHIDDEN_LEAVES
+    from kiro_crew.security import crew_home_prefixes
+
     home = os.path.realpath(os.path.expanduser("~"))
+    data_home = os.path.realpath(str(config_dir()))
     plan = {
         "version": launcher.PLAN_VERSION,
         "hide": _resolved(hidden),
@@ -186,9 +191,22 @@ def mask_argv(
         "other_state": [dict(recipe) for recipe in other_state],
         "project": os.path.realpath(project) if project else "",
         "home": home,
-        "data_home": os.path.realpath(str(config_dir())),
+        "data_home": data_home,
+        # The data-home leaves left unlabelled hold programs too, under the active
+        # data home and every known spelling of it (a later gateway may use one).
+        # Off the hide list, only this keeps a write folder out of them.
         "program": _resolved(
-            (_gateway_package_dir(), sys.prefix, sys.base_prefix, os.path.dirname(sys.executable))
+            (
+                _gateway_package_dir(),
+                sys.prefix,
+                sys.base_prefix,
+                os.path.dirname(sys.executable),
+                *(
+                    os.path.join(root, leaf)
+                    for root in (data_home, *(os.path.join(home, p) for p in crew_home_prefixes()))
+                    for leaf in WINDOWS_MASK_UNHIDDEN_LEAVES
+                ),
+            )
         ),
         "set_env": {
             _IN_SANDBOX_MARKER: "1",

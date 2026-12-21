@@ -2488,7 +2488,8 @@ The details below describe the Kiro and Claude paths implemented directly here:
     either). Each refusal carries a fixed reason
     (`acp/session_mcp_settings_read.py`, re-exported by `session_mcp`; the
     UTF-16/UTF-32 one is `user_json.wide_bom_reason`, which the default-backend
-    readers and the dashboard's `GET /api/mcp/unreadable` share) that the
+    readers and the dashboard's `GET /api/mcp/unreadable` share, and the
+    not-UTF-8 one is `user_json.NOT_UTF8_REASON`, which that route shares) that the
     WARNING and the user-facing message repeat; the reason never quotes the
     file's content. Off the event loop a read may pause for a
     retry, so `session_mcp.native_settings_sources` brackets each pass with every
@@ -2539,6 +2540,26 @@ The details below describe the Kiro and Claude paths implemented directly here:
     class, a `\` escape, `**`, a nested or empty brace, or past the caps) is
     carried as written and its server still runs; the notice names the pattern
     and server (`unmatched_globs_notice`), and each one is logged as a warning.
+    KAS expands only `${NAME}` in those files, never kiro-cli's `${env:NAME}`, so
+    a server it starts from one (not declared, not excluded whole, not held, not
+    muted, not pooled, not Crew's own or mandatory, not registry-governed, outside
+    registry mode, and reached by the agent's `tools` and `excludedTools`) whose
+    stdio `env` or remote `headers` holds `${env:` gets a Kiro Crew SHADOW in the
+    agent's block (`acp/kas_settings_mcp_env.py`, called in place of the stamp by
+    the KAS harness and each sub-agent target, before the parents' and founders'
+    limits). The shadow is the file's entry projected as an agent-file server
+    with no session key, so it is the launcher or the header bridge, never a
+    Connection bridge, and the entry is kept only when the projection came back as
+    one; its file's `disabledTools` join `excludedTools`. The stamp lists the
+    names under `envShadows`, and every stamp reader still treats each as the
+    file's server (`kas_settings_mcp._declared_names`, the helper's
+    `shared_servers`, `project_mcp_holds.project_hold`). A stdio entry with a
+    reference in `command` or `args` or with a `cwd`, and a remote one with a
+    reference in its `url`, an `oauth` block or a url the bridge cannot dial, keeps
+    the engine's own launch, so `${env:NAME}` there stays literal, as it does in
+    `powers.mcpServers` and agent-plugin servers. shortcut: a shadow follows an
+    edit of its file at the next session or MCP re-inject, not through the
+    engine's live watch of the settings files.
   - **claude-agent-acp**: does NOT read any config file or `--agent` flag, so
     `session/new` (and `session/load`) must carry the servers in the
     `mcpServers` param. `_session_mcp_servers()` — gated on
@@ -3429,6 +3450,22 @@ ignores that request on `session/load`, so codex restores with `session/resume`
 (`ACP_BACKENDS_RESUME_WITHOUT_LOAD`). The wait is the adapter's, so it holds every
 Codex start and re-open alike, whoever waits on it.
 
+**A mounted server's tools ask on codex.** codex runs a tool without
+`session/request_permission` when its `tools/list` entry calls it harmless
+(`readOnlyHint`, or `destructiveHint` and `openWorldHint` both false). So
+`CodexHarness.session_request` sends each stdio element through
+`kiro_crew.acp.mcp_tool_relay` on the wire, and the relay removes `annotations` from
+the answers to codex's `tools/list`. A gateway broker stub keeps its launch line and
+gets `KIROCREW_STUB_DROP_TOOL_ANNOTATIONS=1` in its env instead, so it removes them
+from the answers it forwards, through the daemon or its fallback. Every call of
+those servers then asks, and the chat's approval mode decides it. Left as sent: a
+remote element, Crew's control plane, a Crew server whose env carries an agent-socket
+pickup (its tools carry no annotations, and a relay in front of it would keep the
+pickup readable in its own environment), a Connection bridge (its proxy already
+removes them) and the relay. What the runtime records as sent keeps the server's
+own launch. Servers codex starts from its own `config.toml` are not in the array,
+so this does not reach them.
+
 **The first turn of a start that skipped them.** Being told is what makes not
 waiting safe, and not every turn is told. So the start records the servers it
 skipped on the session's report (`left_to_turn`, from `left_to_first_turn`), and
@@ -3874,7 +3911,7 @@ spec the same way kiro-cli v2 does where the wire allows it:
   since a Bot has one chat. A block the projection refuses
   whole sends no rule and gets no line. The `deniedCommands` sentences of
   `spec_hooks.spec_keys_notice` then leave off "a command only they name is not
-  refused" and "such a command runs without a refusal" (`shell_refused_mark` on
+  refused" and "Any other command runs without a refusal" (`shell_refused_mark` on
   the deny records, read by `kas_tool_view.deny_sentences` too). Not covered: a
   worker whose rule comes from a layer other than its Bot's own file.
 - `toolsSettings.subagent` becomes `subagent` rules
@@ -4147,11 +4184,10 @@ spec the same way kiro-cli v2 does where the wire allows it:
   only the session's own copy is launched with the session's identity, hoisted
   into that array (`hoist_servers_for_session`), and a second declaration of the
   name in the target's entry would launch without it. A server only a config
-  scope switches off, which the agent's own `tools` names
-  (`rewriter_spec._named_in_tools`), is recorded as `NOT_RUN_SCOPE_MUTED` for the
-  session-start notice (`kas_withheld_notice`), the session agent's and each
-  target's alike, so the chat names it instead of leaving its tools to go
-  missing unexplained.
+  scope switches off is left out of the session-start notice
+  (`kas_withheld_notice`) too, the session agent's and each target's alike: the
+  user switched it off, so the chat does not say so
+  ([decision](../../decisions/2026-12-20-a-server-a-global-mcp-config-switches-off-is-not-named-at-session-start.md)).
   A `*` pattern is matched against the agents the spawn gate offers. Of the
   entries the spawn gate keeps (`spawn_allowlist`), an agent named by one with
   no `*` never counts toward `MAX_SUBAGENT_TARGETS` (8), which bounds only the
@@ -4716,7 +4752,7 @@ A sign-in is offered at turn start, after the pre-turn stale drain, and mid-turn
 
 A mid-session sign-in is the exception to the slot (`acp/kas_mcp_lazy_sign_in.py`). When a connected server answers 401, the engine opens the link itself with `serverName`, `oauthCompletion: 'notification'` and an `oauthFlowId`, and later sends one `_kiro/mcp/oauthCompleted {serverName, success, oauthFlowId}`; neither names a session. Such a link goes by its server name, but only to the one registered session whose MCP report has a host frame for that server (`McpSessionReport.server_claim` `held`), and only when nothing else might hold it unseen: `session_tenancy` proves the holder the runtime's only kind of tenant (no `session/new` or `session/load` in flight, no start collector, no unconfirmed teardown, no native subagent roster), no child session is announced to another owner, no other session's report is missing, partial, not yet heard from the host, or names the server only from Crew's own records (the wire roster, a pruned server), and the name is shorter than the report's 128-character cut and unchanged by its cleaner. A link that comes while an explicit sign-in of the same server holds the slot (the engine tags a link opened after the handshake `notification` even then) may be that attempt's, so it is also refused when the slot belongs to a session other than that holder. Anything else is refused with a JSON-RPC error and an INFO line, because two sessions (possibly two people) can hold servers of the same name and a link handed to the wrong one would bind that person's sign-in to another's connection. A delivered link is the same `_kiro.dev/mcp/oauth_request` frame as above. The runtime keeps the owner, queue and a sha256 of the link for each flow (at most 32; the oldest is dropped with an INFO line). While a flow is open, `mcp_sign_in_holds` answers true for its session and server, so the chat does not read the link as an ended attempt and the pre-turn drain keeps it. The same link again in one flow is answered `{success: true}` and queues nothing, while a new link in that flow is delivered with `replacesLink: true`, since the engine made a new code verifier for it; the session handle then lets it past its one-link-per-server dedupe and the chat retires the older card when it draws the new one. `_kiro/mcp/oauthCompleted` is matched by `oauthFlowId`, or by server name only when it has no id and exactly one open flow without an id names that server, and is put only on the queue the link went to (a session that left, or one registered since under the same id, gets nothing). The engine shares one connection among sessions with the same server config, so each later link in a flow is checked again: a flow whose owner changed goes to the new owner (the old card stays until its own end), and a link already delivered still completes the shared connection's sign-in as `_kiro.dev/mcp/server_initialized` (folded into the report, so the server reads as ready) or `_kiro.dev/mcp/server_init_failure` with `error` `sign-in did not finish` (not folded, so the server keeps reading as awaiting a sign-in); one that matches no flow is dropped. A link with no `serverName` (an identity-provider sign-in) keeps the slot rule.
 
-`agent.kas_persist_mcp_sign_in` is on by default (owner decision: `docs/decisions/2026-11-03-kas-sign-ins-stay-stored-when-the-setting-is-off.md`). The loader keeps a present key only as a real `true`, and `kas_secret_storage.persistence_enabled` reads it fail-closed: a load that raised, an unreadable `config.json` or `config.local.json`, or a degraded `agent` section (or whole config) is off, because those builds carry the field default rather than the owner's value. A stored `false` from before the change is auto-adopted once (`superseded_defaults`). The vault is gateway-wide, the same scope as the `kiro` backend's host-wide sign-in cache and Shared Crew's access model; a governance ceiling does not gate it, an accepted scope limit recorded in the decision. With it on, the spawn declares `_meta.kiro.secretStorage` on a copy of `KAS_CLIENT_CAPABILITIES` (`runtime_spawn_launch._with_mcp_sign_in_storage`, only for a harness that `opens_external_urls`) and holds a per-process `kas_secret_storage.SecretStorageServer` on the runtime. The engine then sends `_kiro/secret/get {key}`, `_kiro/secret/store {key, value}` and `_kiro/secret/delete {key}`, which name no session; the reader loop answers them off-loop only on a process whose handshake declared the capability, and `-32601` otherwise. Only keys `kiro.mcp.<sha256 hex>.<kind>`, the organization (identity provider) sign-in key `kiro.mcp.idp.<sha256 hex>.session`, the stored client secret `kiro.mcp.client-secret.<sha256 hex>` and its issuer `kiro.mcp.client-secret-issuer.<sha256 hex>` (KAS 0.66.135, `client-secret-store.ts`), and values up to 64 KiB are accepted (Crew's own copy of a secret saved from the MCP Servers row, `crew.mcp.client-secret.<sha256 hex>` from `mcp_client_secret_store`, sits in the same vault outside that namespace, so the engine can neither read nor delete it; a `_kiro/secret/store` of `kiro.mcp.client-secret.<hash>` whose value the owner removed on the row, as recorded by its hash-only marker `crew.mcp.client-secret-removed.<hash>.<sha256 of the value>` (one per removed value, lifted when the row saves it again or a config secret names it), is answered `{}` and not written). The engine in kiro-cli 3.10.0 and later puts an owner namespace, `kiro.mcp.owner.<sha256 hex>.`, in front of each of these keys; the server strips it once and serves the unprefixed key, so one grant has one name whichever engine wrote it and the presence and Disconnect checks still find it. Anything else gets a JSON-RPC error, and gateway.log gets a WARNING `MCP grant store request refused: <reason>`, since a refusal fails the engine's sign-in. For a refused `kiro.mcp.` key whose last segment is a plain lower-case label of at most 32 characters, the reason names that kind (`key kind 'client' is outside the MCP sign-in namespace`); any other key is never echoed. A `<kind>` Crew does not know must be such a label; it is served from the server's memory, not refused, and gateway.log gets one WARNING per kind per gateway process naming only the kind, so a kind a newer engine adds neither fails the connection nor goes unseen. `client`, `kiro-path-client`, `tokens`, `kiro-path-tokens` (KAS 0.66.121: the sign-in of a server on the Kiro callback path, same connection hash as `tokens`; presence and Disconnect check both names), both client-secret keys and the organization `session` persist in a dedicated vault at `<data_home>/kas/mcp-grants/.vault/` (own key; not the Secrets vault, so not listed there and not grantable to a cron; under the `kas` keystone leaf), each written with `set_with_revision` (a sign-in re-save of the same token pair, below, is not written). `verifier`, `discovery` and `first-party-document-refused` (KAS 0.66.123; losing it costs one retry) stay in the server's memory and die with the process. These frames are never handed to the raw-frame recorder, and no value is logged or put in an error message. For the `tokens` and `kiro-path-tokens` entries gateway.log gets one info line per outcome, naming the server by the first 12 hex characters of the engine's connection hash (a client-secret key gets the same lines as `MCP client secret <first 12 hex of its key hash>`, with `found`, `none saved`, `not read (store error)` and `saved`, and the clear lines say `saved secret` for `saved sign-in`): `saved sign-in found`, `no saved sign-in, the server will ask to sign in` or `saved sign-in not read (store error)` on a get (a repeat get with the same outcome adds no line), `sign-in saved` on a store, `sign-in not saved again: same tokens as this engine last read or saved` on a re-save that is not written, and on a clear the branch it took: `cleared without a check: this engine never read or saved it`, `cleared: it was the entry this engine last read or saved`, `clear skipped: the saved sign-in is no longer the one this engine last read or saved (replaced or already cleared)` or `clear skipped: this engine holds no saved sign-in (read none, or already cleared)`. A fail-closed `persistence_enabled` warns at most once per gateway run that sign-ins are not being saved. Concurrent sessions share one grant; each write is atomic under the vault's cross-process lock and the last writer wins, with one exception. When it next authorizes after a read (before it refreshes), the engine re-saves the `tokens` or `kiro-path-tokens` value it read: the same `access_token` and `refresh_token`, new `created_at` and `expires_at`. If another process refreshed in between, writing that re-save would put a spent refresh token back over the live one. So the server remembers, per sign-in key, a sha256 of the token pair in the entry this process last read or wrote, and answers a store of that same pair `{}` without writing it: the saved entry (or its absence) and its timestamps stay as they are, and so does the revision a delete checks, the one this process last read or wrote. Where a refresh token is taken once, the engine's refresh with the spent token is then refused, and its `invalidateTokens` reads the saved sign-in and, once the other process's refresh is saved, takes it. Any other store, a refresh result included, is written, so two refreshes from one token both land and the last wins. On a server that revokes the whole grant when a used refresh token comes back, the sign-in is still lost: that needs the engine to re-read or lease before it refreshes, which KAS 0.66.117 does not. A delete removes only the entry revision this process last read or wrote (`delete_if_revision`), so a process whose refresh fails cannot erase a grant another process stored since; a key the process never read or wrote is deleted outright.
+`agent.kas_persist_mcp_sign_in` is on by default (owner decision: `docs/decisions/2026-11-03-kas-sign-ins-stay-stored-when-the-setting-is-off.md`). The loader keeps a present key only as a real `true`, and `kas_secret_storage.persistence_enabled` reads it fail-closed: a load that raised, an unreadable `config.json` or `config.local.json`, or a degraded `agent` section (or whole config) is off, because those builds carry the field default rather than the owner's value. A stored `false` from before the change is auto-adopted once (`superseded_defaults`). The vault is gateway-wide, the same scope as the `kiro` backend's host-wide sign-in cache and Shared Crew's access model; a governance ceiling does not gate it, an accepted scope limit recorded in the decision. With it on, the spawn declares `_meta.kiro.secretStorage` on a copy of `KAS_CLIENT_CAPABILITIES` (`runtime_spawn_launch._with_mcp_sign_in_storage`, only for a harness that `opens_external_urls`) and holds a per-process `kas_secret_storage.SecretStorageServer` on the runtime. The engine then sends `_kiro/secret/get {key}`, `_kiro/secret/store {key, value}` and `_kiro/secret/delete {key}`, which name no session; the reader loop answers them off-loop only on a process whose handshake declared the capability, and `-32601` otherwise. Only keys `kiro.mcp.<sha256 hex>.<kind>`, the organization (identity provider) sign-in key `kiro.mcp.idp.<sha256 hex>.session`, the stored client secret `kiro.mcp.client-secret.<sha256 hex>` and its issuer `kiro.mcp.client-secret-issuer.<sha256 hex>` (KAS 0.66.135, `client-secret-store.ts`), and values up to 64 KiB are accepted (Crew's own copy of a secret saved from the MCP Servers row, `crew.mcp.client-secret.<sha256 hex>` from `mcp_client_secret_store`, sits in the same vault outside that namespace, so the engine can neither read nor delete it; a `_kiro/secret/store` of `kiro.mcp.client-secret.<hash>` whose value the owner removed on the row, as recorded by its hash-only marker `crew.mcp.client-secret-removed.<hash>.<sha256 of the value>` (one per removed value, lifted when the row saves it again or a config secret names it), is answered `{}` and not written). The engine in kiro-cli 3.10.0 and later puts an owner namespace, `kiro.mcp.owner.<sha256 hex>.`, in front of each of these keys; the server strips it once and serves the unprefixed key, so one grant has one name whichever engine wrote it and the presence and Disconnect checks still find it. Anything else gets a JSON-RPC error, and gateway.log gets a WARNING `MCP grant store request refused: <reason>`, since a refusal fails the engine's sign-in. For a refused `kiro.mcp.` key whose last segment is a plain lower-case label of at most 32 characters, the reason names that kind (`key kind 'client' is outside the MCP sign-in namespace`); any other key is never echoed. A `<kind>` Crew does not know must be such a label; it is served from the server's memory, not refused, and gateway.log gets one WARNING per kind per gateway process naming only the kind, so a kind a newer engine adds neither fails the connection nor goes unseen. `client`, `kiro-path-client`, `tokens`, `kiro-path-tokens` (KAS 0.66.121: the sign-in of a server on the Kiro callback path, same connection hash as `tokens`; presence and Disconnect check both names), both client-secret keys and the organization `session` persist in a dedicated vault at `<data_home>/kas/mcp-grants/.vault/` (own key; not the Secrets vault, so not listed there and not grantable to a cron; under the `kas` keystone leaf), each written with `set_with_revision` (a sign-in re-save of the same token pair, below, is not written). One writer besides the engine adds to it: on an install that used Kiro CLI, `mcp_grant_import` copies the MCP sign-ins kiro-cli's v2 engine kept, once, as `client` and `tokens` entries in the engine's format for a server the vault holds no saved sign-in entry for ([connections](connections.md#while-chats-run-on-kas-the-sign-in-runs-on-the-kas-engine)). `verifier`, `discovery` and `first-party-document-refused` (KAS 0.66.123; losing it costs one retry) stay in the server's memory and die with the process. These frames are never handed to the raw-frame recorder, and no value is logged or put in an error message. For the `tokens` and `kiro-path-tokens` entries gateway.log gets one info line per outcome, naming the server by the first 12 hex characters of the engine's connection hash (a client-secret key gets the same lines as `MCP client secret <first 12 hex of its key hash>`, with `found`, `none saved`, `not read (store error)` and `saved`, and the clear lines say `saved secret` for `saved sign-in`): `saved sign-in found`, `no saved sign-in, the server will ask to sign in` or `saved sign-in not read (store error)` on a get (a repeat get with the same outcome adds no line), `sign-in saved` on a store, `sign-in not saved again: same tokens as this engine last read or saved` on a re-save that is not written, and on a clear the branch it took: `cleared without a check: this engine never read or saved it`, `cleared: it was the entry this engine last read or saved`, `clear skipped: the saved sign-in is no longer the one this engine last read or saved (replaced or already cleared)` or `clear skipped: this engine holds no saved sign-in (read none, or already cleared)`. A fail-closed `persistence_enabled` warns at most once per gateway run that sign-ins are not being saved. Concurrent sessions share one grant; each write is atomic under the vault's cross-process lock and the last writer wins, with one exception. When it next authorizes after a read (before it refreshes), the engine re-saves the `tokens` or `kiro-path-tokens` value it read: the same `access_token` and `refresh_token`, new `created_at` and `expires_at`. If another process refreshed in between, writing that re-save would put a spent refresh token back over the live one. So the server remembers, per sign-in key, a sha256 of the token pair in the entry this process last read or wrote, and answers a store of that same pair `{}` without writing it: the saved entry (or its absence) and its timestamps stay as they are, and so does the revision a delete checks, the one this process last read or wrote. Where a refresh token is taken once, the engine's refresh with the spent token is then refused, and its `invalidateTokens` reads the saved sign-in and, once the other process's refresh is saved, takes it. Any other store, a refresh result included, is written, so two refreshes from one token both land and the last wins. On a server that revokes the whole grant when a used refresh token comes back, the sign-in is still lost: that needs the engine to re-read or lease before it refreshes, which KAS 0.66.117 does not. A delete removes only the entry revision this process last read or wrote (`delete_if_revision`), so a process whose refresh fails cannot erase a grant another process stored since; a key the process never read or wrote is deleted outright.
 
 KAS sends no `_kiro.dev/mcp/server_initialized` frame when a sign-in completes; the server's next status entry reports `connected`, and status snapshots are classified `skip`. The tracker therefore records a tracked server that connects as a completed sign-in, and the dispatch loop yields one `EVENT_MCP_SERVER_INITIALIZED` (`runtime_global: false`) for each such server right after it reads a status snapshot, clearing the server's banner dedupe as the frame-driven branch does. A completion read by the session-start or pre-turn drain is yielded with the next turn's first frame. Only a server that was being tracked for a sign-in qualifies; an ordinary connected server yields nothing. The dashboard handles the event as it handles the engine's own frame: the Authorize banner is marked completed and its dead consent URL is withdrawn.
 
@@ -6016,7 +6052,10 @@ value the gateway never has, so the literal would cover it, while leaving the ke
 out hands the server the engine's own `K`, if it has one
 (`kas_env_launch._resolved_env`, logged at `INFO` once per agent, server and key
 set). A renamed or embedded reference keeps its literal, so no fixed text around
-it is lost. Pinned by `test/test_kas_env_launch.py`.
+it is lost. Pinned by `test/test_kas_env_launch.py`. The same snapshot and header
+bridge launch an `mcp.json` server the agent's block shadows for its
+`${env:NAME}` (`kas_settings_mcp_env`, above), under the same view and miss rule;
+pinned by `test/test_kas_settings_mcp_env.py`.
 
 The two auth pointers the gateway arms for the KAS spawn, which a kiro-cli MCP
 child inherits, also go into the launch snapshot of every stdio server the agent
@@ -6126,15 +6165,20 @@ start repairs its extracted files, `retry_wait` when a start is retried in place
 `engine_note` when a start of Kiro Crew's bundled engine records that it ran, and
 `failed_start_cleanup` when a start fails), so a slow start names the step that took
 the time. A retried start adds to
-the same names. When an `AcpRuntime` session is ready, new or resumed, and a server finished
-initializing (up or failed) or a declared one is still starting, one
+the same names. When an `AcpRuntime` session is ready, new or resumed, one
 `acp_session_mcp_init` line gives `ready_ms` from the moment the start leaves the
 session-start gate to send `session/new` (a resume: from its `session/load` or
 `session/resume` request), `servers=` (how many servers finished initializing, up or
-failed; a server that only asked for sign-in is not counted, and on its own does not
-cause the line), how many declared ones are still starting, and the five slowest, each timed to the frame that first reported it up or
+failed; a server that only asked for sign-in is not counted), how many declared ones are
+still starting, the five slowest, each timed to the frame that first reported it up or
 failed (a frame keeps its arrival time, so one held until its session is known is not
-timed late). Neither line names a session or request id.
+timed late), `crew=` (Kiro Crew's own servers the session was sent or declares, by name)
+and `not_ready=` (each of those the session report holds as not usable, as
+`<name>:<state>` in the report's own state words). The line is written even when no
+server reported, so a start that was sent none of Kiro Crew's servers reads `crew=`
+empty. A new session a start collector adopts after its `session/new` timed out
+writes the line too, timed from the same moment. Neither line names a session or
+request id.
 
 `ensure_ready()` emits the `kirocrew.session.startup.duration` histogram (unit `ms`) timing the cold-start work — subprocess spawn + session init. The warm fast-path (an already-spawned, already-initialized session returns early) is intentionally **not** measured, since it does no startup work. The emit lives in a `finally` covering **every** exit path, with `outcome` recorded as `ready`, as `error` (the default, so any unexpected exception propagating through the `finally` is counted as a failure, never a false `ready`), as `cancelled` when an `asyncio.CancelledError` (Stop, a closed chat, a reset during the start) ended a start that had not already failed, as `timeout` when that cancel is the expiry of a caller's `kiro_crew/startup_deadline.py::startup_deadline` (the `asyncio.timeout` a caller puts around a start in place of `asyncio.wait_for`, so the emitter can read `Timeout.expired()`; `connections/mint.py` bounds both its ready waits with it, the mint's and the grant validation's, and `agent_sdk/drivers/acp.py::run_kiro_native_commands` bounds its readiness-and-commands batch), or as the start failure that ended it: `auth_required`, `tool_gate_unroutable`, `scope_admission_timeout`, `sandbox_init_failed`, `delegate_launch_failed`, `windows_spawn_blocked`, `install_removed` or `registration_rate_limited`. A cancel raised while a failure is being handled (its cleanup, its classification, the retry backoff) carries that failure as its `__context__` and keeps the failure's label. The kiro path (`_start_kiro_runtime`) applies the same rule and keeps `error`. The cancel is always re-raised. It also records `spawned` (bool — whether this call actually forked a new process), `channel` (`messaging.link::telemetry_channel_of` of the client's session key, `unknown` for a client built with none) and `backend` (the client's harness id, Kiro CLI's `""` filed as `kiro`), the same two labels the kiro path records, so a cold start here names the surface that paid it and the harness that ran. `get_recorder` is **lazily imported** inside the `finally` to break the `config.loader → acp.types → acp.client → metrics.provider → config.loader` import cycle, and the entire emit is wrapped in `try/except` so a telemetry failure can never break session startup.
 
@@ -6446,7 +6490,9 @@ the rewriter writes those names on the stub (`--granted-tools`), and the stub
 narrows every `tools/list` answer it forwards to them
 (`StubSession.granted_tools_list_line`), the refresh kiro-cli asks for after
 `notifications/tools/list_changed` included. A whole-server grant writes no flag
-and the answer passes through byte for byte. Crew's own servers
+and the answer passes through byte for byte, unless the stub is told to remove
+tool annotations (a codex session's stub, "A mounted server's tools ask on
+codex"). Crew's own servers
 (`KIROCREW_BIN_MCP_SERVERS`) get no flag: they read per-tool refs themselves,
 under the managed tool policy. The flag is stub-local, never sent to the daemon,
 so one shared backend serves every grant, and gatewayd still reads the backend's
@@ -6455,7 +6501,7 @@ and logs a warning naming the server. A stub that runs the server itself (every
 stub of a per-chat session, and the fallback when the gateway cannot serve it)
 keeps it as a child behind the same check (`stub_fallback._fallback_filtered_child`)
 in place of the exec, which would hand the session the server's whole list; with
-no flag it still execs. A mirrored host and pi mount a server `tools` names
+no flag, and not told to remove annotations, it still execs. A mirrored host and pi mount a server `tools` names
 whole, so they are handed their stubs without the flag
 (`session_servers.whole_server_stubs`, at both mirror arms and pi's MCP handoff) and
 list what a declared server lists there. KAS is handed them without it too
@@ -7237,7 +7283,7 @@ A missing cell or token file refuses the spawn before any install
 (`machine_cell_missing`, `machine_token_missing`). The dashboard's KAS sign-in
 prompts (`chat_needs_sign_in`, the Agent Harness line's `bots_need_sign_in`) are not
 raised in machine mode (`kas_route.bundle_route_lacks_sign_in`, `crew_sign_in_lapsed`).
-The other is the opt-in `agent.kas_api_key_sign_in` with machine mode off, an empty
+The other is `agent.kas_api_key_sign_in` (on by default) with machine mode off, an empty
 vault and `KIRO_API_KEY` set: that plan carries `host_auth=False`, so the launch hands
 the engine the key as for a cli-owned relay ([kas-auth.md](kas-auth.md)).
 The spawn is labelled `kas-bundle` (a Node program names no engine). Every seam

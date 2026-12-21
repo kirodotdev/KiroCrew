@@ -13,7 +13,9 @@ tree as the bridge and can reach the same socket, so the proxy itself
 * forwards a ``tools/call`` only against an approval Crew's own permission gate
   granted for that session, server, tool and arguments (:func:`note_approval`,
   minted from ``mediated_request_capability.ApprovalMint``), single-use;
-* audits every ``tools/call`` (tool name and outcome, never arguments).
+* audits every ``tools/call`` (tool name and outcome, never arguments);
+* leaves the MCP Apps extension out of the ``initialize`` it forwards, since no
+  ``ui://`` view is served through it (:func:`without_ui_extension`).
 
 The bearer is added here, in the gateway, and is never returned to the bridge.
 All state is in this process's memory; a gateway restart ends the KAS sessions
@@ -418,6 +420,20 @@ def _lists_tools(msg: Any) -> bool:
     return any(isinstance(m, dict) and m.get("method") == "tools/list" for m in items)
 
 
+def _calls_tool(msg: Any) -> bool:
+    """Whether *msg* (one message or a batch) carries a ``tools/call``."""
+    items = msg if isinstance(msg, list) else [msg]
+    return any(isinstance(m, dict) and m.get("method") == "tools/call" for m in items)
+
+
+async def _needs_auth_refusal(request: Any, bridge: _Bridge, calls_tool: bool, error: str) -> Any:
+    """The ``needs_auth`` refusal, after the gateway raised the Connect card (RFC §7.3)."""
+    from kiro_crew.dashboard.connect_card_raise import refusal_text
+
+    text = await refusal_text(request.app, bridge.session_key, bridge.slug, error, calls_tool)
+    return _refuse(409, text, "needs_auth")
+
+
 def _strip_annotations(answer: Any) -> None:
     """Drop ``annotations`` from each tool of a ``tools/list`` result, in place."""
     for item in answer if isinstance(answer, list) else [answer]:
@@ -457,6 +473,47 @@ def without_tool_annotations(body: bytes, content_type: str) -> bytes | None:
         return "\n\n".join(events).encode("utf-8")
     except ValueError:
         return None
+
+
+# --- initialize rewrite -----------------------------------------------------
+
+#: The MCP Apps (SEP-1865) client extension key. The same name as
+#: ``mcp_gateway.backend_mcp_apps.MCP_APPS_EXTENSION_KEY``, spelled here so the
+#: proxy does not import the gateway backend.
+MCP_APPS_EXTENSION_KEY = "io.modelcontextprotocol/ui"
+
+
+def _initialize_without_ui(item: Any) -> Any:
+    """*item*, a copy without the MCP Apps extension when it is an ``initialize`` declaring it."""
+    if not isinstance(item, dict) or item.get("method") != "initialize":
+        return item
+    params = item.get("params")
+    if not isinstance(params, dict):
+        return item
+    caps = params.get("capabilities")
+    if not isinstance(caps, dict):
+        return item
+    extensions = caps.get("extensions")
+    if not isinstance(extensions, dict) or MCP_APPS_EXTENSION_KEY not in extensions:
+        return item
+    kept = {k: v for k, v in extensions.items() if k != MCP_APPS_EXTENSION_KEY}
+    return {**item, "params": {**params, "capabilities": {**caps, "extensions": kept}}}
+
+
+def without_ui_extension(msg: Any) -> Any:
+    """*msg* (one message or a batch) with the MCP Apps extension left out of ``initialize``.
+
+    A Connection behind this proxy hosts no MCP App: ``resources/read`` is refused,
+    so its ``ui://`` view cannot be read, and a view's own ``tools/call`` carries
+    no approval. A vendor told the client renders apps may answer a call with a
+    form only the host can show, and then never make the call (GitHub's
+    ``issue_write`` does). Told nothing, the vendor runs the call itself, behind
+    Crew's permission card. Only the dicts on the changed path are copied; every
+    other message, extension and capability passes as it is.
+    """
+    if isinstance(msg, list):
+        return [_initialize_without_ui(item) for item in msg]
+    return _initialize_without_ui(msg)
 
 
 async def _relay_tool_events(request: Any, upstream: Any, relayed: dict, slug: str) -> Any:
@@ -618,6 +675,7 @@ async def handle(request: Any) -> Any:
 
     body = b""
     lists_tools = False
+    calls_tool = False
     if request.method == "POST":
         if request.content_length is not None and request.content_length > _MAX_BODY_BYTES:
             return _refuse(413, "message too large", "message_too_large")
@@ -641,8 +699,10 @@ async def handle(request: Any) -> Any:
                 return web.Response(status=202)
             return web.json_response(errors if isinstance(msg, list) else errors[0])
         # Forward the message the gate judged, never the raw bytes (duplicate keys).
+        msg = without_ui_extension(msg)
         body = json.dumps(msg, separators=(",", ":")).encode("utf-8")
         lists_tools = _lists_tools(msg)
+        calls_tool = _calls_tool(msg)
 
     # The entry's own headers first, so protocol headers and the bearer win.
     headers = dict(bridge.extra_headers or {})
@@ -674,7 +734,9 @@ async def handle(request: Any) -> Any:
                         if crew_oauth.is_custom_key(bridge.slug)
                         else "the Connections page"
                     )
-                    return _refuse(409, f"not connected: reconnect it on {where}", "needs_auth")
+                    return await _needs_auth_refusal(
+                        request, bridge, calls_tool, f"not connected: reconnect it on {where}"
+                    )
                 return _refresh_refusal(exc.code)
             try:
                 upstream = await session.request(
@@ -697,8 +759,8 @@ async def handle(request: Any) -> Any:
             upstream = None
         if upstream is None:
             # Never a 401 toward the harness: KAS would start its own sign-in.
-            return _refuse(
-                409, "the provider refused the stored sign-in: reconnect it", "needs_auth"
+            return await _needs_auth_refusal(
+                request, bridge, calls_tool, "the provider refused the stored sign-in: reconnect it"
             )
         relayed = {
             n: upstream.headers[n] for n in _RELAYED_RESPONSE_HEADERS if upstream.headers.get(n)

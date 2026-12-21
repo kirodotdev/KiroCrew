@@ -241,7 +241,7 @@ Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager →
 | `slack/transport_dispatch.py` | The new-path dispatch `events.py` routes to when `messaging.use_transport` is on: `handle_message_transport` builds a `TurnDriver` and `SlackRenderer` over the existing Slack client. It does not go through `SlackTransport.receive` or `authorize` |
 | `slack/transport_voice.py` | `speak_finished_turn`: the voice reply `handle_message_transport` runs after a finished turn. It hands `SlackRenderer.delivered_text` to `_reply_by_voice`, skips an unfinished or cancelled turn, and logs a failure without raising it |
 | `slack/sessions_view.py` | Slack half of the recent-sessions list shared by the slash command, the DM keyword and the App Home tab; collection lives in `messaging/sessions_view.py` |
-| `slack/wake_turns.py` | The turn Kiro Agent starts in a native Slack thread (`slack:<thread ts>`) when a background job ends, behind the `kas_background_jobs` Feature Preview. Both typed paths (`transport_dispatch.py` and `handler_runtime/turn.py`) register the watch once they hold the session; the runner takes the session's permit (a message sent meanwhile waits behind it), reads the turn with `stream_unsolicited` and posts it through the native handler's Working status, `_AnswerStream`, permission ladder and `_deliver_answer`. Every ask the turn raises is denied before any rung of the ladder (no hook auto-approve, auto mode, Trust or YOLO), with a notice in the reply; the reply is written as one assistant row whose `meta.origin` names the job, and at most 10 wake turns run per thread an hour. An unfinished or compaction-failed wake books one failure and resets the session unless the breaker just did. The permit is held until the reply's row is written and released with the Slack queue woken (`wake_queue`). Admission is checked once, under the permit, as a typed turn checks at dispatch: the channels governance gate, the channel policy, review mode or off, the thread's owner and a gateway shutdown. A dashboard disconnect of the thread, or a reconnect that left no Slack connection, holds it too. A typed prompt that holds the session first reads a pending job-end turn before its own sender is noted (`read_before_prompt`), under these rules; a held one stays for that prompt (in review its reply is a draft), unless a Stop since cancels it unposted; each ask a job-end turn raises is remembered on the Kiro Agent session handle as it is queued (`AcpSessionHandle.wake_request_ids`, from its `turn_start` to its `turn_end`), so both Slack ladders refuse it even when a prompt's drain took that turn over, and the prompt's own asks run the normal ladder. While the engine runs a job's wake turn (its `turn_start` to its `turn_end`), the owner-data gate refuses the session (`BackgroundTaskStore.unattended_wake_keys`, read by `dashboard/shared_turn.py`). A thread bound to a Bot or Crew agent record gets no jobs. A pinned answer for another conversation registers no watch; every other channel namespace starts its sessions with jobs off |
+| `slack/wake_turns.py` | The turn Kiro Agent starts in a native Slack thread (`slack:<thread ts>`) when a background job ends, behind the `kas_background_jobs` Feature Preview. Both typed paths (`transport_dispatch.py` and `handler_runtime/turn.py`) register the watch once they hold the session; the runner takes the session's permit (a message sent meanwhile waits behind it), reads the turn with `stream_unsolicited` and posts it through the native handler's Working status, `_AnswerStream`, permission ladder and `_deliver_answer`. Every ask the turn raises is denied before any rung of the ladder (no hook auto-approve, auto mode, Trust or YOLO), with a notice in the reply; the reply is written as one assistant row whose `meta.origin` names the job, and wake turns count on the dashboard's wake caps (checked at admission by `dashboard/background_tasks.thread_wake_past_cap`, counted by `count_thread_wake` once the turn's stream opens): at most 10 per thread an hour, and toward the 30 an hour the gateway allows across every chat; past either the thread is told once. The count does not check again, so a wake admitted just before another chat filled the gateway cap still runs and counts: the gateway can pass 30 by one for each thread whose wake was between its check and its first event at that moment. An unfinished or compaction-failed wake books one failure and resets the session unless the breaker just did. The permit is held until the reply's row is written and released with the Slack queue woken (`wake_queue`). Admission is checked once, under the permit, as a typed turn checks at dispatch: the channels governance gate, the channel policy, review mode or off, the thread's owner and a gateway shutdown. A dashboard disconnect of the thread, or a reconnect that left no Slack connection, holds it too. A typed prompt that holds the session first reads a pending job-end turn before its own sender is noted (`read_before_prompt`), under these rules; a held one stays for that prompt (in review its reply is a draft), unless a Stop since cancels it unposted; each ask a job-end turn raises is remembered on the Kiro Agent session handle as it is queued (`AcpSessionHandle.wake_request_ids`, from its `turn_start` to its `turn_end`), so both Slack ladders refuse it even when a prompt's drain took that turn over, and the prompt's own asks run the normal ladder. While the engine runs a job's wake turn (its `turn_start` to its `turn_end`), the owner-data gate refuses the session (`BackgroundTaskStore.unattended_wake_keys`, read by `dashboard/shared_turn.py`). A thread bound to a Bot or Crew agent record gets no jobs. A pinned answer for another conversation registers no watch; every other channel namespace starts its sessions with jobs off |
 | `slack/thread_parent.py` | The first message of a thread a new Slack-born session was opened in: fetched once for the fenced prompt block and recorded once as a display-only `notice` transcript row (see "Thread parent for a new Slack-born session") |
 | `slack/thread_opener.py` | The thread-opener rule: a top-level message that ends with the thread icon starts no turn, its thread is followed, and a dashboard chat gets it as context with its author's first reply (see "Thread opener") |
 | `slack/thread_replies.py` | Thread replies a turn has not seen yet, bounded, redacted and injection-screened, for the fenced `[SLACK THREAD REPLIES — UNTRUSTED DATA]` prompt block (see "Thread replies since the last turn") |
@@ -597,7 +597,10 @@ host's (read afresh at each wait), else the process's current UTC offset (`local
 A night whose window closed before the wait woke, because the host slept or its
 clock or zone moved, is skipped. While the gateway runs its own night
 (`overnight_update` on and no desktop app hosting it, which runs its own), one
-INFO line names the first skipped night and the next night to run, and each wait
+INFO line names the first skipped night and the next night to run (also the first
+night whose time came after the update check before the wait began, when its
+window ended before the check did: the coordinator passes the check's start as
+`since`), and each wait
 that follows `local` says so; both pass the log's default WARNING gate
 (`log_gate.info_past_default_gate`). With `overnight_update` on, it
 builds a new version BESIDE the running install and leaves it staged. That is only
@@ -1153,7 +1156,11 @@ take the hold in `cli.main` after argument parsing.
   is not the armed one it runs the provider's own apply as a bounded child
   (`python -m kiro_crew update`, 15 minutes, output logged) unless the install
   already moved (a staged managed venv), records the running apply (`update_applying.json`: pid and start, read by a `kirocrew restart` waiter, which waits out the 15 minute bound plus its readiness window instead of reporting a hang), refuses the git reset when an untracked file sits on a path the update adds (`pending_apply_error` names the paths), clears the arm BEFORE the re-exec so a restart
-  onto the same version cannot loop, and re-execs onto `respawn_executable()`. A
+  onto the same version cannot loop, and re-execs onto `respawn_executable()`. The
+  install moved when the version a start would run (`update_next_start.installed_version`:
+  the managed venv's stable link tree, else `release_channel.distribution_version()`,
+  the metadata version of the distribution `distribution_name()` names: `kirocrew-lts`
+  on an LTS build that installed it, else `kirocrew`) differs from the running one. A
   failure clears the arm, keeps the old version and sets `pending_apply_error` (a
   crash loop gives up after three starts). A git checkout behind its upstream arms with
   that commit distance (`armed_behind`, from the check's `commits_behind`), so its
@@ -1212,10 +1219,12 @@ take the hold in `cli.main` after argument parsing.
   prints that the installer took over and exits 0, matching the record by pid or by
   a write after it began), starts a detached PowerShell helper from an
   `-EncodedCommand`, checks after `HELPER_CONFIRM_SECS` (2 s) that the helper's pid is
-  still running (a helper gone by then ends the arm with that error and this start
-  goes on with the version it has), and exits before any listener binds. The helper waits for that
-  process and then for every process running from the install directory (300 s
-  bound), copies the installer into a fresh directory whose ACL admits only SYSTEM,
+  still running (a helper gone by then ends the arm with that error, clears the helper's
+  record, and this start goes on with the version it has), and exits before any listener
+  binds. The helper first writes a `started` record (its pid and the version, and the
+  installer's pid once it runs it) to `desktop_update_result.json`, which its result
+  overwrites, then waits for that process and then for every process running from the install
+  directory (300 s bound), copies the installer into a fresh directory whose ACL admits only SYSTEM,
   Administrators and this account, verifies the copy again (digest, signature,
   signer, the app's executable still in the install directory),
   runs it `/S /allusers` or `/S /currentuser` with `/D=<install dir>` last (silent, so
@@ -1232,7 +1241,11 @@ take the hold in `cli.main` after argument parsing.
   unless the installer outlived its 900 s bound, when the gateway is left stopped.
   An insider feed may name stable's installer, which the publish lane mirrors there. The next start clears
   the arm once the armed version runs, or turns the helper's failure into
-  `pending_apply_error`. `kirocrew update` there repeats the helper's last failure
+  `pending_apply_error`; a `started` record whose helper pid is gone, and whose installer
+  pid (if any) is gone too, is that failure (`ended_helper_error`: the helper ended without
+  a result; while its installer runs the start hands off again), and `kirocrew status` with no
+  gateway answering prints it for the armed version above `kirocrew gateway`.
+  `kirocrew update` there repeats the helper's last failure
   unless it names a version this install runs or has passed, no arm for it is left,
   and it is not the 900 s timeout (a start the desktop app hosts on that version
   clears the arm, not the record), verifies now and arms (gateway

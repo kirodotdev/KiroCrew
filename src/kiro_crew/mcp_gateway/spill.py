@@ -35,7 +35,7 @@ _INLINE_PREFIX_BYTES = 16 * 1024
 _SPILL_DIR_NAME = "mcp_spill"
 
 # Max age (seconds) for spill files — older ones are cleaned on startup.
-_SPILL_MAX_AGE_SECS = 24 * 60 * 60  # 24 hours
+_SPILL_MAX_AGE_SECS = 24 * 60 * 60
 
 
 def _spill_dir() -> Path:

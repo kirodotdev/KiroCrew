@@ -75,7 +75,7 @@ function fakeElectron() {
     setIgnoreMouseEvents(ignore, opts) { this.ignore.push([ignore, opts]); }
     setFocusable(f) { this.focusable.push(f); }
     setContentProtection(v) { this.calls.push(["contentProtection", v]); }
-    setVisibleOnAllWorkspaces(v) { this.calls.push(["allWorkspaces", v]); }
+    setVisibleOnAllWorkspaces(v, opts) { this.calls.push(["allWorkspaces", v, opts]); }
     setAlwaysOnTop(v, level) { this.calls.push(["alwaysOnTop", v, level]); }
     showInactive() { this.visible = true; this.calls.push(["showInactive"]); }
     show() { this.visible = true; this.calls.push(["show"]); }
@@ -223,22 +223,28 @@ test("on macOS an overlay and a panel are non-activating panels, so they show ov
   assert.ok(panel.calls.some((call) => call[0] === "alwaysOnTop" && call[2] === "floating"));
 });
 
-test("revealing an overlay or a panel keeps the host Regular and in the Dock on macOS, and only there", async (t) => {
-  for (const platform of ["darwin", "linux"]) {
-    const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)], { platform });
-    t.after(() => host.stop());
-    const dock = [];
-    fake.electron.app = {
-      setActivationPolicy: (policy) => dock.push(policy),
-      dock: { show: () => { dock.push("dock.show"); } },
-    };
-    const [overlay, panel] = fake.created;
-    fake.ipc[CHANNELS.ready](fromWindow(overlay));
-    fake.ipc[CHANNELS.ready](fromWindow(panel));
-    assert.strictEqual(overlay.isVisible() && panel.isVisible(), true, platform);
-    const expected = platform === "darwin" ? ["regular", "dock.show", "regular", "dock.show"] : [];
-    assert.deepStrictEqual(dock, expected, platform);
-  }
+// On macOS, `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })` without
+// `skipTransformProcessType` turns the app into an accessory: its Dock tile goes and
+// an active app hands activation to the next one, so the window just shown can lose
+// the keys. The `type: "panel"` style alone keeps these windows over a full-screen app.
+test("an overlay goes on every Space without changing the process type, and no reveal touches the Dock", async (t) => {
+  const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)]);
+  t.after(() => host.stop());
+  const dock = [];
+  fake.electron.app = {
+    setActivationPolicy: (policy) => dock.push(policy),
+    dock: { show: () => dock.push("dock.show"), hide: () => dock.push("dock.hide") },
+  };
+  const [overlay, panel] = fake.created;
+  assert.deepStrictEqual(
+    overlay.calls.filter((call) => call[0] === "allWorkspaces"),
+    [["allWorkspaces", true, { visibleOnFullScreen: true, skipTransformProcessType: true }]],
+  );
+  assert.deepStrictEqual(panel.calls.filter((call) => call[0] === "allWorkspaces"), [], "no anchor placed it");
+  fake.ipc[CHANNELS.ready](fromWindow(overlay));
+  fake.ipc[CHANNELS.ready](fromWindow(panel));
+  assert.strictEqual(overlay.isVisible() && panel.isVisible(), true);
+  assert.deepStrictEqual(dock, [], "the process type never changed, so there is nothing to put back");
 });
 
 const protectionCalls = (win) => win.calls.filter((c) => c[0] === "contentProtection").map((c) => c[1]);

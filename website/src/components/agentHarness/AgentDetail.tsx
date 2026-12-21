@@ -123,7 +123,8 @@ export function AgentInstallDetail({ name, probe, installGuideUrl }: { name: str
  * omits it for the harness already in use. `onRecheck` absent means no Check
  * again: there is nothing to re-check on an agent that is installed, ready and
  * allowed to start, and nothing this machine holds decides an option the build
- * never offers.
+ * never offers. `stillMissing` adds the line saying a finished Check again
+ * found the harness missing, so a press that changed nothing shows it ran.
  */
 export function AgentDetailActions({
   name,
@@ -135,6 +136,7 @@ export function AgentDetailActions({
   switching,
   onRecheck,
   rechecking,
+  stillMissing = false,
 }: {
   name: string
   onUse?: () => void
@@ -151,6 +153,8 @@ export function AgentDetailActions({
   switching: boolean
   onRecheck?: () => void
   rechecking: boolean
+  /** The last Check again of this harness finished and its row still reads missing. */
+  stillMissing?: boolean
 }) {
   // Nothing to press: no row rather than an empty one holding its padding.
   if (!onUse && !onRecheck) return null
@@ -187,6 +191,16 @@ export function AgentDetailActions({
           {i18nT('components.kiroPrerequisiteGate.check_again')}
         </Btn>
       )}
+      {onRecheck && stillMissing && <RecheckStillMissing name={name} />}
     </div>
+  )
+}
+
+/** The answer to a finished Check again that finds the harness missing. */
+export function RecheckStillMissing({ name }: { name: string }) {
+  return (
+    <p role="status" data-testid="agent-recheck-still-missing" className="m-0 basis-full text-[12px] leading-relaxed text-muted">
+      {i18nT('components.kiroPrerequisiteGate.agent_recheck_still_missing', { name })}
+    </p>
   )
 }

@@ -68,6 +68,13 @@ def test_auto_background_is_on_when_the_config_cannot_be_read(monkeypatch):
     assert jobs.auto_background_on("dashboard:chat-1", SimpleNamespace()) is True
 
 
+def test_the_settings_switch_can_save_the_auto_background_key():
+    """The Settings row PATCHes this key; with no rule the route answers 400."""
+    from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+
+    assert _editable_config_spec("agent.kas_auto_background") == {"type": "bool"}
+
+
 def test_the_auto_background_config_key_defaults_on_and_reads_false():
     from kiro_crew.config.loader_builders import _agent_section_fields
 
@@ -941,14 +948,24 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
 def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
     import kiro_crew.shared_crew.preview as shared
 
-    def chat(others_wrote: bool) -> SimpleNamespace:
-        return SimpleNamespace(key="chat-1", linked_session_key="", _others_wrote=others_wrote)
+    def chat(others_wrote: bool, foreign: bool) -> SimpleNamespace:
+        return SimpleNamespace(
+            key="chat-1",
+            linked_session_key="",
+            _others_wrote=others_wrote,
+            _wake_foreign_wrote=foreign,
+        )
 
     monkeypatch.setattr(shared, "preview_enabled", lambda: False)
-    assert dash_bt.wake_follows_chat_mode(chat(False)) is True
-    assert dash_bt.wake_follows_chat_mode(chat(True)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(False, False)) is True
+    # A third chat wrote here: the wake asks.
+    assert dash_bt.wake_follows_chat_mode(chat(True, True)) is False
+    # Only the chat's verified creator wrote here: the wake keeps the chat's Trust.
+    assert dash_bt.wake_follows_chat_mode(chat(True, False)) is True
+    # Under the Shared Crew preview a teammate can reach the chat: every wake asks.
     monkeypatch.setattr(shared, "preview_enabled", lambda: True)
-    assert dash_bt.wake_follows_chat_mode(chat(False)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(False, False)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(True, False)) is False
 
 
 def test_rss_relief_stops_the_oldest_job_when_no_job_could_be_measured(monkeypatch, _fresh_store):

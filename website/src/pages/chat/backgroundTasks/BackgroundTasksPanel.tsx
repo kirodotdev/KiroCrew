@@ -163,8 +163,11 @@ const TaskCard = memo(function TaskCard({ slot, task, now, prompt, approvalToolC
 })
 
 /** `coversChat`: the panel fills the chat column (a phone or a narrow window,
- *  not docked at the bottom), so a jump closes it first or the card stays hidden. */
-export default function BackgroundTasksPanel({ slot, coversChat = false }: { slot: string | null; coversChat?: boolean }) {
+ *  not docked at the bottom), so a jump closes it first or the card stays hidden.
+ *  `onClose`: the host's own panel close, used by Show in chat in place of the
+ *  store's `closeActivityPanel`, which the Members page's overlay does not follow
+ *  (and the chat page's own close toggles, so the two together reopen it). */
+export default function BackgroundTasksPanel({ slot, coversChat = false, onClose }: { slot: string | null; coversChat?: boolean; onClose?: () => void }) {
   void useLanguageGeneration()
   const dispatch = useAppDispatch()
   const jump = useCallback((toolCallId: string) => {
@@ -190,7 +193,9 @@ export default function BackgroundTasksPanel({ slot, coversChat = false }: { slo
   const wakeRunning = useWakeRunning(slot ?? '', messages)
   const client = useBgQueryClient()
   // Never held for a reconnect, as the dock's Stop all (`networkMode: 'always'`).
-  const stopAll = useMutation({ mutationFn: () => stopAllTasks(slot ?? '', wakeRunning), networkMode: 'always' }, client)
+  // Always asks for the wake turn too: one the panel has not seen yet is still
+  // stopped, and the gateway stops only a turn the agent started for a job.
+  const stopAll = useMutation({ mutationFn: () => stopAllTasks(slot ?? '', true), networkMode: 'always' }, client)
   const tasks = useMemo(() => list?.tasks ?? [], [list])
   const running = tasks.filter(isTaskRunning)
   const ended = tasks.filter(t => !isTaskRunning(t))
@@ -268,7 +273,7 @@ export default function BackgroundTasksPanel({ slot, coversChat = false }: { slo
           <div className="flex justify-end">
             {/* Closes this panel too: while it shows Background tasks the
                 composer leaves the bar to it, so the bar could not appear. */}
-            <Btn className={smallBtn} onClick={() => { dockRestore.show(); dispatch(closeActivityPanel()) }} title={i18nT('pages.chat.backgroundTasks.show_in_chat_hint')} data-testid="background-tasks-show-in-chat">
+            <Btn className={smallBtn} onClick={() => { dockRestore.show(); if (onClose) onClose(); else dispatch(closeActivityPanel()) }} title={i18nT('pages.chat.backgroundTasks.show_in_chat_hint')} data-testid="background-tasks-show-in-chat">
               <Eye size={11} aria-hidden="true" /> {i18nT('pages.chat.backgroundTasks.show_in_chat')}
             </Btn>
           </div>

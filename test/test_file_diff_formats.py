@@ -926,6 +926,36 @@ def test_a_tar_member_edited_to_the_same_size_lists_differently(tmp_path):
     assert before.splitlines()[1] == after.splitlines()[1]  # the untouched member lists alike
 
 
+def _old_gnu_sparse(extents: list[tuple[int, bytes]], size: int) -> bytes:
+    """A tar of one old GNU sparse member, each extent's bytes stored for its offset."""
+    info = tarfile.TarInfo("disk.img")
+    info.type = tarfile.GNUTYPE_SPARSE
+    data = b"".join(chunk for _offset, chunk in extents)
+    info.size = len(data)
+    header = bytearray(info.tobuf(tarfile.GNU_FORMAT))
+    for index, (offset, chunk) in enumerate(extents):
+        header[386 + 24 * index : 410 + 24 * index] = b"%011o\0%011o\0" % (offset, len(chunk))
+    header[483:495] = b"%011o\0" % size  # the expanded size
+    header[148:156] = b" " * 8
+    header[148:156] = b"%06o\0 " % sum(header)
+    return bytes(header) + data + bytes(-len(data) % 512) + bytes(1024)
+
+
+def test_an_old_gnu_sparse_member_edited_in_place_lists_differently(tmp_path):
+    def listing(name: str, extents: list[tuple[int, bytes]]) -> str:
+        src = tmp_path / f"{name}.tar"
+        src.write_bytes(_old_gnu_sparse(extents, 16384))
+        result, out = _norm("archive", "listing", src, tmp_path)
+        assert result.ok
+        return out
+
+    first = listing("first", [(0, b"head"), (8192, b"tail")])
+    assert first.startswith("disk.img\t16384\t") and first.endswith("\tS 0644\n")
+    assert first == listing("again", [(0, b"head"), (8192, b"tail")])
+    assert first != listing("edited", [(0, b"head"), (8192, b"tall")])  # a stored byte
+    assert first != listing("moved", [(0, b"head"), (4096, b"tail")])  # an extent's offset
+
+
 def _tar_with(*members: tarfile.TarInfo) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:

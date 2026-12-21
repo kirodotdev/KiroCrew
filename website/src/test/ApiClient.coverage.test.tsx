@@ -40,6 +40,7 @@ import {
   SEARCH_MIN_CHARS,
 } from '../api/client'
 import { queryClient } from '../api/queryClient'
+import { refreshOnce } from '../api/refreshOnce'
 import { noteSignInCommand } from '../api/signInCommand'
 import { recentErrors, reportForError, findReport, recordError, __resetErrorJournalForTests, TRANSPORT_REJECTION_COOLDOWN_MS, TRANSPORT_REJECTION_WINDOW_CAP } from '../utils/errorReport'
 import { buildErrorPrompt } from '../utils/errorReport.prompt'
@@ -1188,5 +1189,31 @@ describe('session-expired banner', () => {
     __resetAuthRecoveryStateForTests()
     fetchMock.mockResolvedValue(okJson({ ok: true }))
     await expect(attemptSilentRefresh()).resolves.toBe(true)
+  })
+
+  it('emits mc-auth-renewed once per rotation, silent or scheduled, never on a refused refresh', async () => {
+    // No banner was up, so `removeAuthBanner` never emits `mc-auth-recovered`
+    // for this recovery; a read that failed on the lapse hears this instead.
+    // `refreshOnce` sends it, so the scheduler's own rotations do too.
+    const renewed = vi.fn()
+    window.addEventListener('mc-auth-renewed', renewed)
+    try {
+      for (const refused of [res(401, 'revoked'), res(429, 'slow down'), res(503, 'restarting')]) {
+        fetchMock.mockResolvedValue(refused)
+        await refreshOnce()
+      }
+      await attemptSilentRefresh()
+      expect(renewed).not.toHaveBeenCalled()
+      __resetAuthRecoveryStateForTests()
+      fetchMock.mockResolvedValue(okJson({ ok: true }))
+      // The silent path, through the client.
+      await attemptSilentRefresh()
+      expect(renewed).toHaveBeenCalledTimes(1)
+      // The scheduler's path: `refreshOnce` alone.
+      await refreshOnce()
+      expect(renewed).toHaveBeenCalledTimes(2)
+    } finally {
+      window.removeEventListener('mc-auth-renewed', renewed)
+    }
   })
 })

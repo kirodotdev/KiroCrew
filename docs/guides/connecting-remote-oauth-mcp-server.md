@@ -20,11 +20,22 @@ that page; it does not tell them to edit `kirocrew.json` or run `jq`/`sed` on it
 1. Add the server to the **agent's own** config, not just the Kiro global.
 2. Mount it by adding its `@ref` to `tools`.
 3. Start a session — nothing useful is *printed*.
-4. For a custom server, click **Authorize** on the banner Kiro Crew raises in
-   chat. For a curated provider such as Miro, use its Connections card or the
-   MCP table's **Sign in** action instead.
-5. Complete the browser flow, then **drain the warm pool** and start a fresh
-   session — a new chat alone can reuse a pre-authentication process.
+4. For a custom server, send a message in a Kiro Agent chat that names the
+   server, then click **Authorize** on the banner Kiro Crew raises. For a
+   curated provider such as Miro, use its Connections card or the MCP table's
+   **Sign in** action instead, unless the card says chats sign in separately;
+   then name the server in a chat and click **Authorize** there. A server you
+   signed in from **MCP Servers** while **MCP sign-in by Kiro Crew** is on is
+   held by Kiro Crew, so a chat cannot renew it; its row offers **Sign in**
+   once Kiro Crew no longer holds the sign-in. A refused one that still reads
+   **Signed in** is renewed with **Disconnect** then **Connect** on its
+   Connections card when it has one; the row itself has no renewal action yet
+   (#56245).
+5. Complete the browser flow. After an in-chat sign-in, try the tools again in
+   that same chat: on Kiro Agent the sign-in resets the server in that session.
+   After a sign-in from the Connections card or the MCP table, check in a new
+   chat. If the tools are still missing, see
+   [Tools register only in a fresh session](#tools-register-only-in-a-fresh-session).
 
 If the browser step fails closed with a "credential or exfiltration pattern"
 error, the provider's authorization host is not on Kiro Crew's recognized set
@@ -138,17 +149,19 @@ configured, and chat behaves as though it does not exist. It is neither broken
 nor a typo — it is `includeMcpJson: false` doing exactly what it is pinned to
 do. The fix is to add the server under **MCP Servers**, or, by hand, the previous section: put the server in the **agent
 file** (`kirocrew.json`) and add the `@miro` ref to `tools`.
-Once the agent can see the entry, the next session start runs OAuth for it.
+Once the agent can see the entry, the next session start detects that it needs a
+sign-in.
 
 ## Authenticate it
 
-With the server configured and granted, **start a session** — that is the whole
-trigger. The harness (kiro-cli, or the KAS engine on the default KAS backend)
-connects to the server, is met with a `401`, and runs OAuth itself
+With the server configured and granted, **start a session**. The KAS engine
+connects to the server, is met with a `401`, and records that it needs a sign-in
 ([../architecture/design-notes/mcp-oauth-ownership.md](../architecture/design-notes/mcp-oauth-ownership.md),
-"Path A"). There is no command to type: the harness owns the OAuth chain end to
-end, and Kiro Crew's only view of it is the one-directional `_kiro.dev/*`
-notifications.
+"Path A"). It does not start OAuth while the session starts: send a message that
+names the server, and the engine runs the OAuth flow itself. Kiro Crew's only view
+of that flow is the engine's notifications. A server whose sign-in Kiro Crew holds
+(signed in from **MCP Servers** with **MCP sign-in by Kiro Crew** on) is the
+exception: it is signed in from that row, never in chat.
 
 **The authorization URL is never printed into the transcript as text**, so a
 session that comes up with no visible mention of the server is not a silent
@@ -159,9 +172,9 @@ Crew maps to the same request)
 events"), and Kiro Crew renders it as an **inline banner** in chat — a lock
 icon, `miro requires authentication.`, and an **Authorize** link that opens the
 provider (`dashboard/chat_turn/mcp_session._emit_mcp_oauth_request`, rendered by
-`McpOAuthBanner`). Requests kiro-cli buffered while bringing MCP servers up are
-flushed into the transcript at session init, so the banner also appears on a
-fresh session with nothing typed.
+`McpOAuthBanner`). Requests the engine buffered while bringing MCP servers up
+are flushed into the transcript at session init. On Kiro Agent, a server the
+engine signs in to gets its banner when a message names it.
 
 Two dashboard surfaces start the same sign-in outside chat:
 
@@ -447,15 +460,16 @@ spec itself (see
 
 ## Tools register only in a fresh session
 
-A newly authenticated MCP server's tools become available only in a **new
-session**. Kiro Crew keeps a **warm session pool**, and a running `kiro-cli acp`
-subprocess caches its tokens and tool list **in memory** — the file on disk
-changing does not reach a session that is already alive
-([../reference/kiro-cli/mcp/oauth-token-storage.md](../reference/kiro-cli/mcp/oauth-token-storage.md),
-caveats 2 and 5). So after authenticating:
+On KAS, a sign-in started from a chat resets that server in the same session
+(`_kiro/mcp/resetServer` with OAuth), so its tools usually appear without a new
+chat. If they stay missing after authenticating:
 
 1. **Drain the warm pool, or restart the gateway.** Do this *first*.
 2. **Then** start a fresh chat / session.
+
+With MCP sign-in saving off (`agent.kas_persist_mcp_sign_in`), a grant the
+engine holds only in memory does not survive a drain or restart: use the chat
+you authorized from instead, or sign in again in the fresh one.
 
 **A new chat on its own is not enough, and this is the step that looks like the
 sign-in failed.** "New session" does not imply "new process": a new session

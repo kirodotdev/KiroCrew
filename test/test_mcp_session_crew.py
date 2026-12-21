@@ -79,6 +79,14 @@ def test_create_sends_only_the_crew_fields_and_renders_the_key():
     assert "`chat-77`" in out and "crew `lab`" in out and "`worker`" in out
 
 
+def test_create_names_the_model_the_crew_stored_and_only_then():
+    stored = {"target": "chat-77", "crew_name": "lab", "model": "claude-sonnet-4.5"}
+    out = tools.run_crew_create({"crew": "lab", "model": "sonnet"}, _ctx(_Client(stored)))
+    assert "crew `lab` on model `claude-sonnet-4.5`. It is empty" in out
+    unpinned = {"target": "chat-77", "crew_name": "lab", "model": ""}
+    assert "on model" not in tools.run_crew_create({"crew": "lab"}, _ctx(_Client(unpinned)))
+
+
 def _bound_create(**reply: Any) -> str:
     resp = {"target": "chat-77", "work_item_id": "it_0000abcd", **reply}
     return tools.run_crew_create({"crew": "lab", "work_item": "it_0000abcd"}, _ctx(_Client(resp)))

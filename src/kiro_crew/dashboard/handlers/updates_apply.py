@@ -117,7 +117,7 @@ async def _resolve_restart_target(
                 # drain keeps every session answerable and leaves the operator a
                 # repair-then-relaunch they can actually perform. The pruned tree
                 # took the bundle too, so a deferred restart into an applied update
-                # does not hold the watchdog's exit.
+                # does not hold back the watchdog's restart notice.
                 if not probe:
                     update_ownership.clear_restart_deferral()
                 return (
@@ -189,7 +189,7 @@ async def _restart_gateway(
 
     Owns a missing bundle while it runs (``update_ownership``): after an apply,
     or after an installer run from a terminal, the stale-asset watchdog must not
-    shut the gateway down in the middle of this teardown.
+    post its restart notice for a gap this restart is about to close.
     """
     if state._gateway_restart_in_progress:
         logger.info("Gateway restart already in progress; coalescing duplicate request")

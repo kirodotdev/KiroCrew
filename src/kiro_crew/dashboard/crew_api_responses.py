@@ -97,6 +97,7 @@ from kiro_crew.dashboard.crew_api_conversations import (
     ConversationStore,
     busy_is_callers,
     metadata_refusal,
+    still_granted,
     workspace_roots,
 )
 from kiro_crew.dashboard.crew_api_errors import (
@@ -1516,7 +1517,10 @@ def _workspace_of(
         return None
     workspace = session_mounts.from_record(record[WORKSPACE_FIELD])
     try:
-        return session_mounts.recheck(workspace, workspace_roots(request.get(CREDENTIAL_KEY)))
+        credential = request.get(CREDENTIAL_KEY)
+        return still_granted(
+            session_mounts.recheck(workspace, workspace_roots(credential)), credential
+        )
     except session_mounts.WorkspaceRefused as refused:
         if refused.code in ("workspace_not_granted", "mount_outside_grant", "mount_forbidden"):
             status = 403

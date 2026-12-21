@@ -8,6 +8,7 @@ import { ApiError } from '../api/apiError'
 import { isRelayedPane } from '../lib/basePath'
 import { PREVIEW_KAS_BACKGROUND_JOBS } from '../utils/previewFlags'
 import { i18nT } from '../i18n/t'
+import { CALLER_CHANGED_EVENT } from '../api/callerChannel'
 
 const L = (key: string, vars?: Record<string, unknown>) => i18nT(`components.runBackgroundJobs.${key}`, vars)
 
@@ -269,4 +270,34 @@ describe('RunBackgroundJobs', () => {
     await vi.advanceTimersByTimeAsync(4100)
     await waitFor(() => expect(container.innerHTML).toBe(''))
   })
+
+  it('asks again after the caller changes, and lists the jobs once the owner is let in', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    list.mockRejectedValueOnce(new ApiError(403, 'owner only', JSON.stringify({ error: 'x', code: 'owner_only' })))
+      .mockResolvedValue({ enabled: true, jobs: [job({})] })
+    render(<RunBackgroundJobs source="spawn" id="ab12" askAgent />)
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(list).toHaveBeenCalledTimes(1)
+    // A sign-in, here or in another tab, may make this browser the run's owner.
+    act(() => { window.dispatchEvent(new Event(CALLER_CHANGED_EVENT)) })
+    expect(await screen.findByTestId('run-background-job')).toBeTruthy()
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('tells no late unknown Stop outcome beside a job a read already shows ended', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    list.mockResolvedValue({ enabled: true, jobs: [job({})] })
+    let fail: (e: unknown) => void = () => {}
+    stop.mockImplementation(() => new Promise((_res, rej) => { fail = rej }))
+    render(<RunBackgroundJobs source="spawn" id="ab12" askAgent />)
+    fireEvent.click(await screen.findByTestId('background-task-stop'))
+    list.mockResolvedValue({ enabled: true, jobs: [job({ status: 'cancelled', stop_reason: 'user', can_cancel: false })] })
+    await vi.advanceTimersByTimeAsync(4100)
+    await waitFor(() => expect(screen.getByTestId('background-task-status').textContent).not.toMatch(/running/i))
+    // The Stop's receipt times out only after that read.
+    await act(async () => { fail(Object.assign(new Error('deadline exceeded'), { name: 'TimeoutError' })) })
+    expect(screen.queryByTestId('run-background-jobs-stop-error')).toBeNull()
+  })
 })
+

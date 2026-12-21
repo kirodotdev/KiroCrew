@@ -16,8 +16,9 @@ raises on an error, a non-object result or EOF. The rest is liveness and teardow
 (a refused pid reported not recycled, a failed tree kill falling back to a pid kill, an already-dead
 backend left alone, a signal neither kill delivered audited as failed), ``_cancel_background_tasks``
 clears both pumps, ``shutdown`` closes stdin and escalates to a tree kill and then a process kill,
-and ``_heartbeat_once`` reads a reaped, idle or alive backend, pings under the reserved id and
-treats a failed ping write as a liveness failure. A topic of the
+and ``_heartbeat_once`` reads a reaped, idle or alive backend, pings under the reserved id only
+while a request is in flight and treats a failed ping write, or a closed stdin with nothing in
+flight, as a liveness failure. A topic of the
 ``test_mcp_gateway_backend_coverage`` family: ``test_mcp_gateway_backend_coverage.py`` keeps the
 first-handshake deadline and ``prime_initialize``, the other siblings are
 ``test_mcp_gateway_backend_coverage_route_backend_line.py``,
@@ -363,9 +364,31 @@ class TestHeartbeatEdges:
     async def test_alive_backend_is_pinged_under_the_reserved_id(self) -> None:
         backend = _make_backend()
         await backend.attach_stub("s1")
+        backend._pending_requests["gw-1"] = _PendingRequest(
+            "s1", 1, "tools/call", t_start_ms=time.monotonic() * 1000.0
+        )
         assert await backend._heartbeat_once(time.monotonic()) == "alive"
         (frame,) = _frames(backend)
         assert frame == {"jsonrpc": "2.0", "id": HEARTBEAT_PING_ID, "method": "ping"}
+
+    @pytest.mark.asyncio
+    async def test_attached_backend_with_nothing_in_flight_is_not_pinged(self) -> None:
+        backend = _make_backend()
+        await backend.attach_stub("s1")
+        assert await backend._heartbeat_once(time.monotonic()) == "alive"
+        assert _frames(backend) == []
+
+    @pytest.mark.asyncio
+    async def test_idle_attached_backend_with_a_closed_stdin_is_gone_unpinged(self) -> None:
+        backend = _make_backend()
+        inbox = await backend.attach_stub("s1")
+        cast(Any, backend.stdin).is_closing.return_value = True
+        assert await backend._heartbeat_once(time.monotonic()) == "gone"
+        assert _frames(backend) == []
+        assert backend.dead_reason == "heartbeat found stdin closed"
+        # Gone is broadcast; with no request in flight no stub id is owed an error.
+        assert backend._gone_broadcast is True
+        assert inbox.empty()
 
     @pytest.mark.asyncio
     async def test_ping_write_failure_is_a_liveness_failure(self) -> None:

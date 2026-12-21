@@ -22,6 +22,7 @@ import { PREVIEW_KAS_BACKGROUND_JOBS } from '../utils/previewFlags'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { ApiError, apiErrorCode } from '../api/apiError'
 import { isRelayedPane } from '../lib/basePath'
+import { CALLER_CHANGED_EVENT } from '../api/callerChannel'
 import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, taskLabel, taskStopCause } from '../pages/chat/backgroundTasks/BackgroundTaskParts'
 import { useBgQueryClient } from '../pages/chat/backgroundTasks/backgroundTasksData'
 
@@ -90,6 +91,15 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
   }, client)
   const jobs = useMemo(() => query.data?.jobs ?? [], [query.data])
   const refused = ownerOnly(query.error)
+  // The refusal is final only for this caller: after a sign-in (here or in another
+  // tab) the list asks again, and polls again once it is let in.
+  const { refetch } = query
+  useEffect(() => {
+    if (!refused) return
+    const again = () => { void refetch() }
+    window.addEventListener(CALLER_CHANGED_EVENT, again)
+    return () => window.removeEventListener(CALLER_CHANGED_EVENT, again)
+  }, [refused, refetch])
   const readFailed = query.isError && !refused ? { report: reportForError(query.error) } : null
 
   // What each new read settles: a not-confirmed Stop of a job that no longer runs, an
@@ -179,7 +189,9 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
         {readFailed && (
           <ErrorNotice variant="inline" message={i18nT('components.runBackgroundJobs.list_failed')} report={readFailed.report} askAgent={askAgent} testId="run-background-jobs-read-error" />
         )}
-        {[...stopFailed].map(([taskId, failure]) => (
+        {/* An unknown outcome is told only beside a job the latest read still shows
+            running: a late answer to a Stop of a job that ended since says nothing. */}
+        {[...stopFailed].filter(([taskId, failure]) => !failure.unknown || jobs.some(j => j.id === taskId && j.status === 'running')).map(([taskId, failure]) => (
           <ErrorNotice key={taskId} variant="inline" message={i18nT(failure.unknown ? 'components.runBackgroundJobs.stop_unknown_named' : 'components.runBackgroundJobs.stop_failed_named', { name: failure.name })} report={failure.report} askAgent={askAgent} onDismiss={() => forgetFailure(taskId)} testId="run-background-jobs-stop-error" />
         ))}
       </section>
