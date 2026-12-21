@@ -97,16 +97,19 @@ def harness_builtin_name(event: Any) -> str:
 
 def operator_confirms_declared(state: Any, event: Any) -> bool:
     """Whether an operator ``hooks.confirm_tools`` pattern names the built-in *event*'s
-    engine-own id stands for (:func:`harness_builtin_name`), or one of its aliases.
+    engine-own id stands for (:func:`harness_builtin_name`), one of its aliases, or
+    that engine-own name itself (``edit_file``, ``run_command``, goose's ``edit``).
 
     The confirm rung matches the call's title and stamped ``tool_name``; Antigravity
-    stamps none and goose its own ``edit``, so a pattern for the name an unattended
-    approval reads the call as is matched here. Fails CLOSED like that rung: no hooks
-    config, or a confirm list the load could not read, names every such call.
+    stamps none and titles its own tool ``Run <name>?``, so neither the name an
+    unattended approval reads the call as nor the engine's own name reaches that rung.
+    Both are matched here. Fails CLOSED like that rung: no hooks config, or a confirm
+    list the load could not read, names every such call.
     """
     declared = harness_builtin_name(event)
     if not declared:
         return False
+    from kiro_crew.agent_sdk import split_harness_tool_id
     from kiro_crew.hooks import _tool_matches
     from kiro_crew.platform.tool_names import builtin_names
 
@@ -115,7 +118,9 @@ def operator_confirms_declared(state: Any, event: Any) -> bool:
     if config is None or getattr(config, "confirm_tools_unknown", False):
         return True
     patterns = list(getattr(config, "confirm_tools", None) or ())
-    names = (declared, *builtin_names(declared))
+    parts = split_harness_tool_id(getattr(event, "harness_tool_id", "") or "")
+    native = parts[1] if parts else ""
+    names = tuple(n for n in (declared, *builtin_names(declared), native) if n)
     return any(_tool_matches(p, n) for p in patterns for n in names)
 
 

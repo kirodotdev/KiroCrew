@@ -873,6 +873,10 @@ def test_the_audit_row_names_the_engines_own_tool_beside_the_declared_one(store,
         ("antigravity#edit_file", "", "fs_write"),
         ("antigravity#view_file", "", "fs_read"),
         ("goose#edit", "edit", "fs_write"),
+        ("antigravity#edit_file", "", "edit_file"),
+        ("antigravity#view_file", "", "view_file"),
+        ("antigravity#run_command", "", "run_command"),
+        ("goose#edit", "edit", "edit"),
     ],
 )
 def test_an_operator_confirm_pattern_holds_an_engine_own_id(tool_id, tool, pattern) -> None:
@@ -885,11 +889,13 @@ def test_an_operator_confirm_pattern_holds_an_engine_own_id(tool_id, tool, patte
         hooks = SimpleNamespace(_config=HooksConfig(confirm_tools=patterns))
         return SimpleNamespace(context_builder=SimpleNamespace(hooks=hooks))
 
-    call = _engine_call(tool_id, tool=tool)
+    # Antigravity's shell is its own only as a shell call titled with its command.
+    shell = {"title": "ls -la", "is_shell": True} if tool_id.endswith("#run_command") else {}
+    call = _engine_call(tool_id, tool=tool, **shell)
     assert operator_confirms_declared(_state([pattern]), call)
-    assert not operator_confirms_declared(_state(["execute_bash"]), call)
+    assert not operator_confirms_declared(_state(["web_fetch"]), call)
     assert operator_confirms_declared(SimpleNamespace(), call)  # no hooks config: asks
-    untrusted = _engine_call(tool_id, tool=tool, trusted=False)
+    untrusted = _engine_call(tool_id, tool=tool, trusted=False, **shell)
     assert not operator_confirms_declared(_state([pattern]), untrusted)
 
 
