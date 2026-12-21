@@ -285,6 +285,7 @@ class _ChatSlot:
         "replays",
         "_model_access_fallback_used",
         "_model_access_swap_unserved",
+        "_route_answer",
         "_posttoken_retry_used",
         "_last_turn_structural_terminal",
         "_last_turn_structural_terminal_loop_id",
@@ -800,6 +801,7 @@ class _ChatSlot:
     replays: RecoveryReplays
     _model_access_fallback_used: bool
     _model_access_swap_unserved: bool
+    _route_answer: dict[str, Any] | None
     _posttoken_retry_used: bool
     _last_turn_structural_terminal: bool
     _last_turn_structural_terminal_loop_id: str

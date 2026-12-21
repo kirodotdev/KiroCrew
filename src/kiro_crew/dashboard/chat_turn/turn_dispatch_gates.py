@@ -557,6 +557,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # requeue of the USER'S OWN words is a recovery turn that fixed-text
     # membership cannot recognize, and re-routing it would re-answer a turn
     # already in progress on a model the owner is billed for twice.
+    if not _synthetic_recovery_turn:
+        slot._route_answer = None
     if (
         _jev_route_armed(slot)
         and turn._crew_log_actor == "user"

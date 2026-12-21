@@ -1020,6 +1020,14 @@ def model_route_derive(config: Any | None = None) -> bool:
     return raw is True
 
 
+def model_route_step_up(config: Any | None = None) -> bool:
+    try:
+        raw = getattr(_decisions_config(config), "model_route_step_up", False)
+    except Exception:
+        return False
+    return raw is True
+
+
 def _budget(name: str, default: int, config: Any | None = None) -> int:
     """One bounded integer knob off the decisions section, or *default*."""
     try:
