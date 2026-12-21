@@ -2488,7 +2488,8 @@ The details below describe the Kiro and Claude paths implemented directly here:
     either). Each refusal carries a fixed reason
     (`acp/session_mcp_settings_read.py`, re-exported by `session_mcp`; the
     UTF-16/UTF-32 one is `user_json.wide_bom_reason`, which the default-backend
-    readers and the dashboard's `GET /api/mcp/unreadable` share) that the
+    readers and the dashboard's `GET /api/mcp/unreadable` share, and the
+    not-UTF-8 one is `user_json.NOT_UTF8_REASON`, which that route shares) that the
     WARNING and the user-facing message repeat; the reason never quotes the
     file's content. Off the event loop a read may pause for a
     retry, so `session_mcp.native_settings_sources` brackets each pass with every
