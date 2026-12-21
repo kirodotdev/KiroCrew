@@ -91,7 +91,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_resolve_agent_model": ("function", False, "e7a565bb1ba0", "facade"),
     "_runtime_pid": ("staticmethod", False, "9a018c130ad5", "companions"),
     "_safe_cleanup": ("function", True, "76a7c030508f", "facade"),
-    "_sandbox_tightened": ("function", False, "29a1792fd34b", "eviction"),
+    "_sandbox_tightened": ("function", False, "174ef94969d7", "eviction"),
     "_sessions": ("property", False, "16d9fe32838b", "facade"),
     "_start_sem": ("property", False, "1f1197566c49", "facade"),
     "_starting_pids": ("property", False, "d657ba783a38", "facade"),

@@ -110,6 +110,7 @@ POOL_DECISIONS: frozenset[str] = frozenset(
         "bypass_kas_jobs",
         "bypass_model_at_launch",
         "bypass_required_run",
+        "bypass_sandbox_floor",
         "disabled",
         "other",
     }

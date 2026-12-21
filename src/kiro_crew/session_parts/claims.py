@@ -345,7 +345,7 @@ async def recycle_if_sandbox_tightened(self: SessionManager, key: str) -> bool:
     allocation = self._allocation_boundary()
     folded = self._fold_key(key)
     session = allocation._sessions.get(folded)
-    if session is None or not allocation._sandbox_tightened(session.provider):
+    if session is None or not allocation._sandbox_tightened(session.provider, folded):
         return False
     await allocation._evict_stale_session(folded, session, held_by_caller=True)
     return True

@@ -447,6 +447,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         # Infra failure loading config must not block slot creation outright, so
         # validation below is skipped rather than failing closed.
         logger.warning("Failed to load config for slot create", exc_info=True)
+    # The chat's sandbox floor (``chat_sandbox_floor``), judged before anything is minted.
+    from kiro_crew import chat_sandbox_floor
+
+    try:
+        sandbox_floor = chat_sandbox_floor.judged_floor(
+            body.get("sandbox"), getattr(getattr(cfg, "agent", None), "sandbox", "")
+        )
+    except chat_sandbox_floor.SandboxFloorRefused as exc:
+        return web.json_response({"error": str(exc), "code": exc.code}, status=400)
     # A hub's `session_create(crew=)` asks (`refuse_unserved_model`) that its model be
     # judged as a local `session_create` judges one, on the harness this unnamed chat
     # launches on: refused before anything is made, a Kiro CLI alias stored as that
@@ -910,6 +919,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             if is_new_slot:
                 _retract_failed_newborn(state, slot)
             return _mate_home_locked_response()
+        chat_sandbox_floor.stamp_slot(slot, sandbox_floor, effective_session_key(slot))
         # Pin title if explicitly provided (prevents auto-title from overwriting).
         # A cron caller uses this route as both create and reopen. Its title names
         # the new session, but a later reopen must not undo a user's rename.
@@ -1522,6 +1532,10 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             await grant_remote_trust(state, slot, work_item)
     if model_warning:
         created["warning"] = model_warning
+    if chat_sandbox_floor.slot_floor(slot):  # read back: sandbox_floor and sandbox_level
+        created.update(
+            chat_sandbox_floor.slot_sandbox_status(state, slot, effective_session_key(slot))
+        )
     return web.json_response(created)
 
 

@@ -22,6 +22,7 @@ import asyncio
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.chat_sandbox_floor import session_tier
 from kiro_crew.metrics.sessions import (
     END_REASON_EVICTED,
     END_REASON_RETIRED,
@@ -34,9 +35,12 @@ if TYPE_CHECKING:
     from kiro_crew.session_allocation import LLMProvider, SessionAllocationService
 
 
-def _sandbox_tightened(self: SessionAllocationService, provider: Any) -> bool:
-    """Whether ``agent.sandbox`` is now stricter than the tier *provider* was spawned under."""
-    return sandbox_tier_tightened(provider.sandbox_mode, self._owner._cfg.agent.sandbox)
+def _sandbox_tightened(
+    self: SessionAllocationService, provider: Any, key: str | None = None
+) -> bool:
+    """Whether ``agent.sandbox``, or *key*'s chat floor, is now stricter than *provider*'s tier."""
+    current = session_tier(self._owner._cfg.agent.sandbox, key)
+    return sandbox_tier_tightened(provider.sandbox_mode, current)
 
 
 async def _drain_despite_cancellation(work: Coroutine[Any, Any, None]) -> None:
@@ -78,7 +82,7 @@ async def _evict_stale_session(
             tightened = (
                 not session.retire_on_identity_change
                 and self._deps.provider_effectively_alive(session.provider)
-                and self._sandbox_tightened(session.provider)
+                and self._sandbox_tightened(session.provider, key)
             )
             # A locked permit naming no holder was just handed to a parked claimant,
             # which finds the session gone (``_orphan_turn_holder``); only a turn keeps it.

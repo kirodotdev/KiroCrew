@@ -56,6 +56,7 @@ from kiro_crew.aws_project_profiles import (
     bound_profile_env,
     configured_project_profiles,
 )
+from kiro_crew.chat_sandbox_floor import floor_for
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.mcp_gateway.claim import await_rekey_handoff
@@ -213,7 +214,7 @@ async def _reacquire_and_validate(
                 and not session.retire_on_identity_change
                 and self._deps.provider_effectively_alive(session.provider)
                 # After the permit is held, so a running turn finishes first.
-                and not (refuse_looser_tier and self._sandbox_tightened(session.provider))
+                and not (refuse_looser_tier and self._sandbox_tightened(session.provider, key))
             )
     except BaseException:
         # The held-semaphore contract was never returned to the caller
@@ -754,7 +755,7 @@ async def _get_or_create_impl(
                 for name, value in allocation_identity(owner, key, session).items()
                 if value not in (None, "")
             }
-            if self._sandbox_tightened(session.provider)
+            if self._sandbox_tightened(session.provider, key)
             else {}
         )
         await owner._evict_stale_session(key, session)
@@ -1000,6 +1001,9 @@ async def _get_or_create_impl(
     elif app_launch_agent:
         # A pooled child was spawned as the pool's agent, never as this copy.
         pool_decision = "bypass_app_launch"
+    elif floor_for(key):
+        # A pooled child was spawned for no key, at the gateway's tier, not the chat's floor.
+        pool_decision = "bypass_sandbox_floor"
     elif memory_mode != "persistent" or extra_factory_kwargs.get("include_memory") is False:
         # A pooled child's session/new went out without what such a session
         # sends: on claude, the switch that keeps Claude Code's auto-memory out.

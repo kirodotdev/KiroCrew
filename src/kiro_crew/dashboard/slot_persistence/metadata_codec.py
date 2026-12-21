@@ -65,6 +65,8 @@ from kiro_crew.dashboard.slot_buffers import (
     sanitize_restored_deferred_notes,
     turn_prompt_for_line,
 )
+from kiro_crew.history import SLOT_LINE_KEY_ORDER as LINE_ORDER
+from kiro_crew.history import SLOT_MERGE_KEY_ORDER as MERGE_ORDER
 from kiro_crew.history import transcript_stem, transcript_stems
 from kiro_crew.memory_stores import named_store_or_empty
 from kiro_crew.messaging.link import is_channel_session_key
@@ -542,6 +544,15 @@ def _read_context_withheld(r: _Read) -> None:
     from kiro_crew.session_context_scope import META_KEY, restored
 
     r.slot.context_withheld = restored(r.meta.get(META_KEY))
+
+
+def _read_sandbox_floor(r: _Read) -> None:
+    # The tier an app opened the chat at, noted for its session key so every start
+    # of it reads the floor. A malformed value reads as none. Lazy, as above.
+    from kiro_crew.chat_sandbox_floor import META_KEY, note_floor, restored
+
+    r.slot.sandbox_floor = restored(r.meta.get(META_KEY))
+    note_floor(effective_session_key(r.slot), r.slot.sandbox_floor)
 
 
 def _read_crew_mode_agent(r: _Read) -> None:
@@ -1113,6 +1124,15 @@ FIELDS: tuple[Field, ...] = (
         read=_read_context_withheld,
     ),
     Field(
+        "sandbox_floor",
+        _ALL,
+        attr="sandbox_floor",
+        # Raised, never lowered, so a carried-forward copy is current: not slot-owned.
+        line=_truthy(lambda s: s.sandbox_floor),
+        merge=_truthy(lambda s: s.sandbox_floor),
+        read=_read_sandbox_floor,
+    ),
+    Field(
         "crew_mode_agent",
         _ALL,
         attr="crew_mode_agent",
@@ -1640,152 +1660,6 @@ FIELDS: tuple[Field, ...] = (
 )
 
 _BY_KEY: dict[str, Field] = {row.key: row for row in FIELDS}
-
-#: The full save's key order. The line is serialized as built, so this is its bytes.
-LINE_ORDER: tuple[str, ...] = (
-    "_type",
-    "created_at",
-    "last_consolidated",
-    "closed",
-    "closed_at",
-    "closed_id",
-    "memory_mode",
-    "title",
-    "title_origin",
-    "title_refresh_mark",
-    "title_low_signal",
-    "agent",
-    "model",
-    "reasoning_effort",
-    "effort_overlay_clear",
-    "autocompact_pct",
-    "turn_timeout_secs",
-    "dismissed_source_links",
-    "mode",
-    "workspace",
-    "memory_store",
-    "agent_kind",
-    "backend",
-    "trigger_skills",
-    "context_withheld",
-    "crew_mode_agent",
-    "app_agent_owner",
-    "reply_language",
-    "session_title_notice",
-    "project",
-    "project_picked",
-    "executor",
-    "instance_id",
-    "remote_slot",
-    "turn_in_flight_generation",
-    "turn_in_flight_prompt",
-    "folder_id",
-    "channel_folder_filed",
-    "app",
-    "origin",
-    "created_by",
-    "nest_parent",
-    "attribution",
-    "participants",
-    "artifact",
-    "pinned",
-    "mutes_opened",
-    "muted",
-    "source_links_off",
-    "color_index",
-    "color_hex",
-    "color_theme",
-    "tags",
-    "auto_tagged",
-    "human_seen",
-    "telemetry_notice_shown",
-    "project_hook_files_notice_shown",
-    "session_notice_marks",
-    "last_user_at",
-    "deferred_notes",
-    "queued_prompts",
-    "forked_from",
-    "forked_from_created_at",
-    "fork_copy_end_mid",
-    "fork_point_mid",
-    "fork_point_ts",
-    "fork_direction",
-    "linked_session_key",
-    "channel_origin",
-    "tab_id",
-    "rotation_generation",
-)
-
-#: The empty-window merge's key order. A merge updates the line in place, so a key
-#: already on disk keeps its place and a new one is appended in this order.
-MERGE_ORDER: tuple[str, ...] = (
-    "folder_id",
-    "tags",
-    "pinned",
-    "mutes_opened",
-    "muted",
-    "source_links_off",
-    "mode",
-    "artifact",
-    "reasoning_effort",
-    "effort_overlay_clear",
-    "color_index",
-    "color_hex",
-    "color_theme",
-    "memory_mode",
-    "model",
-    "queued_prompts",
-    "autocompact_pct",
-    "turn_timeout_secs",
-    "title",
-    "title_origin",
-    "title_refresh_mark",
-    "title_low_signal",
-    "agent",
-    "workspace",
-    "memory_store",
-    "agent_kind",
-    "backend",
-    "trigger_skills",
-    "context_withheld",
-    "crew_mode_agent",
-    "app_agent_owner",
-    "reply_language",
-    "session_title_notice",
-    "project",
-    "project_picked",
-    "app",
-    "origin",
-    "created_by",
-    "nest_parent",
-    "attribution",
-    "participants",
-    "linked_session_key",
-    "channel_origin",
-    "forked_from",
-    "forked_from_created_at",
-    "fork_copy_end_mid",
-    "fork_point_mid",
-    "fork_point_ts",
-    "fork_direction",
-    "turn_in_flight_generation",
-    "turn_in_flight_prompt",
-    "executor",
-    "instance_id",
-    "remote_slot",
-    "tab_id",
-    "auto_tagged",
-    "human_seen",
-    "telemetry_notice_shown",
-    "project_hook_files_notice_shown",
-    "session_notice_marks",
-    "channel_folder_filed",
-    "closed",
-    "closed_at",
-    "closed_id",
-    "dismissed_source_links",
-    "deferred_notes",
-)
 
 
 # ── The interface ─────────────────────────────────────────────────────────────

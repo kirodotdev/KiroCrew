@@ -164,6 +164,8 @@ from kiro_crew.history_schema import (  # noqa: F401 - facade re-exports
     PROVENANCE_FIELDS,
     ROWS_ONLY_DEFERRED_META_KEYS,
     ROWS_ONLY_OWNED_META_KEYS,
+    SLOT_LINE_KEY_ORDER,
+    SLOT_MERGE_KEY_ORDER,
     SLOT_OWNED_META_KEYS,
     _parse_transcript_ts,
     carry_provenance,

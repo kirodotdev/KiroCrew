@@ -41,6 +41,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.chat_sandbox_floor import inherit_floor
 
 if TYPE_CHECKING:
     from ..subagent import SubagentInfo
@@ -594,6 +595,9 @@ async def _start_session(
 ) -> tuple[Any, bool, bool, bool, bool]:
     """``acquire_session``'s start, shared or dedicated, with the same arguments and result."""
     _sa = _facade()
+    # A dedicated process starts at the parent chat's sandbox floor too; a shared
+    # session already runs in the parent's process, at its tier.
+    inherit_floor(session_key, info.parent_session_key)
     # Each arm judges the backend it is about to start on before the session is
     # asked for; ``run_turn`` judges the session that came back once more.
     from kiro_crew import subagent_backend_guards as guards

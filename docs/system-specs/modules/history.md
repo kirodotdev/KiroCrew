@@ -1698,7 +1698,8 @@ learn-cron-dashboard):
 - `metadata_codec.py` -- every slot field the metadata line carries, in one
   field-by-purpose table (`FIELDS`): how the full save and the empty-window merge
   write each key (`encode`, in the `LINE_ORDER` / `MERGE_ORDER` key order the
-  bytes follow), and which reads take it back -- `RESTORE` (the open-tab restore
+  bytes follow, kept in `history_schema` as `SLOT_LINE_KEY_ORDER` /
+  `SLOT_MERGE_KEY_ORDER` beside `SLOT_OWNED_META_KEYS`), and which reads take it back -- `RESTORE` (the open-tab restore
   and a targeted rehydrate, `_rehydrate_slot_from_history`), `RECENT`
   (`_apply_recent_session`) and `RESUME` (`chat_api/resume.py`'s
   `_hydrate_slot_from_history`, shared by History resume and the transfer
@@ -1751,7 +1752,7 @@ learn-cron-dashboard):
   (`restore_inputs.is_task_review_link`), when its line names no app, so that chat stays
   listed after a reopen; a review tab whose line names an app keeps the mark
   (`test_task_review_tab_channel_origin.py`). New slot-owned metadata fields (a row, its key in
-  `LINE_ORDER` / `MERGE_ORDER`, and in `SLOT_OWNED_META_KEYS` when absence must
+  `history_schema`'s two key orders, and in `SLOT_OWNED_META_KEYS` when absence must
   clear it) and new validation of a persisted slot field.
 - `metadata_line.py` -- what a save folds against the line on disk before it
   encodes: the full-save line (`build_full_line`), the empty-window merge

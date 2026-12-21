@@ -646,6 +646,7 @@ from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and
     _hide_host_session_bus_from_plans,
     _pin_scope_oom_policy_answer,
 )
+from conftest_resets_sandbox_floor import _forget_chat_sandbox_floors  # noqa: E402,F401
 from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_git_config_walks,
 )

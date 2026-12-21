@@ -1566,6 +1566,7 @@ class KiroCrewConfig:
         """
         from kiro_crew.agent_sdk.drivers.acp import build_acp_provider
         from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
+        from kiro_crew.chat_sandbox_floor import session_tier
         from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV, uses_shared_backends
         from kiro_crew.session_work_dir import is_disposable_session_key
 
@@ -1812,7 +1813,10 @@ class KiroCrewConfig:
                         session_key or "?",
                         m,
                     )
-            _tier = harness_sandbox_mode(_backend, sandbox, harness_sandbox)
+            # Raised to the chat's own floor, when an app opened it with one.
+            _tier = session_tier(
+                harness_sandbox_mode(_backend, sandbox, harness_sandbox), session_key
+            )
             if _gw_overlay is not None and not uses_shared_backends(_backend, _tier):
                 # Fenced tighter than a shared backend: its stubs run every server per chat.
                 extra_env = {**(extra_env or {}), PER_CHAT_ENV: "1"}

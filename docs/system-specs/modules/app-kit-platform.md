@@ -15174,7 +15174,31 @@ its writers' rule an App Kit contract: a deliberate pick bumps it, a pick the pi
 back puts it back (`chat_api/slot_model.py`), the runtime's respelling of a pin leaves it,
 and the gateway's own model write stamps `_model_runtime_pick_gen` with the generation it
 produced. A writer added later keeps that rule;
-`test/test_app_chat_slot_status_model_pick.py` pins the status's reading of it. `set_title` stores the
+`test/test_app_chat_slot_status_model_pick.py` pins the status's reading of it.
+Level 104 lets an app open its chat at a stricter sandbox tier than the gateway's, never a
+looser one (`chat_sandbox_floor`): `open(sandbox=...)` and `POST /api/chat/slots` with a
+`sandbox` field take a tier name (`auto`, `standard`, `cc`, `strict`, `off`), refuse one the
+order does not know or one looser than the operator's `agent.sandbox`
+(`SandboxFloorRefused`, a `ValueError` whose `code` is `unknown_sandbox` or
+`sandbox_looser_than_gateway`, a 400 on the route), and raise the slot's `sandbox_floor`
+to it, never lower it, on a new slot and an existing one alike. The order is governance's
+`sandbox` scale (`off < standard < cc < strict`, `auto` read as `standard`), the one
+`sandbox.min_level` clamps on. The floor rides the metadata line and is noted by session
+key at birth and at each restore, and the provider factory raises every start of that key
+to it after `agent.harness_sandbox` (`config/loader_config.py`), so a turn, an eager spawn,
+a reset or hard-stop respawn, a compaction restart and a model swap all start at it. A
+live session spawned looser is recycled at its next claim, the check a stricter
+`agent.sandbox` already makes (`eviction._sandbox_tightened`, which now also reads the
+key's floor); a pooled child is never handed to a key with a floor
+(`bypass_sandbox_floor`); a dedicated sub-agent process of the chat takes its floor
+(`subagent_manager/turn_session.py`), and a shared one already runs in the chat's process.
+A later looser `agent.sandbox` leaves the chat at its floor. `status` adds `sandbox_floor`
+(`""` for none) and `sandbox_level`, the tier the next turn starts at: the strictest of the
+live session's spawn tier, the gateway's `agent.sandbox` and the floor. A governed
+`sandbox.min_level`, and `agent.harness_sandbox` on an enforced harness, can raise it
+further at the wrap; where Kiro Crew applies no OS sandbox of its own (Windows, a macOS
+spawn delegated to kiro-cli's internal sandbox) the tier names what was asked, as
+`agent.sandbox` does. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.

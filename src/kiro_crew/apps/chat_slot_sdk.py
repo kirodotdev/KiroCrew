@@ -385,12 +385,19 @@ class ChatSlotSDK:
         (``chat_slot_status.slot_status``). Seam level 52 adds the model's pick
         generation and whether the runtime wrote it, the backend's verdict on the model,
         and whether a retry carrying a turn's consumption callbacks is queued, never the
-        entry or a callback. Answers without blocking.
+        entry or a callback. Seam level 104 adds ``sandbox_floor``, the floor :meth:`open`
+        stamped (``""`` for none), and ``sandbox_level``, the tier the chat's next turn
+        starts at (``chat_sandbox_floor.slot_sandbox_status``). Answers without blocking.
         """
         slot = self.get(state, key)
         if slot is None:
             return None
-        return _host("kiro_crew.apps.chat_slot_status", "slot_status")(slot)
+        status = _host("kiro_crew.apps.chat_slot_status", "slot_status")(slot)
+        session_key = _host("kiro_crew.dashboard.chat_utils_slots", "effective_session_key")(slot)
+        status.update(
+            _host("kiro_crew.chat_sandbox_floor", "slot_sandbox_status")(state, slot, session_key)
+        )
+        return status
 
     async def restore(self, state: Any, key: str, *, adopt_closed: bool) -> Any | None:
         """Bring *key*'s persisted transcript back into a cold slot; the slot, or ``None``.
@@ -432,6 +439,7 @@ class ChatSlotSDK:
         agent: str | None = None,
         workspace: str | None = None,
         memory_mode: str | None = None,
+        sandbox: str | None = None,
     ) -> tuple[Any, bool]:
         """This app's slot under *key*, created when absent: ``(slot, created)``.
 
@@ -487,6 +495,17 @@ class ChatSlotSDK:
         default, ``"persistent"``. An existing slot keeps the mode it has, and a mode
         can only be tightened afterwards, never loosened, so the app's pick cannot
         reopen what the Gateway has already closed.
+
+        *sandbox* (seam level 104) is the chat's sandbox floor: ``"auto"``,
+        ``"standard"``, ``"cc"``, ``"strict"`` or ``"off"``. Every session of the chat
+        then runs at the stricter of the gateway's tier and the floor, for the chat's
+        whole life (``chat_sandbox_floor``). A name the gateway does not know, or one
+        looser than its ``agent.sandbox`` (read off the event loop), raises
+        ``chat_sandbox_floor.SandboxFloorRefused``, a :class:`ValueError` carrying a
+        ``code``, and creates nothing. Unlike the fields above it reaches an existing
+        slot too: its floor is raised to *sandbox*, never lowered, and a live session
+        spawned looser is replaced at its next turn. ``""`` or ``None`` asks for none.
+        :meth:`status` reads the floor and the tier back.
         """
         self.check_key(key)
         for name, value in (
@@ -494,10 +513,12 @@ class ChatSlotSDK:
             ("agent", agent),
             ("workspace", workspace),
             ("memory_mode", memory_mode),
+            ("sandbox", sandbox),
         ):
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"{name} must be a string")
         birth_memory_mode = _birth_memory_mode(memory_mode)
+        floor = await self._judged_floor(sandbox)
         existing = state.get_slot(key)
         birth_project = ""
         birth_workspace = ""
@@ -527,6 +548,7 @@ class ChatSlotSDK:
         if existing is not None:
             self._require_own(existing)
             await _load_window(existing)
+            self._stamp_floor(existing, floor)
             return existing, False
         # An empty model leaves the choice to the chat runner, as the route does, and
         # an empty agent or workspace leaves the slot's own default.
@@ -551,7 +573,21 @@ class ChatSlotSDK:
             raise ChatSlotRefused(f"chat slot {key!r} is held by someone else")
         if birth_project and not getattr(slot, "project", ""):
             slot.project = birth_project
+        self._stamp_floor(slot, floor)
         return slot, True
+
+    async def _judged_floor(self, sandbox: str | None) -> str:
+        """The floor *sandbox* asks for, judged against the gateway's ``agent.sandbox``."""
+        if not sandbox:
+            return ""
+        gateway = await asyncio.to_thread(_host("kiro_crew.sandbox", "configured_sandbox_mode"))
+        return str(_host("kiro_crew.chat_sandbox_floor", "judged_floor")(sandbox, gateway))
+
+    def _stamp_floor(self, slot: Any, floor: str) -> None:
+        """Raise *slot*'s floor to *floor* and note it for the session its turns run on."""
+        if floor:
+            session_key = _host("kiro_crew.dashboard.chat_utils_slots", "effective_session_key")
+            _host("kiro_crew.chat_sandbox_floor", "stamp_slot")(slot, floor, session_key(slot))
 
     async def _judged_project(self, project: str) -> str:
         """*project* resolved by the new-chat route's own check, or :class:`ChatSlotProjectRefused`."""

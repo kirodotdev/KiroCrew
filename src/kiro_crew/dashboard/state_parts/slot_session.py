@@ -126,6 +126,9 @@ def init_session_fields(self: _ChatSlot) -> None:
     # ``session_context_scope``); empty = none. Set at birth, never cleared, and
     # restored with the slot.
     self.context_withheld = frozenset()
+    # The sandbox tier an app opened this chat at (``chat_sandbox_floor``); "" = none.
+    # Raised, never lowered, and restored with the slot.
+    self.sandbox_floor = ""
     # ``"<app>/<agent>"`` when this session was opened by an app's palette
     # command to run as that app's OWN agent; "" otherwise. Every turn checks it
     # (``chat_runner``): the bare ``agent`` name must still resolve to that app's
