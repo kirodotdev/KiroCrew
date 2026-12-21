@@ -628,27 +628,51 @@ def test_a_call_with_no_query_reads_no_skill(caller, monkeypatch):
 def test_on_a_caller_whose_record_cannot_be_read_is_named_not_listed_whole(
     caller, monkeypatch, runtime_fabric_on
 ):
-    """The caller's own selection narrows the list; a record that exists but cannot be
-    read leaves it unknown, so the call is refused rather than answered with every
-    server. A caller with no record is listed whole, as before."""
+    """The caller's own selection narrows the list; for a caller read carrying a
+    selection, a record that then cannot be read leaves it unknown, so the call is
+    refused rather than answered with every server. A caller with no record is listed
+    whole, as before."""
     from kiro_crew import execution_context
+    from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 
+    held: list[ExecutionContext | None] = [None]
     broken: set[str] = set()
 
     def read(key, **_kw):
         if key in broken:
             raise execution_context._unavailable("session record is unreadable")
-        return None
+        return held[0]
 
     monkeypatch.setattr(route_mod, "_own_worker_member", lambda *_a: "")
     monkeypatch.setattr(f"{_READ}.worker_session_spec", lambda *_a: _spec("notes"))
     monkeypatch.setattr(execution_context, "read_session_execution", read)
     assert _call(_request({}, slot=caller)) == (200, {"agent": "kirocrew", "servers": ["notes"]})
 
+    held[0] = ExecutionContext(
+        None, MemoryStoreRef("default"), "template", "kirocrew", mcp_selection=("notes",)
+    )
+    assert _call(_request({}, slot=caller)) == (200, {"agent": "kirocrew", "servers": ["notes"]})
     broken.add("dashboard:chat-1")
     status, body = _call(_request({}, slot=caller))
     assert (status, body["code"]) == (409, "memory_unavailable")
     assert "notes" not in json.dumps(body)
+
+
+def test_on_a_persons_own_caller_whose_record_cannot_be_read_is_listed_whole(
+    caller, monkeypatch, runtime_fabric_on
+):
+    """A person's own chat never carries a selection, so an unreadable record lists the
+    worker's servers whole, as on main."""
+    from kiro_crew import execution_context
+
+    def read(key, **_kw):
+        raise execution_context._unavailable("session record is unreadable")
+
+    monkeypatch.setattr(route_mod, "_own_worker_member", lambda *_a: "")
+    monkeypatch.setattr(f"{_READ}.worker_session_spec", lambda *_a: _spec("notes"))
+    monkeypatch.setattr(execution_context, "read_session_execution", read)
+
+    assert _call(_request({}, slot=caller)) == (200, {"agent": "kirocrew", "servers": ["notes"]})
 
 
 def test_a_bots_caller_reads_the_bots_own_worker(caller, monkeypatch):

@@ -17,16 +17,22 @@ place a server reaches a session. Rules this module holds:
 * **A positive backend set** (:data:`SELECTION_BACKENDS`). Anywhere else a call that
   names ``mcp_servers`` is refused ``mcp_selection_unsupported`` before spawn.
 * **Stateless.** The selection lives on the child's execution record
-  (``ExecutionContext.mcp_selection``); nothing here keeps per-caller data. A record
-  with no selection (``None``) leaves every reader below returning its input as is.
+  (``ExecutionContext.mcp_selection``); nothing here keeps per-caller data. The one
+  thing held in memory is which sessions' records were read carrying a selection
+  (:func:`may_carry_selection`), a copy of the record's own word that tells a record
+  that cannot be read from one with no selection. A record with no selection
+  (``None``) leaves every reader below returning its input as is.
 * **Inherited.** A sub-agent run, or a worker a narrowed worker dispatches, takes
   the record's selection with it (``execution_context.derive_execution``), so a
   narrowed worker's children never get a withheld server.
 
 Narrowing is a memory and start-time measure, not a permission fence: a worker that
 rewrites its own record gets at most what every worker has on main today. A missing
-record reads as no selection. A record that exists but cannot be read raises
-:class:`SelectionUnreadable` from :func:`session_scope` and :func:`starter_scope`,
+record reads as no selection. A record that exists but cannot be read is no selection
+too for a session not known to carry one (:func:`may_carry_selection`), such as a
+person's own chat, because only automation gives a session one. For a session that may
+carry one it raises :class:`SelectionUnreadable` from :func:`session_scope` and
+:func:`starter_scope`,
 because what the session was given is unknown, and each reader refuses what it would
 judge against a selection: the tool gate refuses the call (:func:`gate_refusal`), a
 start, a grant or a ``worker_capabilities`` read is refused, and a turn shows no
@@ -53,6 +59,8 @@ import contextlib
 import functools
 import logging
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -143,8 +151,9 @@ UNREADABLE_CODE = "mcp_selection_unreadable"
 
 
 class SelectionUnreadable(SelectionRefused):
-    """*session_key*'s execution record cannot be read, so the MCP servers it was given
-    are unknown. Raised by :func:`session_scope` and :func:`starter_scope` instead of
+    """*session_key*, a session that may carry a selection (:func:`may_carry_selection`),
+    has an execution record that cannot be read, so the MCP servers it was given are
+    unknown. Raised by :func:`session_scope` and :func:`starter_scope` instead of
     answering no selection, which is every server."""
 
     def __init__(self, session_key: str) -> None:
@@ -437,9 +446,10 @@ def session_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
     """``(selection, bare)`` on *session_key*'s execution record; ``(None, False)``
     for none, a missing record included. Blocking.
 
-    A record that cannot be read raises :class:`SelectionUnreadable` (logged): its
-    selection is unknown, and no selection would be every server. With the Runtime
-    Fabric off nothing is read: the answer is ``(None, False)``.
+    A record that cannot be read is no selection for a session not known to carry one,
+    and raises :class:`SelectionUnreadable` for one that may (:func:`_read_record`,
+    logged): its selection is unknown, and no selection would be every server. With
+    the Runtime Fabric off nothing is read: the answer is ``(None, False)``.
     """
     if not session_key or not runtime_fabric_on():
         return None, False
@@ -459,15 +469,67 @@ def session_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
 
 
 def _read_record(session_key: str) -> Any:
-    """*session_key*'s execution record, ``None`` when it has none. Raises
-    :class:`SelectionUnreadable` (logged) when it cannot be read. Blocking."""
+    """*session_key*'s execution record, ``None`` when it has none. Blocking.
+
+    A record read carrying a selection is remembered (:func:`may_carry_selection`). A
+    record that cannot be read is ``None`` too (no selection) for a session not known
+    to carry one, since only automation gives a session a selection
+    (``automated_mcp_scope``), and raises :class:`SelectionUnreadable` for one that may.
+    Both are logged.
+    """
     from kiro_crew.execution_context import read_session_execution
 
     try:
-        return read_session_execution(session_key)
+        execution = read_session_execution(session_key)
     except Exception as exc:  # noqa: BLE001 - any failed read leaves the selection unknown
+        if not may_carry_selection(session_key):
+            logger.warning(
+                "execution record of %s unreadable; it is not known to carry an MCP "
+                "selection, so it has none",
+                session_key,
+            )
+            return None
         logger.warning("execution record of %s unreadable for its MCP selection", session_key)
         raise SelectionUnreadable(session_key) from exc
+    _note_selected(session_key, execution)
+    return execution
+
+
+#: The session keys whose execution record this process read carrying a selection
+#: (``mcp_selection`` or ``mcp_bare``), oldest first; :data:`_MAX_SEEN_SELECTED` at most.
+_SEEN_SELECTED: OrderedDict[str, None] = OrderedDict()
+_MAX_SEEN_SELECTED = 4096
+_SEEN_LOCK = threading.Lock()
+
+
+def _note_selected(session_key: str, execution: Any) -> None:
+    """Remember *session_key* when *execution* carries a selection."""
+    if getattr(execution, "mcp_selection", None) is None and not bare_of(execution):
+        return
+    with _SEEN_LOCK:
+        _SEEN_SELECTED[session_key] = None
+        _SEEN_SELECTED.move_to_end(session_key)
+        while len(_SEEN_SELECTED) > _MAX_SEEN_SELECTED:
+            _SEEN_SELECTED.popitem(last=False)
+
+
+def may_carry_selection(session_key: str) -> bool:
+    """Whether *session_key* may carry an MCP selection, told without its record: a
+    sub-agent run, a workflow or task-runner step (only automation starts those), or a
+    session whose record this process read carrying one (a worker another session
+    opened, a fork of one, a run of a job a narrowed session made). Only automation
+    gives a session a selection, so a person's own chat never does. Memory only, so it
+    answers where the record cannot be read.
+
+    shortcut: a session whose record has not been read in this process (none of the
+    start paths or turns has run yet), or was read so long ago that newer ones pushed
+    it out, is not known to carry one; a dashboard turn's admission fails on a record
+    it cannot read.
+    """
+    if session_key.startswith(("subagent:", "taskrunner:", *WORKFLOW_SESSION_PREFIXES)):
+        return True
+    with _SEEN_LOCK:
+        return session_key in _SEEN_SELECTED
 
 
 def guard_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
@@ -489,8 +551,8 @@ def starter_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
     selection without its grants, since a grant never reaches a child
     (``fabric_worker_mcp_servers.mcp_selection_for_child``). ``(None, False)`` for none,
     a missing record included, and with the Runtime Fabric off, where nothing is read.
-    A record that cannot be read raises :class:`SelectionUnreadable`, as
-    :func:`session_scope`. Blocking."""
+    A record that cannot be read is no selection, or raises :class:`SelectionUnreadable`
+    for a session that may carry one, as :func:`session_scope`. Blocking."""
     if not session_key or not runtime_fabric_on():
         return None, False
     execution = _read_record(session_key)
@@ -880,8 +942,8 @@ def without_selection_withheld(
 
 def narrowed_for_session(spec: Any, session_key: str) -> Any:
     """:func:`narrowed_spec` for the selection on *session_key*'s record. Raises
-    :class:`SelectionUnreadable` when the record cannot be read, so no spec is
-    projected for the session. Blocking."""
+    :class:`SelectionUnreadable` when the record of a session that may carry a selection
+    cannot be read, so no spec is projected for the session. Blocking."""
     return narrowed_spec(spec, *session_scope(session_key))
 
 
@@ -938,9 +1000,12 @@ def narrowed_batch_with(
 def gate_refusal(session_key: str, server: str) -> str | None:
     """Why the gate refuses a call to *server* on *session_key*, or ``None``. Blocking.
 
-    Only a call naming a server the session's selection withholds is refused; Kiro
-    Crew's own servers never are. A session whose record cannot be read has an
-    unknown selection, so every call naming a server is refused.
+    Only a call naming a server the session's selection withholds is refused; while
+    the record reads, Kiro Crew's own servers never are. A session not known to carry a
+    selection (:func:`may_carry_selection`), a person's own chat among them, has none
+    when its record cannot be read, so nothing is refused; one that may carry one then
+    has an unknown selection, so every call naming a server is refused, Kiro Crew's own
+    included.
     """
     if not server:
         return None

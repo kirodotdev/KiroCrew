@@ -318,10 +318,16 @@ def test_the_continue_fence_leaves_out_the_parents_own_grants(world, monkeypatch
     assert world.writes == writes
 
 
-def test_a_parent_whose_record_cannot_be_read_adds_nothing(world, monkeypatch):
-    """The parent's selection is the fence; a parent record that exists but cannot be
-    read leaves it unknown, so the continue is refused (503) and nothing is written."""
+@pytest.mark.parametrize("selection", [("slack",), None], ids=["dispatched", "persons-own"])
+def test_a_parent_whose_record_cannot_be_read(world, monkeypatch, selection):
+    """The parent's selection is the fence. A parent read carrying a selection whose
+    record then cannot be read leaves it unknown, so the continue is refused (503) and
+    nothing is written. A person's own chat never carries a selection, so it fences
+    nothing, read or not, and the server is added."""
     from kiro_crew import execution_context
+
+    world.records[PARENT] = _record(selection)
+    assert _REAL_STARTER_SCOPE(PARENT) == (selection, False)
 
     def read(key, **_kw):
         if key == PARENT:
@@ -334,6 +340,10 @@ def test_a_parent_whose_record_cannot_be_read_adds_nothing(world, monkeypatch):
 
     done, keys, refusal = _go(world, ["slack"])
 
+    if selection is None:
+        assert refusal is None and keys == {"mcp_servers_added": ["slack"]}
+        assert world.records[KEY].mcp_granted == ("slack",)
+        return
     assert done is None and keys == {}
     assert refusal is not None and refusal.status == 503
     assert json.loads(refusal.body)["code"] == sel.UNREADABLE_CODE

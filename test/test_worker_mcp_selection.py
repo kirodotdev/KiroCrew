@@ -253,10 +253,13 @@ def test_two_creates_at_once_bind_their_own_lists(tmp_path):
 
 
 def test_the_module_keeps_no_per_caller_state():
+    """The selection lives on the record. The one thing held is which sessions' records
+    were read carrying one (``_SEEN_SELECTED``), a copy of each record's own word that
+    tells a record that cannot be read from one with no selection."""
     mutable = (dict, list, set)
     assert [
         n for n, v in vars(sel).items() if isinstance(v, mutable) and not n.startswith("__")
-    ] == []
+    ] == ["_SEEN_SELECTED"]
 
 
 # ── a nested conductor ───────────────────────────────────────────────
