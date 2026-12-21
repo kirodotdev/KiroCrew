@@ -344,7 +344,15 @@ async def serve_over_http(
 #: The runtime attribute mapping a session id to its stub token, for revocation.
 _SESSION_STUB_TOKENS = "_http_grant_stub_tokens"
 #: Revocations in flight, so the loop keeps a reference to each until it lands.
-_REVOKES: set[asyncio.Task[None]] = set()
+_REVOKES: set[asyncio.Task[Any]] = set()
+#: stub session token -> the socket its revoke goes to, oldest first: every revoke no
+#: gatewayd has answered yet. A revoke that met a full accept queue, timed out or found
+#: no daemon is sent again before the next re-grant pass sends any grant
+#: (:func:`regrant_after_restart`, on each liveness pong and after each spawn), so it
+#: reaches the live daemon or the next one; a daemon's answer forgets it.
+_UNREVOKED: dict[str, str] = {}
+#: The most revokes kept unanswered, the oldest dropped first (``http_front._MAX_GRANTS``).
+_MAX_UNREVOKED = 65536
 
 
 def note_http_session(runtime: Any, session_id: str, stub_session_token: str) -> None:
@@ -433,30 +441,51 @@ def _send_revoke(runtime: Any, stub: str) -> None:
 
 
 def _spawn_revoke(socket_path: str, stub: str) -> None:
+    """Note *stub*'s revoke as owed (:data:`_UNREVOKED`) and send it, without waiting."""
     if not stub or not socket_path:
         return
+    _UNREVOKED.pop(stub, None)
+    _UNREVOKED[stub] = socket_path
+    while len(_UNREVOKED) > _MAX_UNREVOKED:
+        del _UNREVOKED[next(iter(_UNREVOKED))]
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return
-    task = loop.create_task(_revoke(socket_path, stub))
+        return  # sent before the next re-grant pass
+    task = loop.create_task(_deliver_revoke(socket_path, stub))
     _REVOKES.add(task)
     task.add_done_callback(_REVOKES.discard)
 
 
-async def _revoke(socket_path: str, stub_session_token: str) -> None:
-    frame = {"type": "http_revoke", "stub_session_token": stub_session_token}
+async def _deliver_revoke(socket_path: str, stub: str) -> bool:
+    """Send *stub*'s owed revoke once; whether a daemon answered it (then it is forgotten)."""
     try:
-        reader, writer = await asyncio.wait_for(transport.connect(socket_path), _GRANT_TIMEOUT_SECS)
-        try:
-            writer.write(json.dumps(frame).encode("utf-8") + b"\n")
-            await writer.drain()
-            await asyncio.wait_for(reader.readline(), _GRANT_TIMEOUT_SECS)
-        finally:
-            writer.close()
+        await _revoke(socket_path, stub)
     except (OSError, ValueError, asyncio.TimeoutError):
-        # gatewayd drops a grant whose process is gone when it needs the room.
-        logger.debug("http MCP revoke not delivered", exc_info=True)
+        logger.debug("http MCP revoke not delivered; sent again before the next re-grant pass")
+        return False
+    if _UNREVOKED.get(stub) == socket_path:
+        del _UNREVOKED[stub]
+    return True
+
+
+async def _revoke(socket_path: str, stub_session_token: str) -> None:
+    """Send gatewayd the revoke of *stub_session_token*'s grants; raises when none answered."""
+    frame = {"type": "http_revoke", "stub_session_token": stub_session_token}
+    answer = await asyncio.wait_for(_ask(socket_path, frame), _GRANT_TIMEOUT_SECS)
+    if not isinstance(answer, dict) or not answer:
+        raise ConnectionError("gatewayd closed the revoke's connection unanswered")
+
+
+async def _resend_revokes(socket_path: str) -> None:
+    """Send again, oldest first, every revoke owed on *socket_path* (:data:`_UNREVOKED`).
+
+    Stops at the first that is not delivered: the rest wait for the next pass. The
+    re-grants go on either way, since they name only live sessions.
+    """
+    for stub in [s for s, path in _UNREVOKED.items() if path == socket_path]:
+        if not await _deliver_revoke(socket_path, stub):
+            return
 
 
 def _pass_rank(item: tuple[str, _Granted]) -> int:
@@ -518,6 +547,11 @@ async def regrant_after_restart(socket_path: str, daemon_pid: Any) -> int:
     for and never a port that was free in between. A record the daemon does not
     grant again on that socket is dropped: its session's servers then answer 401.
     Returns how many were granted.
+
+    A stub token's revoke ends every grant of it whatever order it and a re-grant
+    arrive in, on every daemon: each revoke still owed is sent first, a record is read
+    again right before its grant is sent, and a session that ended while its grant
+    was on the wire is revoked again.
     """
     from kiro_crew.platform_compat import pid_exists
 
@@ -527,7 +561,11 @@ async def regrant_after_restart(socket_path: str, daemon_pid: Any) -> int:
         return 0
     held = http_listener.held_port(socket_path)
     granted = 0
+    await _resend_revokes(socket_path)
     for stub, record in sorted(_GRANTED.items(), key=_pass_rank):
+        if _GRANTED.get(stub) is not record:
+            # The session ended after the pass took its list; its revoke is owed.
+            continue
         if record.socket_path != socket_path or record.daemon_pid == daemon_pid:
             continue
         if not pid_exists(int(record.frame.get("pid") or 0)) or record.port != held:
@@ -543,7 +581,8 @@ async def regrant_after_restart(socket_path: str, daemon_pid: Any) -> int:
             return granted
         if _GRANTED.get(stub) is not record:
             # The session ended while the grant was on the wire: its revoke may have
-            # reached the daemon before this grant did, so it is sent again.
+            # reached the daemon before this grant did, so it is sent again, and owed
+            # until a daemon answers it.
             _spawn_revoke(socket_path, stub)
             continue
         if port != held or now_pid != daemon_pid:
