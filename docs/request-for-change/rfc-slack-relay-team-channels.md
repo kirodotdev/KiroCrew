@@ -252,6 +252,14 @@ A Bot connected to Slack from the Bots page (a `channel_servers.servers` entry, 
 - **Out.** The gateway serves one door on `127.0.0.1` in the Slack Web API's shape. Each relay entry gets a random key of its own in its environment, never a Slack token or the host token. The door serves the journal as `events.poll`, refuses a call on a channel that entry does not claim, and sends the rest through the same Relay client as the built-in Slack, so the [method table](#4-the-method-table) applies unchanged. The Relay sees nothing new.
 - **Off.** Files (the server's upload and download tools are not offered), search, direct messages, slash commands and the Home tab, as for the built-in Slack.
 - **Trust.** An envelope is live (its sender may be named the owner) only when the gateway took it from the Relay in its current run. That is the relay form of the rule Socket Mode follows ([2026-12-20 decision](../decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md)): a message read from Slack in the current run is live, a history backfill or a redelivery included, and a row restored from a journal file is not. The owner is recognised from the Bot's own `owner_id`.
+
+  Why a relayed envelope counts as live: the Relay forwards a Slack event as Slack delivers it, so an envelope the gateway takes in its current run is a message posted in the channel just now, the same thing Socket Mode reads off its socket. The Relay is already trusted for exactly this on the built-in Slack (§7, accepted risk): a relayed event there starts a turn for the owner or a shared user. What stays untrusted is the same as in Socket Mode: anything read back from a file an agent could have written. In code (implementation PR #56335):
+
+  | Step | Socket Mode | Relay |
+  |---|---|---|
+  | Marked live | `kirocrew_channel_slack/socket_feed.py` `SocketFeed.take` (rows read from Slack this run, backfill and redelivery included) | `kiro_crew/channel_host/slack_relay.py` `RelayJournal.take` adds the row to `_live`, which is in memory only and never saved |
+  | Passed on | `SocketFeed.fetch` | `RelayJournal._page` sets `live` per row from `_live`; `kirocrew_channel_slack/relay_feed.py` `RelayFeed.take_updates` journals it with `via="relay"` only when `live` is true, else as a replay |
+  | Not live | rows read back from `socket-journal.jsonl` after a restart | rows read back from the gateway's relay journal after a restart (`RelayJournal.__init__` fills `rows`, not `_live`) |
 - With `slack.transport: socket` nothing here runs: a Bot's entry starts exactly as written.
 
 ## Migration plan
