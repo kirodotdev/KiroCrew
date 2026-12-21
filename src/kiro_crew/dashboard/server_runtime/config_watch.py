@@ -490,6 +490,11 @@ def _register_config_watch(
         from kiro_crew.slack.handler import apply_voice_reply_change
 
         await apply_voice_reply_change(change)
+        # A tab reads auto-speak, its after-dictation switch and the speech rate
+        # once, when its socket opens; a change from the CLI, a hand edit or
+        # another tab reaches an open one only through this frame. Not sent when
+        # the apply deferred (it raised): nothing is in force yet.
+        state.push_refresh("voice")
 
     def _install_memory_index(change: ConfigChange) -> None:
         # Turning the index on, from any writer, installs usearch in the background.
