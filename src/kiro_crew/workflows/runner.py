@@ -499,6 +499,7 @@ class _RunContext:
         replay_before: int = 0,
         on_agent_result: Optional[AgentResultFn] = None,
         replay_fingerprints: Optional[dict] = None,
+        deadline: float = 0.0,
     ) -> None:
         self.args = args
         self.now = now
@@ -519,6 +520,15 @@ class _RunContext:
         self.knowledge = ports.get("knowledge")
         self._nudge_fn = ports.get("nudge")
         self._approve_fn = ports.get("approve")
+        self._approve_takes_id = False
+        self._approve_takes_timeout = False
+        if self._approve_fn is not None:
+            try:
+                params = inspect.signature(self._approve_fn).parameters
+                self._approve_takes_id = "approval_id" in params
+                self._approve_takes_timeout = "timeout_secs" in params
+            except (TypeError, ValueError):
+                pass
         self._send_slack_fn = ports.get("send_slack")
         self._send_message_fn = ports.get("send_message")
         self._open_session_fn = ports.get("open_session")
@@ -526,6 +536,10 @@ class _RunContext:
         self._set_session_mode_fn = ports.get("set_session_mode")
 
         self._run_id = run_id
+        self._approval_count = 0
+        self._refused_approvals = 0
+        self._approval_cap_logged = False
+        self._deadline = deadline
         self._author = author
         self._runner = runner
         self._audit = _guarded_audit(audit or _default_audit)
@@ -1051,7 +1065,52 @@ class _RunContext:
     async def approve(self, prompt: str) -> bool:
         if self._approve_fn is None:
             raise RuntimeError("ctx.approve is not available for this run (no approve port wired)")
-        return await self._approve_fn(prompt)
+        self._approval_count += 1
+        approval_id = f"wf:{self._run_id}:approval:{self._approval_count}"
+        shown = _redact_then_cut(str(prompt), 4000)
+        if self._refused_approvals < self._FAILED_TASK_LOG_LIMIT:
+            recorded_request = True
+            self._record(
+                self._stream.approval_requested(self.now, prompt=shown, approval_id=approval_id)
+            )
+        else:
+            recorded_request = False
+            if (
+                self._refused_approvals >= self._FAILED_TASK_LOG_LIMIT
+                and not self._approval_cap_logged
+            ):
+                self._approval_cap_logged = True
+                self._record(
+                    self._stream.log(
+                        self.now,
+                        message="further refused approval requests in this run are not recorded",
+                    )
+                )
+        kwargs: dict[str, Any] = {}
+        if self._approve_takes_id:
+            kwargs["approval_id"] = approval_id
+        if self._approve_takes_timeout:
+            # Leave a few seconds for the script to observe False before the
+            # run's own wall-clock ceiling would cancel it.
+            kwargs["timeout_secs"] = max(1, int(self._deadline - time.monotonic()) - 5)
+        approved = (
+            await self._approve_fn(shown, **kwargs) if kwargs else await self._approve_fn(shown)
+        )
+        if approved:
+            if not recorded_request:
+                # The call was admitted after the refusal cap. Its card is
+                # already posted, so record the event it belongs to now.
+                self._record(
+                    self._stream.approval_requested(self.now, prompt=shown, approval_id=approval_id)
+                )
+            self._refused_approvals = 0
+            return True
+        self._refused_approvals += 1
+        # A refused port can answer before its first await. A script imports
+        # nothing, so a retry loop suspends only here: leave one loop turn so
+        # Cancel, the wall-clock ceiling, and other chats can run.
+        await asyncio.sleep(0)
+        return False
 
     async def send_slack(self, target: str, text: str) -> None:
         if self._send_slack_fn is None:
@@ -1566,6 +1625,7 @@ class WorkflowRunner:
             replay_before=replay_before,
             on_agent_result=on_agent_result,
             replay_fingerprints=replay_fingerprints,
+            deadline=deadline,
         )
         ctx._execution_guard = self._execution_guard
         ctx._events = events  # share the sink so phase/log/agent events land in order

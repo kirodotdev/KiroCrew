@@ -164,6 +164,7 @@ class ApprovalCoordinator:
         soft_confirm_why: str = "",
         deny_override: dict[str, str] | None = None,
         requester: str = "",
+        timeout_secs: int | None = None,
     ) -> bool:
         """Wait for a person's answer; an expired or cancelled wait answers ``False``.
 
@@ -181,7 +182,10 @@ class ApprovalCoordinator:
         refusal key, is kept with the future in memory only (``deny_override.hold_exact_key``),
         never on the record. *requester* names what asked
         (a cron job's id, agent and name); it is user-authored, so it is folded to
-        one line, redacted and bounded like the purpose.
+        one line, redacted and bounded like the purpose. *timeout_secs* overrides
+        the source default, capped at the interactive window, so a caller with its
+        own deadline can let the script see an expiry before that deadline kills
+        the run.
         """
         loop = asyncio.get_running_loop()
         future: asyncio.Future[bool] = loop.create_future()
@@ -249,7 +253,13 @@ class ApprovalCoordinator:
         # keep reading the slot as idle until some unrelated push happens.
         _push_slots(state)
         timeout = (
-            state._BACKGROUND_APPROVAL_TIMEOUT_SECS if is_background else state._APPROVAL_TIMEOUT
+            max(1, min(int(timeout_secs), state._APPROVAL_TIMEOUT))
+            if timeout_secs is not None
+            else (
+                state._BACKGROUND_APPROVAL_TIMEOUT_SECS
+                if is_background
+                else state._APPROVAL_TIMEOUT
+            )
         )
         try:
             approved = await asyncio.wait_for(future, timeout=timeout)

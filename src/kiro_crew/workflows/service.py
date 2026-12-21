@@ -219,6 +219,7 @@ class WorkflowService:
         pool_agents: bool = True,
         nudge_authorizer: Optional[Callable[..., Any]] = None,
         session_port: Any = None,
+        approval_port: Any = None,
         timeout_secs: Optional[int] = None,
         definition_library: Any = None,
         task_runner: Any = None,
@@ -261,6 +262,7 @@ class WorkflowService:
         # None in tests / non-dashboard hosts, and then the three ctx methods are
         # not wired, so a script naming them is rejected before exec.
         self._session_port = session_port
+        self._approval_port = approval_port
         self._now_fn = now_fn or (lambda: "1970-01-01T00:00:00Z")
         self._concurrency = concurrency
         # Default wall-clock ceiling for runs started through this service. The
@@ -821,6 +823,14 @@ class WorkflowService:
             self._nudge_port(run_id=run_id, **kw)
 
         ports: dict[str, Any] = {"nudge": _nudge}
+        approval_port = self._approval_port
+        if approval_port is not None:
+            # Bind the run and originating session so a script cannot redirect
+            # the question to another chat. The runner supplies the prompt and
+            # the run-unique approval id.
+            ports["approve"] = functools.partial(
+                approval_port.approve, run_id=run_id, session_key=session_key
+            )
         session_port = self._session_port
         if session_port is not None:
             # Bound to THIS run's id so the gateway's audit names the run, and to
