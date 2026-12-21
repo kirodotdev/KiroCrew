@@ -9449,7 +9449,7 @@ matches. Global metadata is persisted beside body terms with the same file ident
 fingerprint; a new loader can reuse both without reading unchanged skill files.
 Metadata rows are keyed by path and a listing only adds them, so after a catalog
 build has published, `SkillSearchIndex.prune_missing_metadata` drops the rows (and
-their `skill_meta_term` rows) whose `SKILL.md` is no longer a file. It checks only
+their `skill_meta_term` rows) whose `SKILL.md` is missing. It checks only
 paths under the building loader's own roots or an app provider's skill roots, and
 leaves every other row alone, because loaders with other roots share the file. The
 stats run outside the index lock, and the delete names the fingerprint read with the

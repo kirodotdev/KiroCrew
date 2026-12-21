@@ -510,8 +510,8 @@ class SkillSearchIndex:
         ``skill_metadata`` is a path-keyed parse cache and :meth:`store_metadata`
         adds to it, so without this a deleted or archived skill's row, and its
         ``skill_meta_term`` rows, stay for good. Called after a catalog rebuild has
-        published. Rows are pruned by "the file no longer exists", never by "this
-        walk did not list it": one index file is shared by loaders with different
+        published. A row is pruned when its file is missing, never because this
+        walk did not list it: one index file is shared by loaders with different
         roots and project scopes, and one scope's walk must not evict another's
         rows. Only a row whose path *admits* (lexically, with no syscall) is
         stat'ed or deleted; every other row is left alone, since agents can write
