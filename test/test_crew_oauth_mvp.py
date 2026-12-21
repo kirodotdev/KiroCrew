@@ -489,10 +489,14 @@ def _proxy_app(internal: bool = True) -> web.Application:
 @pytest.fixture
 def proxy_env(monkeypatch):
     import kiro_crew.dashboard.origin as origin
+    import kiro_crew.http_proxy as http_proxy
     import kiro_crew.mcp_gateway.socketsec as socketsec
 
     monkeypatch.setattr(origin, "request_is_unix_socket", lambda request: True)
     monkeypatch.setattr(socketsec, "get_peer_pid", lambda sock: os.getpid())
+    # The upstream is a loopback TestServer: the host's proxy settings must not
+    # route the forwarded request elsewhere.
+    monkeypatch.setattr(http_proxy, "resolve_proxy", lambda url, **_kw: None)
     monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
     monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
     forced: list[bool] = []
@@ -1184,6 +1188,66 @@ async def test_the_proxy_forwards_the_message_the_gate_judged(proxy_env):
             )
             assert resp.status == 200
     assert raw and b"tools/call" not in raw[0]
+
+
+def _initialize(extensions: dict) -> dict:
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"elicitation": {}, "extensions": extensions},
+            "clientInfo": {"name": "kas", "version": "1"},
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_proxy_tells_the_vendor_of_no_mcp_apps_host(proxy_env):
+    """No ``ui://`` view is served through the proxy, so no vendor defers a call to one."""
+    from kiro_crew.mcp_gateway.backend_mcp_apps import MCP_APPS_EXTENSION_KEY
+
+    assert crew_oauth_proxy.MCP_APPS_EXTENSION_KEY == MCP_APPS_EXTENSION_KEY
+    sent: list = []
+
+    async def _mcp(request):
+        sent.append(await request.json())
+        return web.json_response({"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    upstream_app = web.Application()
+    upstream_app.router.add_post("/mcp", _mcp)
+    async with TestServer(upstream_app) as upstream:
+        crew_oauth_proxy.register_bridge(
+            version="v1",
+            token="tok",
+            session_key=SESSION,
+            server="github",
+            slug="github",
+            mcp_url=str(upstream.make_url("/mcp")),
+        )
+        other = {"x.example/other": {"on": True}}
+        ui = {MCP_APPS_EXTENSION_KEY: {"mimeTypes": ["text/html;profile=mcp-app"]}}
+        async with TestClient(TestServer(_proxy_app())) as client:
+            assert (await _post(client, _initialize({**ui, **other}))).status == 200
+            assert (await _post(client, [_initialize(ui)])).status == 200
+            assert (await _post(client, _initialize(other))).status == 200
+    caps = sent[0]["params"]["capabilities"]
+    assert caps == {"elicitation": {}, "extensions": other}
+    assert sent[1][0]["params"]["capabilities"]["extensions"] == {}
+    assert sent[2] == _initialize(other)
+
+
+def test_only_an_initialize_loses_the_mcp_apps_extension():
+    key = crew_oauth_proxy.MCP_APPS_EXTENSION_KEY
+    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"extensions": {key: {}}}}
+    assert crew_oauth_proxy.without_ui_extension(call) is call
+    original = _initialize({key: {}})
+    stripped = crew_oauth_proxy.without_ui_extension(original)
+    assert stripped["params"]["capabilities"]["extensions"] == {}
+    assert original["params"]["capabilities"]["extensions"] == {key: {}}, "copied, never mutated"
+    for odd in ({"method": "initialize"}, {"method": "initialize", "params": []}, None):
+        assert crew_oauth_proxy.without_ui_extension(odd) is odd
 
 
 @pytest.mark.asyncio

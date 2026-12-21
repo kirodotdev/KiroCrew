@@ -1709,7 +1709,14 @@ codex, copilot, pi and strands are bridged too. Their child runs under a credent
 mask that withholds `kas-mcp-launch`, so bridge snapshots live in their own leaf,
 `crew-oauth-bridge` (slug, port, per-bridge token; no vendor credential), which that
 child may read. codex's `{server, tool, arguments}` raw input is unwrapped, and the
-proxy strips `annotations` from `tools/list` so a `readOnlyHint` tool still asks. pi
+proxy strips `annotations` from `tools/list` so a `readOnlyHint` tool still asks.
+On every harness the proxy also leaves the MCP Apps extension
+(`io.modelcontextprotocol/ui`) out of the `initialize` it forwards
+(`crew_oauth_proxy.without_ui_extension`): it refuses `resources/read`, so a
+Connection's `ui://` view cannot be read, and a view's own call carries no approval.
+A vendor told the client renders apps can answer a call with a form only the host
+shows and never make the call: GitHub's `issue_write` does so for an issue's create.
+Told nothing, it runs the call behind the permission card. pi
 gets the Connection in its broker-only composition (a same-named server in pi's own
 `mcp.json` is refused and reported by the gate extension's registration receipt);
 its approval binds the server and tool Crew's gate extension names from
