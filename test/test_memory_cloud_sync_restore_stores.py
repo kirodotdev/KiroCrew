@@ -199,6 +199,44 @@ def stage(tmp_path):
     return home
 
 
+@pytest.mark.parametrize("native", [{"x": "café\x01b"}, ["café\x01b"]])
+def test_scrubbed_structured_fact_round_trips_beside_an_independent_fact(stage, native):
+    import io
+
+    from test_memory_cloud_sync_restore import SOURCE, _jsonl
+
+    from kiro_crew.memory_cloud_sync.restore_snapshot import materialize
+    from kiro_crew.memory_provider.builtin import _fact_item
+
+    raw = json.dumps(native)
+    row = _fact(key="user.second", raw=raw)
+    item = _fact_item(
+        dict(
+            key="user.second",
+            value_json=raw,
+            source="user_explicit",
+            confidence=0.87,
+            created_at=CREATED,
+            updated_at=UPDATED,
+        )
+    )
+    payload = records.put_input(
+        records.namespace_for_instance(SOURCE),
+        row["id"],
+        "global",
+        item.id,
+        records.outbound(item, raw),
+    )
+    row.update(
+        content=payload["content"], summary=payload["content"][:200], metadata=payload["metadata"]
+    )
+    rows = [_fact(), row]
+    materialize(io.BytesIO(_jsonl(rows)), SOURCE, stage)
+    reads = _read_in_fresh_crew(stage, rows)
+    assert reads[0][2] == '"Pacific time"'
+    assert json.loads(reads[1][2]) == ({"x": "caféb"} if isinstance(native, dict) else ["caféb"])
+
+
 def test_normal_provider_reads_three_authorities_and_exact_native_values(stage):
     rows = [
         _fact(),

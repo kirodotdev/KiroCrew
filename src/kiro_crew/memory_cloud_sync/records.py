@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import replace
 from typing import Any, TypeGuard
 
 from kiro_crew.memory_cloud_sync import kinds
@@ -150,6 +151,9 @@ def fingerprint(item: MemoryItem | NewItem, value: str = "") -> str:
         [item.meta.get(key) or "" for key in _CONTENT_META],
         value,
     ]
+    if item.kind in ("fact", "preference") and item.meta.get("crew.value_json") == "1":
+        # Re-send structured facts once, even if their old projection was already uploaded.
+        content.append("native-fact-projection-v2")
     body = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
@@ -182,7 +186,7 @@ def outbound(item: MemoryItem, value: str = "") -> NewItem:
         text = _iso(stamp)
         if text:
             meta[key] = text
-    return redact_model_written(
+    clean = redact_model_written(
         NewItem(
             kind=item.kind,
             text=item.text,
@@ -193,6 +197,13 @@ def outbound(item: MemoryItem, value: str = "") -> NewItem:
             updated_at=item.updated_at,
         )
     )
+    if item.kind in ("fact", "preference") and meta.get("crew.value_json") == "1" and value:
+        from kiro_crew.memory_provider.builtin import _fact_item
+
+        # Both copies use the scrubbed native value. Respect the provider's cut marker.
+        projection = _fact_item({"value_json": clean.meta[META_VALUE]})
+        clean = replace(clean, text=projection.text)
+    return clean
 
 
 def put_input(
