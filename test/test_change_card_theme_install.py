@@ -209,9 +209,39 @@ def test_a_press_failure_naming_a_secret_looking_key_is_not_stored(tmp_path):
 
     assert rec["status"] == "failed"
     assert rec["error"]["message"] == (
-        "the request failed (400); its message quoted a credential or link and was not kept"
+        "the theme install failed (invalid_theme, field 'dark'); open the pack in Settings to see why"
     )
     assert secret not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "body,stored",
+    [
+        (
+            {"error": "'dark' key 'warp-core-7' is not a recognized theme variable"},
+            "the theme install failed (http_400, field 'dark'); open the pack in Settings to see why",
+        ),
+        (
+            {"error": "theme.json 'overlays' must be a list", "code": "invalid_theme"},
+            "the theme install failed (invalid_theme, field 'overlays'); "
+            "open the pack in Settings to see why",
+        ),
+        (
+            {"error": "unexpected file in theme: 'warp-core-7.bin'"},
+            "the theme install failed (http_400); open the pack in Settings to see why",
+        ),
+    ],
+)
+def test_a_theme_press_failure_stores_only_its_code_and_field(tmp_path, body, stored):
+    # The route's text can quote the pack (a variables key, a file name), and the
+    # card and the agent's status show what is stored: the code and the field only.
+    path = tmp_path / "change_cards.json"
+    store = CardStore(path)
+    rec = _failed_press(store, body)
+    asyncio.run(store.flush(strict=True))
+
+    assert rec["error"]["message"] == stored
+    assert "warp-core-7" not in path.read_text(encoding="utf-8")
 
 
 def test_refused_proposal_returns_fixed_text_not_manifest_content(monkeypatch):

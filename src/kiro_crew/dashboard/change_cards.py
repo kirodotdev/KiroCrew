@@ -1048,6 +1048,17 @@ class CardStore:
             if isinstance(body.get("error"), str):
                 withheld = f"{message}; its message quoted a credential or link and was not kept"
                 message = stored_route_text(body["error"], _MESSAGE_MAX, withheld)
+        if rec["kind"] == catalog.KIND_THEME_INSTALL:
+            # The install route's text can quote the pack (a variables key, a file
+            # name): a theme card keeps the code and the theme.json field it names.
+            from kiro_crew.dashboard.theme_validate import message_field
+
+            error = body.get("error") if isinstance(body, dict) else None
+            field = message_field(error) if isinstance(error, str) else None
+            named = f", field '{field}'" if field else ""
+            message = (
+                f"the theme install failed ({code}{named}); open the pack in Settings to see why"
+            )
         self._fail_now(rec, op, index, code, message)
 
     def _fail_now(

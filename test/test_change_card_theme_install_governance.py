@@ -523,33 +523,34 @@ def test_a_folder_link_to_a_denied_pack_is_refused(tmp_path, decisions, themes_r
     assert ("denied", "kirocrew", "theme_install_preview") in _read_rows(decisions)
 
 
-def test_the_proposing_agents_read_ceiling_refuses_the_preview(
-    tmp_path, monkeypatch, decisions, themes_root
-):
-    # The session may read the pack; the agent the chat runs as may not.
-    from types import SimpleNamespace
-
+def test_the_proposing_agents_read_ceiling_refuses_the_preview(tmp_path, decisions, themes_root):
+    # The session may read the pack; the agent the chat runs as may not, by a
+    # real ``task`` profile rule (a profile parses ``filesystem.read`` as a policy does).
     _install(_SILENT)
+    source = _source(tmp_path)
     (gov_mod._PROFILES_DIR / "agent.json").write_text(
-        json.dumps({"name": "agent", "bind": {"type": "task", "id": AGENT}}), encoding="utf-8"
+        json.dumps(
+            {
+                "name": "agent",
+                "bind": {"type": "task", "id": AGENT},
+                "filesystem": {
+                    "read": {"mode": "deny", "deny": [f"{Path(source['path']).resolve()}/**"]}
+                },
+            }
+        ),
+        encoding="utf-8",
     )
     gov_mod.reset_store()
-
-    def _permits(scope: str, item: str, **kw: Any):
-        denied = scope == "filesystem.read" and kw.get("agent") == AGENT
-        return SimpleNamespace(
-            permitted=not denied, rule="", layer="profile" if denied else "", reason=""
-        )
-
-    monkeypatch.setattr(gov_mod, "governance_permits", _permits)
     state = _State()
     state._slots[SLOT].agent = AGENT
 
     with pytest.raises(catalog.CardCatalogError) as exc:
-        _build(_source(tmp_path), state)
+        _build(source, state)
 
     assert exc.value.code == "invalid_theme"
-    assert ("denied", AGENT, "theme_install_preview") in _read_rows(decisions)
+    rows = _read_rows(decisions)
+    assert ("allowed", "kirocrew", "theme_install_preview") in rows
+    assert ("denied", AGENT, "theme_install_preview") in rows
 
 
 def test_the_press_asks_the_agent_that_proposed_the_card_after_a_switch(
