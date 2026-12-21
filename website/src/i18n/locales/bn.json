@@ -17546,7 +17546,7 @@
         "gateway": "গেটওয়ে",
         "how_to_set_up_an_ssh_tunnel": "কীভাবে SSH টানেল সেট আপ করবেন",
         "run_a_local_gateway": "লোকাল গেটওয়ে চালান",
-        "turn_it_off_only_when_a_gateway_already_answers": "অ্যাপ খুললে এই মেশিনে একটি গেটওয়ে চালু করে। এটি বন্ধ করার আগে, Connection মেনুতে \"Set Remote Host…\" দিয়ে ক্রু সংরক্ষণ করো। তারপর সেখানে \"এই ক্রুর জন্য একটি SSH টানেল খোলা রাখো\" টিক দাও (macOS ও Linux), অথবা নিজের SSH টানেল চালাও। এটি বন্ধ থাকলে সেটিংস → রিমোট ক্রু সংযোগ থেমে যায় এবং গোনা হয় না।",
+        "turn_it_off_only_when_a_gateway_already_answers": "অ্যাপ খুললে এই মেশিনে একটি গেটওয়ে চালু করে। এটি বন্ধ করার আগে Connection মেনুর “Set Remote Host…” দিয়ে ক্রু সংরক্ষণ করো। তারপর সেখানে “Keep an SSH tunnel to this crew open” টিক দাও (macOS ও Linux), অথবা নিজের SSH টানেল চালাও। এটি বন্ধ থাকলে সেটিংস → রিমোট ক্রু সংযোগগুলো বন্ধ হয়ে যায়, তাই সেগুলো গণ্য নয়।",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "“Set Remote Host…” আর একটি টানেল আগে থেকেই কোনো ক্রুতে না পৌঁছালে এটি চালু রাখো। নইলে অ্যাপ সংযোগ করতে পারবে না।",
         "feature_previews_save_denied": "শুধু এই {{productName}}-এর মালিক ফিচার প্রিভিউ বদলাতে পারে। \"{{name}}\" আগের অবস্থায় ফিরিয়ে দেওয়া হয়েছে।",
         "feature_previews_save_failed": "\"{{name}}\" সংরক্ষণ করা যায়নি। আবার চেষ্টা করতে এর সুইচ আবার চাপো।",

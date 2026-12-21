@@ -3150,7 +3150,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Run a local gateway",
     "labelKey": "pages.settings.developerPanel.run_a_local_gateway",
     "description": "Leave it on unless “Set Remote Host…” and a tunnel already reach a crew. Otherwise the app cannot connect.",
-    "hint": "Starts a gateway on this machine when the app opens. Before you turn it off, save the crew with “Set Remote Host…” in the Connection menu. Then tick “Keep an SSH tunnel to this crew open” there (macOS and Linux), or run your own SSH tunnel. Settings → Remote Crew connections stop when this is off and don't count.",
+    "hint": "Starts a gateway on this machine when the app opens. Before you turn it off, save the crew with “Set Remote Host…” in the Connection menu. Then tick “Keep an SSH tunnel to this crew open” there (macOS and Linux), or run your own SSH tunnel. Settings → Remote Crew connections stop when this is off, so they don't count.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

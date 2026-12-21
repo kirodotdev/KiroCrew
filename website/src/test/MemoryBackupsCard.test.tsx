@@ -36,7 +36,7 @@ it.each([0, 1])('keeps copied and pruned outcomes and reports failed=%s through 
   expect(await screen.findByText('Copies taken: 1')).toBeVisible()
   expect(screen.getByText('Old backup copies removed: 2')).toBeVisible()
   expect(screen.queryByText('Nothing to back up: 0')).toBeNull()
-  if (failed) expect(screen.getByRole('alert')).toHaveTextContent('Failed: 1')
+  if (failed) expect(screen.getByRole('alert')).toHaveTextContent('Copies not taken: 1')
   else expect(screen.queryByRole('alert')).toBeNull()
   view.unmount()
 })

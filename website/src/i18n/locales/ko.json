@@ -17100,7 +17100,7 @@
         "gateway": "게이트웨이",
         "how_to_set_up_an_ssh_tunnel": "SSH 터널 설정 방법",
         "run_a_local_gateway": "로컬 게이트웨이 실행",
-        "turn_it_off_only_when_a_gateway_already_answers": "앱을 열 때 이 컴퓨터에서 게이트웨이를 시작합니다. 끄기 전에 연결 메뉴의 ‘원격 호스트 설정…’으로 크루를 저장하세요. 그런 다음 그곳에서 ‘이 크루로 SSH 터널 열어 두기’를 선택하거나(macOS 및 Linux) 직접 SSH 터널을 실행하세요. 이 기능이 꺼지면 설정 → 원격 크루 연결이 중지되며 계산되지 않습니다.",
+        "turn_it_off_only_when_a_gateway_already_answers": "앱을 열면 이 컴퓨터에서 게이트웨이를 시작합니다. 끄기 전에 Connection 메뉴의 “Set Remote Host…”로 크루를 저장하세요. 그런 다음 그곳에서 “Keep an SSH tunnel to this crew open”를 체크하거나(macOS와 Linux), 직접 SSH 터널을 실행하세요. 이 설정이 꺼지면 설정 → 원격 크루 연결도 멈추므로 해당되지 않습니다.",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "“Set Remote Host…”와 터널로 이미 크루에 연결되어 있지 않다면 켜 두세요. 그렇지 않으면 앱이 연결할 수 없습니다.",
         "feature_previews_save_denied": "기능 미리 보기는 이 {{productName}}의 소유자만 변경할 수 있습니다. ‘{{name}}’이(가) 원래대로 되돌아갔습니다.",
         "feature_previews_save_failed": "‘{{name}}’을(를) 저장할 수 없습니다. 스위치를 다시 눌러 재시도하세요.",

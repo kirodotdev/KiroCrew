@@ -19176,7 +19176,7 @@
         "group_publishing_and_sign_in": "Yayımlama ve Giriş",
         "how_to_set_up_an_ssh_tunnel": "SSH tüneli nasıl kurulur",
         "run_a_local_gateway": "Yerel ağ geçidi çalıştır",
-        "turn_it_off_only_when_a_gateway_already_answers": "Uygulama açıldığında bu makinede bir ağ geçidi başlatır. Kapatmadan önce ekibi Bağlantı menüsündeki “Uzak Ana Bilgisayar Ayarla…” ile kaydedin. Ardından oradaki “Bu ekibe SSH tüneli açık tut” seçeneğini işaretleyin (macOS ve Linux) veya kendi SSH tünelinizi çalıştırın. Bu kapalıyken Ayarlar → Uzak Ekip bağlantıları durur ve sayılmaz.",
+        "turn_it_off_only_when_a_gateway_already_answers": "Uygulama açıldığında bu makinede bir ağ geçidi başlatır. Kapatmadan önce ekibi Connection menüsündeki “Set Remote Host…” ile kaydedin. Ardından orada “Keep an SSH tunnel to this crew open” seçeneğini işaretleyin (macOS ve Linux) veya kendi SSH tünelinizi çalıştırın. Bu kapalıyken Ayarlar → Uzak Ekip bağlantıları durur, bu yüzden sayılmazlar.",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "“Set Remote Host…” ve bir tünel bir ekibe zaten ulaşmıyorsa açık bırakın. Aksi halde uygulama bağlanamaz.",
         "uses_model_credits": "Model kredisi kullanır."
       },

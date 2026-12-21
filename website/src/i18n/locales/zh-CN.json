@@ -17100,7 +17100,7 @@
         "gateway": "网关",
         "how_to_set_up_an_ssh_tunnel": "如何设置 SSH 隧道",
         "run_a_local_gateway": "运行本地网关",
-        "turn_it_off_only_when_a_gateway_already_answers": "应用打开时在本机启动网关。关闭前，先在“连接”菜单中用“设置远程主机…”保存团队。然后在那里勾选“保持到此团队的 SSH 隧道开启”（macOS 和 Linux），或自行运行 SSH 隧道。此项关闭时，“设置 → 远程团队”连接会停止，不计算在内。",
+        "turn_it_off_only_when_a_gateway_already_answers": "应用打开时在本机启动网关。关闭它之前，用 Connection 菜单中的“Set Remote Host…”保存该 Crew。然后在那里勾选“Keep an SSH tunnel to this crew open”（macOS 和 Linux），或运行你自己的 SSH 隧道。关闭此项后，设置 → 远程 Crew 中的连接会停止，所以不算数。",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "除非已通过“Set Remote Host…”和隧道连到某个团队，否则请保持开启。不然应用将无法连接。",
         "feature_previews_save_denied": "只有此 {{productName}} 的所有者可以更改功能预览。“{{name}}”已恢复原状。",
         "feature_previews_save_failed": "无法保存“{{name}}”。再按一次它的开关重试。",

@@ -17100,7 +17100,7 @@
         "gateway": "ゲートウェイ",
         "how_to_set_up_an_ssh_tunnel": "SSH トンネルの設定方法",
         "run_a_local_gateway": "ローカルゲートウェイを実行する",
-        "turn_it_off_only_when_a_gateway_already_answers": "アプリを開いたときにこのマシンでゲートウェイを起動します。オフにする前に、「接続」メニューの「リモートホストを設定…」でクルーを保存してください。次にそこで「このクルーへの SSH トンネルを開いたままにする」にチェックを入れる（macOS と Linux）か、独自の SSH トンネルを実行してください。これがオフの場合、「設定 → リモートクルー」の接続は停止し、数に含まれません。",
+        "turn_it_off_only_when_a_gateway_already_answers": "アプリを開くと、このマシンでゲートウェイを起動します。オフにする前に、Connection メニューの「Set Remote Host…」でクルーを保存してください。次にそこで「Keep an SSH tunnel to this crew open」にチェックを入れるか（macOS と Linux）、自分の SSH トンネルを動かしてください。これがオフのときは 設定 → リモートクルー の接続は止まるため、条件を満たしません。",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "「Set Remote Host…」とトンネルですでにクルーにつながっている場合を除き、オンのままにします。そうでないとアプリは接続できません。",
         "feature_previews_save_denied": "機能プレビューを変更できるのは、この {{productName}} のオーナーだけです。「{{name}}」は元に戻されました。",
         "feature_previews_save_failed": "「{{name}}」を保存できませんでした。もう一度スイッチを押して再試行してください。",

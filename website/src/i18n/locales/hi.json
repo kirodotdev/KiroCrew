@@ -17546,7 +17546,7 @@
         "gateway": "गेटवे",
         "how_to_set_up_an_ssh_tunnel": "SSH टनल कैसे सेट अप करो",
         "run_a_local_gateway": "लोकल गेटवे चलाएँ",
-        "turn_it_off_only_when_a_gateway_already_answers": "ऐप खुलने पर इस मशीन पर एक गेटवे शुरू करता है। इसे बंद करने से पहले कनेक्शन मेन्यू में “रिमोट होस्ट सेट करो…” से क्रू सहेजो। फिर वहाँ “इस क्रू के लिए SSH टनल खुली रखो” पर टिक करो (macOS और Linux), या अपनी SSH टनल चलाओ। यह बंद होने पर सेटिंग्स → रिमोट क्रू कनेक्शन रुक जाते हैं और गिने नहीं जाते।",
+        "turn_it_off_only_when_a_gateway_already_answers": "ऐप खुलने पर इस मशीन पर गेटवे शुरू करता है। इसे बंद करने से पहले Connection मेन्यू में “Set Remote Host…” से क्रू सहेजो। फिर वहाँ “Keep an SSH tunnel to this crew open” पर टिक करो (macOS और Linux), या अपना SSH टनल चलाओ। इसके बंद होने पर सेटिंग्स → रिमोट क्रू कनेक्शन रुक जाते हैं, इसलिए वे गिने नहीं जाते।",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "इसे चालू रखो, जब तक “Set Remote Host…” और एक टनल पहले से किसी क्रू तक न पहुँचते हों। वरना ऐप कनेक्ट नहीं हो पाएगा।",
         "feature_previews_save_denied": "केवल इस {{productName}} का मालिक फ़ीचर प्रीव्यू बदल सकता है। “{{name}}” को वापस बदल दिया गया।",
         "feature_previews_save_failed": "“{{name}}” सहेजा नहीं जा सका। फिर से कोशिश करने के लिए इसका स्विच दोबारा दबाओ।",

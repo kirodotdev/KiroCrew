@@ -168,7 +168,7 @@ describe('OAuthAppPanel — one part per pre-registered provider', () => {
   it('explains a provider the gateway does not list, and a failed list read', async () => {
     listMock.mockResolvedValue(listResponse([]))
     renderWithProviders(<OAuthAppPanel slugs={['github']} settingSlug="github" />)
-    expect(await screen.findByText(/nothing to configure here/)).toBeInTheDocument()
+    expect(await screen.findByText(/nothing to set up here/)).toBeInTheDocument()
 
     listMock.mockRejectedValue(new Error('gateway down'))
     renderWithProviders(<OAuthAppPanel slugs={['asana']} settingSlug="asana" />)

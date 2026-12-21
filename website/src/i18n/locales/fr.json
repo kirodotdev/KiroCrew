@@ -17992,7 +17992,7 @@
         "gateway": "Passerelle",
         "how_to_set_up_an_ssh_tunnel": "Configurer un tunnel SSH",
         "run_a_local_gateway": "Exécuter une passerelle locale",
-        "turn_it_off_only_when_a_gateway_already_answers": "Démarre une passerelle sur cette machine à l’ouverture de l’application. Avant de désactiver ceci, enregistre l’équipe avec « Définir l’hôte distant… » dans le menu Connexion. Coche ensuite « Garder un tunnel SSH ouvert vers cette équipe » à cet endroit (macOS et Linux), ou lance ton propre tunnel SSH. Les connexions Paramètres → Équipe distante s’arrêtent quand ceci est désactivé et ne comptent pas.",
+        "turn_it_off_only_when_a_gateway_already_answers": "Démarre une passerelle sur cette machine à l’ouverture de l’app. Avant de la désactiver, enregistre la Crew avec « Set Remote Host… » dans le menu Connection. Coche ensuite « Keep an SSH tunnel to this crew open » à cet endroit (macOS et Linux), ou garde ton propre tunnel SSH actif. Les connexions de Réglages → Crew distante s’arrêtent quand ce réglage est désactivé, elles ne comptent donc pas.",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "Laisser activé, sauf si «Set Remote Host…» et un tunnel atteignent déjà une crew. Sinon l'app ne pourra pas se connecter.",
         "feature_previews_save_denied": "Seul le propriétaire de ce {{productName}} peut modifier les aperçus des fonctionnalités. « {{name}} » a été remis à son état précédent.",
         "feature_previews_save_failed": "Impossible d’enregistrer « {{name}} ». Appuie à nouveau sur son interrupteur pour réessayer.",

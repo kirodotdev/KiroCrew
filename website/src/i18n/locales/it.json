@@ -17992,7 +17992,7 @@
         "gateway": "Gateway",
         "how_to_set_up_an_ssh_tunnel": "Come configurare un tunnel SSH",
         "run_a_local_gateway": "Esegui un gateway locale",
-        "turn_it_off_only_when_a_gateway_already_answers": "Avvia un gateway su questa macchina all’apertura dell’app. Prima di disattivarlo, salva la crew con «Imposta host remoto…» nel menu Connessione. Poi seleziona lì «Mantieni aperto un tunnel SSH verso questa crew» (macOS e Linux), oppure usa un tuo tunnel SSH. Le connessioni di Impostazioni → Crew remota si interrompono quando questa opzione è disattivata e non contano.",
+        "turn_it_off_only_when_a_gateway_already_answers": "Avvia un gateway su questa macchina all’apertura dell’app. Prima di disattivarlo, salva la Crew con “Set Remote Host…” nel menu Connection. Poi spunta lì “Keep an SSH tunnel to this crew open” (macOS e Linux), oppure mantieni attivo un tuo tunnel SSH. Le connessioni di Impostazioni → Crew remota si fermano quando questa opzione è disattivata, quindi non contano.",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "Lascialo attivo, a meno che “Set Remote Host…” e un tunnel raggiungano già una crew. Altrimenti l'app non potrà connettersi.",
         "feature_previews_save_denied": "Solo il proprietario di questo {{productName}} può modificare le anteprime funzionalità. «{{name}}» è stato riportato allo stato precedente.",
         "feature_previews_save_failed": "Impossibile salvare «{{name}}». Premi di nuovo il suo interruttore per riprovare.",
