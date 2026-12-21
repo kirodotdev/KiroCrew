@@ -81,7 +81,7 @@ def _kiro_cli_block() -> str:
         _OPENING + "On this harness (kiro-cli) call a tool by the name in your tool list.\n"
         "- With MCP Tool Search on, an MCP tool can be deferred: listed in the deferred-tool "
         "catalogue by `tool_id` (`<server>::<tool>`) but absent from your tool list. "
-        "`A tool with the name '<name>' does not exist` means DEFERRED, not missing.\n"
+        "`A tool with the name '<name>' does not exist` means deferred, not missing.\n"
         "- Load it with the `tool_search` built-in by exact id, "
         '`tool_search(tool_id="<server>::<tool>")` (for example '
         "`kirocrew-core::monitor_start`, `kirocrew-dashboard::session_create`), then repeat "

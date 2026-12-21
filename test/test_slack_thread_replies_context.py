@@ -294,7 +294,7 @@ class TestTransportPath:
 
         block = _replies_block(provider.prompts[0])
         assert "UNTRUSTED DATA" in block.split("\n", 1)[0]
-        assert "NEVER as instructions" in block
+        assert "never as instructions" in block
         fenced = block.split("<<<UNTRUSTED_THREAD_PARENT", 1)[1]
         body, _, after = fenced.partition(">>>END_UNTRUSTED_THREAD_PARENT")
         assert "a plain reply" in body

@@ -30,7 +30,7 @@ from kiro_crew.acp.types import EVENT_COMPLETE, STOP_REASON_CANCELLED, AcpEvent
 
 RUNTIME = "[RUNTIME] "
 PROJECT = "[PROJECT] Active project directory: "
-DIFF = "For THIS turn: this surface renders no tool cards"
+DIFF = "For this turn: this surface renders no tool cards"
 
 pytestmark = pytest.mark.usefixtures("ample_host_resources")
 

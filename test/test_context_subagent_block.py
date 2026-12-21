@@ -29,7 +29,7 @@ _SHIPPED_PROMPT = Path(sections.__file__).resolve().parents[1] / "config" / "pro
 # Phrases only the full span carries.
 _SPAN_ONLY = (
     "Do the task yourself by default",
-    "Submit all independent tasks in ONE `spawn_run",
+    "Submit all independent tasks in one `spawn_run",
     "Scope context deliberately",
     "Reuse runs instead of re-spawning",
     # The other tools the conductor's rule names as missing.

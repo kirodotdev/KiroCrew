@@ -123,7 +123,7 @@ def test_the_spawn_bullet_still_points_long_lived_work_at_peer_sessions() -> Non
     """The spawn-versus-peer-session choice is the spawn tools' and stays beside them."""
     prompt = _PROMPT.read_text(encoding="utf-8")
     spawn = next(line for line in prompt.splitlines() if line.startswith("- `spawn_run`:"))
-    assert "These are the ONLY subagent mechanisms" in spawn
+    assert "These are the only subagent mechanisms" in spawn
     assert "peer session (`session_create`) when that tool is present" in spawn
 
 

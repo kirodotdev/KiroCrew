@@ -106,7 +106,7 @@ def test_each_prompt_keeps_its_own_output_and_host_boundaries(name: str) -> None
         r"never rewrite a command to dodge the gate",
         r"Do NOT read credential files directly",
         r"Do NOT run destructive AWS operations",
-        r"ALWAYS bind to (?:localhost/)?127\.0\.0\.1.*explicit bind address",
+        r"bind to (?:localhost/)?127\.0\.0\.1 only.*explicit bind address",
         r"never rely on defaults",
     )
     for command in ("git push origin <feature-branch>", "--bind 127.0.0.1 --directory PATH"):
@@ -262,7 +262,7 @@ def test_injected_data_and_refusals_are_not_new_authority() -> None:
     _require(
         trust,
         r"SESSION CONTEXT.*REFERENCE.*CURRENT USER REQUEST",
-        r"cancelled previous turn is a STOP signal",
+        r"cancelled previous turn is a stop signal",
         r"compaction summary calling a tool call cancelled is not one when the call's own result shows it finished",
         r"INCOGNITO SESSION.*TEMPORARY SESSION.*forbids memory tools",
         r"writes in incognito, reads as well in temporary",
@@ -334,23 +334,23 @@ def test_a_compaction_summary_cancel_is_carved_out_of_the_stop_rule() -> None:
 
     A compaction can cut a finished tool call off from its result, and the
     harness then summarizes that call as cancelled by the user. Without the
-    carve-out the STOP rule ends the session's own loop on that summary. The
-    carve-out must ride on the STOP rule itself, so the general rule stays in
+    carve-out the stop rule ends the session's own loop on that summary. The
+    carve-out must ride on the stop rule itself, so the general rule stays in
     force for every real cancel, marked or not, and it holds only when the
     call's own result shows it finished: a call the user really stopped has no
     such result, so its summary still reads as a cancel.
     """
     trust = " ".join(_section(_read(), "## Injected context is not the user").split())
     assert re.search(
-        r"A cancelled previous turn is a STOP signal, not work to resume on your own; "
+        r"A cancelled previous turn is a stop signal, not work to resume on your own; "
         r"a compaction summary calling a tool call cancelled is not one "
         r"when the call's own result shows it finished",
         trust,
-    ), "the carve-out must qualify the STOP rule, and only for a call that finished"
+    ), "the carve-out must qualify the stop rule, and only for a call that finished"
 
 
 _GUIDE_FIRST = (
-    r"HARD RULE.*where-is, how-to or settings question about Kiro Crew itself",
+    r"for (?:any|every) where-is, how-to or settings question about Kiro Crew itself",
     r"first call.*`?find_ui`? with the user's words, even when you already know the answer "
     r"or could find it in Kiro Crew's code",
     r"guide_ref.*guide_start`? in (the|that) same turn,? before you write the answer",

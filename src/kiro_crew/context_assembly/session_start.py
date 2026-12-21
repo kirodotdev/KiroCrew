@@ -498,11 +498,11 @@ def build_session_context(
     # truncated. CC needs it too, since a new CC subprocess has no history.
     if session_key and self.conversation_log and not resumed:
         _history_header = (
-            "[THREAD CONVERSATION HISTORY — this is the PRIMARY context.\n"
+            "[THREAD CONVERSATION HISTORY — this is the primary context.\n"
             "When the user says 'just now', 'earlier', 'the task', 'try again', "
-            "or refers to something discussed — ALWAYS look here first. "
-            "Do NOT say 'there is no previous context' if content exists below. "
-            "Do NOT re-execute past actions unprompted.]\n"
+            "or refers to something discussed — look here first. "
+            "Do not say 'there is no previous context' if content exists below. "
+            "Do not re-execute past actions unprompted.]\n"
         )
         if compressed_history:
 

@@ -76,14 +76,14 @@ class TestResponsePreferencesSection:
         assert "## Reply style: Concise" in result
         assert "Lead with the answer" in result
 
-    def test_the_block_is_wrapped_in_a_loud_mandatory_frame(self):
+    def test_the_block_is_wrapped_in_a_ranked_frame(self):
         """The block competes with a long agent prompt carrying its own style
         guidance, so it names itself, states its precedence, and closes with
         a footer the model can see the end of."""
         result = _section(verbosity="concise")
         assert result.startswith(_RESPONSE_PREFERENCES_HEADER + "\n")
-        assert "MANDATORY" in _RESPONSE_PREFERENCES_HEADER
-        assert "OUTRANK any response-style guidance in your agent prompt" in result
+        assert "set by the user" in _RESPONSE_PREFERENCES_HEADER
+        assert "outrank any response-style guidance in your agent prompt" in result
         assert "every agent" in result
         assert result.rstrip().endswith(_RESPONSE_PREFERENCES_FOOTER)
 

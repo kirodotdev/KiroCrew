@@ -39,7 +39,7 @@ def test_prompt_explains_the_deferred_tool_error(name: str) -> None:
     # The model must be able to recognise the error it will actually receive.
     assert "A tool with the name" in text
     # ... and read it as deferral rather than absence.
-    assert "DEFERRED, not missing" in text
+    assert "deferred, not missing" in text
 
 
 @pytest.mark.parametrize("name", PROMPTS)

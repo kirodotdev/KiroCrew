@@ -5829,7 +5829,7 @@ default sentence.
 delivered as session-context chrome — the same class as `[CURRENT DATE]` and
 `[UI LANGUAGE]` — not as a token an agent prompt has to opt into.
 `context_assembly/sections.py::_build_response_preferences_section(cfg)` renders the level's
-rules (`_reply_style_rules`) inside a `[RESPONSE PREFERENCES — MANDATORY]` …
+rules (`_reply_style_rules`) inside a `[RESPONSE PREFERENCES — set by the user]` …
 `[END RESPONSE PREFERENCES]` frame whose one sentence of preamble states that the
 rules bind every reply, on every surface, for every agent, and outrank any
 response-style guidance in the agent prompt. `default` and any unknown value

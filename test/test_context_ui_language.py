@@ -87,7 +87,7 @@ class TestUiLanguageSection:
         _seed_language("zh-CN")
         ctx = _builder(tmp_path).build_session_context()
         assert "tool call" in ctx
-        assert "ONLY to that tool-call purpose text" in ctx
+        assert "only to that tool-call purpose text" in ctx
         assert "keep following the language the user writes in" in ctx
 
     def test_names_both_purpose_carriers(self, tmp_path):
