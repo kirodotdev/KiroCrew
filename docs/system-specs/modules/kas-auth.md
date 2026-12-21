@@ -1281,9 +1281,9 @@ started in a new process, runs on whatever account the vault holds then.
   ("Couldn't copy the code. Select it and copy it by hand.", or the link's form);
   the attempt keeps polling, and the next copy that works clears it.
 - The dashboard surfaces that NAME the signed-in account read the vault, never
-  `kiro-cli whoami`, whenever the vault is the harness's credential (the KAS bundle
-  route whatever the vault holds, or the relay route with a usable Crew sign-in --
-  the usage poll's `_vault_owns_usage` verdict): the credit reading's `account_type`
+  `kiro-cli whoami`, whenever a session here runs on KAS (the main harness or a Bot,
+  `crewmate_harness.kas_runs_here`, whatever the vault holds -- the usage poll's
+  `_vault_owns_usage` verdict): the credit reading's `account_type`
   label and the identity door `fetch_local_identity` both come from
   `auth/bridge.vault_identity_claims`, one `resolve()` that yields the identity
   fingerprint and the token-free slot, provider and recorded start-URL claims

@@ -92,24 +92,32 @@ def test_no_role_runs_kiro_cli_whichever_role_picks_kas(role: str) -> None:
     assert kiro_cli_outside_installation(cfg) is True
 
 
-def test_the_usage_reader_still_keys_on_the_main_harness_issue_55110(_floor_monkeypatch) -> None:
-    """Pinned known limit, tracked as a follow-up: a Claude main beside KAS crewmates
-    does not route the Kiro usage reader to the vault. The fix flips this test."""
+@pytest.mark.parametrize(
+    ("role", "runs_on_kas"),
+    [("main", True), ("bot_pin", True), ("member", False), ("failover", False)],
+)
+def test_the_usage_reader_and_its_key_follow_a_session_on_kas(
+    _floor_monkeypatch, role: str, runs_on_kas: bool
+) -> None:
+    """A Bot on KAS beside a Claude main spends Kiro Crew's sign-in, or the key its
+    spawn is handed, so the Kiro usage reader reads that account. A Bot harness no
+    Bot inherits and a failover member run nothing on KAS (``kas_runs_here``)."""
+    from kiro_crew.agent_sdk import engine_sign_in, kas_bundle
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.handlers.sessions_parts.vault_usage import _vault_owns_usage_sync
 
-    cfg = _cfg("member", "kas")
+    cfg = _cfg(role, "kas")
     _floor_monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
-    assert _vault_owns_usage_sync() is False
-    main = _cfg("main", "kas")
-    _floor_monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: main))
-    assert _vault_owns_usage_sync() is True
+    _floor_monkeypatch.setattr(kas_bundle, "kas_route", lambda: SimpleNamespace(bundle=True))
+    _floor_monkeypatch.setenv("KIRO_API_KEY", "FAKE-kiro-api-key-under-test")
+    assert _vault_owns_usage_sync() is runs_on_kas
+    expected_key = "FAKE-kiro-api-key-under-test" if runs_on_kas else ""
+    assert engine_sign_in.engine_route_api_key() == expected_key
 
 
 #: Config reads that decide on the MAIN harness being KAS, per file, with why the
 #: main harness is the question there. A new read fails the scan below.
 _MAIN_HARNESS_READS: dict[str, tuple[int, str]] = {
-    "agent_sdk/engine_sign_in.py": (1, "the API key the MAIN spawn signs in with"),
     "agent_sdk/kas_bundle.py": (1, "kas_bundle_route: the next MAIN spawn's route"),
     "connections/status.py": (1, "the connection card for the default harness"),
     "crewmate_harness.py": (1, "the installation's own harness for a query with no backend"),
@@ -118,11 +126,6 @@ _MAIN_HARNESS_READS: dict[str, tuple[int, str]] = {
     "dashboard/handlers/kiro_prerequisite.py": (
         1,
         "the LTS sign-in screen's route for a NEW chat (the main harness)",
-    ),
-    "dashboard/handlers/sessions_parts/vault_usage.py": (
-        1,
-        "the usage pill of the chat the user is in, on the default harness; "
-        "mixed roles are a known limit, pinned below",
     ),
     "kiro_on_kas_notice.py": (1, "the stored MAIN pick of Kiro CLI moved onto KAS"),
     "kiro_prerequisite_probe.py": (1, "the too-old latch raised for a KAS main"),
