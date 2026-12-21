@@ -94,7 +94,12 @@ file): its `capabilities.messaging` grant and its `channels` member for the entr
 error and sending nothing, and it passes every string argument through
 `redact_exfiltration_urls_then_credentials`, the scrub the built-in channel posts
 get. A bot the entry does not name has no key: `connect` exits 2 with one line and
-the session has no such server.
+the session has no such server. Every request carries the bot's key, and the facade
+read the URL once, so each connection it opens writes nothing until the server that
+accepted it runs as the facade's own OS user, read from that connection's own server
+end (`platform_compat.loopback_peer_is_this_users`), never from whatever listens on
+the port by then; a server of another user, or one whose owner cannot be read, fails
+that request as unreachable, and the key is not sent.
 
 The server filters `tools/list` per bearer key, so a bot lists only model tools
 (send, reply in a thread, edit, react, read history, and the like), and its
@@ -241,6 +246,13 @@ decision through, rather than on a second relay.
   On one uid the bot's own shell can still read the key file and the server's
   `/proc/<pid>/environ`; the OS sandbox is the boundary for that, as for every
   local MCP server.
+- A key goes only to a server run by the gateway's own OS user, the user the key
+  files are restricted to, judged on each connection's own server end before
+  anything is written on it: readiness, each respawn's readiness, the events shims,
+  `set_posting`, and the bot facade. Another local user who binds the server's
+  port first, before a start or in a respawn gap, gets no key file and no key. A
+  server of the gateway's own user is not refused: it can read the key file anyway,
+  and the OS sandbox is the boundary there.
 - The server and host run outside the agents' sandbox, and an agent can write
   in the data home, so their state writes never follow a link planted there: a
   replaced file is written through `atomic_write` (a random `O_EXCL` temp renamed
@@ -265,12 +277,19 @@ passes that member to the server as `CHANNEL_TYPE`, and the shipped Slack server
 refuses to start on real Slack unless it is `slack`, so naming an entry otherwise
 cannot move it out from under an administrator's Slack deny or posture. The host starts each server in its
 own process group on a free loopback port, writes the key file once it listens
-(a failed write reaps the child). Every 30 s it asks the `channels` policy for the
+(a failed write reaps the child). It listens only when a connect to the port
+succeeds and the server that accepted that connection runs as the gateway's own OS
+user (`platform_compat.loopback_peer_is_this_users`, which on Linux reads the
+socket's owner); a server of another user, or one whose owner cannot be read, is logged
+and the start fails like one that never listened. Every 30 s it asks the `channels` policy for the
 entry's `channel_type` and stops a server whose app is now denied, starting it again
 once allowed, so the deny holds on the server itself, not only in the facade. It
 respawns it with back-off (1 s doubling to
 60 s) when it exits; keys and the port are kept across a respawn, because a running
-facade holds the URL it read once. Any exception from one server's start or wait,
+facade holds the URL it read once. What keeps the host's own calls to the server
+(each bot's events shim and `set_posting`) and their key from a port that changed hands
+is that each new connection their client opens is checked the same way before a
+request is written on it. Any exception from one server's start or wait,
 or from one bot's events poll, is logged and retried with back-off, never raised:
 every server and shim runs in one `TaskGroup`, so a raise would stop them all. `stop_channel_host`, called from `_shutdown` before the MCP
 broker stops, cancels the host, which stops every server

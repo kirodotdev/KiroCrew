@@ -443,6 +443,48 @@ def darwin_resident_bytes_for_pid(pid: int) -> int | None:
         return None
 
 
+# ``proc_pidinfo(PROC_PIDT_SHORTBSDINFO)`` fills a ``proc_bsdshortinfo``: uint32
+# ``pbsi_pid`` (0), ``ppid``, ``pgid``, ``status``, ``char pbsi_comm[16]`` (16),
+# uint32 ``pbsi_flags`` (32), then ``pbsi_uid`` (36), ``gid``, ``ruid``, ``rgid``,
+# ``svuid``, ``svgid`` and ``rfu``, for a struct size of 64.
+_DARWIN_PROC_PIDT_SHORTBSDINFO = 13
+_DARWIN_PROC_BSDSHORTINFO_SIZE = 64
+_DARWIN_PBSI_UID_OFFSET = 36
+
+
+def darwin_uid_for_pid(pid: int) -> int | None:
+    """macOS effective uid of *pid*; None elsewhere or unreadable.
+
+    Reads ``pbsi_uid`` from ``proc_pidinfo(PROC_PIDT_SHORTBSDINFO)``, the figure
+    ``ps -o uid=`` prints, in-process: ``ps`` is setuid and cannot run when a
+    sandbox strips the elevation. A fill size other than the exact struct size, or
+    a ``pbsi_pid`` other than *pid*, is refused.
+    """
+    if not IS_MACOS:
+        return None
+    lib = _darwin_libproc_handle()
+    if lib is None:
+        return None
+    try:
+        buf = ctypes.create_string_buffer(_DARWIN_PROC_BSDSHORTINFO_SIZE)
+        filled = lib.proc_pidinfo(
+            pid,
+            _DARWIN_PROC_PIDT_SHORTBSDINFO,
+            0,
+            buf,
+            _DARWIN_PROC_BSDSHORTINFO_SIZE,
+        )
+        if filled != _DARWIN_PROC_BSDSHORTINFO_SIZE:
+            return None
+        # Both x86_64 and arm64 macOS are little-endian.
+        if int.from_bytes(buf.raw[0:4], "little") != pid:
+            return None
+        off = _DARWIN_PBSI_UID_OFFSET
+        return int.from_bytes(buf.raw[off : off + 4], "little")
+    except Exception:
+        return None
+
+
 # Further ``proc_bsdinfo`` fields the liveness backend reads: ``pbi_status`` is
 # the second uint32 (offset 4). ``SZOMB`` is the BSD process-state code for
 # a zombie; in practice the kernel refuses ``PROC_PIDTBSDINFO`` for a zombie
