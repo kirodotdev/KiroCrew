@@ -647,7 +647,8 @@ class ChannelHost:
         takes it with no session, anything else holds it.
 
         *turn(session_key)* answers the turn that session runs now, or None: a bot's
-        shim holding a message for the session tries again when that turn ends.
+        shim holding a message for the session, or a routed session's queue, tries
+        again when that turn ends.
         """
         self.state_root = state_root
         self.deliver = deliver
@@ -661,7 +662,7 @@ class ChannelHost:
         self.routed = dict(routed or {})
         self.pre_route = pre_route
         self.deliveries = {
-            name: Delivery(queue_file(state_root, name), self._deliver_for(name))
+            name: Delivery(queue_file(state_root, name), self._deliver_for(name), turn=turn)
             for name in self.routed
         }
         self._tg: asyncio.TaskGroup | None = None
