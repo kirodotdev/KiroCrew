@@ -16,8 +16,10 @@ import re
 import struct
 import sys
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import context_omissions
@@ -35,6 +37,7 @@ from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import lessons as _lessons
+from kiro_crew.vector_memory_runtime import semantic_rank as _semantic_rank
 from kiro_crew.vector_memory_runtime import term_index as _term_index
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
@@ -204,18 +207,43 @@ def _scoring_term_index(store: VectorMemoryStore, scoring: _SemanticScoringSet, 
 # Rows widened to float64 at a time when scoring against the resident matrix.
 _COSINE_CHUNK_ROWS = 128
 
+# Whether ``np.vecdot`` over a chunk gives each row's 1-D ``vec @ q`` bit for bit:
+# ``None`` until the first chunk is checked, then kept for the process.
+_vecdot_exact: bool | None = None
 
-def _scoring_cosines(scoring: _SemanticScoringSet, query_embedding: list[float] | None):
-    """Cosine of every row against the query, or ``None`` without numpy.
+
+def _chunk_dots(np: Any, wide: Any, q: Any) -> Any:
+    """``[float(vec @ q) for vec in wide]`` as a float64 array.
+
+    ``np.vecdot`` runs the same 1-D dot kernel per row without a Python step
+    per row, so it returns the same bits where the build provides it. The first
+    chunk a process scores is checked both ways, and a build where any row
+    differs keeps the per-row dot.
+    """
+    global _vecdot_exact
+    vecdot = getattr(np, "vecdot", None)
+    if vecdot is not None and _vecdot_exact is not False:
+        dots = vecdot(wide, q)
+        if _vecdot_exact is None:
+            per_row = np.array([float(vec @ q) for vec in wide], dtype=np.float64)
+            _vecdot_exact = bool(np.array_equal(dots, per_row))
+            if not _vecdot_exact:
+                return per_row
+        return dots
+    return np.array([float(vec @ q) for vec in wide], dtype=np.float64)
+
+
+def _scoring_cosine_array(scoring: _SemanticScoringSet, query_embedding: list[float] | None):
+    """Cosine of every row against the query as a float64 array, ``None`` without numpy.
 
     Bit-identical to ``_stored_similarity_scorer``'s numpy rung: the same
-    float64 1-D dot per row and the same per-row ``np.linalg.norm``, 0.0 for a
-    missing or other-width vector. Only the query-independent part moves: the
-    matching blobs are collected once per set and width and their norms
-    computed once. A
-    batched mat-vec would be faster still but sums in a different order, which
-    changes the last bits of every score (measured on a real store: 1,228 cosine
-    and 861 score differences across 1,000 recalls), so it is not used.
+    float64 1-D dot per row (see :func:`_chunk_dots`) and the same per-row
+    ``np.linalg.norm``, 0.0 for a missing or other-width vector. Only the
+    query-independent part moves: the matching blobs are collected once per
+    set and width and their norms computed once. A batched mat-vec would be
+    faster still but sums in a different order, which changes the last bits of
+    every score (measured on a real store: 1,228 cosine and 861 score
+    differences across 1,000 recalls), so it is not used.
     """
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
@@ -224,7 +252,7 @@ def _scoring_cosines(scoring: _SemanticScoringSet, query_embedding: list[float] 
     np = vm.np
     q = np.asarray(query_embedding, dtype=np.float64)
     q_norm = float(np.linalg.norm(q))
-    sims = [0.0] * len(scoring.rows)
+    sims = np.zeros(len(scoring.rows), dtype=np.float64)
     if not q_norm:
         return sims
     width = len(q)
@@ -243,18 +271,38 @@ def _scoring_cosines(scoring: _SemanticScoringSet, query_embedding: list[float] 
         ]
         # The blobs are the rows' own bytes objects, not a copy: only one
         # chunk is ever widened at a time, so the set retains no second copy
-        # of the embeddings.
+        # of the embeddings. Lists, because a write patches them in place
+        # (``semantic_scoring_patch._patched_vectors``).
         cached = scoring.derived[("vectors", width)] = (index, blobs, norms)
-    index, blobs, norms = cached
-    for start in range(0, len(index), _COSINE_CHUNK_ROWS):
+    index_list, blobs, norm_list = cached
+    # The same two lists as arrays, kept beside them for as long as they are the
+    # set's: a patch makes new lists and leaves this entry behind.
+    arrays = scoring.derived.get(("vector_arrays", width))
+    if arrays is None or arrays[0] is not index_list or arrays[1] is not norm_list:
+        arrays = scoring.derived[("vector_arrays", width)] = (
+            index_list,
+            norm_list,
+            np.asarray(index_list, dtype=np.int64),
+            np.asarray(norm_list, dtype=np.float64),
+        )
+    row_index, row_norms = arrays[2], arrays[3]
+    for start in range(0, len(row_index), _COSINE_CHUNK_ROWS):
         chunk = blobs[start : start + _COSINE_CHUNK_ROWS]
         wide = np.frombuffer(b"".join(chunk), dtype=np.float32).reshape(len(chunk), width)
-        wide = wide.astype(np.float64)
-        for offset, vec in enumerate(wide):
-            row_norm = norms[start + offset]
-            denom = row_norm * q_norm
-            sims[index[start + offset]] = float(vec @ q) / denom if denom else 0.0
+        dots = _chunk_dots(np, wide.astype(np.float64), q)
+        # row_norm * q_norm, then the dot over it where that is nonzero: the
+        # loop's ``dot / denom if denom else 0.0``, elementwise.
+        denom = row_norms[start : start + len(chunk)] * q_norm
+        sims[row_index[start : start + len(chunk)]] = np.divide(
+            dots, denom, out=np.zeros(len(chunk), dtype=np.float64), where=denom != 0
+        )
     return sims
+
+
+def _scoring_cosines(scoring: _SemanticScoringSet, query_embedding: list[float] | None):
+    """:func:`_scoring_cosine_array` as a list of floats, or ``None`` without numpy."""
+    sims = _scoring_cosine_array(scoring, query_embedding)
+    return None if sims is None else sims.tolist()
 
 
 #: Type-strict equality over decoded JSON: 1 != True, 1 != 1.0. The shared
@@ -924,9 +972,18 @@ def fact_label(row: dict) -> str:
 
 
 def semantic_candidates_v1(
-    store: VectorMemoryStore, query_text: str, *, recall_query: _RecallQuery | None = None
-) -> list[dict]:
-    """The existing V1 hybrid policy, exposed to explicit bounded recall."""
+    store: VectorMemoryStore,
+    query_text: str,
+    *,
+    recall_query: _RecallQuery | None = None,
+    lazy: bool = False,
+) -> list[dict] | _semantic_rank.RankedRows:
+    """The existing V1 hybrid policy, exposed to explicit bounded recall.
+
+    With *lazy*, a resident set's rows may come as
+    :class:`~semantic_rank.RankedRows`, each built when first read, for a caller
+    that reads the ranking from the top and stops at its budget.
+    """
     query_words = _text_scoring._stem_words(set(re.findall(r"\w+", query_text.lower())))
     if recall_query is not None:
         query_embedding = recall_query.vector
@@ -971,21 +1028,46 @@ def semantic_candidates_v1(
 
     identities = store._fact_identities()
     scored_rows: list[tuple[float, dict]] = []
-    # The two rungs differ only in where row tokens and cosines come from; the
-    # scoring below is shared. A resident set derives both once per set, so a
-    # warm query pays one dot and one set intersection per row. A per-call scan
-    # tokenizes through the module memo only when the scan fits it (two entries
-    # per row: one for the key, one for the value) and scores vectors per row.
-    cosines: list[float] | None = None
+    # A resident set derives row tokens and cosines once per set; with its term
+    # index it is ranked as arrays below, and otherwise the per-row loop scores
+    # it. A per-call scan tokenizes through the module memo only when the scan
+    # fits it (two entries per row: one for the key, one for the value) and
+    # scores vectors per row in the same loop.
+    cosine_array = None
     if scoring is not None:
         row_tokens = _scoring_row_tokens(scoring)
         if query_has_vector:
-            cosines = _scoring_cosines(scoring, query_embedding)
+            cosine_array = _scoring_cosine_array(scoring, query_embedding)
     else:
         row_tokens = _text_scoring._row_stem_tokens_for_scan(2 * len(all_rows))
 
     indexed = _scoring_term_index(store, scoring, identities) if scoring is not None else None
+    if scoring is not None and indexed is not None:
+        # A resident set with its term index (so numpy) scores every row at once
+        # and builds only the rows it returns; the loop below is the reference
+        # it matches and the rung for every other case.
+        from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+
+        ranked = _semantic_rank.rank_resident(
+            store,
+            scoring,
+            all_rows,
+            indexed,
+            indexed[0].query_arrays(query_words),
+            query_words,
+            cosine_array,
+            query_has_vector=query_has_vector,
+            instructed=instructed,
+            identities=identities,
+            row_tokens=row_tokens,
+            value_text=_scoring_value_text,
+            np=vm.np,
+            lazy=lazy,
+        )
+        if ranked is not None:
+            return ranked
     hits = indexed[0].query(query_words) if indexed is not None else None
+    cosines: list[float] | None = None if cosine_array is None else cosine_array.tolist()
     for i, raw in enumerate(all_rows):
         key = raw["key"]
         identity = identities.get(key)
@@ -1278,7 +1360,12 @@ def _fact_line(store: VectorMemoryStore, r) -> str:
 
 
 def _fact_lines(
-    store: VectorMemoryStore, rows: list, cap: int, kept: list[str] | None = None, *, window: int
+    store: VectorMemoryStore,
+    rows: Iterable,
+    cap: int,
+    kept: list[str] | None = None,
+    *,
+    window: int,
 ) -> tuple[list[str], int]:
     """The fact lines that fit *cap*, best first, and the window slots the pass filled.
 
@@ -1291,8 +1378,11 @@ def _fact_lines(
     lines: list[str] = []
     total = 0
     slots = 0
-    for start in range(0, len(rows), window):
-        for r in store._eligible_rows(rows[start : start + window], "fact"):
+    # *rows* may be lazy (ranked rows built as read, filtered as read), so it is
+    # read one window at a time from the front and never sized or sliced.
+    remaining = iter(rows)
+    while chunk := list(islice(remaining, window)):
+        for r in store._eligible_rows(chunk, "fact"):
             line = _fact_line(store, r)
             if len(line) > cap:
                 continue
@@ -1338,18 +1428,21 @@ def get_semantic_context(
     # Two row shapes reach the loop below -- dicts from the candidate
     # selectors, sqlite3.Row from the no-query path -- and it reads both as
     # mappings.
-    rows: list
+    rows: Iterable
     recent: str | None = None
+    recent_rows: list = []
     if query_text:
-        # Query-aware filtering: hybrid vector + keyword scoring
-        candidates = (
+        # Query-aware filtering: hybrid vector + keyword scoring. The ranking is
+        # read from the top until the block is full, so the V1 rows are built and
+        # the filters below applied only as far as that read goes.
+        candidates: Iterable = (
             store._semantic_candidates_v2(query_text)
             if store.algorithm_version == "v2"
-            else store._semantic_candidates_v1(query_text)
+            else store._semantic_candidates_v1(query_text, lazy=True)
         )
         if gated:
             terms = _relevance_rule.fact_terms(query_text)
-            candidates = [
+            candidates = (
                 row
                 for row in candidates
                 if str(row["key"]).startswith("pref.")
@@ -1359,7 +1452,7 @@ def get_semantic_context(
                     (row.get("retrieval") or {}).get("cosine"),
                     instructed=bool((row.get("retrieval") or {}).get("query_instructed")),
                 )
-            ]
+            )
         rows = candidates
     elif store.algorithm_version == "v2":
         rows = store._semantic_candidates_v2(query_text)
@@ -1372,13 +1465,16 @@ def get_semantic_context(
             + (" AND key NOT LIKE 'pref.%'" if facts_only else "")
             + " ORDER BY updated_at DESC, key"
         )
-        rows = store._fetch_all_locked(recent + " LIMIT ?", (max_rows,))
+        rows = recent_rows = store._fetch_all_locked(recent + " LIMIT ?", (max_rows,))
     if facts_only:
-        rows = [r for r in rows if not str(r["key"]).startswith("pref.")]
+        if recent is None:
+            rows = (r for r in rows if not str(r["key"]).startswith("pref."))
+        else:
+            rows = recent_rows = [r for r in recent_rows if not str(r["key"]).startswith("pref.")]
 
     kept: list[str] = []
     lines, slots = _fact_lines(store, rows, cap, kept, window=max_rows)
-    if recent is not None and len(rows) == max_rows and slots < max_rows:
+    if recent is not None and len(recent_rows) == max_rows and slots < max_rows:
         # The bounded read held a row the block cannot render: read the rest
         # once, as the population scan it is, and render the whole read afresh.
         kept.clear()

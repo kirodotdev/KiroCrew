@@ -154,6 +154,17 @@ class RowTermIndex:
             self._built_vocab,
         )
 
+    def query_arrays(self, query_terms: set[str]) -> QueryArrays:
+        """:meth:`query` as arrays: the same matches, with no Python step per match."""
+        np = self._np
+        wanted = [self._vocab[t] for t in query_terms if t in self._vocab]
+        if wanted:
+            positions = np.flatnonzero(np.isin(self._flat, np.asarray(wanted, dtype=np.uint32)))
+        else:
+            positions = np.zeros(0, dtype=np.int64)
+        owners = np.searchsorted(self._offsets, positions, side="right") - 1
+        return QueryArrays(owners, self._flat[positions], self._terms, np)
+
     def query(self, query_terms: set[str]) -> QueryHits:
         """Every text's overlap with *query_terms*."""
         np = self._np
@@ -182,6 +193,43 @@ class QueryHits:
     def matched(self, text_index: int) -> frozenset[str] | set[str]:
         """``query_terms & terms_of(texts[text_index])``."""
         return self._hits.get(text_index, _NO_TERMS)
+
+
+class QueryArrays:
+    """One query's matches as parallel arrays, in text order.
+
+    ``owners[j]`` is the text holding match ``j`` and ``term_ids[j]`` its term. A
+    text holds each of its terms once, so a text's matches are its matched terms.
+    """
+
+    __slots__ = ("_owners", "_term_ids", "_terms", "_np")
+
+    def __init__(self, owners: Any, term_ids: Any, terms: list[str], np: Any):
+        self._owners = owners
+        self._term_ids = term_ids
+        self._terms = terms
+        self._np = np
+
+    def row_sums(self, rows: int) -> Any:
+        """Per row ``r``: 3 per matched term of text ``2r`` plus 1 per term of ``2r + 1``.
+
+        The keyword overlap the V1 scorer counts, as an ``int64`` array of *rows*.
+        """
+        np = self._np
+        owners = self._owners
+        weights = np.where(owners & 1, 1, 3)
+        sums = np.bincount(owners >> 1, weights=weights, minlength=rows)
+        return sums.astype(np.int64)
+
+    def matched(self, text_index: int) -> frozenset[str] | set[str]:
+        """``query_terms & terms_of(texts[text_index])``, as :meth:`QueryHits.matched`."""
+        np = self._np
+        lo = int(np.searchsorted(self._owners, text_index, side="left"))
+        hi = int(np.searchsorted(self._owners, text_index, side="right"))
+        if lo == hi:
+            return _NO_TERMS
+        terms = self._terms
+        return {terms[term_id] for term_id in self._term_ids[lo:hi].tolist()}
 
 
 def seed_from(

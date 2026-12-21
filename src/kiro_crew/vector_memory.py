@@ -185,6 +185,7 @@ from kiro_crew.vector_memory_runtime.semantic import (  # noqa: F401
     _SemanticScoringSet,
     _strict_json_equal,
 )
+from kiro_crew.vector_memory_runtime.semantic_rank import RankedRows
 from kiro_crew.vector_memory_runtime.store_bookkeeping import _MAX_EVENTS  # noqa: F401
 from kiro_crew.vector_memory_runtime.text_scoring import (  # noqa: F401
     _DENSE_SCRIPT_RANGES,
@@ -1213,10 +1214,16 @@ class VectorMemoryStore:
         return _semantic.fact_label(row)
 
     def _semantic_candidates_v1(
-        self, query_text: str, *, recall_query: _RecallQuery | None = None
-    ) -> list[dict]:
-        """The existing V1 hybrid policy, exposed to explicit bounded recall."""
-        return _semantic.semantic_candidates_v1(self, query_text, recall_query=recall_query)
+        self, query_text: str, *, recall_query: _RecallQuery | None = None, lazy: bool = False
+    ) -> list[dict] | RankedRows:
+        """The existing V1 hybrid policy, exposed to explicit bounded recall.
+
+        *lazy* lets a resident set return rows built as they are read
+        (:class:`~kiro_crew.vector_memory_runtime.semantic_rank.RankedRows`).
+        """
+        return _semantic.semantic_candidates_v1(
+            self, query_text, recall_query=recall_query, lazy=lazy
+        )
 
     def get_preferences_context(self, query_text: str = "", cap: int = 0) -> str:
         """Read stable pref.* records without searching facts or embedding a query."""
