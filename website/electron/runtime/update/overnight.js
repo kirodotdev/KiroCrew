@@ -262,8 +262,11 @@ function createOvernightUpdate({
   // Whether this run's last tick had the switch on: only then can a tick past a
   // night's window tell that the night never ran in this run.
   let watching = false;
-  // The night whose window end a tick already saw, so its line is written once.
-  let endedNight = null;
+  // The nights whose window end a tick already saw in this run, so each line is written once.
+  const endedNights = new Set();
+  // The nights that ran in this run (a look for a staged build, a restart, or a
+  // skip), kept when a zone or clock change moves `tonight` to another date.
+  const ranNights = new Set();
 
   function nightState(night) {
     if (!tonight || tonight.night !== night) {
@@ -275,11 +278,10 @@ function createOvernightUpdate({
 
   /** The first tick past a night's window: one line when that night never ran (asleep through it, say). */
   function endWindow(night, zone, watched) {
-    if (endedNight === night) return;
-    endedNight = night;
+    if (endedNights.has(night)) return;
+    endedNights.add(night);
     const rec = store.get(RECORD_KEY, null);
-    const ran = (rec && rec.night === night)
-      || (tonight !== null && tonight.night === night && (tonight.done || tonight.checkedAt !== null));
+    const ran = (rec && rec.night === night) || ranNights.has(night);
     if (!watched || ran) return;
     const [y, m, d] = night.split("-").map(Number);
     const next = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
@@ -288,6 +290,7 @@ function createOvernightUpdate({
 
   function endNight(state, why) {
     state.done = true;
+    ranNights.add(state.night);
     log.info(`[update] overnight update skipped for ${state.night}: ${why}`);
     return CHUNK_MS;
   }
@@ -323,6 +326,7 @@ function createOvernightUpdate({
       if (state.checkedAt === null || at - state.checkedAt >= RECHECK_MS) {
         const first = state.checkedAt === null;
         state.checkedAt = at;
+        ranNights.add(night);
         try {
           if (first) lane.check();
           else lane.check({ installedOnly: true });
@@ -340,6 +344,7 @@ function createOvernightUpdate({
     if (!overnightPreference(store) || lane.pendingVersion() !== version) return PENDING_POLL_MS;
     store.set(RECORD_KEY, { night, from: running, to: version, at });
     state.done = true;
+    ranNights.add(night);
     log.info(`[update] overnight update: restarting ${running} -> ${version}`);
     try {
       await lane.install();
