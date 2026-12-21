@@ -103,7 +103,7 @@ import {
 } from './InstanceFormFields'
 import {
   isInProgress, CLOUD_PROFILE_KEY, CLOUD_REGION_KEY, CLOUD_SIZE_KEY, CLOUD_PROVISIONER_KEY,
-  DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
+  DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, signinRetryInFlight, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
   type SigninNotice, cancelledRowShown,
   LAUNCH_CARD_SHOWN_MS, launchCardClosable, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
   readLaunchesClosedBefore, writeLaunchesClosedBefore,
@@ -660,7 +660,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       if (!j.instance_id || seen.has(j.instance_id)) continue
       seen.add(j.instance_id)
       const live = launchStatusQuery.data?.id === j.id ? launchStatusQuery.data : j
-      if (needsSignin(live) || (!isTerminal(live) && isRegistered(live))) m.set(j.instance_id, live)
+      if (needsSignin(live) || signinRetryInFlight(live)) m.set(j.instance_id, live)
     }
     return m
   }, [launches, launchStatusQuery.data])

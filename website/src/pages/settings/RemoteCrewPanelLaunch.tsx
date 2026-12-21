@@ -36,7 +36,7 @@ import { i18nT } from '../../i18n/t'
 import { fmtCurrency, fmtElapsed } from '../../i18n/format'
 import { useSecondClock } from '../../hooks/useSecondClock'
 import {
-  isTerminal, isRemoving, isRegistered, needsSignin, connectWaiting, isSsoLaunch, cancelCopy, signinSkipped, type SizeTier,
+  isTerminal, isRemoving, isRegistered, signinRetryInFlight, needsSignin, connectWaiting, isSsoLaunch, cancelCopy, signinSkipped, type SizeTier,
   tierLabel, tierWhy, gatewayIsDown, failureSentence, type SigninNotice, HOURS_PER_MONTH, SIZE_FLAG,
   launchCardClosable,
 } from './remoteCrewPanelModel'
@@ -454,6 +454,7 @@ function CancelLaunchBtn({ job, onCancel, cancelling, className }: {
     setArmed(on)
   }
   const copy = cancelCopy(job)
+  if (!copy) return null
   if (!copy.danger) {
     return (
       <Btn className={className} onClick={() => onCancel(job.id)} disabled={cancelling} aria-label={copy.aria} title={i18nT('pages.settings.remoteCrewPanel.cancel_sign_in_hint')}>
@@ -835,7 +836,7 @@ export function PrereqRow({
   )
 }
 
-/** The launch-in-progress card (setup tab): 4 steps + device-code sign-in. */
+/** The setup tab shows the steps reported by the launch worker. */
 export function LaunchProgressCard({
   job, onCancel, onRestartSignin, restartingSignin, onFetchSignin, fetchingSignin, signinNotice, cancelling,
   onSkipSignin, skippingSignin, onDismiss,
@@ -857,8 +858,7 @@ export function LaunchProgressCard({
   const terminal = isTerminal(job)
   const skipped = signinSkipped(job)
   const [logShown, setLogShown] = useState(false)
-  // Only a launch that has not registered its crew yet: on a registered crew
-  // the sign-in is a retry, and its Cancel already keeps the crew.
+  // Skip belongs to the initial sign-in, before the crew is registered.
   const canSkip = !terminal && !skipped && !isRegistered(job)
     && job.steps.some(st => st.key === 'signin' && st.state === 'active')
   // The gateway deliberately KEEPS job.signin when the sign-in wait ran out (it is
@@ -868,7 +868,7 @@ export function LaunchProgressCard({
   // end. A crew that exists but never confirmed its sign-in — with or without a
   // surviving code — is the unconfirmed case, and the block offers a fresh code.
   const unsigned = needsSignin(job)
-  const signinInFlight = !terminal && isRegistered(job)
+  const signinInFlight = signinRetryInFlight(job)
   const waiting = connectWaiting(job)
   // A surviving code stays visible on ANY terminal job, `needsSignin` or not: the
   // gateway keeps it precisely so setup can be finished here, and a job whose
@@ -898,9 +898,6 @@ export function LaunchProgressCard({
               // says act; that state falls through to the waiting badge below.
               ? <Badge variant="aim"><Loader2 className="lucide-inline animate-spin" /> {i18nT('pages.settings.remoteCrewPanel.sign_in_preparing_code')}</Badge>
             : job.status === 'awaiting_signin'
-              // Also the restart route: a running job whose connect step is already
-              // done is signing in, not launching -- the create step is ticked, so
-              // "Launching..." above it left the reader asking what was still launching.
               ? <Badge variant="warn"><KeyRound className="lucide-inline" /> {i18nT('pages.settings.remoteCrewPanel.awaiting_sign_in')}</Badge>
               // Same string as the row's pill (`SettingUpRow`). One in-progress
               // job wearing "Setting up" in the list and "Launching…" on its
@@ -911,10 +908,6 @@ export function LaunchProgressCard({
         {job.instance_type && (
           <span className="text-[12px] text-muted">{i18nT('pages.settings.remoteCrewPanel.custom_type_job', { instanceType: job.instance_type })}</span>
         )}
-        {/* A sign-in retry and a launch both show this button, and they destroy
-            very different things — the reader "would not dare click it" without
-            knowing which. Split on the same `isRegistered` test the rest of the
-            card uses. */}
         {!terminal && (
           <CancelLaunchBtn className="ml-auto" job={job} onCancel={onCancel} cancelling={cancelling} />
         )}

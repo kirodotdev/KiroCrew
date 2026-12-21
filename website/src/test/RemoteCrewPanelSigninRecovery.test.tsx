@@ -606,6 +606,18 @@ describe('My Crews — an unsigned cloud crew', () => {
     expect(api.cloudLaunchSignin).not.toHaveBeenCalled()
   })
 
+  it('shows one registered crew without a sign-in prompt while importing memory', async () => {
+    useJob({ ...UNSIGNED_JOB, status: 'running', signin_detected: true,
+      steps: [...STEPS_REGISTERED.map(s => ({ ...s, state: 'done', detail: '' })),
+        { key: 'memory_import', label: 'Import memory into the new Crew', state: 'active' }],
+    })
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+    expect(await screen.findByText(CLOUD_INSTANCE.name)).toBeInTheDocument()
+    expect(screen.queryByTestId('setting-up-row')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('signin-prompt')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Needs sign-in/i)).not.toBeInTheDocument()
+  })
+
   it('does not list a sign-in retry as a second instance being set up', async () => {
     // The retry is a non-terminal job on a crew that already exists; a "Setting
     // up" row for it reads as a second box being created — and billed.
