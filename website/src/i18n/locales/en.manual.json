@@ -8410,6 +8410,7 @@
         "lesson_added_refresh_failed": "Lesson added, but the list could not be refreshed",
         "lesson_already_covered": "An existing lesson already covers this ({{reason}}). Reword it to add something new.",
         "lesson_already_stored": "This lesson is already stored.",
+        "lesson_clause_kept": "Lesson not saved: the stored lesson “{{winner}}” overlaps it and was kept ({{reason}}).",
         "lessons_load_failed": "Could not load the lessons",
         "search_lessons": "Search lessons",
         "edit": "Edit",

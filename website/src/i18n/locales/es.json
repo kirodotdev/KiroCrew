@@ -15463,6 +15463,7 @@
         "lesson_added_refresh_failed": "Lección añadida, pero no se pudo actualizar la lista",
         "lesson_already_covered": "Una lección existente ya cubre esto ({{reason}}). Reformúlala para añadir algo nuevo.",
         "lesson_already_stored": "Esta lección ya está guardada.",
+        "lesson_clause_kept": "Lección no guardada: la lección guardada “{{winner}}” coincide con ella y se ha conservado ({{reason}}).",
         "lessons_load_failed": "No se pudieron cargar las lecciones",
         "search_lessons": "Buscar lecciones",
         "edit": "Editar",

@@ -16868,6 +16868,7 @@
         "lesson_added_refresh_failed": "Ders eklendi ancak liste yenilenemedi",
         "lesson_already_covered": "Mevcut bir ders bunu zaten kapsıyor ({{reason}}). Yeni bir şey eklemek için ifadeyi değiştirin.",
         "lesson_already_stored": "Bu ders zaten kayıtlı.",
+        "lesson_clause_kept": "Ders kaydedilmedi: kayıtlı “{{winner}}” dersi bununla örtüşüyor ve korundu ({{reason}}).",
         "lesson_not_saved": "Ders kaydedilmedi ({{reason}}). Düzenleyip yeniden deneyin.",
         "lesson_request_failed": "Ders eklenemedi",
         "lessons": "Dersler",

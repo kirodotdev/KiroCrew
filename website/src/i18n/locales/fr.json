@@ -15463,6 +15463,7 @@
         "lesson_added_refresh_failed": "Leçon ajoutée, mais la liste n’a pas pu être actualisée",
         "lesson_already_covered": "Une leçon existante couvre déjà ce point ({{reason}}). Reformulez-la pour ajouter quelque chose de nouveau.",
         "lesson_already_stored": "Cette leçon est déjà enregistrée.",
+        "lesson_clause_kept": "Leçon non enregistrée : la leçon enregistrée « {{winner}} » la recoupe et a été conservée ({{reason}}).",
         "lessons_load_failed": "Impossible de charger les leçons",
         "search_lessons": "Rechercher des leçons",
         "edit": "Modifier",

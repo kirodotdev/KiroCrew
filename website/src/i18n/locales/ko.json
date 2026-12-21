@@ -14703,6 +14703,7 @@
         "lesson_added_refresh_failed": "레슨은 추가되었지만 목록을 새로 고칠 수 없습니다",
         "lesson_already_covered": "기존 학습 내용에 이미 포함되어 있습니다({{reason}}). 새로운 내용을 추가하려면 문구를 바꾸세요.",
         "lesson_already_stored": "이 학습 내용은 이미 저장되어 있습니다.",
+        "lesson_clause_kept": "학습 내용을 저장하지 못했습니다. 저장된 학습 내용 ‘{{winner}}’와(과) 겹쳐서 그 내용을 유지했습니다({{reason}}).",
         "lessons_load_failed": "레슨을 불러올 수 없습니다",
         "search_lessons": "학습 내용 검색",
         "edit": "편집",

@@ -15083,6 +15083,7 @@
         "lesson_added_refresh_failed": "पाठ जोड़ दिया गया, लेकिन सूची ताज़ा नहीं हो सकी",
         "lesson_already_covered": "एक मौजूदा सीख पहले से इसे कवर करती है ({{reason}})। कुछ नया जोड़ने के लिए इसे दोबारा लिखें।",
         "lesson_already_stored": "यह सीख पहले से संग्रहीत है।",
+        "lesson_clause_kept": "सीख सहेजी नहीं गई: सहेजी हुई सीख “{{winner}}” इससे मिलती है और उसे रखा गया ({{reason}})।",
         "lessons_load_failed": "पाठ लोड नहीं हो सके",
         "search_lessons": "सीख खोजो",
         "edit": "संपादित करो",
