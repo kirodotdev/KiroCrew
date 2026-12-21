@@ -464,6 +464,31 @@ that should drive the host-versus-container decision at the end.
   spawn that keeps the session services (the pod tools): it writes its own user
   units, so none of the files or folders above are read-only for it.
 
+- **Kiro Crew's sandbox leaves most of its own Python environment unsealed.**
+  On a packaged install, Kiro Crew's sandbox keeps the `kiro_crew` package
+  directory read-only at every tier. Kiro Crew does not seal these other parts
+  of the environment it runs from: the files in its `site-packages` (the `.pth`
+  files, `sitecustomize.py` and the other packages), its `bin/` scripts with
+  the `kirocrew` launcher among them, and its `pyvenv.cfg`. They are left
+  unsealed because sandboxed setup steps install packages into that same
+  `site-packages`. The managed install's `crew-venv-current` link is not
+  sealed either, unless the gateway imports Kiro Crew through that link: then
+  Kiro Crew's sandbox keeps the link in place too, so a sandboxed process
+  cannot repoint it. A process in Kiro Crew's sandbox can change these files
+  where your account can write them, and repoint an unsealed link where your
+  account can write the folder that holds it, as long as no
+  `agent.sandbox_readonly_paths` entry keeps them read-only (see
+  [Read-only paths](configuration.md#read-only-paths) for where that setting is
+  enforced). A process that can change them can change what the gateway loads
+  when it next starts, and the gateway runs that code as you, outside the
+  sandbox. Closing this for those files needs the setup steps to install
+  somewhere else first. On a delegated path, where kiro-cli's own sandbox
+  confines the agent, a project folder that contains the package directory (a
+  project holding its own virtual environment) leaves that directory, and any
+  `crew-venv-current` link inside the folder, unsealed too. An editable or
+  from-source checkout has no sealed package directory: Kiro Crew seals none of
+  its source files.
+
 - **The command gate is not a shell parser.** It normalizes aggressively and
   closes the well-known evasions, but a payload assembled at runtime leaves
   nothing for a pattern to match. See the denied-commands note above; the
