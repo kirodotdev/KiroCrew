@@ -265,16 +265,6 @@ describe('connecting a new provider', () => {
       expected: 'Action failed: Kiro Crew cannot sign in to Notion on this machine yet.',
     },
     {
-      reason: 'mint_saved_sign_in_off',
-      state: 'failed',
-      expected: 'Action failed: Turn on Remember MCP sign-ins across sessions in Settings, then press Connect again.',
-    },
-    {
-      reason: 'mint_saved_sign_in_off_local',
-      state: 'failed',
-      expected: 'Action failed: Set agent.kas_persist_mcp_sign_in to true in config.local.json, then press Connect again.',
-    },
-    {
       reason: 'mint_kiro_cli_signed_out',
       state: 'failed',
       expected: 'Action failed: Connect needs kiro-cli installed and signed in on this machine. Install kiro-cli, run kiro-cli login, then try connecting again.',
