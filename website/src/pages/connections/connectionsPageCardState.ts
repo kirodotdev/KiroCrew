@@ -358,6 +358,10 @@ export function connectionStateFor(
   // fact yet backed. `oauth?.oauthUrl` is kept alongside the mint signal for
   // the chat-message delivery path, which never sets `awaitingConsent`.
   if (locallyWaiting || awaitingConsent || oauth?.oauthUrl) return 'waiting-for-approval'
+  // A grant Crew holds that the provider refused on a call (`authGrantRefused`,
+  // the gateway's dead-grant record) is stored but signs nothing in: the card
+  // offers Reconnect instead of reading the stored pair as connected.
+  if (server.authCrewHeld && server.authGrantRefused) return 'needs-attention'
   if (server.status === 'ok') {
     // The reachability probe is cached, so `ok` outlives a revoked grant. A
     // CONFIRMED absent grant (grantPresent === false, never the indeterminate

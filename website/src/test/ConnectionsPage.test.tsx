@@ -59,6 +59,16 @@ describe('Connections card states', () => {
    * connection, and not as the perpetual "waiting for approval" spinner the
    * fallthrough produced before this state existed.
    */
+  it('offers Reconnect for a held grant the provider refused', () => {
+    const refused = { ...server('ok'), authCrewHeld: true, authGrantRefused: true }
+    expect(connectionStateFor(refused, undefined, false, true)).toBe('needs-attention')
+    expect(connectionStateFor({ ...refused, status: 'needs_auth', authChallenge: true }, undefined, false, true))
+      .toBe('needs-attention')
+    // A mint in flight still shows its wait; a grant no one refused stays connected.
+    expect(connectionStateFor(refused, undefined, false, true, true)).toBe('waiting-for-approval')
+    expect(connectionStateFor({ ...server('ok'), authCrewHeld: true }, undefined, false, true)).toBe('connected')
+  })
+
   it('reports needs_auth as not-verified rather than an error card', () => {
     expect(connectionStateFor(server('needs_auth'), undefined)).toBe('not-verified')
   })

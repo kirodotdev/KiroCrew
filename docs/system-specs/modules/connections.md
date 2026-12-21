@@ -685,7 +685,9 @@ tokens the engine could not refresh (the report table above); one whose sign-in 
 (`authGrantRefused`, [mcp](../../architecture/mcp.md)): that row reads Sign-in required and
 offers Sign in again, whose fresh pair replaces the refused one, also when the server answered
 the anonymous handshake (Online), or answered it and then refused the anonymous `tools/list`
-with HTTP 401 (Error). Only the revision the refused request carried is marked, so a
+with HTTP 401 (Error). The provider's card under Settings → Connections reads the same record: a refused Crew-held
+grant is Needs attention with Reconnect, never Connected (`connectionStateFor`), whether the
+proxy or an app's Connection call found it refused. Only the revision the refused request carried is marked, so a
 grant the owner stored while that request was in flight never reads as refused, unless the
 provider's token endpoint rejected that newer grant's refresh token on the retry. A row with a held grant that
 the page cannot sign in to (added any other way, so the gateway refuses its mint) says in

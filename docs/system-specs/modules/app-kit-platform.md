@@ -18969,7 +18969,7 @@ the set. A new sign-in or a Disconnect therefore needs no withdrawal: no approva
 new grant, and one that names a dead grant is inert. A call whose grant the vendor or
 its token endpoint refused marks that revision dead, as the Connection proxy does
 (`connect_card_raise.note_dead_grant`); `held_grant_id` then reads it as not connected,
-so the app's page links to Connect and nothing binds to it until a new sign-in. A new sign-in to the same account
+so the app's page links to the provider's card, which offers Reconnect, and nothing binds to it until a new sign-in. A new sign-in to the same account
 asks again (a stated limit: the account id is not signature-checked).
 `test_connection_grant_ids.py` pins the ids and fails when any other code writes or deletes
 a grant entry; `test_connection_call_grant_binding.py` pins the approval. Phase 1 has no
