@@ -1022,8 +1022,8 @@ class KiroCrewConfig:
         # reader about one host. On a fresh install there is no file yet, which reads
         # as undeclared and is exactly right: the document this call creates should
         # not contain the key at all.
-        # ``agent.kas_bundle`` is stripped the same way: it is ignored, and Kiro
-        # Crew never writes a key the user did not save.
+        # ``agent.kas_bundle`` (ignored) and ``agent.kas_api_key_sign_in`` (unset
+        # has its own meaning) are stripped the same way while undeclared.
         strip_undeclared_resolved_defaults(d)
         # Same rule for ``telemetry.enabled``: its absence is load-bearing too.
         # The default is on, and ``metrics.provider.outbound_consented`` reads a

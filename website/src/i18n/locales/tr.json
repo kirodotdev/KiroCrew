@@ -16455,7 +16455,7 @@
       },
       "kiroCrewCfgTab": {
         "agent_for_pool_processes_empty_uses_default_agent": "Bekleyen ajanların hangi bot olarak başlatılacağı. Boş bırakılırsa varsayılan bot kullanılır.",
-        "applies_to_sessions_started_after_the_change": "Değişiklikten sonra başlatılan oturumlara uygulanır. “auto” ajanı korumalı alana alır ancak kimlik bilgisi araçlarını çalışır durumda tutar; “strict” ayrıca bulut, SSH, kube ve kayıt deposu kimlik bilgilerini gizler, bu nedenle bu araçlar ajanın içinde çalışmaz — yalnızca {{productName}} korumalı alanının başlatmayı sınırladığı yerlerde geçerlidir; Windows'ta veya kiro-cli'nin dahili korumalı alanına devredilen bir macOS başlatmasında geçerli değildir; “off” {{productName}} korumalı alanını atlar (macOS'te kiro-cli'nin kendi korumalı alanı etkinse yine uygulanır).",
+        "applies_to_sessions_started_after_the_change": "Değişiklikten sonra başlatılan oturumlara uygulanır. “auto” ajanı korumalı alana alır ancak kimlik bilgisi araçlarını çalışır durumda tutar; “strict” ayrıca bulut, SSH, kube ve kayıt deposu kimlik bilgilerini gizler, bu nedenle bu araçlar ajanın içinde çalışmaz — yalnızca {{productName}} korumalı alanının başlatmayı sınırladığı yerlerde geçerlidir; Windows'ta veya kiro-cli'nin dahili korumalı alanına devredilen bir macOS başlatmasında geçerli değildir; “off” {{productName}} korumalı alanını atlar.",
         "approval_mode": "Onay Modu",
         "auto": "auto",
         "auto_size_max": "Otomatik Boyut Üst Sınırı",

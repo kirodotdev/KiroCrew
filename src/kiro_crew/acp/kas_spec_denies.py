@@ -343,13 +343,15 @@ def _refusable_deny(raw: object) -> bool:
     redirect, a separator, a substitution) in any branch: as itself, escaped, as a
     ``\\x`` escape such as ``\\x3b``, or as a character or range end a class lists
     such as ``[;a]`` (``Pattern.writes_ungrantable``, read from the parsed entry).
-    The row judges a plain command and each command of a chain on its own, and none
-    holds such a character, so an entry that writes one can name a chain as a whole
-    that no command of it matches (``(yes|rm .*;.*)`` names ``rm a; b``,
-    ``x[;a]y`` names ``x;y``): it is not refusable, however plain its other
-    branches. A grouped alternation's own ``|`` writes no character, so
-    ``(echo|printf) y`` is refusable. One reader for the record and the notice, so
-    they cannot disagree."""
+    No command of a chain the row splits holds such a character, so an entry that
+    writes one names a chain, a redirect or a substitution only by the whole line
+    (``(yes|rm .*;.*)`` names ``rm a; b``, ``x[;a]y`` names ``x;y``): it is not
+    refusable, however plain its other branches, and a Bot's worker holds every
+    command that is not read-only for it. An entry that writes none may still name
+    a chain only as a whole (``ls\\s.*touch`` names ``ls x; touch``), which the
+    row's whole-line read refuses. A grouped alternation's own ``|`` writes no
+    character, so ``(echo|printf) y`` is refusable. One reader for the record and
+    the notice, so they cannot disagree."""
     pattern = allowed_commands.parse_deny(raw)
     return pattern is not None and not pattern.writes_ungrantable
 
@@ -457,9 +459,8 @@ def unread_denied_commands(tools_settings: Any, policy: Any = None) -> list[str]
     return [denied_command_notice(item) for item in denied_command_items(tools_settings, policy)]
 
 
-#: Marks a notice item the gate refuses, one command of a chain at a time; a
-#: command that does not split there (``spec_denied_gate.spec_denies_refusal``)
-#: is not judged.
+#: Marks a notice item the gate refuses: a command line it matches whole, and a
+#: command of a plain chain it names (``spec_denied_gate.spec_denies_refusal``).
 GATE_JUDGED_MARK = " (refused by Kiro Crew's gate)"
 
 
@@ -824,9 +825,10 @@ def unjudged_denied_commands(
 ) -> list[str]:
     """Authored denies the gate cannot check, for the Add-abilities notice.
 
-    With *conditional*, the gate-only entries instead: the gate checks those only
-    in a command ``spec_denied_gate.shell_denies_match`` can split, so a Bot's
-    worker holds every other command that is not read-only for them.
+    With *conditional*, the gate-only entries instead: the gate refuses what those
+    match whole or in a command of a plain chain, and clears only a command
+    ``spec_denied_gate.shell_denies_match`` can split, so a Bot's worker holds every
+    other command that is not read-only for them.
     """
     settings, _dropped = canonical_tools_settings(tools_settings)
     return list(

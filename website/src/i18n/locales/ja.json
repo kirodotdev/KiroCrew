@@ -14399,7 +14399,7 @@
       },
       "kiroCrewCfgTab": {
         "agent_for_pool_processes_empty_uses_default_agent": "待機エージェントをどの Bot として起動するか。空欄は既定の Bot。",
-        "applies_to_sessions_started_after_the_change": "変更後に開始したセッションに適用されます。「auto」はエージェントをサンドボックスに入れつつ、認証情報ツールはそのまま使えます。「strict」はクラウド・SSH・kube・レジストリの認証情報も隠すため、エージェント内でそれらのツールは使えなくなります。ただし {{productName}} 自身のサンドボックスがプロセスを閉じ込める場合のみで、Windows や、kiro-cli の内部サンドボックスに委ねられた macOS のプロセスには効きません。「off」は {{productName}} のサンドボックスを使いません（macOS では kiro-cli 自身のサンドボックスが有効なら引き続き適用されます）。",
+        "applies_to_sessions_started_after_the_change": "変更後に開始したセッションに適用されます。「auto」はエージェントをサンドボックスに入れつつ、認証情報ツールはそのまま使えます。「strict」はクラウド・SSH・kube・レジストリの認証情報も隠すため、エージェント内でそれらのツールは使えなくなります。ただし {{productName}} 自身のサンドボックスがプロセスを閉じ込める場合のみで、Windows や、kiro-cli の内部サンドボックスに委ねられた macOS のプロセスには効きません。「off」は {{productName}} のサンドボックスを使いません。",
         "approval_mode": "承認モード",
         "auto": "自動",
         "auto_size_max": "自動サイズ最大値",

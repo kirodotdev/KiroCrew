@@ -115,6 +115,18 @@ def agent_includes_mcp_json(agent: str, backend: str, work_dir: str) -> bool:
     return includes_mcp_json(spec, backend)
 
 
+def settings_file_servers() -> tuple[dict[str, Any], bool]:
+    """The servers of the mcp.json files KAS reads outside a workspace, and whether all were read.
+
+    :func:`kiro_crew.acp.kas_settings_mcp.settings_file_servers` with no work dir,
+    for application code that reaches the ACP layer only through this package (the
+    one-time copy of kiro-cli's MCP sign-ins). Blocking.
+    """
+    from kiro_crew.acp.kas_settings_mcp import settings_file_servers as read
+
+    return read()
+
+
 def _settings_servers(work_dir: str | Path | None) -> list[Mapping[str, Any]]:
     # The files a session's restrictions are read from, global first. One that
     # cannot be read drops the checkout's file, as the KAS projection does

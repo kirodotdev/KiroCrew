@@ -1072,6 +1072,16 @@ one (`test/test_mcp_probe_stale_error.py`).
   KAS spec server off the wire: KAS's projection withholds its env or hands it to
   Crew's launcher, whose expansion logs an unset name itself. Both composition
   sites call it, beside the remote-header `secret://` guard it mirrors.
+- KAS expands only `${VAR}` in the `mcp.json` files it reads itself (global,
+  `KIRO_HOME` and workspace), never `${env:VAR}`. A server it starts from one
+  whose stdio `env` or remote `headers` holds `${env:` is therefore shadowed in
+  the agent's block by Kiro Crew's launcher or header bridge, whose snapshot
+  expands both forms against `_placeholder_source_env()` with the miss rule above
+  (`acp.kas_settings_mcp_env`; the stamp names it under `envShadows`). A reference
+  in such a server's `command`, `args` or `url`, and one in a server with a `cwd`,
+  an `oauth` block or a url the bridge cannot dial, stays literal, as it does in
+  `powers.mcpServers` and agent-plugin servers. A shadow follows an edit of its
+  file at the next session or MCP re-inject, not through the engine's live watch.
 - A remote server that answers the handshake with `401` — or with `403` carrying a
   `WWW-Authenticate` challenge — and whose sent headers carry no static
   `Authorization` credential gets status `needs_auth` and an empty `error`, not

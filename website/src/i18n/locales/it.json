@@ -15139,7 +15139,7 @@
       },
       "kiroCrewCfgTab": {
         "agent_for_pool_processes_empty_uses_default_agent": "Come quale Bot partono gli agenti in attesa. Vuoto usa il Bot predefinito.",
-        "applies_to_sessions_started_after_the_change": "Si applica alle sessioni avviate dopo la modifica. 'auto' isola l'agente nella sandbox ma gli strumenti per le credenziali continuano a funzionare; 'strict' nasconde inoltre le credenziali cloud, SSH, kube e dei registri, quindi quegli strumenti smettono di funzionare nell'agente, solo dove la sandbox di {{productName}} confina il processo: non su Windows né per un processo macOS delegato alla sandbox interna di kiro-cli; 'off' salta la sandbox di {{productName}} (su macOS la sandbox di kiro-cli resta attiva se abilitata).",
+        "applies_to_sessions_started_after_the_change": "Si applica alle sessioni avviate dopo la modifica. 'auto' isola l'agente nella sandbox ma gli strumenti per le credenziali continuano a funzionare; 'strict' nasconde inoltre le credenziali cloud, SSH, kube e dei registri, quindi quegli strumenti smettono di funzionare nell'agente, solo dove la sandbox di {{productName}} confina il processo: non su Windows né per un processo macOS delegato alla sandbox interna di kiro-cli; 'off' salta la sandbox di {{productName}}.",
         "approval_mode": "Modalità di approvazione",
         "auto": "automatico",
         "auto_size_max": "Dimensione automatica massima",

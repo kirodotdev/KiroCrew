@@ -622,7 +622,8 @@ kirocrew restart
 ```
 
 Without the setting, Kiro Crew's own engine ignores the key and a chat asks for a
-Kiro sign-in; only kiro-cli's route reads the key unasked. A stored Kiro Crew
+Kiro sign-in, except on an install that used Kiro CLI before the upgrade, where an
+unset setting counts as on. A stored Kiro Crew
 sign-in, even an expired one, still wins over the key (`kirocrew kas logout`
 removes it). On this route the agent's own commands can read the key, so anyone
 who can chat on the Crew can read it.
