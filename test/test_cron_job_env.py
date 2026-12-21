@@ -205,4 +205,3 @@ def test_gateway_env_key_beats_the_stored_one(
     _store_key(_isolated_home, monkeypatch)
     monkeypatch.setenv("KIRO_API_KEY", "gateway-key")
     assert _spawned_env(kind, spawn_env, tmp_path)["KIRO_API_KEY"] == "gateway-key"
-
