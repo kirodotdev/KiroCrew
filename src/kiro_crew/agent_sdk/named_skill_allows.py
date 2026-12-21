@@ -56,7 +56,7 @@ def with_named_skill_allows(
     one walk reads (``kas_skill_scope._MAX_SKILL_FILES``), the names they reach
     are not all known, so *globs* come back unchanged and a warning names the
     agent. When two files in the trees share a name, the first in tree order
-    counts. Each added path is escaped.
+    that no check keeps out counts. Each added path is escaped.
 
     The literal prefix of a glob is the path before its first wildcard. The
     catalog's walk of a mapping does not descend a folder that
@@ -94,8 +94,9 @@ def with_named_skill_allows(
     Blocking file I/O: reads the names of the files that *globs* and their
     companions match. It reads the trees only when *spec* allows a name
     that none of those files has, and skips the files already read. It then
-    reads the companion of each candidate, and resolves the paths of a candidate
-    that passes the name and rule checks.
+    reads the companions of each candidate whose name the scope does not hold
+    yet. It resolves the paths of a candidate that passes the name and rule
+    checks.
     """
     from kiro_crew import skills as sk
     from kiro_crew.acp.default_crew_servers import is_custom_agent
@@ -130,14 +131,17 @@ def with_named_skill_allows(
     taken = {name for name in read.values() if name}
     if allowed <= taken:
         return globs
-    named: dict[str, str] = {}
-    for name, path in _allowed_default_tree_files(spec, None, skip=read.keys(), replica=False):
-        if name not in taken:
-            named.setdefault(name, path)
+    candidates = [
+        (name, path)
+        for name, path in _allowed_default_tree_files(spec, None, skip=read.keys(), replica=False)
+        if name not in taken
+    ]
     workspace = _trusted_workspace_files(project_dir)
-    for path, other in workspace.items():
-        if other and other in allowed and other not in taken:
-            named.setdefault(other, path)
+    candidates += [
+        (other, path)
+        for path, other in workspace.items()
+        if other and other in allowed and other not in taken
+    ]
 
     def leaf(path: str) -> str:
         return Path(path).parent.name.casefold()
@@ -151,7 +155,7 @@ def with_named_skill_allows(
             return companions[pair] is not None
         return not (is_link_or_junction(Path(pair).parent) or _may_exist(pair))
 
-    trusted = sk._trusted_skill_roots() if named else ()
+    trusted = sk._trusted_skill_roots() if candidates else ()
 
     def contained(path: str) -> bool:
         real = sk.validate_file_path(path)
@@ -163,7 +167,9 @@ def with_named_skill_allows(
     listed = set(read)
     leaves = {leaf(path) for path in read}
     added: list[str] = []
-    for name, path in named.items():
+    for name, path in candidates:
+        if name in taken:
+            continue
         entry = glob.escape(path)
         pairs = with_companion_skills([path])[1:]
         if path in workspace:

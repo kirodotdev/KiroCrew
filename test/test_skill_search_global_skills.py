@@ -575,6 +575,24 @@ def test_a_named_skill_of_an_untrusted_workspace_stays_out(rig: _Rig, provider: 
     assert _scope(rig, "named", provider) == [_mapped_glob(rig)]
 
 
+@pytest.mark.parametrize("tree", ["home", pytest.param("workspace", marks=_NO_PROJECT_WALK)])
+def test_a_later_copy_of_a_named_skill_joins_when_a_rule_keeps_the_first_out(
+    rig: _Rig, tree: str
+) -> None:
+    _skill(rig.kiro / "skills", "kit", "The first copy.", "First body.", folder="a-kit")
+    if tree == "home":
+        _skill(rig.kiro / "skills", "kit", "The later copy.", "Later body.", folder="b-kit")
+        later = _global_glob(rig, "b-kit")
+    else:
+        workspace = rig.checkout / ".kiro" / "skills"
+        _skill(workspace, "kit", "The later copy.", "Later body.", folder="b-kit")
+        skill_trust.grant_project_trust(rig.checkout)
+        later = _workspace_glob(rig, "b-kit")
+    rule = {"capability": "skill", "effect": "deny", "match": ["a-kit"]}
+    _agent("named", _spec(rig, allows=("kit",), rules=(rule,)))
+    assert _scope(rig, "named", PROVIDER_ACP) == [_mapped_glob(rig), later]
+
+
 @_NO_PROJECT_WALK
 @pytest.mark.parametrize("provider", _PROVIDERS)
 def test_a_skill_linked_into_a_trusted_workspace_is_neither_read_nor_added(
