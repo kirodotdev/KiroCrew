@@ -115,11 +115,12 @@ def engine_ceiling() -> int:
 
     The start burst founds an engine for every :data:`START_BURST` starts in flight;
     on a 32 GiB Linux host 2000 chats founded 115 engines, 23.8 GB, and the agents
-    slice's ``MemoryMax`` killed 33 of them. Past this many, a start joins the engine
-    holding the fewest sessions. A quarter of host memory at :data:`ENGINE_MIB` each:
-    40 on 32 GiB, about 300 on 247 GiB. No ceiling when the host's memory cannot be
-    read, or where ``limits_off.START_BURST`` reads as lifted (with the switch off
-    only, as :func:`start_burst`).
+    slice's ``MemoryMax`` killed 33 of them. Past this many, a person's start joins the
+    engine, or the launch, holding the fewest sessions; any other start waits for a place
+    (:meth:`FabricRuntimeOwnership.acquire`), never refused. A quarter of host memory at
+    :data:`ENGINE_MIB` each: 40 on 32 GiB, about 300 on 247 GiB. No ceiling when the host's
+    memory cannot be read, or where ``limits_off.START_BURST`` reads as lifted (with the
+    switch off only, as :func:`start_burst`).
     """
     from kiro_crew import limits_off, platform_compat
 

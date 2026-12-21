@@ -211,6 +211,36 @@ def test_at_the_engine_ceiling_a_worker_start_waits_for_a_place(clock, monkeypat
     assert got.runtime is first[0].runtime and got.joined
 
 
+def test_at_the_engine_ceiling_a_persons_start_joins_the_engine_holding_the_fewest(
+    clock, monkeypatch
+):
+    """``engine_ceiling``'s other half: with every engine of the class mid-burst at the
+    ceiling, a person's start does not wait as a worker's does; it joins the engine
+    holding the fewest sessions."""
+    from kiro_crew import cpu_lane
+
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
+    spawn = _spawner()
+
+    async def scenario():
+        cpu_lane.PERSON_PLACEMENT.set(True)
+        place = ro.table().acquire
+        a = [await place("k", f"dashboard:chat-a{i}-1", spawn, cap=64) for i in range(4)]
+        for acq in a[:2]:
+            ro.table().mark_started(acq.lease)
+        a += [await place("k", f"dashboard:chat-a{i}-1", spawn, cap=64) for i in range(4, 6)]
+        b = [await place("k", f"dashboard:chat-b{i}-1", spawn, cap=64) for i in range(4)]
+        late = await finished(
+            asyncio.ensure_future(place("k", "dashboard:chat-late-1", spawn, cap=64)), "late"
+        )
+        return a, b, late
+
+    a, b, late = asyncio.run(scenario())
+    assert len({acq.runtime for acq in a}) == 1 and len({acq.runtime for acq in b}) == 1
+    assert b[0].runtime is not a[0].runtime  # two engines: the ceiling
+    assert late.joined and late.runtime is b[0].runtime  # 4 sessions against 6
+
+
 def test_a_persons_start_waits_on_no_background_start_in_flight(clock, monkeypatch):
     """The wait for a place counts only engines of the start's own class: a person's
     start never joins a background engine, so background starts in flight on one are
