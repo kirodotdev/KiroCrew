@@ -257,10 +257,14 @@ def _script_hooks_capability_denied(session_key: str = "") -> str | None:
     from kiro_crew.platform.context import PlatformCompositionError
 
     try:
+        from kiro_crew.hook_event_governance import governed_identity
         from kiro_crew.platform.governance_profiles import governance_permits
 
-        # item="" → the CapabilityGate's ``enabled`` flag is what is queried.
-        decision = governance_permits("capabilities.script_hooks", "", session_key=session_key)
+        # item="" → the CapabilityGate's ``enabled`` flag is what is queried. A fire
+        # that names its agent and app (``governed_as``) is judged as them too.
+        decision = governance_permits(
+            "capabilities.script_hooks", "", session_key=session_key, **governed_identity()
+        )
         if not getattr(decision, "permitted", True):
             from kiro_crew.hook_event_governance import PolicyRefusal
 

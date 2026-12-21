@@ -27,6 +27,7 @@ from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST
 from kiro_crew.sel import SecurityEventLog
 from kiro_crew.workflows.agent_exec import build_agent_fn
 from kiro_crew.workflows.agent_pool import _run_step
+from kiro_crew.workflows.step_hooks import open_step_hooks
 
 
 class _Session:
@@ -128,7 +129,8 @@ async def _own_session_step(session: _Session) -> str:
 
 
 async def _pooled_step(session: _Session) -> str:
-    await _run_step(session, "do work", key="wf-pool:wf1:0")
+    hooks = await open_step_hooks(session, "wf-pool:wf1:0", "a1", "do work", is_new=False)
+    await _run_step(session, "do work", hooks, key="wf-pool:wf1:0")
     return "wf-pool:wf1:0"
 
 
@@ -151,5 +153,6 @@ def test_a_workflow_step_asks_its_agents_spec_guard(
     # run as before; kiro-cli runs the spec's hooks itself, so Crew never asks them.
     assert (session.rejected, session.approved) == ((["rq1"], []) if refused else ([], ["rq1"]))
     assert guard["runs"] == [("guard.sh", key)] * runs
-    assert guard["agents"] == ["a1"] * runs
+    # The spec is read for the gate and for the step's lifecycle hooks.
+    assert set(guard["agents"]) == {"a1"}
     assert spec_hook_denials() == [("denied", "rq1")] * refused

@@ -213,6 +213,13 @@ tool call before it runs, or block it outright.
 | `Stop` | the turn ends | usually nothing — but see the continuation contract below |
 | `SessionLaneChanged` | a dashboard user moves a session between board lanes, or starts one in a folder whose tags include a lane — an agent's move fires nothing | nothing |
 
+A workflow step's agent turn fires the same hooks as a chat turn: `AgentSpawn` on
+its new session, `UserPromptSubmit` with the step's prompt, `PreToolUse` and
+`PostToolUse` around each tool call, and `Stop` with its reply. A step's `Stop` hook
+observes the reply and cannot request another turn, so the continuation contract below
+does not apply to steps. A governance profile bound to the step's agent, or to the app
+that started the run, decides which of these hooks may run.
+
 A spawned sub-agent fires `AgentSpawn` (on a new session) and `UserPromptSubmit`
 (with the task its parent wrote) before its prompt is sent, and their exit-0
 stdout is added to that prompt the same way.

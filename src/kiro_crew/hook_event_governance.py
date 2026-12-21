@@ -18,9 +18,57 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TypedDict
 
 logger = logging.getLogger(__name__)
+
+#: The agent and app a hook fire is judged as, beside its session key: ``("", "")``
+#: (the default) judges it by the session key alone.
+_GOVERNED_AS: ContextVar[tuple[str, str]] = ContextVar("hook_governed_as", default=("", ""))
+
+
+@contextmanager
+def governed_as(agent: str, app: str) -> Iterator[None]:
+    """Judge the hooks fired inside this block as *agent* of *app*, not the session alone.
+
+    A workflow step runs an agent, maybe for an app, whose bound profile the session
+    key does not resolve; every check below then asks with both. The value follows
+    the fire into the threads its checks run on (they run in a copy of the context).
+    """
+    token = _GOVERNED_AS.set((agent, app))
+    try:
+        yield
+    finally:
+        _GOVERNED_AS.reset(token)
+
+
+def regovern(agent: str, app: str) -> None:
+    """Judge the rest of the enclosing :func:`governed_as` block as *agent* of *app*.
+
+    For a mid-turn agent switch: the fires after it, in the same task, are the new
+    agent's. The block's own exit still restores what was there before it.
+    """
+    _GOVERNED_AS.set((agent, app))
+
+
+class GovernedIdentity(TypedDict, total=False):
+    agent: str
+    app: str
+
+
+def governed_identity() -> GovernedIdentity:
+    """The ``agent``/``app`` keywords of the current fire's checks, empty ones left out."""
+    agent, app = _GOVERNED_AS.get()
+    out = GovernedIdentity()
+    if agent:
+        out["agent"] = agent
+    if app:
+        out["app"] = app
+    return out
+
 
 #: The governed row whose inner ``events`` ruleset names the permitted events.
 SCRIPT_HOOKS_SCOPE = "capabilities.script_hooks"
@@ -73,6 +121,7 @@ def event_refusal(session_key: str, event: str) -> "str | None":
             session_key=session_key,
             log_warning=False,
             fail_closed=lts,
+            **governed_identity(),
         )
     except PlatformCompositionError:
         raise
@@ -214,6 +263,7 @@ def hook_refusal(session_key: str, hook: object, command: "str | None" = None) -
                 session_key=session_key,
                 log_warning=False,
                 fail_closed=lts,
+                **governed_identity(),
             )
             _audit_command_decision(session_key, hook, label, decision)
             return decision
@@ -224,6 +274,7 @@ def hook_refusal(session_key: str, hook: object, command: "str | None" = None) -
             tool_name=f"run_script_hook:{label}",
             log_warning=False,
             fail_closed=lts,
+            **governed_identity(),
         )
 
     try:
@@ -250,6 +301,7 @@ def hook_refusal_without_audit(session_key: str, hook: object) -> "str | None":
             session_key=session_key,
             log_warning=False,
             fail_closed=True,
+            **governed_identity(),
         )
 
     return _name_refusal(hook, ask, None)

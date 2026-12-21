@@ -51,7 +51,6 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     classify_stop_reason,
 )
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
-from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.dashboard.workflow_step_mode import under_launch
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.llm_helpers import (
@@ -69,6 +68,7 @@ from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.unattended_fail_closed import unattended_kwargs
 from kiro_crew.workflows import WorkflowStepInterrupted, shared_nodes
 from kiro_crew.workflows.shared_nodes import acquire_step_session
+from kiro_crew.workflows.step_hooks import open_step_hooks
 
 logger = logging.getLogger(__name__)
 
@@ -668,6 +668,16 @@ def build_agent_fn(
             # acp leaves TurnUsage.duration_ms at 0, so without this the row's
             # duration_ms is a literal 0. Started after the session is ready and
             # the effort push so session setup is not charged to the turn.
+            # The step's own prompt, which UserPromptSubmit gets; AgentSpawn and it
+            # fire here, before the turn's clock, and PostToolUse and Stop in the turn.
+            step_hooks = await open_step_hooks(
+                provider,
+                key,
+                step_gate_agent(sessions, key, opts.get("agent") or default_agent),
+                prompt,
+                is_new=is_new,
+                app=app,
+            )
             _turn_t0 = time.monotonic()
             from kiro_crew.messaging.identity import publish_turn_identity
 
@@ -686,6 +696,7 @@ def build_agent_fn(
                 )
             # A step is never a person's turn and no session applier reads its
             # stream, so a person-only directive it calls is refused out loud.
+            prompt = await step_hooks.with_context(prompt)
             stop = StepStopWatch()
             refusals: list[str] = []
             # ── Per-turn usage row: attribute workflow spend. ──
@@ -699,21 +710,26 @@ def build_agent_fn(
                 agent=opts.get("agent") or default_agent or "",
                 turn_t0=_turn_t0,
             ):
-                turn = stream_and_collect(
-                    provider,
-                    prompt,
-                    approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
-                    max_turns=_MAX_TURNS_PER_STEP,
-                    on_complete=stop.on_complete,
-                    on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
-                    spec_hooks=SessionSpecGate(provider, key),
-                    agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
-                    **step_gate_app_kwargs(app),
-                    **(await unattended_kwargs()),
-                )
-                text = await under_launch(opts, turn)
+                unattended = await unattended_kwargs()
+                # The Hooks page's PreToolUse fires inside the stream, judged as the
+                # step's agent and app (``step_hooks``).
+                async with step_hooks.streaming():
+                    turn = stream_and_collect(
+                        provider,
+                        prompt,
+                        approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
+                        max_turns=_MAX_TURNS_PER_STEP,
+                        on_complete=stop.on_complete,
+                        on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
+                        spec_hooks=step_hooks,
+                        agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
+                        **step_gate_app_kwargs(app),
+                        **unattended,
+                    )
+                    text = await under_launch(opts, turn)
             text = step_text(refusals, text, opts)
             stop.raise_if_interrupted()
+            await step_hooks.stop(text)
             # Apply canonical output redaction to prevent credential or
             # exfiltration-URL leakage into workflow results stored in history
             # or injected into parent chat.

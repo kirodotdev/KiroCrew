@@ -679,6 +679,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # turn. A hook process is not an audience: nothing is emitted to a reader here.
         "cron_service/turn_hooks.py",
         "cli_chat_spec_hooks.py",
+        # A workflow step's Stop fire scrubs the reply before a local hook script reads
+        # it on stdin, as cron_service/turn_hooks.py does for a cron turn. A hook
+        # process is not an audience: nothing is emitted to a reader here.
+        "workflows/step_hooks.py",
         # ``autonudge_service/store_loader.py``'s ``_load`` credential-scrubs a persisted
         # ``banner`` in memory and attempts to persist the masked value back, so a banner
         # written to the store out-of-band (a hand-edited file, or a direct
