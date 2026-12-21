@@ -306,7 +306,8 @@ const HELD_SETTING_LABELS: [string, () => string][] = [
   ['hooks.auto_approve_', () => i18nT('pages.overview.portabilityTab.held_setting_tools')],
   ['dashboard.browser_local_origins', () => i18nT('pages.overview.portabilityTab.held_setting_browser_origins')],
   ['dashboard.tailscale.', () => i18nT('pages.overview.portabilityTab.held_setting_tailscale')],
-  ['slack.', () => i18nT('pages.overview.portabilityTab.held_setting_slack')],
+  // Only the code-channel approval key: other Slack keys are named by key.
+  ['slack.code_channel_defaults.approval_mode', () => i18nT('pages.overview.portabilityTab.held_setting_slack')],
 ]
 
 /**
