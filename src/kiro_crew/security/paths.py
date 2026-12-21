@@ -23,6 +23,7 @@ Layer one lives in owner modules beside this one, and this module is the import
 path of every name they define: ``paths_lists`` holds the declarations,
 ``paths_resolver`` the bounded resolver, ``paths_wsl_profiles`` the Windows profiles a
 WSL host mounts, and ``paths_targets`` the home-directory target sets built from them.
+``paths_walk_roots`` holds each decision's anchor roots, which one bulk walk resolves once.
 The public path gates, their matchers, the scan-size ceiling and layer two stay here.
 A read through this module answers with the owner's object, and a write reaches every
 owner that binds the name (:mod:`kiro_crew._facade_mirror`).
@@ -276,9 +277,9 @@ def _matches_gate_rows(
     the static lists match.
 
     The anchor roots are resolved once here too (:func:`_decision_roots`) and shared
-    by every list, fresh for this decision. A caller that checks more lists after
-    this one (:func:`sensitive_write_path_refusal`) passes its own *candidates* and
-    *roots* so the whole decision still resolves each once.
+    by every list, fresh for this decision or its walk block. A caller that checks
+    more lists after this one (:func:`sensitive_write_path_refusal`) passes its own
+    *candidates* and *roots* so the whole decision still resolves each once.
     """
     if not path_str:
         return False
@@ -387,8 +388,9 @@ def is_sensitive_resolved_path(resolved: str, *, follow_expansions: bool = True)
     Same decision and same targets, with NO ``mc-pathres`` submission on either
     half: the candidate is matched lexically, and the anchors (``$HOME``, the
     override roots, the keystone leaves) are resolved inline on the calling
-    thread (:func:`_home_dir_targets` with ``inline=True``), fresh on every call
-    and keying the same TTL cache the bounded path uses. *resolved* MUST be the
+    thread (:func:`_home_dir_targets` with ``inline=True``), fresh on every call, or
+    once per ``walk_decision_roots`` block, and keying the same TTL cache the bounded
+    path uses. *resolved* MUST be the
     output of ``os.path.realpath`` (or ``Path.resolve``) that the caller computed
     on its OWN worker thread: the only thing the bounded resolution would add for
     such an input is the same string back, since a canonical path has no link
@@ -907,7 +909,8 @@ def write_protected_home_targets() -> tuple[str, ...]:
 # ---------------------------------------------------------------------------
 # Everything above is layer one, with the declarations, the bounded resolver and the
 # target sets it reads from the owners imported at this module's foot (``paths_lists``,
-# ``paths_resolver``, ``paths_wsl_profiles``, ``paths_targets``), reading nothing in this
+# ``paths_resolver``, ``paths_wsl_profiles``, ``paths_targets``, ``paths_walk_roots``),
+# reading nothing in this
 # package but the shell reader one layer below. The gate below composes the tiers that
 # sit ABOVE this module -- the egress tier and the rules catalog -- each of which
 # load-imports layer one. That is
@@ -1004,6 +1007,8 @@ def is_sensitive_bash_command(
 #   ``paths_wsl_profiles`` -- the Windows profiles a WSL host mounts
 #   ``paths_targets`` -- the home-directory target sets and their cache, and the candidate
 #   spellings of a path the matchers compare (``_candidate_forms``)
+#   ``paths_walk_roots`` -- the anchor roots of each decision (``_decision_roots``) and
+#   the block in which one bulk walk resolves them once (``walk_decision_roots``)
 from kiro_crew import _facade_mirror  # noqa: E402
 
 from .paths_lists import (  # noqa: E402
@@ -1033,7 +1038,6 @@ from .paths_targets import (  # noqa: E402
     _app_credential_mask_rows,
     _app_readonly_dir_rows,
     _candidate_forms,
-    _decision_roots,
     _has_target_ancestor,
     _home_dir_targets,
     _machine_token_targets,
@@ -1042,6 +1046,7 @@ from .paths_targets import (  # noqa: E402
     _ResolvedRoots,
     _target_ancestors,
 )
+from .paths_walk_roots import _decision_roots  # noqa: E402
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
@@ -1049,6 +1054,7 @@ _OWNERS = (
     "kiro_crew.security.paths_resolver",
     "kiro_crew.security.paths_wsl_profiles",
     "kiro_crew.security.paths_targets",
+    "kiro_crew.security.paths_walk_roots",
 )  # the loop below imports them in this order
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
@@ -1185,6 +1191,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolved_root_key,
         _spelling_forms,
         caller_canonicalised,
+    )
+    from kiro_crew.security.paths_walk_roots import (  # noqa: F401
+        _walk_roots,
+        walk_decision_roots,
     )
     from kiro_crew.security.paths_wsl_profiles import (  # noqa: F401
         _WSL_LISTING_LOCK,

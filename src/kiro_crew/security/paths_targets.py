@@ -1203,20 +1203,6 @@ def _resolved_root_key() -> _ResolvedRoots:
     return roots
 
 
-def _decision_roots(*, inline: bool = False) -> _ResolvedRoots:
-    """Resolve the anchor roots for ONE gate decision.
-
-    A decision matches a path against several lists (the gate's own, the apps'
-    masks, the keystone artifact parents). A gate resolves the roots here once
-    and hands the answer to every :func:`_home_dir_targets` lookup, so no lookup
-    resolves them on its own. Nothing is kept past the decision, so the
-    roots are still fresh for each one. *inline* is :func:`_home_dir_targets`'s.
-    """
-    if inline:
-        return _resolve_root_anchors(str(Path.home()))
-    return _resolved_root_key()
-
-
 def _home_dir_targets(
     home_dirs: list[str], *, inline: bool = False, roots: _ResolvedRoots | None = None
 ) -> set[str]:
@@ -1231,15 +1217,15 @@ def _home_dir_targets(
     bound exists to keep the EVENT LOOP responsive, and a caller that is
     already on a worker thread gains nothing from it while its submissions
     queue ahead of the loop's own. Reserved for :func:`is_sensitive_resolved_path`,
-    whose contract is exactly such a caller. The freshness invariant is kept:
-    the roots are still resolved on every call and key the cache, so a repointed
-    root still invalidates; what changes is only WHERE the ``realpath`` runs. A
+    whose contract is exactly such a caller. Freshness is kept: the roots are resolved
+    per decision (per walk in a ``walk_decision_roots`` block) and key the cache, so a
+    repointed root invalidates; what changes is only WHERE the ``realpath`` runs. A
     wedged mount blocks the calling thread here rather than raising a stall --
     which is what the same thread's own ``os.walk`` on that mount does anyway.
 
     *roots* is :func:`_decision_roots`'s answer, from a gate that looks up several
     lists for one decision; ``None`` resolves them here. Either way they were
-    resolved for this decision, never kept across decisions.
+    resolved for this decision, or for its walk block, and are never kept past it.
 
     ponytail: the returned set is the cached instance, not a copy — both
     callers only iterate it. A future caller that MUTATES the result would

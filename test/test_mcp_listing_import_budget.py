@@ -260,14 +260,19 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``computer_use.types_cursor_motion`` (``types`` sat at the line-cap target) and re-exports
 #: them; the module count rose by those two files, which import nothing of the package, and
 #: nothing new loads.
+#: Raised by 1 for each server: the line-cap split of ``security.paths_targets`` moved the
+#: walk's anchor-root block and ``_decision_roots`` into the owner
+#: ``security.paths_walk_roots``, which the ``security.paths`` facade imports with the rest
+#: of its owners; the module count rose by that one file, which imports only
+#: ``security.paths_targets``, and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 534,
-    "mcp-cron": 389,
-    "mcp-guide": 383,
-    "mcp-mate": 387,
-    "mcp-work": 384,
-    "mcp-panel": 459,
-    "mcp-dashboard": 388,
+    "mcp-core": 535,
+    "mcp-cron": 390,
+    "mcp-guide": 384,
+    "mcp-mate": 388,
+    "mcp-work": 385,
+    "mcp-panel": 460,
+    "mcp-dashboard": 389,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
