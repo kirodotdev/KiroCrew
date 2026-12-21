@@ -217,8 +217,10 @@ class BlockedReason(str):
 
 def parser_remedy(rerun: str) -> str:
     """The fix for an unusable parser, ending in the command that fits the caller."""
-    return f"Install apparmor-utils (apparmor_parser 4.x or newer), then re-run `{rerun}`."
-
+    return (
+        "Install apparmor-utils (apparmor_parser 4.x or newer), then re-run "
+        f"`{rerun}` with the same options as before."
+    )
 
 _LAUNCHER_RERUN = "kirocrew sandbox install-profile"
 
@@ -1365,8 +1367,9 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
             return (
                 False,
                 f"the installed launcher profile attaches to {attached}, but this app is "
-                f"running from {current}, so the profile does not apply, and a new one "
-                f"cannot be installed: {blocked}. {parser_remedy(rerun)}",
+                f"running from {current}, so the profile does not apply"
+                + (f" ({problem})" if problem else "")
+                + f", and a new one cannot be installed: {blocked}. {parser_remedy(rerun)}",
             )
         return (
             False,

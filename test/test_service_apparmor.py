@@ -110,6 +110,7 @@ class TestAppArmorGate:
         stale_ok, stale = aa.launcher_status("/opt/kiro/App.AppImage")
         assert stale_ok is False
         assert "apparmor-utils" in stale
+        assert "same options as before" in stale
 
     def test_remedy_names_the_command_the_caller_ran(self, monkeypatch):
         """A service install re-runs service install; a launcher install keeps its --path."""
