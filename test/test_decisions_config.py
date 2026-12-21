@@ -45,7 +45,8 @@ class TestDefaults:
         ``model_route`` map may already name -- ids the account advertises -- and it
         sends nothing anywhere: the question it answers is only asked once the
         keystone consents, so it chooses where a consented answer lands and arms
-        nothing."""
+        nothing. ``model_route_step_up`` likewise only re-sends a consented, routed
+        turn to another model of that same map."""
         from dataclasses import fields
 
         assert {f.name for f in fields(DecisionsConfig)} == {
@@ -53,6 +54,7 @@ class TestDefaults:
             "history_budget_chars",
             "model_route",
             "model_route_derive",
+            "model_route_step_up",
             "nudge_wake",
             "provider",
         }
@@ -155,6 +157,7 @@ class TestMigrationFromThePreviewSpelling:
             "history_budget_chars",
             "model_route",
             "model_route_derive",
+            "model_route_step_up",
             "nudge_wake",
             "provider",
         }

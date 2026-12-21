@@ -323,6 +323,22 @@ class DecisionsConfig:
             "decision log marks every derived choice 'derived'.",
         ),
     )
+    model_route_step_up: bool = field(
+        default=False,
+        metadata=_meta(
+            "Retry a failed routed turn one tier up",
+            "When a turn routed by 'Auto (decision model)' fails before it has "
+            "streamed anything, because the connection dropped, the provider "
+            "returned a server error, the model is temporarily unavailable or your "
+            "account is not entitled to it, try it once on the next tier's model: "
+            "'simple', then 'medium', then 'complex'. A tier with no model, or with "
+            "the model that just failed, is skipped. It runs after the same-model "
+            "retries and before 'Fallback model', applies to that turn only, and "
+            "the next turn is routed as usual. A turn can make up to two extra "
+            "requests, each possibly on a dearer model, which is why it is off by "
+            "default.",
+        ),
+    )
     provider: DecisionProviderConfig = field(
         default_factory=DecisionProviderConfig,
         metadata=_meta("Provider", "Where decisions are sent and what they may cost."),
@@ -420,6 +436,7 @@ class DecisionsConfig:
             # A real bool only: anything else reads as the default, off, so a
             # hand-edit that fails to parse never turns routing on.
             model_route_derive=reader.read("model_route_derive", _safe_bool),
+            model_route_step_up=reader.read("model_route_step_up", _safe_bool),
             provider=provider,
             nudge_wake=NudgeWakeConfig.from_raw(section.get("nudge_wake")),
         )

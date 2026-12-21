@@ -186,6 +186,12 @@ ERROR_SWITCH_FAILED = "switch-failed"
 #: :data:`MIN_DOWNGRADE_P` or the turn's own history would not fit there.
 ERROR_WINDOW_REFUSED = "smaller-window-refused"
 
+FAILURE_UNENTITLED = "unentitled"
+FAILURE_MODEL_UNAVAILABLE = "model_unavailable"
+FAILURE_CONNECTION = "connection"
+FAILURE_HTTP_5XX = "http_5xx"
+
+
 #: The module the strip hand-off lives in, resolved by name at call time so a
 #: build without it is a no-op rather than an import error on a turn path.
 OUTCOMES_MODULE = "kiro_crew.decisions.outcomes"
@@ -665,6 +671,28 @@ def permits_smaller_window(p: float | None, *, current: int | None, target: int 
     return float(p) >= MIN_DOWNGRADE_P
 
 
+def step_up_enabled(config: Any | None = None) -> bool:
+    try:
+        from kiro_crew.decisions.gate import model_route_step_up
+
+        return model_route_step_up(config)
+    except Exception:
+        logger.debug("model.route: step-up switch unreadable; off", exc_info=True)
+        return False
+
+
+def next_tier_step(
+    tier: str, failed_model: str, mapping: Mapping[str, str], advertised: Sequence[str]
+) -> tuple[str, str] | None:
+    if tier not in TIERS:
+        return None
+    for higher in TIERS[TIERS.index(tier) + 1 :]:
+        model = resolve_model(higher, mapping, advertised)
+        if model and not (failed_model and _same_model(model, failed_model)):
+            return higher, model
+    return None
+
+
 async def routed_model(
     text: str,
     *,
@@ -831,6 +859,9 @@ def build_outcome(routed: Mapping[str, Any]) -> dict[str, Any]:
     # Present only when derivation was on and had no price to derive from.
     if routed.get("derive"):
         row["derive"] = str(routed.get("derive"))
+    if routed.get("stepped_from"):
+        row["stepped_from"] = str(routed.get("stepped_from"))
+        row["step_failure"] = str(routed.get("step_failure") or "")
     # Present only on an APPLY: an unpinned tier switches nothing, so a row saying
     # "not applied" there would name a failure where the shipped state is no pin.
     if "applied" in routed:
@@ -847,6 +878,13 @@ def record_outcome(session_key: str | None, routed: Mapping[str, Any]) -> bool:
     whose durable row was refused describes a decision no verdict could be filed
     against.
     """
+    row = write_outcome(session_key, routed)
+    if row is None:
+        return False
+    return publish_outcome(session_key, row)
+
+
+def write_outcome(session_key: str | None, routed: Mapping[str, Any]) -> dict[str, Any] | None:
     try:
         row = _log.build_row(
             point=POINT,
@@ -857,11 +895,11 @@ def record_outcome(session_key: str | None, routed: Mapping[str, Any]) -> bool:
         written = _log.append(row)
     except Exception:
         logger.debug("model.route: could not record the outcome row", exc_info=True)
-        return False
+        return None
     if not written:
         logger.debug("model.route: outcome row was not written; not publishing it")
-        return False
-    return publish_outcome(session_key, row)
+        return None
+    return row
 
 
 def publish_outcome(session_key: str | None, outcome: dict[str, Any]) -> bool:

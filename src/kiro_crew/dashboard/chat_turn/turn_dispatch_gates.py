@@ -57,7 +57,9 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import _crew_log_model
     from kiro_crew.dashboard.chat_turn.decisions_hooks import (
         _jev_route_armed,
+        _publish_route_step_receipt,
         _route_model_for_turn,
+        _take_route_step_replay,
         _turn_approval_mode,
     )
     from kiro_crew.dashboard.chat_turn.model_fallback import _probe_fallback_restore_for_slot
@@ -523,12 +525,18 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     _model_access_unserved = _sends_prompt and slot._model_access_swap_unserved
     if _sends_prompt:
         slot._model_access_swap_unserved = False
+    _step_replay, _step_receipt = (
+        await _take_route_step_replay(slot)
+        if _sends_prompt and _synthetic_recovery_turn
+        else (False, None)
+    )
     if (
         _sends_prompt
         and slot._active_fallback_model
         and slot._fallback_candidate_idx == 0
         and message not in _SYNTHETIC_RECOVERY_MSGS
         and not _model_access_unserved
+        and not _step_replay
     ):
         await _probe_fallback_restore_for_slot(slot, client)
 
@@ -566,6 +574,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # requeue of the USER'S OWN words is a recovery turn that fixed-text
     # membership cannot recognize, and re-routing it would re-answer a turn
     # already in progress on a model the owner is billed for twice.
+    if not _synthetic_recovery_turn:
+        slot._route_answer = None
+    if _step_receipt is not None:
+        _publish_route_step_receipt(session_key, _step_receipt)
     if (
         _jev_route_armed(slot)
         and turn._crew_log_actor == "user"
