@@ -688,7 +688,8 @@ more one-worker writers, built on first use: the notification log's
 `eventlog_hooks.submit`. Neither owner shuts its pool down; the exit hook below joins
 their queued writes. The path resolver's `SubprocessPoolExecutor`
 (`executors.path_resolve_executor()`) builds its two thread pools in its constructor:
-its `submit` runs on the `-inline` pool (the app-rows listing submits there from the
+its `submit` runs on the `-inline` pool, which has two workers more than the pool has
+children, one per app-row listing kind (the app-rows listing submits there from the
 loop on a cache miss), and where `select` cannot watch a pipe (Windows) a request with
 a deadline is read on the `-read` pool while the caller, the loop for the path gate,
 waits on it. Its `shutdown()` shuts both down. The loop also submits to an in-process app's own

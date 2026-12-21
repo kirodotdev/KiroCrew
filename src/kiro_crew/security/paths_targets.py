@@ -10,8 +10,9 @@ declared paths become concrete targets goes here.
 
 ``kiro_crew.security.paths`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads the declarations
-in ``paths_lists``, the resolver in ``paths_resolver`` and the WSL Windows profiles in
-``paths_wsl_profiles``, all below it.
+in ``paths_lists``, the resolver in ``paths_resolver``, the WSL Windows profiles in
+``paths_wsl_profiles`` and each app-row listing's state in ``paths_app_rows``, all below
+it.
 """
 
 from __future__ import annotations
@@ -23,16 +24,16 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Generic, NamedTuple, TypeVar
+from typing import NamedTuple
 
 from kiro_crew import identity_stores
 from kiro_crew.agent_sdk import host_auth, native_allow_stores
 
+from .paths_app_rows import _AppRowsListing, _Listed
 from .paths_lists import (
     _CREW_HOME_PREFIXES,
     _KAS_KEYS_DIR,
@@ -1330,43 +1331,14 @@ _APP_ROWS_TTL_SECS = 1.0
 #: A listing's deadline: the anchor rebuild's budget, under its own name so a test can
 #: hold the listing without cutting the rebuild short too.
 _APP_ROWS_BUDGET_SECS = _PATH_RESOLVE_REBUILD_TIMEOUT_SECS
-#: The clock a listing's expiry is read from, patched by tests.
+#: How long a listing stays the one in flight. The next pooled check after that with no
+#: fresh listing to reuse abandons it (its thread stays held until it returns) and lists
+#: afresh, unless the listing abandoned before it still runs: so abandoning holds at most
+#: one more thread of each kind, which the pool has a spare worker for, and while no
+#: earlier abandoned listing still runs, a stuck listing refuses checks this long.
+_APP_ROWS_ABANDON_SECS = 4 * _APP_ROWS_BUDGET_SECS
+#: The clock a listing's expiry and age are read from, patched by tests.
 _app_rows_clock = time.monotonic
-#: What one kind of listing holds.
-_Listed = TypeVar("_Listed")
-
-
-class _AppRowsListing(Generic[_Listed]):
-    """One kind of app-declared tool-gate rows: how it is listed, and its last listing.
-
-    *lister* scans ``apps/`` and stats each manifest and record, so it runs on the
-    ``mc-pathres`` threads within :data:`_APP_ROWS_BUDGET_SECS` (or on the calling
-    thread, for a caller that is already on its own worker thread). *reuse_off_loop*
-    says whether a thread with no event loop reuses a fresh listing too, or takes its
-    own every time.
-    """
-
-    def __init__(self, name: str, lister: Callable[[], _Listed], *, reuse_off_loop: bool):
-        self.name = name
-        self.lister = lister
-        self.reuse_off_loop = reuse_off_loop
-        self.lock = threading.Lock()
-        #: ``(expiry, KIROCREW_HOME, declarations generation, rows)`` of the last listing.
-        self.cache: tuple[float, str, int, _Listed] | None = None
-        #: ``(KIROCREW_HOME, generation it started at, future, missed a deadline)`` of the
-        #: listing in flight.
-        self.pending: tuple[str, int, Future[_Listed], bool] | None = None
-
-    def last_listed(self) -> _Listed | None:
-        """The last listing, without listing (for a log label only)."""
-        cached = self.cache
-        return None if cached is None else cached[3]
-
-    def reset(self) -> None:
-        """Forget the last listing and any listing in flight (tests)."""
-        with self.lock:
-            self.cache = None
-            self.pending = None
 
 
 def _declarations_generation() -> int:
@@ -1396,9 +1368,14 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
     The listing reads the filesystem, so a caller takes it on the ``mc-pathres``
     threads and waits at most :data:`_APP_ROWS_BUDGET_SECS`. A listing that misses it
     raises :class:`PathResolutionStalled`, which every gate turns into a refusal, and
-    stays the one listing in flight for its data home and declarations generation:
-    later callers refuse at once rather than wait again or start another, so a wedged
-    listing holds one thread and costs one deadline, not one per call. *inline* lists
+    stays the one listing in flight for its data home and declarations generation: a
+    later pooled caller with no fresh listing to reuse refuses at once rather than wait
+    again or start another. A listing in
+    flight for :data:`_APP_ROWS_ABANDON_SECS` is abandoned with one warning, and the
+    next such caller lists afresh within its own deadline, unless the listing abandoned
+    before it still runs: so abandoning a wedged listing holds at most one more thread
+    of its kind, which the pool has a spare worker for, and costs at most one more
+    deadline, not one per call. *inline* lists
     on the calling thread instead, for :func:`is_sensitive_resolved_path`'s
     worker-thread caller, which must make no pool submission. A listing is reused for
     at most :data:`_APP_ROWS_TTL_SECS`, on the event loop always and elsewhere when
@@ -1413,6 +1390,7 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
     deadline = time.monotonic() + _APP_ROWS_BUDGET_SECS
     for _attempt in range(2):
         generation = _declarations_generation()
+        abandoned_after: float | None = None
         with listing.lock:
             cached = listing.cache if (listing.reuse_off_loop or _on_event_loop()) else None
             if (
@@ -1426,6 +1404,15 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
                 pending = None
             else:
                 pending = listing.pending
+                now = _app_rows_clock()
+                if (
+                    pending is not None
+                    and not pending[2].done()
+                    and now - pending[4] >= _APP_ROWS_ABANDON_SECS
+                    and (listing.abandoned is None or listing.abandoned.done())
+                ):
+                    listing.abandoned = pending[2]
+                    abandoned_after, pending = now - pending[4], None
                 if (
                     pending is None
                     or pending[0] != home
@@ -1435,8 +1422,14 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
                     future = path_resolve_executor().submit(
                         functools.partial(_list_for_home, listing.lister, home)
                     )
-                    pending = (home, generation, future, False)
+                    pending = (home, generation, future, False, now)
                     listing.pending = pending
+        if abandoned_after is not None:
+            logger.warning(
+                "the %s listing has not returned in %.0fs; abandoned it and listing again",
+                listing.name,
+                abandoned_after,
+            )
         if pending is None:
             rows = listing.lister()
         else:
@@ -1446,7 +1439,7 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
             except FuturesTimeoutError:
                 with listing.lock:
                     if listing.pending is pending:
-                        listing.pending = (*pending[:3], True)
+                        listing.pending = (*pending[:3], True, pending[4])
                 listed = home or str(Path.home())
                 raise PathResolutionStalled(
                     listed,

@@ -1767,7 +1767,8 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   the facade, and log under the `kiro_crew.security.paths` logger. New work goes to the
   owner of its responsibility: `paths_lists.py` holds the sensitive and write-protected
   declarations, `paths_resolver.py` the bounded resolver and its stall accounting,
-  `paths_wsl_profiles.py` the Windows profiles a WSL host mounts, and
+  `paths_wsl_profiles.py` the Windows profiles a WSL host mounts,
+  `paths_app_rows.py` the state of one listing of the rows installed apps declare, and
   `paths_targets.py` the home-directory target sets built from them, their cache, and
   `_candidate_forms`, the candidate spellings of a path the matchers compare.
   The command-line gate
@@ -3601,7 +3602,16 @@ list before it takes the listing, and pays one more anchor lookup only while an
 installed app declares a mask. `paths_targets._app_credential_mask_rows` takes the listing on the
 `mc-pathres` threads within the anchor rebuild's budget (on the calling thread for the
 inline caller), refuses as a stall when it misses it unless a static row matched, and
-reuses it on every thread for at most a second; a
+reuses it on every thread for at most a second; a listing that misses its budget stays
+the one in flight, and a later pooled check that finds no listing from the last second
+to reuse refuses at once, until that listing returns; once it has run 32 seconds, the
+next such check logs a warning naming it, abandons it (its thread stays held
+until it returns) and lists afresh within its own budget, unless the listing abandoned
+before it still runs, so abandoning holds at most one more thread of each kind, for one
+data home and declarations generation, and the pool that runs the listings
+(`executors.path_resolve_executor`) has one more worker for each kind, so within one data
+home and declarations generation a wedged kind never leaves it fewer free workers than
+before; a
 recorded install, update or uninstall retires it at once
 (`credential_masks.declarations_generation`, bumped by `remember_declaration`): a check
 never joins a listing begun at an earlier generation, a listing a recorded change
@@ -3643,7 +3653,7 @@ read by the same engine. Each declared spelling joins the write-protected rows o
 read-only, with its parents guarded against rename, in every sandbox mode. On the event
 loop the gate reads the rows from a listing taken on the `mc-pathres` threads within the
 anchor rebuild's budget and reused for a second; a listing that misses it refuses, and
-later checks refuse at once while it still runs.
+later checks refuse at once while it still runs, until it is abandoned (as above).
 `sandbox_aliases._establish_app_readonly_dirs` refuses a spawn when a link sits at a
 declared spelling or below the data home on the way to it, and on Linux creates an absent
 one inside an existing app `data/`, so its seal is not vacuous. Only the app's own backend spawn gets it back
