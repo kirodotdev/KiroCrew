@@ -100,13 +100,15 @@ The preview (`preview_theme_install`, read by
 3. reads one file, `theme.json`, through the existing pinned, no-link,
    size-capped reader, and checks its format version, level, name and emoji;
 4. labels the card **Install** or **Update** from whether the destination slot
-   exists, following no link. The destination comes from the install's own
-   rule, so a pack that continues the legacy `custom` slot shows as an Update
-   of `custom`.
+   holds a pack, and records which install it holds (the directory's device,
+   inode and mtime, from one `lstat` that follows no link). The destination
+   comes from the install's own rule, so a pack that continues the legacy
+   `custom` slot shows as an Update of `custom`.
 
 It does not walk, copy or stage the folder. A refused proposal returns one
 fixed message, `invalid_theme`, with no validator reason and no text from the
-folder.
+folder. A slug an editor theme (`themes/<slug>.json`) already holds is refused
+as `theme_name_taken`, because the press could never apply it.
 
 ### 4.3 What the card shows
 
@@ -127,12 +129,14 @@ optional `expect`:
 - The install compares its staged, validated copy with the preview's slug,
   level, name and emoji.
 - Holding the destination's slug lock right before the swap, it checks that
-  the destination is the previewed slot in the previewed state: empty for
-  Install, occupied for Update.
+  the destination is the previewed slot and still holds the install the card
+  recorded: none for Install, the same directory for Update. Every install
+  swaps a fresh stage into place, so a reinstall changes that record.
 - Any mismatch removes the stage and answers `409 changed_since_preview`.
 
-So the agent cannot swap `theme.json` after the preview, and a card shown as a
-new install never replaces a pack that appeared after it.
+So the agent cannot swap `theme.json` after the preview, a card shown as a new
+install never replaces a pack that appeared after it, and an Update card never
+replaces a newer install made in Settings after the preview.
 
 ### 4.5 What the agent sees
 
@@ -167,8 +171,8 @@ A maintainer's answer to these four questions:
    `parked`.
 2. May the card offer a Level 2 pack, marked `code_exec` and **May run
    script**, or must Level 2 stay Settings-only?
-3. Is binding the press to slug, level, name, emoji and destination state
-   enough? Any other file the declared level allows can change between the
+3. Is binding the press to slug, level, name, emoji and the install in the
+   destination slot enough? Any other file the declared level allows can change between the
    preview and the press and still install, as it would from Settings. The
    stricter choice binds the press to a digest of the whole staged pack.
 4. Local folder only for now, with GitHub and ZIP (option B) a separate
@@ -182,7 +186,7 @@ A maintainer's answer to these four questions:
 | Accepted with changes (for example no Level 2 on the card, or a digest bind) | It changes to match before it is driven to merge. This document records the changed answer. |
 | Declined | #46235 closes, and #46229 stays parked or closes. The skill keeps the Settings step. This document records the answer and the reason. |
 
-#46235 sits unchanged until then.
+Until then, #46235 keeps its checks green and answers its reviews.
 
 ## 8. Migration plan
 
@@ -190,8 +194,8 @@ A maintainer's answer to these four questions:
   `propose_change` of `theme.install` stores a card without installing
   anything; the agent's own `POST /api/themes/install` is refused `403`; the
   owner's press installs exactly what Settings installs from that folder; a
-  press after the slug, level, name, emoji or destination state changed answers
-  `409` and installs nothing; a policy that bans theme installs refuses the
+  press after the slug, level, name, emoji or the install in the destination slot
+  changed answers `409` and installs nothing; a policy that bans theme installs refuses the
   card before any source is read.
 - **Phase 2, GitHub and ZIP sources:** blocked on §6 question 4. Its own RFC
   revision and its own PR.
