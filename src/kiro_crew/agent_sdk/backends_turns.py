@@ -1033,10 +1033,11 @@ ACP_BACKENDS_STRUCTURED_REFUSAL = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR``'s).
 # opencode, goose and deepseek are not members: none of them was read writing a
 # provider failure as message text.
-# pi is not a member: pi-acp writes nothing of a failed model call and ends it
-# ``end_turn``; Crew's gate extension reports the failure as a nonce-bound notify
-# envelope instead, which ``AcpClient``'s read loop fails the turn on
-# (``acp.pi_steer_turn.model_error``).
+# pi is not a member: pi-acp 0.0.35 writes nothing of a failed model call and ends
+# it ``end_turn``, and 0.0.36 fails the prompt with pi's text alone (an internal
+# error, or authentication required); Crew's gate extension reports the failure as a
+# nonce-bound notify envelope, which ``AcpClient``'s read loop fails the turn on
+# unless pi-acp answered authentication required (``acp.pi_steer_turn``).
 ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 
 # Backends that send a turn's provider failure as an ``agent_message_chunk`` and
