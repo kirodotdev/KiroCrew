@@ -8,6 +8,7 @@ recorder patched where a test reads what was recorded.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
@@ -28,6 +29,7 @@ from kiro_crew.metrics.behavioral_metrics import BEHAVIORAL_METRICS, behavioral_
 from kiro_crew.metrics.product_metrics import PRODUCT_METRICS
 from kiro_crew.metrics.temporality import delta_preference
 from kiro_crew.platform.interfaces import OtlpDestination
+from kiro_crew.testing.clock import ManualClock
 
 BLOCK = {
     "lists": {"size": ["0", "1", "2_10", "gt10"]},
@@ -119,6 +121,11 @@ def test_a_key_kiro_crew_sets_cannot_be_declared(key):
         {"events": {"e": {"attributes": {f"k{i}": "bool" for i in range(mt.MAX_ATTRIBUTES + 1)}}}},
         {"events": {"e": {"attributes": {"k": [f"v{i}" for i in range(mt.MAX_VALUES + 1)]}}}},
         {"events": {"e": {}}, "extra": 1},
+        # A falsy value of the wrong type is checked, not read as absent.
+        {"lists": [], "events": {"e": {}}},
+        {"lists": False, "events": {"e": {}}},
+        {"events": {"e": {"attributes": []}}},
+        {"events": {"e": {"attributes": 0}}},
     ],
 )
 def test_a_block_that_breaks_a_rule_is_refused_whole(block):
@@ -245,18 +252,28 @@ def test_the_two_names_are_reviewed_behavioral_product_metrics():
 # -- the outbox drain ---------------------------------------------------------------
 
 
-def _line(
-    event: str, attrs: dict | None = None, *, amount: float | None = None, rid: str = ""
-) -> str:
-    row: dict = {"v": 1, "id": rid or os.urandom(16).hex(), "event": event, "attrs": attrs or {}}
+#: Row ids: distinct and the same on every run, so a count never rests on a random draw.
+_IDS = itertools.count(1)
+
+
+def _line(event: str, attrs: dict | None = None, *, amount: object = None, rid: str = "") -> str:
+    row: dict = {"v": 1, "id": rid or f"{next(_IDS):032x}", "event": event, "attrs": attrs or {}}
     if amount is not None:
         row["amount"] = amount
     return json.dumps(row) + "\n"
 
 
-def _outbox(data_dir: Path, *lines: str) -> Path:
+def _tdir(data_dir: Path, *, consent: bool = True) -> Path:
+    """The telemetry folder, made, with the consent file a recording pass leaves."""
     tdir = data_dir / ae.TELEMETRY_DIR
     tdir.mkdir(parents=True, exist_ok=True)
+    if consent:
+        (tdir / ae.CONSENT).write_text(json.dumps({"v": 1, "recording": True}))
+    return tdir
+
+
+def _outbox(data_dir: Path, *lines: str, consent: bool = True) -> Path:
+    tdir = _tdir(data_dir, consent=consent)
     path = tdir / ae.OUTBOX
     with open(path, "a", encoding="utf-8") as fh:
         fh.writelines(lines)
@@ -347,8 +364,7 @@ def test_with_recording_off_the_outbox_is_deleted_unread(tmp_path, spec):
 def test_a_linked_outbox_is_not_followed(tmp_path, spec, rec):
     target = tmp_path / "elsewhere.jsonl"
     target.write_text(_line("el.run_started"))
-    tdir = tmp_path / "data" / ae.TELEMETRY_DIR
-    tdir.mkdir(parents=True)
+    tdir = _tdir(tmp_path / "data")
     (tdir / ae.OUTBOX).symlink_to(target)
     ae.drain_app("experiment-loop", tmp_path / "data", spec)
     ae.drain_app("experiment-loop", tmp_path / "data", spec, now=_later())
@@ -358,8 +374,7 @@ def test_a_linked_outbox_is_not_followed(tmp_path, spec, rec):
 
 @pytest.mark.usefixtures("public")
 def test_one_pass_reads_a_bounded_number_of_claims(tmp_path, spec, rec):
-    tdir = tmp_path / ae.TELEMETRY_DIR
-    tdir.mkdir()
+    tdir = _tdir(tmp_path)
     for i in range(ae.MAX_CLAIMS_PER_PASS + 3):
         (tdir / f"{ae.CLAIM_PREFIX}{i:04d}.jsonl").write_text(_line("el.run_started"))
     assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == ae.MAX_CLAIMS_PER_PASS
@@ -375,7 +390,7 @@ def test_the_drain_makes_the_folder_so_the_consent_reaches_the_app(tmp_path, spe
 @pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX links")
 def test_a_data_folder_linked_outside_the_app_is_left_alone(tmp_path, spec, rec):
     outside = tmp_path / "outside"
-    _outbox(outside, _line("el.run_started"))
+    _outbox(outside, _line("el.run_started"), consent=False)
     root = tmp_path / "app"
     root.mkdir()
     (root / "data").symlink_to(outside)
@@ -387,8 +402,7 @@ def test_a_data_folder_linked_outside_the_app_is_left_alone(tmp_path, spec, rec)
 @pytest.mark.usefixtures("public")
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
 def test_a_fifo_in_place_of_a_claim_does_not_hold_the_drain(tmp_path, spec, rec):
-    tdir = tmp_path / ae.TELEMETRY_DIR
-    tdir.mkdir()
+    tdir = _tdir(tmp_path)
     os.mkfifo(tdir / f"{ae.CLAIM_PREFIX}0000.jsonl")
     (tdir / f"{ae.CLAIM_PREFIX}0001.jsonl").write_text(_line("el.run_started"))
     assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
@@ -399,8 +413,7 @@ def test_a_fifo_in_place_of_a_claim_does_not_hold_the_drain(tmp_path, spec, rec)
 def test_a_claim_that_cannot_be_read_is_dropped_and_the_rest_are_counted(
     tmp_path, spec, rec, monkeypatch
 ):
-    tdir = tmp_path / ae.TELEMETRY_DIR
-    tdir.mkdir()
+    tdir = _tdir(tmp_path)
     (tdir / f"{ae.CLAIM_PREFIX}0000.jsonl").write_text(_line("el.run_started"))
     (tdir / f"{ae.CLAIM_PREFIX}0001.jsonl").write_text(_line("el.run_started"))
     real = ae._parse_lines
@@ -459,8 +472,7 @@ def test_a_torn_ledger_is_replaced_and_the_drain_goes_on(tmp_path, spec, rec):
 
 @pytest.mark.usefixtures("public")
 def test_a_claim_name_the_app_chose_cannot_stop_the_pass(tmp_path, spec, rec):
-    tdir = tmp_path / ae.TELEMETRY_DIR
-    tdir.mkdir()
+    tdir = _tdir(tmp_path)
     (tdir / f"{ae.CLAIM_PREFIX}{'9' * 30}-1.jsonl").write_text(_line("el.run_started"))
     os.utime(tdir / f"{ae.CLAIM_PREFIX}{'9' * 30}-1.jsonl", (1000, 1000))
     assert ae.drain_app("experiment-loop", tmp_path, spec, now=2000.0) == 1
@@ -496,8 +508,7 @@ def test_one_pass_records_a_bounded_number_of_shapes(tmp_path, spec, rec, monkey
 
 @pytest.mark.usefixtures("public")
 def test_a_folder_in_a_claims_name_is_not_counted_against_the_budget(tmp_path, spec, rec):
-    tdir = tmp_path / ae.TELEMETRY_DIR
-    tdir.mkdir()
+    tdir = _tdir(tmp_path)
     for i in range(ae.MAX_CLAIMS_PER_PASS):
         (tdir / f"{ae.CLAIM_PREFIX}0{i}.jsonl").mkdir()
     (tdir / f"{ae.CLAIM_PREFIX}9.jsonl").write_text(_line("el.run_started"))
@@ -548,15 +559,20 @@ def test_drain_once_reads_only_enabled_apps_with_a_valid_block(tmp_path, rec, mo
         {"name": "plain-app", "enabled": True, "manifest": {}},
     ]
     for app in apps:
-        _outbox(tmp_path / app["name"] / "data", _line("el.run_started"))
+        _outbox(
+            tmp_path / app["name"] / "data",
+            _line("el.run_started"),
+            consent=app["name"] != "plain-app",
+        )
     monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda **_: apps)
     monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda name: tmp_path / name)
     monkeypatch.setattr(fu, "_public_app_ids", {a["name"]: "1.0.0" for a in apps})
     refreshed = []
     monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: refreshed.append(1) or {})
+    clock = ManualClock(start=time.time())
+    clock.install(monkeypatch, ae)
     ae.drain_once()
-    real_time = time.time
-    monkeypatch.setattr(ae.time, "time", lambda: real_time() + ae.SETTLE_SECS + 1)
+    clock.advance(ae.SETTLE_SECS + 1)
     assert ae.drain_once() == 1
     assert {c["attrs"]["app"] for c in rec.counters} == {"experiment-loop"}
     assert refreshed, "the app labels are read before the drain counts"
@@ -564,6 +580,143 @@ def test_drain_once_reads_only_enabled_apps_with_a_valid_block(tmp_path, rec, mo
     assert (off / ae.OUTBOX).exists()
     assert json.loads((off / ae.CONSENT).read_text())["recording"] is False
     assert not (tmp_path / "plain-app" / "data" / ae.TELEMETRY_DIR / ae.CONSENT).exists()
+
+
+@pytest.mark.usefixtures("public")
+@pytest.mark.parametrize("deep", [False, True], ids=["huge-int-amount", "nested-past-the-decoder"])
+def test_one_odd_row_costs_only_itself(tmp_path, spec, rec, monkeypatch, deep):
+    odd = '{"v": 1, "id": "%s", "event": "el.run_credits", "amount": %s}' % ("cd" * 16, "9" * 400)
+    if deep:
+        # Whether a 4 KiB line can reach the decoder's depth limit depends on the build, so
+        # the module's own json binding raises the RecursionError a deep one would.
+        real = json.loads
+
+        def loads(text, *args, **kwargs):
+            if b"[[[[" in text:
+                raise RecursionError("maximum recursion depth exceeded")
+            return real(text, *args, **kwargs)
+
+        monkeypatch.setattr(ae, "json", type("J", (), {"loads": loads, "dumps": json.dumps}))
+        odd = '{"v": 1, "id": "%s", "event": "el.run_started", "attrs": %s}' % (
+            "ce" * 16,
+            "[" * 1000 + "]" * 1000,
+        )
+    _outbox(tmp_path, _line("el.run_started"), odd + "\n", _line("el.run_credits", amount=2.0))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 2
+    assert [c["name"] for c in rec.counters] == [ae.APP_EVENT, ae.APP_AMOUNT]
+
+
+@pytest.mark.usefixtures("public")
+def test_rejected_lines_use_up_the_pass_line_allowance(tmp_path, spec, rec, monkeypatch):
+    monkeypatch.setattr(ae, "MAX_LINES_PER_PASS", 3)
+    tdir = _tdir(tmp_path)
+    (tdir / f"{ae.CLAIM_PREFIX}0001.jsonl").write_text("junk\n" * 3)
+    (tdir / f"{ae.CLAIM_PREFIX}0002.jsonl").write_text(_line("el.run_started"))
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+
+
+@pytest.mark.usefixtures("public")
+def test_lines_written_while_recording_was_off_are_never_counted(tmp_path, spec, rec):
+    tdir = tmp_path / ae.TELEMETRY_DIR
+    off = _Rec(enabled=False)
+    _outbox(tmp_path, _line("el.run_started"))
+    ae.drain_app("experiment-loop", tmp_path, spec)  # claimed while on, not settled yet
+    _outbox(tmp_path, _line("el.run_started"), consent=False)  # a writer that read "true" late
+    with patch("kiro_crew.metrics.provider.get_recorder", return_value=off):
+        ae.drain_app("experiment-loop", tmp_path, spec)
+    # Off: the outbox and the unsettled claim are gone at once, not on a later pass.
+    assert not (tdir / ae.OUTBOX).exists()
+    assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
+    _outbox(tmp_path, _line("el.run_started"), consent=False)  # still told false
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert not (tdir / ae.OUTBOX).exists()
+    assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 1, "recording": True}
+    ae.drain_app("experiment-loop", tmp_path, spec, now=_later())
+    assert rec.counters == []
+    _outbox(tmp_path, _line("el.run_started"), consent=False)  # written after "true"
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+
+
+@pytest.mark.usefixtures("public")
+def test_an_off_pass_whose_consent_write_failed_still_blocks_a_late_count(
+    tmp_path, spec, rec, monkeypatch
+):
+    off = _Rec(enabled=False)
+    _outbox(tmp_path, _line("el.run_started"))
+    real = ae._write_json
+
+    def refuse(path, obj):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(ae, "_write_json", refuse)
+    with patch("kiro_crew.metrics.provider.get_recorder", return_value=off):
+        ae.drain_app("experiment-loop", tmp_path, spec)
+    monkeypatch.setattr(ae, "_write_json", real)
+    _outbox(tmp_path, _line("el.run_started"))  # the stale file still says true
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert rec.counters == []
+
+
+def test_a_label_the_recorder_would_redact_records_nothing(spec, rec, monkeypatch):
+    noisy = "acme.Zq8Xv3Lp0Rt7Wy2Nb5Kc9Hd4Mf6Gj1"
+    monkeypatch.setattr(fu, "_public_app_ids", {"store-app": "1.0.0"})
+    monkeypatch.setattr(fu, "app_public_id", lambda app, ids=None: noisy)
+    assert ae.redact(noisy) != noisy
+    assert not ae.record_app_event("store-app", spec, "el.run_started", {"kind": "search"})
+    assert not ae.record_app_amount("store-app", spec, "el.run_credits", 1, {})
+    assert rec.counters == []
+
+
+def test_the_spec_cache_keeps_only_fixed_size_keys(monkeypatch):
+    monkeypatch.setattr(ae, "_SPECS", {})
+    huge = {"events": {f"e{i}": {} for i in range(5000)}}
+    assert ae._spec_of(huge) is None
+    assert ae._spec_of(BLOCK) is not None
+    assert {len(k) for k in ae._SPECS} == {64}
+
+
+@pytest.mark.usefixtures("public")
+def test_a_junction_at_the_telemetry_folder_is_left_alone(tmp_path, spec, rec, monkeypatch):
+    from kiro_crew import platform_compat
+
+    _outbox(tmp_path, _line("el.run_started"))
+    tdir = tmp_path / ae.TELEMETRY_DIR
+    real = platform_compat.is_link_or_junction
+    monkeypatch.setattr(
+        platform_compat,
+        "is_link_or_junction",
+        lambda p: Path(p) == tdir or real(p),
+    )
+    before = (tdir / ae.CONSENT).read_text()
+    assert ae.drain_app("experiment-loop", tmp_path, spec, app_root=tmp_path) == 0
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later(), app_root=tmp_path) == 0
+    assert (tdir / ae.OUTBOX).exists()
+    assert (tdir / ae.CONSENT).read_text() == before
+    ae.stop_app(tmp_path, tmp_path)
+    assert (tdir / ae.CONSENT).read_text() == before
+
+
+@pytest.mark.usefixtures("public")
+def test_a_pass_holds_both_folders_open(tmp_path, spec, rec, monkeypatch):
+    from kiro_crew import platform_compat
+
+    pinned = []
+    real = platform_compat.pin_directory
+    monkeypatch.setattr(
+        platform_compat, "pin_directory", lambda p, **kw: pinned.append(Path(p)) or real(p, **kw)
+    )
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    assert pinned == [tmp_path, tmp_path / ae.TELEMETRY_DIR]
+
+
+def test_the_drain_starts_past_readiness_not_on_the_boot_path():
+    root = Path(ae.__file__).resolve().parents[1] / "slack" / "gateway_runtime"
+    assert "app_events" not in (root / "process_entry.py").read_text(encoding="utf-8")
+    assert "app_events.start()" in (root / "service_boot.py").read_text(encoding="utf-8")
 
 
 # -- destinations ---------------------------------------------------------------

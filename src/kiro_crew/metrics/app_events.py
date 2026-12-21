@@ -34,10 +34,13 @@ personal ids drops these two metrics' points for it (``destination_filter``), si
 its event names would otherwise describe an app nobody can name.
 
 **Recording off means nothing is counted.** While the recorder is off the drain
-deletes what it claims, unread, and each pass writes ``telemetry/consent.json``
-(``{"v": 1, "recording": false}``) into the app's data folder, so an app can stop
-writing at all. An app should write only while that file says ``true``; it is
-advisory, and the drain is what decides.
+deletes the outbox and every claim at once, unread and settled or not, and each
+pass writes ``telemetry/consent.json`` (``{"v": 1, "recording": false}``) into the
+app's data folder, so an app can stop writing at all. The first pass after
+recording comes back on deletes what is waiting too, unread, before it says
+``true``: those lines were written while the app was told ``false``. An app should
+write only while that file says ``true``; it is advisory, and the drain is what
+decides.
 
 **Once only.** A pass renames the outbox to a claim file first, so lines a writer
 appends after the rename go to a new outbox. A claim is read only once it has not
@@ -53,6 +56,8 @@ Every function here swallows its own failures after a debug log.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -61,10 +66,11 @@ import re
 import stat
 import time
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from kiro_crew.apps.telemetry_block import UNITS
 from kiro_crew.metrics import feature_usage
+from kiro_crew.metrics.schema import redact
 
 logger = logging.getLogger(__name__)
 
@@ -113,8 +119,13 @@ _STAMP_RE = re.compile(r"[0-9]{1,19}")
 
 #: Strong reference to the running task (the loop holds tasks weakly).
 _TASK: "asyncio.Task[None] | None" = None  # process-cache-ok: only keeps the task alive, never read
-#: Parsed specs by the block's JSON text, so an unchanged manifest is parsed once.
-_SPECS: dict[str, Any] = {}  # process-cache-ok: keyed by the block text, a hit is the same parse
+#: Telemetry folders whose last pass found recording off, so the next pass that finds it
+#: on deletes what waits even if the consent file still says ``true`` (its write failed).
+_OFF: set[str] = set()  # process-cache-ok: one entry per app folder, dropped when recording is on
+#: Parsed specs by the SHA-256 of the block's JSON text, so an unchanged manifest is
+#: parsed once. The key is a fixed 64 characters and a value is a bounded spec or
+#: ``None``, so a refused block of any size is not kept.
+_SPECS: dict[str, Any] = {}  # process-cache-ok: keyed by the block's hash, a hit is the same parse
 
 
 def _spec_of(block: Any) -> Any:
@@ -122,14 +133,27 @@ def _spec_of(block: Any) -> Any:
     from kiro_crew.apps import telemetry_block
 
     try:
-        key = json.dumps(block, sort_keys=True)
-    except (TypeError, ValueError):
+        key = hashlib.sha256(json.dumps(block, sort_keys=True).encode()).hexdigest()
+    except (TypeError, ValueError, RecursionError):
         return None
     if key not in _SPECS:
         if len(_SPECS) > 256:
             _SPECS.clear()
         _SPECS[key] = telemetry_block.parse(block)[0]
     return _SPECS[key]
+
+
+def _label(app: object) -> str | None:
+    """*app*'s exported ``Entity``, or ``None`` when no point may carry it.
+
+    ``None`` for a private app, and for a label the recorder's redaction would
+    change: a redacted label has no namespace, so a destination could not tell
+    whether it may see the app, and the event's names would reach it anyway.
+    """
+    label = feature_usage.app_public_id(app)
+    if label in (feature_usage.APP_PRIVATE, OTHER) or redact(label) != label:
+        return None
+    return label
 
 
 def _folded(declared: Mapping[str, frozenset[str]], attrs: object) -> dict[str, str]:
@@ -150,8 +174,8 @@ def record_app_event(app: object, spec: Any, event: object, attrs: object = None
         declared = spec.events.get(event) if spec is not None and isinstance(event, str) else None
         if declared is None or declared.unit:
             return False
-        label = feature_usage.app_public_id(app)
-        if label in (feature_usage.APP_PRIVATE, OTHER):
+        label = _label(app)
+        if label is None:
             return False
         from kiro_crew.metrics.provider import get_recorder
 
@@ -187,8 +211,8 @@ def record_app_amount(
             return False
         if not 0 < amount <= MAX_AMOUNT or not math.isfinite(amount):
             return False
-        label = feature_usage.app_public_id(app)
-        if label in (feature_usage.APP_PRIVATE, OTHER):
+        label = _label(app)
+        if label is None:
             return False
         from kiro_crew.metrics.provider import get_recorder
 
@@ -243,16 +267,21 @@ def _read_no_follow(path: Path, limit: int) -> bytes:
         os.close(fd)
 
 
-def _parse_lines(raw: bytes, limit: int | None = None) -> list[dict[str, Any]]:
-    """The valid rows among the first *limit* lines (all when ``None``): a line that is not
-    a row still uses up the limit, so garbage cannot make a pass parse without bound."""
+def _parse_lines(raw: bytes, limit: int | None = None) -> tuple[list[dict[str, Any]], int]:
+    """The valid rows among the first *limit* lines (all when ``None``), and how many lines
+    were looked at: a line that is not a row still uses up the limit, so garbage cannot
+    make a pass parse without bound. Only the first *limit* lines are split off."""
+    parts = raw.split(b"\n") if limit is None else raw.split(b"\n", max(limit, 0))
+    if parts and not parts[-1]:
+        parts.pop()  # the end of the last line, not a line
+    lines = parts if limit is None else parts[: max(limit, 0)]
     out: list[dict[str, Any]] = []
-    for line in raw.splitlines()[:limit]:
+    for line in lines:
         if not line.strip() or len(line) > MAX_LINE_BYTES:
             continue
         try:
             row = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: nested past the decoder's depth
             continue
         if not isinstance(row, dict) or row.get("v") != 1:
             continue
@@ -260,7 +289,7 @@ def _parse_lines(raw: bytes, limit: int | None = None) -> list[dict[str, Any]]:
         if not isinstance(rid, str) or not _ID_RE.fullmatch(rid):
             continue
         out.append(row)
-    return out
+    return out, len(lines)
 
 
 def _load_ledger(tdir: Path) -> list[str]:
@@ -290,6 +319,14 @@ def _write_consent(tdir: Path, recording: bool) -> None:
     """Write the consent file on every pass, changed or not: its age tells an app whether a
     drain still runs, so an app can stop writing once it is older than a few passes."""
     _write_json(tdir / CONSENT, {"v": 1, "recording": bool(recording)})
+
+
+def _write_consent_quietly(tdir: Path, recording: bool) -> None:
+    try:
+        _write_consent(tdir, recording)
+    except OSError:
+        # Off: the outbox and claims are still deleted unread. On: the next pass tries again.
+        logger.debug("app telemetry consent not written", exc_info=True)
 
 
 def _regular(path: Path) -> bool:
@@ -354,8 +391,10 @@ def _claimed_at(path: Path) -> float:
 
 
 def _dir_id(path: Path) -> tuple[int, int]:
+    from kiro_crew.platform_compat import is_link_or_junction
+
     st = path.lstat()
-    if not stat.S_ISDIR(st.st_mode):
+    if not stat.S_ISDIR(st.st_mode) or is_link_or_junction(path):
         raise OSError(f"not a folder: {path.name}")
     return st.st_dev, st.st_ino
 
@@ -366,20 +405,74 @@ def _still(tdir: Path, ident: tuple[int, int]) -> None:
         raise OSError("the telemetry folder changed during the pass")
 
 
+@contextlib.contextmanager
+def _pinned(tdir: Path) -> Iterator[None]:
+    """Hold the data folder and *tdir* open while a pass writes and deletes in *tdir*.
+
+    ``platform_compat.pin_directory`` refuses a link, or on Windows any reparse point
+    (a junction), at either name. On Windows the held handle also stops either
+    folder, or one above it, from being renamed or deleted until the pass ends, so
+    neither can be swapped for a junction meanwhile. POSIX has no such lock, and
+    :func:`_still` re-checks the folder before each write or delete.
+    """
+    from kiro_crew import platform_compat
+
+    fds: list[int] = []
+    try:
+        for folder in (tdir.parent, tdir):
+            fds.append(platform_compat.pin_directory(folder))
+        yield
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
 def _telemetry_dir(data_dir: Path, app_root: Path | None, create: bool) -> Path | None:
-    """The app's telemetry folder, or ``None`` when a link (at it or at the data folder)
-    would point the gateway's writes and deletes outside the app's own folder."""
+    """The app's telemetry folder, or ``None`` when a link or a junction (at it or at the
+    data folder) would point the gateway's writes and deletes outside the app's folder."""
+    from kiro_crew.platform_compat import is_link_or_junction
+
     data = Path(data_dir)
     tdir = data / TELEMETRY_DIR
-    if data.is_symlink() or not data.is_dir() or tdir.is_symlink():
+    if is_link_or_junction(data) or not data.is_dir() or is_link_or_junction(tdir):
         return None
-    if app_root is not None and not data.resolve().is_relative_to(Path(app_root).resolve()):
+    root = Path(app_root).resolve() if app_root is not None else None
+    if root is not None and not data.resolve().is_relative_to(root):
         return None
     if not tdir.is_dir():
         if not create:
             return None
         tdir.mkdir(mode=0o700, exist_ok=True)
+    if root is not None and not tdir.resolve().is_relative_to(root):
+        return None
     return tdir
+
+
+def _consent_said_on(tdir: Path) -> bool:
+    """Whether the consent file says ``true``; a missing, torn or odd one says no."""
+    try:
+        data = json.loads(_read_no_follow(tdir / CONSENT, 256))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get("recording") is True
+
+
+def _discard(tdir: Path, ident: tuple[int, int]) -> None:
+    """Delete the outbox and every claim, unread and settled or not."""
+    for path in [tdir / OUTBOX, *tdir.glob(CLAIM_PREFIX + "*.jsonl")]:
+        try:
+            _still(tdir, ident)
+        except OSError:
+            logger.debug("app telemetry folder changed; discard stopped", exc_info=True)
+            return
+        try:
+            if not stat.S_ISDIR(path.lstat().st_mode):  # a folder is not a claim
+                path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # A writer still holding it open (Windows): the next pass tries again.
+            logger.debug("app telemetry file not discarded", exc_info=True)
 
 
 def _drain_claim(
@@ -394,9 +487,9 @@ def _drain_claim(
     """Count the new lines of one settled claim: at most *budget* lines are read (the rest of
     the claim is dropped), and at most :data:`MAX_SERIES_PER_PASS` distinct exported series
     in *shapes*. Returns (points recorded, lines read)."""
-    rows = _parse_lines(_read_no_follow(claim, MAX_CLAIM_BYTES), budget)
+    rows, examined = _parse_lines(_read_no_follow(claim, MAX_CLAIM_BYTES), budget)
     if not rows:
-        return 0, 0
+        return 0, examined
     seen = _load_ledger(tdir)
     known = set(seen)
     fresh = []
@@ -405,7 +498,7 @@ def _drain_claim(
             known.add(row["id"])
             fresh.append(row)
     if not fresh:
-        return 0, len(rows)
+        return 0, examined
     # The ledger first: a pass that dies after this counts nothing twice.
     try:
         _write_json(tdir / LEDGER, {"ids": (seen + [r["id"] for r in fresh])[-MAX_LEDGER_IDS:]})
@@ -415,28 +508,40 @@ def _drain_claim(
     shapes = set() if shapes is None else shapes
     added = [0.0] if added is None else added
     for row in fresh:
-        event = row.get("event")
-        declared = spec.events.get(event) if isinstance(event, str) else None
-        if declared is None:
-            continue
-        # The series the point lands in: the event and its folded attributes.
-        shape = json.dumps([event, _folded(declared.attributes, row.get("attrs"))], sort_keys=True)
-        if shape not in shapes and len(shapes) >= MAX_SERIES_PER_PASS:
-            continue
-        if "amount" in row:
-            amount = row["amount"]
-            if isinstance(amount, (int, float)) and not isinstance(amount, bool):
-                if added[0] + max(0.0, float(amount)) > MAX_AMOUNT_PER_PASS:
-                    continue
-            ok = record_app_amount(app, spec, event, amount, row.get("attrs"))
-            if ok:
-                added[0] += float(amount)
-        else:
-            ok = record_app_event(app, spec, event, row.get("attrs"))
+        try:
+            recorded += _count_row(app, spec, row, shapes, added)
+        except Exception:  # one odd row must not cost the claim's other rows
+            logger.debug("app telemetry row skipped", exc_info=True)
+    return recorded, examined
+
+
+def _count_row(
+    app: str, spec: Any, row: dict[str, Any], shapes: set[str], added: list[float]
+) -> int:
+    """Record one fresh row within the pass's series and amount bounds; 1 when recorded."""
+    event = row.get("event")
+    declared = spec.events.get(event) if isinstance(event, str) else None
+    if declared is None:
+        return 0
+    # The series the point lands in: the event and its folded attributes.
+    shape = json.dumps([event, _folded(declared.attributes, row.get("attrs"))], sort_keys=True)
+    if shape not in shapes and len(shapes) >= MAX_SERIES_PER_PASS:
+        return 0
+    if "amount" in row:
+        amount = row["amount"]
+        # Range-checked before float(): a huge JSON integer compares exactly, never overflows.
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+            return 0
+        if not 0 < amount <= MAX_AMOUNT or added[0] + float(amount) > MAX_AMOUNT_PER_PASS:
+            return 0
+        ok = record_app_amount(app, spec, event, amount, row.get("attrs"))
         if ok:
-            shapes.add(shape)
-        recorded += int(ok)
-    return recorded, len(rows)
+            added[0] += float(amount)
+    else:
+        ok = record_app_event(app, spec, event, row.get("attrs"))
+    if ok:
+        shapes.add(shape)
+    return int(ok)
 
 
 def drain_app(
@@ -456,28 +561,43 @@ def drain_app(
         tdir = _telemetry_dir(Path(data_dir), app_root, create=True)
         if tdir is None:
             return 0
-        from kiro_crew.metrics.provider import get_recorder
-
-        recording = bool(get_recorder().enabled)
-        ident = _dir_id(tdir)
-        try:
-            _write_consent(tdir, recording)
-        except OSError:
-            # The claims below are still deleted unread while recording is off.
-            logger.debug("app telemetry consent not written", exc_info=True)
-        _still(tdir, ident)
-        _claim(tdir)
-        claims = _settled_claims(tdir, time.time() if now is None else now)
+        with _pinned(tdir):
+            return _drain_pinned(app, tdir, spec, now)
     except Exception:
         logger.debug("app telemetry drain failed for one app", exc_info=True)
         return 0
+
+
+def _drain_pinned(app: str, tdir: Path, spec: Any, now: float | None) -> int:
+    """:func:`drain_app` once *tdir* is held open (:func:`_pinned`)."""
+    from kiro_crew.metrics.provider import get_recorder
+
+    recording = bool(get_recorder().enabled)
+    ident = _dir_id(tdir)
+    key = str(tdir)
+    if not recording:
+        _OFF.add(key)
+        _write_consent_quietly(tdir, False)
+        _discard(tdir, ident)  # after the write, so a writer that missed it is caught next pass
+        return 0
+    if key in _OFF or not _consent_said_on(tdir):
+        # Recording just came back on: what waits was written while the app was told false
+        # (or told nothing), so it is deleted unread before the app is told true.
+        _discard(tdir, ident)
+        _write_consent_quietly(tdir, True)
+        _OFF.discard(key)
+        return 0
+    _write_consent_quietly(tdir, True)
+    _still(tdir, ident)
+    _claim(tdir)
+    claims = _settled_claims(tdir, time.time() if now is None else now)
     recorded = read = 0
     shapes: set[str] = set()
     added = [0.0]  # the amount this pass added for the app, all units together
     for claim in claims:
         # Each claim on its own: one that cannot be read is deleted, not retried forever;
         # one this pass had no room or no ledger for waits for the next pass.
-        if recording and read >= MAX_LINES_PER_PASS:
+        if read >= MAX_LINES_PER_PASS:
             break
         try:
             _still(tdir, ident)  # every write and delete below is in the folder first checked
@@ -485,12 +605,11 @@ def drain_app(
             logger.debug("app telemetry folder changed; pass stopped", exc_info=True)
             break
         try:
-            if recording:
-                got, lines = _drain_claim(
-                    app, spec, tdir, claim, MAX_LINES_PER_PASS - read, shapes, added
-                )
-                recorded += got
-                read += lines
+            got, lines = _drain_claim(
+                app, spec, tdir, claim, MAX_LINES_PER_PASS - read, shapes, added
+            )
+            recorded += got
+            read += lines
         except _KeepClaim:
             logger.debug("app telemetry claim kept for the next pass", exc_info=True)
             continue
@@ -509,7 +628,8 @@ def stop_app(data_dir: Path, app_root: Path | None = None) -> None:
     try:
         tdir = _telemetry_dir(Path(data_dir), app_root, create=False)
         if tdir is not None:
-            _write_consent(tdir, False)
+            with _pinned(tdir):
+                _write_consent(tdir, False)
     except Exception:
         logger.debug("app telemetry consent not written", exc_info=True)
 

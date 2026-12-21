@@ -124,7 +124,7 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
     unknown = sorted(set(block) - {"lists", "events"})
     if unknown:
         errors.append(f"telemetry: unknown keys {unknown}")
-    raw_lists = block.get("lists") or {}
+    raw_lists = block.get("lists", {})  # only an absent field defaults; a falsy one is checked
     lists: dict[str, tuple[str, ...]] = {}
     if not isinstance(raw_lists, dict):
         errors.append("telemetry.lists: must be an object")
@@ -161,7 +161,7 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
         if unit != "" and unit not in UNITS:
             errors.append(f"{where}.unit: must be one of {list(UNITS)}")
             continue
-        raw_attrs = raw.get("attributes") or {}
+        raw_attrs = raw.get("attributes", {})
         if not isinstance(raw_attrs, dict):
             errors.append(f"{where}.attributes: must be an object")
             continue

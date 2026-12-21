@@ -641,14 +641,6 @@ async def run_gateway(
 
         app_present.start()
 
-    # ── App usage events (kirocrew.app.event / .amount) ──
-    # A background task: once a minute it drains each enabled app's telemetry
-    # outbox into the recorder, counting only what the app's manifest declares.
-    if not test_mode:
-        from kiro_crew.metrics import app_events
-
-        app_events.start()
-
     # Off-loop: resolving a secret:// channel reference reads and decrypts the vault.
     credentials = await asyncio.to_thread(cfg.load_credentials)
 

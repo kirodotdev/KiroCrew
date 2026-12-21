@@ -18903,25 +18903,32 @@ schema and follow the same only-grows rule, which the app's own review holds.
 
 **The outbox.** Any process of the app appends JSON lines to
 `<data dir>/telemetry/outbox.jsonl`. The gateway task (`app_events.start`, from
-`process_entry` beside `app_present`) drains each enabled app once a minute, off the loop:
+`service_boot` past `KIROCREW_READY`) drains each enabled app once a minute, off the loop:
 rename the outbox to a claim, read a claim once it has been still for `SETTLE_SECS`, write
 the ids to a ledger, count, delete the claim. At most once per line id. Every read refuses a
 link at its name (`open_file_no_reparse`, non-blocking, regular files only) and is
 size-bounded; a pass reads at most `MAX_CLAIMS_PER_PASS` claims and counts at most
-`MAX_LINES_PER_PASS` lines and `MAX_SERIES_PER_PASS` distinct shapes per app (the rest of
-a claim is dropped, so one app cannot crowd the two shared instruments' series), and a claim it
+`MAX_LINES_PER_PASS` lines (rejected lines included) and `MAX_SERIES_PER_PASS` distinct
+shapes per app (the rest of a claim is dropped, so one app cannot crowd the two shared
+instruments' series); one odd row (an amount out of range, JSON nested too deep) is skipped
+alone, and a claim it
 cannot read is deleted, not retried; one whose ledger cannot be opened or written waits for
 the next pass, at most `MAX_CLAIM_AGE_S`, and no new claim is made while many wait (a torn
 ledger is replaced). The shape cap counts exported series (event and folded attributes), and
 a pass whose app-label refresh fails counts nothing, so its claims wait. A claim settles from the time in its name, since a rename keeps the old mtime, and
-the folder's identity is checked again before each write or delete (a full descriptor-pinned
-walk is a possible follow-up). The
-drain makes the telemetry folder of an enabled app with a valid block, and refuses a data
-folder that is a link or resolves outside the app's own folder, so the gateway never writes
-or deletes elsewhere. The block is part of `AppManifest.signing_payload` when present.
+the folder's identity is checked again before each write or delete. The data and telemetry
+folders are held open for the pass (`platform_compat.pin_directory`), which refuses a link or a
+Windows junction at either name and, on Windows, stops either from being renamed or deleted
+meanwhile (a full descriptor-pinned walk on POSIX is a possible follow-up). The
+drain makes the telemetry folder of an enabled app with a valid block, and refuses a data or
+telemetry folder that is a link or a junction or resolves outside the app's own folder, so the
+gateway never writes or deletes elsewhere. An app whose label the recorder's redaction would
+change counts nothing, since a destination could not classify it. The block is part of `AppManifest.signing_payload` when present.
 
-**Consent.** While the recorder is off the drain counts nothing and deletes the claims
-unread, and each pass writes the app's consent file (`consent.json` in its telemetry folder)
+**Consent.** While the recorder is off the drain counts nothing and deletes the outbox and
+every claim at once, unread and settled or not; the first pass after it comes back on deletes
+what waits too, before it writes `true`, so nothing written while the app was told `false`
+is counted later. Each pass writes the app's consent file (`consent.json` in its telemetry folder)
 with the recorder's state, so the
 app's writers stop. A disabled app, or one whose block is refused, is told `false`
 (`stop_app`) and is not drained. A host without this section writes no consent file, so an app that
@@ -18931,7 +18938,7 @@ declared values; it reaches no other metric and no other app.
 
 Writers: `apps/telemetry_block.py`, `apps/manifest.py` (`validate`), `metrics/app_events.py`,
 `metrics/behavioral_metrics.py`, `metrics/product_metrics.py`, `metrics/destination_filter.py`,
-`slack/gateway_runtime/process_entry.py`. Tests: `test/metrics/test_app_events.py`. App
+`slack/gateway_runtime/service_boot.py`. Tests: `test/metrics/test_app_events.py`. App
 authors: `docs/app-kit/manifest-reference.md` § Telemetry.
 
 ## Windows stale-backend cleanup capacity

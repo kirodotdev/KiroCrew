@@ -2655,7 +2655,8 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   `{"v": 1, "recording": true}` and was written in the last few minutes. Kiro Crew writes
   that file on each pass, about once a minute, and it reads
   `false` while the person has usage data off; the gateway then deletes the outbox
-  unread. A host without this feature writes no such file, so your app writes nothing.
+  unread, and when usage data comes back on it deletes what waits once more before it
+  writes `true`. A host without this feature writes no such file, so your app writes nothing.
   Keep the outbox small: stop appending past a few MiB.
 - Only an app with a public id (a store or registry install, or a personal app's
   `personal.<id>` while the build sends those) is counted, and only a destination that
