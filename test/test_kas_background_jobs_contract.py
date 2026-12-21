@@ -38,10 +38,9 @@ def _off_windows(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def setting(monkeypatch):
-    """Set the preview and ``agent.agent_started_turns`` as the session start reads them."""
+    """Set ``agent.agent_started_turns`` as the session start reads it."""
 
-    def _set(preview: bool, started_turns: bool = True) -> None:
-        monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: preview)
+    def _set(started_turns: bool) -> None:
         monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: started_turns)
 
     return _set
@@ -92,18 +91,12 @@ def test_the_shipped_prompt_holds_each_replaced_text_once():
     assert _PROMPT.count(sections.WAIT_UNTIL_PID_SENTENCE) == 1
 
 
-def test_preview_off_renders_todays_contract_byte_for_byte(setting):
+def test_agent_started_turns_off_renders_todays_contract_byte_for_byte(setting):
     setting(False)
     assert _start("dashboard:chat-1") is False
     assert _render(PROVIDER_LABEL_KAS, "kirocrew", "dashboard:chat-1") == _today(
         "kirocrew", "dashboard:chat-1"
     )
-
-
-def test_agent_started_turns_off_renders_todays_contract(setting):
-    setting(True, started_turns=False)
-    assert _start("dashboard:chat-1") is False
-    assert not _has_job_text(_render(PROVIDER_LABEL_KAS, "kirocrew", "dashboard:chat-1"))
 
 
 def test_a_session_started_with_jobs_gets_the_job_text(setting):
@@ -124,7 +117,7 @@ def test_a_session_started_with_jobs_gets_the_job_text(setting):
     + [(_CAPS, False)],
 )
 def test_an_engine_without_jobs_keeps_todays_contract(setting, caps, floor):
-    """Preview on, but the engine lists no job methods or the kiro-cli is below the floor."""
+    """The engine lists no job methods or the kiro-cli is below the floor."""
     setting(True)
     assert _start("dashboard:chat-1", caps=caps, floor=floor) is False
     assert not _has_job_text(_render(PROVIDER_LABEL_KAS, "kirocrew", "dashboard:chat-1"))
@@ -311,7 +304,7 @@ def test_restoring_nothing_removes_the_record():
 @pytest.mark.asyncio
 async def test_a_pool_claim_clears_an_earlier_sessions_record(monkeypatch, setting):
     """A pooled session started for no key and stated jobs off, so the key's earlier
-    jobs text goes (the preview was turned off since that session started)."""
+    jobs text goes."""
     from unittest.mock import AsyncMock, MagicMock
 
     from test_aws_project_profiles import _cfg, _recording_factory
@@ -320,7 +313,6 @@ async def test_a_pool_claim_clears_an_earlier_sessions_record(monkeypatch, setti
     from kiro_crew.session import SessionManager
 
     setting(False)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
     bt.record_session_jobs("dashboard:chat-1", True)
     cfg = _cfg({}, pool_size=2)
     cfg.agent.acp_backend = ACP_BACKEND_KAS
@@ -356,10 +348,10 @@ def _builder(tmp_path, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("preview", [True, False])
-def test_the_builder_and_the_kas_wire_prompt_agree(setting, tmp_path, monkeypatch, preview):
+@pytest.mark.parametrize("on", [True, False])
+def test_the_builder_and_the_kas_wire_prompt_agree(setting, tmp_path, monkeypatch, on):
     """The context block and the live render KAS's wire spec takes say the same."""
-    setting(preview)
+    setting(on)
     _start("dashboard:chat-1")
     builder = _builder(tmp_path, monkeypatch)
     block = builder._resolve_agent_prompt(
@@ -374,12 +366,12 @@ def test_the_builder_and_the_kas_wire_prompt_agree(setting, tmp_path, monkeypatc
     live = agent_spec.render_live_contract(
         "kirocrew", _PROMPT, "dashboard:chat-1", PROVIDER_LABEL_KAS
     )
-    assert _has_job_text(block) is preview
-    assert _has_job_text(live) is preview
+    assert _has_job_text(block) is on
+    assert _has_job_text(live) is on
 
 
 def test_a_compaction_after_a_load_follows_what_the_load_stated(setting, tmp_path, monkeypatch):
-    """An idle chat resumed with the preview off since: the reinjected contract
+    """An idle chat resumed with jobs off since: the reinjected contract
     (``session_start=False``) follows the load, not the earlier start."""
     builder = _builder(tmp_path, monkeypatch)
 

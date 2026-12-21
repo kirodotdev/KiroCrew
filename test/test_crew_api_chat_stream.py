@@ -398,6 +398,105 @@ def test_empty_control_parts_share_the_text_bound(monkeypatch, control, text) ->
     assert record.result == "incomplete"
 
 
+def _watched(state: _State) -> stream._Turn:
+    stream.watch(state, state.slot.key)
+    record = _open(state)
+    assert record.watched
+    return record
+
+
+def _call(state: _State, call: str) -> None:
+    stream.note_tool_call(state, state.slot.key, {"tool_call_id": call, "tool_name": "fs_read"})
+
+
+def test_a_watched_records_reason_is_the_first_bound_it_passed(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    monkeypatch.setattr(stream, "MAX_TEXT_CHARS", 30)
+    state = _State()
+    record = _watched(state)
+    _call(state, "call-1")
+    _call(state, "call-2")
+    assert (record.bounded, record.omitted) == ("tool_call_limit", 1)
+    stream.note_text(state, record.key, "x" * 40)
+    # Past the text bound too: it takes no more text, and keeps its first reason.
+    assert record.full and record.bounded == "tool_call_limit"
+    assert record.result is None and [kind for kind, _ in record.parts] == ["call"]
+
+
+def test_a_watched_record_at_its_mark_bound_keeps_every_message_it_holds(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 2)
+    state = _State()
+    record = _watched(state)
+    for text in ("one", "two", "three"):
+        stream.note_text(state, record.key, text)
+        stream.cut(state, record.key)
+    # The third cut closes "three"; then the record takes no more text and no more
+    # marks, so the drop of the segment the engine opened after it withdraws nothing.
+    stream.note_text(state, record.key, "four")
+    stream.cut(state, record.key)
+    stream.drop(state, record.key)
+    assert [kind for kind, _ in record.parts] == [
+        "text", "cut", "text", "cut", "text", "cut"
+    ]  # fmt: skip
+    assert (record.full, record.closed, record.bounded) == (True, True, "tool_call_limit")
+    # Tool parts still fit under the part bound.
+    _call(state, "call-1")
+    assert record.parts[-1][0] == "call" and record.result is None
+    stream.close_turn(state, record.key, 1, "completed")
+    output = _events(record)[-1]["response"]["output"]
+    assert [i["content"][0]["text"] for i in output if i["type"] == "message"] == [
+        "one",
+        "two",
+        "three",
+    ]
+
+
+def test_a_call_whose_id_passes_the_label_bound_is_counted_once(monkeypatch) -> None:
+    state = _State()
+    record = _watched(state)
+    long = "c" * (stream.LABEL_MAX + 1)
+    for _ in range(3):
+        _call(state, long)
+    stream.note_tool_result(state, record.key, {"tool_call_id": long, "final": True})
+    assert (record.parts, record.omitted, record.bounded) == ([], 1, "tool_call_limit")
+
+
+def test_a_record_keeps_at_most_its_part_bound_of_left_out_ids(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 2)
+    state = _State()
+    record = _watched(state)
+    for call in ("call-1", "call-2", "call-3", "call-4", "call-5"):
+        _call(state, call)
+    # Two kept, three left out: each counted, and only two of their ids held.
+    assert [kind for kind, _ in record.parts] == ["call", "call"]
+    assert (record.omitted, len(record.left_out)) == (3, 2)
+
+
+def test_a_record_marks_a_cut_title_only_on_a_call_it_holds(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 2)
+    state = _State()
+    record = _watched(state)
+    long = "t" * (stream.LABEL_MAX + 1)
+    for call in ("call-1", "call-2", "call-3", "call-4"):
+        stream.note_tool_call(state, record.key, {"tool_call_id": call, "tool": long})
+    # Two kept, two refused past the part bound: only the kept ones are marked.
+    assert [kind for kind, _ in record.parts] == ["call", "call"]
+    assert record.cut_titles == {"call-1", "call-2"}
+    assert [payload["title_cut"] for _, payload in record.parts] == [True, True]
+
+
+def test_the_watched_records_of_one_slot_share_their_bounds(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    state = _State()
+    first = _watched(state)
+    _call(state, "call-1")
+    stream.close_turn(state, first.key, 1, "completed")
+    second = _open(state, 2)
+    _call(state, "call-2")
+    assert [kind for kind, _ in second.parts] == []
+    assert (second.bounded, second.omitted) == ("tool_call_limit", 1)
+
+
 def test_a_state_with_no_weak_reference_keeps_no_record() -> None:
     plain = SimpleNamespace(slot=SimpleNamespace(key="k"))
     stream.open_turn(plain, plain.slot, 1)
@@ -1232,6 +1331,125 @@ async def test_a_reader_mid_turn_gets_it_all_and_one_resuming_gets_the_rest(serv
     assert _deltas(head + tail) == "Hello worldBye."
     assert tail[-1]["type"] == "response.completed"
     assert stream.book(state).readers == 0
+
+
+@pytest.mark.asyncio
+async def test_a_chat_turn_past_its_part_bound_keeps_its_reply_and_ends_incomplete(
+    served, monkeypatch
+) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    state = served.state
+    record = _open(state)
+    stream.note_text(state, record.key, "Let me look. ")
+    _call(state, "call-1")
+    async with TestClient(TestServer(_app(state))) as client:
+        resp = await client.get(f"/v1/crew/chats/{CHAT}/stream")
+        await _first(resp, 2)
+        # The second call passes the bound: it alone is left out, and counted.
+        _call(state, "call-2")
+        stream.note_tool_result(state, record.key, {"tool_call_id": "call-2", "final": True})
+        assert stream.running(state, record.key) is record
+        # The reply goes on, and so does the result of the call the record holds.
+        stream.note_tool_result(
+            state, record.key, {"tool_call_id": "call-1", "final": True, "output": "the notes"}
+        )
+        stream.note_text(state, record.key, "Found it.")
+        stream.close_turn(state, record.key, 1, "completed")
+        events = await _read(resp)
+    assert (record.omitted, record.bounded) == (1, "tool_call_limit")
+    assert _deltas(events) == "Let me look. Found it."
+    last = events[-1]
+    assert last["type"] == "response.incomplete"
+    assert (last["response"]["status"], last["response"]["incomplete_details"]) == (
+        "incomplete",
+        {"reason": "tool_call_limit"},
+    )
+    output = last["response"]["output"]
+    assert [i["type"] for i in output] == ["message", "mcp_call", "message"]
+    assert (output[1]["status"], output[1]["output"]) == ("completed", "the notes")
+    for event in events:
+        _valid(event)
+
+
+def test_a_record_nobody_watches_keeps_its_text_bound_past_its_part_bound(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    monkeypatch.setattr(stream, "MAX_TEXT_CHARS", 30)
+    state = _State()
+    record = _open(state)
+    _call(state, "call-1")
+    _call(state, "call-2")
+    assert record.result is None and record.bounded == "tool_call_limit"
+    # Past its part bound its reply and results are still charged to its text bound,
+    # and past that it ends as before, with the first bound it passed as its reason.
+    stream.note_text(state, record.key, "x" * 40)
+    assert stream.running(state, record.key) is None
+    assert record.result == "incomplete"
+    last = _events(record)[-1]
+    assert last["response"]["incomplete_details"] == {"reason": "tool_call_limit"}
+
+
+def test_a_call_past_the_part_bound_never_ends_a_record_nobody_watches(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    monkeypatch.setattr(stream, "MAX_TEXT_CHARS", 60)
+    state = _State()
+    record = _open(state)
+    _call(state, "call-1")
+    # The excess call is larger than the text left: it is refused for the count alone,
+    # and the record keeps going.
+    stream.note_tool_call(state, record.key, {"tool_call_id": "call-2", "tool_name": "x" * 80})
+    assert stream.running(state, record.key) is record
+    assert (record.full, record.bounded, record.omitted) == (False, "tool_call_limit", 1)
+    stream.note_tool_result(state, record.key, _result_frame("call-1"))
+    stream.note_text(state, record.key, "after")
+    stream.close_turn(state, record.key, 1, "completed")
+    assert [kind for kind, _ in record.parts] == ["call", "result", "text"]
+    output = _events(record)[-1]["response"]["output"]
+    assert [i["type"] for i in output] == ["mcp_call", "message"]
+    assert output[0]["output"] == "ok" and output[1]["content"][0]["text"] == "after"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("excess", ["call", "approval"])
+async def test_a_part_past_the_part_bound_leaves_a_watched_records_tool_budget(
+    monkeypatch, row_mid, excess
+) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    monkeypatch.setattr(stream, "MAX_TOOL_CHARS", 100)
+    state = _State()
+    slot = _ask_slot(tool_name="t", tool_input="a" * 200)
+    state._slots["chat-1"] = state.slot = slot
+    record = _watched(state)
+    _call(state, "call-1")
+    if excess == "call":
+        stream.note_tool_call(
+            state, record.key, {"tool_call_id": "call-2", "input_preview": "a" * 200}
+        )
+    else:
+        stream.note_approval(state, slot, "r1", _lookup({"request_id": "r1", "id": _APR}))
+    # The excess part is refused for the count alone: the tool budget is not full.
+    assert (record.tools_full, record.bounded, record.omitted) == (False, "tool_call_limit", 1)
+    stream.note_tool_result(state, record.key, _result_frame("call-1", "o" * 50))
+    assert record.parts[-1] == ("result", {"call": "call-1", "output": "o" * 50})
+
+
+@pytest.mark.asyncio
+async def test_a_chat_stream_keeps_a_long_title_and_call_id_whole(served) -> None:
+    state = served.state
+    record = _open(state)
+    call, title = "c" * 300, "t" * 300
+    stream.note_tool_call(state, record.key, {"tool_call_id": call, "tool": title})
+    stream.note_tool_result(state, record.key, {"tool_call_id": call, "final": True})
+    stream.note_text(state, record.key, "Done.")
+    async with TestClient(TestServer(_app(state))) as client:
+        resp = await client.get(f"/v1/crew/chats/{CHAT}/stream")
+        await _first(resp, 2)
+        stream.close_turn(state, record.key, 1, "completed")
+        events = await _read(resp)
+    # A record nobody watches keeps its labels and ids as they came.
+    assert events[-1]["type"] == "response.completed"
+    (item,) = [i for i in events[-1]["response"]["output"] if i["type"] == "mcp_call"]
+    assert item["name"] == title
+    assert record.bounded is None and record.omitted == 0
 
 
 @pytest.mark.asyncio

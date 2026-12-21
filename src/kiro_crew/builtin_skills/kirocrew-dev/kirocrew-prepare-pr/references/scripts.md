@@ -18,7 +18,7 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 |---|---|---|---|
 | `preflight.py` | 0 | repo/branch/base/auth/permission/dirty/divergence/existing-PR blockers; fails closed on fetch failure | 0 ready · 30 blocker · 2 env |
 | `resolve_profile.py [root] [base_ref]` | 0 | the project profile as JSON | 0 · 2 env/parse, or a bundled profile that is not the base ref's |
-| `diff_signals.py [base] [--check-body]` | 1 / 2 / 3 | changed files + flagged signals; `--check-body` adds the two body checks and CI's template check on `<git-dir>/prepare-pr-body.md` | **0 · 20 unaccounted area · 21 `What changed` over `WORD_LIMIT` · 22 template section · 23 sibling list · 24 proof line · 25 a `Gate proof:` line the recorded proof contradicts · 26 Pattern harvest heading or line missing on a `fix`/`revert` · 27 Real-machine verification section missing, empty or not filled in (all `--check-body` only) · 2 env / body file missing** |
+| `diff_signals.py [base] [--check-body]` | 1 / 2 / 3 | changed files + flagged signals; `--check-body` adds the two body checks and CI's template check on `<git-dir>/prepare-pr-body.md` | **0 · 20 unaccounted area · 21 `What changed` over `WORD_LIMIT` · 22 template section · 23 sibling list · 24 proof line · 25 a `Gate proof:` line the recorded proof contradicts · 26 Pattern harvest heading or line missing on a `fix`/`revert` · 27 Real-machine verification section missing, empty or not filled in · 28 PR Hygiene's adopted-app wheel-copy check fails (all `--check-body` only) · 2 env / body file missing** |
 | `push_guard.py` | 1 / 2 / 3 | builds every commit and guards every push; each mode is shown at the step that runs it, and each refusal names its fix | **0 safe · 40 refused · 41 stray staged paths / op mid-way · 2 env · 64 usage** |
 | `pre_push_gate.py` | 2 / 3 | **optional, advisory**: runs the cheap CI gates on the diff, prints every failure, records a proof for the tree; nothing refuses a push (`references/pre-push-gate.md`) | **0 proof written · 50 a gate failed · 51 a gate could not run, no skip, or a dirty tree · 52 `--verify` found no proof · 2 env** |
 | `pr_status.py [pr#]` | 3 | readiness, rollup, threads, current-head runs and reviewer stamps; `--reviewers` pins the fleet; `--json` appends a machine line | **0 clean · 10 running · 20 failing/findings · 2 env** |
@@ -59,7 +59,8 @@ CI loads `pr_status.py` too: copy the whole `kirocrew-prepare-pr/` directory, ne
 entry point. `local_review.py` needs the siblings `_review_base_files.py`,
 `_review_models.py` (which model each review lane runs on), `_review_action_lanes.py`
 (the UX, First Principles, Design and Security Scope lanes), `_review_stale_copy.py`
-(the stale-copy hint on a parity failure) and
+(the stale-copy hint on a parity failure), `_review_patch.py` (the patch each lane
+reads, rendered with the target branch tip's attributes) and
 `_review_quoting.py` (the commands that run the base commit's copy, and their POSIX,
 PowerShell and cmd.exe lines, which `resolve_profile.py` needs for its refusal too,
 `push_guard.py` for its refusals and `regen_shared.py` for its amend hint). The first reads a

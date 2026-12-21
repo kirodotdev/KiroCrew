@@ -9,8 +9,10 @@ computing ``restart_required`` from that metadata.
 from __future__ import annotations
 
 import asyncio
+import errno
 import gc
 import json
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -421,6 +423,173 @@ class TestDegradedReloadKeepsLastValid:
         # The next tick reads the settled file.
         change = await w.refresh_now()
         assert change is not None and change.new.agent.model == "model-b"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["held", "released", "no-descriptor"])
+    async def test_an_edit_read_while_another_program_holds_the_file_lands_on_a_later_tick(
+        self, cfg_file: Path, mode: str
+    ) -> None:
+        """Another program holds ``config.json`` open without sharing (Windows
+        answers PermissionError) while the watcher reads an edit, through the load and
+        the probe, or through the load only; or the process has no free descriptor, so
+        even the absent ``config.local.json`` fails to open (EMFILE, not ENOENT). The
+        tick keeps the values in force, reports no tear, and the next unforced tick
+        reads the edit."""
+        _write(cfg_file, {"session": {"pool_size": 3}})
+        w = ConfigWatch()
+        w.prime(KiroCrewConfig.load(), fingerprint=ConfigWatch._current_fingerprint())
+        _write(cfg_file, {"session": {"pool_size": 9}})
+        real_read_text = Path.read_text
+
+        def held(path: Path, *args: Any, **kwargs: Any) -> str:
+            if path == cfg_file:
+                raise PermissionError(13, "held by another process", str(path))
+            if mode == "no-descriptor" and path.parent == cfg_file.parent:
+                raise OSError(errno.EMFILE, "Too many open files", str(path))
+            return real_read_text(path, *args, **kwargs)
+
+        real_load = ConfigWatch._load
+
+        def load_while_held() -> KiroCrewConfig:
+            with patch.object(Path, "read_text", held):
+                return real_load()
+
+        if mode == "released":
+            hold = patch.object(ConfigWatch, "_load", staticmethod(load_while_held))
+        else:
+            hold = patch.object(Path, "read_text", held)
+        with hold:
+            assert await w._cycle() is None, "nothing from the failed read is dispatched"
+            first = w.snapshot()
+            assert await w._cycle() is None
+            assert w.snapshot() is first, "a tick that reads nothing new keeps the snapshot"
+        snap = w.snapshot()
+        assert snap is not None and snap.session.pool_size == 3, "neither defaults nor the edit"
+        assert w._tear == (), "a file that cannot be read is not torn"
+        listed = str(cfg_file) in live.torn_config_files()
+        assert listed is (mode != "released"), "the dispatch switch still fails closed"
+        change = await w._cycle()
+        assert change is not None and change.new.session.pool_size == 9
+
+    @pytest.mark.asyncio
+    async def test_a_torn_read_the_probe_cannot_confirm_keeps_the_values_in_force(
+        self, cfg_file: Path
+    ) -> None:
+        """The load reads a ``config.json`` that does not parse, then the probe cannot
+        read it (no free descriptor). Nothing vouches for the defaults that load
+        answered, so the values in force stay, and the next tick reports the tear."""
+        _write(cfg_file, {"session": {"pool_size": 3}})
+        w = ConfigWatch()
+        w.prime(KiroCrewConfig.load(), fingerprint=ConfigWatch._current_fingerprint())
+        cfg_file.write_text('{"session": {"pool_size": 9,}}', encoding="utf-8")
+        real_tear = ConfigWatch._document_tear
+
+        def no_descriptor(path: Path, *args: Any, **kwargs: Any) -> str:
+            raise OSError(errno.EMFILE, "Too many open files", str(path))
+
+        def probe_without_descriptors() -> tuple[str, ...]:
+            with patch.object(Path, "read_text", no_descriptor):
+                return real_tear()
+
+        with patch.object(ConfigWatch, "_document_tear", staticmethod(probe_without_descriptors)):
+            assert await w._cycle() is None, "the defaults that load answered are not dispatched"
+        snap = w.snapshot()
+        assert snap is not None and snap.session.pool_size == 3
+        assert await w._cycle() is None
+        assert w._tear and str(cfg_file) in w._tear[0], "the next tick reads the tear"
+
+    @pytest.mark.asyncio
+    async def test_a_file_that_stays_unreadable_is_reported_and_read_again_once_it_changes(
+        self, cfg_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A ``config.json`` that stays unreadable (root-owned after a ``sudo`` write) is
+        read again on each tick only up to the bound. The tick past it reports the file
+        to the bell and keeps the fingerprint, so the file is not read again until it
+        changes, and the change that makes it readable lands."""
+        monkeypatch.setattr(live, "_UNREAD_RETRY_TICKS", 2)
+        _write(cfg_file, {"session": {"pool_size": 3}})
+        w = ConfigWatch()
+        w.prime(KiroCrewConfig.load(), fingerprint=ConfigWatch._current_fingerprint())
+        told: list[tuple[str, ...]] = []
+        w.tear_reporter = lambda tear, booted_torn: told.append(tear)
+        _write(cfg_file, {"session": {"pool_size": 9}})
+        real_read_text = Path.read_text
+        real_load = ConfigWatch._load
+        loads: list[KiroCrewConfig] = []
+
+        def unreadable(path: Path, *args: Any, **kwargs: Any) -> str:
+            if path == cfg_file:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_read_text(path, *args, **kwargs)
+
+        def counted_load() -> KiroCrewConfig:
+            loads.append(real_load())
+            return loads[-1]
+
+        with (
+            patch.object(Path, "read_text", unreadable),
+            patch.object(ConfigWatch, "_load", staticmethod(counted_load)),
+        ):
+            for _ in range(2):
+                assert await w._cycle() is None
+                assert w._tear == (), "a hold within the bound is read again, not reported"
+            assert await w._cycle() is None
+            assert len(w._tear) == 1
+            assert str(cfg_file) in w._tear[0] and "could not be read" in w._tear[0]
+            assert told[-1] == w._tear, "the bell is told"
+            snap = w.snapshot()
+            assert snap is not None and snap.session.pool_size == 3
+            assert len(loads) == 3
+            assert await w._cycle() is None
+            assert len(loads) == 3, "an unchanged file is not read again"
+            _write(cfg_file, {"session": {"pool_size": 10}})
+            assert await w._cycle() is None
+            assert len(loads) == 4 and w._fingerprint is None, "a change gets a fresh budget"
+        change = await w._cycle()
+        assert change is not None and change.new.session.pool_size == 10
+        assert w._tear == () and told[-1] == ()
+
+    @pytest.mark.asyncio
+    async def test_a_save_during_an_unreadable_hold_gets_its_own_budget(
+        self, cfg_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A save that lands while the file is still unreadable starts the count again,
+        so the tick on the new version reads the files again instead of settling it,
+        and the new version lands once the file can be read."""
+        monkeypatch.setattr(live, "_UNREAD_RETRY_TICKS", 2)
+        _write(cfg_file, {"session": {"pool_size": 3}})
+        w = ConfigWatch()
+        w.prime(KiroCrewConfig.load(), fingerprint=ConfigWatch._current_fingerprint())
+        told: list[tuple[str, ...]] = []
+        w.tear_reporter = lambda tear, booted_torn: told.append(tear)
+        _write(cfg_file, {"session": {"pool_size": 9}})
+        real_read_text = Path.read_text
+
+        def unreadable(path: Path, *args: Any, **kwargs: Any) -> str:
+            if path == cfg_file:
+                raise PermissionError(13, "held by another process", str(path))
+            return real_read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", unreadable):
+            for _ in range(2):
+                assert await w._cycle() is None
+            _write(cfg_file, {"session": {"pool_size": 10}})
+            assert await w._cycle() is None
+            assert w._tear == () and not any(told), "the new version is not reported"
+            assert w._fingerprint is None, "the new version is read again"
+            snap = w.snapshot()
+            assert snap is not None and snap.session.pool_size == 3
+        change = await w._cycle()
+        assert change is not None and change.new.session.pool_size == 10
+
+    @pytest.mark.skipif(os.name != "posix", reason="needs a FIFO")
+    def test_a_name_that_is_not_a_regular_file_is_still_torn(self, cfg_file: Path) -> None:
+        """A file the probe cannot read is not torn, but a FIFO standing at
+        ``config.json`` is refused unread and stays torn."""
+        cfg_file.unlink()
+        os.mkfifo(cfg_file)
+        assert ConfigWatch._document_tear() == (f"{cfg_file} could not be read (OSError).",)
+        assert str(cfg_file) in live.torn_config_files()
 
     def test_the_helper_keys_on_the_file_not_the_sticky_flag(self) -> None:
         from dataclasses import replace

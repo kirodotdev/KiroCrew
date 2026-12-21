@@ -764,6 +764,7 @@ from kiro_crew.dashboard.chat_persistence_parts.restore_drivers import (  # noqa
     _loop_slot_keys,
     _may_restore_as_row,
     _open_slot_restore_plan,
+    _open_slot_transcript_key,
     _over_restore_budget,
     _prefetch_open_slot_inputs,
     _recent_row_tail,
@@ -886,6 +887,7 @@ from kiro_crew.dashboard.slot_persistence.restore_inputs import (  # noqa: E402,
     _sanitize_open_slot_key,
     _seed_session_tree,
     is_cron_link,
+    is_task_review_link,
 )
 from kiro_crew.dashboard.slot_persistence.takeover_ordering import (  # noqa: E402,F401
     _slot_closed_before,

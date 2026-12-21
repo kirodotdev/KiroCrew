@@ -1,5 +1,7 @@
 # Config Module
 
+<!-- docs-lint: wrong-on-purpose crewmate_dynamic_capabilities -->
+
 ## Overview
 
 The config package loads runtime configuration from `~/.kiro/crew/config.json`
@@ -1056,6 +1058,7 @@ names that test; every other report-only row gives its plain reason:
 | `agent.chat_turn_timeout_secs` | 7200 -> 14400, #8949 | adopts | -- |
 | `agent.spawn_min_memory_gb` | 4.0 -> 2.0, #15890 | adopts | -- (the 4.0 inputs in the admission tests set a floor, they do not pin a stored 4.0 as supported; the opt-out is `0`, not the old default) |
 | `agent.kas_persist_mcp_sign_in` | false -> true, #28630 | adopts | -- (false was the default until this change, so the only value an owner had reason to write was true; a false set back after the one-shot adoption is kept as the opt-out) |
+| `agent.kas_api_key_sign_in` | false -> true, #56424 | adopts | -- (v0.14.0 to v0.17.0-rc.3 wrote false on every whole-config save, the first start included, so a stored false in a file a 0.17.0-rc.3 or older build last stamped is almost never the owner's choice; `applies` (`_written_before_key_controls`) keeps a false in a file a 0.18.0 build stamped, whose nightly Stop using key wrote it with no ack, or one with no stamp; a false `config set`, Settings, Stop using key or Remove key writes goes into a file stamped by this build, so it is kept with no ack (`stamp_bounded`; a 0.17 backport still acks it), and a false set after the one-shot adoption is kept as the opt-out; owner decision 2026-12-20) |
 | `agent.sandbox_allow_unsandboxed_exec` | false -> true on Windows, #9758 | adopts | -- (Windows outside pods only, owner decision 2026-11-03: with KAS the default a stored false leaves no agent session able to start, whether written unasked by a pre-0.6.0 save or on purpose, and kiro-cli confines no KAS process on Windows; elsewhere false is still the default and the row does not apply. `kirocrew setup`, `config set` and Settings saves ack a false they write, and a false set after the one-shot is kept. A Windows load (outside pods) that finds the key absent or `true` has nothing stale to drop, so `windows_exec_adoption.close_when_nothing_stale` acks `false` once; a false written after that, a hand edit included, is never adopted. The drop first writes the setup grant's critical SEL event (`config/windows_exec_adoption.py`) and keeps the false when that write fails; the row's `note` is appended to the adoption log line and doctor's adopted line) |
 | `mcp_gateway.enabled` | false -> true, 0.15.0 | reports | a stored false in a `config.json` a pre-0.15 build last wrote (by its `meta.lastTouchedVersion` stamp) may be the old default a full rewrite wrote out or the owner's own off from the Settings switch; the bytes are the same, so the owner's off is never turned back on. A file a 0.15+ build wrote is not reported |
 | `session.autocompact_pct` | 90.0 -> 70.0, #4388 | reports | `test_a_persisted_ceiling_value_is_left_alone` |
@@ -1412,7 +1415,11 @@ therefore does not un-materialize the choice
 the operator just made. A refused ack raises `OSError` and aborts the write, rather
 than persisting a value the next load would delete.
 Only `auto_adopt` rows are acked this way; a report-only row loses nothing on
-load and is left untouched.
+load and is left untouched. Nor is a `stamp_bounded` row (`applies` reads only
+`meta.lastTouchedVersion`) whose `applies` is false for this build's stamp: every
+`config.json` write that acks stamps this build, and the overlay is never
+adopted, so the write keeps the value itself, and a ledger that cannot be read
+does not stop it.
 
 `--adopt` also drops the ack for a key it removed, since the acked value is no
 longer stored and keeping it would silence a genuinely deliberate choice made
@@ -2239,7 +2246,7 @@ an underscore, or appears in one of two explicit maps in `resolution.py`:
 | map | why the key is excluded |
 | --- | --- |
 | `_SECTION_KEYS_EMITTED_ELSEWHERE` | `to_dict()` writes it from outside the section dataclass, either conditionally (`slack.channels`, `dm_activation`, `trusted_bot_ids` — absence is a deliberate deletion) or from the top-level object (`slack.observe_max_messages`, `observe_ttl_hours`). |
-| `_SECTION_KEYS_DELIBERATELY_DROPPED` | The build chose not to round-trip it. The union of `_SECTION_KEYS_RENAMED` (`knowledge.auto_ingest_doc_links`: still read, so only `save()` drops it, writing the canonical spelling) and `_SECTION_KEYS_RETIRED` (the removed local-STT install paths, the retired `knowledge` folder-discovery keys, `agent.subagent_max_turns` — re-persisting them would keep offering a setting with nothing behind it). Every `update_config_locked` write to `config.json` also drops the RETIRED keys (`drop_retired_section_keys`), and with them the retired entries of a map-valued key in `_MAP_ENTRIES_RETIRED` (`dashboard.feature_previews.layout_harness`), so a raw edit such as `kirocrew config defaults --adopt` keeps the load-time warning's promise. Where a spec or the code says a writer touches only its own keys or installs a file whole (`config set --file`), a retired key, which nothing reads, is the exception. Only `update_config_locked` writes (and `save()`) drop them: `config.local.json`, and a `config.json` written any other way (for example a restore or settings import that copies the file in as it is, or the load-time write-back of a `config.json` outside the data home), keep them until the next such write. A retired key in `_RETIRED_SECTION_KEYS_WARNED` gets one load-time warning (`warn_retired_section_keys`) when its stored value is none of the defaults a build wrote for it, listed per key (`agent.subagent_max_turns`: 0, 100 and 1000; `dashboard.use_builtin_browser`: true; `dashboard.browser_view_port`: 0). A stored written default also warns if the acknowledgment for that key matches both its value and its type. |
+| `_SECTION_KEYS_DELIBERATELY_DROPPED` | The build chose not to round-trip it. The union of `_SECTION_KEYS_RENAMED` (`knowledge.auto_ingest_doc_links`: still read, so only `save()` drops it, writing the canonical spelling) and `_SECTION_KEYS_RETIRED` (the removed local-STT install paths, the retired `knowledge` folder-discovery keys, `agent.subagent_max_turns` — re-persisting them would keep offering a setting with nothing behind it). Every `update_config_locked` write to `config.json` also drops the RETIRED keys (`drop_retired_section_keys`), and with them the retired entries of a map-valued key in `_MAP_ENTRIES_RETIRED` (`dashboard.feature_previews.layout_harness`, `dashboard.feature_previews.dashboard_stale_wake` and `dashboard.feature_previews.dashboard_stale_fields`), so a raw edit such as `kirocrew config defaults --adopt` keeps the load-time warning's promise. Where a spec or the code says a writer touches only its own keys or installs a file whole (`config set --file`), a retired key, which nothing reads, is the exception. Only `update_config_locked` writes (and `save()`) drop them: `config.local.json`, and a `config.json` written any other way (for example a restore or settings import that copies the file in as it is, or the load-time write-back of a `config.json` outside the data home), keep them until the next such write. A retired key in `_RETIRED_SECTION_KEYS_WARNED` gets one load-time warning (`warn_retired_section_keys`) when its stored value is none of the defaults a build wrote for it, listed per key (`agent.subagent_max_turns`: 0, 100 and 1000; `dashboard.use_builtin_browser`: true; `dashboard.browser_view_port`: 0). A stored written default also warns if the acknowledgment for that key matches both its value and its type. |
 
 A key the schema DOES model but validation rejected also stays dropped, because
 re-emitting it would make the bad value permanent and re-warn on every load.
@@ -2503,10 +2510,10 @@ reader:
     ([acp-client](acp-client.md)). It reads `False` when omitted and the saved
     value otherwise, so `save()` writes back what the user saved and never
     rewrites it; the loader logs once that a saved value is ignored.
-  - `agent.kas_api_key_sign_in` reads `false` when omitted, but where it applies
-    (`auth.bridge.api_key_sign_in_setting`) an omitted key is on for an install
-    that used Kiro CLI ([kas-auth](kas-auth.md)), so a written `false` would change
-    what it means.
+  - `agent.kas_api_key_sign_in` reads `true` when omitted ([kas-auth](kas-auth.md)),
+    and a written `false` turns the key off, so a whole-document save must not
+    write the field; a `false` a 0.17.0-rc.3 or older release wrote is removed once on load
+    (`superseded_defaults`, `auto_adopt`, bounded by the file's writer stamp).
 
   `save()` strips these three keys while undeclared
   (`strip_undeclared_resolved_defaults`), so Kiro Crew never writes one the user
@@ -2545,8 +2552,9 @@ reader:
   - The read stage reads a present non-boolean `overnight_update` as off
     (`fields._coerce_bool`) and a present non-boolean `agent.session_control`,
     `agent.member_dispatch`, `agent.crew_panel`, `agent.kas_persist_mcp_sign_in`,
-    `agent.kas_repair_kiro_cli_extract` or `skills.project_skills_enabled`
-    as `false` before validation can remove it, and resolves `stt.provider` and
+    `agent.kas_api_key_sign_in`, `agent.kas_repair_kiro_cli_extract` or
+    `skills.project_skills_enabled` as `false` before validation can remove it, and
+    resolves `stt.provider` and
     `dashboard.default_memory_mode` by the builders' rules, so those keys load as
     above.
 
@@ -3859,6 +3867,28 @@ channel allow-list — reads `change.new.degraded_sections` and keeps its previo
 authorization state; a plain one (a timeout, a log level) adopts the default,
 which is the correct answer for it.
 
+A regular config file that cannot be READ (another program holds it open without
+sharing, no descriptor is free), or a name with no file whose open fails for such
+a reason rather than "not found", is not torn: the probe (`_document_tear`) reads
+through the loader's Windows sharing-violation retry and lists a file still
+unreadable after it with the unknown ones; a name that is not a regular file (a
+FIFO, a device), or that stat cannot resolve, is still torn. A load that fell back
+on a file (it could not read it, or the bytes it read do not parse) in a tick whose
+probe finds no tear (the probe could not read the file either, or the file changed
+between the two reads) is held like a tear above, with the `.env` diff and the
+stale retry run as for one, but no fingerprint is kept for it and no tear is
+reported for that file. The next tick reads the files again, so an edit saved
+during the hold is applied once the file can be read, and the defaults that load
+answered are not adopted over the snapshot in force. Meanwhile
+`last_error` says so, with one watcher WARNING per hold (the loader logs each read
+it cannot make), and a tick that reads nothing new keeps the snapshot object as it
+is. A file still unreadable and unchanged after 15 such ticks in a row (about 30 s: a lasting
+cause such as a permission, not a hold) settles: the tick is held the same way, the
+tear reporter is told "<path> could not be read.", and the fingerprint is kept, so
+the file is read again only once its stat changes (an edit, or a permission fix on
+POSIX), with 15 ticks again for that change. A tear the probe finds in the same
+tick takes the tear path above.
+
 A fail-closed refusal is **deferred, never dropped**: the applier raises
 `ConfigDeferred(paths)` and the watcher records those paths in the same stale
 table an applier exception lands in (logged once at WARNING, then at DEBUG while
@@ -4245,7 +4275,7 @@ class AgentConfig:
     soft_stop_budget_secs: float = 10.0  # seconds to wait for cooperative cancel before hard kill [0.5, 60.0]
     dangerously_skip_permissions: bool = False  # persistent all-tool approval; restart required
     yolo_duration: str = "6h"      # duration for ad-hoc auto-approval; 30m|1h|6h|12h|24h|until_shutdown
-    kas_auto_background: bool = True  # with the kas_background_jobs preview on, a KAS chat's start and resume state autoMoveToBackground from this (acp/kas_background_jobs.auto_background_on); false keeps a long call in its turn until the person moves it. A cron run or a spawn_run sub-agent that reads its own jobs keeps it on. Stored false only turns it off; unreadable is on. Settings: Feature previews → KAS background jobs → Move long commands to the background automatically
+    kas_auto_background: bool = True  # a KAS chat's start and resume state autoMoveToBackground from this (acp/kas_background_jobs.auto_background_on); false keeps a long call in its turn until the person moves it. A cron run or a spawn_run sub-agent that reads its own jobs keeps it on. Stored false only turns it off; unreadable is on. Settings: Chat → Advanced → Move long commands to the background automatically
     agent_started_turns: bool = True  # a turn the agent starts on its own between a dashboard chat's prompts (claude only) shows as its own reply with its permission cards; read by each turn when it registers its session's watch (chat_turn/agent_started._watch_agent_turns), so a change applies from the next turn with no restart mark and no applier. false = no watch, the client's idle reader never starts, and such a reply shows under the next message as before. See claude-code-provider.md "A turn Claude Code starts on its own"
     max_subagents: int = 0         # 0 = auto: the subagent_auto_max ceiling (3 when host memory cannot be read); memory bounds starts beneath it (spawn_min_memory_gb). With spawn_min_memory_gb <= 0 the floor is off and auto is sized from memory (compute_memory_sized_parallel_cap). Fixed pins load in [3, 64]
     subagent_auto_max: int = 32    # the count ceiling when max_subagents=0 (provider concurrency / fd / PID stand-in; not sized from memory while the spawn floor is on, and capping the memory-sized figure when spawn_min_memory_gb <= 0 disables it); also caps the TaskRunner's memory-sized auto value. Load-time clamped to [3, 64]
@@ -4438,7 +4468,7 @@ class DashboardConfig:
     url: str = ""                  # public URL for the dashboard (used in Slack links); restart=True
     # ... restore_sessions / bot_name / avatar / widget_density / auto_open_browser / etc.
     default_memory_mode: str = "persistent"  # persistent | incognito | temporary; default for user-created dashboard chats only
-    default_approval_mode: str = "off"  # off | normal_all_chats | trust_reads | approve_for_me | trust (ALL_CHATS_VALUES; a Normal press stores `normal_all_chats`, `all_chats_stored`, and the dashboard reads it back as `normal`, `all_chats_choice`); the chat picker's All chats mode: the approval mode the machine owner's plain New chat opens on, and the mode `POST /api/chat/all-chats-mode` applies to every open plain chat the owner drives, own picks included (`dashboard/mode_scope.py`; `approve_for_me` reaches only a chat that can hold it and is Normal elsewhere); `off` (the lit pill pressed again) lights no pill, opens new chats on Normal (`chat_default_mode.configured_mode`) and changes no open chat (decision 2026-12-20-the-all-chats-pill-reaches-every-chat-and-turns-off.md) (set with the picker's **All chats** pill; a mode `approval_modes` denies is left out of the choices with the policy reason, and the row is disabled when only Normal is left; the browser announces a `default_mode_refused` reply once per page load, `website/src/lib/defaultModeNotice.ts`). A Reads, Approve for me or Trust written before `off` existed keeps loading as that mode, on; a bare `"normal"` (the old default every full save wrote, `asdict` in `to_dict`) builds "off", so Normal's pill is not lit for a mode nobody pressed. Any other value, a wrong type or an absent key builds "off". `PUT /api/dashboard/config` takes `off` or a mode name (`ALL_CHATS_CHOICES`) and stores it through `all_chats_stored`; `GET` reports the mode name. Read/written via GET/PUT /api/dashboard/config (rejects values outside `ALL_CHATS_VALUES`, `invalid_default_approval_mode`; only the machine owner may write it, `is_host_owner_dashboard_request`, so a Shared Crew teammate's write, and a relayed pane's, is refused 403 `default_approval_mode_owner_only`). `POST /api/chat/slots` seeds it once, before the new slot's first frame, through `slot_approval_seed.seed_slot_approval` under the SEL caller `chat_default_mode` (`dashboard/chat_default_mode.py`): clamped to the `approval_modes` policy (a refused Reads or Trust answers `default_mode_refused: "policy"` and the chat stays on Normal), never ending a YOLO grant. A Trust start writes `_trust_owner_set` (`seed_slot_approval(owner_set=True)`): the owner chose it, so it answers override cards as the owner's own Trust press does; no other seeder passes it, and a create relayed through an instance pane (`instance_pane_marker.relayed_by_pane`) never starts on Trust, since a relayed pane gives no standing grant (docs/decisions/2026-12-12-the-owner-may-start-every-new-chat-in-trust.md). Only a create that asks for it (`start_mode_default: true`, which the browser sends from the person's own New chat entry points: those that pass `crewModeDefault`, plus New Incognito / Temporary, the first message on an empty chat page, a template's Chat button, a milestone's chat, and split view's and a scene's New session, through `createSlot`'s `startModeDefault` or `api.createChatSlot`'s last argument; `website/src/store/chat/newChatStartModeCallsites.test.ts` pins every create site to one kind or the other), unnamed, by the machine owner's own browser session and not a crewmate's chat (`crewmate_approval.crewmate_name_for`), an app's, a cron's, an ephemeral helper's, a work item's or an app page's gets it; a Shared Crew teammate, session_create / session_fork, channels and subagents keep how they start (rfc-default-approval-mode section 3.2). `trust` is the rfc's phase 4, accepted on 2026-12-12
+    default_approval_mode: str = "off"  # off | normal_all_chats | trust_reads | approve_for_me | trust (ALL_CHATS_VALUES; a Normal press stores `normal_all_chats`, `all_chats_stored`, and the dashboard reads it back as `normal`, `all_chats_choice`); the chat picker's All chats mode: the approval mode the machine owner's plain New chat opens on, and the mode `POST /api/chat/all-chats-mode` applies to every open plain chat the owner drives, own picks included (`dashboard/mode_scope.py`; `approve_for_me` reaches only a chat that can hold it and is Normal elsewhere); `off` (the lit pill pressed again) lights no pill, opens new chats on Normal (`chat_default_mode.configured_mode`) and changes no open chat (decision 2026-12-20-the-all-chats-pill-reaches-every-chat-and-turns-off.md) (set with the picker's **All chats** pill; a mode `approval_modes` denies is left out of the choices with the policy reason, and the row is disabled when only Normal is left; the browser announces a `default_mode_refused` reply once per page load, `website/src/lib/defaultModeNotice.ts`). A Reads, Approve for me or Trust written before `off` existed keeps loading as that mode, on; a bare `"normal"` (the old default every full save wrote, `asdict` in `to_dict`) builds "off", so Normal's pill is not lit for a mode nobody pressed; the load check reads it as `off` before its enum check (`validation.validate_config_data`, step 3g), so such a config loads with no enum-violation warning and the file is not rewritten. Any other value, a wrong type or an absent key builds "off". `PUT /api/dashboard/config` takes `off` or a mode name (`ALL_CHATS_CHOICES`) and stores it through `all_chats_stored`, after it cancels a pending old-YOLO move under the All chats lock (`yolo_migration.cancel`; a drop the disk refused answers 503 `mode_not_saved` and writes nothing); the All chats press refuses 409 `all_chats_overlay_owned` while `config.local.json` sets this key; `GET` reports the mode name. Read/written via GET/PUT /api/dashboard/config (rejects values outside `ALL_CHATS_VALUES`, `invalid_default_approval_mode`; only the machine owner may write it, `is_host_owner_dashboard_request`, so a Shared Crew teammate's write, and a relayed pane's, is refused 403 `default_approval_mode_owner_only`). `POST /api/chat/slots` seeds it once, before the new slot's first frame, through `slot_approval_seed.seed_slot_approval` under the SEL caller `chat_default_mode` (`dashboard/chat_default_mode.py`): clamped to the `approval_modes` policy (a refused Reads or Trust answers `default_mode_refused: "policy"` and the chat stays on Normal), never ending a YOLO grant. A Trust start writes `_trust_owner_set` (`seed_slot_approval(owner_set=True)`): the owner chose it, so it answers override cards as the owner's own Trust press does; no other seeder passes it, and a create relayed through an instance pane (`instance_pane_marker.relayed_by_pane`) never starts on Trust, since a relayed pane gives no standing grant (docs/decisions/2026-12-12-the-owner-may-start-every-new-chat-in-trust.md). Only a create that asks for it (`start_mode_default: true`, which the browser sends from the person's own New chat entry points: those that pass `crewModeDefault`, plus New Incognito / Temporary, the first message on an empty chat page, a template's Chat button, a milestone's chat, and split view's and a scene's New session, through `createSlot`'s `startModeDefault` or `api.createChatSlot`'s last argument; `website/src/store/chat/newChatStartModeCallsites.test.ts` pins every create site to one kind or the other), unnamed, by the machine owner's own browser session and not a crewmate's chat (`crewmate_approval.crewmate_name_for`), an app's, a cron's, an ephemeral helper's, a work item's or an app page's gets it; a Shared Crew teammate, session_create / session_fork, channels and subagents keep how they start (rfc-default-approval-mode section 3.2). `trust` is the rfc's phase 4, accepted on 2026-12-12
     verbosity: str = "answer_only" # "default" | "concise" | "answer_only" (retired "ultra" is read as "answer_only"); anything but "default" injects a [RESPONSE PREFERENCES] block into SESSION CONTEXT for every agent (see "Response verbosity reaches every agent" below). Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). A fresh install starts at "answer_only"; an existing config keeps the level it already stores, since every full save writes the key. An unrecognized value injects nothing.
     preferred_language: str = ""  # "" (auto: reply in the user's language) | one of PREFERRED_LANGUAGES' codes, the dashboard's UI languages ("en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "ja", "tr", "ko", "it"). A set code adds a "## Reply language" section to the same [RESPONSE PREFERENCES] block, at every verbosity level including "default". The language name in that section comes from the fixed PREFERRED_LANGUAGES table, never from the stored value, so an unrecognized value injects nothing. A set code also picks the language of the gateway-written return brief (session.md, "The four parts"), English where the brief has no row for it. Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). Independent of `language`, which sets only the dashboard UI.
     theme_mode: str = ""           # "dark" | "light" | "system" | "schedule"; empty = unset (frontend falls back to localStorage or "system")
@@ -5722,9 +5752,13 @@ the scrubbed block would be rewritten too. The genuine frame is therefore
 minted only after the scrub, exactly as the post-compaction skills index is.
 
 Every follow-up turn that is not a post-compaction re-injection also carries a
-short frame holding only `## Reply language`
-(`sections.py::reply_language_refresh`): `_reply_language_rule` when a language
-is set, the Auto line above otherwise. Either body keeps the "only when the user
+short frame (`sections.py::reply_language_refresh`): a one-line reminder of a
+non-default `dashboard.verbosity` level (`_REPLY_STYLE_REMINDERS`, headed
+`## Reply style: <level> (still on)`; none for `default`, none for a Bot whose
+Soul sets its voice) and `## Reply language`: `_reply_language_rule` when a
+language is set, the Auto line above otherwise. Without the style line a Bot's
+Slack turns and worker reports after the first carried no style rule and ran
+long. Either body keeps the "only when the user
 asks" exception: a user who asks for another language mid-conversation is not
 overruled by the next turn's reminder. A long session's
 later turns -- auto-nudge and monitor cycles, work-ledger wakes, worker reports

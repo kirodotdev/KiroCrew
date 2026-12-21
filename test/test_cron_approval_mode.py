@@ -100,6 +100,8 @@ class TestCronApprovalModeGateway:
                 captured_cb = on_job
                 svc = MagicMock()
                 svc.start = AsyncMock()
+                # The scheduler's snapshot holds the fired job.
+                svc.get_job = {job.id: job}.get
                 return svc
 
             mock_cron_cls.create = AsyncMock(side_effect=capture_cron)

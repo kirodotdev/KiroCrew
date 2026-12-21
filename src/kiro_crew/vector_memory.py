@@ -865,7 +865,9 @@ class VectorMemoryStore:
         prefixes = list(_BUILTIN_PREFIXES)
         extra = getattr(memory_cfg, "semantic_keys", None)
         if extra:
-            prefixes.extend(extra)
+            # A config load keeps an entry that is not a string for this reader
+            # to check, and a key is matched against strings only.
+            prefixes.extend(p for p in extra if isinstance(p, str))
         self._prefixes = prefixes
         # The resident episodic scoring set carries the decay rates it was built
         # with, so a rate change makes it stale even though no row moved.

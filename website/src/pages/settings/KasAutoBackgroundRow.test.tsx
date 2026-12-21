@@ -37,6 +37,12 @@ describe('KasAutoBackgroundRow', () => {
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith(KAS_AUTO_BACKGROUND_CONFIG_KEY, false))
   })
 
+  it('says in a visible line that each job that ends uses credits', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: {} } as never)
+    mount()
+    expect(await screen.findByText('Each job that ends starts a turn, which uses credits.')).toBeTruthy()
+  })
+
   it('reads off only when false is stored', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { kas_auto_background: false } } as never)
     mount()

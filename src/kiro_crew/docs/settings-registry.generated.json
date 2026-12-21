@@ -1178,6 +1178,16 @@
       "guidable": true
     },
     {
+      "id": "chat.move-long-commands-to-the-background-automatically",
+      "label": "Move long commands to the background automatically",
+      "tab": "chat",
+      "route": "/settings/chat/advanced?highlight=key%3Aagent.kas_auto_background",
+      "description": "Each job that ends starts a turn, which uses credits.",
+      "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
+      "configKey": "agent.kas_auto_background",
+      "guidable": true
+    },
+    {
       "id": "chat.new-session-folders",
       "label": "New Session Folders",
       "tab": "chat",
@@ -2003,15 +2013,6 @@
       "guidable": false
     },
     {
-      "id": "developer.kiro-agent-background-jobs",
-      "label": "Kiro Agent background jobs",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.kiro-agent-background-jobs",
-      "description": "Each job that ends starts a turn, which uses credits.",
-      "hint": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
-      "guidable": true
-    },
-    {
       "id": "developer.kiro-agent-sub-agents",
       "label": "Kiro Agent sub-agents",
       "tab": "developer",
@@ -2055,14 +2056,6 @@
       "guidable": true
     },
     {
-      "id": "developer.mark-out-of-date-dashboard-fields",
-      "label": "Mark out-of-date Dashboard fields",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.mark-out-of-date-dashboard-fields",
-      "hint": "Marks a field a bot has not updated for a day, or for the field's own limit, and reminds the bot to write it again.",
-      "guidable": true
-    },
-    {
       "id": "developer.mcp-events",
       "label": "MCP events",
       "tab": "developer",
@@ -2075,7 +2068,7 @@
       "label": "MCP sign-in by Kiro Crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.mcp-sign-in-by-kiro-crew",
-      "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to. Connect or disconnect servers in Settings → Connections.",
+      "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to.",
       "guidable": true
     },
     {
@@ -2085,15 +2078,6 @@
       "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.nudge_wake.llm_model",
       "hint": "Only used when the judge above is the small model. Leave it on the judge agent's own model unless you want a cheaper one.",
       "configKey": "decisions.nudge_wake.llm_model",
-      "guidable": true
-    },
-    {
-      "id": "developer.move-long-commands-to-the-background-automatically",
-      "label": "Move long commands to the background automatically",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=key%3Aagent.kas_auto_background",
-      "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
-      "configKey": "agent.kas_auto_background",
       "guidable": true
     },
     {
@@ -2186,15 +2170,6 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.visual-refresh",
       "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-      "guidable": true
-    },
-    {
-      "id": "developer.wake-bots-to-update-out-of-date-fields",
-      "label": "Wake bots to update out-of-date fields",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.wake-bots-to-update-out-of-date-fields",
-      "description": "Uses model credits.",
-      "hint": "Starts a short turn in the bot's chat to update an out-of-date field, even with check-ins off. Each turn uses credits. This happens at most once per bot every 30 minutes.",
       "guidable": true
     },
     {

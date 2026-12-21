@@ -63,6 +63,7 @@ if TYPE_CHECKING:
         consume_reinjection,
         context_meter_reading,
         cron_tab_name,
+        current_job,
         declared_mcp_not_ready_note,
         declared_mcp_note_change,
         engine_attributed_model,
@@ -334,9 +335,9 @@ async def _cron_run_single(
 
         _fire_execution = cron_execution
 
-        def _fire_mode() -> str:
+        def _fire_mode(of: Any = job) -> str:
             return fire_approval_mode(
-                job, _fire_execution, live.snapshot() or getattr(self, "_cfg", None)
+                of, _fire_execution, live.snapshot() or getattr(self, "_cfg", None)
             )
 
         _single_mode = _fire_mode()
@@ -551,7 +552,9 @@ async def _cron_run_single(
                             + f": {job.name}",
                             on_host_decision=cancelled_wait_raises,
                         ),
-                        holds=lambda: _fire_mode() == "auto",
+                        # Read from the scheduler's current record of the job,
+                        # so a switch off Trust asks at the next call.
+                        holds=lambda: _fire_mode(current_job(self.cron_svc, job)) == "auto",
                     )
                     if _single_mode == "auto"
                     else self._interactive_approval(
@@ -566,8 +569,12 @@ async def _cron_run_single(
             on_tool_gate=_gate.note,
             # The job's own Reads as the prompt was taken (``cap.reads_at_capture``),
             # which a later change or a policy deny can withdraw per request but
-            # never add (``reads_job_holds``).
-            trust_reads=(lambda: reads_job_holds(job)) if cap.reads_at_capture else None,
+            # never add (``reads_job_holds`` on the scheduler's current record).
+            trust_reads=(
+                (lambda: reads_job_holds(current_job(self.cron_svc, job)))
+                if cap.reads_at_capture
+                else None
+            ),
             on_complete=_note_complete,
             on_compaction=_note_compaction,
             fallback_models=configured_fallback_chain(),
@@ -1102,22 +1109,17 @@ async def _cron_run_single(
         if _live_run is not None:
             # After the result's rows are in the tab, and before the release below, where a
             # turn of the tab's own can start. It ends as a typed turn's does: cancelled for a
-            # run a Cancel took, failed for one the reaper took, otherwise by its stop reason.
+            # run a Cancel took, failed for one the reaper took or one that delivered no
+            # result, otherwise by its stop reason.
             # The job's own verdict (a refused call, a failed reset) stays on its history row.
             _teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
-            crew_api_chat_stream.close_turn(
-                self.dashboard_state,
-                *_live_run,
-                (
-                    "cancelled"
-                    if _teardown == "cancelled"
-                    else (
-                        ran_result(_turn_stop["reason"] or "", terminal=True)
-                        if _result_delivered and _teardown != "reaped"
-                        else "failed"
-                    )
-                ),
-            )
+            if _teardown == "cancelled":
+                _live_result = "cancelled"
+            elif _result_delivered and _teardown != "reaped":
+                _live_result = ran_result(_turn_stop["reason"] or "", terminal=True)
+            else:
+                _live_result = "failed"
+            crew_api_chat_stream.close_turn(self.dashboard_state, *_live_run, _live_result)
         assert self.sessions is not None
         # Before the reset below: a turn that consumed the post-compaction
         # flag but never landed, or whose backend compacted the session,

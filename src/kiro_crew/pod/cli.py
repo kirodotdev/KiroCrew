@@ -571,7 +571,7 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
             engine_root,
             checkout,
             cfg.home_dir(name),
-            pod_env_overrides.pod_engine_env(cfg, os.environ),
+            pod_env_overrides.pod_engine_env(cfg, name, os.environ),
         )
         if why:
             _audit("pod.up", "denied", f"name={name}", error="invalid env override")

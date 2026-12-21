@@ -783,7 +783,7 @@ def test_the_in_process_fallback_is_still_bounded(monkeypatch) -> None:
             futures.append(future)
             return _RecordedFuture(future)
 
-    def _wedged(expanded: str) -> set[str]:
+    def _wedged(expanded: str, **_kwargs: bool) -> set[str]:
         release.wait(FALLBACK_TIMEOUT_SECS)
         return {expanded}
 

@@ -27,7 +27,6 @@ import SubagentProgressBar from '../SubagentProgressBar'
 import { isEndUnknown, isTaskRunning, useBackgroundTasksRead, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
 import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, stopAllTasks, taskLabel, taskTone, useStopTask, useTick } from './BackgroundTaskParts'
 import { pendingWakeApproval, turnIsWake } from './wakeTurns'
-import { useBackgroundTasksPreview } from './preview'
 import { useDockHidden } from './dockHidden'
 
 const COLLAPSE_KEY = 'mc.backgroundTasksDock.collapsed'
@@ -239,7 +238,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
 
 const NO_TASKS: readonly BackgroundTask[] = []
 
-/** The merged pane, mounted for as long as the preview is on, whether or not
+/** The merged pane, mounted for as long as the chat has a slot, whether or not
  *  the chat has tasks: the sub-agent chip keeps one place in the tree, so a
  *  task that appears or ends never remounts it (and drops its notices). The
  *  pane hides itself while it holds nothing. */
@@ -326,10 +325,8 @@ const ActivityDock = memo(function ActivityDock({ slot, showSubagents, showTasks
   panelLinks?: boolean
 }) {
   void useLanguageGeneration()
-  const preview = useBackgroundTasksPreview()
   const { list, failed, refetch } = useBackgroundTasksRead(slot)
-  // Preview off: the chip alone, exactly as without this feature.
-  if (!preview || !slot) return showSubagents ? <SubagentProgressBar slot={slot} /> : null
+  if (!slot) return showSubagents ? <SubagentProgressBar slot={slot} /> : null
   return <MergedDock slot={slot} list={list} readFailed={failed} retry={refetch} showSubagents={showSubagents} showTasks={showTasks} panelLinks={panelLinks} />
 })
 

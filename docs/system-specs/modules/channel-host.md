@@ -108,6 +108,86 @@ default, the pure wheel, Windows, a source checkout) the Python server runs, so 
 entry's `command` is the same everywhere. The build stays opt-in until it has run
 against real Slack on each platform wheel.
 
+### Over the Kiro relay
+
+With `slack.transport: relay` (`channel_host/boot.py` `relay_mode`) every Slack entry
+(`channel_type` `slack`, `CHANNEL_REAL=1`) runs through the relay's shared app, never its
+own (`channel_host/slack_relay.py`; RFC
+[slack-relay-team-channels §8](../../request-for-change/rfc-slack-relay-team-channels.md)):
+
+- If the built-in Slack is not running, relay entries are not started and a warning
+  names them; they never fall back to their own app's Socket Mode.
+- The entry's own app settings (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_ENV_FILE`,
+  `SLACK_API_BASE`, `SLACK_RUST_SERVER`) are dropped before the vault is read.
+- The gateway serves one door on `127.0.0.1` (`BotRelay`), and hands each entry its
+  address and a random key of its own (`CHANNEL_SLACK_RELAY_URL`,
+  `CHANNEL_SLACK_RELAY_KEY`). The server takes the door as its Web API base and the key as
+  its token, opens no Socket Mode, and offers no file tools.
+- A channel is an entry's when one of its Bots lists it in `allow_conversations`; an empty
+  list claims none, and a `D…` id is never claimed. An entry that claims no channel
+  is not started; a warning names it and asks for a channel in its Bot's conversation list.
+  The relay's Slack door
+  (`slack/relay_inbound.py`) journals a claimed channel's envelope for that entry, fsynced
+  before its 2xx, instead of routing it to the built-in Slack. The door opens before the
+  channel host starts; until `start_channel_host` has returned, a channel the config's
+  entries claim (`slack_relay.configured_claims`) is answered 503, so the relay has Slack
+  send it again. Stopping an existing Bot relay restores this hold before closing
+  its door, so its channels never fall through to the built-in Slack during shutdown.
+  A new journal's directory entry and any newly created parent entries are synced
+  before its first 2xx (where the platform supports directory sync); failed syncs
+  are retried before a later append can succeed. A failed append records
+  the previous file size; the next append first truncates back to it under the writer
+  lock. A failed truncate keeps that size for another attempt; compaction waits until
+  the failed append has been removed. An unreadable journal logs its path and error
+  class once and stays unavailable for this run: appends raise `OSError`, polls return
+  no rows, and the file is untouched. Other servers' journals still start normally.
+  Malformed rows, including invalid UTF-8, are skipped individually on read without
+  rewriting newline-terminated file contents.
+- The door serves that journal as `events.poll` only after the workspace gate admits
+  the entry's channel; a refusal returns no rows and neither fetches nor compacts the
+  journal. The server's `relay_feed.RelayFeed` takes
+  each envelope through Socket Mode's own conversion, workspace and key checks into the
+  same `socket-journal.jsonl`. A row is live only when the gateway took it from the relay
+  in its current run. Each row records its channel; at startup, rows without a channel
+  or whose channel the entry does not claim are excluded and the kept rows rewritten
+  to disk, with the sequence number still taken from all rows read. Both that rewrite
+  and compaction retain a `kind: seq` marker when the kept rows end below that
+  sequence (including when none remain); a restart counts the marker but never serves it.
+  Compaction skips a rewrite that removes no rows;
+  a failed replacement logs a warning and leaves the rows available to poll.
+  After replacement, the journal's parent directory is synced; if that fails, the
+  replaced rows stay in use and the next append must complete the owed directory sync
+  before returning success (where the platform supports directory sync).
+  A server-side journal or cursor write failure logs `relay_take_failed` and retries
+  the poll after one second rather than stopping the server. A newly created child
+  journal syncs its parent directory after the file and before accepting the row.
+  `SocketFeed.take` attempts to truncate a failed append or directory sync back to
+  its original size under the writer lock, preserving
+  the original error if rollback also fails and retrying that truncate before the next
+  append. Its journal replacement waits while a rollback is owed; replacements fsync
+  the file and then its parent directory (where the platform supports directory sync).
+  The cursor advances
+  only after its file is written; already journaled envelopes are de-duplicated on retry.
+- Any other call goes on through the built-in Slack's relay client (host token, the
+  relay's method table) only when its `channel` or `channel_id` is a channel that entry
+  claims. When `auth.test` or `users.info` names no channel, the door tries that entry's
+  channels in sorted order until one answers `ok`, or returns the last answer.
+  `auth.test`'s `x-oauth-scopes` header is passed back. Nothing but `auth.test` leaves
+  before the relay door's workspace gate has passed. Before any inbound event supplies
+  a probe channel, the gate uses the outbound call's claim-checked channel for that
+  validation only, preserving an inbound channel set during it; concurrent outbound
+  probes serialize the temporary channel's set, validation and clear so no call borrows
+  another call's temporary channel. A missing relay door still refuses the call.
+  A 429 returns immediately without
+  trying another channel. A dropped connection returns the server's retryable
+  `ConnectionResetError`; timeouts remain non-retryable `relay_call_failed` errors.
+  The server's resend asks the posting policy again.
+- A server that takes nothing (it is down) holds at most 10,000 envelopes; past that the
+  relay door answers 503, so the relay has Slack send the event again. Appends also stop
+  at 12,000 retained rows (`MAX_PENDING + COMPACT_AT`), including consumed rows that
+  failed compaction leaves behind; polls and compaction attempts continue.
+- With `slack.transport: socket` none of this runs.
+
 ## Kiro bot messaging (`kirocrew_channel_bot_messaging`)
 
 Kiro Crew's own local chat, shipped as a second channel server beside the Slack
@@ -975,7 +1055,9 @@ exec, which skips `_shutdown`, does not leave a server holding its state lock.
 ## The Bots page
 
 While the preview is on, a Bot's Profile card has a Channels group
-(`website/src/pages/members/BotChannelsSection.tsx`). It adds, edits and removes
+(`website/src/pages/members/BotChannelsSection.tsx`); while it is off the group is
+one row that names the preview and leads to Feature Previews, and a build that
+locks Feature Previews shows nothing. It adds, edits and removes
 one connection per chat app per Bot, through the one writer for those entries:
 
 | Route | Who | Does |
@@ -1026,7 +1108,26 @@ entry, and a save made while the gateway was starting is not in it, so neither
 the key file's age nor a clock is the test. An entry the `channels` policy denied
 at start (`boot.config_denied`) reads `denied` instead, never `restart_needed`, and
 its row says the organization's policy turned it off. While a row needs a restart, the group asks
-again every 15 s, since nothing announces a key file. A save the config floor
+again every 15 s, since nothing announces a key file, and shows the About tab's
+two-step Restart button (`POST /api/restart`) under the group.
+
+A Slack row also carries `senders`, one `{id, name, role, status}` per listed id
+(`dashboard/slack_shared_access.py::bot_sender_views`, beside the one other reader of
+the people record outside `slack/`), from the same reads a Bot turn makes
+(`deliver._role_block`): `status` is `owner` (the built-in Slack's owner id),
+`applied` (on Share Slack access: the people record's role), `not_shared` (not on
+that list: a guest), `sharing_off` (on the list, but its switch is off: a guest) or
+`builtin_off` (the built-in Slack is not connected and the entry names no owner
+id, so no record is read: a guest). An entry's own `owner_id` reads as `owner` too. `name` is the one the owner gave in the
+people record, shown over the id whatever the status. The dialog lists them under
+"Who it listens to", folded by default behind a "Saved senders" header with the count, each row
+the same three columns (name or "No name", id, role or reason), with a link that opens Share Slack access in a new tab, so the
+dialog's unsaved edits stay. The field takes member ids
+or Slack profile links (`pages/settings/slackMemberInput.ts`, shared with Share
+Slack access); a link is saved as the id in it.
+shortcut: the Bot app's own workspace is not known to the dashboard, so a sender
+of a Bot app in another workspace reads `applied` though its turn gets `guest`;
+the dialog says roles need the built-in Slack's workspace. A save the config floor
 refuses (`ConfigWriteRefused`, such as a change outside Kiro Crew awaiting
 review) answers 409 with its code and drops this save's tokens. The edit dialog's
 footer holds Remove and Save; the dialog's own close button cancels.

@@ -27,6 +27,9 @@ import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
 import { YoloUnlockedDenyRulesNote } from './yoloConfirmation'
 import TrustDefaultTip from './TrustDefaultTip'
 import { recordManualTrustPick } from './trustDefaultTipRecord'
+import { ALL_CHATS_READ_KEY, claimAllChatsPress, releaseAllChatsPress, setAllChatsNotSaved, useAllChatsNotSaved, useAllChatsPressInFlight, useAllChatsReadFollowsSlots } from './allChatsPress'
+
+type AllChatsSent = 'off' | 'normal' | 'trust_reads' | 'approve_for_me' | 'trust'
 /** Single source of truth for approval-mode presentation.
  *
  *  Only the language-INDEPENDENT metadata (key, icon, colour) lives at module
@@ -316,9 +319,13 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   const ownerControls = !remote && owner
   // The All chats mode: the new-chat default, the one store the pill writes.
   const allChatsQuery = useQuery<{ default_approval_mode?: string }>({
-    queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000, enabled: ownerControls,
+    queryKey: ALL_CHATS_READ_KEY, queryFn: fetchDashboardConfig, staleTime: 30_000, enabled: ownerControls,
   }, dashboardQueryClient)
+  useAllChatsReadFollowsSlots(ownerControls)
   const allChatsMode = allChatsQuery.data?.default_approval_mode
+  // Until a read lands a press cannot tell the lit pill (Off) from the others, so
+  // the pills take none, a failed read included (it says so below).
+  const allChatsReading = ownerControls && allChatsMode === undefined
   // A failed read is said in the menu: the pills would otherwise all read as unpicked.
   const allChatsLoadFailed = ownerControls && allChatsQuery.isError
   const allChatsLoadFailedId = useId()
@@ -336,10 +343,17 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // chat's YOLO, the network): shown in the menu, which re-opens, so the click
   // never does nothing.
   const [pickFailed, setPickFailed] = useState('')
-  // An All chats press in flight: no second press until it answers, since the
-  // toggle reads the All chats mode its answer sets.
-  const [allChatsPending, setAllChatsPending] = useState(false)
-  const allChatsPendingRef = useRef(false)
+  // An All chats press in flight in any picker: no second press until it answers,
+  // since the toggle reads the All chats mode its answer sets.
+  const allChatsPending = useAllChatsPressInFlight() || allChatsReading
+  // The mode an All chats press sent when the answer said the disk did not keep
+  // it: the retry sends that same mode again, from whichever picker is mounted.
+  const allChatsNotSaved = useAllChatsNotSaved() as AllChatsSent | ''
+  const allChatsNotSavedId = useId()
+  // A newer choice read since (another window's press) supersedes the retry.
+  useEffect(() => {
+    if (allChatsNotSaved && allChatsMode !== undefined && allChatsMode !== allChatsNotSaved) setAllChatsNotSaved('')
+  }, [allChatsNotSaved, allChatsMode])
   const pickFailedId = useId()
   const [open, setOpen] = useState(false)
   const [spotlight, setSpotlight] = useState(false)
@@ -471,26 +485,46 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // The All chats pill: this mode for every open chat and for new chats. The
   // filled pill turns All chats off instead.
   const pressAllChats = (m: 'normal' | 'trust_reads' | 'approve_for_me' | 'trust') => {
-    if (allChatsPendingRef.current || !paneOnline) return
-    allChatsPendingRef.current = true
-    setAllChatsPending(true)
+    if (allChatsReading) return
+    sendAllChats(m === allChatsMode ? 'off' : m)
+  }
+
+  // Sends `sent` as the All chats mode, with `shown` the mode the press expects to
+  // be current. The not-saved retry of an Off sends Off as both, so a newer choice
+  // made since refuses it instead of being overwritten.
+  const sendAllChats = (sent: AllChatsSent, shown: string | undefined = allChatsMode) => {
+    // A menu left open as the pane went offline: its rows are not marked.
+    if (!paneOnline || !claimAllChatsPress()) return
     setPolicyRefused('')
     setPickFailed('')
-    api.chatAllChatsMode(m === allChatsMode ? 'off' : m, slotKey).then(reply => {
+    setAllChatsNotSaved('')
+    // If another window changed All chats since, the gateway applies nothing and
+    // the picker reads it again.
+    api.chatAllChatsMode(sent, slotKey, shown).then(reply => {
       // The answer is the All chats mode now: the next press reads it, not a stale read.
       if (typeof reply?.mode === 'string') {
-        dashboardQueryClient.setQueryData<{ default_approval_mode?: string }>(['dashboardConfig'], old => ({ ...(old ?? {}), default_approval_mode: reply.mode }))
+        dashboardQueryClient.setQueryData<{ default_approval_mode?: string }>(ALL_CHATS_READ_KEY, old => ({ ...(old ?? {}), default_approval_mode: reply.mode }))
       }
-      void dashboardQueryClient.invalidateQueries({ queryKey: ['dashboardConfig'] })
+      void dashboardQueryClient.invalidateQueries({ queryKey: ALL_CHATS_READ_KEY })
       if (approveForMe !== undefined) void queryClient?.invalidateQueries({ queryKey: ['slot-selection-capabilities', slotKey] })
+      if (reply?.saved === false) {
+        // Only Off gets a retry: it grants nothing, while a mode retried later
+        // would reach chats the owner may have set by hand since.
+        if (sent === 'off') setAllChatsNotSaved(sent)
+        else setPickFailed(i18nT('components.approvalModePicker.all_chats_mode_not_saved'))
+        onOpenChange(true)
+      }
     }, (e: unknown) => {
-      if (failureCode(e) === 'mode_disabled_by_policy') setPolicyRefused(m)
+      const code = failureCode(e)
+      if (code === 'mode_disabled_by_policy') setPolicyRefused(sent)
+      else if (code === 'all_chats_overlay_owned') setPickFailed(i18nT('components.approvalModePicker.all_chats_overlay_owned'))
+      else if (code === 'all_chats_changed') {
+        void dashboardQueryClient.invalidateQueries({ queryKey: ALL_CHATS_READ_KEY })
+        setPickFailed(i18nT('components.approvalModePicker.all_chats_changed'))
+      }
       else setPickFailed(i18nT('components.approvalModePicker.all_chats_failed'))
       onOpenChange(true)
-    }).finally(() => {
-      allChatsPendingRef.current = false
-      setAllChatsPending(false)
-    })
+    }).finally(releaseAllChatsPress)
     closingFromPickRef.current = true
     onOpenChange(false)
   }
@@ -576,6 +610,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
                 aria-label={allChats
                   ? i18nT('components.approvalModePicker.all_chats_pill_current_aria', { mode: label })
                   : i18nT('components.approvalModePicker.all_chats_pill_aria', { mode: label })}
+                title={allChats ? i18nT('components.approvalModePicker.all_chats_pill_turn_off') : undefined}
                 className="shrink-0"
                 disabled={allChatsPending || !paneOnline}
                 onSelect={() => pressAllChats(s.key as 'normal' | 'trust_reads' | 'approve_for_me' | 'trust')}
@@ -663,6 +698,29 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               message={i18nT('components.approvalModePicker.all_chats_load_failed')}
               describedBy={allChatsLoadFailedId}
             />
+          </>
+        )}
+        {ownerControls && allChatsNotSaved && (
+          <>
+            <ErrorNotice
+              id={allChatsNotSavedId}
+              variant="inline"
+              className="px-2 py-1.5"
+              message={i18nT('components.approvalModePicker.all_chats_not_saved')}
+            />
+            <ErrorNoticeMenuItem
+              Item={DropdownMenuItem}
+              message={i18nT('components.approvalModePicker.all_chats_not_saved')}
+              describedBy={allChatsNotSavedId}
+            />
+            <DropdownMenuItem
+              data-testid="approval-mode-all-chats-retry"
+              aria-describedby={allChatsNotSavedId}
+              disabled={allChatsPending}
+              onSelect={() => sendAllChats(allChatsNotSaved, allChatsNotSaved)}
+            >
+              <span className="text-[12px] text-accent">{i18nT('components.approvalModePicker.all_chats_retry')}</span>
+            </DropdownMenuItem>
           </>
         )}
         {pickFailed && (

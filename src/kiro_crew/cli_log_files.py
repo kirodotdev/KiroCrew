@@ -89,7 +89,8 @@ def _open_owner_only(handler: logging.FileHandler):  # type: ignore[no-untyped-d
 
     On Windows an append opens through :func:`open_append_only` first, because
     several processes append to ``gateway.log`` at once and the C runtime's own
-    append can write one record over another.
+    append can write one record over another. That handle shares delete, so a
+    record being written meanwhile never makes the gateway's rename fail.
     """
     # The stdlib's own handle on ``open`` (it survives interpreter teardown),
     # read through getattr because typeshed does not declare it.
@@ -101,6 +102,7 @@ def _open_owner_only(handler: logging.FileHandler):  # type: ignore[no-untyped-d
             handler.baseFilename,
             handler.mode,
             open_func=open_func,
+            share_delete=True,
             encoding=handler.encoding,
             errors=handler.errors,
         )
@@ -184,8 +186,10 @@ class _AppendOnlyLogFileHandler(logging.FileHandler):
     a file while any other process has it open, so a child that kept its own
     handle on ``gateway.log`` for its whole lifetime made every one of the
     gateway's size rollovers fail, and the gateway's file log then dropped
-    every later record until restart. The gateway is the only rotator, and the
-    only window in which a child can block a rename is the write of one record.
+    every later record until restart. The gateway is the only rotator. The
+    append-only handle :func:`_open_owner_only` gives on Windows also shares
+    delete, so not even the write of one record blocks a rename; only the
+    fallback open, the C runtime's own, still does for that one write.
 
     The constructor opens the file once and closes it, so a log path the
     process may not write (a sandbox deny) still raises at setup, where

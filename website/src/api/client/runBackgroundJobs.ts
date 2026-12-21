@@ -1,7 +1,7 @@
 /**
  * A cron run's and a sub-agent run's background jobs (`/api/crons/{id}/background-jobs`,
  * `/api/spawn/{id}/background-jobs`): the list while the run goes, and a Stop for one
- * job. Behind the `kas_background_jobs` Feature Preview; off, the list is empty.
+ * job.
  *
  * Each job is the chat panel's own wire form (`BackgroundTask`), with an empty `slot`
  * (a run is not a chat) and `can_read_output` false.

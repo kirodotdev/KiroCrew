@@ -185,7 +185,7 @@ Paths are under `src/kiro_crew/` unless they start with `docs/`. Verified at
 
 ### Where things stand on main
 
-- `crew_oauth.access_token` (`connections/crew_oauth.py`) has one caller,
+- `crew_oauth.access_grant` (`connections/crew_oauth.py`) has one caller,
   `crew_oauth_proxy.handle`, which forwards a `tools/call` only against a
   single-use, session-bound approval (`note_approval`, `gate_calls`).
 - Chat on every bridged harness uses that proxy
@@ -259,7 +259,7 @@ result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey":
 
 ### D. Sign-in, endpoint and MCP session
 
-- Token from `crew_oauth.access_token(slug)`. On a vendor 401, refresh once with
+- Token from `crew_oauth.access_grant(slug)`. On a vendor 401, refresh once with
   `force=True` and retry once, as the proxy does. No other retry: tool idempotency
   is unknown.
 - Endpoint: the slug's registry `mcp_url`, HTTPS only, redirects never followed, not

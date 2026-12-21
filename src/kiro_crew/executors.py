@@ -776,6 +776,8 @@ def path_resolve_executor() -> SubprocessPoolExecutor:
                 _path_resolve_pool = SubprocessPoolExecutor(
                     workers=_MAX_PATH_RESOLVE_WORKERS,
                     thread_name_prefix="mc-pathres",
+                    # A spare per app-row listing kind (security.paths_targets._listed_rows).
+                    submit_workers=_MAX_PATH_RESOLVE_WORKERS + 2,
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _path_resolve_pool

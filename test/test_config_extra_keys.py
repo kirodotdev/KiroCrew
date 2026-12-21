@@ -637,6 +637,25 @@ def test_the_retired_cpu_cost_and_layout_switch_load_and_drop_on_save(cfg_home, 
     _assert_retired_cpu_cost_and_layout_switch_dropped(cfg_home)
 
 
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_graduated_background_jobs_switch_loads_and_is_ignored(cfg_home, caplog, stored):
+    """KAS background jobs left Feature previews. A config that still stores the
+    ``kas_background_jobs`` switch, on or off, loads with no warning and no degraded
+    section, reads nothing from it, and the next save drops it."""
+    _write(
+        cfg_home,
+        {"dashboard": {"feature_previews": {"kas_background_jobs": stored, "explore": True}}},
+    )
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config"):
+        cfg = KiroCrewConfig.load()
+    assert cfg.degraded_sections == frozenset()
+    assert "kas_background_jobs" not in cfg.dashboard.feature_previews
+    assert not [r for r in caplog.records if "kas_background_jobs" in r.getMessage()]
+    cfg.save()
+    written = json.loads(cfg_home.read_text(encoding="utf-8"))
+    assert "kas_background_jobs" not in written["dashboard"]["feature_previews"]
+
+
 @pytest.mark.asyncio
 async def test_a_settings_patch_drops_the_retired_cpu_cost_and_layout_switch(cfg_home):
     """The Settings PATCH edits the raw document, not through save()."""

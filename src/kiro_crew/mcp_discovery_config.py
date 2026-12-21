@@ -36,6 +36,7 @@ from kiro_crew.mcp_discovery_server_info import (
     _mcp_json_paths,
     _mcp_sources,
     _scope_priority,
+    crew_grant_refused,
 )
 from kiro_crew.mcp_oauth_projection import (
     names_client_secret,
@@ -676,6 +677,7 @@ def list_servers() -> list[McpServerInfo]:
             ):
                 s.auth_crew_held = True
                 s.auth_grant_present = crew_oauth.holds_grant(key)
+                s.auth_grant_refused = crew_grant_refused(key, s.auth_grant_present)
         # A registry pointer never has a probe result of its own, so without this
         # it reads "unknown" until the first probe pass -- the same row the probe
         # reports, stated without waiting for one. See ``probe_server``.

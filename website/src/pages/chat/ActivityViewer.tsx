@@ -518,7 +518,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
         </div>
       </div>
       <SubagentToolCalls a={a} slot={slot} isRunning={isRunning} />
-      {/* A spawn_run run's KAS background jobs, each with its Stop (kas_background_jobs preview).
+      {/* A spawn_run run's KAS background jobs, each with its Stop.
           Hand-off on: nothing in this panel is unsaved. */}
       {isRunning && !isNative && !a.engine && <RunBackgroundJobs source="spawn" id={a.id} askAgent className="px-3 pb-2" />}
       {/* Error details — a backend-reported subagent failure, so it takes the

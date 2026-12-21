@@ -22,6 +22,7 @@ local_review = _lr.local_review
 # The shared repo fixtures, bound under their own names so pytest finds them here.
 _parity_repo_template = _lr._parity_repo_template
 parity_repo = _lr.parity_repo
+no_gh = _lr.no_gh
 
 
 def test_model_drift_is_reported_not_swallowed():
@@ -161,7 +162,9 @@ def test_cli_briefs_a_lane_on_the_served_tier_model_and_says_so(parity_repo, tmp
     assert "drop to" not in brief
 
 
-def test_cli_exits_2_refusing_only_the_lane_with_no_served_model(parity_repo, tmp_path, capsys):
+def test_cli_exits_2_refusing_only_the_lane_with_no_served_model(
+    parity_repo, tmp_path, capsys, no_gh
+):
     capsys.readouterr()
     assert _cli(parity_repo, tmp_path, SERVED_WITHOUT_GPT_TIER) == local_review.EXIT_ENV
     captured = capsys.readouterr()
@@ -197,7 +200,7 @@ def test_cli_runs_a_lane_on_the_operators_model_and_says_it_is_weaker(
     assert "weaker model than CI's lane runs" in brief
 
 
-def test_cli_refuses_an_override_the_account_is_not_served(parity_repo, tmp_path, capsys):
+def test_cli_refuses_an_override_the_account_is_not_served(parity_repo, tmp_path, capsys, no_gh):
     capsys.readouterr()
     rc = _cli(parity_repo, tmp_path, SERVED_WITHOUT_GPT_TIER, "--lane-model", "gpt=gpt-9.9-nova")
     assert rc == local_review.EXIT_ENV

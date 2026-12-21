@@ -20,11 +20,6 @@ adapters). This module ties it to chat slots:
   Slack thread's wake turns count on the same caps (:func:`thread_wake_past_cap`,
   :func:`count_thread_wake`).
 
-While the ``kas_background_jobs`` Feature Preview is off no frame is sent and no
-session starts with jobs, so there is nothing to hold or stop. A job that already runs
-when the switch goes off keeps its hold and limits: the switch decides which sessions
-start with jobs, not whether a running one is looked after.
-
 Contract: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 """
 
@@ -102,10 +97,6 @@ _GATEWAY_WAKE_NOTICE = (
 )
 
 
-def preview_on() -> bool:
-    return bt.preview_on()
-
-
 def _now_iso(offset_secs: float = 0.0) -> str:
     when = datetime.now(timezone.utc) + timedelta(seconds=offset_secs)
     return when.isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -142,7 +133,7 @@ def _broadcast(state: Any, kind: str, payload: dict[str, Any]) -> None:
 
 def _listener(state: Any, slot_key: str) -> bt.Listener:
     def heard(_sid: str, task: bt.BackgroundTask) -> None:
-        # Records exist only for sessions that started with jobs, whatever the preview says now.
+        # Records exist only for sessions that started with jobs.
         _broadcast(state, WS_TASK_UPDATE, {"slot": slot_key, "task": task.to_wire(slot_key)})
 
     return heard
@@ -180,9 +171,9 @@ def watch(state: Any, slot: Any, provider: Any) -> None:
         if previous and previous != session_id:
             bt.STORE.bind(previous, "", None)
             reg["slot_by_sid"].pop(previous, None)
-            if bt.STORE.forget(previous) and preview_on():
+            if bt.STORE.forget(previous):
                 _broadcast(state, WS_TASKS_RESET, {"slot": slot.key})
-        elif not previous and preview_on():
+        elif not previous:
             # A list read before the chat had a session offered no action (Move to
             # background included); its first session's actions need a new read.
             _broadcast(state, WS_TASKS_RESET, {"slot": slot.key})
@@ -200,7 +191,7 @@ def is_kas_wake_slot(state: Any, slot: Any) -> bool:
     The slot's live session is a KAS session that started with jobs on: the only
     agent-started turn KAS opens there is a job's wake
     (``acp.kas_background_jobs.starts_wake_turn``). Read from the session, not the
-    preview's value now. Never raises.
+    config now. Never raises.
     """
     try:
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
@@ -763,8 +754,6 @@ def interrupted_loaded(state: Any) -> None:
     try:
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-        if not preview_on():  # the list shows them only with the preview on
-            return
         for slot_key, slot in list(state._slots.items()):
             if bt.STORE.interrupted(effective_session_key(slot)):
                 _broadcast(state, WS_TASKS_RESET, {"slot": slot_key})
@@ -782,7 +771,7 @@ def _on_runtime_death(state: Any) -> Callable[[object, object], None]:
             reg = _registry(state)
             for session_id, tasks in ended.items():
                 slot_key = reg["slot_by_sid"].get(session_id, "")
-                # Whatever the preview says now: the job ran, so its chat hears how.
+                # The job ran, so its chat hears how.
                 if slot_key:
                     _notice(state, slot_key, _EXIT_NOTICE.format(count=len(tasks)))
         except Exception:  # noqa: BLE001 -- inside the death path: never raise
@@ -817,8 +806,7 @@ def install(state: Any) -> None:
     sessions = getattr(state, "sessions", None)
     set_hold = getattr(sessions, "set_idle_hold", None)
     if callable(set_hold):
-        # Not gated on the preview: a job that already runs keeps its session whatever
-        # the switch says now; the switch only decides which sessions start with jobs.
+        # A job that already runs keeps its session whatever the config says now.
         set_hold(bt.STORE.busy_session_keys, name=HOLD_NAME)
         _UNINSTALL.append(lambda: set_hold(None, name=HOLD_NAME))
     set_relief = getattr(sessions, "set_rss_job_relief", None)

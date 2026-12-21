@@ -337,6 +337,45 @@ def test_a_stored_switch_for_a_graduated_conductor_preview_is_ignored(tmp_config
     assert KiroCrewConfig.load().dashboard.feature_previews == {"webhooks": True, **DEFAULTS}
 
 
+#: Retired Dashboard out-of-date switches: ``dashboard_stale_wake`` went into
+#: ``dashboard_stale_fields``, which left Feature previews (always on outside LTS).
+_RETIRED_STALE = ["dashboard_stale_wake", "dashboard_stale_fields"]
+
+
+@pytest.mark.parametrize("name", _RETIRED_STALE)
+def test_a_retired_stale_switch_loads_as_nothing_and_save_drops_it(tmp_config, name):
+    """A stored switch loads with no degraded section, turns nothing on or off, and the
+    next save drops it."""
+    tmp_config.write_text(
+        json.dumps({"dashboard": {"feature_previews": {name: True, "webhooks": True}}}),
+        encoding="utf-8",
+    )
+    cfg = KiroCrewConfig.load()
+    assert cfg.degraded_sections == frozenset()
+    assert cfg.dashboard.feature_previews == {"webhooks": True, **DEFAULTS}
+    cfg.save()
+    stored = json.loads(tmp_config.read_text(encoding="utf-8"))
+    assert stored["dashboard"]["feature_previews"] == {"webhooks": True, **DEFAULTS}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", _RETIRED_STALE)
+async def test_a_settings_patch_drops_a_retired_stale_switch(tmp_config, name):
+    """The Settings PATCH edits the raw document, not through save()."""
+    tmp_config.write_text(
+        json.dumps({"dashboard": {"feature_previews": {name: False, "webhooks": True}}}),
+        encoding="utf-8",
+    )
+    async with TestClient(TestServer(_make_app())) as c:
+        resp = await c.patch(
+            "/api/config/kirocrew",
+            json={"path": "dashboard.feature_previews.explore", "value": True},
+        )
+        assert resp.status == 200, await resp.text()
+    stored = json.loads(tmp_config.read_text(encoding="utf-8"))
+    assert stored["dashboard"]["feature_previews"] == {"webhooks": True, "explore": True}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", FEATURE_PREVIEW_FLAGS)
 async def test_each_known_switch_is_writable(tmp_config, name):
@@ -358,6 +397,7 @@ async def test_each_known_switch_is_writable(tmp_config, name):
     [
         ("dashboard.feature_previews.not_a_preview", True),
         ("dashboard.feature_previews.layout-harness", True),
+        ("dashboard.feature_previews.dashboard_stale_fields", True),
         ("dashboard.feature_previews", {"explore": True}),
         ("dashboard.feature_previews.explore", "true"),
         ("dashboard.feature_previews.explore", 1),

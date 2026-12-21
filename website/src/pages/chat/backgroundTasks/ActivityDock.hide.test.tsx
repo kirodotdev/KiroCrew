@@ -21,7 +21,7 @@ import { api } from '../../../api/client'
 import { __resetFocusMode, setFocusModeEnabled } from '../../../hooks/useFocusMode'
 import ActivityDock from './ActivityDock'
 import BackgroundTasksPanel from './BackgroundTasksPanel'
-import { BACKGROUND_TASKS_PREVIEW_KEY, applyBackgroundTaskMessage, clearWakeTurn } from './backgroundTasksData'
+import { applyBackgroundTaskMessage, clearWakeTurn } from './backgroundTasksData'
 import { dockHiddenKey } from './dockHidden'
 
 const SLOT = 'chat-1'
@@ -62,7 +62,6 @@ describe('ActivityDock hide', () => {
     vi.mocked(api.backgroundTaskCancel).mockReset().mockResolvedValue({ results: [] })
     vi.mocked(api.backgroundTaskCancelAll).mockReset().mockResolvedValue({ results: [] })
     localStorage.clear()
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
   })
   afterEach(() => {
     vi.useRealTimers()
