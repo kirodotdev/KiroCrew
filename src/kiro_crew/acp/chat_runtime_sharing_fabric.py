@@ -484,11 +484,13 @@ def member_scope_of(session_key: str) -> tuple[str, str]:
     Read from the session's execution record, the same trusted record session
     allocation reads ``member_context`` from. A session with no record is on the
     default store, ``("", "")``. A chat that is no Bot's still names its store, so
-    one person's chats on two stores never share a process (a co-tenant could
-    present the other store's memory stub token). An unreadable record answers a
-    store no other session names, so the session shares with nobody, and a Bot's
-    member stays ``""``, which refuses it. Blocking (reads disk); call it off the
-    event loop.
+    on a harness outside :data:`BOT_SHARING_BACKENDS` one person's chats on two
+    stores never share a process (a co-tenant could present the other store's
+    memory stub token). On KAS :func:`trust_scope_for` leaves the Bot and store out
+    of the key, so one person's chats on two stores do share one. An unreadable
+    record answers a store no other session names, which keeps the session apart
+    off KAS, and a Bot's member stays ``""``, which refuses it on every harness.
+    Blocking (reads disk); call it off the event loop.
     """
     from kiro_crew.execution_context import read_session_execution
 
@@ -655,9 +657,12 @@ class ChatRuntimeKey:
         of the session (:func:`member_scope_of`, ``""`` for a session that is no
         member). Not a spawn input: it is the sharing SCOPE. Every session on one
         process can read the process's environment and scratch, so co-tenants
-        can act as one another; the scope keeps that inside one person. Two
-        people never share. On KAS (:data:`BOT_SHARING_BACKENDS`) the Bot and
-        store slots are empty, so one person's Bots share a process: each
+        can act as one another; the scope keeps that inside one person while
+        :func:`isolates_people` holds, and then two people never share. With it
+        off (a gateway one person drives, or
+        ``agent.chat_runtime_sharing_isolate_people`` false) every caller is the
+        one pool, :data:`POOL_PRINCIPAL`. On KAS (:data:`BOT_SHARING_BACKENDS`)
+        the Bot and store slots are empty, so one person's Bots share a process: each
         session's tools, memory stub and approvals are its own, and the sandbox
         never was a boundary between one operator's Bots (``memory_stores`` is
         readable to the operator's own agents, ``sandbox_leaves``). Elsewhere two

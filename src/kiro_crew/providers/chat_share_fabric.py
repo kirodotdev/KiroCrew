@@ -111,8 +111,10 @@ class ChatSharePlacement(main.ChatSharePlacement):
         self._clock = tuple(getattr(provider, name, None) for name in names)
         # The folder's sealed project MCP files, keyed where the folder is not.
         self._project_seal = project_seal
-        # The trust scope, read once at this start: sessions share only with the
-        # same person's, and a Bot session only with its own member and store.
+        # The trust scope, read once at this start (``trust_scope_for``): sessions share
+        # only within the scope ``share_principal_of`` answers (one person, or the one
+        # pool where people are not isolated) and, off KAS, a Bot session only with its
+        # own member and store.
         self._principal = principal or session_key
         self._member_scope = member_scope
         # An agent whose spec decides the process's Tool Search keeps its agent and

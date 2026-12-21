@@ -27,8 +27,13 @@ where the engine dedupes them across a chat and its children; KAS still keeps
 different folders apart. Two chats keep two scopes.
 
 Every scoped server is then handed to KAS through the lazy launcher
-(:mod:`kiro_crew.acp.kas_mcp_lazy_launch`) in its session mode: it holds a process
-only from the session's first call on.
+(:mod:`kiro_crew.acp.kas_mcp_lazy_launch`) in its session mode, unless its env opts
+out (``KIROCREW_MCP_LAZY=off``). The server still starts with the session, for its
+handshake and lists. Before its first call that may keep state, the launcher stops
+it once the session has been quiet for ``kas_mcp_lazy.SESSION_IDLE_SECS`` (20 s)
+and starts it again for that call; from that call on it keeps the process until the
+session ends. The launcher itself is one process per session per server, for the
+whole session.
 """
 
 from __future__ import annotations

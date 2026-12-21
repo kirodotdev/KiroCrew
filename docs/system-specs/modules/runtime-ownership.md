@@ -210,8 +210,8 @@ joins one, because it is a budget key every unattributed caller (`p_unknown`) or
 unattended run (`automation`) shares, and it names the sender, not the owner. A
 creator that cannot be read shares with nobody whatever admission says. The Bot and store
 come from the session's execution record (`member_scope_of`), read for every session: a
-chat that is no Bot's still names its store, so one person's chats on two stores never
-share, and an unreadable record is a store no other session names. Every session on one
+chat that is no Bot's still names its store, so off KAS one person's chats on two stores
+never share, and an unreadable record is a store no other session names. Every session on one
 process can read the process's environment and scratch, so co-tenants can present
 one another's stub tokens; the scope keeps that inside one person. On KAS
 (`BOT_SHARING_BACKENDS`, `trust_scope_for`) the Bot and store slots are left empty, so
@@ -223,14 +223,15 @@ operator's Bots (`memory_stores` is a readable leaf, `sandbox_leaves.py`). A
 process-level input that differs between Bots (Tool Search, a bound profile's env, a
 harness pin) is still keyed and splits the process. Every other harness keeps the Bot
 and store in the key, because a mirrored host confirms a member projection against the
-process's own member flag. Two people never share, and a session whose person cannot
-be read shares with nobody. Background work done for one chat (a one-liner or
+process's own member flag. While people are isolated (below) two people never share, and
+a session whose person cannot be read shares with nobody. Background work done for one chat (a one-liner or
 `background_turn` naming it as `crew_log_session_key`: a title, a summary, its memory
 consolidation and the skill candidates that turn extracts) runs on that chat's own
 process (`acp.person_background`): `RuntimeOwnership.join_holder_runtime` leases the
-runtime the chat holds a lease on, only when `share_principal_of` names the chat's
-owner as a known person and the runtime's trust scope is that person's, and only on
-KAS. The task gets one fresh background-agent session with an empty MCP array, which
+runtime the chat holds a lease on, only when `share_principal_of` names a scope wider
+than the chat alone (its owner as a known person, or the one pool where people are not
+isolated) and the runtime's trust scope is that scope, and only when main's background
+backend for the turn is KAS. The task gets one fresh background-agent session with an empty MCP array, which
 is destroyed with its record when the task ends, and the lease goes back (the last
 holder's release ends the process). A `background_turn` there first runs the `_bg`
 path's after-start tool-free read and rewrite gate, judged for the background agent
@@ -280,8 +281,9 @@ its own, through `acp_recovery._on_process_died`, as on main: the prompt again, 
 when the turn showed no token and no tool call, else the check-first connection-lost
 continuation. So one death re-sends up to 64 steps at once, where a death
 on main without its preview re-sends one. The `spawn_run` sub-agents of those chats run
-on the same process (`limits_off.PARENT_PLACES` lifts main's bound of 8 a parent) and die
-with it. A person's start and a background start take engines of separate classes
+on the same process (`limits_off.PARENT_PLACES` lifts main's bound of 8 a parent), and so
+do the workflow steps a chat places there (up to 8 a chat, `workflows.shared_nodes`); they
+hold no lease, so 64 counts leases only, and they die with it too. A person's start and a background start take engines of separate classes
 ("People and background on their own engines", above), so a worker engine's death does
 not reach a person's chat. A person's own engine still holds up to 64 of that person's chats
 (isolated, one person a process; otherwise the gateway's one pool), so its death

@@ -862,12 +862,8 @@ class AcpProvider(LLMProvider):
                 # normally its own; on this line chats share one by default, keyed to
                 # one trust scope (``ChatRuntimeKey``), so the refusal would give every
                 # sub-agent of a pooled chat a process of its own. Every other refusal
-                # of ``runtime_hosts_subagents`` applies unchanged. Two passages of
-                # ``kas_subagent_sharing``'s module docstring, kept as main has them,
-                # are false here: a child joins the chat's user servers through
-                # ``kas_mcp_session_scope.share_parent_scope`` rather than the
-                # engine's dedupe (lines 4-7), and the process may serve other chats
-                # (lines 22-23).
+                # of ``runtime_hosts_subagents`` applies unchanged, as
+                # ``kas_subagent_sharing``'s module docstring says.
                 return runtime_hosts_subagents(getattr(self._client, "_runtime", None))
             return runtime_hosts_subagents(
                 getattr(self._client, "_runtime", None),

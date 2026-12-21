@@ -8,11 +8,14 @@ when the task ends, so no task shares context with another or with the chat.
 
 Who the process belongs to is not judged here. :func:`share_principal_of` is the
 one judgement (``shared_crew.attribution.individual_principal_id``), and this
-asks it about the owning chat: the task joins only when the owner is a known
-person and the process's key was placed for that same person. Anything else (no
-owner, an unknown or system owner, a process of its own, a closed or dead one, a
-non-KAS harness or background backend, a failed start) answers None, and the
-caller keeps the ``_bg`` path it always had.
+asks it about the owning chat: the task joins only when the answer is a scope
+wider than the chat alone and the process's key was placed for that same scope.
+Where people are isolated that scope is the owner as a known person; where they
+are not (``isolates_people`` off, a gateway one person drives) it is the one pool,
+``POOL_PRINCIPAL``, which every caller of the gateway takes. Anything else (no
+owner, an unknown or system owner while people are isolated, a process of its own,
+a closed or dead one, a non-KAS harness or background backend, a failed start)
+answers None, and the caller keeps the ``_bg`` path it always had.
 """
 
 from __future__ import annotations

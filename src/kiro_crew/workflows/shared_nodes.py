@@ -17,7 +17,8 @@ A step keeps a dedicated process when any of these holds:
 - the chat's process does not qualify for sub-agents
   (``is_session_sharing_eligible``: on KAS, ``runtime_hosts_subagents``: close
   advertised, engine at or above the chat-sharing floor, no machine mode, no
-  looser sandbox tier, no chat lease shared with other chats);
+  looser sandbox tier, no chat lease shared with other chats; with the runtime
+  fabric on that last one is not asked, so a chat on a shared process takes steps);
 - the chat is not on KAS (kiro-cli and codex steps are unchanged), or a dedicated
   start of the step would now get another backend (``agent.acp_backend`` changed
   since the chat started);

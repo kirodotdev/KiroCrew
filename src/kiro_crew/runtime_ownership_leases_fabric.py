@@ -40,7 +40,8 @@ logger = logging.getLogger("kiro_crew.runtime_ownership")
 #: with a process each). A start counts from its lease until its session is up
 #: (:meth:`RuntimeOwnership.mark_started`), so a process takes the next chat as
 #: soon as one of its starts finishes, not 30 s after it began. It protects the
-#: node thread's CPU, not memory, so ``KIROCREW_NO_LIMITS`` does not lift it.
+#: node thread's CPU, not memory, so no default lift covers it: ``limits_off.START_BURST``
+#: is in neither ``OFF_BY_DEFAULT`` nor ``START_OFF_BY_DEFAULT``.
 #:
 #: Sized from a measurement (a test host, KAS 0.66.117, 11 user MCP servers,
 #: K first turns at once all on one engine, K = 4 to 64): the engine connects its
@@ -82,7 +83,11 @@ def _note_place_wait(wait_ms: float) -> None:
 
 
 def start_burst() -> int:
-    """:data:`START_BURST`, or no limit (the default, ``limits_off.START_BURST``)."""
+    """:data:`START_BURST` (4) with the switch on, where this module runs.
+
+    No limit only where ``limits_off.START_BURST`` reads as lifted, which is with the
+    switch off (``limits_off.FABRIC_ONLY``).
+    """
     from kiro_crew import limits_off
 
     return limits_off.UNLIMITED if limits_off.lifted(limits_off.START_BURST) else START_BURST
@@ -112,7 +117,9 @@ def engine_ceiling() -> int:
     on a 32 GiB Linux host 2000 chats founded 115 engines, 23.8 GB, and the agents
     slice's ``MemoryMax`` killed 33 of them. Past this many, a start joins the engine
     holding the fewest sessions. A quarter of host memory at :data:`ENGINE_MIB` each:
-    40 on 32 GiB, about 300 on 247 GiB. ``KIROCREW_NO_LIMITS=start_burst`` lifts it.
+    40 on 32 GiB, about 300 on 247 GiB. No ceiling when the host's memory cannot be
+    read, or where ``limits_off.START_BURST`` reads as lifted (with the switch off
+    only, as :func:`start_burst`).
     """
     from kiro_crew import limits_off, platform_compat
 
