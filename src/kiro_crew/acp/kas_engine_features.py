@@ -176,8 +176,8 @@ def engine_reads_session_mcp_timeout(harness: object) -> bool:
 
 #: First engine release whose top-level sessions take ``session/set_config_option``
 #: with ``configId: "workflows"`` and whose ``session/load`` rebuilds message 0 for a
-#: stated ``workflows.enabled``: the first kiro-agent release that can carry
-#: kiro-team/kiro-agent #6255, the earliest possible one, corrected once it ships.
+#: stated ``workflows.enabled``: the earliest kiro-agent release that can carry that
+#: session option, set to the release that ships it once it does.
 #: An older engine keeps a loaded session's saved message 0, so its workflow tools
 #: and its instructions would disagree: below it no chat gets workflows.
 KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 187)
