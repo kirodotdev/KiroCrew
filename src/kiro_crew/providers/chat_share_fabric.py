@@ -674,9 +674,9 @@ async def resolve_chat_share(
     session_key = provider._owning_session_key()
     # The rules that need no reads first, with the read-backed inputs at their
     # permissive values: a start they refuse (a backend that never shares, a
-    # remote or incognito session) walks no tree and reads no member record. Each
-    # read-backed rule only adds refusals, so this pass refuses nothing the full
-    # one below would admit.
+    # remote, incognito or workspace-bound session) walks no tree and reads no
+    # member record. Each read-backed rule only adds refusals, so this pass refuses
+    # nothing the full one below would admit.
     refusal = chat_sharing_ineligible_reason(
         session_key=session_key,
         memory_mode=provider.memory_mode,

@@ -177,7 +177,10 @@ says WHICH sessions may share: the preview not turned off, a backend in
 `ACP_BACKENDS_CHAT_RUNTIME_SHARING` (asked separately from the subagent
 `ACP_BACKENDS_SESSION_SHARING`, because it is the chat teardown this membership
 asserts is safe), on KAS an engine `kas_chat_sharing_ready` accepts, no session
-environment, persistent memory mode, an origin in `SHAREABLE_ORIGINS` (a dashboard
+environment, no working directory of its own (`session_mounts.confined`: a Crew API
+conversation run in its own folder is refused `session_workspace`, with the fabric on as
+off, because a shared process was spawned in another folder), persistent memory mode, an
+origin in `SHAREABLE_ORIGINS` (a dashboard
 chat, a Bot's chat, a conductor and its workers, or a cron run, whose person is its
 job's owner tab and whose forced end kills only what the kill gate grants), and for a Bot (crew
 member) session a member record that can be read.

@@ -261,6 +261,7 @@ STRUCTURAL_REFUSALS: Final = frozenset({"mcp_registry_governed", "kas_engine_not
 #: switches (``sharing_disabled``, ``harness_switched_off``) aside.
 OWN_ENGINE_REFUSALS: Final = STRUCTURAL_REFUSALS | {
     "session_environment",
+    "session_workspace",
     "memory_mode_not_shareable",
     "origin_not_dashboard",
     "member_session",
