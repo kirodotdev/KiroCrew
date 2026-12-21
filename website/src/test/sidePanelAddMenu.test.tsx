@@ -501,6 +501,27 @@ describe('workspace tab close menu', () => {
     expect(screen.getByRole('tab', { name: /gone-draft.md/ })).toBeTruthy()
   })
 
+  it('names an edited file whose disk read failed as unread, not only as unsaved edits', async () => {
+    // A failed read cannot confirm the disk copy, so the buffer may be the only
+    // copy of the whole file, edited or not.
+    fileReadMock.mockResolvedValue({ ok: false, status: 500, text: '', binary: false, truncated: false, redacted: false, lossy: false })
+    renderPanel()
+    act(() => {
+      panelController.openFile('/tmp/unread-draft.md', 'saved')
+      panelController.patchTab('file:/tmp/unread-draft.md', { content: 'unsaved' })
+      panelController.openView('browser')
+    })
+    fireEvent.contextMenu(screen.getByRole('tab', { name: /Preview/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close all tabs' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText("Couldn't read these files from disk, so their open tabs may hold the only copy.")).toBeTruthy()
+    expect(within(dialog).queryByText('These files have unsaved edits that will be lost.')).toBeNull()
+    expect(within(dialog).getByText('unread-draft.md')).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: 'Discard and close' })).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('tab', { name: /unread-draft.md/ })).toBeTruthy()
+  })
+
   it('closes a tab holding only the seeded "file not found" placeholder without asking', async () => {
     // The placeholder is no copy of the file, so its gone disk copy leaves nothing to keep.
     fileReadMock.mockResolvedValue({ ok: false, status: 404, text: '', binary: false, truncated: false, redacted: false, lossy: false })

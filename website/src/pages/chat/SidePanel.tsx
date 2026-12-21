@@ -761,14 +761,16 @@ export default function SidePanel({
     const live = new Map(tabsRef.current.map(t => [t.id, t]))
     const liveTargets = targets.map(t => live.get(t.id)).filter((t): t is PanelTab => !!t)
     const dirty = liveTargets.filter(tab => tab.kind === 'file' && tab.content !== tab.savedContent)
-    const dirtyIds = new Set(dirty.map(t => t.id))
-    // A file gone from disk is named as a last copy whether or not it holds
-    // edits (including one edited during the read): closing it loses the whole
-    // file. Every other dirty file is named under the unsaved-edits list.
+    // A file gone from disk is named as a last copy, and a file whose read
+    // failed is named as unread, whether or not it holds edits (including one
+    // edited during the read): closing either may lose the whole file, not
+    // only the edits. Every other dirty file is named under the unsaved-edits
+    // list.
     const goneIds = new Set(lastCopy.map(t => t.id))
+    const unreadIds = new Set(unread.map(t => t.id))
     const lastCopyLive = liveTargets.filter(t => goneIds.has(t.id))
-    const unsavedOnly = dirty.filter(t => !goneIds.has(t.id))
-    const unreadLive = unread.filter(t => !dirtyIds.has(t.id))
+    const unreadLive = liveTargets.filter(t => unreadIds.has(t.id))
+    const unsavedOnly = dirty.filter(t => !goneIds.has(t.id) && !unreadIds.has(t.id))
     const ask = batchCloseConfirm(
       unsavedOnly.map(tab => ({ name: tab.title, path: tab.path })),
       shells,
