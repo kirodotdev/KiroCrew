@@ -428,7 +428,7 @@ def _report_node(
         own = f"Node {bundle_node_version}" if bundle_node_version else "Node"
         unused_because: str | None = f"KAS runs its engine bundle's own {own}"
     elif node_unused:
-        unused_because = "no selected harness runs on Node"
+        unused_because = "no selected harness uses Node from PATH"
     else:
         unused_because = None
     path_tools_note = (

@@ -30,7 +30,7 @@ from kiro_crew.acp_backends import (
 )
 
 FLOOR_TEXT = "v22.12.0"
-NOT_NEEDED = "  node:        ⏭  not on PATH; not needed (no selected harness runs on Node)\n"
+NOT_NEEDED = "  node:        ⏭  not on PATH; not needed (no selected harness uses Node from PATH)\n"
 PATH_TOOLS_NOTE = (
     "               Tools run from PATH (for example MCP servers started with npx) "
     f"may still need {FLOOR_TEXT} or newer.\n"
@@ -197,7 +197,7 @@ def test_an_old_node_is_a_warning_and_no_issue(monkeypatch, stdout: str) -> None
         cli_doctor._report_node(issues, node_unused=True)
     assert buf.getvalue() == (
         f"  node:        ⚠  {stdout.strip()} on PATH < {FLOOR_TEXT}; "
-        "no selected harness runs on Node\n" + PATH_TOOLS_NOTE
+        "no selected harness uses Node from PATH\n" + PATH_TOOLS_NOTE
     )
     assert issues == []
 
