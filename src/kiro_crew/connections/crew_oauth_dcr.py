@@ -650,9 +650,11 @@ def keep_client(key: str, client: Client, tokens: Any, vault: Any | None = None)
 
 
 def _secret_method(doc: dict[str, Any]) -> str:
-    """How an owner's confidential client authenticates: form post when listed, else Basic.
+    """How an owner's confidential client authenticates: as the AS lists, else form post.
 
-    The form wins when both are listed (see :func:`_auth_method`'s *prefer_post*).
+    Basic stays first here, unlike a DCR client (:func:`_auth_method`'s
+    *prefer_post*): server metadata lists what the issuer supports, not which
+    method the owner's existing client was registered for.
     shortcut: an AS that lists no method gets ``client_secret_post`` (GitHub
     publishes none and reads the form), not RFC 8414's Basic default; follow
     the default if a server is found that refuses the form.
@@ -660,7 +662,7 @@ def _secret_method(doc: dict[str, Any]) -> str:
     listed = doc.get("token_endpoint_auth_methods_supported")
     if not isinstance(listed, list):
         return "client_secret_post"
-    for method in ("client_secret_post", "client_secret_basic"):
+    for method in _AUTH_METHODS[1:]:
         if method in listed:
             return method
     raise CrewOAuthError("auth_method_unsupported")

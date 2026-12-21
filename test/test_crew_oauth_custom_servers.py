@@ -119,6 +119,10 @@ def test_an_owner_secret_goes_to_the_vault_and_the_form_post(vendor):
     assert crew_oauth_dcr._secret_method(
         vendor.docs[f"{ISS}/.well-known/oauth-authorization-server"]
     ) == ("client_secret_post")
+    # An owner's own client keeps Basic first when both are listed: the listing
+    # says what the issuer supports, not what that client was registered for.
+    both = {"token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"]}
+    assert crew_oauth_dcr._secret_method(both) == "client_secret_basic"
 
 
 def test_without_a_client_id_crew_registers_by_dcr(vendor):
@@ -298,6 +302,12 @@ def test_an_owner_server_is_bridged_only_once_crew_holds_its_grant(owner):
     assert crew_oauth.routed_slug(
         "acme", {"url": MCP, "headers": {"x-backend-token": "Token x"}}, None, backend="kas"
     ) == crew_oauth.custom_key("acme", MCP)
+    # The dashboard's "bridge could serve it" hint follows the same header rule.
+    token_entry = {"url": MCP, "headers": {"x-backend-token": "Token x"}}
+    assert crew_oauth.bridge_serves_entry("acme", token_entry, None)
+    assert not crew_oauth.bridge_serves_entry(
+        "acme", {"url": MCP, "headers": {"Authorization": "x"}}, None
+    )
 
 
 def test_a_re_pointed_or_unrecorded_server_is_never_bridged(owner):

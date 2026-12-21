@@ -536,9 +536,12 @@ def bridge_serves_entry(name: str, entry: Any, provider_for_server: Any) -> bool
     """
     from kiro_crew.connections.owner_servers import is_signable_name, remote_url
 
-    if not isinstance(entry, dict) or has_credential_header(entry.get("headers")):
+    if not isinstance(entry, dict) or replaces_oauth(entry.get("headers")):
         return False
     if name in SUPPORTED_SLUGS and not _left_to_owner(name, entry):
+        # The same header rule as routed_slug: a card keeps its stricter one.
+        if has_credential_header(entry.get("headers")):
+            return False
         provider = (
             _dcr_provider(name, entry) if name in DCR_SLUGS else provider_for_server(name, entry)
         )

@@ -671,7 +671,8 @@ gets `crewSignIn` false, so the line says those chats do not use that sign-in an
 offers a switch that is already on. An entry the bridge
 does not serve (`crew_oauth.bridge_serves_entry`, `routed_slug`'s per-entry checks without
 the preview or a held grant: for example an owner-added legacy SSE server, whose `type` is
-`sse`, one that sends its own credential header, `crew_oauth.has_credential_header`, one a
+`sse`, one that sends its own `Authorization` header, `crew_oauth.replaces_oauth`, a card's
+own entry with any credential header, `crew_oauth.has_credential_header`, one a
 Connections card claims under another name, or one under a name an owner-added sign-in
 cannot carry, `owner_servers.is_signable_name`) always gets `crewSignIn` false and keeps its
 line with the preview on, because any Sign in it offers still runs on kiro-cli. Kiro CLI and
