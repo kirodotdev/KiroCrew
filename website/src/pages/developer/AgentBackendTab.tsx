@@ -1491,6 +1491,7 @@ export function AgentBackendTab() {
                       switching={patchMut.isPending && patchMut.variables === value}
                       onRecheck={canRecheck ? () => recheckMut.mutate(value) : undefined}
                       rechecking={recheckMut.isPending}
+                      stillMissing={recheckMut.isSuccess && recheckMut.variables === value && row?.installed === 'missing'}
                     />
                     {/* The switch, in words. The row in use carries no Use button
                         and no switch line, and the in-use word alone reads as
