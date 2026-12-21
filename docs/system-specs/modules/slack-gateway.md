@@ -1155,9 +1155,9 @@ take the hold in `cli.main` after argument parsing.
   already moved (a staged managed venv), records the running apply (`update_applying.json`: pid and start, read by a `kirocrew restart` waiter, which waits out the 15 minute bound plus its readiness window instead of reporting a hang), refuses the git reset when an untracked file sits on a path the update adds (`pending_apply_error` names the paths), clears the arm BEFORE the re-exec so a restart
   onto the same version cannot loop, and re-execs onto `respawn_executable()`. The
   install moved when the version a start would run (`update_next_start.installed_version`:
-  the managed venv's stable link tree, else the metadata of the distribution
-  `release_channel.distribution_name()` names: `kirocrew-lts` on an LTS build that
-  installed it, else `kirocrew`) differs from the running one. A
+  the managed venv's stable link tree, else `release_channel.distribution_version()`,
+  the metadata version of the distribution `distribution_name()` names: `kirocrew-lts`
+  on an LTS build that installed it, else `kirocrew`) differs from the running one. A
   failure clears the arm, keeps the old version and sets `pending_apply_error` (a
   crash loop gives up after three starts). A git checkout behind its upstream arms with
   that commit distance (`armed_behind`, from the check's `commits_behind`), so its
