@@ -1102,22 +1102,17 @@ async def _cron_run_single(
         if _live_run is not None:
             # After the result's rows are in the tab, and before the release below, where a
             # turn of the tab's own can start. It ends as a typed turn's does: cancelled for a
-            # run a Cancel took, failed for one the reaper took, otherwise by its stop reason.
+            # run a Cancel took, failed for one the reaper took or one that delivered no
+            # result, otherwise by its stop reason.
             # The job's own verdict (a refused call, a failed reset) stays on its history row.
             _teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
-            crew_api_chat_stream.close_turn(
-                self.dashboard_state,
-                *_live_run,
-                (
-                    "cancelled"
-                    if _teardown == "cancelled"
-                    else (
-                        ran_result(_turn_stop["reason"] or "", terminal=True)
-                        if _result_delivered and _teardown != "reaped"
-                        else "failed"
-                    )
-                ),
-            )
+            if _teardown == "cancelled":
+                _live_result = "cancelled"
+            elif _result_delivered and _teardown != "reaped":
+                _live_result = ran_result(_turn_stop["reason"] or "", terminal=True)
+            else:
+                _live_result = "failed"
+            crew_api_chat_stream.close_turn(self.dashboard_state, *_live_run, _live_result)
         assert self.sessions is not None
         # Before the reset below: a turn that consumed the post-compaction
         # flag but never landed, or whose backend compacted the session,
