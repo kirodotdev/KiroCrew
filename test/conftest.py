@@ -711,6 +711,9 @@ from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest 
 from conftest_resets_unreadable_files import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_unreadable_file_warnings,
 )
+from conftest_resets_unstatable_config import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_unstatable_config_warnings,
+)
 from conftest_resets_usage_wrapped import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_wrapped_subtotals,
 )

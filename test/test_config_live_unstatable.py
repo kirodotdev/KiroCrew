@@ -2,7 +2,7 @@
 
 On a WSL data home under ``/mnt/c`` ``config.json`` can stay in the folder listing
 while ``stat`` fails with ENOENT. The fingerprint then reads as "absent" every
-cycle, so the watcher must at least log why later edits are not picked up.
+cycle, so the watcher's poll must at least log why later edits are not picked up.
 """
 
 from __future__ import annotations
@@ -18,11 +18,7 @@ from config_live_helpers import (  # noqa: F401 -- fixtures are used by name
 
 from kiro_crew.config import loader_credentials, unstatable
 from kiro_crew.config.live import ConfigWatch
-
-
-@pytest.fixture(autouse=True)
-def _fresh_warned(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(unstatable, "_warned", set())
+from kiro_crew.config.loader import KiroCrewConfig
 
 
 def _fail_stat_on(monkeypatch: pytest.MonkeyPatch, targets: set[Path], code: int) -> None:
@@ -40,61 +36,116 @@ def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [
         r.getMessage()
         for r in caplog.records
-        if r.name == unstatable.logger.name and r.levelno == logging.WARNING
+        if r.name == unstatable.logger.name
+        and r.levelno == logging.WARNING
+        and "is listed in its folder" in r.getMessage()
     ]
 
 
-def test_listed_but_unstatable_config_warns_once(
+def _primed_watch() -> ConfigWatch:
+    w = ConfigWatch()
+    w.prime(KiroCrewConfig.load(), ConfigWatch._current_fingerprint())
+    return w
+
+
+@pytest.mark.asyncio
+async def test_poll_warns_once_for_a_listed_but_unstatable_config(
     cfg_file: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    w = _primed_watch()
     _fail_stat_on(monkeypatch, {cfg_file}, errno.ENOENT)
     caplog.set_level(logging.WARNING, logger=unstatable.logger.name)
 
-    first = ConfigWatch._current_fingerprint()
-    second = ConfigWatch._current_fingerprint()
+    await w._cycle()
+    await w._cycle()
 
-    assert first == second
-    assert first[0] == (str(cfg_file), None)
+    assert w._fingerprint is not None and w._fingerprint[0] == (str(cfg_file), None)
     messages = _warnings(caplog)
     assert len(messages) == 1
     assert str(cfg_file) in messages[0] and "ENOENT" in messages[0]
 
 
-def test_only_the_listed_file_is_named_for_another_errno(
+@pytest.mark.asyncio
+async def test_only_the_listed_file_is_named_for_another_errno(
     cfg_file: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # A folder without search permission fails stat with EACCES on every name,
     # present or not; only the name in the listing is reported.
+    w = _primed_watch()
     overlay = cfg_file.parent / "local.json"
     _fail_stat_on(monkeypatch, {cfg_file, overlay}, errno.EACCES)
     caplog.set_level(logging.WARNING, logger=unstatable.logger.name)
 
-    ConfigWatch._current_fingerprint()
+    await w._cycle()
 
     messages = _warnings(caplog)
     assert len(messages) == 1
     assert str(cfg_file) in messages[0] and "EACCES" in messages[0]
 
 
-def test_listed_but_unstatable_env_file_warns(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.asyncio
+async def test_poll_warns_for_a_dangling_symlinked_config(
+    cfg_file: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    w = _primed_watch()
+    cfg_file.unlink()
+    try:
+        cfg_file.symlink_to(cfg_file.parent / "unmounted" / "config.json")
+    except OSError as exc:  # Windows without the symlink privilege
+        pytest.skip(f"cannot create a symlink here: {exc}")
+    caplog.set_level(logging.WARNING, logger=unstatable.logger.name)
+
+    await w._cycle()
+
+    assert w._fingerprint is not None and w._fingerprint[0][1] == "link"
+    messages = _warnings(caplog)
+    assert len(messages) == 1 and str(cfg_file) in messages[0]
+
+
+@pytest.mark.asyncio
+async def test_poll_warns_for_a_listed_but_unstatable_env_file(
+    cfg_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text("A=1\n", encoding="utf-8")
     monkeypatch.setattr(loader_credentials, "env_path", lambda: env_file)
+    w = _primed_watch()
     _fail_stat_on(monkeypatch, {env_file}, errno.ENOENT)
     caplog.set_level(logging.WARNING, logger=unstatable.logger.name)
 
-    assert ConfigWatch._current_env_fingerprint() == (str(env_file), None)
+    await w._cycle()
 
+    assert w._env_fingerprint == (str(env_file), None)
     messages = _warnings(caplog)
     assert len(messages) == 1 and str(env_file) in messages[0]
 
 
-def test_absent_overlay_is_silent(cfg_file: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_the_on_loop_fingerprint_read_does_no_listing(
+    cfg_file: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # replay() reads the fingerprint on the event loop; only the poll checks.
+    _fail_stat_on(monkeypatch, {cfg_file}, errno.ENOENT)
+    listed: list[Path] = []
+    monkeypatch.setattr(unstatable, "_listed", lambda p: listed.append(p) or True)
     caplog.set_level(logging.WARNING, logger=unstatable.logger.name)
 
-    fingerprint = ConfigWatch._current_fingerprint()
+    assert ConfigWatch._current_fingerprint()[0] == (str(cfg_file), None)
 
-    assert fingerprint[1][1] is None
+    assert listed == []
+    assert _warnings(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_an_absent_overlay_is_silent(
+    cfg_file: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    w = _primed_watch()
+    caplog.set_level(logging.WARNING, logger=unstatable.logger.name)
+
+    await w._cycle()
+
+    assert w._fingerprint is not None and w._fingerprint[1][1] is None
     assert _warnings(caplog) == []

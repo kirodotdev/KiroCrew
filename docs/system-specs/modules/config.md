@@ -3449,12 +3449,13 @@ the document fingerprint over `.env`, tracked separately on purpose: the documen
 fingerprint is the parsed-config cache key, so folding `.env` into it would bust
 that cache on every unrelated credential edit. The `stat` calls run in
 `asyncio.to_thread`, never on the loop. Nothing else in the gateway polls either
-file. The fingerprint folds a failed `stat` into the absent value, so a file that
-stays listed but cannot be stat'ed (a WSL data home under `/mnt/c`) hides
-every later edit; the watcher passes each poll's document and `.env` fingerprints through
-`config/unstatable.py`, which re-stats only the entries that read as absent and
-logs one warning per process, path and errno when the name is still in the folder
-listing. The fingerprint value is unchanged.
+file. The fingerprint folds a failed `stat` into the absent value (or a `"link"`
+entry when only `lstat` works), so a file that stays listed but cannot be stat'ed
+(a WSL data home under `/mnt/c`) hides every later edit. The poll's two
+`asyncio.to_thread` reads go through `config/unstatable.py`'s `polled`, which
+re-stats only the entries whose `stat` failed and logs one warning per process,
+path and errno when the name is still in the folder listing. The fingerprint value
+is unchanged, and the on-loop read in `replay()` does no extra I/O.
 
 **One kick.** An in-process writer does not wait for the tick: it calls
 `live.notify_config_written()`, which sets a force flag and wakes the poll

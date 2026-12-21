@@ -73,6 +73,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Iterable
 
+from kiro_crew.config import unstatable
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle with the loader at runtime
@@ -888,8 +889,10 @@ class ConfigWatch:
                 return None
             force, self._force = self._force, False
             hold_gen = self._hold_gen
-            fingerprint = await asyncio.to_thread(self._current_fingerprint)
-            env_fingerprint = await asyncio.to_thread(self._current_env_fingerprint)
+            fingerprint = await asyncio.to_thread(unstatable.polled, self._current_fingerprint)
+            env_fingerprint = await asyncio.to_thread(
+                unstatable.polled, self._current_env_fingerprint
+            )
             config_changed = force or fingerprint != self._fingerprint
             env_changed = force or env_fingerprint != self._env_fingerprint
             if not config_changed and not env_changed:
@@ -1174,15 +1177,15 @@ class ConfigWatch:
 
     @staticmethod
     def _current_fingerprint() -> tuple:
-        from kiro_crew.config import loader, unstatable
+        from kiro_crew.config import loader
 
-        return unstatable.warn_unstatable(loader._config_fingerprint())
+        return loader._config_fingerprint()
 
     @staticmethod
     def _current_env_fingerprint() -> tuple:
-        from kiro_crew.config import loader, unstatable
+        from kiro_crew.config import loader
 
-        return unstatable.warn_unstatable((loader.env_fingerprint(),))[0]
+        return loader.env_fingerprint()
 
     @staticmethod
     def _read_env_credentials() -> "tuple[dict[str, str], bool]":

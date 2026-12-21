@@ -1,15 +1,17 @@
 """Warn once when a config file is listed in its folder but ``stat`` fails on it.
 
-``loader._config_fingerprint`` and ``loader.env_fingerprint`` fold any ``stat``
-error into ``(path, None)``, the same value as an absent file. That is right for the cache key, but on a data home
-under WSL's ``/mnt/c`` (DrvFs) ``config.json`` can stay listed while every
-``stat`` fails with ENOENT, and then the watcher sees the same value each cycle
-and no later edit. This module tells that case apart, once per process
-per path and errno, so the log says why edits stop applying. The fingerprint
-value is left unchanged.
+``loader._config_fingerprint`` and ``loader.env_fingerprint`` fold a failed
+``stat`` into ``(path, None)``, the same value as an absent file, or into a
+``(path, "link", ...)`` entry when only ``lstat`` works. That is right for the
+cache key, but on a data home under WSL's ``/mnt/c`` (DrvFs) ``config.json`` can
+stay listed while every ``stat`` fails with ENOENT, and then the watcher sees the
+same value each cycle and no later edit. This module tells that case apart, once
+per process per path and errno, so the log says why edits stop applying. The
+fingerprint value is left unchanged.
 
-Only the config watcher calls it, once per poll, so the extra ``stat`` and the
-folder listing run off the event loop and only for a file whose ``stat`` failed.
+Only the config watcher's poll calls it, on a worker thread, so the extra ``stat``
+and the folder listing never run on the event loop and only run for an entry
+whose ``stat`` failed.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import errno
 import logging
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 logger = logging.getLogger("kiro_crew.config.loader")
@@ -33,10 +36,10 @@ def _listed(path: Path) -> bool:
         return False
 
 
-def warn_unstatable(fingerprint: tuple) -> tuple:
-    """Log each fingerprint entry that reads as absent but is not; return *fingerprint*."""
-    for entry in fingerprint:
-        if len(entry) != 2 or entry[1] is not None:
+def warn_unstatable(entries: tuple) -> None:
+    """Log each fingerprint entry whose ``stat`` failed while its name is still listed."""
+    for entry in entries:
+        if not isinstance(entry, tuple) or len(entry) < 2 or entry[1] not in (None, "link"):
             continue
         path = Path(entry[0])
         try:
@@ -60,4 +63,16 @@ def warn_unstatable(fingerprint: tuple) -> tuple:
             path,
             name,
         )
+
+
+def polled(read: Callable[[], tuple]) -> tuple:
+    """Return ``read()``, a fingerprint, after warning about its unstat-able entries.
+
+    The document fingerprint is a tuple of per-file entries; the ``.env`` one is a
+    single entry whose first item is the path.
+    """
+    fingerprint = read()
+    if isinstance(fingerprint, tuple) and fingerprint:
+        single = isinstance(fingerprint[0], str)
+        warn_unstatable((fingerprint,) if single else fingerprint)
     return fingerprint
