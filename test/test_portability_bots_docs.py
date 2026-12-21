@@ -68,7 +68,7 @@ REQUIRED_IDENTIFIERS: dict[str, tuple[str, ...]] = {
         "reserved_slugs",
         "_destination_reserved_slugs",
         "_minimal_file_bots",
-        "NOT_ADDED_REASONS",
+        "_write_summary",
         "refused_merges",
         "older_pages_not_restored",
         "runs_on_user_agent",
@@ -227,6 +227,9 @@ REMOVED_IDENTIFIERS: tuple[str, ...] = (
     "dashboard_package.is_live_pointer",
     # The reserved name has one home, `agent_files.RESERVED_DEFAULT_MEMBER`.
     "portability_bot_types.RESERVED_DEFAULT_MEMBER",
+    # Every Bot that is not whole makes the import partial; no reason is set apart.
+    "NOT_ADDED_REASONS",
+    "portability_bots._refuses",
 )
 
 

@@ -351,9 +351,8 @@ def merge_roster(
     membership).
 
     Never raises: a refused write skips every Bot it would have added. Three cases
-    judge no Bot. Then none is kept or added, every archive Bot is skipped (even one
-    that is the same Bot as an entry here), and the import counts as refused (neither
-    reason is in ``NOT_ADDED_REASONS``): :func:`update_config_locked` raises before the
+    judge no Bot. Then none is kept or added and every archive Bot is skipped (even one
+    that is the same Bot as an entry here): :func:`update_config_locked` raises before the
     mutation runs (the lock cannot be taken, for one), with ``write_failed`` for an
     ``OSError``, else ``config_rejected``; or the mutation finds no ``config.json`` (a
     symlink counts, even a dangling one), or an ``agents``, ``memory_stores`` or

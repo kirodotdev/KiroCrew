@@ -100,24 +100,6 @@ NOTICES: tuple[str, ...] = (
     "runs_on_user_agent",
 )
 
-#: The roster reasons for an archive Bot a Merge chose not to add. Such a Bot keeps its
-#: row and its line (among the first 200 Bots by name; past them every Bot is only
-#: counted), and does not mark the import refused (``refused_merges``).
-NOT_ADDED_REASONS: frozenset[str] = frozenset(
-    {
-        "name_taken",
-        "slug_taken",
-        "member_id_taken",
-        "store_taken",
-        "store_not_carried",
-        "workspace_taken",
-        "no_member_id",
-        "held_by_other_bot",
-        "foreign_owner",
-        "user_agent_named",
-    }
-)
-
 #: The archive tree an instance export carries a Bot's pinned package under
 #: (``bot-artifacts/<P>/``); the import publishes it to the data home's
 #: ``artifacts/<P>/``. Never ``artifacts/``: that is a snapshot component, which an

@@ -2191,9 +2191,8 @@ summary are byte-identical to one built without the Bot work.
   empty workspace directory made for a Bot that did not end up added is removed
   after the mutation. When `update_config_locked` raises, `merge_roster` re-reads
   `config.json`, and Bots whose entries landed as written stay added (their
-  workspace kept). Three cases judge no Bot. Then none is kept or added, every archive
-  Bot is skipped (even one that is the same Bot as an entry here), and the import
-  counts as refused, since neither reason is in `NOT_ADDED_REASONS`: (a) it raises
+  workspace kept). Three cases judge no Bot. Then none is kept or added and every
+  archive Bot is skipped (even one that is the same Bot as an entry here): (a) it raises
   before the mutation runs (the lock cannot be taken, for one), with `write_failed`
   for an `OSError`, else `config_rejected`; (b) under the lock no `config.json` exists
   (a symlink there counts, even a dangling one), or its `agents`, `memory_stores` or
@@ -2327,15 +2326,14 @@ the Bot; false on every row when the installed config cannot be read), `bot`, `s
 reason vocabulary of `portability_bot_types`. A Bot is whole when no part has a
 not-whole status (`skipped`, `not_rebuilt`, `not_written`, `not_restored`,
 `page_not_rebuilt`). Each Bot that is not whole adds one `items` line naming what is
-missing. The import appends `bots` to `refused_merges` only for a Bot that is not
-whole for a cause other than not being added (`portability_bots._refuses`): a part
-other than `roster` is not whole, or `roster` is `skipped` with a reason outside
-`portability_bot_types.NOT_ADDED_REASONS` (`config_rejected`, `store_not_owned`,
-`unreadable_record`, `write_failed`, or none); `bots_failed` still appends it. An archive Bot the roster
-step chose not to add (`name_taken`, `slug_taken`, `member_id_taken`, `store_taken`,
-`store_not_carried`, `workspace_taken`, `no_member_id`, `held_by_other_bot`,
-`foreign_owner` or `user_agent_named`) keeps its row and its line, as a Merge that
-keeps this install's `config.json` reports `settings_kept` without a refusal. A notice
+missing, and the import appends `bots` to `refused_merges` when any Bot is not whole
+(`portability_bots._write_summary`), as `bots_failed` does. That includes an archive
+Bot the roster step did not add, whatever its reason (`name_taken`, say, for a name
+another Bot has here): the archive held the Bot and it is not here after the import.
+So the import is partial and the handler audits it `partial`, as the folder merge
+reports `folders` for folders it did not add (`folder_portability.import_folders`).
+A Merge between two installs that each have a first crewmate therefore reports
+`bots`: the archive's first crewmate is skipped `name_taken`. A notice
 (`starting_abilities_only` only when this import wrote the minimal crewmate file,
 or when the Bot is new to this install and the crewmate file it kept is minimal
 (`_minimal_file_bots`, from the crewmate step's own classification, its
@@ -2359,13 +2357,12 @@ carried, and a manifest with either
 `portability_templates._clip`. Every per-Bot report line goes to `summary.items`
 AND to `summary.report_items` (`portability_bots.report_lines`); the Portability tab
 leaves exactly the `report_items` entries out of its applied count. The tab has no
-per-Bot lines yet: it shows a Bot that makes the import refused, and a failed Bot
-step, only through `bots` in `refused_merges` (its `import_items_refused` line, "left
-unchanged", inexact for a Bot that was installed), and nothing for an archive Bot the
-roster step chose not to add (a reason in `NOT_ADDED_REASONS`), a notice, withheld
-Bot chats, missing Bot dashboards or the `_more` counts. The `items` lines are only
-in the import's JSON response (`summary`), which no screen and no CLI command shows
-yet. `no_member_id` is a not-added reason. The missing-agent-template warning
+per-Bot lines yet: it shows a Bot that is not whole, an archive Bot that was not added
+included, and a failed Bot step, only through `bots` in `refused_merges` (its
+`import_items_refused` line, "left unchanged", inexact for a Bot that was installed),
+and nothing for a notice, withheld Bot chats, missing Bot dashboards or the `_more`
+counts. The `items` lines are only in the import's JSON response (`summary`), which
+no screen and no CLI command shows yet. The missing-agent-template warning
 (`portability_templates.missing_crew_templates`) looks for each agent file in both
 `kiro_agents_dir()` and `mate_agents_dir()`, as the loader resolves agent files, so a
 Bot running on its crewmate file is not warned about. After an import it leaves out

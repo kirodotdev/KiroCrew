@@ -6798,9 +6798,9 @@ checks that this table says the same:
 
 Every `not_written` cell puts `bots` in `refused_merges` and gives the Bot an `items`
 line saying its crewmate file was not written (for the first 200 Bots by name; the
-rest are only counted, [config](config.md)); a skipped Bot does not refuse the
-import (`NOT_ADDED_REASONS`). The file at the Bot's name is left byte for byte in
-every cell but `written`. Where the part is `not_written` for a reason other than
+rest are only counted, [config](config.md)). Every skipped cell puts `bots` there
+too: that Bot is not here after the import. The file at the Bot's name is left byte
+for byte in every cell but `written`. Where the part is `not_written` for a reason other than
 `user_agent_named` and a crewmate file is at the name, the Bot is in the installed
 roster as its own agent and resolves to that file, so it runs with that file's grants.
 A Replace and a Merge into an install with no `config.json` keep an archive entry whose

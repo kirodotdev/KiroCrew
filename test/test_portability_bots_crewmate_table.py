@@ -217,7 +217,7 @@ def test_the_import_does_what_the_table_says(
     config = json.loads((home / "config.json").read_text(encoding="utf-8"))
     assert ("Ada" in config["agents"]) is (bot["roster"] != "skipped")
     refused = "bots" in (summary.get("refused_merges") or [])
-    assert refused is (bot["crewmate_file"] == "not_written")
+    assert refused is (bot["roster"] == "skipped" or bot["crewmate_file"] == "not_written")
     after = path.read_bytes() if path.is_file() else None
     if bot["crewmate_file"] == "written":
         assert before is None and json.loads(after) == mate_config.minimal_mate_spec("Ada")
@@ -347,8 +347,49 @@ def test_a_merge_onto_a_taken_name_names_another_data_homes_file_first(
 
     [bot] = [r for r in summary["bots"] if r["bot"] == "Ada"]
     assert (bot["roster"], bot["part_reasons"]["roster"]) == ("skipped", reason)
-    # An entry that does not validate is a refused part; a Bot not added is not.
-    refused = "bots" in (summary.get("refused_merges") or [])
-    assert refused == (reason == "config_rejected")
+    # The archive's Ada is not here after the import, whatever the reason.
+    assert "bots" in summary["refused_merges"]
     after = json.loads((home / "config.json").read_text(encoding="utf-8"))["agents"]["Ada"]
     assert after == before
+
+
+@pytest.mark.asyncio
+async def test_a_merge_that_does_not_add_a_bot_is_audited_partial(
+    homes: Homes, tmp_path: Path
+) -> None:
+    # End to end through the handler: the archive's Ada is name_taken here, so the
+    # audit entry is "partial" and names bots, never a flat "ok".
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+    from dashboard_owner_helpers import NoConfiguredOwner
+
+    import kiro_crew.dashboard.handlers.portability as handler
+
+    homes.use("a")
+    create_bot("Ada")
+    archive = export_archive(tmp_path / "a.zip")
+    homes.use("b")
+    create_bot("Ada")
+    events: list[dict] = []
+
+    class _Audit:
+        def log_api_access(self, **event) -> None:
+            events.append(event)
+
+    async def upload(request):
+        return archive, None
+
+    app = web.Application()
+    app["state"] = NoConfiguredOwner()
+    request = make_mocked_request("POST", "/api/portability/import?mode=merge", app=app)
+    request["user"] = "local-app"
+    request["app"] = ""
+    homes.mp.setattr(handler, "_read_upload_file", upload)
+    homes.mp.setattr(handler, "_sel", lambda: _Audit())
+
+    response = await handler.api_portability_import(request)
+
+    assert response.status == 200
+    [event] = events
+    assert event["outcome"] == "partial", event
+    assert "bots" in event["resources"].rsplit("refused=", 1)[1].split(";"), event

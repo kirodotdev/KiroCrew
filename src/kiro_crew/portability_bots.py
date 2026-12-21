@@ -51,7 +51,6 @@ from kiro_crew.portability_bot_bindings import REBUILD
 from kiro_crew.portability_bot_types import (
     LOAD_CONFIG,
     MEMBER_STORES_NOT_CARRIED,
-    NOT_ADDED_REASONS,
     NOT_WHOLE_STATUSES,
     NOTICES,
     PARTS,
@@ -1280,7 +1279,9 @@ def _write_summary(
     for name in sorted(by_bot, key=lambda n: (n.casefold(), n)):
         parts = by_bot[name]
         whole = all(o.whole for o in parts)
-        any_refused = any_refused or _refuses(parts)
+        # Any Bot that is not whole makes the import a refused merge, an archive Bot
+        # the roster step did not add included: the archive held it and it is not here.
+        any_refused = any_refused or not whole
         if len(rows) >= MAX_BOT_ROWS:
             # Past the cap a Bot is only counted: no row, no notice read, no line.
             more += 1
@@ -1317,16 +1318,3 @@ def _write_summary(
     report_lines(summary, lines)
     if any_refused:
         _flag_refused(summary)
-
-
-def _refuses(parts: Iterable[PartOutcome]) -> bool:
-    """Whether a Bot's *parts* make the import a refused merge (``bots`` in ``refused_merges``).
-
-    A part that is not whole does, except a ``roster`` ``skipped`` whose reason is in
-    ``NOT_ADDED_REASONS``: the roster step chose not to add that archive Bot, through
-    no failure of the import, as a Merge keeps this install's ``config.json``. Its row
-    and its items line still say so (past ``MAX_BOT_ROWS`` a Bot is only counted).
-    """
-    return any(
-        not o.whole and not (o.part == "roster" and o.reason in NOT_ADDED_REASONS) for o in parts
-    )

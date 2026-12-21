@@ -485,8 +485,8 @@ class TestMerge:
         assert rows["Local"]["reasons"] == ["name_taken"]
         assert rows["Local"]["slug"] == "local"
         assert "bot Local (not whole: roster skipped: name_taken)" in summary["items"]
-        # The roster step chose not to add Local: that is no refused merge (C2).
-        assert "bots" not in summary.get("refused_merges", [])
+        # The archive held Local and the import did not add it: the import is partial.
+        assert "bots" in summary["refused_merges"]
         # A41: the skipped Bot is not in the installed roster; the added one is.
         assert (rows["Local"]["in_roster"], rows["Atlas"]["in_roster"]) == (False, True)
         assert rows["Local"]["part_reasons"]["roster"] == "name_taken"
@@ -1151,37 +1151,36 @@ class TestSummary:
         assert summary["bots"][0]["dashboard"] == "page_not_rebuilt"
         assert summary["bots"][0]["reasons"] == ["digest_mismatch", "write_failed"]
 
-    def test_a_bot_the_merge_does_not_add_is_not_a_refused_merge(self):
-        # C2: the roster step chose not to add an archive Bot (a NOT_ADDED_REASONS
-        # reason). Its row and its line stay; the import is not a refused merge.
-        skipped = [
-            PartOutcome("Nina", "roster", "skipped", "name_taken"),
-            PartOutcome("Vee", "roster", "skipped", "no_member_id"),
-        ]
-        summary = _summary_for([_bot("Atlas")], list(skipped), bot_stores=1)
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "name_taken",
+            "slug_taken",
+            "member_id_taken",
+            "store_taken",
+            "store_not_carried",
+            "workspace_taken",
+            "no_member_id",
+            "held_by_other_bot",
+            "foreign_owner",
+            "user_agent_named",
+            "config_rejected",
+            "write_failed",
+        ],
+    )
+    def test_a_bot_the_merge_does_not_add_makes_the_import_partial(self, reason):
+        # The archive held Nina and she is not here after the import, whatever the
+        # reason the roster step gives: her row and her line say so, and ``bots`` is in
+        # refused_merges, which the import handler audits as partial.
+        skipped = PartOutcome("Nina", "roster", "skipped", reason)
+        summary = _summary_for([_bot("Atlas")], [skipped], bot_stores=1)
         rows = {row["bot"]: row for row in summary["bots"]}
         assert (rows["Nina"]["roster"], rows["Nina"]["part_reasons"]["roster"]) == (
             "skipped",
-            "name_taken",
+            reason,
         )
-        assert (rows["Vee"]["roster"], rows["Vee"]["part_reasons"]["roster"]) == (
-            "skipped",
-            "no_member_id",
-        )
-        assert summary["items"] == [
-            "bot Nina (not whole: roster skipped: name_taken)",
-            "bot Vee (not whole: roster skipped: no_member_id)",
-        ]
-        assert "bots" not in summary.get("refused_merges", [])
-
-        # A roster refusal that is a failure of the import still flags it.
-        rejected = PartOutcome("Zed", "roster", "skipped", "config_rejected")
-        summary = _summary_for([_bot("Atlas")], [*skipped, rejected], bot_stores=1)
-        assert "bot Zed (not whole: roster skipped: config_rejected)" in summary["items"]
-        assert summary["refused_merges"] == ["bots"]
-        # So does a part other than the roster, of a Bot the merge did add.
-        broken = PartOutcome("Atlas", "dashboard", "not_restored", "write_failed")
-        summary = _summary_for([_bot("Atlas")], [*skipped, broken], bot_stores=1)
+        assert rows["Atlas"]["reasons"] == []
+        assert summary["items"] == [f"bot Nina (not whole: roster skipped: {reason})"]
         assert summary["refused_merges"] == ["bots"]
 
     def test_each_row_carries_the_reason_of_each_part_and_whether_it_is_in_the_roster(self):
