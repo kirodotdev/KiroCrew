@@ -384,8 +384,8 @@ agent execution is disabled by design. See [section 4](#4-sandbox-related-errors
 
 ### Missing tools in the container
 
-The image ships `git`, `curl`, `ripgrep` and `unzip` alongside Python and
-Kiro Crew's own KAS engine. The engine's Node runtime is private to it and not
+The image ships `git`, `curl`, `ripgrep`, `unzip`, `diff`, `hostname` and `which`
+alongside Python and Kiro Crew's own KAS engine. The engine's Node runtime is private to it and not
 on `PATH`, and the image carries no compiler toolchain, so `node`, `gcc` and
 `npm` are not available by default (`pip` and `dnf` are
 there, being Python's and Amazon Linux 2023's own; the image is based on

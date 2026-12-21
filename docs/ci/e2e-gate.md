@@ -1305,6 +1305,20 @@ makes, because a `labeled` trigger re-runs the whole workflow on every bot label
   ORIGINAL event payload, including the label set as of that event. A re-run
   after labelling is still boot-only; a new push is what picks the label up.
 
+When a PR needs the label: when it changes which harness an agent spawn runs on,
+or how that spawn is sandboxed (`acp/harness/`, `acp/launch.py`,
+`acp/runtime_spawn_launch.py`, `sandbox_*.py`, the pod seed floor in
+`pod/runtime.py`). Windows has no OS sandbox backend, so a spawn there runs only
+when it is delegated or when `agent.sandbox_allow_unsandboxed_exec` allows it, and
+a seeded pod keeps that key `false`. The scenario turn
+(`test_subagent_spawn.py`) is the only test that spawns an agent in a real
+Windows pod. [PR #55007](https://github.com/kirodotdev/KiroCrew/pull/55007) moved
+every chat from kiro-cli (delegated) to KAS (not delegated) without the label,
+and the next Nightly was the first run to see the refusal (issue
+[#56058](https://github.com/kirodotdev/KiroCrew/issues/56058)). The suite's `pod`
+fixture opts its own Windows pod into unsandboxed exec after boot, the step the
+refusal message tells an operator to take; the seed floor itself is unchanged.
+
 `test/test_pod_scenario_matrix.py` pins both shapes: the unlabelled path
 contains no Node install, no SPA build, no `build==`, no scenario suite and
 still places the stand-in and pins `3 passed`; every step whose text names one of

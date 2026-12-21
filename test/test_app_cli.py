@@ -263,6 +263,34 @@ class TestHandleApp:
         assert f"kirocrew app install {shell_quoted(str(app_dir))}" in lines
         assert f"Run: kirocrew app install {shell_quoted(str(out))}" in lines
 
+    @pytest.mark.parametrize(("npm", "named"), [(None, True), ("/usr/bin/npm", False)])
+    def test_ui_next_steps_name_node_only_when_npm_is_not_on_path(
+        self, npm, named, tmp_path, capsys, monkeypatch
+    ):
+        import argparse
+
+        from kiro_crew.cli_commands import _handle_app
+
+        monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: npm)
+        _handle_app(
+            argparse.Namespace(
+                app_action="init",
+                name="my-app",
+                dir=str(tmp_path),
+                backend=False,
+                ui=True,
+                cron=False,
+            )
+        )
+        lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+        hint = (
+            "⚠️  npm is not on PATH. The UI build needs Node.js and npm: "
+            "install Node.js (npm comes with it) from https://nodejs.org"
+        )
+        assert (tmp_path / "my-app" / "ui" / "package.json").is_file()
+        assert (hint in lines) is named
+        assert hint not in lines[lines.index("npm install") :]
+
 
 class TestFileOnlyInstallRegistration:
     """A file-only `app install` registers nothing, under the gateway's install rule.

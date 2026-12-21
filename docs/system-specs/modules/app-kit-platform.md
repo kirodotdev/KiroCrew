@@ -2205,6 +2205,15 @@ for an admitted one. A denied app is never registered. `start_dashboard` runs no
 earlier unvetted registration pass. Pinned by
 `test_dashboard_server_boot_app_registration.py`.
 
+After the pass and the backend start wave (which registers an adopted backend's live
+URL), `kirocrew-worker.json` is re-derived when either changed what it mirrors from
+`kirocrew.json` (`startup._rederive_stale_worker_spec`, with the spawn gate's
+freshness check, so a boot that changed nothing writes nothing). The boot
+rebuild derived it first, so an app's stdio server that now launches from another
+interpreter would otherwise keep the old line on the worker spec, and on the MCP
+broker's worker overlay built from it after the bind, until a worker spawned.
+Pinned by `test_apps_backend_coverage_boot.py`.
+
 Writer: `apps/bridges_register.py::reconcile_enabled_app_resources`, called from
 `apps/backend_runtime/startup.py::start_enabled_app_backends`.
 
@@ -3629,8 +3638,9 @@ stat fails, never changes its ownership answer) and the frame-sources scan's
 first read of each record (it skips a disabled app, which costs no manifest
 read). The scan reads an enabled app's record again as `list_apps` does, with a
 reader of the manifest. A third, the app-loop disabled check
-(`_slot_app_disabled`), reads only `enabled` and passes it too. The owner's
-disable still applies. No reachable answer of `staged_app_grants` depends on
+(`_slot_app_disabled`), reads only `enabled` and passes it too, and so does the
+skills catalog's disabled-app read (`_disabled_app_names`), which also reads the
+record's `name`. The owner's disable still applies. No reachable answer of `staged_app_grants` depends on
 the flag either: the protected store alone decides what is approved
 (`_effective_approved_grants` drops the record). It hands both its record reads
 a reader that only stats `app.json` where the consent check would parse it, so

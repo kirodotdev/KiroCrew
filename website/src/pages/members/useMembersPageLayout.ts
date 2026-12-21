@@ -11,16 +11,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import { isAssistantMember } from '../../lib/assistantMember'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
-import { safeGetItem, safeGetSessionItem, safeSetItem, safeSetSessionItem } from '../../utils/safeStorage'
+import { safeGetItem, safeGetSessionItem, safeRemoveItem, safeRemoveSessionItem, safeSetItem } from '../../utils/safeStorage'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { hasNoCrewmates } from './rosterFilter'
 import { useMobileRosterBar, type MobileRosterBarState } from '../../components/MobileNavRailContext'
 import { SIDE_PANEL_MIN_W } from '../chat/LazySidePanel'
 import { useColumnResize } from '../../hooks/useColumnResize'
 import { loadRosterWidth, panelChrome, panelSitsBeside, ROSTER_MAX, ROSTER_MIN, ROSTER_WIDTH_KEY } from './membersPageModel'
-import { ROSTER_KEEP_OPEN_KEY } from './rosterKeepOpen'
 import { type MembersPageRosterRead } from './useMembersPageRoster'
 import { type MembersPageTeamsRead } from './useMembersPageTeams'
+import { useOpenChannel } from './botMessaging/useBotMessaging'
 
 /** Whether the DOCKED side panel is shown, for a crewmate with no choice of its
  *  own (`MEMBER_PANEL_OPEN_PREFIX`). Read, live-synced across tabs, never
@@ -60,10 +60,31 @@ const ASSISTANT_PANEL_OPEN_KEY = 'mc-members-assistant-panel-open'
 const OVERLAY_OPEN_KEY = 'mc-members-overlay-open'
 const ASSISTANT_OVERLAY_OPEN_KEY = 'mc-members-assistant-overlay-open'
 
-/** Whether "Show the full roster" pinned the roster beside the thread. Per tab
- *  (sessionStorage), so it survives leaving the page and coming back, not a
- *  new window. */
-const ROSTER_PINNED_KEY = 'mc-members-roster-pinned'
+/** Whether the roster column is open beside the thread. Kept per browser
+ *  (localStorage), so a reload and a new tab open it the way it was left. */
+export const ROSTER_PINNED_KEY = 'mc-members-roster-pinned'
+
+/** The removed "Keep the roster open on the Bots page" switch. A browser that
+ *  had it on starts with the roster open; the key is read once, then dropped.
+ *  The pin itself used to live in this tab's sessionStorage under
+ *  `ROSTER_PINNED_KEY`; a tab that had it pinned keeps it the same way.
+ *  shortcut: delete this migration once old installs have had a release to run it. */
+const LEGACY_ROSTER_KEEP_OPEN_KEY = 'mc-members-roster-keep-open'
+
+function readRosterPinned(): boolean {
+  const saved = safeGetItem(ROSTER_PINNED_KEY)
+  const keepOpen = safeGetItem(LEGACY_ROSTER_KEEP_OPEN_KEY)
+  const tabPin = safeGetSessionItem(ROSTER_PINNED_KEY)
+  if (keepOpen === null && tabPin === null) return saved === '1'
+  const pinned = saved !== null ? saved === '1' : keepOpen === '1' || tabPin === '1'
+  // The old keys go only once the new one holds the answer, so a full
+  // localStorage keeps them for a later mount instead of losing the pin.
+  if (saved !== null || safeSetItem(ROSTER_PINNED_KEY, pinned ? '1' : '0')) {
+    if (keepOpen !== null) safeRemoveItem(LEGACY_ROSTER_KEEP_OPEN_KEY)
+    if (tabPin !== null) safeRemoveSessionItem(ROSTER_PINNED_KEY)
+  }
+  return pinned
+}
 
 interface MembersPageLayoutOptions {
   rosterRead: MembersPageRosterRead
@@ -75,6 +96,7 @@ interface MembersPageLayoutOptions {
 export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: MembersPageLayoutOptions) {
   const { loaded, loadError, members } = rosterRead
   const { teamsQ, urlTeam, activeTeam } = teamsRead
+  const channelOpen = useOpenChannel() !== null
   // Roster width is user-adjustable on md+ (drag handle on the right edge),
   // mirroring the chat sidebar. Below md the roster is full-width single-pane
   // and the stored width is simply unused. Clamp + persist live in the shared
@@ -99,23 +121,16 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   // full roster" action. The switcher lists crewmates only; team headers, New
   // team, the star, the filters and the sort live on the roster column, and on
   // desktop (where the thread's back control is hidden and a bare /members
-  // reopens a crewmate) this pin is the one way to reach them. It lives in
-  // sessionStorage (ROSTER_PINNED_KEY): leaving the page and coming back keeps
-  // it (issue #19464), but a new tab or window starts folded, the desktop norm,
-  // unless "Keep the roster open on the Bots page" (ROSTER_KEEP_OPEN_KEY, kept
-  // per browser) is on: then every mount starts pinned, so a close lasts until
-  // the page mounts again. A phone mount ignores that setting: its roster is a
-  // drawer with no pinned column, and a pin there would draw the roster as the
-  // whole page on the landing's first frame. Picking a row keeps the pin; the roster header's close
-  // control or the switcher action (now "Hide the roster") lifts it. A TEAM
-  // view is not folded: it draws no switcher and its Back is `md:hidden`, so on
-  // desktop the roster column is the only way out of `/members?team=<id>` and
-  // stays beside the pane there, pinned or not. The pin reads the setting once,
-  // here; its live value only decides whether the switcher draws "Always keep
-  // it open" (`turnOnKeepRosterOpen`, below).
-  const [keepRosterOpen, setKeepRosterOpen] = usePersistedBool(ROSTER_KEEP_OPEN_KEY, false)
-  const [rosterPinned, setRosterPinned] = useState(() =>
-    safeGetSessionItem(ROSTER_PINNED_KEY) === '1' || (!isMobile && keepRosterOpen))
+  // reopens a crewmate) this pin is the one way to reach them. It is kept per
+  // browser (ROSTER_PINNED_KEY), so the roster opens as it was last left, after
+  // a reload and in a new tab. A phone mount ignores it: its roster is a drawer
+  // with no pinned column, and a pin there would draw the roster as the whole
+  // page on the landing's first frame. Picking a row keeps the pin; the roster
+  // header's close control lifts it, and clicking the switcher chip sets it. A
+  // TEAM view is not folded: it draws no switcher and its Back is `md:hidden`,
+  // so on desktop the roster column is the only way out of
+  // `/members?team=<id>` and stays beside the pane there, pinned or not.
+  const [rosterPinned, setRosterPinned] = useState(() => !isMobile && readRosterPinned())
   // A desktop landing that has not opened its crewmate YET. The URL sync
   // effect (useMembersPageNavigation.ts) opens one on every desktop visit that names no team (the
   // URL's member, else the remembered or last-chatted one), but an effect runs
@@ -141,7 +156,7 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   // error boundary does not keep the navigation hidden.
   const reportRosterBar = useMobileRosterBar()
   const teamPending = !!urlTeam && !activeTeam && teamsQ.data === undefined && !teamsQ.isError
-  const rosterBar: MobileRosterBarState = activeName || activeTeam
+  const rosterBar: MobileRosterBarState = activeName || activeTeam || channelOpen
     ? 'open'
     : landingPending || teamPending ? 'pending' : 'roster'
   useLayoutEffect(() => {
@@ -160,16 +175,9 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   const pinFocusRef = useRef<'roster' | 'chip' | null>(null)
   const setRosterPin = useCallback((pinned: boolean) => {
     pinFocusRef.current = pinned ? 'roster' : 'chip'
-    safeSetSessionItem(ROSTER_PINNED_KEY, pinned ? '1' : '0')
+    safeSetItem(ROSTER_PINNED_KEY, pinned ? '1' : '0')
     setRosterPinned(pinned)
   }, [])
-  // The switcher's "Always keep it open": the setting goes on through the same
-  // hook the Settings switch uses, and the column pins now rather than at the
-  // next visit.
-  const turnOnKeepRosterOpen = useCallback(() => {
-    setKeepRosterOpen(true)
-    setRosterPin(true)
-  }, [setKeepRosterOpen, setRosterPin])
   useEffect(() => {
     const target = pinFocusRef.current
     pinFocusRef.current = null
@@ -257,7 +265,7 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
 
   return {
     roster, isMobile, winW, rosterPinned, landingPending, rosterFolded, rosterBar, rosterShown, rosterAsideRef,
-    switcherSlotRef, setRosterPin, keepRosterOpen, turnOnKeepRosterOpen, beside, panelFillWidth, overlayOpen,
+    switcherSlotRef, setRosterPin, beside, panelFillWidth, overlayOpen,
     setOverlayOpen, dockedOpen, setDockedOpen, panelVisible, showOpener,
   }
 }

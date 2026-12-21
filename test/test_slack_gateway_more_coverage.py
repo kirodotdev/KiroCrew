@@ -1600,7 +1600,7 @@ class TestNotifyNudgeExpired:
         body = ds.notify.call_args.args[2]
         assert title == "Monitoring loop stopped — its cycles kept failing"
         assert "cycle cap" not in body
-        assert "restart the loop" in body
+        assert "restart the loop" in body and "wait for the limit to reset" in body
 
     def test_model_refused_names_its_own_remedy(self):
         """A refused cycle is reported as a refusal, with the refusal's remedies.

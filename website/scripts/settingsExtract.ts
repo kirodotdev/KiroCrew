@@ -146,7 +146,6 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // Session colors and session cards, mounted at the foot of Chat > Sessions.
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
-  'KeepBotsRosterOpenSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
   'BrowserPanel.tsx': 'browser',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
@@ -246,6 +245,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // group (`dashboard.crewmate_threads`). Same tab, so a SettingRef to that
   // key deep-links to the row.
   'ReplyThreadsRow.tsx': DEVELOPER_PREVIEWS,
+  // The Auto background row FeaturePreviewsSection mounts under the KAS background
+  // jobs preview (`agent.kas_auto_background`), so a SettingRef deep-links to it.
+  'KasAutoBackgroundRow.tsx': DEVELOPER_PREVIEWS,
   // The per-harness switches under ACP runtime sharing, mounted inside that
   // preview's row while it is on. Their labels come from a table, so the
   // extractor skips them as dynamic; the parent preview row is the search hit.

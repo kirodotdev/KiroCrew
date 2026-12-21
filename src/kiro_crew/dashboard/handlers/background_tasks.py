@@ -1,7 +1,7 @@
 """``/api/chat/slots/{slot}/background-tasks``: a chat's background tasks and their actions.
 
-Four routes: the list, cancel, move a running tool call to the background, and read a
-job's output. Each one checks that the caller may reach the slot (the owner check and
+Five routes: the list, cancel one task, cancel every running task at once, move a
+running tool call to the background, and read a job's output. Each one checks that the caller may reach the slot (the owner check and
 an installed app's slot scope, as every slot route does), and each action is offered
 only where the record's backend has it (``agent_sdk.background_tasks.BACKEND_ACTIONS``).
 Output lines pass the tool-output redactor and fail closed. The output read is a
@@ -263,11 +263,107 @@ async def api_background_task_cancel(request: web.Request) -> web.Response:
         )
     except bt.JobCallError as exc:
         if exc.timed_out:
-            return web.json_response({"task_id": task.id, "results": []}, status=202)
+            # Named, so the dashboard can say the engine never confirmed the stop.
+            return web.json_response(
+                {"task_id": task.id, "results": [], "timed_out": True}, status=202
+            )
         return _error(exc.message, 502, "engine_refused")
     if answer is None:
         return _error("This chat has no running session.", 503, "no_session")
     return web.json_response({"task_id": task.id, "results": _cancel_results(answer)}, status=202)
+
+
+async def api_background_task_cancel_all(request: web.Request) -> web.Response:
+    """POST ``{wake?}``: stop every running job of the chat in one call, and the wake.
+
+    KAS's ``_kiro/job/cancel`` with ``all: true`` stops each job running when it
+    arrives, so a job that started after the dashboard's last list read is stopped
+    too. The ends arrive on the live channel, as for one job's Stop.
+
+    With ``wake: true`` it also stops the turn the agent started for a finished
+    task, when that is the turn running now (:func:`_stop_wake`); an engine that
+    cannot cancel a job then only stops that turn.
+    """
+    from kiro_crew.dashboard.chat_handlers import read_bounded_json
+
+    slot, denied = await _slot_or_denied(request, "background_task_cancel_all")
+    if denied is not None:
+        return denied
+    body, body_err = await read_bounded_json(request, max_bytes=4096, allow_absent=True)
+    if body_err is not None:
+        return body_err
+    wake = isinstance(body, dict) and body.get("wake") is True
+    state = request.app["state"]
+    # Read first: the binding read awaits, and the provider is read on the loop after.
+    gets_jobs, gone = await _gets_jobs(request, slot)
+    if gone is not None:
+        return gone
+    provider = _provider(state, slot)
+    enabled, _reason, backend, session_id = _availability(state, slot, provider, gets_jobs)
+    if not enabled:
+        return _error("Background jobs are off for this chat.", 409, "background_jobs_off")
+    can_cancel = bt.BACKEND_ACTIONS.get(backend or "", bt.NO_ACTIONS).cancel
+    if not can_cancel and not wake:
+        return _error("This chat's engine cannot do that for a task.", 409, "action_unsupported")
+    if can_cancel and not session_id:
+        return _error("This chat has no running session.", 503, "no_session")
+    out: dict[str, Any] = {"results": []}
+    # The agent's turn is stopped first, without waiting on the engine's job
+    # answer (up to a minute): what the person pressed takes effect at once.
+    stopping = asyncio.ensure_future(_stop_wake(request, state, slot, backend)) if wake else None
+    failed: web.Response | None = None
+    try:
+        if can_cancel:
+            try:
+                answer = await bt.provider_job_call(
+                    provider, bt.METHOD_JOB_CANCEL, {"all": True}, _CANCEL_TIMEOUT_SECS
+                )
+            except bt.JobCallError as exc:
+                if exc.timed_out:
+                    out["timed_out"] = True
+                else:
+                    failed = _error(exc.message, 502, "engine_refused")
+            else:
+                if answer is None:
+                    failed = _error("This chat has no running session.", 503, "no_session")
+                else:
+                    out["results"] = _cancel_results(answer)
+    finally:
+        if stopping is not None:
+            out["wake_stopped"] = await stopping
+    return failed if failed is not None else web.json_response(out, status=202)
+
+
+async def _stop_wake(request: web.Request, state: Any, slot: Any, backend: str | None) -> bool:
+    """Stop *slot*'s turn when the agent started it; whether one was stopped.
+
+    Checked with no await before the stop takes it, so a person's queued prompt
+    that took over once the agent's turn ended is left alone. Never escalates: a
+    second Stop while the first is pending is not a hard kill here, so the chat's
+    queue is kept (the composer's Stop stays the way to force one). A person's
+    stop holds the turn's sub-agent reports, and a Bot thread's next wake, as the
+    chat's Stop does. On KAS only a job's wake counts, not another turn the agent
+    started (``slot._turn_kas_wake_sid``).
+    """
+    if request.get("app", "") or not slot.running or slot._turn_agent_started is not True:
+        return False
+    if backend == bt.BACKEND_KAS and not getattr(slot, "_turn_kas_wake_sid", ""):
+        return False
+    from kiro_crew.dashboard.chat_handlers import _cancel_target, stop_slot_turn_for_person
+
+    answer = await stop_slot_turn_for_person(
+        state,
+        slot,
+        person=True,
+        cancel_key=_cancel_target(slot),
+        source="dashboard:background_tasks",
+        escalate=False,
+    )
+    return (
+        answer.get("ok") is True
+        and not answer.get("already_stopping")
+        and not answer.get("compacting")
+    )
 
 
 def _cancel_results(answer: dict[str, Any]) -> list[dict[str, Any]]:
@@ -490,6 +586,7 @@ async def api_background_task_output(request: web.Request) -> web.Response:
 
 __all__ = [
     "api_background_task_cancel",
+    "api_background_task_cancel_all",
     "api_background_task_move",
     "api_background_task_output",
     "api_background_tasks",

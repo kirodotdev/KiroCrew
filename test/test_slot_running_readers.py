@@ -284,8 +284,11 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # running turn -> it reports unavailable and the embed hands the
                 # answer back.
                 ("handlers/slot_question.py", "api_chat_slot_question_steer"),
+                # Stop all stops the agent's turn as the chat's Stop does: a slot
+                # with no reserved or running turn has nothing to stop.
+                ("handlers/background_tasks.py", "_stop_wake"),
                 ("handlers/members_thread_turns.py", "api_member_fresh_start"),
-                ("handlers/members_thread.py", "api_member_thread"),
+                ("handlers/members_thread.py", "open_member_thread"),
                 ("handlers/members_roster.py", "_build_roster"),
                 # The session-side delivery entry point: idle queues and drains,
                 # a reserved slot gets the queue or a steer.
@@ -352,6 +355,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("card_send.py", "_thread_is_idle"),
                 ("channel_slots.py", "_window_refresh_is_safe"),
                 ("chat_slack.py", "drain_slack_backfill"),
+                # The gateway's Connect card is raised for the refused tool call of
+                # the turn executing now, the same admission as the guide caller's.
+                ("connect_card_raise.py", "dashboard_user_turn_slot"),
                 # The synthesis outage re-check fires only on an idle slot: a
                 # running TURN, not a reservation, is what it must not overlap.
                 ("chat_turn/queue_cycle.py", "_arm_synthesis_recheck"),

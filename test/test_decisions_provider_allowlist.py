@@ -441,8 +441,8 @@ class TestTheGateWritesOneRowPerCheck:
         _install_policy(monkeypatch, {"enabled": True})
         assert capability.is_decisions_denied(provider="jev") is False
         assert [r["item"] or r["scope"] for r in sel_rows()] == _CONSENT_ITEMS
-        assert capability.targets_denied(point="tool.risk", model=None, endpoint=None) is False
-        assert sel_rows()[-1]["item"] == "points:tool.risk"
+        assert capability.targets_denied(point="memory.recall", model=None, endpoint=None) is False
+        assert sel_rows()[-1]["item"] == "points:memory.recall"
 
     def test_a_policy_swap_inside_a_check_writes_every_row_by_itself(
         self, monkeypatch, keystone, oracle, sel_rows

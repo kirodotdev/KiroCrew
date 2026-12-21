@@ -54,13 +54,14 @@ import { stepTurn } from '../pages/chat/turnStep'
 import { noteEscapeStoppedSpeech } from '../utils/speechStopKey'
 import { requestDictationMuteToggle } from '../lib/dictationMute'
 import { openGlobalChatSearch } from '../components/globalChatSearch/globalChatSearchStore'
+import { moveToBackgroundAnswered, requestMoveToBackground } from '../lib/moveToBackgroundShortcut'
 
 /** Shortcuts scoped to the session on screen (see the crew-window guard). */
 const CREW_WINDOW_SCOPED: ReadonlySet<string> = new Set([
   'close-chat', 'focus-input', 'focus-approval', 'reject-approval',
   'cycle-agent', 'cycle-prev-agent', 'cycle-reasoning', 'cycle-prev-reasoning',
   'cycle-approval', 'cycle-prev-approval', 'cycle-model', 'cycle-prev-model',
-  'pop-out-session',
+  'pop-out-session', 'move-to-background',
 ])
 
 /**
@@ -326,6 +327,7 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'list-outdent': 'hooks.useKeyboardShortcuts.outdent_list_line',
   'stash-prompt': 'components.promptStash.shortcut_label',
   'agent-monitor': 'hooks.useKeyboardShortcuts.open_agent_monitor',
+  'move-to-background': 'hooks.useKeyboardShortcuts.move_running_tasks_to_background',
   'stop-speaking': 'hooks.useKeyboardShortcuts.stop_speaking',
   // Reused: the composer's Stop button, which this key presses.
   'notification-prev': 'hooks.useKeyboardShortcuts.previous_notification',
@@ -935,6 +937,10 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // With no pop-out control in this window, or no session to pop out, ⌘O /
     // Ctrl+O stays with the browser.
     if (hit === 'pop-out-session' && (!onPopOutSession || !activeSlot)) hit = null
+    // With no open chat able to move a call (the background jobs preview off, or
+    // another engine), the chord stays what it is without the feature.
+    // Nor under a remote Crew, whose local chat is hidden but still mounted.
+    if (hit === 'move-to-background' && (!moveToBackgroundAnswered() || localCovered(appStore.getState()))) hit = null
 
     if (ctrlDigits && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
       const jumpIdx = jumpIndexForCode(code)
@@ -1094,6 +1100,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         'cycle-model': () => onCycleModel?.(),
         'cycle-prev-model': () => onCyclePrevModel?.(),
         'toggle-focus-mode': () => onToggleFocusMode?.(),
+        // A held chord's auto-repeat moves nothing more.
+        'move-to-background': () => requestMoveToBackground(e.repeat),
         // The composer that owns the live recording answers; with none, the
         // chord is claimed and does nothing. A held chord's auto-repeat would
         // flip the mute back and forth.

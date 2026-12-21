@@ -143,24 +143,50 @@ def _is_write(call: ToolCall, names: tuple[str, ...]) -> bool:
 
 
 def shell_denies_match(patterns: tuple[str, ...], command: str | None) -> bool | None:
-    """The refusal row's shell judgement: match, definite no-match, or unknown.
+    r"""The refusal row's shell judgement: match, definite no-match, or unknown.
 
-    The plain redirects the grant check takes off come off here first
-    (``allowed_commands.split_redirects``, as ``chain_matches_all`` applies it),
-    so ``yes > out.log 2>&1`` is judged as ``yes``; what a redirect opens is not
-    judged here (``platform.redirect_floor`` does that). A command a redirect came
-    off is never a definite no-match: kiro-cli reads a deny against the whole line,
-    redirect included, so ``.*touch [a-z]+.*`` names ``mkdir folder > touch file``
-    though no word left after the redirect does. Any other redirect, or a command
-    that does not split into plain commands, is unknown. A ``#`` or ``[[`` in a
-    chain can change which pieces execute, so those chains are unknown too. A match
-    wins over an unknown piece, preserving the ordinary session's refusal.
+    Two readings, and a match in either refuses. Each command of a plain chain
+    (``allowed_commands.chain_commands``) is read on its own, whole or by a leading
+    piece that ends at a word, once the plain redirects the grant check takes off
+    are off (``allowed_commands.split_redirects``, as ``chain_matches_all`` applies
+    it), so ``yes > out.log 2>&1`` is judged as ``yes``; what a redirect opens is
+    not judged here (``platform.redirect_floor`` does that). And the whole line is
+    read as kiro-cli reads it, each entry anchored at both ends, so
+    ``.*touch\s+x.*`` names ``(touch x)``, ``echo $(touch x)`` and
+    ``mkdir a > touch x``, and ``ls\s.*touch`` names ``ls x; touch y``, while
+    ``yes`` names neither ``yes $(x)`` nor ``(yes)``.
+
+    A definite no-match needs both readings to be one. The pieces are unknown for
+    a command a redirect came off, any other redirect, a command that does not
+    split into plain commands, and a chain holding ``#`` or ``[[`` (either can
+    change which pieces execute); the whole line is unknown once the match budget
+    is spent, past ``allowed_commands.MAX_COMMAND_LENGTH``, or for a non-ASCII
+    command against an entry read in ASCII. One plain command with nothing taken
+    off is read once: its one piece is its whole line.
     """
     split = allowed_commands.split_redirects(command)
-    if split is None:
-        return None
-    rest = split[0]
+    rest = None if split is None else split[0]
     pieces = allowed_commands.chain_commands(rest)
+    if pieces == (command,):
+        return spec_denied_match(patterns, command, word_bounded=True)
+    by_piece = _pieces_denied(patterns, command, rest, pieces)
+    if by_piece is True:
+        return True
+    whole = spec_denied_match(patterns, command, whole_line=True)
+    if whole is True:
+        return True
+    return False if by_piece is False and whole is False else None
+
+
+def _pieces_denied(
+    patterns: tuple[str, ...],
+    command: str | None,
+    rest: str | None,
+    pieces: tuple[str, ...] | None,
+) -> bool | None:
+    """:func:`shell_denies_match`'s per-command reading of *pieces*, the plain
+    commands *rest* (*command* with its plain redirects off) chains. A match wins
+    over an unknown piece."""
     if not pieces or (len(pieces) > 1 and ("#" in str(command) or "[[" in str(command))):
         return None
     unknown = rest != command
@@ -173,23 +199,38 @@ def shell_denies_match(patterns: tuple[str, ...], command: str | None) -> bool |
 
 
 def spec_denied_match(
-    patterns: Sequence[str], command: object, *, word_bounded: bool = False
+    patterns: Sequence[str],
+    command: object,
+    *,
+    word_bounded: bool = False,
+    whole_line: bool = False,
 ) -> bool | None:
     """``allowed_commands.denied_match`` over every :func:`deny_readings` of
     *command*, all on one match budget and, on Windows, each reading's first word
     matched without ASCII case: True when a reading that is not doubtful matches,
     else unknown when one is unknown (the shared budget spent included) or a
-    doubtful one matches."""
+    doubtful one matches. With *whole_line*, each reading is read whole instead,
+    a chain or substitution included (``allowed_commands.denied_text_match`` with
+    ``whole_only``)."""
     budget, unknown = allowed_commands.match_budget(), False
     readings, doubtful = _readings(command)
     for reading in readings:
-        answer = allowed_commands.denied_match(
-            patterns,
-            reading,
-            word_bounded=word_bounded,
-            budget=budget,
-            fold_first_word=platform_compat.IS_WINDOWS,
-        )
+        if whole_line:
+            answer = allowed_commands.denied_text_match(
+                patterns,
+                reading,
+                whole_only=True,
+                budget=budget,
+                fold_first_word=platform_compat.IS_WINDOWS,
+            )
+        else:
+            answer = allowed_commands.denied_match(
+                patterns,
+                reading,
+                word_bounded=word_bounded,
+                budget=budget,
+                fold_first_word=platform_compat.IS_WINDOWS,
+            )
         if answer and reading not in doubtful:
             return True
         unknown = unknown or answer is not False
@@ -306,12 +347,13 @@ def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
     ``deniedCommands`` or write ``deniedPaths`` names it. A ``deny_policy``: the
     refusal is the spec's state, as for ``spec-shell-allowlist``.
 
-    A chain is judged one command at a time (``allowed_commands.chain_commands``),
-    its plain redirects taken off first (``allowed_commands.split_redirects``),
-    and refused when a deny names any of them. A command that does not split there
-    (a quote, a backslash, a non-ASCII character, PowerShell's ``--%``, ``#`` or
-    ``[[`` in a chain, any other redirect, ``$(...)``, a backtick) is not refused
-    here."""
+    A command is refused when a deny matches its whole line, as kiro-cli reads
+    it, or one command of the plain chain it splits into
+    (:func:`shell_denies_match`). A command that does not split
+    (``allowed_commands.chain_commands``: a quote, a backslash, a non-ASCII
+    character, PowerShell's ``--%``, ``#`` or ``[[`` in a chain, any other
+    redirect, ``$(...)``, a backtick) is refused only when a deny matches it whole,
+    and one the judge cannot finish is not refused here."""
     grant = call.spec_denied_grant
     if grant is None or call.mcp_server:
         return None

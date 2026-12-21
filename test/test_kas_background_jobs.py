@@ -39,6 +39,40 @@ def test_the_setting_is_stated_on_or_off_never_left_out():
         "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True}
     }
     assert jobs.jobs_settings(False) == {"universalBackgroundTool": {"enabled": False}}
+    # The person's Auto background switch off: jobs on, nothing moves on its own.
+    assert jobs.jobs_settings(True, auto_move=False) == {
+        "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": False}
+    }
+    assert jobs.jobs_settings(False, auto_move=False) == {
+        "universalBackgroundTool": {"enabled": False}
+    }
+
+
+@pytest.mark.parametrize(
+    "stored,run,expected",
+    [
+        (True, False, True),
+        (False, False, False),
+        # A cron run or a sub-agent has no person to move its calls.
+        (False, True, True),
+    ],
+)
+def test_auto_background_follows_the_switch_except_for_a_run(monkeypatch, stored, run, expected):
+    monkeypatch.setattr(jobs, "run_reads_jobs", lambda _key: run)
+    cfg = SimpleNamespace(agent=SimpleNamespace(kas_auto_background=stored))
+    assert jobs.auto_background_on("dashboard:chat-1", cfg) is expected
+
+
+def test_auto_background_is_on_when_the_config_cannot_be_read(monkeypatch):
+    monkeypatch.setattr(jobs, "run_reads_jobs", lambda _key: False)
+    assert jobs.auto_background_on("dashboard:chat-1", SimpleNamespace()) is True
+
+
+def test_the_auto_background_config_key_defaults_on_and_reads_false():
+    from kiro_crew.config.loader_builders import _agent_section_fields
+
+    assert _agent_section_fields({}).kas_auto_background is True
+    assert _agent_section_fields({"kas_auto_background": False}).kas_auto_background is False
 
 
 @pytest.mark.parametrize(

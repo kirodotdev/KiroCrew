@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.js';
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type ServerSentEventsResult, type TDataShape, urlSearchParamsBodySerializer } from './client/index.js';
-import type { CancelOwnerBotGoalRemovalData, CancelOwnerBotGoalRemovalErrors, CancelOwnerBotGoalRemovalResponses, CancelOwnerBotKeyResultRemovalData, CancelOwnerBotKeyResultRemovalErrors, CancelOwnerBotKeyResultRemovalResponses, CancelResponseData, CancelResponseErrors, CancelResponseResponses, CancelWorkflowRunData, CancelWorkflowRunErrors, CancelWorkflowRunResponses, CreateArtifactCommentData, CreateArtifactCommentErrors, CreateArtifactCommentResponses, CreateArtifactData, CreateArtifactErrors, CreateArtifactResponses, CreateBotWakeData, CreateBotWakeErrors, CreateBotWakeResponses, CreateConversationData, CreateConversationErrors, CreateConversationResponses, CreateEntryTokenData, CreateEntryTokenErrors, CreateEntryTokenResponses, CreateFileData, CreateFileErrors, CreateFileResponses, CreateNotificationData, CreateNotificationErrors, CreateNotificationResponses, CreateOwnerBotAvatarData, CreateOwnerBotAvatarErrors, CreateOwnerBotAvatarResponses, CreateOwnerEntryGrantData, CreateOwnerEntryGrantErrors, CreateOwnerEntryGrantResponses, CreateResponseData, CreateResponseErrors, CreateResponseResponses, CreateScheduleData, CreateScheduleErrors, CreateScheduleResponses, CreateWorkflowRunData, CreateWorkflowRunErrors, CreateWorkflowRunResponses, DecideApprovalData, DecideApprovalErrors, DecideApprovalResponses, DecideOwnerApprovalData, DecideOwnerApprovalErrors, DecideOwnerApprovalResponses, DecideOwnerCardData, DecideOwnerCardErrors, DecideOwnerCardResponses, DecideOwnerGrantRequestData, DecideOwnerGrantRequestErrors, DecideOwnerGrantRequestResponses, DeleteArtifactData, DeleteArtifactErrors, DeleteArtifactResponses, DeleteConversationData, DeleteConversationErrors, DeleteConversationResponses, DeleteFileData, DeleteFileErrors, DeleteFileResponses, DeleteOwnerBotData, DeleteOwnerBotErrors, DeleteOwnerBotGoalData, DeleteOwnerBotGoalErrors, DeleteOwnerBotGoalResponses, DeleteOwnerBotKeyResultData, DeleteOwnerBotKeyResultErrors, DeleteOwnerBotKeyResultResponses, DeleteOwnerBotResponses, DeleteScheduleData, DeleteScheduleErrors, DeleteScheduleResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetCapabilitiesData, GetCapabilitiesErrors, GetCapabilitiesResponses, GetChatStreamData, GetChatStreamErrors, GetChatStreamResponse, GetChatStreamResponses, GetConversationData, GetConversationErrors, GetConversationResponses, GetGrantData, GetGrantErrors, GetGrantResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetOwnerApprovalData, GetOwnerApprovalErrors, GetOwnerApprovalResponses, GetOwnerBotData, GetOwnerBotErrors, GetOwnerBotGoalsData, GetOwnerBotGoalsErrors, GetOwnerBotGoalsResponses, GetOwnerBotResponses, GetOwnerGrantRequestData, GetOwnerGrantRequestErrors, GetOwnerGrantRequestResponses, GetResponseData, GetResponseErrors, GetResponseResponses, GetWorkflowRunData, GetWorkflowRunErrors, GetWorkflowRunResponses, ListApprovalsData, ListApprovalsErrors, ListApprovalsResponses, ListArtifactCommentsData, ListArtifactCommentsErrors, ListArtifactCommentsResponses, ListArtifactsData, ListArtifactsErrors, ListArtifactsResponses, ListArtifactVersionsData, ListArtifactVersionsErrors, ListArtifactVersionsResponses, ListBotGoalsData, ListBotGoalsErrors, ListBotGoalsResponses, ListBotReportsData, ListBotReportsErrors, ListBotReportsResponses, ListBotsData, ListBotsErrors, ListBotsResponses, ListChatItemsData, ListChatItemsErrors, ListChatItemsResponses, ListChatsData, ListChatsErrors, ListChatsResponses, ListConversationItemsData, ListConversationItemsErrors, ListConversationItemsResponses, ListConversationsData, ListConversationsErrors, ListConversationsResponses, ListEventsData, ListEventsErrors, ListEventsResponses, ListModelsData, ListModelsErrors, ListModelsResponses, ListOwnerApprovalsData, ListOwnerApprovalsErrors, ListOwnerApprovalsResponses, ListOwnerArtifactCommentsData, ListOwnerArtifactCommentsErrors, ListOwnerArtifactCommentsResponses, ListOwnerArtifactsData, ListOwnerArtifactsErrors, ListOwnerArtifactsResponses, ListOwnerArtifactVersionsData, ListOwnerArtifactVersionsErrors, ListOwnerArtifactVersionsResponses, ListOwnerBotsData, ListOwnerBotsErrors, ListOwnerBotsResponses, ListOwnerCardsData, ListOwnerCardsErrors, ListOwnerCardsResponses, ListOwnerGrantRequestsData, ListOwnerGrantRequestsErrors, ListOwnerGrantRequestsResponses, ListOwnerGrantsData, ListOwnerGrantsErrors, ListOwnerGrantsResponses, ListResponseInputItemsData, ListResponseInputItemsErrors, ListResponseInputItemsResponses, ListSchedulesData, ListSchedulesErrors, ListSchedulesResponses, ListWorkflowRunsData, ListWorkflowRunsErrors, ListWorkflowRunsResponses, ResumeOwnerGrantData, ResumeOwnerGrantErrors, ResumeOwnerGrantResponses, RevokeOwnerGrantData, RevokeOwnerGrantErrors, RevokeOwnerGrantResponses, RunGithubCommandData, RunGithubCommandErrors, RunGithubCommandResponses, RunScheduleData, RunScheduleErrors, RunScheduleResponses, SearchKnowledgeData, SearchKnowledgeErrors, SearchKnowledgeResponses, SearchMemoryData, SearchMemoryErrors, SearchMemoryResponses, UpdateArtifactData, UpdateArtifactErrors, UpdateArtifactResponses, UpdateConversationData, UpdateConversationErrors, UpdateConversationResponses, UpdateOwnerBotData, UpdateOwnerBotErrors, UpdateOwnerBotGoalData, UpdateOwnerBotGoalErrors, UpdateOwnerBotGoalResponses, UpdateOwnerBotKeyResultsData, UpdateOwnerBotKeyResultsErrors, UpdateOwnerBotKeyResultsResponses, UpdateOwnerBotResponses, UpdateOwnerGrantData, UpdateOwnerGrantErrors, UpdateOwnerGrantResponses, UpdateScheduleData, UpdateScheduleErrors, UpdateScheduleResponses } from './types.gen.js';
+import type { CancelOwnerBotGoalRemovalData, CancelOwnerBotGoalRemovalErrors, CancelOwnerBotGoalRemovalResponses, CancelOwnerBotKeyResultRemovalData, CancelOwnerBotKeyResultRemovalErrors, CancelOwnerBotKeyResultRemovalResponses, CancelResponseData, CancelResponseErrors, CancelResponseResponses, CancelWorkflowRunData, CancelWorkflowRunErrors, CancelWorkflowRunResponses, CreateArtifactCommentData, CreateArtifactCommentErrors, CreateArtifactCommentResponses, CreateArtifactData, CreateArtifactErrors, CreateArtifactResponses, CreateBotMessagingChannelData, CreateBotMessagingChannelErrors, CreateBotMessagingChannelResponses, CreateBotMessagingMemberData, CreateBotMessagingMemberErrors, CreateBotMessagingMemberResponses, CreateBotMessagingMessageData, CreateBotMessagingMessageErrors, CreateBotMessagingMessageResponses, CreateBotMessagingReactionData, CreateBotMessagingReactionErrors, CreateBotMessagingReactionResponses, CreateBotWakeData, CreateBotWakeErrors, CreateBotWakeResponses, CreateConversationData, CreateConversationErrors, CreateConversationResponses, CreateEntryTokenData, CreateEntryTokenErrors, CreateEntryTokenResponses, CreateFileData, CreateFileErrors, CreateFileResponses, CreateNotificationData, CreateNotificationErrors, CreateNotificationResponses, CreateOwnerBotAvatarData, CreateOwnerBotAvatarErrors, CreateOwnerBotAvatarResponses, CreateOwnerEntryGrantData, CreateOwnerEntryGrantErrors, CreateOwnerEntryGrantResponses, CreateResponseData, CreateResponseErrors, CreateResponseResponses, CreateScheduleData, CreateScheduleErrors, CreateScheduleResponses, CreateWorkflowRunData, CreateWorkflowRunErrors, CreateWorkflowRunResponses, DecideApprovalData, DecideApprovalErrors, DecideApprovalResponses, DecideOwnerApprovalData, DecideOwnerApprovalErrors, DecideOwnerApprovalResponses, DecideOwnerCardData, DecideOwnerCardErrors, DecideOwnerCardResponses, DecideOwnerGrantRequestData, DecideOwnerGrantRequestErrors, DecideOwnerGrantRequestResponses, DeleteArtifactData, DeleteArtifactErrors, DeleteArtifactResponses, DeleteBotMessagingMemberData, DeleteBotMessagingMemberErrors, DeleteBotMessagingMemberResponses, DeleteBotMessagingReactionData, DeleteBotMessagingReactionErrors, DeleteBotMessagingReactionResponses, DeleteConversationData, DeleteConversationErrors, DeleteConversationResponses, DeleteFileData, DeleteFileErrors, DeleteFileResponses, DeleteOwnerBotData, DeleteOwnerBotErrors, DeleteOwnerBotGoalData, DeleteOwnerBotGoalErrors, DeleteOwnerBotGoalResponses, DeleteOwnerBotKeyResultData, DeleteOwnerBotKeyResultErrors, DeleteOwnerBotKeyResultResponses, DeleteOwnerBotResponses, DeleteScheduleData, DeleteScheduleErrors, DeleteScheduleResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetBotMessagingStatusData, GetBotMessagingStatusErrors, GetBotMessagingStatusResponses, GetCapabilitiesData, GetCapabilitiesErrors, GetCapabilitiesResponses, GetChatStreamData, GetChatStreamErrors, GetChatStreamResponse, GetChatStreamResponses, GetConversationData, GetConversationErrors, GetConversationResponses, GetGrantData, GetGrantErrors, GetGrantResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetOwnerApprovalData, GetOwnerApprovalErrors, GetOwnerApprovalResponses, GetOwnerBotData, GetOwnerBotErrors, GetOwnerBotGoalsData, GetOwnerBotGoalsErrors, GetOwnerBotGoalsResponses, GetOwnerBotResponses, GetOwnerGrantRequestData, GetOwnerGrantRequestErrors, GetOwnerGrantRequestResponses, GetResponseData, GetResponseErrors, GetResponseResponses, GetWorkflowRunData, GetWorkflowRunErrors, GetWorkflowRunResponses, ListApprovalsData, ListApprovalsErrors, ListApprovalsResponses, ListArtifactCommentsData, ListArtifactCommentsErrors, ListArtifactCommentsResponses, ListArtifactsData, ListArtifactsErrors, ListArtifactsResponses, ListArtifactVersionsData, ListArtifactVersionsErrors, ListArtifactVersionsResponses, ListBotGoalsData, ListBotGoalsErrors, ListBotGoalsResponses, ListBotMessagingConversationsData, ListBotMessagingConversationsErrors, ListBotMessagingConversationsResponses, ListBotMessagingMessagesData, ListBotMessagingMessagesErrors, ListBotMessagingMessagesResponses, ListBotMessagingUsersData, ListBotMessagingUsersErrors, ListBotMessagingUsersResponses, ListBotReportsData, ListBotReportsErrors, ListBotReportsResponses, ListBotsData, ListBotsErrors, ListBotsResponses, ListChatItemsData, ListChatItemsErrors, ListChatItemsResponses, ListChatsData, ListChatsErrors, ListChatsResponses, ListConversationItemsData, ListConversationItemsErrors, ListConversationItemsResponses, ListConversationsData, ListConversationsErrors, ListConversationsResponses, ListEventsData, ListEventsErrors, ListEventsResponses, ListModelsData, ListModelsErrors, ListModelsResponses, ListOwnerApprovalsData, ListOwnerApprovalsErrors, ListOwnerApprovalsResponses, ListOwnerArtifactCommentsData, ListOwnerArtifactCommentsErrors, ListOwnerArtifactCommentsResponses, ListOwnerArtifactsData, ListOwnerArtifactsErrors, ListOwnerArtifactsResponses, ListOwnerArtifactVersionsData, ListOwnerArtifactVersionsErrors, ListOwnerArtifactVersionsResponses, ListOwnerBotsData, ListOwnerBotsErrors, ListOwnerBotsResponses, ListOwnerCardsData, ListOwnerCardsErrors, ListOwnerCardsResponses, ListOwnerGrantRequestsData, ListOwnerGrantRequestsErrors, ListOwnerGrantRequestsResponses, ListOwnerGrantsData, ListOwnerGrantsErrors, ListOwnerGrantsResponses, ListResponseInputItemsData, ListResponseInputItemsErrors, ListResponseInputItemsResponses, ListSchedulesData, ListSchedulesErrors, ListSchedulesResponses, ListWorkflowRunsData, ListWorkflowRunsErrors, ListWorkflowRunsResponses, ResumeOwnerGrantData, ResumeOwnerGrantErrors, ResumeOwnerGrantResponses, RevokeOwnerGrantData, RevokeOwnerGrantErrors, RevokeOwnerGrantResponses, RunGithubCommandData, RunGithubCommandErrors, RunGithubCommandResponses, RunScheduleData, RunScheduleErrors, RunScheduleResponses, SearchKnowledgeData, SearchKnowledgeErrors, SearchKnowledgeResponses, SearchMemoryData, SearchMemoryErrors, SearchMemoryResponses, UpdateArtifactData, UpdateArtifactErrors, UpdateArtifactResponses, UpdateBotMessagingListenModeData, UpdateBotMessagingListenModeErrors, UpdateBotMessagingListenModeResponses, UpdateBotMessagingReadData, UpdateBotMessagingReadErrors, UpdateBotMessagingReadResponses, UpdateConversationData, UpdateConversationErrors, UpdateConversationResponses, UpdateOwnerBotData, UpdateOwnerBotErrors, UpdateOwnerBotGoalData, UpdateOwnerBotGoalErrors, UpdateOwnerBotGoalResponses, UpdateOwnerBotKeyResultsData, UpdateOwnerBotKeyResultsErrors, UpdateOwnerBotKeyResultsResponses, UpdateOwnerBotResponses, UpdateOwnerGrantData, UpdateOwnerGrantErrors, UpdateOwnerGrantResponses, UpdateScheduleData, UpdateScheduleErrors, UpdateScheduleResponses } from './types.gen.js';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -40,7 +40,7 @@ export const listConversations = <ThrowOnError extends boolean = false>(options?
 /**
  * Create a conversation
  *
- * The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id. Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential's grant keeps 1,000 conversations with no turn in them, this request is 403 permission_error conversation_limit_reached, carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. A turn that starts a conversation is not refused by this limit, and the machine owner has no such limit.
+ * The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id. Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential's grant keeps 1,000 conversations with no turn in them, this request is 403 permission_error conversation_limit_reached, carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. A turn that starts a conversation is not refused by this limit, and the machine owner has no such limit. Workspace amendment, 2026-12-18, proposed. (1) `crew.workdir` is the working directory every turn of the conversation runs in; `crew` holds no other field. The turn runs at this Kiro Crew's own sandbox tier: the working directory changes where it starts, not what it may reach. (2) The working directory must sit strictly inside a folder the caller's grant gives: an installed App's grant gives the App's own work folder, `<workspace root>/apps/<App name>`, which the gateway makes outside the Kiro Crew data home and marks (a folder already at that name that holds files and no mark of this gateway's is not the App's), and `GET /v1/crew/grant` reports in `workspace_roots`. Work folder amendment, 2026-12-20, proposed: a local grant gives the folders the owner gave it in the decision on its request (`workspace_roots`), each while the same directory is at its path, and the machine owner has the workspace root, the folder that holds the Bots' projects; a caller with no folder is 403 workspace_not_granted. (3) A path is absolute, written without `.` or `..`, an existing directory (400 mount_not_found) and goes through no symbolic link (400 mount_is_link); one outside the grant's folders is 403 mount_outside_grant, refused before anything is read, whether or not it exists. A working directory is 403 mount_forbidden when it, or a folder between it and its grant folder, holds an engine's own settings (an entry in `.kiro/agents`, a file in `.kiro/settings` that Kiro Crew does not write, `.claude/settings.json`, a `.claude/settings.local.json` that is not Kiro Crew's own, `.mcp.json` or `.codex`). A field that is given is judged, so `crew` or `workdir` sent as null, and any other field in `crew`, is 400 invalid_request. (4) Every turn checks the working directory again against the grant as it is then: a grant that does not give its folder then is 403 workspace_not_granted, engine settings written there since are 403 mount_forbidden, and a folder that changed is 409 with its code. Each start of the turn's agent process is refused when the name reaches another folder than the one the turn checked, or none, before anything is made or written there. (5) `POST /v1/crew/schedules` refuses to name a conversation made with `crew` (400 invalid_request, `param` conversation), because a scheduled run does not bind its working directory. (6) An uninstall that deletes the App's data keeps its work folder, lists its path for the owner to look at, and withdraws the record that grants it, so a later App under that name gets no work folder while a marked folder is at that path. (7) The answer's `crew` holds `workdir` as stored; a gateway that predates this amendment ignores the field, so a caller checks that it is there. A brief goes in as a file the app writes into the working directory, and a patch or report comes out as a file the turn writes there.
  */
 export const createConversation = <ThrowOnError extends boolean = false>(options: Options<CreateConversationData, ThrowOnError>): RequestResult<CreateConversationResponses, CreateConversationErrors, ThrowOnError> => (options.client ?? client).post<CreateConversationResponses, CreateConversationErrors, ThrowOnError>({
     security: [{
@@ -354,6 +354,174 @@ export const listArtifactVersions = <ThrowOnError extends boolean = false>(optio
             type: 'http'
         }],
     url: '/v1/crew/artifacts/{artifact_id}/versions',
+    ...options
+});
+
+/**
+ * Make a channel
+ */
+export const createBotMessagingChannel = <ThrowOnError extends boolean = false>(options: Options<CreateBotMessagingChannelData, ThrowOnError>): RequestResult<CreateBotMessagingChannelResponses, CreateBotMessagingChannelErrors, ThrowOnError> => (options.client ?? client).post<CreateBotMessagingChannelResponses, CreateBotMessagingChannelErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/channels',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * List the Kiro bot messaging channels
+ */
+export const listBotMessagingConversations = <ThrowOnError extends boolean = false>(options?: Options<ListBotMessagingConversationsData, ThrowOnError>): RequestResult<ListBotMessagingConversationsResponses, ListBotMessagingConversationsErrors, ThrowOnError> => (options?.client ?? client).get<ListBotMessagingConversationsResponses, ListBotMessagingConversationsErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/conversations',
+    ...options
+});
+
+/**
+ * Set what a Bot hears in a channel
+ */
+export const updateBotMessagingListenMode = <ThrowOnError extends boolean = false>(options: Options<UpdateBotMessagingListenModeData, ThrowOnError>): RequestResult<UpdateBotMessagingListenModeResponses, UpdateBotMessagingListenModeErrors, ThrowOnError> => (options.client ?? client).put<UpdateBotMessagingListenModeResponses, UpdateBotMessagingListenModeErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Remove a member from a channel
+ */
+export const deleteBotMessagingMember = <ThrowOnError extends boolean = false>(options: Options<DeleteBotMessagingMemberData, ThrowOnError>): RequestResult<DeleteBotMessagingMemberResponses, DeleteBotMessagingMemberErrors, ThrowOnError> => (options.client ?? client).delete<DeleteBotMessagingMemberResponses, DeleteBotMessagingMemberErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}',
+    ...options
+});
+
+/**
+ * Add a person or Bot to a channel
+ */
+export const createBotMessagingMember = <ThrowOnError extends boolean = false>(options: Options<CreateBotMessagingMemberData, ThrowOnError>): RequestResult<CreateBotMessagingMemberResponses, CreateBotMessagingMemberErrors, ThrowOnError> => (options.client ?? client).put<CreateBotMessagingMemberResponses, CreateBotMessagingMemberErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}',
+    ...options
+});
+
+/**
+ * Read a channel's messages
+ */
+export const listBotMessagingMessages = <ThrowOnError extends boolean = false>(options: Options<ListBotMessagingMessagesData, ThrowOnError>): RequestResult<ListBotMessagingMessagesResponses, ListBotMessagingMessagesErrors, ThrowOnError> => (options.client ?? client).get<ListBotMessagingMessagesResponses, ListBotMessagingMessagesErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/messages',
+    ...options
+});
+
+/**
+ * Post the owner's message in a channel
+ */
+export const createBotMessagingMessage = <ThrowOnError extends boolean = false>(options: Options<CreateBotMessagingMessageData, ThrowOnError>): RequestResult<CreateBotMessagingMessageResponses, CreateBotMessagingMessageErrors, ThrowOnError> => (options.client ?? client).post<CreateBotMessagingMessageResponses, CreateBotMessagingMessageErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/messages',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Remove the owner's reaction
+ */
+export const deleteBotMessagingReaction = <ThrowOnError extends boolean = false>(options: Options<DeleteBotMessagingReactionData, ThrowOnError>): RequestResult<DeleteBotMessagingReactionResponses, DeleteBotMessagingReactionErrors, ThrowOnError> => (options.client ?? client).delete<DeleteBotMessagingReactionResponses, DeleteBotMessagingReactionErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}',
+    ...options
+});
+
+/**
+ * Add the owner's reaction
+ */
+export const createBotMessagingReaction = <ThrowOnError extends boolean = false>(options: Options<CreateBotMessagingReactionData, ThrowOnError>): RequestResult<CreateBotMessagingReactionResponses, CreateBotMessagingReactionErrors, ThrowOnError> => (options.client ?? client).put<CreateBotMessagingReactionResponses, CreateBotMessagingReactionErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}',
+    ...options
+});
+
+/**
+ * Mark a channel read for the owner
+ */
+export const updateBotMessagingRead = <ThrowOnError extends boolean = false>(options: Options<UpdateBotMessagingReadData, ThrowOnError>): RequestResult<UpdateBotMessagingReadResponses, UpdateBotMessagingReadErrors, ThrowOnError> => (options.client ?? client).post<UpdateBotMessagingReadResponses, UpdateBotMessagingReadErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/read',
+    ...options
+});
+
+/**
+ * Kiro bot messaging's server and delivery status
+ */
+export const getBotMessagingStatus = <ThrowOnError extends boolean = false>(options?: Options<GetBotMessagingStatusData, ThrowOnError>): RequestResult<GetBotMessagingStatusResponses, GetBotMessagingStatusErrors, ThrowOnError> => (options?.client ?? client).get<GetBotMessagingStatusResponses, GetBotMessagingStatusErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/status',
+    ...options
+});
+
+/**
+ * List the Kiro bot messaging people and Bots
+ */
+export const listBotMessagingUsers = <ThrowOnError extends boolean = false>(options?: Options<ListBotMessagingUsersData, ThrowOnError>): RequestResult<ListBotMessagingUsersResponses, ListBotMessagingUsersErrors, ThrowOnError> => (options?.client ?? client).get<ListBotMessagingUsersResponses, ListBotMessagingUsersErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/users',
     ...options
 });
 

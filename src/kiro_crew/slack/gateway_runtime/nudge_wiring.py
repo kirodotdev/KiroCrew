@@ -998,13 +998,15 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
             title = "Monitoring loop stopped — its cycles kept failing"
             body = (
                 f"The loop stopped after {loop.cycle_count} cycles because "
-                "several in a row reached a model session and then died "
-                "(a backend error, a persistent tool failure or a timeout), "
-                "so further cycles would wake, fail the same way and "
-                "accomplish nothing. Look at the session for the error, fix "
-                "the cause, then restart the loop from the goal popover — a "
-                "cycle that completes clears the streak, so a loop that can "
-                "make progress again is never held back."
+                "its cycles reached a model session and then died: several "
+                "in a row failed (a backend error, a persistent tool failure "
+                "or a timeout), or one met a spent usage limit, which fails "
+                "every cycle until it resets. Further cycles would wake, fail "
+                "the same way and accomplish nothing. Look at the session for "
+                "the error, fix the cause or wait for the limit to reset, then "
+                "restart the loop from the goal popover — a cycle that "
+                "completes clears the streak, so a loop that can make progress "
+                "again is never held back."
             )
         elif terminal:
             settled = getattr(loop.monitor, "outcome", None) if loop.monitor else None

@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 # Defaults
 _DEFAULT_MAX_ENTRIES = 50  # per channel
-_DEFAULT_TTL_SECS = 300  # 5 minutes
+_DEFAULT_TTL_SECS = 5 * 60
 
 # Observe-mode channels get a deeper buffer
 OBSERVE_MAX_ENTRIES = 200

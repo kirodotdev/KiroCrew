@@ -211,6 +211,7 @@ Response body fields (`application/json`), [GrantSelf](schemas.md#grantself):
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `workspace_roots` | array of string | no | The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `\<workspace root>/apps/\<App name>`, made by the gateway outside the Kiro Crew data home (workspace amendment, 2026-12-18, proposed). A local grant has the folders the owner gave it in the decision, each while the same directory is at its path (work folder amendment, 2026-12-20, proposed). |
 | `id` | string | yes |  |
 | `object` | `grant` | yes |  |
 | `client_id` | string | yes |  |

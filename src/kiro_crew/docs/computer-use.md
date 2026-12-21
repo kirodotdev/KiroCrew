@@ -746,7 +746,9 @@ or click the **Ask Kiro Crew** app.
   panel over the app you are using, which stays in front, also on the click that
   starts the Ask Kiro Crew app, and Kiro Crew starts first when it is not
   running, without its window.
-  Quitting Kiro Crew quits it too.
+  Quitting Kiro Crew quits it too. Quitting the Ask Kiro Crew app ends hands-free
+  listening in the panel and stops the reply it reads aloud; the panel and a run it
+  is doing stay.
   It asks for no permission of its own.
 
 - **The panel.** It opens as a small bar at the top of the screen: the Kiro ghost,
@@ -795,7 +797,7 @@ or click the **Ask Kiro Crew** app.
   your shortcut (which sends what you are saying), switching to typing, typing in
   the field, Computer Use or **Streaming** turned off, the panel going away
   (turning the agent off, as Clear shortcut does, or anything else that hides
-  it, which also stops a reply it reads aloud), locking the screen on a Mac or Windows PC (which does the same, and nothing starts listening until you unlock it), or 5 minutes without speech meant for it. Typing in the field keeps what the field
+  it, which also stops a reply it reads aloud), locking the screen on a Mac or Windows PC (which does the same, and nothing starts listening until you unlock it), quitting the Ask Kiro Crew app (which also stops a reply it reads aloud), or 5 minutes without speech meant for it. Typing in the field keeps what the field
   holds and sends nothing, and so does a microphone or connection error; every other end but the
   shortcut takes what you were saying out of the field. When typing ends listening,
   the recognizer's last correction of your words still replaces them, next to what

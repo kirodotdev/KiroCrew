@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -239,9 +241,9 @@ def test_a_live_mark_planted_in_the_state_file_is_never_served(tmp_path: Path) -
     assert box._live == []
 
 
-def test_only_a_row_taken_off_the_socket_is_live(tmp_path: Path) -> None:
+def test_a_row_is_live_only_in_the_run_that_read_it_from_slack(tmp_path: Path) -> None:
     journal = tmp_path / "j.jsonl"
-    planted = {**_update(1), "key": "k1", "via": "socket", "live": True}
+    planted = {**_update(1), "key": "k1", "via": "backfill", "live": True}
     journal.write_text(json.dumps(planted) + "\n")
     feed = _feed(tmp_path)
     client = SimpleNamespace(send_socket_mode_response=lambda r: None)
@@ -255,20 +257,106 @@ def test_only_a_row_taken_off_the_socket_is_live(tmp_path: Path) -> None:
     feed._on_request(client, envelope("5.0", 0))  # type: ignore[arg-type]
     assert feed.take("k3", _update(3)["message"], via="backfill")
     feed._on_request(client, envelope("6.0", 1))  # type: ignore[arg-type]
+    # Read again, by any road, a message the journal holds is not taken: the row an
+    # earlier run wrote gains no mark, and a first delivery is not counted twice.
+    assert not feed.take("k1", _update(1)["message"], via="backfill")
+    feed._on_request(client, envelope("5.0", 1))  # type: ignore[arg-type]
     rows = anyio.run(feed.fetch, 1)
-    # Read from the journal, taken off the socket, read back from Slack's history,
-    # and an envelope Slack sent again.
+    # Read from the journal, then three this run read from Slack: off the socket,
+    # from Slack's history, and an envelope Slack sent again.
     assert [(r["update_id"], r["live"]) for r in rows] == [
         (1, False),
         (2, True),
-        (3, False),
-        (4, False),
+        (3, True),
+        (4, True),
     ]
-    # A row whose message changed after it was taken is not what the socket brought.
-    feed._rows[1]["message"]["text"] = "rewritten"
-    assert [r["live"] for r in anyio.run(feed.fetch, 1)] == [False] * 4
+    assert [json.loads(line)["via"] for line in journal.read_text().splitlines()] == [
+        "backfill",
+        "socket",
+        "backfill",
+        "retry",
+    ]
+    # A row whose message changed after it was taken is not what Slack sent.
+    feed._rows[2]["message"]["text"] = "rewritten"
+    assert [r["live"] for r in anyio.run(feed.fetch, 1)] == [False, True, False, True]
     # A restart reads all four from the journal.
     assert [r["live"] for r in anyio.run(_feed(tmp_path).fetch, 1)] == [False] * 4
+
+
+def test_a_listed_senders_backfilled_message_is_live_and_a_journal_row_is_not(
+    tmp_path: Path,
+) -> None:
+    """What the server reads from Slack's history in this run is the sender's own
+    message as a socket message is; a row an earlier run journaled is a file's word."""
+    from kiro_crew.channel_host import shim
+    from kiro_crew.channel_host.deliver import listed_message
+
+    def said(ts: str, **more: Any) -> dict[str, Any]:
+        return {"type": "message", "user": "alice", "ts": ts, "text": f"said at {ts}", **more}
+
+    key, old = message_update({**said("100.0"), "channel": "D1"}, "UBOT")  # type: ignore[misc]
+    earlier_run = {"update_id": 1, "key": key, "via": "socket", "live": True, "message": old}
+    (tmp_path / "j.jsonl").write_text(json.dumps(earlier_run) + "\n")
+    feed = _feed(tmp_path)
+    # A gap an earlier backfill left starts this read before the journaled message,
+    # so Slack returns it again: its key is known and it is not taken.
+    feed.gaps[("D1", "")] = "50.0"
+    # Sent while no socket was open: the sender's message, a reply in its thread, a
+    # post an app made under the sender's id, and one from a sender heard through "*".
+    history = [
+        said("100.0"),
+        said("200.0", thread_ts="200.0", reply_count=1),
+        said("400.0", app_id="A1"),
+        {**said("500.0"), "user": "mallory"},
+    ]
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda **kw: {"messages": history},
+        conversations_replies=lambda **kw: (
+            {"messages": [said("300.0", thread_ts="200.0")]} if kw["ts"] == "200.0" else {}
+        ),
+    )
+    feed.backfill(hello_at=1000.0)
+    rows = anyio.run(feed.fetch, 1)
+    assert [(r["message"]["message_id"], r["live"]) for r in rows] == [
+        ("100.0", False),
+        ("200.0", True),
+        ("400.0", True),
+        ("500.0", True),
+        ("300.0", True),
+    ]
+
+    pages = [rows]
+
+    async def fetch(offset: int) -> list[dict[str, Any]]:
+        if pages:
+            return pages.pop(0)
+        raise RuntimeError("end of the test feed")
+
+    box = Inbox("slack", "main", fetch, {"momo": ["alice", "*"]}, tmp_path / "inbox.json")
+    with pytest.raises(RuntimeError, match="end of the test feed"):
+        anyio.run(box.run)
+    handed_on: list[tuple[str, bool]] = []
+
+    async def deliver(e: dict[str, Any]) -> bool:
+        handed_on.append((e["data"]["message_id"], listed_message(e, {"alice"}.__contains__)))
+        return True
+
+    async def poll_and_take() -> None:
+        host = shim.EventsShim(
+            "slack", "momo", lambda: "", "k", shim.CursorStore(tmp_path / "c.json"), deliver
+        )
+        page = json.loads(json.dumps(await box.poll("momo", 0, 0)))
+        assert await host._take({**page, "vouched": lambda: True})
+
+    anyio.run(poll_and_take)
+    # The host's own rule is unchanged: a person's plain message from a listed id.
+    assert handed_on == [
+        ("100.0", False),
+        ("200.0", True),
+        ("400.0", False),
+        ("500.0", False),
+        ("300.0", True),
+    ]
 
 
 def test_ack_keeps_events_another_bot_still_needs(tmp_path: Path) -> None:
@@ -335,10 +423,18 @@ def test_env_file_must_be_owner_only(tmp_path: Path) -> None:
     assert read_env_file(f) == {"SLACK_BOT_TOKEN": "xoxb-1", "SLACK_APP_TOKEN": "xapp-2"}
 
 
-def _feed(tmp_path: Path, channel_messages: bool = True) -> SocketFeed:
-    feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", tmp_path / "j.jsonl", 0)
+def _feed(
+    tmp_path: Path,
+    channel_messages: bool = True,
+    log: Callable[..., None] = lambda event, /, **kw: None,
+) -> SocketFeed:
+    feed = SocketFeed(
+        "xapp-test", WebClient(token="xoxb-test"), "UBOT", tmp_path / "j.jsonl", 0, log
+    )
     # No Web API until a test gives one: a name lookup then fails and the id stands.
     feed.web = SimpleNamespace()  # type: ignore[assignment]
+    # No pause between two backfill calls: the test of the pace sets one.
+    feed.pace_s = 0.0
     # Most tests read C1 as a channel a full message subscription delivers.
     if channel_messages:
         feed.full_types, feed.conv_types = {"channel"}, {"C1": "channel"}
@@ -943,6 +1039,517 @@ def test_a_backfill_saves_its_start_before_the_first_read(tmp_path: Path) -> Non
     feed.backfill(hello_at=1000.0)
     assert saved[0][("C1", "")] == "100.0"
     assert _feed(tmp_path).gaps == {}
+
+
+def _roots(feed: SocketFeed, count: int) -> None:
+    """*count* journaled top-level messages, the first in D1 and the rest in C1.
+
+    Each is also a thread to backfill, so a pass asks for 2 histories and *count*
+    reply lists.
+    """
+    for n in range(count):
+        conv, ts = ("D1" if n == 0 else "C1"), f"{100 + n}.0"
+        key = f"message:{conv}:{ts}"
+        feed._remember(
+            {
+                "update_id": n + 1,
+                "key": key,
+                "message": {"key": key, "conversation": conv, "message_id": ts},
+            }
+        )
+
+
+def _join_backfills() -> None:
+    # Each pass hands any remaining work to a fresh thread before it exits.
+    while threads := [t for t in threading.enumerate() if t.name == "slack-backfill"]:
+        for thread in threads:
+            thread.join(10)
+            assert not thread.is_alive()
+
+
+def test_a_hello_storm_runs_one_backfill_and_a_429_ends_the_pass(tmp_path: Path) -> None:
+    """Ten hellos in a row while Slack rate-limits the reads: 32 reply calls, not 300."""
+    from slack_sdk.errors import SlackApiError
+
+    logs: list[str] = []
+    feed = _feed(tmp_path, log=lambda event, /, **kw: logs.append(event))
+    _roots(feed, 30)
+    waits: list[float] = []
+    now = [1000.0]
+
+    def pause(secs: float) -> None:
+        waits.append(secs)
+        now[0] += secs
+
+    feed._clock, feed._sleep = (lambda: now[0]), pause
+    first_read, every_hello_sent = threading.Event(), threading.Event()
+    count = threading.Lock()
+    seen = {"running": 0, "most": 0, "asked": 0}
+
+    def replies(**kw: Any) -> dict[str, Any]:
+        with count:
+            seen["asked"] += 1
+            seen["running"] += 1
+            seen["most"] = max(seen["most"], seen["running"])
+            limited = seen["asked"] <= 2  # Slack says 429 twice, then answers
+        # The first read is answered after the last hello.
+        first_read.set()
+        assert every_hello_sent.wait(10)
+        with count:
+            seen["running"] -= 1
+        if limited:
+            raise SlackApiError("limited", {"error": "ratelimited"})
+        return {"messages": []}
+
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda **kw: {"messages": []}, conversations_replies=replies
+    )
+    feed._on_raw('{"type": "hello"}')
+    try:
+        assert first_read.wait(10)
+        for _ in range(9):
+            feed._on_raw('{"type": "hello"}')
+    finally:
+        every_hello_sent.set()
+        _join_backfills()
+    # One pass for the first hello and one for the nine that came during it, each
+    # ended by its first 429; then the rest of the second: every thread read once.
+    assert seen == {"running": 0, "most": 1, "asked": 2 + 30}
+    assert logs == ["backfill_pass"] * 3
+    # A pass starts only after a rest, never on the heels of the one a 429 ended.
+    assert waits == [pytest.approx(300, abs=5)] * 2
+    assert feed.gaps == {} and not feed._filling
+
+
+def test_only_a_hello_s_pass_reads_the_start_window(tmp_path: Path) -> None:
+    from slack_sdk.errors import SlackApiError
+
+    feed = _feed(tmp_path)
+    feed.seed_since_s = 3600
+    now, waits, listed, asked = [1000.0], [], [], []
+
+    def pause(secs: float) -> None:
+        waits.append(secs)
+        now[0] += secs
+
+    def conversations(**kw: Any) -> dict[str, Any]:
+        listed.append(kw)
+        return {"channels": [{"id": "D1", "is_im": True}, {"id": "D2", "is_im": True}]}
+
+    def history(channel: str, **kw: Any) -> dict[str, Any]:
+        asked.append(channel)
+        if len(asked) == 2:
+            raise SlackApiError("limited", {"error": "ratelimited"})
+        return {"messages": []}
+
+    feed._clock, feed._sleep = (lambda: now[0]), pause
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        users_conversations=conversations, conversations_history=history
+    )
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    assert len(listed) == 1
+    assert asked == ["D1", "D2", "D2"] and waits == [300.0]
+    assert feed.gaps == {} and not feed._filling
+
+
+@pytest.mark.parametrize(("header", "wait"), [("7", 7.0), ("99999", 3600.0), (None, 30.0)])
+def test_the_next_backfill_waits_as_long_as_slack_asked(
+    tmp_path: Path, header: str | None, wait: float
+) -> None:
+    from slack_sdk.errors import SlackApiError
+    from slack_sdk.web import SlackResponse
+
+    limit = SlackResponse(
+        client=None,
+        http_verb="POST",
+        api_url="",
+        req_args={},
+        data={"ok": False, "error": "ratelimited"},
+        headers={"Retry-After": header} if header else {},
+        status_code=429,
+    )
+
+    def limited(cur: Any) -> dict[str, Any]:
+        raise SlackApiError("limited", limit)
+
+    feed = _feed(tmp_path)
+    feed._clock = lambda: 50.0
+    assert feed._read_pages("history", "C1", "100.0", limited) is None
+    assert feed._pass_due == 50.0 + wait and feed.gaps == {("C1", ""): "100.0"}
+
+
+@pytest.mark.parametrize("limits", [1, 4])
+def test_a_later_page_waits_for_slack_without_losing_the_pages_read(
+    tmp_path: Path, limits: int
+) -> None:
+    from slack_sdk.errors import SlackApiError
+    from slack_sdk.web import SlackResponse
+
+    limit = SlackResponse(
+        client=None,
+        http_verb="POST",
+        api_url="",
+        req_args={},
+        data={"ok": False, "error": "ratelimited"},
+        headers={"Retry-After": "7"},
+        status_code=429,
+    )
+    feed = _feed(tmp_path)
+    feed.gaps[("C1", "")] = "100.0"
+    now, pauses, asked = [0.0], [], []
+
+    def pause(secs: float) -> None:
+        pauses.append(secs)
+        now[0] += secs
+
+    def read(cursor: str | None) -> dict[str, Any]:
+        asked.append(cursor)
+        if cursor is None:
+            return {
+                "messages": [{"type": "message", "ts": "102.0", "text": "newer"}],
+                "has_more": True,
+                "response_metadata": {"next_cursor": "page-two"},
+            }
+        if len(asked) <= limits + 1:
+            raise SlackApiError("limited", limit)
+        return {"messages": [{"type": "message", "ts": "101.0", "text": "older"}]}
+
+    feed._clock, feed._sleep, feed.pace_s = (lambda: now[0]), pause, 1.5
+    found = feed._read_pages("history", "C1", "100.0", read)
+    assert pauses == [1.5] + [7.0] * min(limits, 3)
+    assert asked == [None] + ["page-two"] * (min(limits, 3) + 1)
+    assert feed.journal is not None
+    rows = (
+        [json.loads(line) for line in feed.journal.read_text(encoding="utf-8").splitlines()]
+        if feed.journal.exists()
+        else []
+    )
+    if limits == 1:
+        assert isinstance(found, list) and found == []
+        assert [row["message"]["message_id"] for row in rows] == ["101.0", "102.0"]
+        assert feed.gaps == {}
+    else:
+        assert found is None and feed.gaps == {("C1", ""): "100.0"}
+        assert rows == [] and feed._pass_due == now[0] + 7.0
+
+
+def test_a_backfill_spaces_its_calls(tmp_path: Path) -> None:
+    feed = _feed(tmp_path)
+    _roots(feed, 3)
+    now, pauses = [0.0], []
+
+    def pause(secs: float) -> None:
+        pauses.append(secs)
+        now[0] += secs
+
+    feed._clock, feed._sleep, feed.pace_s = (lambda: now[0]), pause, 1.5
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda **kw: {"messages": []},
+        conversations_replies=lambda **kw: {"messages": []},
+    )
+    feed.backfill(hello_at=1000.0)
+    assert pauses == [1.5] * 4  # five calls: two histories and three reply lists
+
+
+def test_a_hello_during_a_pass_saves_its_starts_before_a_live_arrival(tmp_path: Path) -> None:
+    feed = _feed(tmp_path)
+    _roots(feed, 2)
+    entered, release = threading.Event(), threading.Event()
+    now = [1000.0]
+    feed._clock = lambda: now[0]
+    feed._sleep = lambda secs: now.__setitem__(0, now[0] + secs)
+
+    def history(channel: str, **kw: Any) -> dict[str, Any]:
+        if channel == "C1":
+            entered.set()
+            assert release.wait(10)
+        return {"messages": []}
+
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=history, conversations_replies=lambda **kw: {"messages": []}
+    )
+    feed._on_raw('{"type": "hello"}')
+    try:
+        assert entered.wait(10)
+        assert ("D1", "") not in _feed(tmp_path).gaps
+        feed._on_raw('{"type": "hello"}')
+        key, message = message_update(
+            {"type": "message", "channel": "D1", "ts": "2000.0", "text": "live"}, "UBOT"
+        ) or ("", {})
+        feed.take(key, message)
+        restarted = _feed(tmp_path)
+        assert restarted.latest["D1"] == "2000.0"
+        assert restarted.gaps[("D1", "")] == "100.0"
+    finally:
+        release.set()
+        _join_backfills()
+    assert not feed._filling and feed.gaps == {}
+
+
+def test_a_failed_pin_write_does_not_stop_this_or_a_later_backfill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logs: list[tuple[str, dict[str, Any]]] = []
+    feed = _feed(tmp_path, log=lambda event, /, **kw: logs.append((event, kw)))
+    _roots(feed, 1)
+    now, asked = [1000.0], []
+    feed._clock = lambda: now[0]
+    feed._sleep = lambda secs: now.__setitem__(0, now[0] + secs)
+    save = feed._save_marks
+
+    def fail_pin() -> None:
+        monkeypatch.setattr(feed, "_save_marks", save)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(feed, "_save_marks", fail_pin)
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda **kw: asked.append(kw) or {"messages": []},
+        conversations_replies=lambda **kw: {"messages": []},
+    )
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    assert len(asked) == 1 and not feed._filling
+    assert [entry for entry in logs if entry[0] == "backfill_pin_failed"] == [
+        ("backfill_pin_failed", {"error": "OSError"})
+    ]
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    assert len(asked) == 2 and not feed._filling
+    assert [event for event, _ in logs] == [
+        "backfill_pin_failed",
+        "backfill_pass",
+        "backfill_pass",
+    ]
+
+
+def test_a_hello_during_a_read_keeps_its_gap_for_the_next_pass(tmp_path: Path) -> None:
+    feed = _feed(tmp_path)
+    _roots(feed, 1)
+    asked: list[str] = []
+    feed._clock = lambda: 1000.0
+    feed._sleep = lambda secs: None
+
+    def history(oldest: str, **kw: Any) -> dict[str, Any]:
+        asked.append(oldest)
+        if len(asked) == 1:
+            feed._on_raw('{"type": "hello"}')
+        return {"messages": []}
+
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=history, conversations_replies=lambda **kw: {"messages": []}
+    )
+    feed._filling = True  # this test drives both passes directly
+    try:
+        assert feed.backfill(hello_at=1000.0)
+        assert feed._owed
+        assert _feed(tmp_path).gaps == {("D1", ""): "100.0"}
+        assert feed.backfill(pin=False)
+        assert asked == ["100.0", "100.0"] and _feed(tmp_path).gaps == {}
+    finally:
+        feed._filling = False
+
+
+def test_a_timed_out_gap_moves_behind_the_other_conversations(tmp_path: Path) -> None:
+    feed = _feed(tmp_path)
+    feed.gaps = {("D1", ""): "100.0", ("D2", ""): "200.0"}
+    asked: list[str] = []
+    feed._clock = lambda: 1000.0
+    feed._sleep = lambda secs: None
+
+    def history(channel: str, **kw: Any) -> dict[str, Any]:
+        asked.append(channel)
+        if len(asked) == 1:
+            raise TimeoutError("timed out")
+        return {"messages": []}
+
+    feed.web = SimpleNamespace(conversations_history=history)  # type: ignore[assignment]
+    with pytest.raises(TimeoutError):
+        feed.backfill(pin=False)
+    assert list(feed.gaps) == [("D2", ""), ("D1", "")]
+    assert list(_feed(tmp_path).gaps) == [("D2", ""), ("D1", "")]
+    assert feed.backfill(pin=False)
+    assert asked == ["D1", "D2", "D1"] and feed.gaps == {}
+
+
+def test_the_backfill_reads_with_a_client_that_does_not_retry_a_429(tmp_path: Path) -> None:
+    from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
+
+    from kirocrew_channel_slack.server import web_client
+
+    def retries_429(client: WebClient) -> bool:
+        return any(isinstance(h, RateLimitErrorRetryHandler) for h in client.retry_handlers)
+
+    base = "http://127.0.0.1:1/"
+    assert retries_429(web_client(base, "xoxb-test"))
+    reads = web_client(base, "xoxb-test", rate_limit=False)
+    assert not retries_429(reads) and len(reads.retry_handlers) == 1  # a dropped connection
+    # The feed reads history and replies through the client given for that.
+    feed = _feed(tmp_path)
+    asked: list[str] = []
+    _roots(feed, 1)
+    feed.reads = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda **kw: asked.append("history") or {"messages": []},
+        conversations_replies=lambda **kw: asked.append("replies") or {"messages": []},
+    )
+    feed.backfill(hello_at=1000.0)
+    assert asked == ["history", "replies"]
+
+
+def test_a_reconnect_right_after_a_backfill_rests_before_it_reads_again(tmp_path: Path) -> None:
+    from kirocrew_channel_slack import socket_feed
+
+    feed = _feed(tmp_path)
+    _roots(feed, 3)
+    now, pauses, asked = [1000.0], [], []
+
+    def pause(secs: float) -> None:
+        pauses.append(secs)
+        now[0] += secs
+
+    feed._clock, feed._sleep = (lambda: now[0]), pause
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda **kw: asked.append(kw) or {"messages": []},
+        conversations_replies=lambda **kw: asked.append(kw) or {"messages": []},
+    )
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    assert len(asked) == 5 and pauses == []
+    # The socket broke and came back at once: no second burst of reads on its heels.
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    assert pauses == [300.0] and len(asked) == 10
+    assert socket_feed.BACKFILL_REST_S == 300
+
+
+def test_a_waiting_backfill_saves_its_starts_across_a_restart(tmp_path: Path) -> None:
+    feed = _feed(tmp_path)
+    _roots(feed, 2)
+    now, pauses, asked, saved = [1000.0], [], [], []
+    feed._clock = lambda: now[0]
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda **kw: {"messages": []},
+        conversations_replies=lambda **kw: {"messages": []},
+    )
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    assert feed.gaps == {}
+
+    def pause(secs: float) -> None:
+        pauses.append(secs)
+        now[0] += secs
+        key, message = message_update(
+            {"type": "message", "channel": "C1", "ts": "2000.0", "text": "live"}, "UBOT"
+        ) or ("", {})
+        feed.take(key, message)
+        restarted = _feed(tmp_path)
+        saved.append(dict(restarted.gaps))
+        restarted.web = SimpleNamespace(  # type: ignore[assignment]
+            conversations_history=lambda **kw: asked.append(kw) or {"messages": []},
+            conversations_replies=lambda **kw: {"messages": []},
+        )
+        restarted.backfill(hello_at=3000.0)
+
+    feed._sleep = pause
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    assert pauses == [300.0]
+    assert saved[0][("C1", "")] == "101.0"
+    assert [call["oldest"] for call in asked if call["channel"] == "C1"] == ["101.0"]
+
+
+def test_a_failing_gap_stays_saved_and_only_a_deleted_thread_is_dropped(tmp_path: Path) -> None:
+    from slack_sdk.errors import SlackApiError
+
+    def fail(error: str) -> Callable[[Any], dict[str, Any]]:
+        def call(cur: Any) -> dict[str, Any]:
+            raise SlackApiError("no", {"error": error})
+
+        return call
+
+    logs: list[tuple[str, dict[str, Any]]] = []
+    feed = _feed(tmp_path, log=lambda event, /, **kw: logs.append((event, kw)))
+    for _ in range(8):
+        assert feed._read_pages("history", "C1", "100.0", fail("internal_error")) == []
+        assert feed.gaps == {("C1", ""): "100.0"} and logs == []
+        assert _feed(tmp_path).gaps == feed.gaps
+    assert feed._pass["error_internal_error"] == 8
+
+    def slow(cur: Any) -> dict[str, Any]:
+        raise TimeoutError("timed out")
+
+    for _ in range(8):
+        with pytest.raises(TimeoutError):
+            feed._read_pages("history", "C9", "5.0", slow)
+        assert feed.gaps == {("C1", ""): "100.0", ("C9", ""): "5.0"} and logs == []
+        assert _feed(tmp_path).gaps == feed.gaps
+    assert feed._pass["error_TimeoutError"] == 8
+    # A deleted thread's gap is dropped at once; its tracking marks are kept.
+    _roots(feed, 2)
+    feed.kept_threads[("C1", "101.0")] = "101.0"
+    feed._keep_gap(("C1", "101.0"), "101.0")
+    feed._read_pages("replies", "C1", "101.0", fail("thread_not_found"), "101.0")
+    assert feed.latest_thread[("C1", "101.0")] == "101.0"
+    assert feed.kept_threads[("C1", "101.0")] == "101.0"
+    assert logs == [
+        ("backfill_dropped", {"kind": "replies", "conversation": "C1", "error": "thread_not_found"})
+    ]
+    assert _feed(tmp_path).gaps == {("C1", ""): "100.0", ("C9", ""): "5.0"}
+    asked: list[str] = []
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda channel, **kw: asked.append(channel) or {"messages": []},
+        conversations_replies=lambda ts, **kw: asked.append(ts) or {"messages": []},
+    )
+    # A retry reads the failed gaps, but cannot reopen a deleted thread's range.
+    assert feed.backfill(pin=False)
+    assert feed.backfill(pin=False)
+    assert asked == ["C1", "C9"] and _feed(tmp_path).gaps == {}
+    assert feed.latest["C1"] == "101.0"
+    assert feed.latest_thread[("C1", "101.0")] == "101.0"
+    # The next hello pins tracked conversations and threads again, even when
+    # another gap still needs a retry.
+    asked.clear()
+    feed.gaps[("D9", "")] = "50.0"
+    feed._filling = True
+    feed._on_raw('{"type": "hello"}')
+    assert _feed(tmp_path).gaps[("C1", "")] == "101.0"
+    assert _feed(tmp_path).gaps[("C1", "101.0")] == "101.0"
+    feed._filling = False
+    assert feed.backfill(pin=False)
+    assert asked == ["D9", "D1", "C1", "101.0", "100.0"]
+
+
+def test_an_error_that_is_not_slack_s_ends_the_pass_and_its_rest_is_read_later(
+    tmp_path: Path,
+) -> None:
+    logs: list[str] = []
+    feed = _feed(tmp_path, log=lambda event, /, **kw: logs.append(event))
+    _roots(feed, 2)
+    asked, kept = [], []
+
+    def history(channel: str, **kw: Any) -> dict[str, Any]:
+        asked.append(channel)
+        if len(asked) == 2:  # the second read times out, once
+            kept.append(dict(feed.gaps))
+            raise TimeoutError("timed out")
+        return {"messages": []}
+
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=history, conversations_replies=lambda **kw: {"messages": []}
+    )
+    waits: list[float] = []
+    feed._sleep = waits.append
+    ticks = iter(range(1000, 100_000, 10))
+    feed._clock = lambda: float(next(ticks))  # each look at the clock is ten seconds later
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    # The pass ended at the timeout with its unread starts saved. After a rest (300 s
+    # less one look at the clock) its rest was read: C1 again, and not D1, which the
+    # first pass had read whole.
+    assert logs == ["backfill_pass", "backfill_crashed", "backfill_pass"]
+    assert kept == [{("C1", ""): "101.0", ("D1", "100.0"): "100.0", ("C1", "101.0"): "101.0"}]
+    assert asked == ["D1", "C1", "C1"] and waits == [290.0]
+    assert feed.gaps == {} and not feed._filling
 
 
 def test_a_restored_pending_message_is_passed_to_on_event(tmp_path: Path) -> None:

@@ -72,6 +72,8 @@ import { type MembersPageTeamsRead, type MembersPageTeamView } from './useMember
 import { slotRowByKey } from '../../store/slotIndex'
 import { showsSubagentWork } from '../chat/sessionLane'
 import { CREW_GROUP_LABEL_KEY, isWakeOf } from '../../lib/crewWorkers'
+import { BotMessagingColumn } from './botMessaging/BotMessagingColumn'
+import { useOpenChannel } from './botMessaging/useBotMessaging'
 
 /** The notice for a refused Fresh start, by the route's refusal code: queued
  *  work says to wait, a turn that would not stop says to stop it first. */
@@ -523,7 +525,9 @@ export function useMembersPageThreadView({
   // Crew tab covers the whole page: hidden is not viewed, so it neither reads
   // nor suppresses.
   const relayCovered = useAppSelector(s => s.instances?.relayActive != null)
-  const threadShown = pageVisible && !createOpen && !relayCovered
+  // A bot messaging channel open over the column covers the thread too.
+  const channelCovers = useOpenChannel() !== null
+  const threadShown = pageVisible && !createOpen && !relayCovered && !channelCovers
   // What the PANE may count as seen: the thread is shown AND nothing floats
   // over the chat. An overlay side panel (full width on a phone, a desktop overlay
   // under its scrim), a floating Profile card and the phone roster drawer all
@@ -636,11 +640,13 @@ export function MembersPageThreadColumn({
   setLeftCreateFailure, retryPostCreate,
 }: MembersPageThreadColumnProps) {
   const { t } = useTranslation()
+  // A bot messaging channel open with no Bot picked still needs the column on a phone.
+  const channelOpen = useOpenChannel() !== null
   const { rosterQuery, loaded, loadError, members } = rosterRead
   const { crewAgentsQuery, closeCrewEditor, openCrewDangerZone, profileRegistryQuery } = crewEditing
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, setTeamDialog } = teamsRead
   const { rosterPinned, landingPending } = layout
-  const { openRosterDrawer, rosterDrawerAvailable } = drawers
+  const { openRosterDrawer, rosterDrawerAvailable, rosterDrawerMounted } = drawers
   const { activeRoster, crewmateIdentity, setStarError, starError } = rosterView
   const {
     activeSlot, freshStarts, freshStartError, setFreshStartError, activeCollision, activeThreadFailed,
@@ -715,13 +721,13 @@ export function MembersPageThreadColumn({
       </Btn>
     </div>
   )
-  return (
+  const column = (
     <section
             // Below md the column shows only while a chat or a team view is open —
             // except while a ROSTER post-create notice is up: a failed re-read
             // opens no chat, and hiding the column would hide the one place the
             // failure and its retry are said.
-            className={`${activeName || activeTeam || postCreateError ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 flex-col min-h-0 relative`}
+            className={`${activeName || activeTeam || channelOpen || postCreateError ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 flex-col min-h-0 relative`}
             ref={threadColumnRef}
             // The page's main column: the thread (or the team view, or an empty
             // state), and never the side panel, which is a sibling of this section.
@@ -1248,4 +1254,9 @@ export function MembersPageThreadColumn({
             )}
           </section>
   )
+  // Bot messaging: mounted with no Bot picked too (a team view), so a channel or
+  // New channel opened from the roster always has its pane.
+  // `bot` is the slug: bot messaging names every Bot by it, not by its display name.
+  // The phone roster drawer covers an open channel as it covers the chat: no read marks under it.
+  return <BotMessagingColumn bot={active?.slug ?? ''} botLabel={active ? crewDisplayName(active) : ''} covered={rosterDrawerMounted}>{column}</BotMessagingColumn>
 }

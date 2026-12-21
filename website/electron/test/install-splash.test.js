@@ -212,3 +212,15 @@ test("loading.html without a status still plays the browser preview through to C
   assert.equal(page.statusText(), "Connected ✓");
   assert.equal(page.gone(), true);
 });
+
+test("a second show while the window is up keeps the one window", () => {
+  // A start-time retry shows it, and that retry's quit-time install asks again.
+  const f = splashFixture();
+  f.splash.show("2.0.0");
+  const takeDown = f.splash.show("2.0.0");
+  assert.equal(f.created.length, 1);
+  takeDown();
+  assert.ok(f.created[0].calls.includes("hide"));
+  f.splash.show("2.0.0");
+  assert.equal(f.created.length, 2, "after the take-down a new apply opens a new window");
+});

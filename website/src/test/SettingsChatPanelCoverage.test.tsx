@@ -668,6 +668,24 @@ describe('ChatPanel — Messages', () => {
     await waitFor(() => expect(storedChat().sidePanelSwipe).toBe(false))
   })
 
+  it('shows Click Active Session to Open and Close Side Panel on by default and stores turning it off locally', async () => {
+    wrap('sidepanel')
+    const sw = await screen.findByRole('switch', { name: 'Click Active Session to Open and Close Side Panel' })
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(sw)
+    await waitFor(() => expect(storedChat().sidePanelReclick).toBe(false))
+  })
+
+  it('saving one chat switch keeps a change another tab stored after this one loaded', async () => {
+    wrap('sidepanel')
+    const sw = await screen.findByRole('switch', { name: 'Click Active Session to Open and Close Side Panel' })
+    // Another tab turns swipe off after this panel read the config.
+    localStorage.setItem('mc-chat-config', JSON.stringify({ ...storedChat(), sidePanelSwipe: false }))
+    fireEvent.click(sw)
+    await waitFor(() => expect(storedChat().sidePanelReclick).toBe(false))
+    expect(storedChat().sidePanelSwipe).toBe(false)
+  })
+
   it('offers no picker for the mode new chats start on: the All chats pill sets it', async () => {
     wrap('sessions')
     await screen.findByRole('switch', { name: /Previous Chat's Working Directory/i })
@@ -1624,6 +1642,16 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     return () => release()
   }
 
+  /**
+   * Answer the held PATCH and wait until that save has settled. The stubbed
+   * gateway still serves the seeded config, so the re-read that ends the save
+   * takes the picked value off the trigger again.
+   */
+  async function settle(release: () => void, trigger: HTMLElement, picked: string) {
+    release()
+    await waitFor(() => expect(trigger).not.toHaveTextContent(picked))
+  }
+
   it.each([
     ['Default Model', 'claude-opus-4.8'],
     ['Background Model', 'claude-opus-4.8'],
@@ -1639,7 +1667,7 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     const trigger = screen.getByRole('combobox', { name: label })
     await waitFor(() => expect(trigger).toHaveTextContent(model))
     expect(patchConfigMock).toHaveBeenCalledTimes(1)
-    release()
+    await settle(release, trigger, model)
   })
 
   it('shows a picked reasoning effort immediately, before the PATCH settles', async () => {
@@ -1652,7 +1680,7 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     const trigger = screen.getByRole('combobox', { name: 'Default Reasoning Effort' })
     await waitFor(() => expect(trigger).toHaveTextContent('High'))
     expect(patchConfigMock).toHaveBeenCalledTimes(1)
-    release()
+    await settle(release, trigger, 'High')
   })
 
   it('rolls the selector back to the server value when the PATCH fails', async () => {

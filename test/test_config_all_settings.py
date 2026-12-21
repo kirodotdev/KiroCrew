@@ -881,14 +881,14 @@ async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None
         "mode": "control",
         "settingId": "memory.pinned-memory",
     }
-    status, body = await _send({"path": path, "value": "enforce"})
+    status, body = await _send({"path": path, "value": "off"})
     assert status == 200, body
-    assert _stored(tmp_config)["memory"]["pinned_memory"] == "enforce"
+    assert _stored(tmp_config)["memory"]["pinned_memory"] == "off"
 
     status, body = await _send({"path": path, "unset": True})
     assert status == 200, body
     assert "pinned_memory" not in _stored(tmp_config)["memory"]
-    assert KiroCrewConfig.load().memory.pinned_memory == "off"
+    assert KiroCrewConfig.load().memory.pinned_memory == "enforce"
     # Unset together with if_unset stays refused, as for a schema-derived key.
     status, body = await _send({"path": path, "unset": True, "if_unset": True})
     assert status == 400 and "unset is not allowed" in body["error"]

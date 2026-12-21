@@ -1524,6 +1524,11 @@ describe('the committed index', () => {
     expect(byId.get('setting:developer.explore')!.placements[0].requires).toEqual([])
   })
 
+  it('names decisions.model_route_derive as the prerequisite of the sub-agent task switch', () => {
+    expect(byId.get('setting:developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls')!.placements[0].requires)
+      .toEqual([{ kind: 'condition', id: 'model_route_derive_on' }])
+  })
+
   it('shows Start New Chats in conductor mode with no prerequisite, and no conductor mode preview switch', () => {
     expect(byId.get('setting:chat.start-new-chats-in-conductor-mode')!.placements[0].requires).toEqual([])
     expect(byId.has('setting:developer.conductor-mode')).toBe(false)

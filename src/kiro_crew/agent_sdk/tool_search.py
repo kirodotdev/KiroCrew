@@ -356,7 +356,10 @@ _DISPATCH_UNDER_A_PARENT = (*_DISPATCH, "kirocrew-work::work_brief")
 JOB_TOOLS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         "kirocrew": (*_SUB_AGENTS, *_MAIN_CHAT_MOST_USED),
-        "kirocrew-worker": _WORK_ITEM,
+        # The prompt sends a worker to hand the independent parts of its item to
+        # sub-agents without naming a tool; ``spawn_run`` is the tool that does it
+        # when the engine mounts no sub-agent tool of its own.
+        "kirocrew-worker": (*_WORK_ITEM, "kirocrew-core::spawn_run"),
         "kirocrew-mate-worker": _WORK_ITEM,
         "kirocrew-mate-conductor": _QUIET_END,
         "kirocrew-conductor": _DISPATCH_UNDER_A_PARENT,

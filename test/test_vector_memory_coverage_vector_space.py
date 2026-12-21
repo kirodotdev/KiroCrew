@@ -427,35 +427,36 @@ class TestLessonDedupPaths:
         assert result.superseded == ()
         assert sorted(_lesson_texts(store)) == sorted([taught, inferred])
 
-    def test_the_authority_pre_pass_skips_rows_the_lexical_branches_claim(
+    def test_a_consolidation_write_containing_a_user_rule_is_declined_against_it(
         self, tmp_path: Path
     ) -> None:
-        """A consolidation write containing a ``user_explicit`` rule keeps both.
+        """A consolidation write containing a ``user_explicit`` rule is declined.
 
-        The pre-pass covers pure semantic matches only, so the substring
-        branch claims this pair first (per-row branch order). That branch
-        must not turn it into an authority decline, and must not retire the
-        user's own rule either: the submission is stored beside it.
+        The vectors are orthogonal, so no semantic rule claims the pair: the
+        substring branch does. It must neither retire the user's own rule nor
+        store the rewording beside it, and the result names the rule it kept.
         """
         taught = "Zebra crossings need beacons"
         submitted = "Zebra crossings need beacons after dusk"
         store = _store(tmp_path)
-        store.embed_fn = _TableEmbedder({taught: _unit(0), submitted: _unit(0)})
+        store.embed_fn = _TableEmbedder({taught: _unit(0), submitted: _unit(1)})
         assert store.write_lesson(taught)  # user_explicit
         result = store.write_lesson(submitted, source="consolidation")
-        assert result  # stored, not declined
-        assert result.outcome is LessonWriteOutcome.INSERTED
+        assert result.outcome is LessonWriteOutcome.DEDUPED
+        assert result.reason == "higher_authority_overlap"
+        assert result.winner == taught
         assert result.superseded == ()
-        assert sorted(_lesson_texts(store)) == sorted([taught, submitted])
+        assert _lesson_texts(store) == [taught]
 
     @pytest.mark.parametrize("stored_source", ["user_explicit", "import"])
-    def test_a_topic_overlap_write_keeps_an_outranking_row(
+    def test_a_topic_overlap_write_is_declined_against_an_outranking_row(
         self, tmp_path: Path, stored_source: str
     ) -> None:
-        """A consolidation write sharing half its keywords never retires a higher row.
+        """A consolidation write sharing half its keywords with a higher row is declined.
 
         ``user_explicit`` outranks by source; the onboarding import's 1.0 outranks
-        the write's 0.9 by confidence.
+        the write's 0.9 by confidence. The row is neither retired nor joined by
+        the rewording.
         """
         taught = "Quokkas patrol the deck"
         submitted = "Quokkas patrol the western observation deck at dawn"
@@ -467,6 +468,51 @@ class TestLessonDedupPaths:
             value = {"rule": taught, "category": "preference", "negative": None}
             assert store.set_semantic_if_absent(key, value, 1.0, "import") == "imported"
         result = store.write_lesson(submitted, source="consolidation")
+        assert result.outcome is LessonWriteOutcome.DEDUPED
+        assert result.reason == "higher_authority_overlap"
+        assert result.winner == taught
+        assert result.superseded == ()
+        assert _lesson_texts(store) == [taught]
+
+    @pytest.mark.parametrize(
+        "taught, submitted",
+        [
+            ("Zebra crossings need beacons", "Zebra crossings need beacons after dusk"),
+            ("Quokkas patrol the deck", "Quokkas patrol the western observation deck at dawn"),
+        ],
+        ids=["contains", "keyword-overlap"],
+    )
+    def test_a_migrated_lesson_matching_a_user_rule_is_stored_beside_it(
+        self, tmp_path: Path, taught: str, submitted: str
+    ) -> None:
+        """The legacy import keeps the user's exception and never retires the user's rule."""
+        store = _store(tmp_path)
+        store.embed_fn = _TableEmbedder({taught: _unit(0), submitted: _unit(1)})
+        assert store.write_lesson(taught)  # user_explicit
+        result = store.write_lesson(submitted, source="migration")
+        assert result.outcome is LessonWriteOutcome.INSERTED
+        assert result.superseded == ()
+        assert sorted(_lesson_texts(store)) == sorted([taught, submitted])
+
+    @pytest.mark.parametrize(
+        "taught, submitted",
+        [
+            ("Zebra crossings need beacons", "Zebra crossings need beacons after dusk"),
+            ("Quokkas patrol the deck", "Quokkas patrol the western observation deck at dawn"),
+        ],
+        ids=["contains", "keyword-overlap"],
+    )
+    def test_a_standing_write_over_a_user_finding_is_still_stored(
+        self, tmp_path: Path, taught: str, submitted: str
+    ) -> None:
+        """The promotion case: a standing rule over the user's ``on_topic`` finding lands.
+
+        Declining it would keep the guidance off every turn outside the finding's topic.
+        """
+        store = _store(tmp_path)
+        store.embed_fn = _TableEmbedder({taught: _unit(0), submitted: _unit(1)})
+        assert store.write_lesson(taught, applies="on_topic")  # user_explicit
+        result = store.write_lesson(submitted, source="consolidation", applies="always")
         assert result.outcome is LessonWriteOutcome.INSERTED
         assert result.superseded == ()
         assert sorted(_lesson_texts(store)) == sorted([taught, submitted])

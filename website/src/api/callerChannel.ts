@@ -9,6 +9,10 @@
  */
 import { openBroadcastChannel } from '../utils/safeBroadcastChannel'
 
+/** The window event this document fires each time its caller may have changed
+ *  (a sign-in here or in another tab): a read refused for the old caller asks again. */
+export const CALLER_CHANGED_EVENT = 'mc-caller-changed'
+
 /** The channel name every document of one origin shares. */
 const CALLER_CHANNEL_NAME = 'kirocrew-caller-changed'
 

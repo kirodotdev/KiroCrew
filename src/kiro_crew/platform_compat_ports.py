@@ -16,6 +16,7 @@ import os
 import struct
 import subprocess
 import sys
+import time
 from ctypes import wintypes
 from pathlib import Path
 from typing import NamedTuple
@@ -43,19 +44,23 @@ def _normalized_tcp_endpoint(endpoint: tuple[str, int]) -> tuple[str, int]:
     return str(address), endpoint[1]
 
 
+def _proc_net_tcp_endpoint(raw: str) -> tuple[str, int]:
+    """A ``/proc/net/tcp{,6}`` ``address:port`` field as a normalized loopback endpoint.
+
+    ``ValueError`` for a field that does not parse or is not a loopback endpoint.
+    """
+    address, port = raw.split(":")
+    packed = bytes.fromhex(address)
+    # /proc uses native-endian 32-bit address words, including IPv6.
+    packed = b"".join(
+        int.from_bytes(packed[i : i + 4], sys.byteorder).to_bytes(4, "big")
+        for i in range(0, len(packed), 4)
+    )
+    return _normalized_tcp_endpoint((str(ipaddress.ip_address(packed)), int(port, 16)))
+
+
 def _linux_tcp_peer_pid(server: tuple[str, int], client: tuple[str, int]) -> int | None:
     """Map the reverse kernel connection inode to its unique process owner."""
-
-    def endpoint(raw: str) -> tuple[str, int]:
-        address, port = raw.split(":")
-        packed = bytes.fromhex(address)
-        # /proc uses native-endian 32-bit address words, including IPv6.
-        packed = b"".join(
-            int.from_bytes(packed[i : i + 4], sys.byteorder).to_bytes(4, "big")
-            for i in range(0, len(packed), 4)
-        )
-        return _normalized_tcp_endpoint((str(ipaddress.ip_address(packed)), int(port, 16)))
-
     inodes: set[str] = set()
     # One pass can skip a live row (``_PROC_NET_TCP_PASSES``): a pass that finds no
     # matching row reads the table again.
@@ -72,7 +77,10 @@ def _linux_tcp_peer_pid(server: tuple[str, int], client: tuple[str, int]) -> int
                 if len(fields) < 10 or fields[3] != "01":
                     continue
                 try:
-                    if endpoint(fields[1]) == client and endpoint(fields[2]) == server:
+                    if (
+                        _proc_net_tcp_endpoint(fields[1]) == client
+                        and _proc_net_tcp_endpoint(fields[2]) == server
+                    ):
                         if fields[9].isdigit() and int(fields[9]) > 0:
                             inodes.add(fields[9])
                 except ValueError:
@@ -318,6 +326,122 @@ def get_tcp_peer_pid(
     except (OSError, TypeError, ValueError):
         logger.debug("Cannot verify loopback TCP peer PID", exc_info=True)
     return None
+
+
+#: How long :func:`loopback_peer_is_this_users` waits, in all, for the server to accept.
+_PEER_ACCEPT_WAIT_SECS = 2.0
+#: The pause between two of its lookups while the server has not accepted yet.
+_PEER_ACCEPT_POLL_SECS = 0.05
+
+
+def _linux_overflow_uid() -> int | None:
+    """The uid Linux shows for a uid this user namespace does not map, or ``None``."""
+    try:
+        return int(Path("/proc/sys/kernel/overflowuid").read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def loopback_peer_is_this_users(local: tuple[str, int], remote: tuple[str, int]) -> bool | None:
+    """Whether the server end of a connected loopback TCP socket runs as this OS user.
+
+    Pass the socket's ``getsockname()`` then its ``getpeername()``. ``True``: the
+    server end of this connection belongs to this process's user.
+    ``False``: to another user. ``None``: this host cannot tell, which a caller must
+    not read as ``True``.
+
+    The connection's own server end is read, never the port's listener, so a
+    listener that changed hands after the connect cannot be read in its place.
+    Linux takes the uid of the ESTABLISHED ``/proc/net/tcp{,6}`` row whose endpoints
+    are this connection's reversed, never the holder's descriptors, which a server
+    that made itself non-dumpable closes to this process. macOS and Windows find the
+    process holding that end (:func:`get_tcp_peer_pid`) and read its user: macOS
+    through libproc (``darwin_uid_for_pid``, in-process: ``ps`` is setuid and cannot
+    run where a sandbox strips the elevation); Windows its token user.
+
+    On Linux and macOS a connection still in the listener's queue has no socket of
+    its own yet (its Linux row has inode 0; on macOS no process holds it), so the
+    lookup is made again until the server accepts, :data:`_PEER_ACCEPT_WAIT_SECS` in
+    all, then answers ``None``. Windows already names the listening process for it,
+    and that process's user is the answer. In a user namespace that does not map
+    every uid, Linux shows a socket of an unmapped user as the overflow uid, so a
+    match that could be that (this user's uid is the overflow uid, or it cannot be
+    read) is ``None``.
+    """
+    try:
+        client = _normalized_tcp_endpoint(local)
+        server = _normalized_tcp_endpoint(remote)
+    except (IndexError, TypeError, ValueError):
+        return None
+    me: object
+    if IS_WINDOWS:
+        from kiro_crew.platform_owner_compat import current_user_sid
+
+        me = current_user_sid()
+        if me is None:
+            return None
+    elif IS_POSIX:
+        me = os.geteuid()
+    else:
+        return None
+    deadline = time.monotonic() + _PEER_ACCEPT_WAIT_SECS
+    owner: object = None
+    try:
+        while owner is None:
+            if IS_LINUX:
+                uids: set[int] = set()
+                for table in ("tcp", "tcp6"):
+                    try:
+                        text = Path(f"/proc/net/{table}").read_text(encoding="ascii")
+                    except FileNotFoundError:
+                        continue  # IPv6 can be disabled on the host.
+                    for line in text.splitlines()[1:]:
+                        fields = line.split()
+                        if len(fields) < 10 or fields[3] != "01" or not fields[9].isdigit():
+                            continue
+                        if int(fields[9]) == 0:
+                            continue  # Queued, or closed by its holder: not the accepting process.
+                        try:
+                            if (
+                                _proc_net_tcp_endpoint(fields[1]) == server
+                                and _proc_net_tcp_endpoint(fields[2]) == client
+                            ):
+                                uids.add(int(fields[7]))
+                        except ValueError:
+                            continue  # Not a loopback row, so not this connection.
+                if len(uids) > 1:
+                    return None
+                owner = next(iter(uids), None)
+            else:
+                pid = get_tcp_peer_pid(local, remote)
+                if pid is not None:
+                    if IS_WINDOWS:
+                        from kiro_crew.platform_owner_compat import process_owner_sid
+
+                        owner = process_owner_sid(pid)
+                    else:
+                        from kiro_crew.platform_compat_proctable import darwin_uid_for_pid
+
+                        owner = darwin_uid_for_pid(pid)
+                    if owner is None:
+                        return None
+            if owner is None:
+                if time.monotonic() >= deadline:
+                    return None
+                time.sleep(_PEER_ACCEPT_POLL_SECS)
+    except (OSError, ValueError):
+        return None
+    if owner != me:
+        return False
+    if IS_LINUX:
+        from kiro_crew.platform_compat_identity import _maps_every_uid, _read_uid_map
+
+        uid_map = _read_uid_map("self")
+        if not (uid_map and _maps_every_uid(uid_map)):
+            overflow = _linux_overflow_uid()
+            if overflow is None or overflow == owner:
+                return None
+    return True
 
 
 def listening_pid_tool() -> str:

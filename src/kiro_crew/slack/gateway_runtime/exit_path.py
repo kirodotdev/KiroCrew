@@ -791,15 +791,15 @@ async def _shutdown_and_exit(
 
     # Exit status for the os._exit below. 0 for an operator stop (SIGTERM,
     # `systemctl stop`, Ctrl-C) so a restart-on-failure supervisor leaves
-    # the gateway down as asked. Non-zero when the stale-asset watchdog is
-    # what set the event: that shutdown exists ONLY to be restarted, and
-    # a supervisor with `Restart=on-failure` semantics never relaunches an
-    # exit 0, and an older unit file may lack `Restart=always`, leaving
-    # the gateway down. The watchdog has already
-    # returned (True on the vanish path) by the time it sets the event, so
-    # its task result is the signal; see shutdown_exit_code.
+    # the gateway down as asked. Non-zero when one of the self-initiated
+    # shutdowns below set the event: that shutdown exists ONLY to be
+    # restarted, and a supervisor with `Restart=on-failure` semantics never
+    # relaunches an exit 0, and an older unit file may lack `Restart=always`,
+    # leaving the gateway down.
+    # The first term, the stale-asset watchdog's, is 0 in every state: that
+    # watchdog never sets the event (see shutdown_exit_code).
     #
-    # The listener guard is the other self-initiated shutdown: it set the
+    # The listener guard is one self-initiated shutdown: it set the
     # event because the TCP listener died and could not be rebound, so the
     # process was alive but unreachable. That state must never be an
     # exit 0 either -- the supervisor has to relaunch it.
@@ -810,13 +810,13 @@ async def _shutdown_and_exit(
     # and reading only the primary would turn that escalation into an exit 0
     # the supervisor does not relaunch.
     #
-    # The persistence watchdog is a third self-initiated shutdown: it set
+    # The persistence watchdog is a second self-initiated shutdown: it set
     # the event because the data home stopped persisting after a healthy
     # boot (a seccomp filter inherited from a torn-down sandbox turning
     # file opens into ENOSYS). That cannot be cured in-process, so it must
     # exit non-zero too for the supervisor to relaunch a fresh process.
     #
-    # A refused bind address is a fourth: the policy refuses the address
+    # A refused bind address is a third: the policy refuses the address
     # the gateway listens on and the in-app restart could not run, so a relaunch is
     # what binds the address the policy permits.
     exit_code = (
