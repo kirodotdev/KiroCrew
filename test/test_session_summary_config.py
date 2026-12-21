@@ -25,6 +25,8 @@ class TestSessionSummaryDefaults:
 
     def test_documented_defaults(self):
         cfg = SessionSummaryConfig()
+        assert cfg.enabled is False
+        assert cfg.where_you_left_off is False
         assert cfg.min_user_turns == 2
         assert cfg.regenerate_after_turns == 1
         assert cfg.max_intents == 50
@@ -67,6 +69,7 @@ class TestSessionSummaryClamping:
         )
         assert asdict(cfg) == {
             "enabled": False,
+            "where_you_left_off": False,
             "min_user_turns": 4,
             "regenerate_after_turns": 3,
             "max_intents": 12,
@@ -104,6 +107,13 @@ class TestSessionSummaryParsing:
         for junk in ("nope", 7, [], None):
             cfg = self._load(tmp_path, monkeypatch, junk)
             assert cfg.session_summary == SessionSummaryConfig()
+
+    def test_where_you_left_off_needs_a_real_true(self, tmp_path, monkeypatch):
+        for junk in ("true", 1, "false", None):
+            cfg = self._load(tmp_path, monkeypatch, {"where_you_left_off": junk})
+            assert cfg.session_summary.where_you_left_off is False
+        cfg = self._load(tmp_path, monkeypatch, {"where_you_left_off": True})
+        assert cfg.session_summary.where_you_left_off is True
 
     def test_non_numeric_values_fall_back_to_defaults(self, tmp_path, monkeypatch):
         cfg = self._load(

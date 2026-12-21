@@ -562,9 +562,10 @@ model call and no transcript row, and it never sends the POST. `ChatTranscriptVi
 mounts it once per opened chat (`key={slot}`), after the history has loaded, and
 never in an embedded or popped-out chat or a split pane.
 
-While `session_summary.enabled` is off, or the shared `['kirocrewConfig']` read
-has not answered yet, the row sends no read, keeps no leave time and draws
-nothing, so a person without summaries sees no change. The side panel still
+While `session_summary.enabled` or `session_summary.where_you_left_off` is off
+(the second defaults to `false`), or the shared `['kirocrewConfig']` read has not
+answered yet, the row sends no read, keeps no leave time and draws nothing, so a
+person without the row sees no change. The side panel still
 reads the summary then, and a failure of that read draws nothing here either.
 
 An open is a return when this browser has no record of the chat leaving the
@@ -632,6 +633,7 @@ losing the feature.
 | Key | Default | Purpose |
 |---|---|---|
 | `enabled` | `false` | Top-level switch; the subsystem is inert while off |
+| `where_you_left_off` | `false` | Shows the ["Where you left off" row](#the-where-you-left-off-row); needs `enabled` too |
 | `min_user_turns` | `2` | A one-exchange session has no intent structure |
 | `regenerate_after_turns` | `1` | Turns between rebuilds; raise to trade freshness for tokens |
 | `max_intents` | `50` | Safety ceiling, not a display limit; the oldest-touched tail is dropped from the record before the write |

@@ -5184,6 +5184,7 @@
       "enumValues": null,
       "defaultValue": {
         "enabled": false,
+        "where_you_left_off": false,
         "min_user_turns": 2,
         "regenerate_after_turns": 1,
         "max_intents": 50,
@@ -5201,6 +5202,20 @@
       "tags": [],
       "label": "Session Summaries",
       "help": "When true, summarize each session by intent after a turn completes so the chat right panel can show what the session is about, what has happened, and what to do next. Costs tokens on turns that change the session; an unchanged session is served from cache for free. Disabled by default; enable in Settings.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "session_summary.where_you_left_off",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Where You Left Off Row",
+      "help": "When true, a chat you return to ends with one \"Where you left off\" row read from its stored summary, with no extra model call. It shows only while Session Summaries is also on. Disabled by default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

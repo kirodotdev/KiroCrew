@@ -1721,6 +1721,15 @@ class SessionSummaryConfig:
             "by default; enable in Settings.",
         ),
     )
+    where_you_left_off: bool = field(
+        default=False,
+        metadata=_meta(
+            "Where You Left Off Row",
+            'When true, a chat you return to ends with one "Where you left off" row '
+            "read from its stored summary, with no extra model call. It shows only "
+            "while Session Summaries is also on. Disabled by default.",
+        ),
+    )
     min_user_turns: int = field(
         default=2,
         metadata=_meta(

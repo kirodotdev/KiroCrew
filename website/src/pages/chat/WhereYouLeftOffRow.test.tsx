@@ -31,7 +31,7 @@ const RECAP = 'Where you left off: Fix the login redirect. The redirect test pas
 const SAVE_REFUSED = 'Not saved: the browser\'s storage is full. Free some space and try again.'
 const FAILED = 'Could not load where you left off.'
 /** The `/api/config/kirocrew` body with session summaries on, which every case but the off ones runs with. */
-const SUMMARIES_ON = { session_summary: { enabled: true } }
+const SUMMARIES_ON = { session_summary: { enabled: true, where_you_left_off: true } }
 
 function intent(title: string, turn: number, state: SessionIntent['state'] = 'in-progress'): SessionIntent {
   return {
@@ -376,9 +376,11 @@ describe('WhereYouLeftOffRow across a same-chat reload', () => {
   })
 })
 
-describe('WhereYouLeftOffRow while summaries are off', () => {
+describe('WhereYouLeftOffRow while summaries or the row are off', () => {
   it.each([
-    ['off', { session_summary: { enabled: false } }],
+    ['off', { session_summary: { enabled: false, where_you_left_off: true } }],
+    ['on while the row is off', { session_summary: { enabled: true, where_you_left_off: false } }],
+    ['on while the row is not in the config', { session_summary: { enabled: true } }],
     ['not known yet', null],
   ])('reads nothing, keeps no leave time and draws nothing while the flag is %s', (_case, config) => {
     api.sessionSummary.mockResolvedValue(summary())

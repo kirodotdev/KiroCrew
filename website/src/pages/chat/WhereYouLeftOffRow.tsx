@@ -20,11 +20,12 @@ function tailOf(messages: readonly ChatMessage[]): string {
 }
 
 /** The part of the `/api/config/kirocrew` body the row reads. */
-interface SummaryFlagBody { session_summary?: { enabled?: boolean } }
+interface SummaryFlagBody { session_summary?: { enabled?: boolean; where_you_left_off?: boolean } }
 /** The shared config query, which the app shell already holds. */
 const CONFIG_KEY = ['kirocrewConfig']
-/** Off until the config says summaries are on. */
-const summariesOn = (body: SummaryFlagBody | undefined) => body?.session_summary?.enabled === true
+/** Off until the config says summaries and this row are both on. */
+const summariesOn = (body: SummaryFlagBody | undefined) =>
+  body?.session_summary?.enabled === true && body.session_summary.where_you_left_off === true
 
 /**
  * One "Where you left off" row at the tail of a chat the person returns to: the

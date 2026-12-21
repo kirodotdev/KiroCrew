@@ -552,6 +552,7 @@ def _build_session_summary_config(session_summary_data: dict) -> SessionSummaryC
     section = SectionReader(SessionSummaryConfig, session_summary_data)
     return SessionSummaryConfig(
         enabled=bool(section.get("enabled")),
+        where_you_left_off=section.get("where_you_left_off") is True,
         min_user_turns=section.read("min_user_turns", _safe_int),
         regenerate_after_turns=section.read("regenerate_after_turns", _safe_int),
         max_intents=section.read("max_intents", _safe_int),
