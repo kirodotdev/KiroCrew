@@ -1,10 +1,9 @@
 """A dashboard turn's Kiro Workflows steps: the phase once it holds its session
-(``_turn_kas_workflows``), and the check before its claim on a session that has
-workflow tools a start would leave off (``_kas_workflows_outlive_the_switch``)."""
+(``_turn_kas_workflows``), and the step before its claim that sends the switch again
+to a live Kiro Agent session whose record disagrees with it (``_follow_workflows_switch``)."""
 
 from __future__ import annotations
 
-import asyncio
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -186,22 +185,17 @@ async def _turn_kas_workflows(
     return None
 
 
-async def _kas_workflows_outlive_the_switch(state: DashboardState, session_key: str) -> bool:
-    """Whether *session_key*'s live session has Kiro Agent's workflow tools a start would not get.
+async def _follow_workflows_switch(state: DashboardState, session_key: str) -> None:
+    """Send the switch again to *session_key*'s live Kiro Agent session when its record disagrees.
 
-    True when that session is the Kiro Agent session the chat was started or loaded on
-    with them (``has_kas_workflows``) and a session start now leaves them off
-    (``chat_workflows_enabled``). Kiro Agent reads the setting only when a session
-    starts or loads, so such a session keeps ``run_workflow`` until it is reset. The
-    switch is read only for such a session, so a chat on another harness awaits nothing
-    and loads no Kiro Workflows module.
+    The switch flip sends it to every running chat (``chat_switch.follow_switch``); a
+    call that failed there is sent again here, before the turn's claim, so the turn
+    runs with the switch's value, or with the old one when this call fails too
+    (``chat_switch.follow_switch_for_turn``, which logs it). A chat on another harness
+    returns at once and loads no Kiro Workflows module.
     """
-    provider = state.sessions.get_provider(session_key)
-    if not _on_kiro_agent(provider):
-        return False
-    from kiro_crew.kas_workflows.chat import chat_workflows_enabled, has_kas_workflows
+    if not _on_kiro_agent(state.sessions.get_provider(session_key)):
+        return
+    from kiro_crew.kas_workflows.chat_switch import follow_switch_for_turn
 
-    if not has_kas_workflows(session_key, provider):
-        return False
-    # The switch's fallback reads config.json: off the loop.
-    return not await asyncio.to_thread(chat_workflows_enabled)
+    await follow_switch_for_turn(state, session_key)

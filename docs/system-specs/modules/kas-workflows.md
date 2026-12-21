@@ -62,6 +62,7 @@ before that last read, although nothing was sent.
 | `src/kiro_crew/kas_workflows/mirror.py` | `RunMirror`, the pure reducer that folds list rows, `load`/`inspect` answers and notifications into bounded run rows. |
 | `src/kiro_crew/kas_workflows/engine.py` | The gate above. |
 | `src/kiro_crew/kas_workflows/chat.py` | Which sessions get KAS's model-facing surface, the workflow tool allowlist, the rewind guard. |
+| `src/kiro_crew/kas_workflows/chat_switch.py` | The `agent.kas_workflows` switch, sent as `session/set_config_option` to each running chat's Kiro Agent session for its next turn, and sent again before a turn whose session missed it. |
 | `src/kiro_crew/kas_workflows/router.py` | `KasWorkflowRouter`, the one gateway-wide router, its sinks, step admission, held approvals and questions, launches, reconnect and observe turns, `reattach`, the redaction sites. |
 | `src/kiro_crew/kas_workflows/router_base.py` | The router's types, limits and pure helpers (`WorkflowLaunch`, `PendingApproval`, `DashboardHooks`, `session_binding`). |
 | `src/kiro_crew/kas_workflows/router_dashboard_hooks.py` | The `DashboardHooks` a dashboard state gives the router (`dashboard_hooks`, re-exported by `router.py`). |
@@ -159,19 +160,22 @@ stdout demux of every session on that process.
 
 KAS gives a session `run_workflow`, `inspect_workflow`, `update_workflow`, the
 `/workflow-*` commands, the `wf-*` step agents and its orchestrator steering only
-when `session/new` or `session/load` carries
-`_meta.kiro.settings.workflows.enabled: true` (`chat.workflow_settings`). Kiro Crew
-sends it for a dashboard chat only (`chat.wants_workflows`, a `dashboard` session
-key), only on a runtime with a sink, and only while `chat_workflows_enabled()`
-holds. The start records what the session got once KAS accepted it, after the
-agent's tool list check and the sink check (`chat.note_workflow_chat`, which keeps
-the session id's digest), and `chat.has_kas_workflows` reads that record for the
-chat's live Kiro Agent session: a chat whose router could not be built at
-its start is recorded without the tools, so Kiro Crew's authoring routes take its
-request and its turns name no chat while the switch is off. Asking changes no
-record; only a start or load KAS accepted does, so an MCP re-inject that keeps the
-running session keeps the record, and a chat switched off during it is reset by
-its next turn. A warm
+while the session's workflows value is on: `session/new` or `session/load` sets it
+with `_meta.kiro.settings.workflows.enabled` (`chat.workflow_settings`), and
+`session/set_config_option` with `configId: "workflows"` changes it on an open
+top-level session from its next turn (kiro-team/kiro-agent #6255). Kiro Crew states
+it for a dashboard chat only (`chat.workflow_start`, a `dashboard` session key), on
+only on a runtime with a sink and only while `chat_workflows_enabled()` holds. The
+start records what the session got once KAS accepted it, after the agent's tool
+list check, the engine version check and the sink check (`chat.note_accepted_start`:
+`chat.note_workflow_chat` for on, `chat.note_switchable_chat` for off with the tool
+names, each keeping the session id's digest), and `chat.has_kas_workflows` reads
+that record for the chat's live Kiro Agent session: a chat whose router could not
+be built at its start is recorded without the tools, so Kiro Crew's authoring
+routes take its request and its turns name no chat while the switch is off. Asking
+changes no record; only a start, a load or a switch call KAS accepted does, so an
+MCP re-inject that keeps the running session keeps the record, and the switch
+still reaches that session. A warm
 pool session starts under no chat's key, so it gets no tools, and a chat that
 claims one answers no, since the record never names that session.
 A chat's session that starts while the gateway start still installs the turn
@@ -222,34 +226,55 @@ nobody watches.
   and writes would act on this machine, outside the workspace's fence. A step's
   call is still judged by the chat's approval mode, the deny
   rules, the chat agent file's limits, governance and the hooks ("A step's
-  request", below). A load that says `enabled: false` for the session its chat
-  was recorded with the surface on drops that record (`chat.forget_workflow_chat`),
+  request", below). A load that says `enabled: false` with no tool names for the
+  session its chat was recorded on drops that record (`chat.forget_workflow_chat`),
   so Kiro Crew's own workflow routes stop redirecting the chat to a `run_workflow`
   it no longer has.
+- The tool names are sent to every dashboard chat whose agent allows workflows on an
+  engine at Kiro Crew's minimum, whatever the switch (`chat.workflow_start`). KAS
+  places a workflow tool only while the session's value is on, so a chat started
+  with the switch off shows the model none, and the switch can give them to it from
+  its next turn. The minimum is
+  `kas_engine_features.KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION`, 0.66.187, the first
+  kiro-agent release that can carry #6255, checked at a session start, a load and
+  the switch call; an unknown version counts as older. An older engine keeps a
+  loaded session's saved message 0, so its tools and its instructions would
+  disagree: below the minimum a chat starts with workflows off and no tool names,
+  and one warning line per engine process names both versions. The engine Kiro
+  Crew pins (`acp/kas_pin.py`) is older until the pin moves, so until then no chat
+  gets the workflow tools. The Workflows tab and its routes keep their own gate.
 - Every `session/new` and `session/load` of a dashboard chat on Kiro Agent states
-  the value, `enabled: true` or `enabled: false`. KAS saves it on the session record
-  and keeps it on a load that states none, so a load that said nothing would bring a
-  session started with workflows on back with them on, after a gateway restart too.
-  Kiro Crew keeps no record of its own. Other sessions carry no workflow key.
-- KAS reads the setting only when a session starts or loads, so a live session keeps
-  the surface after the switch goes off. The chat's next turn resets it before its
-  claim (row 4 of "On the live session before the claim", below), and the turn runs
-  on a session started without the surface. The reset is made only for a chat whose
-  live session is the one the gateway recorded as started or loaded with the surface
-  (`chat.has_kas_workflows`: in memory, at most 1,024 chats, the oldest start
-  dropped, empty after a gateway restart, when the chat's next load says false
-  instead, above). Like every reset of its kind it waits while a sub-agent of the
-  chat is attached or another surface holds the session (`_consume_pending_reset`),
-  and until then the chat's turns run on the old session. The turn that was running when the switch went off keeps the surface to
-  its end. A run's own end turn is not reset, since it reads the summary KAS posted
-  on that session; the reset lands on the turn after it. The reset also waits while
-  the chat has a run that a live process of this gateway drives and that has not
-  ended: running, waiting on a person, or paused for any reason, such as by a person
-  or at a repeat's limit (`slot_retention.kas_run_unfinished`, which also holds while
-  a background job of the chat runs and while the run rows cannot be read), since it
-  would end the process the run's Stop goes through. Meanwhile the chat's turns run on the old session and the
-  router refuses every step request while the switch is off; the first message
-  after the run ends, its end turn excepted, resets the session.
+  the value, `enabled: true` or `enabled: false`. KAS saves it on the session record,
+  keeps it on a load that states none, and applies a stated value over the saved
+  one, rebuilding message 0 with or without its workflows instructions. So a chat
+  whose process ended, or every chat after a gateway restart, gets the switch at
+  its next load and does not restart for it. Other sessions carry no workflow key.
+- The switch reaches a running chat at its next turn, on the same session and
+  process (`kas_workflows/chat_switch.py`). When `agent.kas_workflows` changes, the
+  config watch's `agent.kas_workflows` applier schedules `follow_switch`, which
+  sends `session/set_config_option` `{configId: "workflows", value: "on" | "off"}`
+  once to each open chat's live session (deduplicated by `effective_session_key`,
+  under that chat's `slot_switch_session_lock`) that is a dashboard chat's Kiro
+  Agent session on a running process and an engine at the minimum, whose agent list
+  was sent the tool names (`chat.takes_workflow_switch`) and whose record differs
+  from the switch; `on` also needs `workflow_sink.routes_runs`. KAS applies a set on
+  an idle session at once and holds a set that arrives during a turn to that turn's
+  end, a stopped turn included: the running turn keeps its tools and message 0 and
+  can still start a run, and the next user, channel or background job turn runs
+  with the new value. Each change costs one cold prompt-cache start; switching back
+  reuses the earlier message 0. On KAS's answer the record follows
+  (`note_workflow_chat` for on, `note_switchable_chat` for off). A call that fails
+  is logged with the chat's key and changes no record; the chat's next turn sends it
+  again before its claim whenever the record and the switch disagree (row 4 of "On
+  the live session before the claim", below), and when that fails too the turn runs
+  with the old value and the log says so. Nothing is shown in the chat. A chat with
+  no running process gets no call, only its next load's stated value (above). No
+  sub-agent's or step's session is sent the option.
+- Runs already going when the switch goes off continue: their notices still reach
+  the chat, the router refuses their steps' requests while it is off, and the
+  person's Stop and reads stay open while Pause, Resume and Retry answer the held-run
+  409 (`handlers/kas_workflows._refusal`). The chat's model loses the tools that
+  inspect, update or message them at its next turn.
 - On every other harness the session request is the one it would be without
   workflows (harness-parity H13, [harness-parity.md](harness-parity.md)).
 
@@ -1031,14 +1056,14 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   `_kas_turn_channel_reader`, read when a run is first seen) before the turn can
   start a run, so a run the model starts finds its chat (the launch route names
   the session itself, with the same three readers). An ordinary turn names it
-  while the switch that admission read is on, or while the chat's session was started
-  with the workflow tools (`kas_workflow_turn._session_has_workflows`,
+  while the switch that admission read is on, or while the chat's session has the
+  workflow tools for this turn (`kas_workflow_turn._session_has_workflows`,
   `chat.has_kas_workflows` read after the claim under the key the turn claimed,
   `turn.session_key`, which a result tab linked to another chat's session shares
   with that session's start, not under the slot key): the session's start reads the
   switch again, so a session that got the tools after the switch went on has its
-  steps' permission requests judged under the chat's approval mode, and one that
-  keeps them after it went off has every step's permission request refused while
+  steps' permission requests judged under the chat's approval mode, and a turn that
+  keeps them after it went off (the switch call had not reached the session) has every step's permission request refused while
   the switch stays off (`router_gate._run_refusal`). A reconnect or observe turn on Kiro Agent always names it. The reconnect marker is answered by `reconnect_from_turn` and the
   observe marker by `observe_from_turn`, with no model prompt; an ordinary turn schedules
   `schedule_reattach` while the switch is on. The switch is read again when the
@@ -1145,9 +1170,9 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   (below) before they change anything, and Kiro Crew's own workflow authoring routes
   refuse a chat whose model holds KAS's `run_workflow` (409 `kas_workflows_in_chat`,
   `chat.AUTHOR_REDIRECT`). The model holds it while the switch is on and the chat's
-  live session is the Kiro Agent session that was last started or loaded with the
-  workflow tools (`chat.has_kas_workflows`, recorded by that start as the session id's
-  digest, `chat.note_workflow_chat`). With the switch off, on another harness or on
+  live session is the Kiro Agent session KAS last accepted workflows on for, at a
+  start, a load or a switch call (`chat.has_kas_workflows`, recorded as the session
+  id's digest, `chat.note_workflow_chat`). With the switch off, on another harness or on
   another session, those routes start Kiro Crew's own workflow, as main does.
 
 ### A launch and the background start
@@ -1191,7 +1216,7 @@ same module instead, which reads rows 1, 3, 4, 10 and 11 and changes nothing.
 | 1 | Reads, for a chat that pins no model, the default it inherits (`_inherited_default_model`) | The same function on an idle chat. While a turn holds the chat, read by `_live_session_stale` for row 3 |
 | 2 | Commits a pending session-control model pick and saves it (`apply_pending_model_pick`, `save_slot_off_loop`), setting the session reset when the model changed | The same function on an idle chat. While a turn holds the chat, a pending pick is an owed teardown (`_owed_teardown_stops_session`) |
 | 3 | Sets the session reset for a session started on another model than the one the chat inherits (the allocation stamp against the inherited model) | The same function on an idle chat. While a turn holds the chat, the same check (`_live_session_off_chat`) read by `_live_session_stale`, which changes nothing; a session it finds is the no-session refusal |
-| 4 | Sets the session reset for a session on another harness or another agent than the chat names (`_live_session_off_slot_backend`, `_live_session_off_slot_agent`), and for the Kiro Agent session the chat was started or loaded on with the workflow tools once the switch is off (`_kas_workflows_outlive_the_switch`), except on a run's end turn and while the chat has a run that has not ended (`slot_retention.kas_run_unfinished`) | As row 3 for the harness and the agent. The workflow tools check runs only in the settle of an idle chat, where the switch is on, since the gate refuses a launch with it off |
+| 4 | Sets the session reset for a session on another harness or another agent than the chat names (`_live_session_off_slot_backend`, `_live_session_off_slot_agent`), and sends the switch again to a live Kiro Agent session whose record disagrees with it, because the call at the flip failed (`_follow_workflows_switch`, `chat_switch.follow_switch_for_turn`; a second failure is logged and the turn runs with the old value) | As row 3 for the harness and the agent. The switch call runs only in the settle of an idle chat, where the switch is on, since the gate refuses a launch with it off |
 | 5 | Lands a model pick deferred from a running turn, live or by setting the session reset (`apply_deferred_model_switch`) | The same function on an idle chat. While a turn holds the chat, the deferred pick lands at that turn's end, so it is an owed teardown and the launch gets the no-session refusal |
 | 6 | Consumes the owed reset (`_consume_pending_reset`) | The same function on an idle chat. While a turn holds the chat it is not consumed, and an owed one is the refusal of `_owed_teardown_stops_launch` |
 | 7 | Runs the Kiro account check (`_retire_sessions_on_identity_change`) | The same function on an idle chat, and the check by itself while a turn holds the chat |

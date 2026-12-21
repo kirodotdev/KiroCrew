@@ -26,6 +26,7 @@ from kiro_crew.testing.ids import UNALLOCATABLE_PID
 @pytest.fixture(autouse=True)
 def _clean_enabled_chats(_floor_monkeypatch):
     _floor_monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
+    _floor_monkeypatch.setattr(chat, "_SWITCHABLE_CHATS", {})
 
 
 @pytest.fixture(autouse=True)
@@ -42,9 +43,13 @@ def _fast_runtime_start(_floor_monkeypatch):
 
 #: A tool list that allows what a run's steps do: the shell, reads and file writes.
 _BROAD = ["execute_bash", "fs_read", "fs_write"]
+#: An engine at Kiro Crew's minimum for workflows (``KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION``).
+AT_FLOOR = "0.66.187-node22.23.4"
 
 
-def _kas_runtime(monkeypatch, *, sink: bool = True, tools: object = None):
+def _kas_runtime(
+    monkeypatch, *, sink: bool = True, tools: object = None, engine_version: str = AT_FLOOR
+):
     rt = AcpRuntime(work_dir="/tmp")
     proc = MagicMock()
     proc.stdout = asyncio.StreamReader()
@@ -58,6 +63,7 @@ def _kas_runtime(monkeypatch, *, sink: bool = True, tools: object = None):
     rt._can_load_session = True
     rt._acp_backend = ACP_BACKEND_KAS
     rt._workflow_sink = MagicMock() if sink else None
+    rt._harness.bundle_engine_version = engine_version
     sent: list[tuple[str, dict]] = []
 
     async def _fake_send(method, params, timeout=None):
@@ -111,18 +117,56 @@ async def test_an_opted_in_chat_resumes_with_workflows_on_beside_its_agents(monk
 
 
 @pytest.mark.asyncio
-async def test_the_setting_off_sends_enabled_false_and_forgets_the_chat(monkeypatch):
+async def test_the_setting_off_sends_enabled_false_and_keeps_the_chat_switchable(monkeypatch):
+    # Given: a chat recorded on sid-1 with workflows on, then the switch off
     chat.note_workflow_chat("chat-abc", "sid-1")
     monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: False)
+
+    # When: the chat's session loads
     rt, sent = _kas_runtime(monkeypatch)
     await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
-    # Gap 5b: the switch-off state is sent EXPLICITLY. Without it KAS falls back
-    # to the persisted value, and a chat that ran with the surface on would keep
-    # its /workflow-* commands and steering across a reload. The agent batch
-    # still names no workflow tools.
+
+    # Then: the off state is stated, since KAS would otherwise keep the value it saved;
+    # the agent list still names the workflow tools, which KAS places only while the
+    # session has workflows on, so the switch can turn them on from a later turn
     assert _workflows_meta(sent[0][1]) == {"enabled": False}
-    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == _BROAD
+    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == [
+        *_BROAD,
+        *chat.WORKFLOW_CHAT_TOOLS,
+    ]
     assert not chat.has_kas_workflows("chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
+    assert chat.takes_workflow_switch("chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
+
+
+@pytest.mark.parametrize("start", ["load", "new"])
+@pytest.mark.asyncio
+async def test_an_engine_older_than_the_workflows_minimum_starts_the_chat_without_them(
+    monkeypatch, caplog, start
+):
+    import logging
+
+    # Given: the switch on, and an engine older than Kiro Crew's minimum
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+    rt, sent = _kas_runtime(monkeypatch, engine_version="0.66.179-node22.23.4")
+
+    # When: two of the chat's sessions start or load on that process
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.kas_workflows.chat"):
+        for n in (1, 2):
+            if start == "load":
+                await rt.load_session(
+                    "", f"sid-{n}", cwd="/work", agent="kirocrew", session_key="chat-abc"
+                )
+            else:
+                await rt.create_session(cwd="/work", agent="kirocrew", session_key="chat-abc")
+
+    # Then: each states workflows off with no workflow tool names, nothing is on
+    # record, and one warning line names both versions
+    frames = [p for m, p in sent if m in (METHOD_SESSION_LOAD, "session/new")]
+    assert [_workflows_meta(p) for p in frames] == [{"enabled": False}] * 2
+    assert all(p["_meta"]["kiro"]["customAgents"][0]["tools"] == _BROAD for p in frames)
+    assert not chat.takes_workflow_switch("chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
+    lines = [r.getMessage() for r in caplog.records if "0.66.187" in r.getMessage()]
+    assert len(lines) == 1 and "0.66.179" in lines[0]
 
 
 @pytest.mark.parametrize(
@@ -420,7 +464,7 @@ async def test_a_workflows_session_loads_with_them_off_after_the_switch_and_a_re
 
     # Then: the load says off, so KAS does not keep the value it saved while on
     assert _workflows_meta(sent[0][1]) == {"enabled": False}
-    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == _BROAD
+    assert not chat.has_kas_workflows("chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
 
 
 def test_the_workflow_setting_merges_into_an_existing_kiro_envelope():

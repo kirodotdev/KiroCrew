@@ -114,7 +114,6 @@ from kiro_crew.acp.types import (
     METHOD_SET_MODE,
     JsonRpcMessage,
 )
-from kiro_crew.acp.workflow_sink import routes_runs
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
@@ -538,8 +537,8 @@ async def load_session(
     parking: dict[str, Any] | None = None
     # The native memory policy the load actually asks KAS for; "" states none.
     sent_kas_memory_mode = ""
-    # Whether this load asks KAS for the workflow surface (KAS only).
-    kas_workflows_on = False
+    # What this load sends KAS for the workflow surface (KAS only).
+    kas_workflow_start = None
     # What this load stated for background jobs; its queue follows it.
     kas_jobs = False
     if self._acp_backend == ACP_BACKEND_KAS:
@@ -633,15 +632,12 @@ async def load_session(
         # Imported only on this Kiro Agent path, so another harness loads no workflow module.
         from kiro_crew.kas_workflows import chat as kas_chat
 
-        kas_wants = await kas_chat.wants_workflows(session_key)
-        # Only for an agent whose own tools allow what a run's steps do, and asked only
-        # for a chat that wants the tools: it may build the router (see create_session).
-        kas_workflows_on = (
-            kas_wants
-            and kas_chat.agent_allows_workflows(kas_agents, active_agent)
-            and routes_runs(self._workflow_sink)
+        # The tool names whenever the switch could turn them on, and the setting
+        # (see create_session).
+        kas_workflow_start = await kas_chat.workflow_start(
+            self, session_key, kas_agents, active_agent
         )
-        if kas_workflows_on:
+        if kas_workflow_start.names:
             attach_kas_custom_agents(
                 load_params,
                 kas_chat.with_workflow_tools(kas_agents, active_agent),
@@ -650,11 +646,11 @@ async def load_session(
         else:
             attach_kas_custom_agents(load_params, kas_agents, memory_mode=kas_memory_mode)
         if kas_chat.is_chat_session_key(session_key):
-            # A chat's load states the setting, on or off: KAS keeps the value it
-            # saved when a load states none, which after a gateway restart could be
-            # an earlier ``true`` the switch has since turned off.
+            # A chat's load states the setting, on or off: KAS applies a stated value
+            # over the one it saved, which after a gateway restart could be an earlier
+            # ``true`` the switch has since turned off, and rebuilds message 0 for it.
             load_params = with_client_meta_settings(
-                load_params, kas_chat.workflow_settings(kas_workflows_on)
+                load_params, kas_chat.workflow_settings(kas_workflow_start.on)
             )
         if self._harness.client_meta_settings:
             # Background jobs, stated on or off on every KAS load: KAS keeps a value
@@ -812,11 +808,8 @@ async def load_session(
             # The record of what Kiro Agent accepted, read only on its path.
             from kiro_crew.kas_workflows import chat as kas_chat
 
-            if kas_workflows_on:
-                kas_chat.note_workflow_chat(session_key, resume_sid)
-            elif kas_chat.started_with_workflows(session_key, resume_sid):
-                # This very session is now without them: its chat's record goes too.
-                kas_chat.forget_workflow_chat(session_key)
+            if kas_workflow_start is not None:
+                kas_chat.note_accepted_start(session_key, resume_sid, kas_workflow_start)
     except AcpFrameTooLarge as exc:
         exc.session_start_failed = True
         raise

@@ -133,6 +133,51 @@ def test_the_record_of_chats_with_workflows_is_bounded(monkeypatch):
     assert all(len(digest) == 64 for digest in chat._ENABLED_CHATS.values()), "ids kept by digest"
 
 
+def test_a_chat_switched_off_keeps_its_session_switchable_but_without_the_tools(monkeypatch):
+    # Given: chat-1 recorded on Kiro Agent session s1 with workflows on
+    monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
+    monkeypatch.setattr(chat, "_SWITCHABLE_CHATS", {})
+    chat.note_workflow_chat("dashboard:chat-1", "s1")
+    assert chat.takes_workflow_switch("chat-1", _live("s1"))
+
+    # When: KAS accepted workflows off for s1
+    chat.note_switchable_chat("chat-1", "s1")
+
+    # Then: s1 has no workflow tools for its next turn, and the switch still reaches it
+    # and no other session; turning it on again gives the tools back
+    assert not chat.has_kas_workflows("chat-1", _live("s1"))
+    assert chat.takes_workflow_switch("dashboard:chat-1", _live("s1"))
+    assert not chat.takes_workflow_switch("chat-1", _live("s2"))
+    assert not chat.takes_workflow_switch("chat-1", _live("s1", backend="kiro"))
+    chat.note_workflow_chat("chat-1", "s1")
+    assert chat.has_kas_workflows("chat-1", _live("s1"))
+
+
+def test_forgetting_a_chat_takes_it_out_of_both_records(monkeypatch):
+    # Given: chat-1 on s1 with workflows on, and chat-2 on s2 switchable
+    monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
+    monkeypatch.setattr(chat, "_SWITCHABLE_CHATS", {})
+    chat.note_workflow_chat("chat-1", "s1")
+    chat.note_switchable_chat("chat-2", "s2")
+
+    # When: both are forgotten
+    chat.forget_workflow_chat("chat-1")
+    chat.forget_workflow_chat("dashboard:chat-2")
+
+    # Then: neither has the tools nor takes the switch
+    assert not chat.has_kas_workflows("chat-1", _live("s1"))
+    assert not chat.takes_workflow_switch("chat-1", _live("s1"))
+    assert not chat.takes_workflow_switch("chat-2", _live("s2"))
+
+
+def test_the_record_of_switchable_chats_is_bounded(monkeypatch):
+    monkeypatch.setattr(chat, "_SWITCHABLE_CHATS", {})
+    monkeypatch.setattr(chat, "_MAX_ENABLED_CHATS", 2)
+    for n in range(3):
+        chat.note_switchable_chat(f"chat-{n}", f"s{n}")
+    assert list(chat._SWITCHABLE_CHATS) == ["chat-1", "chat-2"]
+
+
 @pytest.mark.asyncio
 async def test_a_chat_session_started_during_the_wiring_reads_the_switch_after_it(monkeypatch):
     # Given: the switch on, and a gateway start whose turn starter install has not run yet

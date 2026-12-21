@@ -928,13 +928,6 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _person_turn = _is_person_turn(turn)
     from kiro_crew.kas_workflows.router import KasWorkflowRouter, is_observe_turn
 
-    # A run's end turn, which the settle leaves its session to. Read only for a live
-    # Kiro Agent session, the one kind the settle resets for the switch.
-    _observes_a_run = (
-        not is_slash
-        and _on_kiro_agent(state.sessions.get_provider(session_key))
-        and is_observe_turn(message)
-    )
     # The live session settled before the claim: model picks, owed resets, the Kiro
     # account check, the context cap and the hook projection checks. A Kiro Workflows
     # observe or reconnect turn reads the session a run lives in, so no background
@@ -952,7 +945,6 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             crew_alias=crew_alias,
             agent_model=agent_model,
             is_slash=is_slash,
-            observes_a_run=_observes_a_run,
             # The claim below re-projects a scheduled run's batch for a person.
             person_projection=False,
             require_binding=functools.partial(_require_current_binding, turn),

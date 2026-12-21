@@ -491,6 +491,25 @@ def _register_config_watch(
 
         await apply_voice_reply_change(change)
 
+    def _follow_kas_workflows(change: ConfigChange) -> None:
+        # Each running Kiro Agent chat gets the switch for its next turn. Nothing to
+        # do while no Kiro Agent session has started: the module that records them
+        # is loaded only by such a start, and every later start states the switch.
+        # Off the applier, like the provider switch: a chat's call waits for its
+        # session lock, which a turn's cold start can hold past the 10 s bound.
+        import sys
+
+        chat = sys.modules.get("kiro_crew.kas_workflows.chat")
+        if chat is None:
+            return
+        from kiro_crew.kas_workflows.chat_switch import follow_switch
+        from kiro_crew.kas_workflows.engine import kas_workflows_enabled
+
+        enabled = kas_workflows_enabled(change.new) and chat.dashboard_wired()
+        task = asyncio.create_task(follow_switch(state, enabled), name="kas-workflows-switch")
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+
     def _install_memory_index(change: ConfigChange) -> None:
         # Turning the index on, from any writer, installs usearch in the background.
         from kiro_crew.dashboard import memory_index_install
@@ -513,6 +532,9 @@ def _register_config_watch(
         ),
         live.subscribe("agent.provider", callback=_apply_provider, name="agent.provider"),
         live.subscribe("memory.index", callback=_install_memory_index, name="memory.index.install"),
+        live.subscribe(
+            "agent.kas_workflows", callback=_follow_kas_workflows, name="agent.kas_workflows"
+        ),
         live.subscribe(
             "agent.role_models.background",
             callback=_apply_background_model,

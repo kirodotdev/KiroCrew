@@ -92,7 +92,9 @@ KAS_WORKFLOWS_HELP = (
     "A chat whose session runs in a remote workspace gets no workflow tools, because "
     "the workspace's tools replace its agent's shell and file writes. The dashboard "
     "can start, follow and answer runs, and the gateway reconnects a chat's interrupted "
-    "runs when it starts. No effect unless the backend is Kiro Agent."
+    "runs when it starts. Turning it off or on applies from each chat's next turn "
+    "without a restart. Needs Kiro Agent 0.66.187 or later. No effect unless the "
+    "backend is Kiro Agent."
 )
 
 

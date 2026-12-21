@@ -674,8 +674,8 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   (`boot.workflows_on`, read per message from the live config; Kiro bot
   messaging's delivery in `bot_messaging_boot` passes it too), and
   `deliver_to_session` holds an untrusted one. The same hold applies in a chat
-  whose session was started with the workflow tools and keeps them after the
-  switch is turned off (`deliver._session_has_workflows`, asked by the key the
+  whose session still has the workflow tools after the switch is turned off,
+  until Kiro Agent accepted the switch for it (`deliver._session_has_workflows`, asked by the key the
   chat's turns claim, with the live session under that key:
   `chat.has_kas_workflows`). A listed sender's turn follows the grant itself and
   is not held (#55103), and a workflow run it starts follows that turn's grants:

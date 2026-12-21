@@ -41,6 +41,9 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.kas_workflows import chat as kas_chat
 
+#: An engine at Kiro Crew's minimum for workflows (``KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION``).
+_AT_FLOOR = "0.66.187-node22.23.4"
+
 
 async def _session_new(backend: str, monkeypatch: pytest.MonkeyPatch) -> dict:
     return (await _frames(backend, monkeypatch))[0]
@@ -53,6 +56,8 @@ async def _frames(backend: str, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, 
     from kiro_crew.acp.harness import SessionExtras
 
     rt = _runtime(backend)
+    # An engine at Kiro Crew's minimum for workflows.
+    rt._harness.bundle_engine_version = _AT_FLOOR
     sent: list[dict] = []
 
     async def _fake_send(method, params, timeout=None):
@@ -249,6 +254,7 @@ async def _new_and_load(
     if router_fails and failed_before_start:
         _fail_elsewhere()
     rt = _runtime(ACP_BACKEND_KAS)
+    rt._harness.bundle_engine_version = _AT_FLOOR
     sent: list[dict] = []
 
     async def _fake_send(method, params, timeout=None):
@@ -332,8 +338,10 @@ async def test_a_switched_on_chat_with_no_dashboard_wiring_is_sent_workflows_off
 
     for params in await _new_and_load(monkeypatch, starter=False):
         assert _workflow_key(params) == {"enabled": False}
-        assert "run_workflow" not in _tools(params)
-    # A session start that offers no workflow tools builds no router.
+        # The names, which Kiro Agent places only while workflows are on, so the
+        # switch can turn them on from a later turn.
+        assert "run_workflow" in _tools(params)
+    # A session start that states workflows off builds no router.
     assert router_mod.built_router() is None
 
 
@@ -411,10 +419,11 @@ async def test_a_router_that_cannot_be_built_leaves_the_chats_session_without_wo
         router_fails=router_fails,
         failed_before_start=failed_before_start,
     )
-    # Then: each is sent workflows off and no workflow tools, as with no sink at all
+    # Then: each is sent workflows off, as with no sink at all, with the tool names
+    # Kiro Agent places only while workflows are on
     for params in frames:
         assert _workflow_key(params) == {"enabled": False}
-        assert "run_workflow" not in _tools(params)
+        assert "run_workflow" in _tools(params)
 
 
 @pytest.mark.asyncio

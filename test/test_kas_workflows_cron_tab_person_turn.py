@@ -15,8 +15,8 @@ import dataclasses
 
 import pytest
 from chat_runner_coverage_helpers import _quiet_sel, _settle, _slot
-from test_kas_workflows_switch_off_restart import _fast_runtime_start  # noqa: F401 -- autouse
-from test_kas_workflows_switch_off_restart import _KiroAgent, _state
+from test_kas_workflows_next_turn_switch import _fast_runtime_start  # noqa: F401 -- autouse
+from test_kas_workflows_next_turn_switch import _KiroAgent, _state
 from test_project_hooks_consent import layout  # noqa: F401 -- a folder agent with hooks
 from test_project_hooks_consent_cron import _project
 
@@ -108,6 +108,6 @@ async def test_a_persons_turn_in_a_cron_tab_resets_the_scheduled_runs_session_un
     # Then: the turn's claim reset the session and claimed again, the turn ran on the
     # person's batch, and the chat dropped what it kept about the session that ended
     assert order == [f"claim {CRON_KEY}", f"reset {CRON_KEY}", f"claim {CRON_KEY}"]
-    assert [sid for sid, _prompt in agent.prompts] == ["acp-2"]
+    assert agent.turn_sessions() == ["acp-2"]
     assert [b.kas_folder_hooks_projected for b in batches] == [False, True]
     assert slot._engine_promoted_model == ""
