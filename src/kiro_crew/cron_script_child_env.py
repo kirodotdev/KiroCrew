@@ -99,6 +99,38 @@ def _clean_cron_env() -> dict[str, str]:
     return env
 
 
+def _hand_unsandboxed_child_kiro_api_key(env: dict[str, str]) -> None:
+    """Add the data home's ``KIRO_API_KEY`` to an unsandboxed cron child's *env*.
+
+    A container's entrypoint moves the key from the gateway's environment into
+    ``.env``, so :func:`_clean_cron_env` has none to copy. A child no OS sandbox
+    wraps can read ``.env`` itself, so this adds no reach; a sandboxed child gets
+    nothing from ``.env``, which its sandbox masks. A value already in *env* wins.
+    A stored value holding a NUL is left out: ``Popen`` refuses an environment
+    that carries one, which would stop every cron child, not only one using the key.
+    """
+    # Imported here so the facade serves no new name.
+    from kiro_crew.config.loader import CRED_KIRO_API_KEY, inject_kiro_cli_api_key
+
+    inject_kiro_cli_api_key(env)
+    if "\x00" in env.get(CRED_KIRO_API_KEY, ""):
+        del env[CRED_KIRO_API_KEY]
+        logger.warning("KIRO_API_KEY in .env holds a NUL character; cron children start without it")
+
+
+def _with_kiro_api_key(values: dict[str, str], env: dict[str, str]) -> dict[str, str]:
+    """*values* plus the ``KIRO_API_KEY`` a cron child's *env* carries, to mask in its output.
+
+    The exact-value scrub granted secrets use (``_scrub_grant_values``) takes the
+    key too, whether it came from the gateway's environment or ``.env``: no
+    pattern redactor recognises a Kiro API key. It is added under a name no
+    environment variable can have, so a grant named ``KIRO_API_KEY`` keeps its
+    own value in the scrub.
+    """
+    key = env.get("KIRO_API_KEY", "")
+    return {**values, "KIRO_API_KEY (cron child environment)": key} if key else dict(values)
+
+
 def _allocate_cron_scratch(job_id: str | None) -> Path | None:
     """A fresh per-run temp dir for one script/command cron child, or None.
 

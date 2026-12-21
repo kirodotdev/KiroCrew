@@ -98,6 +98,9 @@ gateway starts — so they never sit in the long-lived gateway process's
 `/proc/<pid>/environ`. Environment values win over previously stored ones
 (same precedence the gateway itself applies), so changing a value in your
 compose `.env` and restarting updates the stored copy.
+When agent commands run without the inner sandbox (see Sandbox below), a script
+or command cron job gets `KIRO_API_KEY` back from that file in its own process,
+so a program it runs that reads the variable finds it.
 
 Four channels are unavailable in the stock image. **Microsoft Teams** needs
 `PyJWT[crypto]==2.15.0` (the `teams` extra), **Feishu** needs

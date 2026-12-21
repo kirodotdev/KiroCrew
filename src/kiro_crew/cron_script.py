@@ -45,10 +45,12 @@ from kiro_crew.cron_script_child_env import (
     _clean_cron_env,
     _default_temp_dir,
     _discard_unused_cron_scratch,
+    _hand_unsandboxed_child_kiro_api_key,
     _publish_script_session_token,
     _record_cron_scratch_owner,
     _resolve_dial_port,
     _secret_file_dir,
+    _with_kiro_api_key,
 )
 from kiro_crew.cron_script_grants import (
     GRANT_REAPPROVAL_ERRORS,
@@ -579,7 +581,13 @@ def run_script_sandboxed(
         # Build clean env: secrets (Slack tokens, owner id, internal secret)
         # are never inherited; the internal secret is passed via the 0600 file.
         clean_env = _clean_cron_env()
+        if sandboxed_argv == argv:
+            _hand_unsandboxed_child_kiro_api_key(clean_env)
         _overlay_job_env(clean_env, job_env, granted=stdin_payload is not None, job_id=job_id)
+        # The values masked in what the child prints: the granted secrets, and the
+        # Kiro API key the child's environment carries, which no pattern redactor
+        # recognises.
+        scrub_values = _with_kiro_api_key(resolved_secret_env, clean_env)
         if cron_scratch is not None:
             # The whole temp triple, not only the keys the gateway carried, so
             # a child under a unit with no TMPDIR stops defaulting to /tmp.
@@ -718,7 +726,7 @@ def run_script_sandboxed(
                         _script_text(streams[0]),
                         _script_text(streams[1]),
                         envelope_tag,
-                        resolved_secret_env,
+                        scrub_values,
                     )
                     timed_out_output = {"output": printed} if printed else {}
                 raise
@@ -727,7 +735,7 @@ def run_script_sandboxed(
         if cancelled:
             return {"status": "cancelled", "error": "Cancelled by user"}
         # Kept on every outcome below, so the run's history shows what it printed.
-        printed = _script_output(stdout or "", stderr or "", envelope_tag, resolved_secret_env)
+        printed = _script_output(stdout or "", stderr or "", envelope_tag, scrub_values)
         output = {"output": printed} if printed else {}
 
         # Any non-zero exit is a failure, even with stdout: the launcher's own
@@ -754,7 +762,7 @@ def run_script_sandboxed(
             # recognise it. Pattern ``redact`` is the memory amplifier, so ITS
             # input is a TAIL window reaching ``_REDACT_STRADDLE_MARGIN`` back
             # past the kept region (see ``_REDACT_STRADDLE_MARGIN``).
-            scrubbed = _scrub_grant_values(stderr.rstrip(), resolved_secret_env)
+            scrubbed = _scrub_grant_values(stderr.rstrip(), scrub_values)
             tail = redact(_safe_tail_redaction_window(scrubbed, _MAX_SCRIPT_STDERR_TAIL))
             failure = {
                 "status": "error",
@@ -778,10 +786,10 @@ def run_script_sandboxed(
             # so it can neither carry a secret nor be rendered — while a vault
             # value that happens to equal one of those tokens would otherwise
             # rewrite a successful run into an unrecognised (failed) status.
-            if resolved_secret_env and isinstance(parsed, dict):
+            if scrub_values and isinstance(parsed, dict):
                 for k, v in parsed.items():
                     if k != "status" and isinstance(v, str):
-                        parsed[k] = _scrub_grant_values(v, resolved_secret_env)
+                        parsed[k] = _scrub_grant_values(v, scrub_values)
             if isinstance(parsed, dict):
                 # A started script cannot ask for the rerun.
                 parsed.pop(_CONFIG_SAVE_REFUSED, None)
@@ -795,7 +803,7 @@ def run_script_sandboxed(
             # capture (shapeless values, cheap exact replacement), pattern
             # ``redact`` reads a HEAD window overshooting the kept region by
             # ``_REDACT_STRADDLE_MARGIN``.
-            scrubbed_out = _scrub_grant_values(stdout, resolved_secret_env)
+            scrubbed_out = _scrub_grant_values(stdout, scrub_values)
             return {
                 "status": "error",
                 "error": (
@@ -1252,9 +1260,13 @@ def run_command_sandboxed(
             mode="cc",
             extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
         )
+        unsandboxed = sandboxed_argv == argv
         sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
         clean_env = _clean_cron_env()
+        if unsandboxed:
+            _hand_unsandboxed_child_kiro_api_key(clean_env)
         _overlay_job_env(clean_env, job_env, granted=False, job_id=job_id)
+        scrub_values = _with_kiro_api_key({}, clean_env)
         if cron_scratch is not None:
             # The whole temp triple, not only the keys the gateway carried, so
             # a child under a unit with no TMPDIR stops defaulting to /tmp.
@@ -1343,6 +1355,9 @@ def run_command_sandboxed(
                 "output": "Cancelled by user",
                 "exit_code": proc.returncode,
             }
+        # Before every cut below: a Kiro API key has no shape ``redact`` knows.
+        output = _scrub_grant_values(output, scrub_values)
+        stderr_out = _scrub_grant_values(stderr_out, scrub_values)
         if len(output) > _MAX_COMMAND_OUTPUT:
             output = output[:_MAX_COMMAND_OUTPUT] + "\n\n[truncated — output exceeded 64KB]"
         if proc.returncode != 0:
