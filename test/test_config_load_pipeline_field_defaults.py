@@ -55,6 +55,9 @@ _READ_STAGE_DEPARTURES = {
     # Fail closed the same way: a malformed value turns the override card off.
     ("agent", "deny_override"): False,
     ("skills", "project_skills_enabled"): False,
+    # Fail closed: a feature-preview map that is not an object reads every
+    # default-on preview as off, never as the on default.
+    ("dashboard", "feature_previews"): {"installed_app_crew_api": False},
     # Fail closed: a present non-bool must not ride the on default back into
     # local recording.
     ("telemetry", "enabled"): False,

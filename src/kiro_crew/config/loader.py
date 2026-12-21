@@ -1020,6 +1020,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         ConfigDocument,
         _drop_unsafe_agent_rows,
         _observe_ttl_hours,
+        _overlay_keeping_previews_off,
         _parse_app_settings,
         _parse_app_updates,
         _parse_template_settings,

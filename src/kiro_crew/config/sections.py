@@ -303,6 +303,7 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
     _MANAGED_SERVICE_ENV,
     DEFAULT_APPROVAL_MODES,
     EXTERNAL_TERMINAL_APPS,
+    FEATURE_PREVIEW_DEFAULT_ON,
     FEATURE_PREVIEW_FLAGS,
     FEATURE_PREVIEW_REQUIRES,
     LEGACY_FEATURE_PREVIEW_ALIASES,
@@ -321,7 +322,9 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
     DashboardConfig,
     JiraAuthEntry,
     LinkPatternRule,
+    dashboard_replacing_non_object,
     normalize_verbosity,
+    previews_replacing_non_object,
 )
 from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
     _BITBUCKET_CLOUD_HOSTS,

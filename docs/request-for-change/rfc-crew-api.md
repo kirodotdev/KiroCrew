@@ -1214,6 +1214,10 @@ inbound events follow as their own operations.
 
 #### 10.4 Moving App Kit onto the contract
 
+Proposed amendment (2026-12-18): the `installed_app_crew_api` Feature Preview, which carries
+10.2 and items 2 and 3 of 10.3, is on by default (its owner approved this on 2026-12-18), and
+the owner can still turn it off. The steps below ship behind a Feature Preview of their own.
+
 Every step of this section ships behind one Feature Preview that is off by default. While it is
 off, an installed App works exactly as before: the gateway creates no grant for it, and its
 `ctx` services and the `/api/*` routes it calls run their existing code. The Feature Preview is

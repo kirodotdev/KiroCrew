@@ -350,7 +350,13 @@ async def _write_default(mode: str, still: Callable[[], bool] | None = None) -> 
             return None
         section = data.get("dashboard")
         if not isinstance(section, dict):
-            section = data["dashboard"] = {}
+            from kiro_crew.config.sections_dashboard import dashboard_replacing_non_object
+
+            fresh: dict = {}
+            if "dashboard" in data:
+                # A non-object ``dashboard`` reads as every default-on preview off.
+                fresh = dashboard_replacing_non_object(fresh)
+            section = data["dashboard"] = fresh
         section["default_approval_mode"] = mode
         return data
 
