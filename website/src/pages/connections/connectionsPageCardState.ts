@@ -342,6 +342,14 @@ export function connectionStateFor(
     return locallyWaiting || awaitingConsent ? 'waiting-for-approval' : 'not-connected'
   }
   if (oauth?.failed) return 'needs-attention'
+  // A grant Crew holds that the provider refused on a call (`authGrantRefused`,
+  // the gateway's dead-grant record, keyed by the refused revision) is stored but
+  // signs nothing in: the card offers Reconnect instead of Connected, also over a
+  // completed chat banner from an earlier sign-in. A live reconnect still waits.
+  const liveConsent = locallyWaiting || awaitingConsent || (!!oauth?.oauthUrl && !oauth.completed)
+  if (server.authCrewHeld && server.authGrantRefused && !liveConsent) {
+    return 'needs-attention'
+  }
   // A completed OAuth flow in THIS session outranks a possibly-lagging status
   // poll: the grant was just written, the feed may not have re-read yet.
   if (oauth?.completed) return 'connected'
@@ -358,10 +366,6 @@ export function connectionStateFor(
   // fact yet backed. `oauth?.oauthUrl` is kept alongside the mint signal for
   // the chat-message delivery path, which never sets `awaitingConsent`.
   if (locallyWaiting || awaitingConsent || oauth?.oauthUrl) return 'waiting-for-approval'
-  // A grant Crew holds that the provider refused on a call (`authGrantRefused`,
-  // the gateway's dead-grant record) is stored but signs nothing in: the card
-  // offers Reconnect instead of reading the stored pair as connected.
-  if (server.authCrewHeld && server.authGrantRefused) return 'needs-attention'
   if (server.status === 'ok') {
     // The reachability probe is cached, so `ok` outlives a revoked grant. A
     // CONFIRMED absent grant (grantPresent === false, never the indeterminate

@@ -66,6 +66,9 @@ describe('Connections card states', () => {
       .toBe('needs-attention')
     // A mint in flight still shows its wait; a grant no one refused stays connected.
     expect(connectionStateFor(refused, undefined, false, true, true)).toBe('waiting-for-approval')
+    // A completed chat banner from an earlier sign-in does not hide the refusal.
+    expect(connectionStateFor(refused, { completed: true, failed: false, oauthUrl: 'https://auth.example/old', error: '', timestamp: 1 }, false, true))
+      .toBe('needs-attention')
     expect(connectionStateFor({ ...server('ok'), authCrewHeld: true }, undefined, false, true)).toBe('connected')
   })
 
