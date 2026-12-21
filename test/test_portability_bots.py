@@ -164,7 +164,10 @@ class Units:
         self.calls.append("read_effective_document")
         return self.destination
 
-    def install_bot_stores(self, snap, mc, bots, *, allow_unpinned, owned_slugs, notices=None):
+    def install_bot_stores(
+        self, snap, mc, bots, *, allow_unpinned, owned_slugs, notices=None, not_carried=False
+    ):
+        self.not_carried = not_carried
         self._enter("install_bot_stores", bots=bots, owned_slugs=owned_slugs, notices=notices)
         for name, listed in self.notices.get("install_bot_stores", {}).items():
             notices.setdefault(name, []).extend(listed)
@@ -314,6 +317,25 @@ class TestOrder:
         }
         assert summary["bots"][0]["notices"] == ["starting_abilities_only", "goals_not_carried"]
         assert "refused_merges" not in summary
+
+    @pytest.mark.parametrize(
+        ("extra", "not_carried"),
+        [
+            ({}, False),
+            ({"bot_member_stores_not_carried": "linked_tree_root"}, True),
+            # Any value says the export left the stores out: only its absence is "none".
+            ({"bot_member_stores_not_carried": None}, True),
+        ],
+    )
+    def test_the_stores_step_is_told_when_the_export_carried_no_member_stores(
+        self, tmp_path, dest, monkeypatch, fake_replace, extra, not_carried
+    ):
+        units = Units(monkeypatch, [_bot("Atlas")])
+        _replace(
+            tmp_path,
+            {"MANIFEST.json": _manifest(**extra), "config.json": _config("Atlas")},
+        )
+        assert units.not_carried is not_carried
 
     def test_the_stores_and_crewmate_steps_notices_merge_into_the_row(
         self, tmp_path, dest, monkeypatch, fake_replace

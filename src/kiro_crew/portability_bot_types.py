@@ -85,6 +85,7 @@ REASONS: tuple[str, ...] = (
     "digest_mismatch",
     "held_by_other_bot",
     "another_package_of_this_bot",
+    "not_carried",
 )
 
 #: Information about a Bot that does not make it not whole. ``older_pages_not_restored``:
@@ -129,6 +130,15 @@ BOT_ARTIFACTS_DIR = "bot-artifacts"
 #: so an earlier release's Replace would clear this install's whole ``members/`` and
 #: refill it with only the carried subset.
 BOT_MEMBERS_DIR = "bot-members"
+
+#: The manifest key of an export that carried NO Bot's member stores, with the reason.
+#: The data home's ``members`` may be a link or a junction (``member_folder`` follows
+#: one on purpose); an export never follows it, since the archive would ship whatever
+#: the link names, so it finds no record, briefing or pinned package below it. An
+#: archive with the key says so. The import then reports a Bot's dashboard and
+#: briefing as ``not_carried`` unless this install has them, instead of reading an
+#: archive that holds none as a Bot that had none.
+MEMBER_STORES_NOT_CARRIED = "bot_member_stores_not_carried"
 
 #: Largest dashboard ``instance.json`` read to learn which package it pins: the
 #: export reading the source's and the import reading the staged one share it, so

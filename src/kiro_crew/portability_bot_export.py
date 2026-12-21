@@ -48,6 +48,7 @@ from kiro_crew.portability_bot_types import (
     CARRIED_MEMBER_SINGLE_FILES,
     MAX_CREWMATE_FILE_BYTES,
     MAX_RECORD_BYTES,
+    MEMBER_STORES_NOT_CARRIED,
     BoundedReadError,
     carried_member_file,
     carried_pin,
@@ -71,6 +72,7 @@ __all__ = [
     "crewmate_files_customised",
     "export_bots",
     "iter_bot_store_files",
+    "linked_members_fields",
     "load_roster",
     "member_records_not_carried",
     "read_config_document",
@@ -610,13 +612,33 @@ def user_agent_fields(doc: Mapping[str, Any] | None) -> dict[str, Any]:
     return fields
 
 
+def linked_members_fields(mc_real: str) -> dict[str, Any]:
+    """The manifest key of an export that carries no Bot's member stores, with the reason.
+
+    ``members`` may be a link or a junction: ``member_folder._open_folder`` follows one
+    on purpose (``snapshot_components._LINKABLE_TREE_ROOTS``). An export never does,
+    since the archive would ship whatever the link names: every open pins its
+    ancestors (:func:`iter_bot_store_files`), so no record, briefing or pinned package
+    below such a root is found and none is carried. ``bot_member_stores_not_carried``
+    (:data:`MEMBER_STORES_NOT_CARRIED`) says so, with the reason word the snapshot
+    records for the same root (``snapshot_archive.SKIP_LINKED_TREE_ROOT``); without it
+    the import would read an archive that holds no store of a Bot as a Bot that had
+    none. ``{}`` when ``members`` is a real directory or is not there.
+    """
+    from kiro_crew.snapshot_archive import SKIP_LINKED_TREE_ROOT
+
+    if not platform_compat.is_link_or_junction(os.path.join(mc_real, MEMBERS_DIR_NAME)):
+        return {}
+    return {MEMBER_STORES_NOT_CARRIED: SKIP_LINKED_TREE_ROOT}
+
+
 @dataclass(frozen=True)
 class ExportBots:
     """One export's Bots, read once: the roster and the manifest keys it adds.
 
     ``roster`` is what :func:`iter_bot_store_files` walks; ``fields`` is
     :func:`bot_manifest_fields` of that same roster with :func:`user_agent_fields` of
-    the document it came from.
+    the document it came from, and :func:`linked_members_fields` when it has a Bot.
     """
 
     roster: tuple[tuple[str, str], ...] = ()
@@ -632,4 +654,6 @@ def export_bots(mc_real: str) -> ExportBots:
     doc = read_effective_document(mc_real)
     bots = roster(doc) if doc is not None else []
     fields = {**bot_manifest_fields(bots), **user_agent_fields(doc)}
+    if bots:
+        fields.update(linked_members_fields(mc_real))
     return ExportBots(roster=tuple(bots), fields=fields)

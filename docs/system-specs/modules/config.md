@@ -2081,7 +2081,14 @@ be read; at most 500, the rest in `crewmate_files_customised_more`) and
 user-level agent file declares, `mate_config.user_agent_named`; a name for which
 `is_reserved_bot_name` holds or `safe_path_component` does not is left out; at most
 500, the rest in `bots_on_user_agents_more`; left out when that folder cannot be
-scanned).
+scanned). An install with a Bot whose `members` is a link or a junction
+(`platform_compat.is_link_or_junction`; `member_folder` follows one on purpose) also
+writes `bot_member_stores_not_carried: "linked_tree_root"`
+(`portability_bot_export.linked_members_fields`, the snapshot's own
+`SKIP_LINKED_TREE_ROOT` word): the export never follows that root, since the archive
+would ship whatever the link names, so no Bot's record, briefing or pinned package is
+found below it and none rides, and without the key the import would read such an
+archive as one whose Bots had no dashboard.
 
 The import's Bot work lives in `portability_bots.py`, which `apply_import_zip` calls
 at fixed points. A memory-only import makes none of these calls, so its archive and
@@ -2256,7 +2263,15 @@ summary are byte-identical to one built without the Bot work.
 - After the chats merge, `restore_bots` runs each part once for all Bots inside one
   guard, with no per-Bot retry: when that call raises, every part that unit owns
   (for `install_bot_stores`, the dashboard and the briefing) is reported not whole
-  with `write_failed` for every Bot. The parts are the Bot stores (`portability_bot_stores.install_bot_stores`, see
+  with `write_failed` for every Bot. A dashboard or briefing the archive does not hold
+  for a Bot is `none`, which leaves the Bot whole: it had none to carry. When the
+  manifest has `bot_member_stores_not_carried` (the exporting install kept `members`
+  behind a link or a junction, so its export carried no Bot's member stores), what the
+  Bot had is not known: such a store is then reported as one already here when this
+  install has it (`kept` when it is the Bot's own, `held_by_other_bot` otherwise) and
+  `not_restored` with `not_carried` when it does not
+  (`portability_bot_stores._absent`), so the Bot is not whole and `bots` is in
+  `refused_merges`. The parts are the Bot stores (`portability_bot_stores.install_bot_stores`, see
   [artifacts](artifacts.md) and [dashboard instances](dashboard-instances.md)), the
   minimal crewmate files (`portability_bot_crewmates.restore_crewmate_files`, with
   the notices from `crewmate_file_notices`; see [crew-mode](crew-mode.md)), the bindings

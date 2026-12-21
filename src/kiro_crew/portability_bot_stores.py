@@ -91,7 +91,7 @@ import re
 import secrets
 import shutil
 import stat
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -1626,13 +1626,35 @@ def _carried(snap: Path, slug: str) -> tuple[bool, list[str]]:
     return has_dash, [n for n in BRIEFING_FILES if _entry_kind(src_member, n) == "file"]
 
 
-def _failed_rows(bot: ImportedBot, has_dash: bool, briefs: Sequence[str]) -> list[PartOutcome]:
+def _absent(
+    mc: Path, bot: ImportedBot, part: str, *, owned: bool, not_carried: bool
+) -> PartOutcome:
+    """The row of a store the archive does not hold for *bot*.
+
+    ``none``: the Bot had no such store to carry. Unless the archive says its export
+    carried no Bot's member stores (*not_carried*, the manifest's
+    ``portability_bot_types.MEMBER_STORES_NOT_CARRIED``): what the Bot had is then not
+    known, so the store is whole only when this install has it, reported as any store
+    already here (:func:`_present`: ``kept`` when it is this Bot's own), and is
+    ``not_restored`` / ``not_carried`` otherwise.
+    """
+    if not not_carried:
+        return PartOutcome(bot.name, part, "none")
+    member = mc / MEMBERS_DIR_NAME / bot.slug
+    names = ("dashboard",) if part == "dashboard" else BRIEFING_FILES
+    if safe_path_component(bot.slug) and any(os.path.lexists(member / n) for n in names):
+        return _present(bot, part, owned)
+    return PartOutcome(bot.name, part, "not_restored", "not_carried")
+
+
+def _failed_rows(
+    bot: ImportedBot,
+    has_dash: bool,
+    briefs: Sequence[str],
+    absent: Callable[[str], PartOutcome],
+) -> list[PartOutcome]:
     return [
-        (
-            PartOutcome(bot.name, part, "not_restored", "write_failed")
-            if carried
-            else PartOutcome(bot.name, part, "none")
-        )
+        PartOutcome(bot.name, part, "not_restored", "write_failed") if carried else absent(part)
         for part, carried in (("dashboard", has_dash), ("briefing", bool(briefs)))
     ]
 
@@ -1645,25 +1667,29 @@ def _install_one(
     *,
     refused: bool,
     owned: bool,
+    not_carried: bool = False,
     notices: dict[str, list[str]] | None = None,
 ) -> list[PartOutcome]:
+    def absent(part: str) -> PartOutcome:
+        return _absent(mc, bot, part, owned=owned, not_carried=not_carried)
+
     has_dash, briefs = _carried(snap, bot.slug)
     if refused or not (has_dash or briefs):
-        return _failed_rows(bot, has_dash, briefs)
+        return _failed_rows(bot, has_dash, briefs, absent)
     try:
         stage = _new_stage(snap.parent)
     except _FAILURES:
         logger.warning("import: no stage for %r's stores", bot.slug, exc_info=True)
-        return _failed_rows(bot, has_dash, briefs)
+        return _failed_rows(bot, has_dash, briefs, absent)
     dashboard = (
         _install_dashboard(snap, mc, bot, stage, index, owned=owned, notices=notices)
         if has_dash
-        else PartOutcome(bot.name, "dashboard", "none")
+        else absent("dashboard")
     )
     briefing = (
         _install_briefing(snap, mc, bot, stage, briefs, owned=owned)
         if briefs
-        else PartOutcome(bot.name, "briefing", "none")
+        else absent("briefing")
     )
     return [dashboard, briefing]
 
@@ -1676,6 +1702,7 @@ def install_bot_stores(
     allow_unpinned: bool,
     owned_slugs: frozenset[str] | None = None,
     notices: dict[str, list[str]] | None = None,
+    not_carried: bool = False,
 ) -> list[PartOutcome]:
     """Install every imported Bot's dashboard and briefing stores; one row per part.
 
@@ -1688,6 +1715,12 @@ def install_bot_stores(
     decides whether the page is rebuilt from an
     ``artifacts/<P>`` the destination already has. Each store is all or nothing.
     Never raises for one Bot: a failure is that Bot's row.
+
+    A store the archive does not hold for a Bot is ``none``: the Bot had none. With
+    *not_carried* (the archive's manifest says its export carried no Bot's member
+    stores, ``portability_bot_types.MEMBER_STORES_NOT_CARRIED``) that is not known, so
+    such a store is reported as one already here when this install has it and
+    ``not_restored`` / ``not_carried`` when it does not (:func:`_absent`).
 
     *notices*, when given, is filled by Bot name with the notices this step raises
     (:data:`OLDER_PAGES_NOTICE` when a retained dashboard version's page could not be
@@ -1707,7 +1740,16 @@ def install_bot_stores(
         try:
             owned = owned_slugs is None or bot.slug in owned_slugs
             out.extend(
-                _install_one(snap, mc, bot, index, refused=refused, owned=owned, notices=notices)
+                _install_one(
+                    snap,
+                    mc,
+                    bot,
+                    index,
+                    refused=refused,
+                    owned=owned,
+                    not_carried=not_carried,
+                    notices=notices,
+                )
             )
         except Exception:
             logger.warning("import: %r's stores were not installed", bot.slug, exc_info=True)

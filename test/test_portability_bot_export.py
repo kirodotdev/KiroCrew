@@ -289,6 +289,59 @@ class TestCarriedStores:
 
         assert _under(_names(zip_bytes), "bot-members/atlas") == set()
         assert manifest["contents"]["bot_store_files"] == 0
+        # ``members`` itself is a real directory: only that says nothing was carried.
+        assert "bot_member_stores_not_carried" not in manifest
+
+    def test_a_linked_members_root_carries_no_store_and_the_manifest_says_so(
+        self, patched_config_dir, mates_dir, tmp_path
+    ):
+        # ``members`` may be a link or a junction (``member_folder`` follows one on
+        # purpose). An export never follows it, so no Bot's record, briefing or pinned
+        # package rides. The manifest records that, or the import would read an archive
+        # that holds no store of a Bot as a Bot that had none.
+        mc = patched_config_dir
+        _write_roster(mc, {"Atlas": _bot("Atlas", "atlas")})
+        elsewhere = tmp_path / "another-disk"
+        _member_store(elsewhere, "atlas", "atlas-dash")
+        _artifact(mc, "atlas-dash")
+        make_dir_link(mc / "members", elsewhere / "members")
+
+        zip_bytes, manifest = create_export_zip()
+
+        names = _names(zip_bytes)
+        assert _under(names, "bot-members/atlas") == set()
+        assert _under(names, "bot-artifacts/atlas-dash") == set()
+        assert manifest["contents"]["bot_store_files"] == 0
+        assert manifest["bot_stores"] == 1
+        assert manifest["bot_member_stores_not_carried"] == "linked_tree_root"
+
+    def test_the_members_root_is_asked_for_a_link_or_a_junction(
+        self, patched_config_dir, mates_dir, monkeypatch
+    ):
+        # A Windows junction is no symlink to ``os.path.islink``. The export asks
+        # ``platform_compat.is_link_or_junction``, planted here to answer for a junction.
+        mc = patched_config_dir
+        _write_roster(mc, {"Atlas": _bot("Atlas", "atlas")})
+        _member_store(mc, "atlas", None)
+        members = os.path.join(str(mc), "members")
+        real = platform_compat.is_link_or_junction
+
+        def junction(path) -> bool:
+            return os.fspath(path) == members or real(path)
+
+        monkeypatch.setattr(platform_compat, "is_link_or_junction", junction)
+        fields = portability_bot_export.export_bots(str(mc)).fields
+
+        assert fields["bot_member_stores_not_carried"] == "linked_tree_root"
+
+    def test_an_install_with_no_bot_records_no_linked_members_root(
+        self, patched_config_dir, mates_dir, tmp_path
+    ):
+        mc = patched_config_dir
+        _write_roster(mc, {})
+        make_dir_link(mc / "members", tmp_path)
+
+        assert "bot_member_stores_not_carried" not in create_export_zip()[1]
 
     def test_a_linked_pinned_package_is_not_followed(self, patched_config_dir, mates_dir, tmp_path):
         mc = patched_config_dir

@@ -44,6 +44,7 @@ from portability_bot_helpers import (
     tree_bytes,
 )
 
+from conftest import make_dir_link
 from kiro_crew import (
     crew_teams,
     mate_config,
@@ -159,6 +160,34 @@ async def test_s1_replace_into_a_fresh_home_keeps_the_bot_whole(homes, tmp_path)
     assert summary["bot_transcripts_orphaned"] == []
     assert "bots" not in summary.get("refused_merges", []), summary
     await _assert_bot_usable(atlas, board, "hello from the first install")
+
+
+def test_an_export_behind_a_linked_members_root_never_reports_its_bots_whole(
+    homes, tmp_path
+) -> None:
+    # ``members`` may be a link or a junction: ``member_folder`` follows one on purpose.
+    # An export never follows it, so the archive holds no dashboard, briefing or
+    # package of any Bot. The import must say so instead of reporting the Bot whole.
+    mc = homes.use("a")
+    atlas = create_bot("Atlas")
+    apply_dashboard(atlas, ATLAS_PAGE)
+    elsewhere = tmp_path / "another-disk" / "members"
+    elsewhere.parent.mkdir()
+    shutil.move(str(mc / "members"), str(elsewhere))
+    make_dir_link(mc / "members", elsewhere)
+    archive = export_archive(tmp_path / "linked.zip")
+    names = set(archive_members(archive))
+    assert not any(n.startswith(("bot-members/", "bot-artifacts/")) for n in names), names
+    homes.use("b")
+
+    summary = apply_import_zip(archive, mode="replace")
+
+    row = _row(summary, "Atlas")
+    assert (row["dashboard"], row["briefing"]) == ("not_restored", "not_restored"), row
+    assert row["part_reasons"]["dashboard"] == "not_carried", row
+    assert row["part_reasons"]["briefing"] == "not_carried", row
+    assert "bots" in summary["refused_merges"], summary
+    assert [line for line in summary["items"] if "bot Atlas (not whole:" in line], summary["items"]
 
 
 def _overlay_only_atlas(homes: Homes, tmp_path: Path) -> Path:

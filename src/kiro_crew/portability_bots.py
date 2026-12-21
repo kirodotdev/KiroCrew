@@ -50,6 +50,7 @@ from kiro_crew import (
 from kiro_crew.portability_bot_bindings import REBUILD
 from kiro_crew.portability_bot_types import (
     LOAD_CONFIG,
+    MEMBER_STORES_NOT_CARRIED,
     NOT_ADDED_REASONS,
     NOT_WHOLE_STATUSES,
     NOTICES,
@@ -978,6 +979,9 @@ def _restore_bots(
             allow_unpinned=allow_unpinned,
             owned_slugs=owned,
             notices=store_notices,
+            # The export left every Bot's member stores out (a linked ``members``
+            # root): a Bot with no carried store is then not one that had none.
+            not_carried=MEMBER_STORES_NOT_CARRIED in manifest,
         ),
     )
     minimal_kept: set[str] = set()

@@ -471,6 +471,66 @@ def test_archive_without_bot_stores_reports_none(world: tuple[_Source, _Import])
     assert not (dst.mc / "members").exists()
 
 
+def _not_carried(snap: Path, mc: Path, owned_slugs: frozenset[str] | None) -> list[PartOutcome]:
+    """The rows of an archive whose export left every Bot's member stores out."""
+    shutil.rmtree(snap / "bot-members")
+    shutil.rmtree(snap / BOT_ARTIFACTS_DIR)
+    return stores.install_bot_stores(
+        snap, mc, [BOT], allow_unpinned=UNPINNED_OK, owned_slugs=owned_slugs, not_carried=True
+    )
+
+
+def test_stores_the_export_left_out_are_not_carried_never_none(
+    world: tuple[_Source, _Import],
+) -> None:
+    # The exporting install kept ``members`` behind a link, so the archive holds no
+    # store of any Bot. What the Bot had is not known: neither part is whole.
+    src, dst = world
+    rows = _not_carried(dst.snap_from(src), dst.mc, None)
+    assert rows == [
+        PartOutcome(BOT.name, "dashboard", "not_restored", "not_carried"),
+        PartOutcome(BOT.name, "briefing", "not_restored", "not_carried"),
+    ]
+    assert not any(row.whole for row in rows)
+    assert not (dst.mc / "members").exists()
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_stores_the_export_left_out_are_whole_only_when_this_install_has_them(
+    world: tuple[_Source, _Import], owned: bool
+) -> None:
+    # An import on the install the archive came from: the Bot's own stores are here.
+    src, dst = world
+    _run(dst.snap_from(src), dst.mc)
+    rows = _not_carried(dst.snap_from(src), dst.mc, frozenset({SLUG}) if owned else frozenset())
+    if owned:
+        assert rows == [
+            PartOutcome(BOT.name, "dashboard", "kept"),
+            PartOutcome(BOT.name, "briefing", "kept"),
+        ]
+    else:
+        assert rows == [
+            PartOutcome(BOT.name, "dashboard", "not_restored", HELD),
+            PartOutcome(BOT.name, "briefing", "not_restored", HELD),
+        ]
+
+
+def test_a_store_the_archive_holds_installs_beside_one_it_left_out(
+    world: tuple[_Source, _Import],
+) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    for name in stores.BRIEFING_FILES:
+        (snap / "bot-members" / SLUG / name).unlink()
+    rows = stores.install_bot_stores(
+        snap, dst.mc, [BOT], allow_unpinned=UNPINNED_OK, not_carried=True
+    )
+    assert rows == [
+        PartOutcome(BOT.name, "dashboard", "restored"),
+        PartOutcome(BOT.name, "briefing", "not_restored", "not_carried"),
+    ]
+
+
 def test_linked_archive_dashboard_is_not_followed(
     world: tuple[_Source, _Import], tmp_path: Path
 ) -> None:
