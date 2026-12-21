@@ -59,7 +59,7 @@ _LINK_RE = re.compile(
 )
 
 #: Inline code span. Non-greedy over a single backtick pair.
-_CODE_SPAN_RE = re.compile(r"`([^`]*)`")
+_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 
 #: A bare URL, kept verbatim through the emphasis passes. It runs to the next
 #: whitespace; :func:`_keep_bare_url` decides which emphasis marker in it closes
@@ -173,9 +173,9 @@ def _flatten_inline(line: str) -> str:
 
     protect = "\x00" not in line
     if protect:
-        line = _CODE_SPAN_RE.sub(lambda m: keep(m.group(1)), line)
+        line = _CODE_SPAN_RE.sub(lambda m: keep(m.group(2)), line)
     else:
-        line = _CODE_SPAN_RE.sub(r"\1", line)
+        line = _CODE_SPAN_RE.sub(r"\2", line)
 
     # A link's URL is kept: it is often the actionable part of the answer, and
     # iMessage makes a bare URL tappable.
