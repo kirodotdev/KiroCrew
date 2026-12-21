@@ -98,13 +98,21 @@ export function useMoveToBackgroundShortcut(slot: string | null): void {
         publish(i18nT(waiting ? 'pages.chat.backgroundTasks.move_all_waiting' : 'pages.chat.backgroundTasks.move_all_none'))
         return
       }
+      // The calls left out for their approval card.
+      const skipped = runningShellCallIds(log, tasks.current).filter(id => !ids.includes(id))
       // A newer notice published while the moves run keeps its place; one that
       // was only cleared meanwhile (its timer, Dismiss) does not hide the result.
       const before = store.getState().chat.agentSwitchNotice
       void moveCalls(slot, ids).then(notice => {
         const now = store.getState().chat.agentSwitchNotice
         if (now !== null && now !== before) return
-        publish(notice)
+        // Re-read when told, so a card answered meanwhile is not named, and
+        // told with every outcome, a failure included (still as an error).
+        const s2 = store.getState()
+        const pending = selectToolRowIndex(selectSlotMessages(s2, slot), toolLogOf(s2, slot)).pendingPermIds
+        if (!skipped.some(id => pending.has(id))) { publish(notice); return }
+        const waiting = i18nT('pages.chat.backgroundTasks.move_all_waiting')
+        publish(typeof notice === 'string' ? `${notice} ${waiting}` : { ...notice, message: `${notice.message} ${waiting}` })
       })
     }
     return answerMoveToBackground(answer)

@@ -560,8 +560,9 @@ describe('BackgroundTasksPanel', () => {
     await flush()
     expect(api.backgroundTaskCancel).toHaveBeenCalledTimes(1)
     expect(api.backgroundTaskCancelAll).toHaveBeenCalledTimes(1)
-    expect(api.backgroundTaskCancelAll).toHaveBeenCalledWith(SLOT, false)
-    // No turn runs in this chat, so Stop all stops no turn.
+    // It asks for the wake turn even before the panel has seen one start: the
+    // gateway stops only a turn the agent started for a job.
+    expect(api.backgroundTaskCancelAll).toHaveBeenCalledWith(SLOT, true)
     expect(api.stopChatSlot).not.toHaveBeenCalled()
   })
 
@@ -635,7 +636,7 @@ describe('BackgroundTasksPanel', () => {
     expect(api.backgroundTaskCancel).toHaveBeenCalledWith(SLOT, 'toolu_1')
     fireEvent.keyDown(screen.getByTestId('background-tasks-panel'), { key: 'Ч', code: 'KeyX', shiftKey: true })
     await flush()
-    expect(api.backgroundTaskCancelAll).toHaveBeenCalledWith(SLOT, false)
+    expect(api.backgroundTaskCancelAll).toHaveBeenCalledWith(SLOT, true)
   })
 
   it('a second X while the first stop is pending sends nothing more', async () => {

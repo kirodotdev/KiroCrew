@@ -223,6 +223,18 @@ class TestTheSpecIsSpelledInKasToolIds:
             assert tools[-2:] == ["job_list", "job_cancel"]
         assert "job_list" not in to_client_custom_agent("a", _spec(tools=["fs_read"]), "p")["tools"]
 
+    def test_a_job_shell_glob_matches_as_kas_does(self, monkeypatch):
+        """KAS reads ``[`` literally and meets a glob only with the session's own
+        shell, so these entries admit no shell there and bring no job tools."""
+        from kiro_crew import platform_compat
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        for entry in ("execute_[bp]*", "execute_p*"):
+            assert "job_list" not in to_client_custom_agent("a", _spec(tools=[entry]), "p")["tools"]
+        assert "job_list" in to_client_custom_agent("a", _spec(tools=["execute_b*"]), "p")["tools"]
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        assert "job_list" in to_client_custom_agent("a", _spec(tools=["execute_p*"]), "p")["tools"]
+
     def test_an_excluded_shell_brings_no_job_tools(self):
         spec = _spec(tools=["execute_bash"], excludedTools=["execute_bash"])
         assert "job_list" not in to_client_custom_agent("a", spec, "p")["tools"]
