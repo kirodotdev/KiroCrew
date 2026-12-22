@@ -3,6 +3,7 @@
  * `MemoryRecordsEditor` and the memory page's `MemoryList`. A record's body,
  * its source and provenance, its revision history and the recall evidence card.
  */
+import { useEffect, useRef } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Lightbulb, ShieldCheck, History } from 'lucide-react'
@@ -12,7 +13,7 @@ import { i18nT } from '../../i18n/t'
 import { sliceCodePoints } from '../../utils/codePoints'
 import { Badge, Btn, Card, PanelSectionHeader } from '../../components/ui'
 import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
-import { fmtDateTimeNumeric, fmtList } from '../../i18n/format'
+import { fmtDateTimeNumeric, fmtList, fmtNumber } from '../../i18n/format'
 import type { MemoryEditOperation, MemoryRecord, MemoryRecordRevision } from '../../types/memoryEditing'
 import { MemoryStoreAvatar, StoreNameSentence, memoryQueryRetry, storeDisplayName, useMemoryStores } from './MemoryStoreCard'
 import { queryReadFailed } from '../../utils/queryReadFailed'
@@ -123,6 +124,12 @@ export function RecallEvidence({ data }: { data: RecallResult }) {
   </Card>
 }
 
+/** A removed record's stored value, tagged as removed. */
+export function RemovedValue({ row }: { row: MemoryRecord }) {
+  const { t } = useTranslation()
+  return <div className="mt-2 flex min-w-0 flex-wrap items-start gap-2"><p className="min-w-0 whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]">{memoryRecordBody(row)}</p><Badge variant="warn">{t('memoryEditing.removed_record')}</Badge></div>
+}
+
 export function RecordHistory({ store, row, onProposal, onKeepCurrent, onRestore }: { store: string; row: MemoryRecord; onProposal: (proposal: MemoryRecord, operation: 'set' | 'forget') => void; onKeepCurrent: () => void; onRestore: (revisionId: number) => void }) {
   const { t } = useTranslation()
   // Under ['memory-records', store], so every re-read of this store's records (the
@@ -134,8 +141,29 @@ export function RecordHistory({ store, row, onProposal, onKeepCurrent, onRestore
     retry: memoryQueryRetry,
   })
   // Offset pages can overlap when another revision arrives during review.
-  const entries = [...new Map(history.data?.pages.flatMap(page => page.entries).map(item => [item.id, item])).values()]
-  const currentRevision = history.data?.pages.at(-1)?.current_revision
+  const shownIn = (data: typeof history.data) => {
+    const all = [...new Map(data?.pages.flatMap(page => page.entries).map(item => [item.id, item])).values()]
+    const revision = data?.pages.at(-1)?.current_revision
+    return { all, revision, pending: all.filter(item => item.status === 'conflict' && item.base_revision === revision).length }
+  }
+  const { all: entries, revision: currentRevision, pending: shownPending } = shownIn(history.data)
+  // A removed record's confirm closes every proposal pending at its revision, so it waits until the history shows each one.
+  const pendingCount = row.metadata?.pending_conflicts ?? 0
+  // fetchNextPage reads the row its query observer holds now, so a row switch or unmount ends a run.
+  const run = useRef(0)
+  useEffect(() => () => { run.current += 1 }, [store, row.kind, row.id])
+  // Reads page after page until each pending proposal shows, the history ends, fails or leaves the row's revision, a page adds no entry, or the row leaves.
+  const showAllProposals = async () => {
+    const mine = run.current
+    let loaded = entries.length
+    let read = await history.fetchNextPage()
+    const more = () => { const now = shownIn(read.data); return run.current === mine && read.hasNextPage && !read.isError && now.revision === row.metadata?.revision && now.pending < pendingCount && now.all.length > loaded }
+    while (more()) {
+      loaded = shownIn(read.data).all.length
+      read = await history.fetchNextPage()
+    }
+  }
+  const actionable = !row.removed || (currentRevision === row.metadata?.revision && shownPending >= pendingCount)
   const proposed = (json: string | null) => {
     try { const value = JSON.parse(json || ''); return value && typeof value === 'object' && !Array.isArray(value) ? { ...row, ...value } as MemoryRecord : null } catch { return null }
   }
@@ -151,7 +179,8 @@ export function RecordHistory({ store, row, onProposal, onKeepCurrent, onRestore
     {/* No hand-off: keep the record detail and pending proposal in place. */}<ErrorNotice message={historyNotice} />
     {history.isPending && <p role="status" className="text-[13px] text-muted">{t('pages.overview.memoryTab.loading')}</p>}
     {queryReadFailed(history) && <HiddenWhileWaiting message={historyNotice}><Btn className="min-h-11 aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={history.isFetching || undefined} onClick={() => { if (!history.isFetching) void (history.isFetchNextPageError ? history.fetchNextPage() : history.refetch()) }}>{t('memoryV2.retry_read')}</Btn></HiddenWhileWaiting>}
-    {entries.map(item => { const proposal = proposed(item.after_json); const before = proposed(item.before_json); const removed = item.operation === 'forget'; const pending = item.status === 'conflict' && item.base_revision === currentRevision; const current = item.status === 'accepted' && item.revision === currentRevision; const restorable = item.status === 'accepted' && !!proposal && !removed && !current && memoryRecordBody(proposal) !== memoryRecordBody(row); return <details key={item.id} open={pending} className="rounded-lg border border-border p-3"><summary className="cursor-pointer text-[13px] text-text"><span>{t(item.status === 'conflict' ? 'memoryEditing.proposal' : item.operation === 'restore' ? 'memoryEditing.restored' : item.operation === 'create' ? 'memoryPage.field_created' : 'memoryEditing.edited')}</span><span className="text-muted"> · {fmtDateTimeNumeric(item.created_at)}</span>{current && <span className="ml-2 font-medium text-accent">{t('memoryEditing.current')}</span>}</summary><div className="mt-3 space-y-3"><RecordProvenance row={origin(item)} />{before && <div><PanelSectionHeader label={t('memoryEditing.before')} /><p className="mt-2 whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]">{memoryRecordBody(before)}</p></div>}{(proposal || removed) && <div><PanelSectionHeader label={t('memoryEditing.after')} /><p className="mt-2 whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]">{removed ? t('memoryEditing.removed') : memoryRecordBody(proposal!)}</p></div>}{pending && <div className="flex flex-wrap gap-2">{(proposal || removed) && <Btn className="min-h-11" onClick={() => onProposal(proposal || row, removed ? 'forget' : 'set')}>{t('memoryEditing.use_proposal')}</Btn>}<Btn className="min-h-11" onClick={onKeepCurrent}>{t('memoryEditing.keep_current')}</Btn></div>}{restorable && <Btn className="min-h-11" onClick={() => onRestore(item.id)}><History className="lucide-inline" />{t('memoryEditing.restore_version', { value: shortBody(memoryRecordBody(proposal!)) })}</Btn>}</div></details> })}
+    {row.removed && currentRevision === row.metadata?.revision && pendingCount > 0 && (actionable ? <div className="flex flex-wrap items-center gap-2"><Badge variant="muted">{t('memoryEditing.closes_proposals', { count: fmtNumber(pendingCount) })}</Badge><Btn className="min-h-11" onClick={onKeepCurrent}>{t('memoryEditing.keep_removed')}</Btn></div> : history.hasNextPage && !history.error && <Btn className="min-h-11 aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={history.isFetching || undefined} onClick={() => { if (!history.isFetching) void showAllProposals() }}>{history.isFetchingNextPage ? t('pages.overview.memoryTab.loading') : t('memoryEditing.show_all_proposals', { count: fmtNumber(pendingCount) })}</Btn>)}
+    {entries.map(item => { const proposal = proposed(item.after_json); const before = proposed(item.before_json); const removed = item.operation === 'forget'; const pending = item.status === 'conflict' && item.base_revision === currentRevision; const current = item.status === 'accepted' && item.revision === currentRevision; const restorable = !row.removed && item.status === 'accepted' && !!proposal && !removed && !current && memoryRecordBody(proposal) !== memoryRecordBody(row); return <details key={item.id} open={pending} className="rounded-lg border border-border p-3"><summary className="cursor-pointer text-[13px] text-text"><span>{t(item.status === 'conflict' ? 'memoryEditing.proposal' : item.operation === 'restore' ? 'memoryEditing.restored' : item.operation === 'create' ? 'memoryPage.field_created' : 'memoryEditing.edited')}</span><span className="text-muted"> · {fmtDateTimeNumeric(item.created_at)}</span>{current && <span className="ml-2 font-medium text-accent">{t('memoryEditing.current')}</span>}</summary><div className="mt-3 space-y-3"><RecordProvenance row={origin(item)} />{before && <div><PanelSectionHeader label={t('memoryEditing.before')} />{row.removed && pending ? <RemovedValue row={before} /> : <p className="mt-2 whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]">{memoryRecordBody(before)}</p>}</div>}{(proposal || removed) && <div><PanelSectionHeader label={t('memoryEditing.after')} /><p className="mt-2 whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]">{removed ? t('memoryEditing.removed') : memoryRecordBody(proposal!)}</p></div>}{pending && actionable && <div className="flex flex-wrap gap-2">{(proposal || removed) && <Btn className="min-h-11" onClick={() => row.removed && !removed ? onRestore(item.id) : onProposal(proposal || row, removed ? 'forget' : 'set')}>{t(row.removed && !removed && row.kind === 'directive' ? 'memoryEditing.bring_back' : 'memoryEditing.use_proposal')}</Btn>}{!row.removed && <Btn className="min-h-11" onClick={onKeepCurrent}>{t('memoryEditing.keep_current')}</Btn>}</div>}{restorable && <Btn className="min-h-11" onClick={() => onRestore(item.id)}><History className="lucide-inline" />{t('memoryEditing.restore_version', { value: shortBody(memoryRecordBody(proposal!)) })}</Btn>}</div></details> })}
     {history.data && !entries.length && <p className="text-[13px] text-muted">{t('memoryEditing.no_history')}</p>}
     {history.hasNextPage && !history.error && <Btn className="min-h-11 aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={history.isFetching || undefined} onClick={() => { if (!history.isFetching) void history.fetchNextPage() }}>{history.isFetchingNextPage ? t('pages.overview.memoryTab.loading') : t('memoryV2.show_more')}</Btn>}
   </div>
