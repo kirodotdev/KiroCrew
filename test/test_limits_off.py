@@ -100,7 +100,7 @@ def test_a_disabled_budget_records_nothing(monkeypatch):
     budget.note_throttle(key="chat-1-1", retry_after=5.0)
     budget.note_in_tool("chat-1-1", True)
     assert budget._parents == {}
-    assert budget._throttle_until == 0.0 and budget._hold_handle is None
+    assert not budget.throttle_held() and budget._hold_handle is None
     assert budget._in_tool == {}
 
 

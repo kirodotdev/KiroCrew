@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "9e8c0e59cefa"
+MAIN_BASE = "9990fe7af99b"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -43,6 +43,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.dashboard.handlers.agent_ask_watch": "L9",
     "kiro_crew.dashboard.handlers.work_grant_mcp": "L5b-2",
     "kiro_crew.dashboard.quiet_workers": "L7b",
+    "kiro_crew.fabric_engine_capacity": "L3",
     "kiro_crew.fabric_worker_mcp_servers": "L5b-2",
     "kiro_crew.dashboard.setup_failure_report": "L8b",
     "kiro_crew.dashboard.spawn_mcp_scope": "L5b-2",
@@ -58,6 +59,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.mcp_ask_watch": "L5b-2",
     "kiro_crew.mcp_gateway.crew_placement": "L5a",
     "kiro_crew.mcp_gateway.http_front": "L5a",
+    "kiro_crew.mcp_gateway.http_front_budget": "L5a",
     "kiro_crew.mcp_gateway.http_front_probes": "L5a",
     "kiro_crew.mcp_gateway.http_front_stop": "L5a",
     "kiro_crew.mcp_gateway.http_front_stream": "L5a",
@@ -123,6 +125,7 @@ BYTE_MOVE: dict[str, str] = {
     "kiro_crew.acp.session_provider_stream": "L6b",
     "kiro_crew.acp.session_start_withheld": "L6b",
     "kiro_crew.channel_containment": "L5b-2",
+    "kiro_crew.acp.launch_readback": "L3",
     "kiro_crew.config.sections_agent_permissions": "L1",
     "kiro_crew.crew_log.session_tree_cycles": "L8b",
     "kiro_crew.dashboard.chat_api.send_prep": "L9",
@@ -328,6 +331,12 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.handlers.taskrunner", "api_taskrunner_start"),
         ("kiro_crew.dashboard.handlers.workflows", "api_workflow_run"),
         ("kiro_crew.dashboard.handlers.workflows", "api_workflow_run_intent"),
+        # B#51: which harness reports a shared kirocrew-core's reply, and the status read
+        # that asks for the report (spawn_receipts_fabric).
+        ("kiro_crew.dashboard.messaging_api.run_control", "_flag_collected_inline"),
+        ("kiro_crew.subagent_read_collected", "answer_full_read"),
+        # B#51: a long reply's digest is taken in the form KAS sends (spawn_reply_cut_fabric).
+        ("kiro_crew.spawn_call_receipts", "reply_digest"),
         ("kiro_crew.dashboard.messaging_api.spawn", "api_spawn"),
         ("kiro_crew.dashboard.messaging_api.spawn", "api_spawn_continue"),
         ("kiro_crew.dashboard.server_runtime.workflow_startup", "_initialize_workflow_service"),
@@ -587,7 +596,10 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.auth.bridge", "vault_identity_claims"),
         ("kiro_crew.crew_log.projection_budget", "slot_fold_cell_bytes"),
         ("kiro_crew.crew_log.store_units", "session_units_by_slot"),
+        ("kiro_crew.cron_service.service.run_execution", "_execute_with_timeout"),
+        ("kiro_crew.cron_service.service.run_execution", "_wait_awake"),
         ("kiro_crew.cron_service.service.run_kill", "_reset_and_kill_once"),
+        ("kiro_crew.cron_service.service.run_teardown", "_reaper_loop"),
         ("kiro_crew.dashboard.handlers.session_memory_scope", "_session_child_map"),
         ("kiro_crew.dashboard.loop_watchdog", "LoopStallWatchdog._defer_exit_while_paging"),
         ("kiro_crew.dashboard.loop_watchdog", "LoopStallWatchdog._rearm_alarm"),
@@ -850,7 +862,7 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.manager", "GatewayManager._liveness_probe_loop"),
         ("kiro_crew.mcp_gateway.manager", "GatewayManager._spawn_once"),
         # Callers of a switch-valued function (SWITCH_VALUE_PROXIES).
-        ("kiro_crew.env", "sanitize_spec_env"),
+        ("kiro_crew.env_spec", "sanitize_spec_env"),
         ("kiro_crew.mcp_tools.table", "ToolTable.list"),
         ("kiro_crew.mcp_tools.table", "ToolTable.validate"),
         # Readers of switch-derived state: _spare_evicted and _spawns_cut are written
@@ -1104,6 +1116,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/kas_route.py": "L1",
     "src/kiro_crew/acp/kas_subagent_sharing.py": "L3",
     "src/kiro_crew/acp/launch.py": "L3",
+    "src/kiro_crew/acp/launch_readback.py": "L3",
     "src/kiro_crew/acp/liveness.py": "L6a",
     "src/kiro_crew/acp/fabric_liveness_owner.py": "L6a",
     "src/kiro_crew/acp/liveness_proc.py": "L6a",
@@ -1205,7 +1218,9 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/crew_log/slot_index_file.py": "L7a",
     "src/kiro_crew/crew_log/store_retention.py": "L8b",
     "src/kiro_crew/crew_log/store_units.py": "L7a",
+    "src/kiro_crew/cron_service/service/run_execution.py": "L3",
     "src/kiro_crew/cron_service/service/run_kill.py": "L7b",
+    "src/kiro_crew/cron_service/service/run_teardown.py": "L3",
     "src/kiro_crew/dashboard/agent_welcome.py": "L1",
     "src/kiro_crew/dashboard/chat_api/chat_send.py": "L9",
     "src/kiro_crew/dashboard/chat_api/resume.py": "L9",
@@ -1260,6 +1275,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/dashboard/listen_backlog.py": "L9",
     "src/kiro_crew/dashboard/loop_watchdog.py": "L7b",
     "src/kiro_crew/dashboard/memory_guard_report.py": "L7b",
+    "src/kiro_crew/dashboard/messaging_api/run_control.py": "L4",
     "src/kiro_crew/dashboard/messaging_api/spawn.py": "L4",
     "src/kiro_crew/dashboard/quiet_workers.py": "L7b",
     "src/kiro_crew/dashboard/ready_worker.py": "L8a",
@@ -1277,6 +1293,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/dashboard/session_control_parts/session_revive.py": "L8b",
     "src/kiro_crew/dashboard/session_control_parts/session_tree.py": "L8b",
     "src/kiro_crew/dashboard/session_control_parts/spawn_edge.py": "L8b",
+    "src/kiro_crew/fabric_engine_capacity.py": "L3",
     "src/kiro_crew/fabric_worker_mcp_servers.py": "L5b-2",
     "src/kiro_crew/dashboard/session_memory.py": "L7b",
     "src/kiro_crew/dashboard/session_transfer_install.py": "L9",
@@ -1302,7 +1319,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/edition_locks.py": "L1",
     "src/kiro_crew/embeddings_settings.py": "L3",
     "src/kiro_crew/enqueue_only_pool.py": "L3",
-    "src/kiro_crew/env.py": "L5b-1",
+    "src/kiro_crew/env_spec.py": "L5b-1",
     "src/kiro_crew/eventlog/activity_index.py": "L7a",
     "src/kiro_crew/eventlog/service.py": "L7a",
     "src/kiro_crew/execution_context.py": "L5b-2",
@@ -1346,6 +1363,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/mcp_gateway/gatewayd.py": "L5a",
     "src/kiro_crew/mcp_gateway/host_budget.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front.py": "L5a",
+    "src/kiro_crew/mcp_gateway/http_front_budget.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_probes.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_stop.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_stream.py": "L5a",
@@ -1430,6 +1448,9 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/slack/gateway_runtime/nudge_dashboard_fire.py": "L8a",
     "src/kiro_crew/slack/gateway_runtime/process_entry.py": "L1",
     "src/kiro_crew/slack/handler_runtime/turn.py": "L8b",
+    "src/kiro_crew/spawn_call_receipts.py": "L4",
+    "src/kiro_crew/spawn_receipts_fabric.py": "L4",
+    "src/kiro_crew/spawn_reply_cut_fabric.py": "L4",
     "src/kiro_crew/spec_lookup_fabric.py": "L7b",
     "src/kiro_crew/start_pause.py": "L3",
     "src/kiro_crew/subagent_manager/admission/fairness.py": "L4",
@@ -1452,6 +1473,8 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/subagent_parts/manager.py": "L4",
     "src/kiro_crew/subagent_parts/run_record.py": "L4",
     "src/kiro_crew/subagent_persistence_state.py": "L5b-2",
+    "src/kiro_crew/subagent_read_collected.py": "L4",
+    "src/kiro_crew/subagent_read_collected_fabric.py": "L4",
     "src/kiro_crew/subprocess_pool/executor.py": "L5a",
     "src/kiro_crew/taskq/adapters/runner.py": "L4",
     "src/kiro_crew/taskrunner_parts/run_inputs.py": "L4",

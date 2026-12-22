@@ -56,7 +56,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.llm_helpers import record_interaction_event
 from kiro_crew.memory_stores import UnknownMemoryStore
-from kiro_crew.messaging import turn_ceiling
+from kiro_crew.messaging import owner_grants, turn_ceiling
 from kiro_crew.messaging.dispatch_admission import (
     conversation_is_muted,
     delivery_is_muted,
@@ -1407,7 +1407,9 @@ class ChannelTurns:
                     )
                     verdict = Verdict.ABANDONED
                     return self._outcome(verdict, monitor, acquired=True)
-                accumulated = await driver.run(full_message)
+                # The grants this turn's sender is denied do not reach what it dispatches.
+                with owner_grants.withheld_turn(session_key, honor_auto_approve):
+                    accumulated = await driver.run(full_message)
 
                 # Defensive lookup, like every other attribute read on this seam: a
                 # driver stand-in may predate this field. A missing reason means "no
@@ -1891,10 +1893,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         predecessor_edge,
         predecessor_sid,
     )
-    from kiro_crew.messaging.dispatch_recovery import (  # noqa: F401
-        _breaker_threshold,
-        resent,
-    )
+    from kiro_crew.messaging.dispatch_recovery import _breaker_threshold, resent  # noqa: F401
     from kiro_crew.messaging.dispatch_tools import (  # noqa: F401
         _guest_resets_failed,
         _guest_spec_repair_tasks,

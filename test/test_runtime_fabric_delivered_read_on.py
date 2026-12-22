@@ -74,8 +74,8 @@ class TestDeliveredSeqOff:
     """Main's read, held off even when a run forces the switch on for every test."""
 
     @pytest.fixture(autouse=True)
-    def _switch_off(self, monkeypatch):
-        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    def _switch_off(self, _floor_monkeypatch):
+        _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
     def test_no_file_reads_zero(self):
         assert lw.delivered_seq(CONDUCTOR, ITEM, watcher="w") == 0

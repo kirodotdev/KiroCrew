@@ -18,8 +18,6 @@ from its peer drops what it wrote and the peer has not taken yet.
 from __future__ import annotations
 
 import asyncio
-import socket
-import types
 from typing import Any, Optional
 
 #: Bytes handed to the peer's reader at a time, so a paused reader stops the flow at once.
@@ -195,7 +193,5 @@ def install(monkeypatch: Any, http_front: Any, *, rst_drops_unread: bool = False
 
     wired = _Asyncio()
     wired.open_connection = open_connection  # type: ignore[attr-defined]
-    monkeypatch.setattr(
-        http_front, "socket", types.SimpleNamespace(socketpair=socketpair, socket=socket.socket)
-    )
+    monkeypatch.setattr(http_front, "open_pair", socketpair)
     monkeypatch.setattr(http_front, "asyncio", wired)

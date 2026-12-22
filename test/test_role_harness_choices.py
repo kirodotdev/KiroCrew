@@ -11,6 +11,7 @@ fails until it is either routed through the shared read or listed with its reaso
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -307,3 +308,48 @@ def test_the_extraction_pool_counts_the_harness_it_runs_on_issue_55131(
     assert kas_bundle.kas_selected_for_a_role() is True
     cfg.knowledge = SimpleNamespace(extraction_backend="codex")
     assert configured_harness_choices(cfg) == ["claude", "claude"]
+
+
+def test_an_unpinned_bot_on_a_denied_kas_runs_where_a_bot_pin_lands_issue_55131(
+    _floor_monkeypatch,
+) -> None:
+    """KAS denied, Goose and Pi left, Goose for the main chat and no Bot harness
+    stored: an unpinned Bot and its worker run on Pi, where a Goose pin lands, not
+    on the gate's own landing (Goose), which cannot carry the worker. The main chat
+    keeps Goose."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+    from kiro_crew.config.loader_builders import _build_agent_config
+    from kiro_crew.mate_worker import crewmate_worker_backend, worker_kit_backend_refusal
+
+    _deny_kas_leaving(_floor_monkeypatch, "goose", "pi")
+    cfg: Any = SimpleNamespace(
+        agent=_build_agent_config({"acp_backend": "goose"}),
+        agents={"nova": KiroCrewAgentConfig(member_id="nova-0123456789ab", kiro_agent="nova")},
+    )
+    assert (cfg.agent.acp_backend, cfg.agent.member_acp_backend) == ("goose", "pi")
+    backend = crewmate_worker_backend(cfg, "nova")
+    assert backend == "pi"
+    assert worker_kit_backend_refusal(backend, cfg, "nova") is None
+
+
+def test_the_bot_fallback_warning_names_the_landing_once_a_policy_narrows_issue_55131(
+    _floor_monkeypatch, caplog
+) -> None:
+    """A config load before the policy narrows the registry lands the Bots on KAS
+    and warns so; a later load lands them on Pi and warns again, naming Pi."""
+    from kiro_crew.config import loader_builders
+
+    _floor_monkeypatch.setattr(loader_builders, "_member_fallback_logged", set())
+    _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "goose", "pi"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "goose", "pi"})
+    with caplog.at_level(logging.WARNING, logger=loader_builders.logger.name):
+        loader_builders._build_agent_config({"acp_backend": "goose"})
+        _floor_monkeypatch.setattr(registry, "_selectable", {"goose", "pi"})
+        loader_builders._build_agent_config({"acp_backend": "goose"})
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == loader_builders.logger.name and "Crew bots cannot run on" in r.getMessage()
+    ]
+    assert len(lines) == 2
+    assert "run on 'kas' instead" in lines[0] and "run on 'pi' instead" in lines[1]

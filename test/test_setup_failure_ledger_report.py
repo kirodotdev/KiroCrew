@@ -94,8 +94,8 @@ def test_only_a_turn_with_no_session_reports(monkeypatch) -> None:
     monkeypatch.setattr(sfr, "record_setup_failure", fake)
 
     async def main() -> None:
-        sfr.note_turn_failure(SimpleNamespace(client=object(), state=1, session_key="a"), "e")
-        sfr.note_turn_failure(SimpleNamespace(client=None, state=1, session_key="b"), "e")
+        await sfr.note_turn_failure(SimpleNamespace(client=object(), state=1, session_key="a"), "e")
+        await sfr.note_turn_failure(SimpleNamespace(client=None, state=1, session_key="b"), "e")
         await asyncio.gather(*list(sfr._IN_FLIGHT))
 
     asyncio.run(main())

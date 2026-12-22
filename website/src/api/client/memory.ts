@@ -303,7 +303,7 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     memoryRecords: (store: string, query: MemoryRecordQuery, offset = 0, limit = 50, view: MemoryRecordView = {}) => {
       const params = memoryRecordParams(store, query, offset, limit, view)
       const box = query.filters?.box
-      return (box ? post('/api/memory/records', recordBody(params, box)) : fetch('/api/memory/records?' + params)).then(j) as Promise<{ entries: MemoryRecord[]; total: number; has_more: boolean; facets?: MemoryRecordFacets; hidden?: number; decay?: MemoryStoreDecay }>
+      return (box ? post('/api/memory/records', recordBody(params, box)) : fetch('/api/memory/records?' + params)).then(j) as Promise<{ entries: MemoryRecord[]; total: number; has_more: boolean; removed?: number; facets?: MemoryRecordFacets; hidden?: number; decay?: MemoryStoreDecay }>
     },
     memoryEditPreview: (store: string, selection: MemoryRecordSelection, operation: MemoryEditOperation) =>
       post('/api/memory/bulk/preview', { store: store || 'default', selection: sentSelection(selection), operation }).then(j) as Promise<MemoryEditPreview>,
@@ -421,7 +421,13 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
 
   const knowledge = {
     // Knowledge
-    knowledgeSearch: (q: string) => get(`/api/knowledge/search-for-context?q=${encodeURIComponent(q)}`).then(j),
+    /**
+     * `slot`: the chat the result goes into (`null` for a chat not opened yet);
+     * the search then reads only what its agent may. Omitted only for a search
+     * that goes into no chat.
+     */
+    knowledgeSearch: (q: string, slot?: string | null) =>
+      get(`/api/knowledge/search-for-context?q=${encodeURIComponent(q)}${slot === undefined ? '' : `&slot=${encodeURIComponent(slot ?? '')}`}`).then(j),
     /** Fill the missing knowledge vectors (the route's default, non-rebuild path). */
     knowledgeEmbeddingGenerate: () =>
       post('/api/knowledge/embedding/generate', {}).then(j) as Promise<{ embedded: number; total: number; remaining: number }>,

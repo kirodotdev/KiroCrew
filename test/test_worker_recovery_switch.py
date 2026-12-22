@@ -152,7 +152,7 @@ def test_off_a_failed_start_is_reported_blocked_at_once(monkeypatch, switch) -> 
     monkeypatch.setattr(sfr, "record_setup_failure", fake_record)
 
     async def main() -> None:
-        sfr.note_turn_failure(
+        await sfr.note_turn_failure(
             _turn(WORKER, client=None, died_notice="chat_stopped_error"), "MCP timeout"
         )
         await asyncio.gather(*list(sfr._IN_FLIGHT))
@@ -364,7 +364,7 @@ def test_off_a_persons_resume_still_works(tmp_path, monkeypatch, switch) -> None
     for mod in (ch, ct):
         monkeypatch.setattr(mod, "_start_next_queued_turn", start_next, raising=False)
     monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.sel", lambda: MagicMock())
-    turn = SimpleNamespace(state=state, session_key=WORKER, slot=slot, client=object())
+    turn = _turn(WORKER, state=state, slot=slot)
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
 
     async def main() -> bool:
@@ -391,7 +391,7 @@ def test_a_start_retry_fired_while_off_leaves_no_stale_hand_over(monkeypatch, sw
     assert resumed == [] and len(rung) == 1
     switch["on"] = True
     slot = SimpleNamespace(key="w")
-    turn = SimpleNamespace(state=rec.state, session_key=WORKER, slot=slot, client=None)
+    turn = _turn(WORKER, state=rec.state, slot=slot, client=None)
     assert wr.takes_dead_turn(turn, "chat_stopped_connection_dropped") is False
 
 

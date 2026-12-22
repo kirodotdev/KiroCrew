@@ -24,6 +24,7 @@ from kiro_crew.mcp_gateway import folder_scope
 from kiro_crew.mcp_gateway import http_front as hf
 from kiro_crew.mcp_gateway import http_session
 from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -43,7 +44,7 @@ class _Gatewayd:
     """
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.pid = 101
+        self.pid = UNALLOCATABLE_PID
         self.full = False
         self.refuse_revokes = False
         self.hold_regrants: Optional[asyncio.Event] = None
@@ -138,7 +139,9 @@ async def test_a_session_that_ends_after_the_pass_took_its_list_is_not_granted_a
     gatewayd.hold_regrants.set()
 
     assert await finished(passing, "the re-grant pass") == 1
-    assert gatewayd.grants_read("stub-s") == [101]  # only its first grant, never the re-grant
+    assert gatewayd.grants_read("stub-s") == [
+        UNALLOCATABLE_PID
+    ]  # only its first grant, never the re-grant
     assert gatewayd.granted_stubs() == ["stub-p"]
     assert list(http_session._UNREVOKED) == ["stub-s"]
 
@@ -174,7 +177,9 @@ async def test_an_owed_revoke_reaches_the_next_daemon_before_any_regrant(gateway
 
     assert await http_session.regrant_after_restart(_SOCK, gatewayd.pid) == 1
 
-    on_the_new_daemon = [(kind, stub) for pid, kind, stub in gatewayd.read if pid == 102]
+    on_the_new_daemon = [
+        (kind, stub) for pid, kind, stub in gatewayd.read if pid == UNALLOCATABLE_PID + 1
+    ]
     assert on_the_new_daemon[:2] == [("http_revoke", "stub-gone"), ("regrant", "stub-live")]
     assert "stub-gone" in hf._REVOKED_STUBS and http_session._UNREVOKED == {}
 

@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import git_coord, platform_compat
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -42,6 +42,8 @@ from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
 from kiro_crew.workflow_memory import inherited_step_agent
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from kiro_crew.taskrunner import TaskRunner
 
 
@@ -240,6 +242,16 @@ async def _step_agent(run: Project) -> str:
     return run.agent or await asyncio.to_thread(inherited_step_agent, run.execution_context)
 
 
+def _tool_approver(run: Project, approve: Callable[[Any], Awaitable[bool]] | None) -> Any:
+    """*approve* (a step's gate or tool prompt), asked with the run's
+    ``owner_grants_withheld`` mark set for the gateway."""
+    if approve is None:
+        return None
+    from kiro_crew.messaging import owner_grants
+
+    return lambda event: owner_grants.asked_about(run.owner_grants_withheld, approve(event))
+
+
 async def self_review(self: TaskRunner, run: Project, task: Task, session_key: str = "") -> bool:
     """Delegate to standalone self_review for backward compat."""
     agent = await _step_agent(run)
@@ -338,8 +350,8 @@ async def _execute_single_task(
             ctx=self._ctx,
             agent=await _step_agent(run),
             on_notify=self._notify,
-            on_approval=self._on_approval,
-            on_tool_approval=self._on_tool_approval,
+            on_approval=_tool_approver(run, self._on_approval),
+            on_tool_approval=_tool_approver(run, self._on_tool_approval),
             auto_test=self._auto_test,
             test_cmd=self._test_cmd,
             # Run-scoped workspace wins over the runner default: a run whose

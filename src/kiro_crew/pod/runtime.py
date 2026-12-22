@@ -107,13 +107,11 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
     )
     from kiro_crew.pod.runtime_home import (  # noqa: F401
         SeedError,
-        StoreMapping,
         atomic_write_at,
         cleanup_home,
         is_link_or_junction,
         is_scenario_ref,
         left_behind_homes,
-        open_file_no_reparse,
         orphan_homes,
         pin_directory,
         resolve_seed_scenario,
@@ -1472,11 +1470,9 @@ def build_pod_env(
     "Connected" from a grant the operator minted on the real machine, and a
     grant minted inside the pod is a real, durable machine-level credential
     that OUTLIVES ``pod down``. This directory is nested INSIDE ``home_dir`` so
-    ``cleanup_home``'s teardown reclaims it with everything else. It holds no
-    secret by itself -- see ``_seed_pod_os_home`` for what is staged into it,
-    and ``acp/client.py`` / ``acp/runtime.py`` for the matching ``HOME`` remap
-    on the pod's OWN kiro-cli children, which is what makes kiro-cli's writes
-    land in this same tree.
+    ``cleanup_home``'s teardown reclaims it with everything else. Nothing from
+    the host is copied into it (see ``_seed_pod_os_home``), so it holds only the
+    grants the pod itself makes.
 
     ``skip_model_download`` boots the pod in the documented no-embedding-model
     mode by exporting ``KIROCREW_SKIP_MODEL_DOWNLOAD=1`` into THIS env only. It is
@@ -1745,38 +1741,30 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
     ),
     "kiro_crew.pod.runtime_home": (
         "SeedError",
-        "StoreMapping",
         "_CREATE_ATTEMPTS",
         "_HOME_RECLAIM_ATTEMPTS",
         "_HOME_RECLAIM_PAUSE_SECS",
-        "_RUNTIME_AUTH_STORE_FILE_CAP",
-        "_SQLITE_SIDECAR_SUFFIXES",
-        "_SQLITE_SUFFIXES",
         "_fixture_name_from_manifest_text",
-        "_is_sqlite_sidecar",
         "_open_seed_regular_file",
         "_pin_created_dir_windows",
         "_pin_outermost_existing_windows",
         "_prepare_seeded_home_dir",
         "_prepare_seeded_home_fd",
         "_refuse_reparse_chain",
+        "_remove_staged_sign_in_copies",
         "_rmtree_bounded",
-        "_runtime_auth_store_mappings",
         "_seed_home_windows",
         "_seed_pod_os_home",
         "_seed_pod_os_home_windows",
         "_seeded_scenario_from_fd",
         "_seeded_scenario_in_dir",
-        "_snapshot_sqlite_pinned",
-        "_stage_runtime_auth_store",
-        "_stage_runtime_auth_store_windows",
+        "_staged_sign_in_dirs",
         "_surviving_entries",
         "atomic_write_at",
         "cleanup_home",
         "is_link_or_junction",
         "is_scenario_ref",
         "left_behind_homes",
-        "open_file_no_reparse",
         "orphan_homes",
         "pin_directory",
         "resolve_seed_scenario",

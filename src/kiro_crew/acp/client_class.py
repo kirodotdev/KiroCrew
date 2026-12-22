@@ -1617,9 +1617,9 @@ class AcpClient:
     # has not answered: the answer to a steer sent then would not be read until
     # the approval is, past the steer's own wait.
     _parked_on_permission: bool = False
-    # (turn request id, ``<user_message>``-wrapped text) for each steer accepted
-    # into the running turn and not yet released by its terminal.
-    _steers_accepted: list[tuple[int, str]]
+    # ``<user_message>``-wrapped text of each steer accepted into the running turn
+    # and not yet reported consumed or released by its terminal.
+    _steers_accepted: list[str]
     # (turn request id, text) for each steer that arrived while a tool call of
     # the running turn was open, oldest first, until it is sent.
     _steers_held: list[tuple[int, str]]

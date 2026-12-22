@@ -205,8 +205,9 @@
       "file_pending_review_outside_app_exit": "सेव नहीं हो सका। यह सेटिंग फ़ाइल {{productName}} के बाहर बदली गई। “{{control}}” दबाओ, सेटिंग → सुरक्षा में बदलाव देखो, फिर दोबारा कोशिश करो।",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "टर्मिनल में kirocrew token चलाऐँ, फिर नीचे साइन-इन URL पेस्ट करें और Enter दबाएँ।",
+      "browser_not_signed_in": "यह ब्राउज़र साइन इन नहीं है।",
       "session_expired": "सत्र समाप्त हो गया।",
-      "session_expired_sign_in_again": "तुम्हारा साइन-इन अब मान्य नहीं है। टर्मिनल में kirocrew token चलाओ, फिर दोबारा साइन इन करने के लिए इस पेज के ऊपर वाले बैनर में साइन-इन URL पेस्ट करो।",
+      "session_expired_sign_in_again": "साइन इन करने के लिए टर्मिनल में kirocrew token चलाओ, फिर इस पेज के ऊपर वाले बैनर में साइन-इन URL पेस्ट करो।",
       "stale_owner_session": "यह सत्र कॉन्फ़िगर किए गए स्वामी से पहले का है। फिर से साइन इन करें।",
       "stale_owner_session_sign_in_again": "यह सत्र कॉन्फ़िगर किए गए स्वामी से पहले का है (साइन इन KIROCREW_OWNER_ID सेट होने से पहले हुआ था)। टर्मिनल में kirocrew token चलाएँ, फिर फिर से साइन इन करने के लिए इस पृष्ठ के शीर्ष पर बैनर में साइन-इन URL पेस्ट करें।",
       "stream_ended_without_completion": "स्ट्रीम पूरी होने से पहले समाप्त हो गई",
@@ -266,6 +267,7 @@
     "host_offline_title": "गेटवे तक नहीं पहुँच पा रहे।",
     "host_offline_reconnects": "अगर गेटवे इसी मशीन पर है, तो टर्मिनल में {{command}} से इसे शुरू करो। अगर तुम पोर्ट फ़ॉरवर्ड से इस तक पहुँचते हो, तो देखो कि फ़ॉरवर्ड अभी भी चालू है। वापस आने पर यह पेज अपने आप फिर से कनेक्ट हो जाएगा।",
     "host_offline_sessions_kept": "तुम्हारे सेशन सुरक्षित हैं।",
+    "not_signed_in_see_banner_above": "साइन इन नहीं है — ऊपर दिया बैनर देखो",
     "gateway_offline_session_expired_see_banner_above": "गेटवे ऑफ़लाइन — सत्र समाप्त हो गया, ऊपर दिया बैनर देखें",
     "i_d_like_to_request_a_feature": "मुझे एक फ़ीचर का अनुरोध करना है!",
     "iam_identity_center": "IAM Identity Center",
@@ -3500,32 +3502,14 @@
       "hide_resolved_count_other": "{{count}} हल किए गए छिपाओ"
     },
     "computerUseLiveView": {
-      "close": "बंद करो",
-      "close_live_desktop_view": "लाइव डेस्कटॉप दृश्य बंद करो",
-      "desktop": "डेस्कटॉप",
-      "desktop_app": "डेस्कटॉप — {{name}}",
-      "desktop_live": "डेस्कटॉप — लाइव",
-      "drag_to_resize": "आकार बदलने के लिए खींचो",
-      "enlarge": "बड़ा करें",
-      "enlarge_live_desktop_view": "लाइव डेस्कटॉप व्यू बड़ा करें",
+      "agents_window": "एजेंट की विंडो",
+      "ended": "समाप्त",
       "live_desktop_view": "लाइव डेस्कटॉप दृश्य",
-      "minimize_live_desktop_view_to_corner": "लाइव डेस्कटॉप दृश्य कोने में छोटा करो",
-      "minimize_to_corner": "कोने में छोटा करो",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "अभी कोई डेस्कटॉप फ़्रेम नहीं। फ़्रेम तब दिखते हैं जब एजेंट किसी ऐप की खिड़की पढ़ता है — और पासवर्ड फ़ील्ड वाली खिड़की के लिए कभी नहीं।",
+      "no_picture_yet": "अभी कोई तस्वीर नहीं।",
+      "password_windows_never_shown": "पासवर्ड फ़ील्ड वाली विंडो कभी नहीं दिखाई जाती।",
       "read_only": "सिर्फ़ पढ़ना",
-      "read_only_relayed_from_the_agent_s_own_screensho": "केवल-पठनीय — एजेंट के अपने स्क्रीनशॉट से रिले किया गया",
-      "resize_live_desktop_view_bottom": "लाइव डेस्कटॉप व्यू का आकार बदलें (नीचे)",
-      "resize_live_desktop_view_bottom_left": "लाइव डेस्कटॉप व्यू का आकार बदलें (नीचे बाएँ)",
-      "resize_live_desktop_view_bottom_right": "लाइव डेस्कटॉप व्यू का आकार बदलें (नीचे दाएँ)",
-      "resize_live_desktop_view_left": "लाइव डेस्कटॉप व्यू का आकार बदलें (बाएँ)",
-      "resize_live_desktop_view_right": "लाइव डेस्कटॉप व्यू का आकार बदलें (दाएँ)",
-      "resize_live_desktop_view_top": "लाइव डेस्कटॉप व्यू का आकार बदलें (ऊपर)",
-      "resize_live_desktop_view_top_left": "लाइव डेस्कटॉप व्यू का आकार बदलें (ऊपर बाएँ)",
-      "resize_live_desktop_view_top_right": "लाइव डेस्कटॉप व्यू का आकार बदलें (ऊपर दाएँ)",
-      "show_live_desktop_view": "लाइव डेस्कटॉप दृश्य दिखाओ",
-      "shrink": "छोटा करें",
-      "shrink_live_desktop_view": "लाइव डेस्कटॉप व्यू छोटा करें",
-      "updated": "अपडेट हुआ"
+      "updated": "अपडेट हुआ",
+      "view_full_screen": "पूरी स्क्रीन पर देखो"
     },
     "contentRenderer": {
       "changes_update_svg_preview_as_you_type": "आपके टाइप करते ही बदलाव पूर्वावलोकन में दिखाई देंगे।",
@@ -4444,6 +4428,7 @@
       "set_up_kiro": "Kiro सेट अप करो",
       "setup": "सेटअप",
       "setup_check_unavailable": "सेटअप जाँच उपलब्ध नहीं",
+      "sign_in_to_continue": "जारी रखने के लिए साइन इन करो।",
       "sign_in_again_to_continue": "जारी रखने के लिए फिर से साइन इन करो।",
       "sign_in_bundled_hint": "यह लंबा पाथ डेस्कटॉप ऐप के साथ आया Kiro CLI ({{binary}}) है। इनमें से कोई एक कमांड ठीक वैसे ही चलाओ जैसे दिखाया गया है।",
       "sign_in_bundled_hint_windows": "लंबा पहला हिस्सा PowerShell शुरू करता है और डेस्कटॉप ऐप के साथ आया Kiro CLI ({{binary}}) चलाता है, उसका अपने-आप अपडेट बंद रखकर। इनमें से कोई एक कमांड PowerShell या Command Prompt में ठीक वैसे ही चलाओ जैसे दिखाया गया है।",
@@ -4507,6 +4492,12 @@
       "agent_install_adapter_on_host": "गेटवे होस्ट पर {{name}} का ACP अडैप्टर ({{components}}) इंस्टॉल करो।",
       "agent_cli_found": "गेटवे होस्ट पर {{name}} CLI मिल गया।",
       "agent_missing_components": "ये कॉम्पोनेंट नहीं मिले: {{components}}",
+      "server_copy_antigravity_install": "{{url}} डाउनलोड करो और {{server}} और {{helper}} को PATH की एक ही डायरेक्टरी में अनज़िप करो, या ANTIGRAVITY_ACP_BIN को उसकी agy_acp_server एक्ज़ीक्यूटेबल पर सेट करो।",
+      "server_copy_antigravity_verified": "{{productName}} सिर्फ़ Google Antigravity ACP {{versions}} को सत्यापित करता है और दूसरे वर्शन तब तक मना करता है जब तक वे सत्यापित नहीं होते।",
+      "server_copy_antigravity_install_any_host": "{{version}} इंस्टॉल करो: https://dl.google.com/agy-extensions/releases/OS/ से agy-acp-server-{{version}}-PLATFORM.zip डाउनलोड करो (OS macos, linux या windows है; PLATFORM darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 या windows-arm64 है), या ANTIGRAVITY_ACP_BIN को उसकी agy_acp_server एक्ज़ीक्यूटेबल पर सेट करो।",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP खुद साइन इन करता है। गेटवे होस्ट के टर्मिनल में $GEMINI_HOME/antigravity-acp/settings.json में auth.type को oauth-personal पर सेट करो और नई चैट शुरू करो; रनटाइम ब्राउज़र में Google साइन-इन खोलता है।",
+      "server_copy_host_terminal_note": "सेटअप के बाद गेटवे का मालिक डैशबोर्ड के टर्मिनल पैनल से ऐसा टर्मिनल खोल सकता है, जहाँ वह पैनल चालू हो।",
+      "server_copy_antigravity_verified_only": "{{productName}} सिर्फ़ Google Antigravity ACP {{versions}} को सत्यापित करता है और दूसरे वर्शन मना करता है।",
       "agent_install_needs_node": "इस कमांड के लिए गेटवे होस्ट पर Node.js और npm होने चाहिए। <0>Node.js डाउनलोड करो</0>",
       "agent_install_then_check": "इंस्टॉल करने के बाद “फिर से जाँचो” दबाओ, ताकि गेटवे {{name}} को फिर से खोजे।",
       "agent_recheck_still_missing": "जाँच हो गई: गेटवे होस्ट पर {{name}} इस्तेमाल के लिए तैयार नहीं है।",
@@ -5904,6 +5895,7 @@
     },
     "sidePanelLayout": {
       "more_below": "नीचे और है",
+      "resize_section_list": "अनुभाग सूची का आकार बदलो",
       "update_available": "अपडेट उपलब्ध है"
     },
     "sideSheet": {
@@ -7817,6 +7809,7 @@
       "status_applying": "लागू हो रहा है…",
       "status_applying_step": "{{total}} में से चरण {{done}} लागू हो रहा है…",
       "status_previewing": "प्रीव्यू अपडेट हो रहा है…",
+      "status_stopped_step": "{{total}} में से चरण {{step}} पूरा नहीं हुआ। “जारी रखो” दबाने पर उसी चरण से फिर से शुरू होगा।",
       "status_undoing": "वापस लिया जा रहा है…",
       "status_waiting_signin": "तुम्हारे साइन-इन पूरा करने का इंतज़ार है…",
       "title_hook_create": "Hook जोड़ें: {{name}}",
@@ -8571,6 +8564,7 @@
       "open_settings": "सेटिंग्स खोलो"
     },
     "externalOpenFailed": {
+      "editor_title": "तुम्हारा एडिटर नहीं खुल सका",
       "title": "ब्राउज़र नहीं खुल सका",
       "copy": "लिंक कॉपी करो",
       "copied": "कॉपी हो गया"
@@ -8702,7 +8696,9 @@
     },
     "computerUseLive": {
       "live": "लाइव · सिर्फ़ पढ़ना",
-      "last_screenshot": "आख़िरी स्क्रीनशॉट",
+      "live_view_off": "लाइव दृश्य बंद है",
+      "not_updating": "अपडेट नहीं हो रहा",
+      "turn_on_in_settings": "सेटिंग्स में चालू करो",
       "reason_secure_field": "रुका है: पासवर्ड फ़ील्ड",
       "reason_walk_incomplete": "रुका है: विंडो बहुत बड़ी",
       "reason_window_unavailable": "रुका है: विंडो उपलब्ध नहीं",
@@ -8716,10 +8712,11 @@
       "reason_not_driving": "बंद: एजेंट खाली है",
       "reason_consent_pending": "पहले स्क्रीनशॉट का इंतज़ार",
       "reason_stalled": "बंद: कैप्चर बहुत धीमा",
-      "reason_busy": "बंद: दूसरी चैट लाइव है",
+      "reason_busy": "दूसरी चैट का लाइव दृश्य खत्म होने पर शुरू होगा।",
       "reason_disabled": "बंद: Computer Use बंद है",
       "reason_live_off": "बंद: लाइव दृश्य बंद",
       "reason_unsupported": "यहाँ उपलब्ध नहीं",
+      "reason_another_window": "रुका है: दूसरी चैट की विंडो का इंतज़ार",
       "reason_other": "रुका है"
     },
     "yoloMigrationNotice": {
@@ -11917,6 +11914,10 @@
         "move_all_waiting": "तुम्हारी मंज़ूरी का इंतज़ार कर रहा कार्य अभी बैकग्राउंड में नहीं जा सकता।",
         "move_all_failed": "चल रहे कार्यों को बैकग्राउंड में नहीं ले जाया जा सका।",
         "panel_keys_tip": "X रेखांकित कार्य को रोकता है। Shift+X इस चैट के हर चल रहे बैकग्राउंड कार्य को, जो अभी सूची में नहीं है उसे भी, और बैकग्राउंड कार्य के लिए एजेंट के टर्न को रोकता है।"
+      },
+      "cronForkHint": {
+        "fork": "नई चैट में जारी रखो",
+        "hint": "इस शेड्यूल किए गए जॉब की चैट की अनुमतियाँ सीमित हैं। नई चैट में तुम्हारी सामान्य अनुमतियाँ रहती हैं।"
       }
     },
     "chatPage": {
@@ -12684,6 +12685,7 @@
       "muted": "म्यूट: कोई ध्वनि, सूचना या बैज नहीं",
       "process_released": "निष्क्रिय: अगले संदेश पर फिर शुरू",
       "chat_with_folder": "{{folder}} के साथ चैट",
+      "open_bot_of_folder": "{{name}} खोलो",
       "conductor_tag": "कंडक्टर",
       "models": "मॉडल के अनुसार फ़िल्टर",
       "model_default_label": "कोई मॉडल नहीं चुना गया (एजेंट डिफ़ॉल्ट)",
@@ -14348,6 +14350,16 @@
         "extraction_effort_label": "एक्सट्रैक्शन एफ़र्ट",
         "effort_hint": "कोई स्तर चुनने तक, डिफ़ॉल्ट रूप से High effort चलता है।",
         "effort_model_unknown_hint": "मॉडल रनटाइम पर चुना जाता है, इसलिए effort तभी लागू होता है जब चुना गया मॉडल उसे सपोर्ट करता हो। डिफ़ॉल्ट High effort चलता है।"
+      },
+      "audience": {
+        "all_sources": "सभी स्रोत",
+        "global": "वैश्विक (सभी Bot)",
+        "global_only": "सिर्फ़ वैश्विक",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot सूची लोड नहीं हो सकी।",
+        "for_bot": "केवल Bot {{name}} के लिए",
+        "removed_bot": "हटाया गया एक Bot",
+        "add_for": "किसके लिए"
       }
     },
     "localStorageDebug": {
@@ -19928,6 +19940,8 @@
       },
       "remoteControlCard": {
         "title": "रिमोट कंट्रोल",
+        "endpoint_id": "एंडपॉइंट ID",
+        "copy_endpoint_id": "एंडपॉइंट ID कॉपी करो",
         "on": "रिमोट कंट्रोल चालू है। तुम्हारा Kiro खाता तुम्हारे दूसरे डिवाइस से {{productName}} तक पहुँच सकता है।",
         "not_connected": "रिमोट कंट्रोल चालू है पर जुड़ा नहीं है। अगर तुमने इसे {{productName}} के पिछली बार शुरू होने के बाद सेट किया, तो {{productName}} फिर से शुरू करो। अगर अवलोकन में टनल टाइल कोई त्रुटि दिखाए, तो वह त्रुटि कारण बताती है। अगर रिमोट कंट्रोल इस क्रू का Kiro साइन-इन इस्तेमाल करता है, तो उसे मौजूदा कंपनी SSO साइन-इन चाहिए। सेटिंग्स → Kiro खाता से अपनी कंपनी SSO से साइन इन करो।",
         "connecting": "रिमोट कंट्रोल चालू है और कनेक्ट हो रहा है। रीस्टार्ट की ज़रूरत नहीं है।",
@@ -20681,6 +20695,7 @@
       "bot_channels_restart_note": "खुली चैट कुछ देर के लिए डिस्कनेक्ट होती हैं। अगर कोई काम चल रहा है, तो {{productName}} उसे रोकने से पहले पूछता है।",
       "bot_channels_status_connected": "जुड़ा हुआ",
       "bot_channels_status_restart": "जोड़ने के लिए {{productName}} फिर से शुरू करो",
+      "bot_channels_status_needs_tokens": "Socket Mode के लिए बॉट टोकन और ऐप टोकन चाहिए",
       "bot_channels_status_denied": "तुम्हारे संगठन की चैनल नीति से बंद",
       "bot_channels_status_hand": "config.json में सेट किया गया",
       "bot_channels_load_error": "इस Bot के चैनल लोड नहीं हो सके।",
@@ -20694,6 +20709,7 @@
       "bot_channels_senders_trust_hint": "{{trust}} पर, यहाँ सूची में रखा Slack बॉट तुमसे पूछे बिना टूल चला सकता है, जैसे सूची में रखा कोई इंसान। * के साथ नीचे लिखे चैनलों और ग्रुप DM में हर कोई ऐसा कर सकता है, पर कभी कोई बॉट या आमने-सामने का DM नहीं।",
       "bot_channels_conversations": "यह किन चैनलों में सुनता है",
       "bot_channels_conversations_hint": "खाली का मतलब है हर वह चैनल जिसमें ऐप है; एक-से-एक डायरेक्ट मैसेज हमेशा पहुँचते हैं। पहले ऐप को बुलाओ: चैनल में /invite @ और ऐप का नाम लिखो। चैनल ID के लिए चैनल के नाम पर क्लिक करो और About में नीचे जाओ।",
+      "bot_channels_relay_conversations_hint": "कम से कम एक चैनल ID लिखो: Bot सिर्फ़ उन्हीं चैनलों में सुनता है, डायरेक्ट मैसेज कभी नहीं।",
       "bot_channels_preview_off": "चैट ऐप जोड़ने के लिए {{place}} में चालू करो",
       "bot_channels_sender_owner": "मालिक",
       "bot_channels_sender_not_shared": "मेहमान: Slack एक्सेस साझा करने की सूची में नहीं",
@@ -20718,6 +20734,7 @@
       "bot_channels_err_everyone": "* इस्तेमाल करने के लिए, यह किन चैनलों में सुनता है में कम से कम एक चैनल जोड़ो।",
       "bot_channels_err_conversations": "Slack चैनल ID कुछ ऐसा दिखता है: C0123ABC।",
       "bot_channels_err_owner": "Slack मेंबर ID कुछ ऐसा दिखता है: U0123ABC।",
+      "bot_channels_err_relay_channel": "Kiro relay से चलाने पर कम से कम एक चैनल ID जोड़ो, जैसे C0123ABC। डायरेक्ट मैसेज नहीं गिने जाते।",
       "bot_channels_err_generic": "कुछ गड़बड़ हो गई। फिर से कोशिश करो।",
       "drawer_delegated_working": "सौंपे गए कार्य चल रहे हैं",
       "details": "विवरण",
@@ -22260,6 +22277,7 @@
     "preview_expiry": "पूर्वावलोकन {{time}} तक मान्य है। फिर नया पूर्वावलोकन करो।",
     "previous": "पिछला पेज",
     "removed": "यह याद भुला दी जाएगी।",
+    "removed_record": "हटाया गया",
     "replace": "खोजें और बदलें",
     "replace_hint": "टेक्स्ट और JSON के स्ट्रिंग मान अपडेट करता है। कुंजियाँ, स्रोत और दायरा बने रहते हैं।",
     "replace_title": "चुनी गई यादें संपादित करें",
@@ -22291,6 +22309,12 @@
     "restore_version": "“{{value}}” वापस लाओ",
     "restore_title": "पुराना संस्करण वापस लाओ",
     "restore_hint": "पुनर्स्थापित करने से यह मान एक नए संस्करण के रूप में सहेजा जाता है। पुराने संस्करण इतिहास में बने रहते हैं।",
+    "restore_removed_title": "यह स्मृति वापस लाओ",
+    "bring_back": "वापस लाओ",
+    "keep_removed": "हटाया हुआ रहने दो",
+    "keep_removed_title": "यह स्मृति हटाई हुई रहने दो",
+    "closes_proposals": "बंद होने वाले लंबित प्रस्ताव: {{count}}",
+    "show_all_proposals": "सभी प्रस्ताव दिखाओ ({{count}})",
     "restored": "पुनर्स्थापित संस्करण",
     "restore_now": "अभी",
     "restore_after": "वापस लाने के बाद"
@@ -22479,6 +22503,8 @@
     "copy_reason_bot_deleted": "{{target}} हटा दिया गया। इसे पूर्ववत करने के लिए, उसकी मेमोरी के साथ एक बॉट बनाओ।",
     "copy_reason_restored": "रुकी: {{store}} की मेमोरी बैकअप से वापस लाई गई। जारी रखने के लिए फिर से कॉपी करो।",
     "copy_reason_repeated_error": "रुकी: लगातार 3 बार विफल हुई। जारी रखने के लिए फिर से कॉपी करो।",
+    "knowledge_docs_failed": "इस Bot के Knowledge स्रोत नहीं पढ़े जा सके।",
+    "knowledge_docs": "इस Bot का ज्ञान: {{formatted}}",
     "undecodable_files_title": "मेमोरी से बाहर: मान्य UTF-8 नहीं",
     "undecodable_files_fix": "मेमोरी फ़ोल्डर की हर फ़ाइल को UTF-8 टेक्स्ट के रूप में सहेजो: {{files}}",
     "undecodable_files_more": "और {{more}}"

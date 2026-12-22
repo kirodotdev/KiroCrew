@@ -195,8 +195,9 @@
       "file_pending_review_outside_app_exit": "保存失败。此设置文件在 {{productName}} 之外被修改。点击“{{control}}”，在“设置 → 安全”中查看这项更改，然后再试一次。",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "在终端中运行 kirocrew token，然后将登录 URL 粘贴到下方并按 Enter。",
+      "browser_not_signed_in": "此浏览器尚未登录。",
       "session_expired": "会话已过期。",
-      "session_expired_sign_in_again": "你的登录已不再有效。请在终端运行 kirocrew token，然后将登录 URL 粘贴到本页顶部的横幅中重新登录。",
+      "session_expired_sign_in_again": "要登录，请在终端运行 kirocrew token，然后将登录 URL 粘贴到本页顶部的横幅中。",
       "stale_owner_session": "此会话早于已配置的所有者。请重新登录。",
       "stale_owner_session_sign_in_again": "此会话早于已配置的所有者（登录发生在设置 KIROCREW_OWNER_ID 之前）。请在终端运行 kirocrew token，然后将登录 URL 粘贴到本页顶部的横幅中重新登录。",
       "stream_ended_without_completion": "流在完成前结束",
@@ -256,6 +257,7 @@
     "host_offline_title": "无法连接到网关。",
     "host_offline_reconnects": "如果网关在这台电脑上，在终端运行 {{command}} 启动它。如果你通过端口转发访问它，检查转发是否仍在运行。网关恢复后，此页面会自动重新连接。",
     "host_offline_sessions_kept": "你的会话会被保留。",
+    "not_signed_in_see_banner_above": "未登录 — 见上方横幅",
     "gateway_offline_session_expired_see_banner_above": "网关离线 — 会话已过期，见上方横幅",
     "i_d_like_to_request_a_feature": "我想提一个功能建议！",
     "iam_identity_center": "IAM Identity Center",
@@ -3431,32 +3433,14 @@
       "hide_resolved_count_other": "隐藏 {{count}} 条已解决"
     },
     "computerUseLiveView": {
-      "close": "关闭",
-      "close_live_desktop_view": "关闭桌面实时视图",
-      "desktop": "桌面",
-      "desktop_app": "桌面 — {{name}}",
-      "desktop_live": "桌面 — 实时",
-      "drag_to_resize": "拖动以调整大小",
-      "enlarge": "放大",
-      "enlarge_live_desktop_view": "放大实时桌面视图",
+      "agents_window": "智能体的窗口",
+      "ended": "已结束",
       "live_desktop_view": "桌面实时视图",
-      "minimize_live_desktop_view_to_corner": "把桌面实时视图缩到角落",
-      "minimize_to_corner": "缩到角落",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "还没有桌面画面。当代理读取某个应用窗口时会出现画面——含密码字段的窗口永远不会被截取。",
+      "no_picture_yet": "还没有画面。",
+      "password_windows_never_shown": "含密码框的窗口绝不会显示。",
       "read_only": "只读",
-      "read_only_relayed_from_the_agent_s_own_screensho": "只读 — 由代理自己的截图转发而来",
-      "resize_live_desktop_view_bottom": "调整实时桌面视图大小（底部）",
-      "resize_live_desktop_view_bottom_left": "调整实时桌面视图大小（左下）",
-      "resize_live_desktop_view_bottom_right": "调整实时桌面视图大小（右下）",
-      "resize_live_desktop_view_left": "调整实时桌面视图大小（左侧）",
-      "resize_live_desktop_view_right": "调整实时桌面视图大小（右侧）",
-      "resize_live_desktop_view_top": "调整实时桌面视图大小（顶部）",
-      "resize_live_desktop_view_top_left": "调整实时桌面视图大小（左上）",
-      "resize_live_desktop_view_top_right": "调整实时桌面视图大小（右上）",
-      "show_live_desktop_view": "显示桌面实时视图",
-      "shrink": "缩小",
-      "shrink_live_desktop_view": "缩小实时桌面视图",
-      "updated": "更新于"
+      "updated": "更新于",
+      "view_full_screen": "全屏查看"
     },
     "contentRenderer": {
       "changes_update_svg_preview_as_you_type": "输入时，预览会实时更新。",
@@ -4359,6 +4343,7 @@
       "set_up_kiro": "设置 Kiro",
       "setup": "安装设置",
       "setup_check_unavailable": "无法检查安装状态",
+      "sign_in_to_continue": "登录以继续。",
       "sign_in_again_to_continue": "请重新登录以继续。",
       "sign_in_bundled_hint": "这段长路径是桌面应用自带的 Kiro CLI（{{binary}}）。照原样运行其中一条命令即可。",
       "sign_in_bundled_hint_windows": "前面那段长内容会启动 PowerShell，并在关闭自动更新的情况下运行桌面应用自带的 Kiro CLI（{{binary}}）。在 PowerShell 或命令提示符中照原样运行其中一条命令即可。",
@@ -4422,6 +4407,12 @@
       "agent_install_adapter_on_host": "在网关主机上安装 {{name}} 的 ACP 适配器（{{components}}）。",
       "agent_cli_found": "已在网关主机上找到 {{name}} CLI。",
       "agent_missing_components": "缺少组件：{{components}}",
+      "server_copy_antigravity_install": "下载 {{url}}，将 {{server}} 和 {{helper}} 解压到 PATH 中的同一个目录，或将 ANTIGRAVITY_ACP_BIN 设为其 agy_acp_server 可执行文件。",
+      "server_copy_antigravity_verified": "{{productName}} 仅验证了 Google Antigravity ACP {{versions}}，在其他版本通过验证之前会拒绝它们。",
+      "server_copy_antigravity_install_any_host": "请安装 {{version}}：从 https://dl.google.com/agy-extensions/releases/OS/ 下载 agy-acp-server-{{version}}-PLATFORM.zip（OS 为 macos、linux 或 windows；PLATFORM 为 darwin-arm64、darwin-x86_64、linux-x86_64、linux-arm64、windows-x86_64 或 windows-arm64），或将 ANTIGRAVITY_ACP_BIN 设为其 agy_acp_server 可执行文件。",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP 需要自行登录。在网关主机的终端中，将 $GEMINI_HOME/antigravity-acp/settings.json 中的 auth.type 设为 oauth-personal，然后开始新聊天；运行时会在浏览器中打开 Google 登录。",
+      "server_copy_host_terminal_note": "设置完成后，网关所有者可以在仪表板的“终端”面板中打开这样的终端（前提是该面板已开启）。",
+      "server_copy_antigravity_verified_only": "{{productName}} 仅验证了 Google Antigravity ACP {{versions}}，会拒绝其他版本。",
       "agent_install_needs_node": "此命令需要网关主机上已安装 Node.js 和 npm。<0>下载 Node.js</0>",
       "agent_install_then_check": "安装后点击“重新检查”，让网关重新查找 {{name}}。",
       "agent_recheck_still_missing": "已检查：{{name}} 在网关主机上无法使用。",
@@ -5794,6 +5785,7 @@
     },
     "sidePanelLayout": {
       "more_below": "下方还有",
+      "resize_section_list": "调整分区列表大小",
       "update_available": "有可用更新"
     },
     "sideSheet": {
@@ -7679,6 +7671,7 @@
       "status_applying": "正在应用…",
       "status_applying_step": "正在应用第 {{done}} 步，共 {{total}} 步…",
       "status_previewing": "正在更新预览…",
+      "status_stopped_step": "第 {{step}} 步（共 {{total}} 步）没有完成。按“继续”会从这一步重新开始。",
       "status_undoing": "正在撤销…",
       "status_waiting_signin": "等你完成登录…",
       "title_hook_create": "添加 hook：{{name}}",
@@ -8408,6 +8401,7 @@
       "open_settings": "打开设置"
     },
     "externalOpenFailed": {
+      "editor_title": "无法打开你的编辑器",
       "title": "无法打开浏览器",
       "copy": "复制链接",
       "copied": "已复制"
@@ -8539,7 +8533,9 @@
     },
     "computerUseLive": {
       "live": "实时 · 只读",
-      "last_screenshot": "最后一张截图",
+      "live_view_off": "实时视图已关闭",
+      "not_updating": "未在更新",
+      "turn_on_in_settings": "在设置中启用",
       "reason_secure_field": "已暂停：密码框",
       "reason_walk_incomplete": "已暂停：窗口太大",
       "reason_window_unavailable": "已暂停：窗口不可用",
@@ -8553,10 +8549,11 @@
       "reason_not_driving": "已停止：智能体空闲",
       "reason_consent_pending": "等待第一张截图",
       "reason_stalled": "已停止：截取太慢",
-      "reason_busy": "已停止：另一个对话在实时显示",
+      "reason_busy": "另一个对话的实时视图结束后开始。",
       "reason_disabled": "已停止：Computer Use 已关闭",
       "reason_live_off": "已停止：实时视图已关闭",
       "reason_unsupported": "此处不可用",
+      "reason_another_window": "已暂停：正在等待另一个对话的窗口",
       "reason_other": "已暂停"
     },
     "yoloMigrationNotice": {
@@ -11652,6 +11649,10 @@
         "move_all_waiting": "等待你批准的任务暂时不能移到后台。",
         "move_all_failed": "无法将运行中的任务移到后台。",
         "panel_keys_tip": "X 停止带轮廓的任务。Shift+X 停止此对话中全部运行中后台任务（含尚未列出者），以及代理为后台任务开启的轮次。"
+      },
+      "cronForkHint": {
+        "fork": "在新聊天中继续",
+        "hint": "此定时任务的聊天权限受限。新聊天会使用你的常规权限。"
       }
     },
     "chatPage": {
@@ -12363,6 +12364,7 @@
       "muted": "已静音：无提示音、通知或徽标",
       "process_released": "休眠中：收到下一条消息时恢复",
       "chat_with_folder": "和 {{folder}} 聊天",
+      "open_bot_of_folder": "打开 {{name}}",
       "conductor_tag": "调度者",
       "models": "按模型筛选",
       "model_default_label": "未选择模型（智能体默认）",
@@ -13993,6 +13995,16 @@
         "extraction_effort_label": "提取投入",
         "effort_hint": "选择级别之前，默认使用 High effort。",
         "effort_model_unknown_hint": "模型在运行时才确定，因此只有当解析出的模型支持 effort 时才会应用。默认使用 High effort。"
+      },
+      "audience": {
+        "all_sources": "所有来源",
+        "global": "全局（所有 Bot）",
+        "global_only": "仅全局",
+        "show_documents_for": "Bot",
+        "bots_failed": "无法加载 Bot 列表。",
+        "for_bot": "仅限 Bot {{name}}",
+        "removed_bot": "已删除的 Bot",
+        "add_for": "给谁"
       }
     },
     "localStorageDebug": {
@@ -19457,6 +19469,8 @@
       },
       "remoteControlCard": {
         "title": "远程控制",
+        "endpoint_id": "端点 ID",
+        "copy_endpoint_id": "复制端点 ID",
         "on": "远程控制已开启。你的 Kiro 账户可以从其他设备访问 {{productName}}。",
         "not_connected": "远程控制已开启但未连接。如果你在 {{productName}} 上次启动后设置了它，请重启 {{productName}}。如果概览中的隧道卡片显示错误，该错误会说明原因。如果远程控制使用此 Crew 的 Kiro 登录，它需要有效的公司 SSO 登录。请在 设置 → Kiro 账户 中用公司 SSO 登录。",
         "connecting": "远程控制已开启，正在连接。无需重启。",
@@ -20200,6 +20214,7 @@
       "bot_channels_restart_note": "打开的聊天会短暂断开。如有工作正在运行，{{productName}} 会先询问再停止它。",
       "bot_channels_status_connected": "已连接",
       "bot_channels_status_restart": "重启 {{productName}} 以完成连接",
+      "bot_channels_status_needs_tokens": "Socket Mode 需要机器人令牌和应用令牌",
       "bot_channels_status_denied": "已被你所在组织的频道策略关闭",
       "bot_channels_status_hand": "在 config.json 中设置",
       "bot_channels_load_error": "无法加载这个 Bot 的频道。",
@@ -20213,6 +20228,7 @@
       "bot_channels_senders_trust_hint": "在 {{trust}} 下，你在这里列出的 Slack 机器人可以直接运行工具，不先问你，和你列出的人一样。* 让下面的频道和群组私信里的所有人也可以这样，但从不包括机器人或一对一私信。",
       "bot_channels_conversations": "它在哪些频道里听",
       "bot_channels_conversations_hint": "留空即应用所在的每个频道，一对一私信始终能送达。先邀请应用：在频道里输入 /invite @ 加应用名称。复制频道 ID：点击频道名称，滚动到 About 底部。",
+      "bot_channels_relay_conversations_hint": "至少列出一个频道 ID：Bot 只在这些频道里收听，从不接收私信。",
       "bot_channels_preview_off": "在{{place}}里打开，才能连接聊天应用",
       "bot_channels_sender_owner": "所有者",
       "bot_channels_sender_not_shared": "访客：不在共享 Slack 访问权限名单里",
@@ -20237,6 +20253,7 @@
       "bot_channels_err_everyone": "要使用 *，请在“它在哪些频道里听”里至少添加一个频道。",
       "bot_channels_err_conversations": "Slack 频道 ID 类似 C0123ABC。",
       "bot_channels_err_owner": "Slack 成员 ID 类似 U0123ABC。",
+      "bot_channels_err_relay_channel": "通过 Kiro relay 时，至少添加一个频道 ID，例如 C0123ABC。私信不算。",
       "bot_channels_err_generic": "出了点问题，请重试。",
       "drawer_delegated_working": "委派的任务正在运行",
       "details": "详情",
@@ -21741,6 +21758,7 @@
     "preview_expiry": "预览在 {{time}} 过期，过期后请重新预览。",
     "previous": "上一页",
     "removed": "这条记忆将被遗忘。",
+    "removed_record": "已移除",
     "replace": "查找并替换",
     "replace_hint": "更新文本和 JSON 字符串值，保留键名、来源与作用范围。",
     "replace_title": "编辑所选记忆",
@@ -21772,6 +21790,12 @@
     "restore_version": "恢复为“{{value}}”",
     "restore_title": "恢复较早的版本",
     "restore_hint": "恢复会把这个值保存为新版本。较早的版本仍保留在历史中。",
+    "restore_removed_title": "找回这条记忆",
+    "bring_back": "找回",
+    "keep_removed": "保持移除",
+    "keep_removed_title": "让这条记忆保持移除",
+    "closes_proposals": "将关闭待处理提案：{{count}}",
+    "show_all_proposals": "显示全部建议（{{count}}）",
     "restored": "已恢复的版本",
     "restore_now": "当前",
     "restore_after": "恢复后"
@@ -21955,6 +21979,8 @@
     "copy_reason_bot_deleted": "{{target}} 已被删除。要撤销，请用它的记忆新建一个 bot。",
     "copy_reason_restored": "已停止：{{store}} 的记忆已从备份恢复。再复制一次即可继续。",
     "copy_reason_repeated_error": "已停止：连续失败 3 次。再复制一次即可继续。",
+    "knowledge_docs_failed": "无法读取这个 Bot 的知识来源。",
+    "knowledge_docs": "这个 Bot 的知识：{{formatted}}",
     "undecodable_files_title": "未纳入记忆：不是有效的 UTF-8",
     "undecodable_files_fix": "将记忆文件夹中的每个文件保存为 UTF-8 文本：{{files}}",
     "undecodable_files_more": "还有 {{more}} 个"

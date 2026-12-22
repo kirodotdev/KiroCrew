@@ -37,8 +37,11 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
+from kiro_crew.testing.ids import unallocatable_pids
 
 _URL = "https://auth.example.com/authorize?state=lazy-1"
+#: The engines' pids, which no live process can own.
+_PIDS = unallocatable_pids(3)
 _TWO_HOLD = "more than one session may hold that MCP server"
 _FABRIC = "kiro_crew.acp.kas_mcp_lazy_sign_in_fabric"
 
@@ -46,7 +49,7 @@ _FABRIC = "kiro_crew.acp.kas_mcp_lazy_sign_in_fabric"
 def _runtime(*holders: tuple[str, list[str]]) -> AcpRuntime:
     """A live KAS runtime with one registered session per (session id, servers it holds)."""
     runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
-    runtime._process = SimpleNamespace(returncode=None, pid=424242)
+    runtime._process = SimpleNamespace(returncode=None, pid=_PIDS[0])
     for session_id, servers in holders:
         runtime._session_queues[session_id] = asyncio.Queue()
         runtime._open_mcp_report(session_id, [{"name": name} for name in servers])
@@ -125,7 +128,7 @@ async def _place(
 async def _new_chat(table: runtime_ownership.RuntimeOwnership, key: object) -> tuple[bool, object]:
     """Place a new chat with *key*: (whether it joined a live engine, the engine it got)."""
     fresh = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
-    fresh._process = SimpleNamespace(returncode=None, pid=525252)
+    fresh._process = SimpleNamespace(returncode=None, pid=_PIDS[1])
 
     async def spawn() -> AcpRuntime:
         return fresh
@@ -835,7 +838,7 @@ async def test_a_failed_sign_in_end_closes_only_the_engine_that_sent_it(
     runtime = await _two_chats_one_running(monkeypatch)
     table = runtime_ownership.table()
     other = _runtime(("s9", ["remote"]))
-    other._process = SimpleNamespace(returncode=None, pid=434343)
+    other._process = SimpleNamespace(returncode=None, pid=_PIDS[2])
 
     async def spawn_other() -> AcpRuntime:
         return other

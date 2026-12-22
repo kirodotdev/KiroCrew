@@ -201,7 +201,7 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
         # the worker recovery, or reported ``blocked`` at once with automatic resume off.
         from kiro_crew.dashboard.setup_failure_report import note_turn_failure  # noqa: PLC0415
 
-        note_turn_failure(turn, redact(_auth_msg))
+        await note_turn_failure(turn, redact(_auth_msg))
     await _deliver_linked_slack_message(state, slot, sessions, session_key, _auth_msg)
 
 
@@ -632,7 +632,7 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
         # failed start is one a retry can cure.
         from kiro_crew.dashboard.setup_failure_report import note_turn_failure  # noqa: PLC0415
 
-        note_turn_failure(turn, redact(str(exc)))
+        await note_turn_failure(turn, redact(str(exc)))
 
 
 async def _on_session_closing(turn: _ChatTurn) -> None:
@@ -995,7 +995,7 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
         # After ``died_notice``: the worker recovery retries only a start it rang for.
         from kiro_crew.dashboard.setup_failure_report import note_turn_failure  # noqa: PLC0415
 
-        note_turn_failure(turn, redact(str(exc)))
+        await note_turn_failure(turn, redact(str(exc)))
     # The SIBLING of the tagged-start report in the AcpError branch (_on_acp_error_card).
     # A session start on the SHARED runtime raises AcpRequestTimeout /
     # AcpSessionStartTimeout, which descend from AcpRuntimeError and not from

@@ -906,6 +906,12 @@ class WorkflowService:
                 width=workers if fabric else None,
             )
 
+        if fabric:
+            from kiro_crew.claims_fabric import child_throttle  # noqa: PLC0415 -- on only
+
+            # Whose rate limit the run's own slot waits for (``WorkflowRunner.run``).
+            setattr(agent_fn, "budget_throttle", functools.partial(child_throttle, self._sessions))
+
         async def _teardown() -> None:
             # Safety net (drain is a no-op if pre_terminal already ran; covers
             # pre-exec failure paths), then release the warm pool if there is one.
@@ -1067,6 +1073,7 @@ class WorkflowService:
                     )
                 elif errors:
                     prompt += f"\n\nYour previous script was INVALID: {'; '.join(errors)}. Fix it."
+                from kiro_crew.dashboard.handlers.usage import turn_usage_row
                 from kiro_crew.messaging.identity import publish_turn_identity
 
                 await publish_turn_identity(self._sessions, key)
@@ -1087,12 +1094,16 @@ class WorkflowService:
                     include_memory=True,
                 )
                 stop_reasons.clear()
-                text = await stream_and_collect(
-                    provider,
-                    prompt,
-                    approval_policy=ToolApprovalPolicy.REJECT_ALL,
-                    on_complete=_record_stop,
-                )
+                async with turn_usage_row(
+                    key, provider, surface="workflow", trigger="workflow"
+                ) as billed:
+                    text = await stream_and_collect(
+                        provider,
+                        prompt,
+                        approval_policy=ToolApprovalPolicy.REJECT_ALL,
+                        on_complete=_record_stop,
+                    )
+                    billed.delivered = bool(text)
                 await memory_scope.validate()
                 author_is_new = False
                 source = _strip_fence(text)

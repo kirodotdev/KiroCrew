@@ -43,6 +43,15 @@ from kiro_crew.effort import (
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.knowledge import extraction_backend as _extraction_pick
 from kiro_crew.knowledge import llm_pool_reset as _worker_reset
+from kiro_crew.knowledge.llm_pool_refusals import (
+    SPEC_REFUSAL_COOLDOWN_SECS,
+    KnowledgeHarnessUnavailable,
+    KnowledgeKiroCliSignedOut,
+    KnowledgeSpecUnconfirmed,
+    LLMPoolClosed,
+    _kiro_cli_signed_out,
+    _unconfirmed_spec_detail,
+)
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
     create_subprocess_limited,
@@ -204,228 +213,6 @@ def _get_harness_sandbox(config: Optional[dict] = None) -> object:
     """The ``agent.harness_sandbox`` floors as stored; ``tool_gate.harness_sandbox_mode`` judges them."""
     data = _read_config() if config is None else config
     return _section(data, "agent").get("harness_sandbox")
-
-
-class KnowledgeHarnessUnavailable(RuntimeError):
-    """The knowledge pool has no harness it can run here.
-
-    The pool runs on a harness that honours its zero-tool spec and that it can
-    reach: a client it spawns itself, the gateway's background runtime
-    (:class:`SessionWorker`), or, in the gateway, a KAS process of its own. There is
-    no Kiro CLI harness to fall back to any more, in any build. Otherwise (a backend
-    no path can run, or KAS with no session manager to reach it through) it refuses
-    before any process.
-    """
-
-    code = "knowledge_harness_unavailable"
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(
-            f"{self.code}: knowledge extraction cannot run here ({reason}). Run it "
-            "from the gateway, or pick a harness for it (knowledge.extraction_backend) "
-            "that can run here. Nothing runs on another harness in its place."
-        )
-
-
-class KnowledgeKiroCliSignedOut(KnowledgeHarnessUnavailable):
-    """The pool's Kiro CLI worker cannot start or answer because Kiro CLI is signed out.
-
-    The pool runs on Kiro CLI when it is picked, and in an ``oss`` build whenever
-    no other path can run the chosen agent, so a gateway signed in only to KAS
-    can still reach a signed-out Kiro CLI here.
-    Every chunk then failed on its own, each one spawning Kiro CLI twice, so a
-    long document outlived its caller's timeout and a short one was stored with
-    no extraction. A subclass of the harness refusal so it takes the same path:
-    the batch stops, the ingest job ends ``failed`` with this text and nothing is
-    stored. An agent document is ingested in full when it is added again after
-    sign-in; a watched-folder file reads ``failed`` with this text until Retry.
-    """
-
-    code = "knowledge_kiro_cli_signed_out"
-
-    def __init__(self) -> None:
-        from kiro_crew.agent_sdk.host_auth import HOST_TERMINAL_NOTE
-        from kiro_crew.kiro_cli_bundle import spawn_login_command
-
-        # Skip the parent's LTS text: this is not a build refusal.
-        RuntimeError.__init__(
-            self,
-            "Knowledge Library extraction needs Kiro CLI signed in when it runs on "
-            "Kiro CLI. Kiro CLI is not signed in here, so nothing "
-            f"was added. Run `{spawn_login_command()}` in a terminal on the gateway "
-            "host, then add the document again (a watched-folder file: press Retry "
-            "on the Knowledge page). Documents already in the library stay "
-            # Last, so a store that keeps 500 characters (a folder row's error)
-            # loses only this hint, never the command or the Retry step.
-            f"searchable. {HOST_TERMINAL_NOTE}",
-        )
-
-
-async def _kiro_cli_signed_out(exc: BaseException) -> bool:
-    """Whether a Kiro CLI worker failed because Kiro CLI is signed out.
-
-    kiro-cli's own words in the error are enough: the ACP layer's auth-failure
-    check, which also knows an expired or invalid token. Otherwise ask the gateway's
-    ``whoami`` check, which answers True only on an explicit "not logged in"
-    and False outside the gateway, so an unrelated failure keeps its old path.
-    """
-    # The SDK's delegation, not kiro_crew.acp: the agent-sdk-boundary gate
-    # refuses a new ACP import edge here.
-    from kiro_crew.agent_sdk.drivers.acp import is_auth_failure_output
-    from kiro_crew.kiro_prerequisite import kiro_signed_out_confirmed
-
-    if any(cls.__name__ == "AcpAuthRequired" for cls in type(exc).__mro__):
-        return True
-    # A KAS model-gateway error keeps KAS's words (``acp/kas_gateway_errors.py``): an
-    # ``HTTP 401`` the gateway answered is not a Kiro sign-in.
-    error_type = getattr(exc, "kas_gateway_error", "")
-    if isinstance(error_type, str) and error_type:
-        return False
-    if is_auth_failure_output(str(exc)):
-        return True
-
-    return await kiro_signed_out_confirmed()
-
-
-class LLMPoolClosed(RuntimeError):
-    """A send on a shut-down pool, or one its shutdown cut short.
-
-    Not a failed item: the reply never comes, so an ingest must fail rather
-    than store the chunk with no extraction.
-    """
-
-    def __init__(self) -> None:
-        super().__init__("the LLM pool is shut down")
-
-
-class KnowledgeSpecUnconfirmed(RuntimeError):
-    """The worker's spec could not be confirmed to mount nothing, even after its repair.
-
-    Not a failed item: every chunk would spawn a worker, repair the spec and be
-    refused again, so the ingest fails with this message instead, and the pool
-    refuses further starts for :data:`SPEC_REFUSAL_COOLDOWN_SECS`.
-    """
-
-    code = "knowledge_spec_unconfirmed"
-
-
-#: How long a pool refuses to start a worker after :class:`KnowledgeSpecUnconfirmed`.
-#: A spec that is still wrong after the repair is being rewritten by something
-#: else, so retrying sooner only spawns a process to be refused again.
-SPEC_REFUSAL_COOLDOWN_SECS = 600.0
-
-#: The top-level keys the zero-tool guard (``acp.client_mcp_array.spec_is_toolless``)
-#: judges, in the order a refusal names them.
-_ZERO_TOOL_KEYS = (
-    "tools",
-    "allowedTools",
-    "mcpServers",
-    "hooks",
-    "permissions",
-    "toolsSettings",
-    "includePowers",
-)
-
-
-def _mounting_keys(spec: object) -> list[str]:
-    """The top-level keys that make *spec* mount something; names only, never values.
-
-    For the refusal message only: the guard already refused the spec, and this
-    names what it saw. A key counts when it is set to anything but an empty list
-    or object (``False`` for ``includePowers``); ``tools`` and ``includeMcpJson``
-    also count when they are not the exact values a zero-tool spec carries.
-    """
-    if not isinstance(spec, dict):
-        return ["(not a JSON object)"]
-    found = []
-    for key in _ZERO_TOOL_KEYS:
-        if key not in spec:
-            if key == "tools":
-                found.append("tools (missing)")
-            continue
-        value = spec[key]
-        if key == "includePowers":
-            if value is not False:
-                found.append(key)
-        elif not (isinstance(value, (list, dict)) and not value):
-            found.append(key)
-    if spec.get("includeMcpJson") is not False:
-        found.append("includeMcpJson")
-    return found
-
-
-def _unconfirmed_spec_detail(client: Any) -> str:
-    """Which file kiro-cli loaded for the worker, and what it mounts; names and keys only.
-
-    Read after the refusal, for the message only, from the branch the confirmation
-    took. With a prepared projection kiro-cli loaded the published skill-view alias,
-    so the view and that alias file are named and the authored spec is not: it was
-    not loaded, and rewriting it cannot change the answer. Without one kiro-cli
-    loaded the spec the declared-name resolver returns (``session_agent_spec_path``,
-    pins applied), which is named, or its ambiguity or pin error; a project spec of
-    the same name is refused before the spawn (``acp.managed_agent_shadow``).
-    Never raises.
-    """
-    from kiro_crew import agent as agent_mod
-    from kiro_crew.agent_discovery import _read_agent_spec
-    from kiro_crew.agent_files import KNOWLEDGE_AGENT_FILENAME
-
-    parts: list[str] = []
-
-    def judge(spec: object, label: str) -> bool:
-        if spec is None:
-            parts.append(f"{label} is missing or unreadable")
-            return False
-        keys = _mounting_keys(spec)
-        if keys:
-            parts.append(f"{label} sets {', '.join(keys)}")
-            return False
-        return True
-
-    def read(path: Any) -> object:
-        return _read_agent_spec(path, operation="knowledge_spec_refusal", source="unknown")
-
-    try:
-        agents_dir = agent_mod.kiro_agents_dir_path()
-        installed = agents_dir / KNOWLEDGE_AGENT_FILENAME
-        projection = getattr(client, "_native_skill_projection", None)
-        if projection is not None:
-            view_ok = judge(
-                projection.specs.get(AGENT_NAME),
-                f"the skill view Kiro Crew prepared from {installed}",
-            )
-            alias = projection.aliases.get(AGENT_NAME)
-            if not alias:
-                parts.append("the projection published no skill-view alias for it")
-            else:
-                path = agents_dir / f"{alias}.json"
-                if not judge(read(path), f"the published skill-view alias {path}") and view_ok:
-                    parts.append(
-                        "the view Kiro Crew prepared mounts nothing, so that file was "
-                        "rewritten after Kiro Crew published it, most likely by a tool that "
-                        "rewrites the spec files in that directory when kiro-cli starts"
-                    )
-        else:
-            # The file the confirmation judged: the declared-name resolver, with
-            # ``agent.spec_pins`` applied, which may not be the installed file.
-            try:
-                resolved = agent_mod.session_agent_spec_path(AGENT_NAME)
-            except ValueError as exc:
-                parts.append(str(exc))
-            else:
-                if resolved is None:
-                    parts.append(f"no readable spec resolves to {AGENT_NAME!r}")
-                else:
-                    label = "the installed spec" if resolved == installed else "the spec"
-                    judge(read(resolved), f"{label} {resolved}")
-    except Exception:
-        logger.debug("AcpWorker: could not describe the unconfirmed spec", exc_info=True)
-    if not parts:
-        return (
-            "no file mounts anything when read again, so another tool rewrote it while "
-            "kiro-cli started"
-        )
-    return "; ".join(parts)
 
 
 def _kiro_fallback(reason: str) -> NoReturn:
@@ -836,10 +623,13 @@ class AcpWorker(Worker):
         self._protected_pid: Optional[int] = None
         # Set when a reset in place fails, so this worker goes back to restarts.
         self._in_place_failed = False
+        # Bumped by shutdown(); a start that began before a bump spawns nothing.
+        self._shutdowns = 0
 
     async def start(self) -> None:
         if AcpClient is None:
             raise RuntimeError("AcpClient not available (kiro_crew.acp.client not installed)")
+        epoch = self._shutdowns
         # Drop any prior client before respawning. send_message re-runs start()
         # when the client is not ready (e.g. a stalled handshake left _session_id
         # None); without this the previous subprocess would be orphaned.
@@ -878,7 +668,9 @@ class AcpWorker(Worker):
             AGENT_NAME,
             _label(acp_backend),
         )
-        self._client, authored_before_spawn = await self._spawn_client(acp_backend, sandbox_mode)
+        self._client, authored_before_spawn = await self._spawn_client(
+            acp_backend, sandbox_mode, epoch
+        )
         # A zero-tool spec must be CONFIRMED, not assumed. A backend that is not
         # routed through Routing.AGENT_SPEC relies on the session's consumed
         # projection (spec_zero_tools: the mirror's, or pi's mirror-less parse). If the spec was missing, malformed, or
@@ -933,7 +725,7 @@ class AcpWorker(Worker):
                 logger.debug("AcpWorker: viewless client shutdown failed", exc_info=True)
             self._client = None
             self._client, authored_before_spawn = await self._spawn_client(
-                acp_backend, sandbox_mode
+                acp_backend, sandbox_mode, epoch
             )
             confirmed = await asyncio.to_thread(
                 self._client.effective_spec_declares_zero_tools,
@@ -958,7 +750,8 @@ class AcpWorker(Worker):
                 f"({detail}); refusing to run the knowledge pool without a confirmed tool "
                 f"ban. {WRITE_BACK_CAUSE}, or remove or rename the file named here if you "
                 "added it yourself; the pool tries again after "
-                f"{int(SPEC_REFUSAL_COOLDOWN_SECS)} seconds"
+                f"{int(SPEC_REFUSAL_COOLDOWN_SECS)} seconds, and a watched-folder file is "
+                "read again on its own"
             )
         if self._backend_key and routing_for(acp_backend) is Routing.AGENT_SPEC:
             await _extraction_pick.align_spec_model(self._client, self._backend_key)
@@ -988,7 +781,9 @@ class AcpWorker(Worker):
         assert self._client is not None
         return bool(self._client.authored_spec_declares_zero_tools())
 
-    async def _spawn_client(self, acp_backend: str, sandbox_mode: str) -> tuple[AcpClient, bool]:
+    async def _spawn_client(
+        self, acp_backend: str, sandbox_mode: str, epoch: Optional[int] = None
+    ) -> tuple[AcpClient, bool]:
         """Build the client for *acp_backend*, bring it up, and return it with the pre-spawn read.
 
         The installed spec is repaired from its template first
@@ -1032,6 +827,8 @@ class AcpWorker(Worker):
                 audit_source="subagent",
                 model=await asyncio.to_thread(_extraction_pick.worker_model, self._backend_key),
             )
+        if epoch is not None and self._shutdowns != epoch:
+            raise RuntimeError("AcpWorker: shut down while starting; nothing spawned")
         self._client = client
         self._effective_effort = None
         authored_before_spawn = False
@@ -1045,6 +842,16 @@ class AcpWorker(Worker):
             if acp_backend == ACP_BACKEND_KIRO and await _kiro_cli_signed_out(exc):
                 raise KnowledgeKiroCliSignedOut() from exc
             raise
+        if epoch is not None and self._shutdowns != epoch:
+            # shutdown() ran while ensure_ready() spawned the child: it had no process
+            # to stop, so this start closes the client it just brought up.
+            if self._client is client:
+                self._client = None
+            try:
+                await client.shutdown()
+            except Exception:
+                logger.debug("AcpWorker: shut-down-while-starting client failed", exc_info=True)
+            raise RuntimeError("AcpWorker: shut down while starting; nothing left running")
         return client, authored_before_spawn
 
     async def _apply_effort(self) -> None:
@@ -1103,6 +910,7 @@ class AcpWorker(Worker):
             raise
 
     async def shutdown(self) -> None:
+        self._shutdowns += 1
         if self._protected_pid is not None:
             try:
                 unregister_protected_pid(self._protected_pid)

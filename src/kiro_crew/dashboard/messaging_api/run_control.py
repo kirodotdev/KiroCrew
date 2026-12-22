@@ -400,9 +400,14 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
         )
     agent_id = request.match_info["agent_id"]
     from kiro_crew.dashboard import deny_override
+    from kiro_crew.dashboard.handlers._shared import _run_of_key
+    from kiro_crew.messaging import owner_grants
 
     # Read before the handler awaits anything, as the spawn route reads it.
     keeps_following = deny_override.steer_keeps_following(request, state)
+    withheld = owner_grants.dispatch_withheld(
+        state, request.headers.get("X-Session-Key", ""), run_of_key=_run_of_key
+    )
     try:
         body = await request.json()
     except Exception:
@@ -421,6 +426,34 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             {"error": "mode must be 'interrupt' or 'follow_up'", "code": "invalid_mode"},
             status=400,
         )
+    run = state.subagents.get(agent_id) if withheld else None
+    if run is not None and not run.done:
+        # The run, and every follow-up and run under it, loses the owner's grants. A
+        # seeded run's state.json takes the mark before the live run does, so a steer
+        # accepted below is one a restart's resume keeps marked; a mark not saved
+        # delivers nothing. A run not seeded yet (a start waiting on approval) is marked
+        # live only: the session record that makes it resumable is written with the mark.
+        # A finished run is skipped: the steer below refuses it, and its record may be
+        # gone, which would turn that refusal into a retry.
+        unseeded = getattr(run, "_folder_seeded", False) is not True
+        try:
+            saved = unseeded or await state.subagents._write_state_off_loop(
+                run, "owner grants", owner_grants_withheld=True
+            )
+        except Exception:  # noqa: BLE001 - refused below as retryable
+            logger.warning("owner-grants mark of %s could not be saved", agent_id, exc_info=True)
+            saved = False
+        if not saved:
+            return web.json_response(
+                {
+                    "error": "the run's record could not be saved, so nothing was delivered; "
+                    "retry shortly",
+                    "code": "owner_grants_unsaved",
+                },
+                status=503,
+                headers={"Retry-After": "5"},
+            )
+        owner_grants.withhold_run(run)
     if mode == "follow_up":
         ok, detail = await state.subagents.follow_up_run(agent_id, message)
     else:
@@ -737,7 +770,15 @@ def _flag_collected_inline(
         # would only delay the completion.
         provider = getattr(state.sessions, "get_provider", lambda _key: None)(parent_session)
         scope = getattr(provider, "session_id", "")
-        if (
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            # Every chat's kirocrew-core is a shared stub: more harnesses are read.
+            from kiro_crew.spawn_receipts_fabric import reports_replies
+
+            if not reports_replies(provider, scope):
+                return flagged
+        elif (
             capabilities_of(provider).reports_spawn_call_receipts is not True
             or not isinstance(scope, str)
             or not scope
