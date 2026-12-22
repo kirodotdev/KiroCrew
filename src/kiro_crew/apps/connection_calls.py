@@ -49,7 +49,7 @@ from typing import Any
 
 import aiohttp
 
-from kiro_crew.apps.call_json import answer_size, compact_json, parse_reply
+from kiro_crew.apps.call_json import answer_size, compact_json
 from kiro_crew.apps.connection_call_grants import (
     app_connection_calls,
     connection_call_bindings,
@@ -59,6 +59,7 @@ from kiro_crew.apps.connection_call_grants import (
     is_tool_name,
 )
 from kiro_crew.apps.kiro_operations import kiro_app_enabled
+from kiro_crew.apps.mcp_reply import MAX_RESPONSE_BYTES, BadReply, answer_to, read_answer
 from kiro_crew.apps.sent_redaction import remove_sent, sent_removed_text
 from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 
@@ -68,8 +69,6 @@ logger = logging.getLogger(__name__)
 MAX_REQUEST_BYTES = 1024 * 1024
 #: Deepest nesting of the arguments.
 MAX_INPUT_DEPTH = 32
-#: Largest vendor reply read, per message.
-MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 #: Seconds one call may take end to end, the whole MCP session included.
 TIMEOUT_S = 60.0
 #: Calls of one app that may run at once.
@@ -83,7 +82,8 @@ MAX_TOOL_PAGES = 10
 SIGN_IN_HINT = "Connect it in Settings → Connections."
 
 _CLIENT_INFO = {"name": "kirocrew-app-connection-call", "version": "1"}
-_CHUNK = 64 * 1024
+#: Answers to a server's own requests sent at once; past it a request goes unanswered.
+_MAX_ANSWERS = 8
 
 
 class ConnectionCallError(Exception):
@@ -292,66 +292,6 @@ def _bad_reply(what: str) -> ConnectionCallError:
     return ConnectionCallError(502, "connection_bad_reply", f"The Connection's reply {what}.")
 
 
-def _finite(message: dict[str, Any], finite: bool) -> dict[str, Any]:
-    if not finite:
-        raise _bad_reply("holds a number JSON cannot carry")
-    return message
-
-
-def _sse_message(buffer: bytes, want_id: int) -> tuple[dict[str, Any] | None, bytes]:
-    """The JSON-RPC message with *want_id* among the complete events in *buffer*, and the rest."""
-    text_events = buffer.replace(b"\r\n", b"\n").split(b"\n\n")
-    rest = text_events.pop()  # the last piece may be an unfinished event
-    for raw in text_events:
-        data = b"\n".join(
-            line[5:].lstrip(b" ") for line in raw.split(b"\n") if line.startswith(b"data:")
-        )
-        if not data:
-            continue
-        try:
-            message, finite = parse_reply(data)
-        except RecursionError:
-            raise _bad_reply("is nested too deep") from None
-        except ValueError:
-            continue  # a non-JSON event is not the answer
-        if isinstance(message, dict) and message.get("id") == want_id:
-            return _finite(message, finite), b""
-    return None, rest
-
-
-async def _read_reply(resp: aiohttp.ClientResponse, want_id: int) -> dict[str, Any]:
-    """The JSON-RPC answer to request *want_id*, from a JSON or an event-stream body."""
-    declared = resp.content_length
-    if declared is not None and declared > MAX_RESPONSE_BYTES:
-        raise _bad_reply("is too large")
-    stream = "text/event-stream" in (resp.headers.get("Content-Type") or "").lower()
-    raw = bytearray()
-    pending = b""
-    async for chunk in resp.content.iter_chunked(_CHUNK):
-        raw += chunk
-        if len(raw) > MAX_RESPONSE_BYTES:
-            raise _bad_reply("is too large")
-        if stream:
-            # A stream may stay open after its answer, so it is read up to the answer.
-            message, pending = _sse_message(pending + chunk, want_id)
-            if message is not None:
-                return message
-    if stream:
-        message, _ = _sse_message(pending + b"\n\n", want_id)
-        if message is None:
-            raise _bad_reply("held no answer")
-        return message
-    try:
-        message, finite = parse_reply(bytes(raw))
-    except RecursionError:
-        raise _bad_reply("is nested too deep") from None
-    except ValueError:
-        raise _bad_reply("is not JSON-RPC") from None
-    if not isinstance(message, dict) or message.get("id") != want_id:
-        raise _bad_reply("is not JSON-RPC")
-    return _finite(message, finite)
-
-
 class _Session:
     """One MCP session against one endpoint with one token. Holds the token; ``repr`` does not."""
 
@@ -365,26 +305,60 @@ class _Session:
         self._headers: dict[str, str] = {}
         self._next_id = 0
         self.last_status: int | str = "-"
+        self._answers: set[asyncio.Task[None]] = set()
 
     def __repr__(self) -> str:
         return "<connection call session>"
+
+    def _request_headers(self) -> dict[str, str]:
+        return {
+            **self._headers,
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "Authorization": f"Bearer {self._token}",
+        }
+
+    def _on_request(self, request: dict[str, Any]) -> None:
+        """Answer a server's own request on a POST of its own, beside the read it came on."""
+        if len(self._answers) < _MAX_ANSWERS:
+            task = asyncio.create_task(self._answer(request))
+            self._answers.add(task)
+            task.add_done_callback(self._answers.discard)
+
+    async def _answer(self, request: dict[str, Any]) -> None:
+        # The call never depends on this: a server that did not get it decides for itself.
+        try:
+            async with self._http.post(
+                self._url,
+                data=compact_json(answer_to(request)),
+                headers=self._request_headers(),
+                allow_redirects=False,
+                proxy=self._proxy,
+            ):
+                pass
+        except (aiohttp.ClientError, OSError, ValueError) as exc:
+            logger.debug("a server request was not answered (%s)", type(exc).__name__)
+
+    async def __aenter__(self) -> _Session:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        """End the answers still being sent; the HTTP session closes next."""
+        answers = list(self._answers)
+        for task in answers:
+            task.cancel()
+        await asyncio.gather(*answers, return_exceptions=True)
 
     async def _send(self, method: str, params: dict[str, Any], *, notify: bool = False) -> Any:
         body: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "params": params}
         if not notify:
             self._next_id += 1
             body["id"] = self._next_id
-        headers = {
-            **self._headers,
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-            "Authorization": f"Bearer {self._token}",
-        }
         try:
             async with self._http.post(
                 self._url,
                 data=compact_json(body),
-                headers=headers,
+                headers=self._request_headers(),
                 allow_redirects=False,
                 proxy=self._proxy,
             ) as resp:
@@ -399,7 +373,9 @@ class _Session:
                     raise _http_error(resp.status)
                 if method == "initialize" and resp.headers.get("Mcp-Session-Id"):
                     self._headers["Mcp-Session-Id"] = resp.headers["Mcp-Session-Id"]
-                return await _read_reply(resp, body["id"])
+                return await read_answer(resp, body["id"], self._on_request)
+        except BadReply as exc:
+            raise _bad_reply(str(exc)) from None
         except aiohttp.ClientError as exc:
             # The type only: the message can carry the URL or a header.
             raise ConnectionCallError(
@@ -582,8 +558,10 @@ async def _session_call(
 ) -> tuple[dict[str, Any], int | str]:
     from kiro_crew.validation import ValidationError, validate_mcp_tool_arguments  # noqa: PLC0415
 
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None)) as http:
-        session = _Session(http, url, token, proxy)
+    async with (
+        aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None)) as http,
+        _Session(http, url, token, proxy) as session,
+    ):
         await session.start()
         cached = _tools_cache.get(slug)
         # A list read with another grant (another account) is never reused.

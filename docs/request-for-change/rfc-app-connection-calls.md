@@ -297,6 +297,8 @@ result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey":
   deep.
 - Reply: at most 8 MiB (checked on `Content-Length` and bytes read). A
   `text/event-stream` reply is read up to the JSON-RPC response with the call's `id`.
+  The server's own requests on it are answered (`ping`) or declined, and are never
+  taken for the response, whatever their `id`.
 - At most 8 calls of one app in flight; the ninth gets 429 with `Retry-After: 1`.
 
 ### F. Status (phase 2)
@@ -340,7 +342,7 @@ is 401, because an app client renews its app token on a 401.
 | Arguments fail the tool's `inputSchema` | 400 | `connection_invalid_arguments` |
 | Vendor answered a JSON-RPC error | 502 | `connection_call_failed` |
 | Timeout or network error, or a sign-in that could not be read or renewed right now | 504 / 502 | `connection_unreachable` |
-| Reply too large, nested too deep, not JSON-RPC, or holding a number JSON cannot carry | 502 | `connection_bad_reply` |
+| Reply too large, nested too deep, not JSON-RPC, holding a number JSON cannot carry, or with no answer | 502 | `connection_bad_reply` |
 | More than 8 calls of one app in flight | 429 | `too_many_calls` |
 
 `connection_sign_in_required` carries the hint "Connect it in Settings ›

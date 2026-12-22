@@ -9436,7 +9436,7 @@
       "kiro_operations_card_heading": "Operaciones de Kiro que esta app puede llamar en tu nombre",
       "connection_calls_card_heading": "Herramientas de conexión que esta app puede llamar en tu nombre",
       "connection_calls_not_connected": "<connect>Conecta {{name}}</connect> y luego aprueba estas herramientas aquí.",
-      "connection_calls_refused": "<connect>Reconecta {{name}}</connect> y luego aprueba estas herramientas aquí.",
+      "connection_calls_refused": "{{name}} ya no acepta el inicio de sesión. <connect>Reconecta {{name}}</connect> y luego aprueba estas herramientas aquí.",
       "connection_tools_pick_hint": "Marca las herramientas que quieras aprobar. Las demás siguen desactivadas.",
       "connection_calls_unreadable": "No se pudo leer el inicio de sesión de {{name}}. Vuelve a cargar la página para intentarlo de nuevo.",
       "browser_recipes_card_heading": "Clics automáticos en tu navegador",

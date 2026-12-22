@@ -29,7 +29,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.apps import connection_call_grants as grants
 from kiro_crew.apps import connection_calls as calls
-from kiro_crew.apps import execution
+from kiro_crew.apps import execution, mcp_reply
 from kiro_crew.apps.connection_call_routes import (
     connection_call_consent_refusal,
     register_connection_call_routes,
@@ -861,12 +861,12 @@ async def test_inputs_replies_and_time_are_bounded(
         assert err.value.code == code
     assert fake.seen == []
 
-    monkeypatch.setattr(calls, "MAX_RESPONSE_BYTES", 64)
+    monkeypatch.setattr(mcp_reply, "MAX_RESPONSE_BYTES", 64)
     with pytest.raises(calls.ConnectionCallError) as err:
         await _call()
     assert err.value.code == "connection_bad_reply"
 
-    monkeypatch.setattr(calls, "MAX_RESPONSE_BYTES", 8 * 1024 * 1024)
+    monkeypatch.setattr(mcp_reply, "MAX_RESPONSE_BYTES", 8 * 1024 * 1024)
     # The vendor never answers in time, so the call is 504 wherever the bound lands.
     monkeypatch.setattr(calls, "TIMEOUT_S", 0.2)  # flake-ok: outcome does not depend on speed
     fake.delay = 5.0
@@ -1435,6 +1435,7 @@ async def test_the_argument_limit_counts_utf8_bytes_on_both_paths(
 #: Vendor text that is not JSON a caller can read, put where the marker stands. ``1e400``
 #: is valid text that Python reads as infinity.
 _BAD_NUMBERS = ["NaN", "Infinity", "-Infinity", "1e400"]
+_LONG_INTEGER = "9" * 5000
 _MARK = "@@"
 
 
@@ -1447,7 +1448,9 @@ def _raw_answer(fake: FakeMcp, marked: Any, raw: str) -> None:
 @pytest.mark.parametrize("path", ["route", "hook"])
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "event-stream"])
 @pytest.mark.parametrize(
-    "raw", [*_BAD_NUMBERS, "[" * 100_000 + "]" * 100_000], ids=[*_BAD_NUMBERS, "too-deep"]
+    "raw",
+    [*_BAD_NUMBERS, _LONG_INTEGER, "[" * 100_000 + "]" * 100_000],
+    ids=[*_BAD_NUMBERS, "long-integer", "too-deep"],
 )
 @pytest.mark.asyncio
 async def test_an_answer_json_cannot_carry_is_a_bad_reply_and_never_a_success(

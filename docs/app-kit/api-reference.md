@@ -392,7 +392,7 @@ agent.
 | `connection_invalid_arguments` | 400 | The arguments do not fit the tool's `inputSchema` |
 | `connection_call_failed` | 502 | The vendor answered an error; `upstream` has `{status, type, message}` |
 | `connection_unreachable` | 502 / 504 | Network error, no answer in 60 seconds, or the sign-in could not be read or renewed right now. It says nothing about the sign-in: try again later |
-| `connection_bad_reply` | 502 | The reply is past 8 MiB, nested too deep, not JSON-RPC, or holds a number JSON cannot carry (`NaN`, `Infinity`, `1e400`) |
+| `connection_bad_reply` | 502 | The reply is past 8 MiB, nested too deep, not JSON-RPC, holds a number JSON cannot carry (`NaN`, `Infinity`, `1e400`), or ended with no answer. The tool may have run, so check before you call again |
 
 ## Embedded Chat
 

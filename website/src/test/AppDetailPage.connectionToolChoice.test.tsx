@@ -3,8 +3,8 @@
  *
  * Each waiting tool has its own checkbox, unticked at first. The button sends only the
  * ticked ones and is off while none is; the others stay in the banner and can be
- * approved later from the same place. A tool waiting alone has no checkbox: the button
- * names it. Other permissions in the banner are approved as before.
+ * approved later from the same place. A tool waiting alone has no checkbox and the button
+ * names it, unless the app holds an approved tool: one left out keeps its checkbox. Other permissions in the banner are approved as before.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
@@ -123,8 +123,17 @@ describe('AppDetailPage — choosing Connection tools', () => {
     await waitFor(() => expect(enableApp).toHaveBeenCalledTimes(2))
     expect(enableApp.mock.calls[1][2]).toMatchObject({ connectionCalls: [SEARCH] })
     expect(enableApp.mock.calls[1][4]).toEqual({ notion: 'g-notion' })
-    // One is left: no checkbox, and the button names it.
-    expect(await screen.findByRole('button', { name: 'Approve Atlassian · createJiraIssue' })).toBeTruthy()
+    // The one left out keeps its checkbox, unticked, and never becomes the button.
+    await waitFor(() => expect(screen.getAllByRole('checkbox')).toEqual([box('Atlassian · createJiraIssue')]))
+    expect(box('Atlassian · createJiraIssue').checked).toBe(false)
+    expect(approve().textContent).toBe('Approve selected tools')
+    expect(approve().disabled).toBe(true)
+  })
+
+  it('names the only tool of the app on the button, with no checkbox', async () => {
+    await show(calls([], [READ]))
+    expect(approve().textContent).toBe('Approve Atlassian · getJiraIssue')
+    expect(approve().disabled).toBe(false)
     expect(screen.queryByRole('checkbox')).toBeNull()
   })
 

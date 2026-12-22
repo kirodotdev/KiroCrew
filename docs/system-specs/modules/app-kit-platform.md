@@ -18971,7 +18971,8 @@ unticked tool stays held and is offered again in the same place
 (`website/src/pages/AppDetailConnectionTools.tsx`). Every checkbox starts unticked, because
 no source Kiro Crew trusts says a tool only reads: `connections/registry.json` has no such
 field, and `readOnlyHint` is the vendor's own claim. A tool waiting alone has no checkbox and
-the button names it; beside other permissions, which are approved together as before, it has
+the button names it, unless the app holds an approved tool: one the owner left out keeps its
+checkbox and is never the main button. Beside other permissions, which are approved together as before, a tool has
 one. While only Connection tools wait the banner uses the first-approval words
 (`stagedGrantsOf`'s `onlyConnectionCalls`), since a tool left unticked is not new. Turning the app off,
 uninstalling it or an update that drops the tool stops the next call.
@@ -19000,7 +19001,7 @@ the set. A new sign-in or a Disconnect therefore needs no withdrawal: no approva
 new grant, and one that names a dead grant is inert. A call whose grant the vendor or
 its token endpoint refused marks that revision dead, as the Connection proxy does
 (`connect_card_raise.mark_dead_grant`, which also refreshes the open dashboard's MCP rows); `held_grant_id` then reads it as not connected,
-the row lists its Connection in `refused`, so the app's page says Reconnect and links to the provider's card, which offers it, and nothing binds to it until a new sign-in. A new sign-in to the same account
+the row lists its Connection in `refused`, so the app's page says the provider no longer accepts the sign-in and to reconnect, and links to the provider's card, which offers it, and nothing binds to it until a new sign-in. A new sign-in to the same account
 asks again (a stated limit: the account id is not signature-checked).
 `test_connection_grant_ids.py` pins the ids and fails when any other code writes or deletes
 a grant entry; `test_connection_call_grant_binding.py` pins the approval. Phase 1 has no
@@ -19040,8 +19041,15 @@ followed, the system proxy honoured: `initialize`, `notifications/initialized`, 
 (cached per slug for 5 minutes; the tool must be listed, 404 `connection_tool_missing`; the
 arguments must satisfy its `inputSchema` through `validate_mcp_tool_arguments`, 400
 `connection_invalid_arguments`), `tools/call`, relaying `Mcp-Session-Id` and
-`MCP-Protocol-Version`. A JSON or an event-stream reply is read up to the answer with the
-request's id, at most 8 MiB. The whole call is bounded at 60 seconds (504
+`MCP-Protocol-Version`. One reader (`apps/mcp_reply.py`) takes a JSON body and an event
+stream, up to the answer and at most 8 MiB. A message with a `method` is the server's own and
+never the answer, whatever its id. The answer carries the request's id (as a number or as
+text) or is an error with no id; a batch array is searched message by message, and every other
+message is passed over. A server's `ping` is answered and any other request of it gets
+"method not found" (-32601), on a POST of its own to the same endpoint with the same sign-in,
+8 at once at most, without holding the call and without changing its outcome. A reply that
+ends with no answer is a bad reply: the stream is not resumed and `tools/call` is not sent
+again, since the tool may have run. The whole call is bounded at 60 seconds (504
 `connection_unreachable`). A vendor 401 renews the sign-in once, naming the revision it
 refused (`usable_grant(refused=...)`, so a pair another call renewed since is sent as it
 is), and runs the session once more; a second 401 is 409 `connection_sign_in_required`.
@@ -19063,7 +19071,7 @@ partial, and a tool missing from it is 502 `connection_tool_list_truncated`, nev
 `connection_call_failed` with `upstream: {status, type, message}`; a reply too large, nested too deep, not
 JSON-RPC, or holding a number JSON cannot carry (`NaN`, `Infinity`, or `1e400`, which Python
 reads as infinity) 502 `connection_bad_reply`, from the JSON and the event-stream reader alike
-(`call_json.parse_reply`). Another stream message's bad number is passed over; one nested too
+(`call_json.parse_reply`), or ending with no answer. Another stream message's bad number is passed over; one nested too
 deep ends the call, since its id cannot be read. The answer is redacted and written as JSON once
 (`call_json.answer_size`) before `success` is recorded, so a recorded success is one the
 caller can read. Half a surrogate pair in vendor text passes: the route writes it as a
@@ -19090,7 +19098,7 @@ route refuses (by its code, never the body) and a refused approval write `denied
 `<invalid>`. Not built here (RFC
 Phases 2 and 3): the status call and SDK helpers, and an App Kit example.
 
-Writers: `apps/connection_call_grants.py`, `apps/connection_calls.py`,
+Writers: `apps/connection_call_grants.py`, `apps/connection_calls.py`, `apps/mcp_reply.py`,
 `apps/connection_call_routes.py`, `apps/app_call_callers.py`, `apps/routes_kiro.py`,
 `apps/context.py`, `apps/manifest_sections.py`, `apps/permission_list_errors.py`,
 `apps/manifest.py`, `apps/point_grants.py`, `apps/manager_records.py`,
@@ -19103,7 +19111,7 @@ Writers: `apps/connection_call_grants.py`, `apps/connection_calls.py`,
 `website/src/components/appstore/stagedGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`, `website/src/pages/AppDetailConnectionTools.tsx`,
 `website/src/pages/AppDetailContent.tsx`.
-Tests: `test/test_app_connection_calls.py`, `test/test_connections_disconnect_crew_oauth.py`,
+Tests: `test/test_app_connection_calls.py`, `test/test_app_mcp_reply.py`, `test/test_connections_disconnect_crew_oauth.py`,
 `website/src/test/TrustAppModalConnectionCalls.test.tsx`,
 `website/src/test/AppDetailPage.connectionToolChoice.test.tsx`.
 

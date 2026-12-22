@@ -29,7 +29,8 @@ def parse_reply(raw: bytes) -> tuple[Any, bool]:
     """A vendor's JSON and whether every number in it is finite.
 
     ``json.loads`` accepts ``NaN`` and ``Infinity`` and turns ``1e400`` into infinity,
-    and none of them can be written back as JSON. The caller finds its answer first and
+    and none of them can be written back as JSON; it refuses an integer of more digits
+    than Python converts, which reads as infinity here too. The caller finds its answer first and
     refuses it by the flag, so another message's bad number does not end the call.
     Raises ``ValueError`` for text that is not JSON and ``RecursionError`` for a deep one,
     which ends the call whichever message it is: its id cannot be read.
@@ -47,7 +48,16 @@ def parse_reply(raw: bytes) -> tuple[Any, bool]:
         finite = finite and math.isfinite(value)
         return value
 
-    return json.loads(raw, parse_constant=constant, parse_float=number), finite
+    def integer(text: str) -> float:
+        nonlocal finite
+        try:
+            return int(text)
+        except ValueError:
+            finite = False
+            return math.inf
+
+    value = json.loads(raw, parse_constant=constant, parse_float=number, parse_int=integer)
+    return value, finite
 
 
 def answer_size(value: Any) -> int:

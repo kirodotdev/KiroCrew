@@ -10,7 +10,9 @@ import { StagedCodeList } from './AppDetailGrantBoxes'
  * Every tool starts unticked: nothing Crew trusts says which tools only read. The
  * Connection registry has no such field, and `readOnlyHint` is the vendor's own claim,
  * which Crew never uses to authorize. A single tool waiting alone needs no choice: the
- * button names it. A tick belongs to the sign-in it was made under, so a changed
+ * button names it. Once a tool of the app is approved, one still waiting keeps its
+ * checkbox, so a tool the owner left out is not offered as the banner's main button.
+ * A tick belongs to the sign-in it was made under, so a changed
  * sign-in starts unticked again.
  */
 export type ConnectionToolPicks = {
@@ -41,7 +43,7 @@ export function useConnectionToolPicks(app: string, grant: ConnectionCallsGrant 
     if (!document.activeElement || document.activeElement === document.body) listRef.current?.focus()
   }, [refocus])
   const keyOf = (entry: string) => JSON.stringify([app, grant?.grants?.[connectionSlugOf(entry)], entry])
-  const choose = staged.length > 1 || (staged.length === 1 && !onlyTools)
+  const choose = staged.length > 1 || (staged.length === 1 && (!onlyTools || !!grant?.approved.length))
   const picked = choose ? staged.filter(e => ticked.has(keyOf(e))) : staged
   return {
     choose,

@@ -371,8 +371,9 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
           <div className="flex flex-wrap gap-1">
             {entries.map(e => (
               <code key={e} data-testid={`connection-call-${e}`} className="max-w-full break-words bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
-                {grant?.approved.includes(e) && <Check size={11} role="img" aria-label={i18nT('pages.appDetailPage.grant_approved')} className="mr-1 inline-block align-[-1px] text-ok" />}
-                {connectionCallLabel(e)}{grant?.staged.includes(e) && <span className="block text-warn">{i18nT('pages.appDetailPage.grant_not_approved')}</span>}
+                {connectionCallLabel(e)}
+                {grant?.approved.includes(e) && <span className="flex items-center gap-1 text-[color-mix(in_srgb,var(--ok-text)_60%,var(--text))]"><Check size={11} aria-hidden="true" className="shrink-0" />{i18nT('pages.appDetailPage.grant_approved')}</span>}
+                {grant?.staged.includes(e) && <span className="block text-warn">{i18nT('pages.appDetailPage.grant_not_approved')}</span>}
               </code>
             ))}
           </div>

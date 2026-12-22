@@ -86,11 +86,11 @@ describe('Connection tools in the permissions card', () => {
   it('lists every declared tool and marks the held-back one', () => {
     render(<ConnectionCallsBox grant={{ approved: [READ], staged: [WRITE], grants: HELD }} />)
     const box = within(screen.getByTestId('connection-calls'))
-    expect(box.getByTestId(`connection-call-${READ}`).textContent).toBe('Atlassian · getJiraIssue')
+    expect(box.getByTestId(`connection-call-${READ}`).textContent).toBe('Atlassian · getJiraIssuepages.appDetailPage.grant_approved')
     expect(box.getByTestId(`connection-call-${WRITE}`).textContent).toContain('pages.appDetailPage.grant_not_approved')
-    // The approved one carries the check mark, with its word for a screen reader.
-    expect(within(box.getByTestId(`connection-call-${READ}`)).getByRole('img', { name: 'pages.appDetailPage.grant_approved' })).toBeTruthy()
-    expect(within(box.getByTestId(`connection-call-${WRITE}`)).queryByRole('img')).toBeNull()
+    // The approved one carries the check mark and says the word.
+    expect(within(box.getByTestId(`connection-call-${READ}`)).getByText('pages.appDetailPage.grant_approved')).toBeTruthy()
+    expect(within(box.getByTestId(`connection-call-${WRITE}`)).queryByText('pages.appDetailPage.grant_approved')).toBeNull()
     // On a narrow screen the entry may break at the separator, never mid-name, and the
     // status sits on its own line.
     expect(box.getByTestId(`connection-call-${READ}`).className).toContain('break-words')
@@ -126,7 +126,7 @@ describe('Connection tools in the permissions card', () => {
     )
     const box = within(screen.getByTestId('connection-calls'))
     const line = box.getByTestId('connection-calls-refused-atlassian')
-    expect(line.textContent).toBe('Reconnect Atlassian, then approve these tools here.')
+    expect(line.textContent).toBe('Atlassian no longer accepts the sign-in. Reconnect Atlassian, then approve these tools here.')
     expect(within(line).getByRole('link').getAttribute('href')).toBe('/settings/connections?provider=atlassian')
     expect(box.queryByTestId('connection-calls-not-connected-atlassian')).toBeNull()
     expect(box.getByTestId('connection-calls-not-connected-notion').textContent).toBe('Connect Notion, then approve these tools here.')
