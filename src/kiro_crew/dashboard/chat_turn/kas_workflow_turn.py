@@ -139,6 +139,24 @@ async def _turn_kas_workflows(
         # The turn that reads a run's end inherits the run's origin; read before
         # the token is spent.
         _run_from_channel = get_kas_workflow_router().observe_from_channel(message)
+        if _run_from_channel and get_kas_workflow_router().holds_observe(slot.key, message):
+            from kiro_crew.dashboard import gateway_notice as gn
+            from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+            # Channel content is about to reach the chat, as other work does
+            # (``deny_override``). Not read, and its token kept for a send again,
+            # while the kept chats record still holds the chat clean.
+            slot._others_wrote = True
+            mark_wake_foreign(slot)
+            if not foreign_write_saved(state, slot):
+                slot.append(
+                    "error",
+                    FOREIGN_WRITE_UNSAVED_ROW,
+                    "msg msg-err",
+                    meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_FOREIGN_WRITE_UNSAVED),
+                )
+                state.push_slots_update()
+                return _Flow.END
         _observe_refusal = observe_kas_workflow_from_turn(
             slot.key, message, client, is_new=is_new and not observes_run_parent
         )
@@ -154,21 +172,10 @@ async def _turn_kas_workflows(
             slot._turn_run_from_channel = True
             # Channel content reached the chat, as other work does
             # (``deny_override``), so its sub-agents get no YOLO pass after this.
-            from kiro_crew.dashboard import gateway_notice as gn
             from kiro_crew.dashboard.deny_override import mark_wake_foreign
 
             slot._others_wrote = True
             mark_wake_foreign(slot)
-            # Not read while the kept chats record still holds the chat clean.
-            if not foreign_write_saved(state, slot):
-                slot.append(
-                    "error",
-                    FOREIGN_WRITE_UNSAVED_ROW,
-                    "msg msg-err",
-                    meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_FOREIGN_WRITE_UNSAVED),
-                )
-                state.push_slots_update()
-                return _Flow.END
     # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
     # (a restart) re-attaches the run in the background; a no-op otherwise.
     # With the switch off an interrupted run stays parked, as the routes refuse

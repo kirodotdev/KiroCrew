@@ -336,6 +336,8 @@ async def _set_step_option(
 async def _send_step_reply(
     self: KasWorkflowRouter, workflow_id: str, session_id: str, runtime: Any, body: str
 ) -> None:
+    # The prompt names no run, so the drive check reads it here, before either send.
+    _r_gate._check_drive(self, workflow_id)
     prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": body}]}
     stops = self._stops_of_session(session_id)  # read before the reply is sent
     try:
@@ -380,13 +382,7 @@ async def _redrive(
     that answer, the resumed turn's own, finds them ended (``router_answers._settle_redrives``).
     A Stop marked meanwhile has a newer value and stays.
     """
-    workflow_id = wire.as_str(params.get("workflowId"))
-    if (
-        workflow_id
-        and _r_gate._from_channel(self, workflow_id)
-        and not _r_gate._may_drive(self, self.slot_of(workflow_id))
-    ):
-        raise KasWorkflowError(_r_gate.DRIVE_REFUSED)
+    _r_gate._check_drive(self, wire.as_str(params.get("workflowId")))
     future: Any = None
 
     def hold(answer: asyncio.Future[dict[str, Any]]) -> None:

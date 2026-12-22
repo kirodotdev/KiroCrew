@@ -1405,6 +1405,12 @@ class KasWorkflowRouter:
         held = self._observes.get(self.observe_token(message) or "")
         return held is None or held[3] is not False
 
+    def holds_observe(self, slot_key: str, message: str) -> bool:
+        """Whether *message* names an observe still held for *slot_key*; spends nothing."""
+        self._expire_observes()
+        held = self._observes.get(self.observe_token(message) or "")
+        return held is not None and held[0] == slot_key
+
     def take_observe(self, slot_key: str, token: str) -> str | None:
         """Consume *token* and return the session it watches, only for *slot_key*."""
         self._expire_observes()
@@ -1535,11 +1541,6 @@ class KasWorkflowRouter:
         """
         lines: list[str] = []
         ref = weakref.ref(runtime)
-        # A run read back from Kiro Agent counts as channel content's (_from_channel).
-        undriven = self._undriven_live(slot_key)
-        if any(_r_gate._from_channel(self, wid) for wid in undriven):
-            if not _r_gate._may_drive(self, slot_key):
-                return [_r_gate.DRIVE_REFUSED]
         for wid in self._undriven_live(slot_key):
             try:
                 loaded = await self._call(runtime, wire.METHOD_LOAD, {"workflowId": wid})
@@ -1557,6 +1558,17 @@ class KasWorkflowRouter:
             status = wire.as_str(state.get("status"))
             name = self.mirror.row(wid) or {}
             label = f"**{_redact(str(name.get('name') or wid))}**"
+            # A run read back from Kiro Agent counts as channel content's (_from_channel):
+            # one this would resume, or ask its kept plan again, waits while its chat
+            # cannot be marked (_may_drive), and only it is skipped.
+            moves = status == wire.STATUS_PAUSED and bool(
+                _kept_plan_waits(state)
+                or wire.as_str(state.get("pauseReason")) == STALE_RUNNING_PAUSE_REASON
+            )
+            if moves and _r_gate._from_channel(self, wid):
+                if not _r_gate._may_drive(self, slot_key):
+                    lines.append(f"{label}: {_r_gate.DRIVE_REFUSED}")
+                    continue
             if status in wire.TERMINAL_RUN_STATUSES:
                 lines.append(f"{label} had already finished ({status}).")
             elif status == wire.STATUS_PAUSED and (plan_steps := _kept_plan_waits(state)):
@@ -1698,6 +1710,7 @@ class KasWorkflowRouter:
             raise KasWorkflowError(str(exc)) from exc
         driver = self._driver(workflow_id)
         self._require(driver, wire.METHOD_UPDATE, "ending a step")
+        _r_gate._check_drive(self, workflow_id)
         response = await self._call(driver, wire.METHOD_UPDATE, params)
         message = wire.as_str(response.get("message")) or ""
         if response.get("updated") is not True:

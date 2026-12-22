@@ -428,6 +428,7 @@ class TestAChannelRunsEndReachingTheChat:
         monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
         router = SimpleNamespace(
             observe_from_channel=lambda _message: True,
+            holds_observe=lambda _slot_key, _message: True,
             note_chat_session=lambda *_args, **_kw: None,
             schedule_reattach=lambda *_args: None,
         )

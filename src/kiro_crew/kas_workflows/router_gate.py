@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Collection, Mapping
 
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_base, wire
-from kiro_crew.kas_workflows.router_base import PendingApproval
+from kiro_crew.kas_workflows.router_base import KasWorkflowError, PendingApproval
 from kiro_crew.kas_workflows.step_identity import with_chat_session_rules
 
 if TYPE_CHECKING:
@@ -346,6 +346,18 @@ def _may_drive(self: KasWorkflowRouter, slot_key: str | None) -> bool:
     except Exception:  # noqa: BLE001 -- refuse: the record may still hold the chat clean
         logger.warning("KAS workflow drive check failed for %s", slot_key, exc_info=True)
         return False
+
+
+def _check_drive(self: KasWorkflowRouter, workflow_id: str | None) -> None:
+    """Raise :data:`DRIVE_REFUSED` before a step of *workflow_id* is moved on, when it may not be.
+
+    For a run of channel or unknown origin (:func:`_from_channel`) whose chat
+    :func:`_may_drive` refuses: a resume, ``retry``, ``restart`` or ``grant``, a reply
+    to a parked step, or the end of a paused one.
+    """
+    if workflow_id and _from_channel(self, workflow_id):
+        if not _may_drive(self, self.slot_of(workflow_id)):
+            raise KasWorkflowError(DRIVE_REFUSED)
 
 
 def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, *, from_channel: bool) -> None:

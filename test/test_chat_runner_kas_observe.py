@@ -84,6 +84,39 @@ async def test_an_observe_turn_streams_the_engines_turn_and_sends_no_prompt(tmp_
     assert HOOK_EVENT_USER_PROMPT_SUBMIT not in fired
 
 
+@pytest.mark.asyncio
+async def test_an_owners_observe_turn_keeps_its_token_while_the_record_holds_the_chat_clean(
+    tmp_path, router, monkeypatch
+):
+    from chat_runner_coverage_helpers import _quiet_sel, _settle
+
+    from kiro_crew import kept_grants
+    from kiro_crew.dashboard import chat_runner, chat_trust_restart
+
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, False, False)
+    _kas_client(client)
+    calls = _scripted(client, [LLMEvent(kind=EVENT_TEXT_CHUNK, text="read"), _complete()])
+    slot = _slot()
+    # The kept chats record holds the chat clean and can be neither removed nor rewritten.
+    entry = chat_trust_restart.HeldMode(slot.key, "", "", wake_clean=True)
+    writer = chat_trust_restart._Writer(written=frozenset({entry}), pending=frozenset())
+    setattr(state, chat_trust_restart._WRITER_ATTR, writer)
+    monkeypatch.setattr(kept_grants, "remove_record", lambda *a, **k: False)
+    # A run of channel origin; the owner sends its summary request again.
+    message = router.prepare_observe(slot.key, "investigate", "completed", "acp-parent")
+    slot._empty_response_retries = 2
+    with _quiet_sel():
+        await chat_runner._run_chat(
+            state, slot, message, _directive_user_origin=True, _directive_owner_origin=True
+        )
+    await _settle(slot)
+    assert calls["observe"] == 0
+    # Not spent: sending it again once the record can go reads the run's end.
+    assert router.observe_token(message) in router._observes
+    assert _texts(slot, "error") == [chat_trust_restart.FOREIGN_WRITE_UNSAVED_ROW]
+
+
 _ENDED = {"status": "completed", "workflowName": "investigate", "parentSessionId": "acp-parent"}
 
 

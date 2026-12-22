@@ -1062,23 +1062,28 @@ async def test_reattach_resumes_a_run_a_restart_interrupted(tmp_path):
     assert router._step_runtime["step-2"]() is new_rt, "its steps' approvals now route here"
 
 
-@pytest.mark.asyncio
-async def test_a_run_of_unknown_origin_is_not_driven_while_its_chat_cannot_be_marked(tmp_path):
+def _refusing_drives(router) -> list[str]:
+    """The dashboard's drive hook (``kas_workflow_triggers._drive_ok``) while the chat's
+    record still holds it clean: every chat it is asked about is refused."""
     from types import SimpleNamespace
 
-    from kiro_crew.kas_workflows import router_gate
-    from kiro_crew.kas_workflows.router import STALE_RUNNING_PAUSE_REASON
-
-    router, chat_rt, _sink = await _launched(tmp_path)
     asked: list[str] = []
-    # The dashboard's hook (``kas_workflow_triggers._drive_ok``): the chat's record
-    # still holds it clean.
     hooks = {name: None for name in ("notify", "retire", "append_marker", "changed")}
     router.set_dashboard_hooks(
         SimpleNamespace(
             **hooks, transcript_changed=None, drive_ok=lambda key: asked.append(key) or False
         )
     )
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_a_run_of_unknown_origin_is_not_driven_while_its_chat_cannot_be_marked(tmp_path):
+    from kiro_crew.kas_workflows import router_gate
+    from kiro_crew.kas_workflows.router import STALE_RUNNING_PAUSE_REASON
+
+    router, chat_rt, _sink = await _launched(tmp_path)
+    asked = _refusing_drives(router)
     # Read back after a restart: no record names its start, so its end is channel content's.
     router._run_from_channel.pop("w1")
     refused = ""
@@ -1090,10 +1095,16 @@ async def test_a_run_of_unknown_origin_is_not_driven_while_its_chat_cannot_be_ma
     assert wire.METHOD_RESUME not in [m for m, _ in chat_rt.calls]
     chat_rt.alive = False
     new_rt = FakeRuntime()
+    # A deliberate pause stays paused: nothing moves it on, so its chat is not asked.
+    new_rt.answers[wire.METHOD_LOAD] = _loaded("paused", "Paused by user")
+    lines = await router.reattach("chat-1", new_rt, "acp-parent")
+    assert "stays paused" in lines[0] and asked == ["chat-1"]
+    router._run_runtime.pop("w1")
+    new_rt.calls.clear()
     new_rt.answers[wire.METHOD_LOAD] = _loaded("paused", STALE_RUNNING_PAUSE_REASON)
     lines = await router.reattach("chat-1", new_rt, "acp-parent")
     assert len(lines) == 1 and "was not driven" in lines[0]
-    assert new_rt.calls == [] and asked == ["chat-1", "chat-1"]
+    assert [m for m, _ in new_rt.calls] == [wire.METHOD_LOAD] and asked == ["chat-1", "chat-1"]
     # A run this gateway saw launched from the dashboard is driven as before.
     router_gate._note_run_origin(router, "w1", from_channel=False)
     assert "resuming" in (await router.reattach("chat-1", new_rt, "acp-parent"))[0]
@@ -1537,6 +1548,28 @@ async def test_a_reply_to_a_parked_step_is_a_prompt_on_its_own_session(tmp_path)
         "sessionId": "step-1",
         "prompt": [{"type": "text", "text": "Use the v2 schema."}],
     }
+
+
+@pytest.mark.asyncio
+async def test_a_parked_step_of_unknown_origin_is_not_moved_on_while_its_chat_cannot_be_marked(
+    tmp_path,
+):
+    router, chat_rt, _sink = await _parked(tmp_path)
+    asked = _refusing_drives(router)
+    router._run_from_channel.pop("w1")
+    sent = len(chat_rt.calls)
+    for move in (
+        router.reply_to_step("w1", "a", None, "Use the v2 schema."),
+        router.end_step("w1", "a", "completed"),
+    ):
+        refused = ""
+        try:
+            await move
+        except KasWorkflowError as exc:
+            refused = str(exc)
+        assert "was not driven" in refused
+    # Neither the reply's prompt (nor a retry after a load) nor the update was sent.
+    assert chat_rt.calls[sent:] == [] and asked == ["chat-1", "chat-1"]
 
 
 @pytest.mark.asyncio
