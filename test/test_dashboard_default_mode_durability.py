@@ -89,7 +89,10 @@ async def test_a_directory_sync_failure_is_audited_and_changes_no_open_chat(
                 "code": "dashboard_config_write_failed",
             }
     sync.assert_called_once_with(cfg_file.resolve().parent)
-    assert json.loads(cfg_file.read_text(encoding="utf-8"))["dashboard"]["default_approval_mode"] == "off"
+    assert (
+        json.loads(cfg_file.read_text(encoding="utf-8"))["dashboard"]["default_approval_mode"]
+        == "off"
+    )
     assert config_client_app["state"]._slots == {"open": {"mode": "trust"}}
     apply.assert_not_awaited()
     mock_sel.log_tool_invocation.assert_called_once_with(
