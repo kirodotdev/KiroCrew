@@ -358,11 +358,12 @@ def _note_workflow_step(self: AcpRuntime, params: dict) -> None:
     """
     step = params.get("sessionId")
     owner = params.get("parentSessionId")
-    node = (params.get("workflowId"), params.get("nodeId"))
-    if any(
-        not isinstance(part, str) or not part or len(part) > MAX_ACP_SESSION_ID_LEN
-        for part in (step, *node)
-    ):
+    if not isinstance(step, str) or not step or len(step) > MAX_ACP_SESSION_ID_LEN:
+        return
+    run, node = params.get("workflowId"), params.get("nodeId")
+    if not isinstance(run, str) or not isinstance(node, str):
+        return
+    if not run or not node or max(len(run), len(node)) > MAX_ACP_SESSION_ID_LEN:
         return
     if not isinstance(owner, str) or owner not in self._session_queues or owner == step:
         return
@@ -372,7 +373,7 @@ def _note_workflow_step(self: AcpRuntime, params: dict) -> None:
         self._announced_overflow += 1
         return
     self._announced_children[step] = owner
-    self._workflow_step_nodes[step] = node
+    self._workflow_step_nodes[step] = (run, node)
 
 
 def _note_workflow_step_end(self: AcpRuntime, method: str, params: dict) -> None:
