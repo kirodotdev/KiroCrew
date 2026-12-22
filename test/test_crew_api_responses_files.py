@@ -27,6 +27,7 @@ from test_crew_api_responses import client as _responses_client
 
 from kiro_crew.acp.prompt_blocks import build_prompt_blocks
 from kiro_crew.dashboard import crew_api_file_records as records
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard import crew_api_instance as instance
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY
@@ -117,6 +118,23 @@ async def test_a_deleted_file_is_not_found(client) -> None:
     deleted = await client.delete(f"/v1/files/{file_id}", headers=AS_OWNER)
     assert deleted.status == 200
     response, body = await _ask(client, _with_file(file_id))
+    _contract_error(response, body, 404, "not_found")
+
+
+@pytest.mark.asyncio
+async def test_a_keyed_retry_after_its_file_is_deleted_replays_the_first_answer(client) -> None:
+    file_id = await _upload(client, "a.txt", b"gone soon")
+    headers = {**AS_OWNER, idempotency.HEADER: "retry-file-1"}
+    response, first = await _ask(client, _with_file(file_id), headers)
+    assert response.status == 200, first
+    deleted = await client.delete(f"/v1/files/{file_id}", headers=AS_OWNER)
+    assert deleted.status == 200
+    response, again = await _ask(client, _with_file(file_id), headers)
+    assert response.status == 200, again
+    assert again["id"] == first["id"] and len(client.turn.entered) == 1
+    # A fresh key still reads the file, and the file is gone.
+    fresh = {**AS_OWNER, idempotency.HEADER: "retry-file-2"}
+    response, body = await _ask(client, _with_file(file_id), fresh)
     _contract_error(response, body, 404, "not_found")
 
 
