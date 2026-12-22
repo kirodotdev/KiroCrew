@@ -2201,7 +2201,8 @@ gateway start). With it off each is main's:
   verdict and close under one deadline); one whose reply stays lost is listed under
   `write_unknown`, never `write_failed`, since the item may be closed.
   A check is ended `CHECKS_END_SECS` (240 s) after the call began, so the writes that
-  follow end inside the caller's wait. An item cut short by earlier ones stays in
+  follow end inside the caller's wait. A check that took `CANCEL_CHECK_SECS` (0.5 s) or
+  more is settled in the next step, so a cancel that came while it ran writes nothing. An item cut short by earlier ones stays in
   `not_evaluated` with nothing written; one that had the whole call is an `error`.
   The items already judged are taken in a new order each call, after the ones with no
   verdict, so a repeated call that runs out of time reaches each of them.
