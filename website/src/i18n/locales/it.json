@@ -381,10 +381,7 @@
     "relay_remote_control_off_waits": "Questa pagina si ricollega da sola appena viene riattivato.",
     "terminal_owner_only": "Solo il proprietario della Crew può usare il terminale.",
     "do_not_disturb_manual": "Non disturbare è attivo finché non lo disattivi",
-    "do_not_disturb_until_off_short": "Fino allo spegnimento",
-    "kiro_usage_window_short_five_hour": "5h",
-    "kiro_usage_window_short_weekly": "Sett",
-    "kiro_usage_window_short_monthly": "Mese"
+    "do_not_disturb_until_off_short": "Fino allo spegnimento"
   },
   "appSdk": {
     "chatSession": {
@@ -2329,15 +2326,12 @@
       "crew_runs_on_account": "Questa Crew funziona con questo account Kiro per tutte le persone che la usano.",
       "owner_check_failed": "Impossibile confermare che questa Crew sia tua, quindi questo account Kiro potrebbe non essere il tuo.",
       "teammate_name_failed": "Impossibile caricare il tuo nome su questa Crew, quindi l’icona del tuo account non mostra le iniziali.",
-      "usage_window_five_hour": "Limite di 5 ore",
-      "usage_window_weekly": "Limite settimanale",
-      "usage_window_monthly": "Limite mensile",
-      "usage_window_pack": "Pacchetto aggiuntivo",
       "usage_window_used": "{{percent}} usato",
       "user_id": "ID utente",
       "copy_user_id": "Copia ID utente",
       "user_id_copied": "Copiato",
-      "user_id_copy_failed": "Copia non riuscita"
+      "user_id_copy_failed": "Copia non riuscita",
+      "usage_window_not_started": "Inizia con la tua prossima richiesta"
     },
     "agentDropdownList": {
       "active_in_this_session": "Attivo in questa sessione",
@@ -3693,7 +3687,8 @@
       "summary": "Riepilogo",
       "timeout": "Timeout",
       "timestamp": "Timestamp",
-      "trigger": "Trigger"
+      "trigger": "Trigger",
+      "held": "Limite di utilizzo"
     },
     "exportSessionItem": {
       "export_json": "Esporta per l'importazione (JSON)",
@@ -10521,9 +10516,6 @@
         "feature_request_form": "Apri il modulo GitHub (non consuma utilizzo mensile)",
         "feature_request_form_hint": "Il tuo utilizzo mensile è esaurito — invia invece la richiesta su GitHub con questo modulo. Questo modulo salta l’agente: apre il modulo delle issue di GitHub che compili tu e non consuma nulla del tuo utilizzo mensile.",
         "limit_resets_at": "Il limite si azzera il {{time}}.",
-        "limit_resets_at_five_hour": "Il limite di 5 ore si reimposta il {{time}}.",
-        "limit_resets_at_weekly": "Il limite settimanale si reimposta il {{time}}.",
-        "limit_resets_at_monthly": "Il limite mensile si reimposta il {{time}}.",
         "limit_continue": "Continua automaticamente dopo {{time}}",
         "limit_continue_armed": "Questa chat riprenderà da sola una volta alle {{time}}. Inviare un messaggio prima annulla l’operazione.",
         "limit_continue_cancel": "Annulla la ripresa automatica",
@@ -13752,10 +13744,6 @@
         "pod_host_sign_in_desc_summary": "Le macchine di test di Dev Fleet accedono come te, a meno che abbiano un proprio accesso. Le loro chat contano nel tuo piano.",
         "visual_refresh": "Rinnovo visivo",
         "visual_refresh_desc": "Un nuovo aspetto della dashboard, ancora in lavorazione. Per ora non cambia nulla.",
-        "usage_limit_windows": "Finestre del limite di utilizzo",
-        "usage_limit_windows_desc": "Quando un limite di utilizzo di Kiro indica la sua finestra (di 5 ore, settimanale o mensile), la scheda di errore dice quale si è esaurito e quando si reimposta, e il badge di utilizzo e il suo popup mostrano una barra per finestra.",
-        "usage_limit_pause": "Metti in pausa il lavoro dell'agente fino al ripristino del tuo limite di utilizzo",
-        "usage_limit_pause_desc": "Quando il limite di utilizzo del tuo piano si esaurisce e dice quando si ripristina, i sotto-agenti, i job pianificati e le attività in background di {{productName}} attendono il ripristino invece di fallire. Ricevi un solo avviso per limite.",
         "background_compaction": "Riassumi in anticipo le chat lunghe di Kiro Agent",
         "background_compaction_desc": "{{productName}} scrive in anticipo un riassunto di una chat lunga, così la chat si ferma meno spesso per accorciare la cronologia. Le attività pianificate non sono incluse.",
         "background_compaction_cost": "Ogni riassunto è una richiesta in più al modello della chat e consuma crediti.",
@@ -16779,7 +16767,8 @@
       "deny_rule_remove": "Rimuovi",
       "deny_offer_allow_job": "Consenti sempre {{rule}} per questo job",
       "host_sign_in_waits": "In attesa dell'accesso",
-      "host_sign_in_dont_wait": "Non attendere mai l'accesso"
+      "host_sign_in_dont_wait": "Non attendere mai l'accesso",
+      "usage_limit_wait": "In attesa del tuo limite di utilizzo, viene eseguito dopo {{time}}"
     },
     "servicesTab": {
       "channels": "Piattaforme di chat",
@@ -22773,6 +22762,7 @@
     "preview_expiry": "L'anteprima scade alle {{time}}. Ripetila dopo la scadenza.",
     "previous": "Pagina precedente",
     "removed": "Questa memoria verrà dimenticata.",
+    "removed_record": "Rimosso",
     "replace": "Trova e sostituisci",
     "replace_hint": "Aggiorna testo e valori stringa JSON. Chiavi, origine e ambito restano invariati.",
     "replace_title": "Modifica memorie selezionate",
@@ -22804,6 +22794,12 @@
     "restore_version": "Ripristina «{{value}}»",
     "restore_title": "Ripristina una versione precedente",
     "restore_hint": "Il ripristino salva questo valore come nuova versione. Le versioni precedenti restano nella cronologia.",
+    "restore_removed_title": "Recupera questo ricordo",
+    "bring_back": "Recupera",
+    "keep_removed": "Lascia rimosso",
+    "keep_removed_title": "Lascia rimosso questo ricordo",
+    "closes_proposals": "Chiude le proposte in sospeso: {{count}}",
+    "show_all_proposals": "Mostra tutte le proposte ({{count}})",
     "restored": "Versione ripristinata",
     "restore_now": "Ora",
     "restore_after": "Dopo il ripristino"

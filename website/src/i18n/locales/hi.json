@@ -364,10 +364,7 @@
     "relay_remote_control_off_waits": "इसके फिर से चालू होते ही यह पेज अपने आप फिर से कनेक्ट हो जाएगा।",
     "terminal_owner_only": "टर्मिनल सिर्फ़ Crew के मालिक इस्तेमाल कर सकते हैं।",
     "do_not_disturb_manual": "परेशान न करो तब तक चालू है जब तक तुम इसे बंद न करो",
-    "do_not_disturb_until_off_short": "बंद करने तक",
-    "kiro_usage_window_short_five_hour": "5घं",
-    "kiro_usage_window_short_weekly": "सप्ताह",
-    "kiro_usage_window_short_monthly": "माह"
+    "do_not_disturb_until_off_short": "बंद करने तक"
   },
   "appSdk": {
     "chatSession": {
@@ -2283,15 +2280,12 @@
       "crew_runs_on_account": "यह Crew इसे इस्तेमाल करने वाले सभी लोगों के लिए इसी Kiro खाते पर चलता है।",
       "owner_check_failed": "यह पक्का नहीं हो सका कि यह तुम्हारा Crew है, इसलिए हो सकता है कि यह Kiro खाता तुम्हारा अपना न हो।",
       "teammate_name_failed": "इस Crew पर तुम्हारा नाम लोड नहीं हो सका, इसलिए खाते के आइकन पर तुम्हारे नाम के पहले अक्षर नहीं दिखते।",
-      "usage_window_five_hour": "5 घंटे की सीमा",
-      "usage_window_weekly": "साप्ताहिक सीमा",
-      "usage_window_monthly": "मासिक सीमा",
-      "usage_window_pack": "अतिरिक्त पैक",
       "usage_window_used": "{{percent}} उपयोग हुआ",
       "user_id": "यूज़र ID",
       "copy_user_id": "यूज़र ID कॉपी करो",
       "user_id_copied": "कॉपी हो गया",
-      "user_id_copy_failed": "कॉपी नहीं हो सका"
+      "user_id_copy_failed": "कॉपी नहीं हो सका",
+      "usage_window_not_started": "तुम्हारे अगले अनुरोध से शुरू होगा"
     },
     "agentDropdownList": {
       "active_in_this_session": "इस सत्र में सक्रिय",
@@ -3622,7 +3616,8 @@
       "summary": "सारांश",
       "timeout": "टाइमआउट",
       "timestamp": "टाइमस्टैम्प",
-      "trigger": "ट्रिगर"
+      "trigger": "ट्रिगर",
+      "held": "उपयोग सीमा"
     },
     "exportSessionItem": {
       "export_json": "इंपोर्ट के लिए एक्सपोर्ट करो (JSON)",
@@ -10322,9 +10317,6 @@
         "feature_request_form": "GitHub फ़ॉर्म खोलो (मासिक उपयोग खर्च नहीं होता)",
         "feature_request_form_hint": "तुम्हारा मासिक उपयोग खत्म हो गया है — इसके बजाय इस फ़ॉर्म से GitHub पर अपना अनुरोध दर्ज करो। यह फ़ॉर्म एजेंट को छोड़ देता है: यह GitHub का इशू फ़ॉर्म खोलता है, जिसे तुम खुद भरते हो, और इसमें तुम्हारे मासिक उपयोग का कुछ भी खर्च नहीं होता।",
         "limit_resets_at": "सीमा {{time}} को रीसेट होगी।",
-        "limit_resets_at_five_hour": "5 घंटे की सीमा {{time}} को रीसेट होगी।",
-        "limit_resets_at_weekly": "साप्ताहिक सीमा {{time}} को रीसेट होगी।",
-        "limit_resets_at_monthly": "मासिक सीमा {{time}} को रीसेट होगी।",
         "limit_continue": "{{time}} के बाद अपने आप जारी रखो",
         "limit_continue_armed": "यह चैट {{time}} पर एक बार अपने आप जारी रहेगी। उससे पहले संदेश भेजने पर यह रद्द हो जाएगा।",
         "limit_continue_cancel": "स्वचालित रूप से जारी रखना रद्द करो",
@@ -13414,10 +13406,6 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet की टेस्ट मशीनें तुम्हारे नाम से साइन इन करती हैं, जब तक उनका अपना साइन-इन न हो। उनकी चैट तुम्हारे प्लान में गिनी जाती हैं।",
         "visual_refresh": "विज़ुअल रिफ़्रेश",
         "visual_refresh_desc": "डैशबोर्ड का बन रहा नया रूप। अभी कुछ नहीं बदला है।",
-        "usage_limit_windows": "उपयोग सीमा की अवधियाँ",
-        "usage_limit_windows_desc": "जब Kiro की उपयोग सीमा अपनी अवधि (5 घंटे, साप्ताहिक या मासिक) बताए, तो त्रुटि कार्ड बताता है कि कौन-सी खत्म हुई और कब रीसेट होगी, और उपयोग पिल व उसका पॉपअप हर अवधि के लिए एक बार दिखाते हैं।",
-        "usage_limit_pause": "उपयोग सीमा रीसेट होने तक एजेंट का काम रोकें",
-        "usage_limit_pause_desc": "जब तुम्हारे प्लान की उपयोग सीमा ख़त्म हो जाए और बताए कि वह कब रीसेट होगी, तो {{productName}} के अपने सब-एजेंट, निर्धारित कार्य और पृष्ठभूमि के कार्य विफल होने के बजाय रीसेट की प्रतीक्षा करते हैं। हर सीमा पर तुम्हें एक सूचना मिलती है।",
         "background_compaction": "लंबी Kiro Agent चैट का पहले से सारांश बनाओ",
         "background_compaction_desc": "{{productName}} लंबी चैट का सारांश पहले से लिख देता है, ताकि चैट अपना इतिहास छोटा करने के लिए कम रुके। शेड्यूल किए गए काम इसमें शामिल नहीं हैं।",
         "background_compaction_cost": "हर सारांश चैट के मॉडल को एक अतिरिक्त अनुरोध है, जिसमें क्रेडिट लगते हैं।",
@@ -16352,7 +16340,8 @@
       "deny_rule_remove": "हटाओ",
       "deny_offer_allow_job": "इस जॉब के लिए {{rule}} को हमेशा अनुमति दो",
       "host_sign_in_waits": "साइन-इन का इंतज़ार",
-      "host_sign_in_dont_wait": "साइन-इन का कभी इंतज़ार मत करो"
+      "host_sign_in_dont_wait": "साइन-इन का कभी इंतज़ार मत करो",
+      "usage_limit_wait": "तुम्हारी उपयोग सीमा का इंतज़ार, {{time}} के बाद चलेगा"
     },
     "servicesTab": {
       "channels": "चैट प्लेटफ़ॉर्म",
@@ -22256,6 +22245,7 @@
     "preview_expiry": "पूर्वावलोकन {{time}} तक मान्य है। फिर नया पूर्वावलोकन करो।",
     "previous": "पिछला पेज",
     "removed": "यह याद भुला दी जाएगी।",
+    "removed_record": "हटाया गया",
     "replace": "खोजें और बदलें",
     "replace_hint": "टेक्स्ट और JSON के स्ट्रिंग मान अपडेट करता है। कुंजियाँ, स्रोत और दायरा बने रहते हैं।",
     "replace_title": "चुनी गई यादें संपादित करें",
@@ -22287,6 +22277,12 @@
     "restore_version": "“{{value}}” वापस लाओ",
     "restore_title": "पुराना संस्करण वापस लाओ",
     "restore_hint": "पुनर्स्थापित करने से यह मान एक नए संस्करण के रूप में सहेजा जाता है। पुराने संस्करण इतिहास में बने रहते हैं।",
+    "restore_removed_title": "यह स्मृति वापस लाओ",
+    "bring_back": "वापस लाओ",
+    "keep_removed": "हटाया हुआ रहने दो",
+    "keep_removed_title": "यह स्मृति हटाई हुई रहने दो",
+    "closes_proposals": "बंद होने वाले लंबित प्रस्ताव: {{count}}",
+    "show_all_proposals": "सभी प्रस्ताव दिखाओ ({{count}})",
     "restored": "पुनर्स्थापित संस्करण",
     "restore_now": "अभी",
     "restore_after": "वापस लाने के बाद"

@@ -347,10 +347,7 @@
     "relay_remote_control_off_waits": "重新开启后，此页面会自动重新连接。",
     "terminal_owner_only": "只有 Crew 所有者可以使用终端。",
     "do_not_disturb_manual": "勿扰模式已开启，直到你关闭",
-    "do_not_disturb_until_off_short": "直到关闭",
-    "kiro_usage_window_short_five_hour": "5小时",
-    "kiro_usage_window_short_weekly": "周",
-    "kiro_usage_window_short_monthly": "月"
+    "do_not_disturb_until_off_short": "直到关闭"
   },
   "appSdk": {
     "chatSession": {
@@ -2237,15 +2234,12 @@
       "crew_runs_on_account": "此 Crew 使用这个 Kiro 账户运行，对所有使用它的人都一样。",
       "owner_check_failed": "无法确认这是你的 Crew，因此这个 Kiro 账户可能不是你自己的。",
       "teammate_name_failed": "无法加载你在此 Crew 中的名字，因此账户图标不显示你的姓名首字母。",
-      "usage_window_five_hour": "5 小时限额",
-      "usage_window_weekly": "每周限额",
-      "usage_window_monthly": "每月限额",
-      "usage_window_pack": "附加包",
       "usage_window_used": "已用 {{percent}}",
       "user_id": "用户 ID",
       "copy_user_id": "复制用户 ID",
       "user_id_copied": "已复制",
-      "user_id_copy_failed": "复制失败"
+      "user_id_copy_failed": "复制失败",
+      "usage_window_not_started": "从你的下一个请求开始"
     },
     "agentDropdownList": {
       "active_in_this_session": "在此会话中使用",
@@ -3551,7 +3545,8 @@
       "summary": "摘要",
       "timeout": "超时",
       "timestamp": "时间戳",
-      "trigger": "触发方式"
+      "trigger": "触发方式",
+      "held": "用量限额"
     },
     "exportSessionItem": {
       "export_json": "导出用于导入 (JSON)",
@@ -10123,9 +10118,6 @@
         "feature_request_form": "打开 GitHub 表单（不消耗本月用量）",
         "feature_request_form_hint": "本月用量已用完 — 可以改为通过此表单在 GitHub 上提交请求。此表单不经过代理：它会打开 GitHub 的 Issue 表单，由你自行填写，不消耗本月用量。",
         "limit_resets_at": "额度将于 {{time}} 重置。",
-        "limit_resets_at_five_hour": "5 小时额度将于 {{time}} 重置。",
-        "limit_resets_at_weekly": "每周额度将于 {{time}} 重置。",
-        "limit_resets_at_monthly": "每月额度将于 {{time}} 重置。",
         "limit_continue": "在 {{time}} 之后自动继续",
         "limit_continue_armed": "此对话将在 {{time}} 自动继续一次。在此之前发送消息会取消。",
         "limit_continue_cancel": "取消自动继续",
@@ -13076,10 +13068,6 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet 测试机器以你的身份登录，除非它们有自己的登录。它们的对话计入你的套餐。",
         "visual_refresh": "视觉焕新",
         "visual_refresh_desc": "正在制作的仪表板新外观。目前还没有任何变化。",
-        "usage_limit_windows": "用量上限时段",
-        "usage_limit_windows_desc": "当 Kiro 用量上限标明时段（5 小时、每周或每月）时，错误卡片会说明用完的是哪一个以及何时重置，用量徽标及其弹窗会为每个时段显示一条进度条。",
-        "usage_limit_pause": "用量限额重置前暂停代理工作",
-        "usage_limit_pause_desc": "你的套餐用量限额用完并给出重置时间时，{{productName}} 自己的子代理、定时任务和后台任务会等到重置，而不是失败。每个限额只提醒你一次。",
         "background_compaction": "提前总结较长的 Kiro Agent 对话",
         "background_compaction_desc": "{{productName}} 会提前为较长的对话写好摘要，对话因缩短历史而暂停的次数更少。不包括定时任务。",
         "background_compaction_cost": "每次摘要会用对话的模型多发一次请求，会消耗额度。",
@@ -15925,7 +15913,8 @@
       "deny_rule_remove": "移除",
       "deny_offer_allow_job": "对此任务始终允许 {{rule}}",
       "host_sign_in_waits": "等待登录",
-      "host_sign_in_dont_wait": "不再等待登录"
+      "host_sign_in_dont_wait": "不再等待登录",
+      "usage_limit_wait": "正在等待用量限额重置，{{time}} 后运行"
     },
     "servicesTab": {
       "channels": "聊天平台",
@@ -21739,6 +21728,7 @@
     "preview_expiry": "预览在 {{time}} 过期，过期后请重新预览。",
     "previous": "上一页",
     "removed": "这条记忆将被遗忘。",
+    "removed_record": "已移除",
     "replace": "查找并替换",
     "replace_hint": "更新文本和 JSON 字符串值，保留键名、来源与作用范围。",
     "replace_title": "编辑所选记忆",
@@ -21770,6 +21760,12 @@
     "restore_version": "恢复为“{{value}}”",
     "restore_title": "恢复较早的版本",
     "restore_hint": "恢复会把这个值保存为新版本。较早的版本仍保留在历史中。",
+    "restore_removed_title": "找回这条记忆",
+    "bring_back": "找回",
+    "keep_removed": "保持移除",
+    "keep_removed_title": "让这条记忆保持移除",
+    "closes_proposals": "将关闭待处理提案：{{count}}",
+    "show_all_proposals": "显示全部建议（{{count}}）",
     "restored": "已恢复的版本",
     "restore_now": "当前",
     "restore_after": "恢复后"

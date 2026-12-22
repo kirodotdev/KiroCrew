@@ -894,7 +894,7 @@ class WorkflowService:
             if memory_scope is not None and memory_scope.memory_mode != "persistent":
                 admission = admission.in_memory()
             agent_fn = admitted_agent_fn(
-                agent_fn, admission, run_id=run_id, session_key=session_key
+                agent_fn, admission, run_id=run_id, session_key=session_key, run_secs=ceiling
             )
 
         async def _teardown() -> None:
