@@ -1171,7 +1171,7 @@ def test_an_orphan_report_that_did_not_land_is_tried_again(monkeypatch) -> None:
 
     monkeypatch.setattr(mgr, "record_gateway_report", record)
     monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
-    monkeypatch.setattr(wr, "backoff_secs", lambda _n: 0.0)
+    monkeypatch.setattr(wr, "backoff_secs", lambda _n: 0.0)  # flake-ok: no wait between tries
 
     async def main() -> int:
         told = await wr.report_orphans(state)
