@@ -8467,6 +8467,7 @@ calls the function owning the rule:
 | `authoring` | `create_skill`, `update_skill`, `set_pinned` and `set_inject_on_trigger` |
 | `auto_skills` | Generated-skill create, refine and similarity, the lifecycle (archive, restore, eviction), the slug allocator and staging, and queue dismissal and pruning |
 | `versions` | Live auto-skill versions, `.versions/` snapshots and their pruning, and the frontmatter rewrite an update approval writes |
+| `shared_walk` | The process-wide record of the newest catalog walk per root set, which revalidations of loaders of the same roots share, and the process generation every invalidation moves |
 
 A member whose body lives in a top-level `kiro_crew.skills_<role>` owner is bound instead:
 the owner's module function carries the member's name and takes `self`, left unannotated
@@ -9960,6 +9961,33 @@ of that skills root; app-kit-platform.md section 5.2). Everything else converges
 per-file updates would buy a smaller refresh, not a faster turn — the whole walk is
 already off the request path — at the cost of a new dependency and a second source of
 truth about what the tree holds.
+
+**Loaders of one root set share the re-walk** (`skill_runtime/shared_walk.py`). Each
+loader keeps its own list, so without sharing every loader in a process (the context
+builder, the metrics inventory, the Slack Home tab, the dashboard) walked the same tree
+once per TTL. `_run_catalog_build` claims every walk first (`shared_walk.claim`), keyed
+by `_catalog_scope_id` (skills dir, extra paths and trusted project key, so one project's
+rows never reach another scope). A REVALIDATION (the scope's list is still held) on a
+loader with no pending failed drop reuses the newest walk of its scope id when that walk
+started under the same process generation and index epoch the build reads, and it is
+still running, or it published its rows and started less than `_ITER_CACHE_TTL_SECS`
+before the claim; the reused list's TTL runs from that start, so an out-of-band change
+is no staler than before. The process generation moves with every invalidation of any loader,
+`skill_live_loaders.invalidate_loaders_of` included. A reuser is fenced as the adoption
+of a stored snapshot is: by its own loader's generation at publish, and by the epoch it
+reads again after it publishes.
+A walk is shared only once its own loader published it, after a plain store that checked
+the epoch (or when no epoch could be read): a store that landed an owed drop filed the rows
+under an epoch no joiner read. A reuser whose walk published nothing claims again, under
+the epoch read again, while its build is still wanted. A cold build, and the rebuild an
+invalidation queues, always walk. A reuser does not store the rows again: the walk's
+loader stored them in the same index (same skills dir) against the same epoch. Another
+process's drop moves the epoch but not the process generation, so the reuser re-reads the
+epoch after it publishes, as `_adopt_snapshot` does, and when it moved makes the list due
+at once (unless its loader was invalidated since the publish, which retracts the list):
+the rows stay served and the next read queues a build, which claims under the new epoch.
+A build that registers a walk forgets every finished walk that started a TTL or more
+before it.
 
 Mutations drop the stored snapshot AND move two counters. Both are needed, for
 different races: leaving the snapshot lets the next process serve the pre-mutation
