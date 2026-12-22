@@ -783,6 +783,76 @@ def test_the_read_back_child_is_sandbox_wrapped_with_the_adapter_mask(
     assert plan.extra_expose_files == expose
 
 
+def test_a_windows_npm_shim_is_replaced_by_its_exe_in_every_child(monkeypatch, tmp_path) -> None:
+    """A ``.cmd`` shim starts through ``cmd.exe``, which drops a UNC work dir.
+
+    The version probe, the read-back and the session must all run the ``opencode.exe``
+    the shim launches, so all three resolve config out of the session's own folder.
+    """
+    npm_dir = tmp_path / "npm"
+    exe = npm_dir / "node_modules" / "opencode-ai" / "bin" / "opencode.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"MZ")
+    shim = npm_dir / "opencode.cmd"
+    shim.write_text("@echo off\n", encoding="utf-8")
+    monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
+    rig.BIN = str(shim)
+    plan = rig.run()
+    exe = exe.resolve()
+    assert rig.args_of("wrap_version")[0] == [str(exe), "--version"]
+    assert rig.args_of("wrap_readback")[0] == [
+        str(exe),
+        *acp_client._OPENCODE_CONFIG_READBACK_ARGS,
+    ]
+    assert plan.argv == [str(exe), "acp"]
+
+
+def test_a_script_shim_finds_node_on_the_session_path_not_only_the_gateway_s(
+    monkeypatch, tmp_path
+) -> None:
+    """A scheduled job's own ``PATH`` reaches its children, so the Node lookup reads it.
+
+    The only ``node.exe`` sits in a folder the session overlay's ``PATH`` names and the
+    gateway's does not, so the version probe, the read-back and the session all run
+    that ``node.exe`` on the script the shim launches.
+    """
+    from kiro_crew import env as env_mod
+
+    npm_dir = tmp_path / "npm"
+    script = npm_dir / "node_modules" / "opencode-ai" / "bin" / "opencode"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+    shim = npm_dir / "opencode.cmd"
+    shim.write_text("@echo off\n", encoding="utf-8")
+    node = tmp_path / "job-node" / "node.exe"
+    node.parent.mkdir()
+    node.write_bytes(b"MZ")
+    node.chmod(0o755)
+    gateway_path = tmp_path / "gateway-path"
+    gateway_path.mkdir()
+    # On Windows ``shutil.which`` also searches the working directory.
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("PATH", str(gateway_path))
+    # Only the two PATHs above count, not the folders Crew adds or this host's Node.
+    monkeypatch.setattr(env_mod, "augmented_path", lambda base_path="", **_kw: base_path)
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
+    rig.BIN = str(shim)
+    rig.client._extra_env = {"PATH": str(node.parent)}
+    plan = rig.run()
+    prefix = [str(node), str(script.resolve())]
+    assert rig.args_of("wrap_version")[0] == [*prefix, "--version"]
+    assert rig.args_of("wrap_readback")[0] == [
+        *prefix,
+        *acp_client._OPENCODE_CONFIG_READBACK_ARGS,
+    ]
+    assert plan.argv == [*prefix, "acp"]
+
+
 def _hold_store(monkeypatch, tmp_path):
     """Point the consent store at an empty temp file so a folder with config reads held."""
     import kiro_crew.project_hooks_consent as phc
@@ -1201,7 +1271,7 @@ def _version_refusal(client: AcpClient, binary: str) -> tuple[str, str]:
 
     async def _go():
         return await opencode_mod._opencode_version_refusal(
-            client, binary, sandbox_mode="standard", hidden=(), expose=()
+            client, [binary], sandbox_mode="standard", hidden=(), expose=()
         )
 
     return asyncio.run(_go())
