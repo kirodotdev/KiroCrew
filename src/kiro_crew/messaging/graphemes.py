@@ -154,12 +154,12 @@ def joins_previous(text: str, index: int) -> bool:
         return True
     if unicodedata.category(previous) == "Mn" and _links_a_conjunct(text, index):
         return True
-    # A flag is an EVEN-length run of regional indicators. Cutting inside a
-    # pair turns one flag into two stray letters, so only an even offset from
-    # the run's start is a boundary.
     after = _hangul_class(following)
     if after and after in _HANGUL_JOINS.get(_hangul_class(previous), ()):
         return True
+    # A flag is an EVEN-length run of regional indicators. Cutting inside a
+    # pair turns one flag into two stray letters, so only an even offset from
+    # the run's start is a boundary.
     if code in _REGIONAL_INDICATORS and ord(previous) in _REGIONAL_INDICATORS:
         start = index - 1
         while start > 0 and ord(text[start - 1]) in _REGIONAL_INDICATORS:
