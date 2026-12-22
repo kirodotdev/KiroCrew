@@ -189,3 +189,11 @@ def test_who_asked_is_kept_for_a_child_s_open_calls_alone():
         handle._handle_update_frame(_child_call(f"open-{n}", "pending"))
     assert len(calls) == TOOL_CALL_CACHE_MAX_ENTRIES
     assert scoped_tool_cache_key("own-sid", "open-0") not in calls
+
+
+def test_with_the_fabric_off_no_call_is_kept_for_its_asker(monkeypatch):
+    """Only the fabric reads who asked, so off nothing is written, as on main."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    handle = _handle(ACP_BACKEND_KAS)
+    handle._handle_update_frame(_child_call("tc-1", "pending"))
+    assert handle._native_child_call_subtask == {}

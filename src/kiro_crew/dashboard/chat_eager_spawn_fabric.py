@@ -38,9 +38,9 @@ def place_sem() -> PrioritySemaphore:
 
 @contextlib.asynccontextmanager
 async def start_place(
-    priority: StartPriority, focus_resume: bool, slot: Any = None, folder: str = ""
+    priority: StartPriority, focus_resume: bool, slot: Any = None, sessions: Any = None
 ) -> AsyncIterator[bool]:
-    """Wait for the place of *slot*'s pre-warm in *folder*; yields True when it joins a
+    """Wait for the place of *slot*'s pre-warm in its own folder; yields True when it joins a
     shared process, and gives back the permit it took otherwise."""
     from kiro_crew import cpu_lane
     from kiro_crew.dashboard.chat_utils import effective_session_key
@@ -53,12 +53,24 @@ async def start_place(
     # A focus waits ahead of queued BACKGROUND pre-warms (main skips those at the cap),
     # and gives its permit back at the class it took it at.
     place = StartPriority.FOREGROUND if focus_resume else priority
-    joins_shared = await _start_place(place, folder)
+    folder = getattr(slot, "project", "") or getattr(sessions, "_pool_cwd", "") or ""
+    joins_shared = await _start_place(place, str(folder))
     try:
         yield joins_shared
     finally:
         if not joins_shared:
             place_sem().release(place)
+
+
+async def join(sessions: Any, allowance: int) -> bool:
+    """Admit a pre-warm that joins a shared process: it takes no place of *allowance*,
+    but the critical band's zero still ends every idle pre-warm. Always True."""
+    if allowance <= 0:
+        from kiro_crew.dashboard import chat_runner
+
+        # The runner binds the name at run time, over its own registry.
+        await cast(Any, chat_runner)._evict_prefetches_beyond(sessions, 0)
+    return True
 
 
 async def _start_place(priority: StartPriority, folder: str = "") -> bool:

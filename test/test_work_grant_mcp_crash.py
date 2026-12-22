@@ -128,7 +128,7 @@ async def test_a_repeated_cancel_does_not_cut_the_continues_put_back(monkeypatch
     from kiro_crew import mcp_grant_record
 
     async def grant(state, raw, conv_id, parent):
-        return object(), {"mcp_servers_added": list(raw)}, None
+        return SimpleNamespace(added=("slack",)), {"mcp_servers_added": list(raw)}, None
 
     def restore(conv_key: str, done: Any) -> None:
         gate.hold()

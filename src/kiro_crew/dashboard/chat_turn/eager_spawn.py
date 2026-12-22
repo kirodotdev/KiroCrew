@@ -1077,12 +1077,9 @@ async def _eager_spawn(
             return
         _permit: Any = _eager_spawn_sem
         if runtime_fabric_on():  # joins a shared place, or waits its turn to found one
-            from kiro_crew.dashboard import chat_eager_spawn_fabric  # noqa: PLC0415 -- on only
+            from kiro_crew.dashboard import chat_eager_spawn_fabric as fab  # noqa: PLC0415
 
-            folder = str(slot.project or getattr(sessions, "_pool_cwd", "") or "")
-            _permit = chat_eager_spawn_fabric.start_place(
-                start_priority, focus_resume, slot, folder
-            )
+            _permit = fab.start_place(start_priority, focus_resume, slot, sessions)
         elif _eager_spawn_sem.locked() and not (
             focus_resume or start_priority is StartPriority.FOREGROUND
         ):
@@ -1156,9 +1153,8 @@ async def _eager_spawn(
                     slot.key,
                 )
                 return
-            if runtime_fabric_on() and joins_shared and allowance <= 0:
-                await _evict_prefetches_beyond(sessions, 0)  # the critical band keeps no idle one
-            admitted = joins_shared or await _admit_prefetch(  # on, a joiner takes no place
+            joined = joins_shared and await fab.join(sessions, allowance)
+            admitted = joined or await _admit_prefetch(  # on, a joiner takes no place
                 sessions, session_key, allowance, signal_generation=signal_generation
             )
             while (
