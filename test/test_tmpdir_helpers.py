@@ -151,26 +151,36 @@ class TestWhitespaceFreeDir:
         spaced_root = tmp_path / "short root"
         spaced_root.mkdir()
         monkeypatch.setenv(SHORT_TMP_ROOT_ENV, str(spaced_root))
+        # No 8.3 alias either, as on a volume that keeps none.
+        monkeypatch.setattr(platform_compat, "short_path_name", lambda path: "")
         spaced = tmp_path / "s pace"
         with whitespace_free_dir(spaced) as root:
             assert root == spaced
         assert list(spaced_root.iterdir()) == []
 
-    def test_a_root_spelled_long_on_both_sides_takes_its_short_alias(self, monkeypatch, tmp_path):
-        spaced_root = tmp_path / "long root"
-        spaced_root.mkdir()
-        alias = tmp_path / "LONGRO~1"
-        alias.mkdir()
-        monkeypatch.setenv(SHORT_TMP_ROOT_ENV, str(spaced_root))
+    def test_a_root_spelled_long_on_both_sides_takes_its_short_alias(self, monkeypatch):
+        long_root = "/long root"
+        alias = "/LONGRO~1"
+        seen: list[str] = []
+
+        @contextmanager
+        def temporary_directory(*, prefix, dir, ignore_cleanup_errors):
+            seen.append(dir)
+            yield str(Path(dir) / (prefix + "123"))
+
+        monkeypatch.setattr(tmpdir_helpers, "short_tmp_base", lambda: long_root)
+        monkeypatch.setattr(tmpdir_helpers.os.path, "isdir", lambda path: path == long_root)
         monkeypatch.setattr(
-            platform_compat,
-            "short_path_name",
-            lambda path: str(alias) if path == str(spaced_root) else "",
+            tmpdir_helpers.os.path, "realpath", lambda path, *args, **kwargs: str(path)
         )
-        with whitespace_free_dir(tmp_path / "s pace") as root:
-            assert root.parent == alias
+        monkeypatch.setattr(
+            platform_compat, "short_path_name", lambda path: alias if path == long_root else ""
+        )
+        monkeypatch.setattr(tmpdir_helpers.tempfile, "TemporaryDirectory", temporary_directory)
+        with whitespace_free_dir(Path("/host temp/s pace")) as root:
+            assert root.parent == Path(alias)
             assert root.name.startswith(SHORT_TMP_PREFIX + "shebang-")
-        assert list(alias.iterdir()) == []
+        assert seen == [alias]
 
 
 # --- the predicates the ratchets share -------------------------------------------------
