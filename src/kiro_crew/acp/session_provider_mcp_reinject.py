@@ -465,6 +465,9 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
         from kiro_crew.mcp_gateway import http_rule
 
         http_rule.hand_back_at_turn(self)
+        from kiro_crew.acp import front_upgrade_fabric
+
+        await front_upgrade_fabric.upgrade_at_turn(self)
     if not getattr(self, "_mcp_reinject_pending", False):
         return
     self._mcp_reinject_applying = True

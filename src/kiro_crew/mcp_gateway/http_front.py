@@ -14,10 +14,12 @@ Which servers
 The gateway sends a session's stub entries, and only those, so a grant names a
 person's server only for a session whose own spec declares it. Kiro Crew's own
 are always served. A person's server is served only when the backend it would
-attach to is already up at the grant (``backend_up``, asked without waiting):
-otherwise the session keeps that server's stub, whose own fallback (an exec per
-chat, a typed capacity error) is what a first open that fails needs, and its start
-waits for nothing new. That stub starts the backend, so the next session gets http.
+attach to is up at the grant (``backend_up``). The first session that finds it down
+keeps that server's stub, whose own fallback (an exec per chat, a typed capacity error)
+is what a first open that fails needs. That stub starts the backend, and a grant that
+comes meanwhile waits for it, at most ``http_front_probes.START_WAIT_SECS``. A session
+left on a stub moves to the front once, before a later turn (``http_session.kept_stubs``,
+``acp.front_upgrade_fabric``).
 Nothing here opens a person's server only to start it: an open that never sends an
 ``initialize`` holds a spawn permit for the gate's whole window (30 s), ahead of
 Kiro Crew's own servers a session start waits for.
@@ -103,6 +105,7 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
 )
 from kiro_crew.mcp_gateway.http_front_events import EventQueue, OpenAsks, is_ask, sized
 from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
+    _await_starts,
     _backend_up,
     _close_unclaimed,
     _discard_ahead,
@@ -111,6 +114,7 @@ from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
     _open_one_ahead,
     _own_servers,
     _per_chat_keys,
+    _ready,
     _retreated,
     _take_ahead,
 )
@@ -366,6 +370,10 @@ async def prepare_per_chat(
         return {}
     out: dict[str, Any] = {"registers": await asyncio.to_thread(_build_registers, frame)}
     out["own"] = await _own_servers(out["registers"])
+    if frame.get("ready") is True:
+        return out
+    if frame.get("regrant") is not True:
+        await _await_starts(out["registers"])
     if "launch" not in frame:
         return out
     launch = per_chat_copy.parse_launch(frame.get("launch"))
@@ -432,6 +440,11 @@ def apply_grant(
                 group.setdefault("engines", {})[(g.pid, g.pid_start_id)] = None
         handshakes = [dict(v, engines=list(v["engines"])) for v in groups.values()]
         return {"type": "http-handshakes", "handshakes": handshakes}
+    if frame.get("ready") is True:
+        # A session on stubs asks whether a new grant would serve them; it grants nothing.
+        return _ready(
+            (prepared or {}).get("own", frozenset()), (prepared or {}).get("registers", {})
+        )
     token = frame.get("token")
     pid = frame.get("pid")
     caller_raw = frame.get("caller")

@@ -3033,10 +3033,20 @@ its stub, which the engine starts or refuses as on main
 shared backend that server's register would attach to is up (`pool.shared_backend_up`; a connection asking for its own backend, or one a
 hazard retreat sends to one, is never up). A server kept one copy per chat is served
 that copy where the grant carries its engine's launch, and one whose hazard retreat
-cannot be told counts as kept per chat. Otherwise the session keeps that stub, so
-its start waits for nothing new and a first open that fails gets the stub's own
+cannot be told counts as kept per chat. The first session that finds the backend down
+keeps that stub, so a first open that fails gets the stub's own
 answer (an exec per chat for `compat`/`isolation`, a typed error for `capacity`).
-That stub starts the backend, so the next session finds it up. gatewayd opens no
+That stub starts the backend. A first grant that comes meanwhile waits for that start,
+at most 5 s (`http_front_probes._await_starting`), so chats opened together run one stub
+and not one each; a backend that did not come up within one such wait is not waited for
+again for 60 s. A session left on a stub the front could serve, because it was that first
+one or because gatewayd itself was down, moves once: at the start of a later turn the
+gateway asks gatewayd what a grant would serve now (an `http_grant` frame with `ready`,
+which grants nothing), and if anything, main's MCP re-injection closes the session and
+loads the same id with those servers on the front (`acp.front_upgrade_fabric`). Not at the
+first turn after a start, not while the chat holds live work
+(`session_hibernate.holds_live_work`), and once per chat
+(`test_mcp_http_front_leaves_stubs.py`). gatewayd opens no
 person's server only to start it: an open that sends no `initialize` holds a spawn
 permit for the gate's whole window (`SPAWN_PERMIT_INIT_WINDOW_SECS`, 30 s), ahead of
 Kiro Crew's own servers a session start waits for. A re-grant after a restart (the
