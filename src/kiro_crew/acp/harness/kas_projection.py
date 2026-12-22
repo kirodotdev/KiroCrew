@@ -183,7 +183,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         if runtime_fabric_on():
             from kiro_crew.acp.kas_app_loader import with_app_tool_search_loader  # noqa: PLC0415
 
-            spec = with_app_tool_search_loader(agent, spec)
+            spec = with_app_tool_search_loader(agent, spec, bound=True)
         # No file to name: the app's line names the app instead.
         spec_notices.extend(n for n in (shell_refused_notice(agent, spec, None),) if n)
     else:

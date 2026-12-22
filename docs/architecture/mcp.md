@@ -7114,7 +7114,9 @@ a process another agent founded runs on that founder's list
 keys its own agent and spec instead, so it never runs on another's list. An
 installed app's agent that has tools is projected onto KAS with `tool_search` added
 to its `tools` (`acp/kas_app_loader.with_app_tool_search_loader`, applied by
-`harness.kas.resolve_projected_spec` and to a bound app spec), so an app's turn
+`harness.kas.resolve_projected_spec` and to a bound app spec), told by the file the spec
+was read from (`<app>--<agent>.json`, `kas_app_loader.registered_by_app`), never by the
+agent's name, which a person's own agent can share. So an app's turn
 joins the gateway's one pool of processes as a chat does: the loader reaches only
 tools the spec already grants.
 A spec that mounts nothing, or that lists `tool_search` in `excludedTools`, keeps

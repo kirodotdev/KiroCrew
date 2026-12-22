@@ -16,25 +16,55 @@ A spec that excludes the loader keeps its author's choice.
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
 from typing import Any
 
 from kiro_crew.agent_discovery import spec_is_toolless
 from kiro_crew.agent_sdk.tool_search import TOOL_SEARCH_LOADER_TOOL, spec_grants_tool_search
 from kiro_crew.edition_locks import runtime_fabric_on
 
-
-def _owning_app(agent: str) -> str:
-    """The installed app that declares *agent*, or ``""``. Blocking file I/O."""
-    from kiro_crew.acp.mcp_start_wait import owning_app_for_start
-
-    return owning_app_for_start(agent)
+logger = logging.getLogger(__name__)
 
 
-def with_app_tool_search_loader(agent: str, spec: Any) -> Any:
-    """*spec* with ``tool_search`` added to its tools when *agent* is an app's with tools.
+def registered_by_app(agent: str, source: Path | None) -> bool:
+    """Whether *source*, the file *agent*'s spec was read from, is one an installed app
+    registered for that agent. Blocking file I/O.
 
-    Every other spec comes back unchanged (the same object). Blocking file I/O. With
-    the Runtime Fabric off, every spec does: main gives an app agent no loader.
+    An app's agent is registered as ``<app>--<agent>.json`` in the user's agents folder
+    and may declare a bare name, so a person's own agent, or a checkout's, can carry the
+    same one. The file tells them apart: its stem must be one that app's agents are
+    registered under (``manager_lookup._app_agent_names``). Anything unreadable is not an
+    app's.
+    """
+    if source is None or source.suffix != ".json":
+        return False
+    from kiro_crew.apps import manager
+
+    stem = source.stem
+    at = stem.find("--")
+    while at > 0:
+        try:
+            declared = manager._declared_reader()(manager.apps_dir() / stem[:at])
+        except Exception:  # noqa: BLE001 - an unreadable app only loses the loader
+            logger.debug("app lookup failed for the agent file %s", source, exc_info=True)
+            return False
+        if declared is not None and {agent, stem} <= declared[2]:
+            return True
+        at = stem.find("--", at + 1)
+    return False
+
+
+def with_app_tool_search_loader(
+    agent: str, spec: Any, source: Path | None = None, *, bound: bool = False
+) -> Any:
+    """*spec* with ``tool_search`` added to its tools when it is an app's own and has tools.
+
+    *source* is the file *spec* was read from (:func:`registered_by_app`); *bound* says
+    the caller read an app's registered file by its path. Every other spec comes back
+    unchanged (the same object), a person's own agent of the same name included. Blocking
+    file I/O. With the Runtime Fabric off, every spec does: main gives an app agent no
+    loader.
     """
     if not runtime_fabric_on():
         return spec
@@ -46,6 +76,6 @@ def with_app_tool_search_loader(agent: str, spec: Any) -> Any:
         isinstance(excluded, list) and TOOL_SEARCH_LOADER_TOOL in excluded
     ):
         return spec
-    if not _owning_app(agent):
+    if not bound and not registered_by_app(agent, source):
         return spec
     return {**spec, "tools": [*tools, TOOL_SEARCH_LOADER_TOOL]}

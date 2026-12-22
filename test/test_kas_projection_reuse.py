@@ -395,12 +395,9 @@ class TestOneSpawnReadsEachInstalledAppOnce:
         assert before["enabled"] is False
         # Crew's added servers stay behind the loader; the author's own grant is direct.
         assert before["neverDefer"] == [*_CUSTOM_JOB_IDS, "own::one"]
-        # The spec read and the servers Crew added each ask; with the Runtime Fabric on
-        # the app loader's owner ask (``kas_app_loader``) is a third.
-        if fabric:
-            assert app_reads == [*self.APPS] * 3, "without reuse each ask reads"
-        else:
-            assert app_reads == [*self.APPS, *self.APPS], "without reuse each ask reads"
+        # The spec read and the servers Crew added each ask. The app loader
+        # (``kas_app_loader``, fabric only) asks no app about a person's own file.
+        assert app_reads == [*self.APPS, *self.APPS], "without reuse each ask reads"
         app_reads.clear()
 
         monkeypatch.setattr(build_reuse, "reuse", real_reuse)

@@ -505,6 +505,15 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.hook_runtime.tool_identity", "ToolCall.path_base_dir"),
         ("kiro_crew.hooks", "_tier_spec_parent_limits"),
         ("kiro_crew.mate_capability_catalog", "_lookup_names"),
+        ("kiro_crew.mate_capability_catalog", "lookup"),
+        # An app's backend keeps main's soft memory ceiling on.
+        ("kiro_crew.apps.backend", "_start_app_backend_body"),
+        # The one line a session that hibernated early is told on return.
+        ("kiro_crew.context_assembly.turn_message", "build_message"),
+        # A worker another session opened never reads as the owner's.
+        ("kiro_crew.shared_crew.attribution", "_another_session_opened"),
+        # A worker reopened from history is labelled as its history row is.
+        ("kiro_crew.shared_crew.attribution", "_creator_claim"),
         ("kiro_crew.mcp_tools.browser", "_card_wait"),
         ("kiro_crew.mcp_tools.control", "_await_ask_outcome"),
         ("kiro_crew.mcp_tools.control", "task_run"),

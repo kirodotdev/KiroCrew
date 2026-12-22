@@ -5202,7 +5202,8 @@ read by more than one enforcement mechanism, and `0` means
 With the runtime fabric on, while `limits_off.HOST_MEMORY` is lifted (a gateway whose
 chats share processes), the automatic values are lifted and stored ones are kept: a
 scope gets a `MemoryHigh` only from a stored `scope_memory_high_pct` (out of range counts
-as unset), and only a stored `xdist_auto_cap` `N > 0` is injected; `MemoryMax` stays. The
+as unset), and only a stored `xdist_auto_cap` `N > 0` is injected; `MemoryMax` stays. An
+app's backend is no chat engine and keeps the automatic `MemoryHigh` (`apps/backend.py`). The
 runtime fabric off, a backend whose chats do not share, or an engine whose session the
 placement refused to share, keeps main's rule
 ([resource-protection](../../architecture/resource-protection.md#the-aggregate-slice-ceiling-memoryhigh-on-kirocrew-agentsslice)).

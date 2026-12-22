@@ -50,17 +50,20 @@ KIND_SUBAGENT = "subagent"
 KIND_STEP = "step"
 
 
-#: The task-run sources an agent's own call claims (the ``task_run`` tool sends
-#: ``mcp``, or ``cron`` from a cron turn). Every other source (``chat`` for
-#: ``/task run``, ``dashboard`` for the Tasks page, ...) is a surface a person starts a
-#: run from, and none of them can name servers.
-AGENT_TASK_SOURCES = frozenset({"mcp", "cron"})
+#: The task-run sources whose steps take the step default when nothing is named: an
+#: agent's own ``task_run`` call. A cron turn's call (``cron``) is not one: the job was
+#: written to run unattended with the servers its agent has, and nobody is there to name
+#: what a step turns out to miss, so its run keeps them unless it names some. Every other
+#: source (``chat`` for ``/task run``, ``dashboard`` for the Tasks page, ...) is a surface
+#: a person starts a run from, and none of them can name servers.
+AGENT_TASK_SOURCES = frozenset({"mcp"})
 
 
 def scopes_task_run(source: str, names: object) -> bool:
     """Whether a task run's steps take the step default (:func:`step_execution`): a
-    run an agent starts by tool, or any run that names servers. A run a person starts
-    from a surface that cannot name them keeps its servers, as before."""
+    run an agent starts by tool outside a cron turn, or any run that names servers. A run
+    a cron turn starts, or a person from a surface that cannot name them, keeps its
+    servers, as before."""
     return source in AGENT_TASK_SOURCES or names is not None
 
 
