@@ -377,6 +377,81 @@ async def test_rf_row_32_a_sign_in_in_line_names_the_one_it_waits_for(
     await resets.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", ["left", "re-attempt"])
+async def test_rf_row_32_a_sign_in_in_line_behind_no_open_chat_says_so(
+    runtime_fabric_on, monkeypatch, busy
+):
+    runtime = _runtime(s1={"a": "unsigned"}, s2={"b": "unsigned"})
+    resets = _Resets(runtime, monkeypatch)
+    monkeypatch.setattr(AcpRuntime, "reattempts_mcp_servers", property(lambda self: True))
+    world = _World(runtime, monkeypatch, s1="Release notes", s2="Bug triage")
+    rows.turn_admitted(world, world.slot("s2"), world.provider("s2"), person=True)  # type: ignore[arg-type]
+    if busy == "left":
+        assert runtime.begin_mcp_sign_in("s1", "a") is True
+        del world._slots["chat-s1"]
+    else:
+        assert runtime.begin_mcp_reattempt("s1", "a") is True
+
+    assert runtime.begin_mcp_sign_in("s2", "b") is True
+
+    [row] = world.told("s2")
+    assert (row["notice"], row["server"], row["chat"]) == ("mcp_sign_in_queued", "b", "")
+    await resets.close()
+
+
+@pytest.mark.asyncio
+async def test_rf_row_32_a_turn_admitted_before_the_card_is_told_though_its_prompt_is_not_sent(
+    runtime_fabric_on, monkeypatch
+):
+    """Admission found no card yet, and the engine owes this chat no answer yet."""
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Release notes", s2="Bug triage")
+    world.running("s1", 1)
+    turn = asyncio.get_running_loop().create_future()
+    world.slot("s2").task = turn  # type: ignore[assignment]
+    rows.turn_admitted(world, world.slot("s2"), world.provider("s2"), person=True)  # type: ignore[arg-type]
+    assert world.told("s2") == []
+
+    await world.show("s1", "remote")
+
+    assert world.told("s2") == [_elsewhere("Release notes")]
+    turn.cancel()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("success", [True, False], ids=["signed-in", "failed"])
+async def test_rf_row_32_an_idle_chats_card_closes_when_its_sign_in_ends(
+    runtime_fabric_on, monkeypatch, success
+):
+    """No turn reads the idle chat's queue, and its next turn drops what waits there."""
+    world = _World(_runtime(s1=_ON), monkeypatch, s1="Release notes")
+    rows.turn_admitted(world, world.slot("s1"), world.provider("s1"), person=True)  # type: ignore[arg-type]
+    await world.show("s1", "remote")
+
+    await lazy.settle_mid_session_sign_in(
+        world.runtime, {"serverName": "remote", "success": success, "oauthFlowId": "flow-1"}
+    )
+
+    meta = world.slot("s1").messages[-1]["meta"]
+    assert (bool(meta.get("completed")), bool(meta.get("failed"))) == (success, not success)
+    assert world.runtime._session_queues["s1"].qsize() == 1, "a running turn still reads it"
+
+
+@pytest.mark.asyncio
+async def test_rf_row_32_off_the_end_goes_to_the_queue_alone(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    world = _World(_runtime(s1=_ON), monkeypatch, s1="Release notes")
+    rows.turn_admitted(world, world.slot("s1"), world.provider("s1"), person=True)  # type: ignore[arg-type]
+    await world.show("s1", "remote")
+
+    await lazy.settle_mid_session_sign_in(
+        world.runtime, {"serverName": "remote", "success": True, "oauthFlowId": "flow-1"}
+    )
+
+    assert "completed" not in world.slot("s1").messages[-1]["meta"]
+    assert world.runtime._session_queues["s1"].qsize() == 1
+
+
 # ── row 58: the conductor ───────────────────────────────────────────────────
 
 

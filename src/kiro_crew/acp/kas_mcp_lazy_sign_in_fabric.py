@@ -85,6 +85,11 @@ for says nothing about the client, so it leaves the engine open: a link Crew ref
 flow forgotten past the cap, or a session that left before the end came. A stale client
 still retires the engine then, at the next link a chat is shown and cannot use.
 
+The end of a sign-in goes to the chat that shows its card twice: on its session's queue,
+as main sends it, and to the hook the chat set (:func:`set_ended_hook`). No turn reads an
+idle chat's queue, and its next turn drops what waits there, so with the queue alone an
+idle chat that was handed the link would offer it for good.
+
 Each function here whose first parameter is ``self`` takes an ``AcpRuntime``.
 
 Instance fields read: ``_mcp_consent_hooks``, ``_mcp_lazy_sign_in_flows``,
@@ -112,6 +117,28 @@ SIGN_IN_IN_NEW_CHAT = "sign-in did not finish; open a new chat to sign in"
 
 #: Each engine's dashboard sessions, whether their latest turn is a person's, latest last.
 _TURNS: WeakKeyDictionary[AcpRuntime, dict[str, bool]] = WeakKeyDictionary()
+#: Told ``(server, whether it signed in, the failure's text or "")``.
+EndedHook = Callable[[str, bool, str], None]
+_ENDED_HOOKS: WeakKeyDictionary[AcpRuntime, dict[str, EndedHook]] = WeakKeyDictionary()
+
+
+def set_ended_hook(self: AcpRuntime, session_id: str, hook: EndedHook) -> None:
+    """Have *hook* told when a mid-session sign-in *session_id* was shown ends."""
+    hooks = _ENDED_HOOKS.setdefault(self, {})
+    for gone in [sid for sid in hooks if sid not in self._session_queues]:
+        del hooks[gone]
+    hooks[session_id] = hook
+
+
+def tell_ended(self: AcpRuntime, session_id: str, server_name: str, error: str | None) -> None:
+    """The sign-in *session_id* was shown ended: *error* is None for a success."""
+    hook = _ENDED_HOOKS.get(self, {}).get(session_id)
+    if hook is None:
+        return
+    try:
+        hook(server_name, error is None, error or "")
+    except Exception:  # noqa: BLE001 -- a display hook never breaks the runtime
+        logger.warning("MCP sign-in end hook failed", exc_info=True)
 
 
 def note_turn(self: AcpRuntime, session_id: str, *, person: bool) -> None:
@@ -287,5 +314,7 @@ __all__ = [
     "elsewhere",
     "note_turn",
     "one_pool",
+    "set_ended_hook",
+    "tell_ended",
     "turn_holder",
 ]

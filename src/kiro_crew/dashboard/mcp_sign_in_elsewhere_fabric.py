@@ -13,6 +13,8 @@ the chat to go to:
 - the conductor of a worker whose chat drew the card (:func:`card_drawn`) or that started
   with a server nobody signed in to (:func:`worker_needs`).
 
+An idle chat's card is closed here too when its sign-in ends (:func:`_ended`).
+
 A row is for the person: it starts no turn and is no message to the model. The conductor
 is the one the worker's binding names, else the chat whose agent opened it. Every entry
 point is best-effort: a row that cannot be built is skipped and logged.
@@ -29,6 +31,7 @@ from kiro_crew.agent_sdk import mcp_sign_in_fabric as engine
 from kiro_crew.dashboard.gateway_notice import (
     GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE,
     GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE,
+    GATEWAY_NOTICE_MCP_SIGN_IN_QUEUED,
     GATEWAY_NOTICE_MCP_SIGN_IN_WORKER,
     gateway_notice_meta,
 )
@@ -50,6 +53,10 @@ _TEXTS = {
         "⚠ The sign-in to {server} starts by itself after the sign-in to {other} in the "
         "chat “{chat}” ends."
     ),
+    GATEWAY_NOTICE_MCP_SIGN_IN_QUEUED: (
+        "⚠ The sign-in to {server} starts by itself once another MCP server's sign-in or "
+        "reconnect ends."
+    ),
     GATEWAY_NOTICE_MCP_SIGN_IN_WORKER: (
         "⚠ The worker chat “{chat}” needs a sign-in to {server}. Open that chat to sign in."
     ),
@@ -57,14 +64,19 @@ _TEXTS = {
 
 
 def _tell(
-    state: DashboardState, slot: _ChatSlot, token: str, server: str, holder: _ChatSlot, other: str
+    state: DashboardState,
+    slot: _ChatSlot,
+    token: str,
+    server: str,
+    holder: _ChatSlot | None,
+    other: str,
 ) -> None:
     from kiro_crew.dashboard.state import append_and_surface
     from kiro_crew.security import redact
 
     args = {
         "server": redact(server),
-        "chat": redact(holder.display_title),
+        "chat": redact(holder.display_title) if holder is not None else "",
         "other": redact(other),
     }
     append_and_surface(
@@ -133,7 +145,10 @@ def turn_admitted(state: DashboardState, slot: _ChatSlot, client: Any, *, person
     another chat shows for a server this one holds."""
     try:
         waiting = functools.partial(_in_line, state, slot)
-        for server, session_id in engine.note_turn(client, person=person, on_waiting=waiting):
+        ended = functools.partial(_ended, state, slot)
+        for server, session_id in engine.note_turn(
+            client, person=person, on_waiting=waiting, on_ended=ended
+        ):
             holder = _chat_of(state, session_id)
             if holder is not None and holder is not slot:
                 _tell_elsewhere(state, slot, server, holder)
@@ -144,14 +159,27 @@ def turn_admitted(state: DashboardState, slot: _ChatSlot, client: Any, *, person
 def _in_line(
     state: DashboardState, slot: _ChatSlot, server: str, busy_session: str, busy_server: str
 ) -> None:
-    """The sign-in *slot* asked for waits behind the one *busy_session* runs."""
-    holder = _chat_of(state, busy_session)
-    if holder is None or holder is slot:
+    """The sign-in *slot* asked for waits behind the one *busy_session* runs, whose chat may
+    be gone, or behind a reconnect (*busy_session* ``""``)."""
+    holder = _chat_of(state, busy_session) if busy_session else None
+    if holder is slot:
+        return
+    if holder is None:
+        _tell(state, slot, GATEWAY_NOTICE_MCP_SIGN_IN_QUEUED, server, None, busy_server)
         return
     token = GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE
     if server == busy_server:
         token = GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE
     _tell(state, slot, token, server, holder, busy_server)
+
+
+def _ended(state: DashboardState, slot: _ChatSlot, server: str, success: bool, error: str) -> None:
+    """The sign-in whose card *slot* shows ended: close the card now. A running turn that
+    reads the same end later finds it closed."""
+    from kiro_crew.dashboard.chat_turn.mcp_session import _mark_mcp_oauth_completed
+
+    if state._slots.get(slot.key) is slot:
+        _mark_mcp_oauth_completed(state, slot, server, success=success, error=error)
 
 
 async def card_drawn(state: DashboardState, slot: _ChatSlot, client: Any, server: str) -> None:
@@ -165,7 +193,8 @@ async def card_drawn(state: DashboardState, slot: _ChatSlot, client: Any, server
         for other in list(state._slots.values()):
             if other is slot or other is conductor:
                 continue
-            if engine.waits_on_card(_provider(state, other), server, client):
+            provider = _provider(state, other)
+            if engine.waits_on_card(provider, server, client, admitted=other.turn_running):
                 _tell_elsewhere(state, other, server, slot)
     except Exception:  # noqa: BLE001 - the card itself is drawn
         logger.warning("Failed to tell other chats of a sign-in card", exc_info=True)

@@ -11014,6 +11014,7 @@
         "mcp_client_secret_open": "Client-Secret eintragen",
         "mcp_sign_in_elsewhere": "{{server}} braucht eine Anmeldung; die Anmeldekarte ist im Chat „{{chat}}“. Aufrufe an {{server}} aus diesem Chat warten, bis die Anmeldung abgeschlossen ist.",
         "mcp_sign_in_in_line": "Die Anmeldung bei {{server}} startet von selbst, sobald die Anmeldung bei {{other}} im Chat „{{chat}}“ endet.",
+        "mcp_sign_in_queued": "Die Anmeldung bei {{server}} startet von selbst, sobald die Anmeldung oder Neuverbindung eines anderen MCP-Servers endet.",
         "mcp_sign_in_worker": "Der Worker-Chat „{{chat}}“ braucht eine Anmeldung bei {{server}}. Öffne diesen Chat, um dich anzumelden.",
         "harness_mode_changed": "Diese Sitzung ist in den Modus {{mode}} gewechselt.",
         "harness_task_completed": "Hintergrundaufgabe abgeschlossen: {{task}}{{detail}}",
