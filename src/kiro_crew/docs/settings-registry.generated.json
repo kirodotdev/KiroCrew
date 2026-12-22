@@ -946,7 +946,7 @@
       "label": "Default Approval Mode",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
-      "hint": "Applies to new chats only. Each chat can still change its own mode.",
+      "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand.",
       "configKey": "dashboard.default_approval_mode",
       "guidable": false
     },

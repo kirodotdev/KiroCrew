@@ -260,9 +260,14 @@ describe('DefaultApprovalModeSetting', () => {
     await waitFor(async () => expect((await select()).value).toBe('trust'))
     await act(async () => { fireEvent.click(applySwitch()) })
     // A partial error notice, not the muted receipt: the counted chats took it, the save did not.
-    const notice = await screen.findByText('Applied to 1 open chat, but Kiro Crew could not save the default. Turn Apply to open chats off and on to try again.')
+    const notice = await screen.findByText('Applied to 1 open chat, but Kiro Crew could not save the default.')
     expect(screen.getByTestId('default-approval-mode-changed').querySelector('[role="status"].text-muted')).toHaveTextContent(/^$/)
     expect(notice).toBeInTheDocument()
+    // The retry saves the default alone: it never runs the bulk apply again, which
+    // would put Trust back on a chat changed by hand since.
+    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-save-again')) })
+    await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust' }))
+    expect(mocks.chatAllChatsMode).toHaveBeenCalledTimes(1)
   })
 
   it('says so when another window changed the default since this page read it', async () => {

@@ -240,8 +240,13 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
           {applyFailed && <div className="basis-full"><ErrorNotice variant="inline" message={applyFailed} /></div>}
           {/* No hand-off, for the same draft. The counted chats took the mode; only the save did not. */}
           {done && !applied.saved && (
-            <div className="basis-full">
+            // The retry saves the default alone: running the bulk apply again would
+            // put back the mode on chats changed by hand since.
+            <div className="basis-full flex flex-wrap items-center gap-x-2 gap-y-1">
               <ErrorNotice variant="inline" impact="partial" message={i18nT('settings.chat.defaultApprovalMode.applied_not_saved', { count: applied.count })} />
+              <Btn type="button" onClick={() => save.mutate(current)} disabled={save.isPending} data-testid="default-approval-mode-save-again">
+                {i18nT('settings.chat.defaultApprovalMode.save_default_again')}
+              </Btn>
             </div>
           )}
           {/* Approve for me reaches only chats that can hold it; the count includes the rest, on Normal. */}

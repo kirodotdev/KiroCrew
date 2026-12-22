@@ -1435,7 +1435,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.default-approval-mode",
     "label": "Default Approval Mode",
     "labelKey": "settings.chat.defaultApprovalMode.label",
-    "hint": "Applies to new chats only. Each chat can still change its own mode.",
+    "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,

@@ -784,7 +784,7 @@ class DashboardConfig:
             "All chats mode",
             "The approval mode plain chats you start from the dashboard open on, set in "
             "Settings > Chat > Sessions > Default Approval Mode; 'off' opens them on "
-            "Normal. Choosing it changes no open chat; 'Use in open chats too' then puts "
+            "Normal. Choosing it changes no open chat; 'Apply to open chats' switched on then puts "
             "every open chat you drive on it, a mode you picked in a chat included. "
             "'normal' asks "
             "before each tool; 'trust_reads' runs read-only tools and read-only shell "
