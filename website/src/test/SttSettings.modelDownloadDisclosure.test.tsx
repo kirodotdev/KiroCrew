@@ -150,7 +150,7 @@ describe('SttSettings model download disclosure', () => {
     mount({
       download: { step: 'failed', model: 'base', downloaded_bytes: 0, total_bytes: BASE_BYTES, error: 'connection reset' },
     })
-    const message = await screen.findByText('The download failed: connection reset')
+    const message = await screen.findByText("Couldn't download the model. connection reset")
     const row = message.closest('[role="alert"]') as HTMLElement
     expect(row.classList).toContain('flex-wrap')
     expect(row.classList).toContain('sm:flex-nowrap')

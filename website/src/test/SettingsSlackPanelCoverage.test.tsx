@@ -1224,14 +1224,16 @@ describe('SlackPanel Reconnect', () => {
 
   it('labels a declined reconnect in the same words as a recorded failure, as the only notice', async () => {
     seed({ connect_error: 'invalid_auth' })
-    vi.spyOn(api, 'reconnectSlack').mockResolvedValue({ connected: false, connect_error: 'invalid_auth' })
+    const reconnect = vi.spyOn(api, 'reconnectSlack')
+      .mockResolvedValue({ connected: false, connect_error: 'invalid_auth' })
     await hydrated()
 
     fireEvent.click(headerReconnect())
-    const alert = await screen.findByText(/^Reconnect failed: Slack rejected the stored tokens \(invalid_auth\)/, undefined, {
-      timeout: 5_000,
-    })
-    expect(alert).toBeInTheDocument()
+    // The recorded failure already reads the same words, so wait for the
+    // click's own answer: the call returned and the button is usable again.
+    await waitFor(() => expect(reconnect).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(headerReconnect()).not.toBeDisabled(), { timeout: 5_000 })
+    expect(screen.getByText(/^Slack rejected the stored tokens \(invalid_auth\)/)).toBeInTheDocument()
     expect(screen.getAllByText(/Slack rejected the stored tokens/)).toHaveLength(1)
   })
 
@@ -1261,7 +1263,7 @@ describe('SlackPanel Reconnect', () => {
 
     fireEvent.click(headerReconnect())
     expect(
-      await screen.findByText(/^Reconnect failed: .*Restart the gateway to switch workspaces/, undefined, { timeout: 5_000 }),
+      await screen.findByText(/Restart the gateway to switch workspaces/, undefined, { timeout: 5_000 }),
     ).toBeInTheDocument()
     expect(screen.queryByText('Connected to Slack.')).not.toBeInTheDocument()
     // The saved credentials are still not live, so the reminder stays.
@@ -1282,7 +1284,7 @@ describe('SlackPanel Reconnect', () => {
   })
 
   it.each([
-    ['slack_reconnect_unavailable', 503, 'This server does not run the Slack connection, so it cannot reconnect.'],
+    ['slack_reconnect_unavailable', 503, 'This server does not run the Slack connection.'],
     ['credential_store_unreadable', 500, 'The saved Slack credentials could not be read. Check the credential store, then try again.'],
   ])('shows the gateway refusal %s in its own words', async (code, status, text) => {
     seed()
@@ -1328,7 +1330,7 @@ describe('SlackPanel Reconnect', () => {
 
     // A failed reconnect keeps it; a successful one retires it.
     fireEvent.click(screen.getByTestId('slack-reconnect-save-row'))
-    expect(await screen.findByText(/^Reconnect failed:/, undefined, { timeout: 5_000 })).toBeInTheDocument()
+    expect(await screen.findByText(/^Slack rejected the stored tokens/, undefined, { timeout: 5_000 })).toBeInTheDocument()
     expect(screen.getByTestId('slack-reconnect-save-row')).toBeInTheDocument()
     reconnect.mockResolvedValue({ connected: true, connect_error: '' })
     fireEvent.click(screen.getByTestId('slack-reconnect-save-row'))

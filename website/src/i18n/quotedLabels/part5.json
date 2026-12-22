@@ -1,0 +1,45 @@
+[
+  {
+    "message": "pages.settings.remoteCrewPanel.identity_unknown_no_portal",
+    "label": "pages.settings.remoteCrewPanel.identity_builder_id"
+  },
+  {
+    "message": "pages.settings.remoteCrewPanel.sign_in_needed",
+    "label": "pages.settings.remoteCrewPanel.start_sign_in"
+  },
+  {
+    "message": "pages.settings.securityPanel.configPending.invalid_json",
+    "label": "pages.settings.securityPanel.configPending.discard"
+  },
+  {
+    "message": "pages.settings.securityPanel.denyScope.disable_all_on",
+    "label": "pages.settings.securityPanel.denyScope.disable_all_clear"
+  },
+  {
+    "message": "pages.settings.slackPanel.connect_error_owner_id_missing",
+    "label": "pages.settings.slackPanel.reconnect"
+  },
+  {
+    "message": "pages.settings.slackPanel.show_in_session_list_desc",
+    "label": "pages.settings.slackPanel.slack"
+  },
+  {
+    "message": "pages.settings.sttSettings.transcribe_vocabulary_language_mismatch",
+    "label": "pages.settings.sttSettings.transcribe_vocabulary_none"
+  },
+  {
+    "message": "pages.settings.sttSettings.transcribe_vocabulary_language_mismatch_mixed",
+    "label": "pages.settings.sttSettings.transcribe_vocabulary_none"
+  },
+  {
+    "message": "pages.settings.sttSettings.unavailable_unsupported_cpu",
+    "label": "pages.settings.sttSettings.provider_transcribe"
+  },
+  {
+    "message": "pages.settings.whatsAppPanel.whatsapp_refused_the_unlink_still_linked",
+    "label": "pages.settings.whatsAppPanel.unlink_this_device",
+    "exempt": [
+      "hi"
+    ]
+  }
+]
