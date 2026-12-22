@@ -53,11 +53,20 @@ const CHANNEL_FORMS: Record<string, { label: (t: TFn) => string; tokens: TokenFo
 /** How often the group asks again while a connection waits for a restart. */
 const RESTART_POLL_MS = 15_000
 
-const waitsForRestart = (c: BotChannelConnection) => c.valid && c.restart_needed
-
 /** Whether the entry references a stored token for field *id* (`has_<id>`). */
 const hasToken = (c: BotChannelConnection, id: string) =>
   (c as unknown as Record<string, unknown>)[`has_${id}`] === true
+
+/**
+ * Saved over the relay, then the transport went back to socket: the host does not
+ * start an entry missing a token, so no restart connects it.
+ */
+const needsTokens = (c: BotChannelConnection, slackRelay: boolean) =>
+  !(slackRelay && c.channel_type === 'slack') &&
+  (CHANNEL_FORMS[c.channel_type]?.tokens.some((f) => !hasToken(c, f.id)) ?? false)
+
+const waitsForRestart = (c: BotChannelConnection, slackRelay: boolean) =>
+  c.valid && c.restart_needed && !needsTokens(c, slackRelay)
 
 /** Over the relay a Slack Bot needs a channel id: the relay carries no direct message (D…). */
 const relayListens = (ids: Iterable<string>) => [...ids].some((id) => !id.startsWith('D'))
@@ -78,12 +87,10 @@ function saveErrorText(e: unknown, t: TFn): string {
   return t('pages.membersPage.bot_channels_err_generic')
 }
 
-function statusLine(c: BotChannelConnection, relay: boolean, t: TFn): string {
+function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn): string {
   if (c.denied) return t('pages.membersPage.bot_channels_status_denied')
   if (!c.managed || !c.valid) return t('pages.membersPage.bot_channels_status_hand')
-  // Saved over the relay, then the transport went back to socket: the host does not start it.
-  const form = CHANNEL_FORMS[c.channel_type]
-  if (!relay && form?.tokens.some((f) => !hasToken(c, f.id))) return t('pages.membersPage.bot_channels_status_needs_tokens')
+  if (needsTokens(c, slackRelay)) return t('pages.membersPage.bot_channels_status_needs_tokens')
   if (c.restart_needed) return t('pages.membersPage.bot_channels_status_restart')
   return t('pages.membersPage.bot_channels_status_connected')
 }
@@ -116,7 +123,9 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
     // A connection waiting for a restart turns Connected when the host publishes
     // its key file, which no event announces: ask again while one waits.
     refetchInterval: (query) =>
-      query.state.data?.connections.some(waitsForRestart) ? RESTART_POLL_MS : false,
+      query.state.data?.connections.some((c) => waitsForRestart(c, query.state.data?.slack_transport === 'relay'))
+        ? RESTART_POLL_MS
+        : false,
   })
   const [editing, setEditing] = useState<{ kind: string; connection: BotChannelConnection | null } | null>(null)
   if (!slug || !member || (!on && previewsLocked)) return null
@@ -142,9 +151,9 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
     (kind) => CHANNEL_FORMS[kind] && !connections.some((c) => c.channel_type === kind),
   )
   // While the Restart button shows, the caption would repeat what it says.
-  const waiting = connections.some(waitsForRestart)
   // Slack over the Kiro relay takes no token of a Bot's own.
   const slackRelay = read.data?.slack_transport === 'relay'
+  const waiting = connections.some((c) => waitsForRestart(c, slackRelay))
   return (
     <section className="flex flex-col gap-1.5" data-testid="bot-channels">
       <PanelSectionHeader label={t('pages.membersPage.bot_channels_title')} className="px-1" />
@@ -164,14 +173,14 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
                 key={c.server}
                 icon={<ChannelBrandIcon channel={c.channel_type} size={16} />}
                 label={label}
-                sub={statusLine(c, slackRelay && c.channel_type === 'slack', t)}
+                sub={statusLine(c, slackRelay, t)}
                 onClick={() => setEditing({ kind: c.channel_type, connection: c })}
                 testId={`bot-channel-${c.channel_type}`}
               />
             ) : (
               <div key={c.server} className="flex items-center gap-3 w-full px-3.5 py-3 border-t border-border first:border-t-0" data-testid={`bot-channel-${c.server}`}>
                 <RowIcon icon={<ChannelBrandIcon channel={c.channel_type} size={16} />} />
-                <RowText label={label} sub={statusLine(c, slackRelay && c.channel_type === 'slack', t)} />
+                <RowText label={label} sub={statusLine(c, slackRelay, t)} />
               </div>
             )
           })}

@@ -283,6 +283,14 @@ class TestRelayTransport:
         edit = _relay_entry(rev="r2", current=first, allow_conversations=None)
         assert edit["bots"][MOMO]["allow_conversations"] == ["C0MOMO"]
 
+    def test_an_edit_keeping_a_padded_dm_only_list_is_refused(self):
+        # The host strips a hand-edited " D01 " to a DM id, which the relay never carries.
+        first = _relay_entry()
+        first["bots"][MOMO]["allow_conversations"] = [" D01 "]
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            _relay_entry(rev="r2", current=first, allow_conversations=None)
+        assert caught.value.code == "relay_needs_channel"
+
     def test_an_edit_over_a_socket_entry_with_no_channel_is_refused(self):
         # A Socket Mode entry listening everywhere has no channel the relay carries.
         with pytest.raises(bot_channels.ChannelRequestError) as caught:

@@ -52,6 +52,7 @@ from kiro_crew.channel_host.settings import (
     parse_server,
     valid_name,
 )
+from kiro_crew.channel_host.slack_relay import relay_carries
 
 #: ``managed_by`` on an entry this module wrote. An entry without it is a hand-written
 #: one: it is shown as such and never edited or removed from the Bots page.
@@ -174,7 +175,7 @@ def _ids(
 
 def relay_listens(conversations: list[str]) -> bool:
     """Whether *conversations* names a channel the relay carries: any id but a DM's."""
-    return any(not c.startswith("D") for c in conversations)
+    return any(relay_carries(c) for c in conversations)
 
 
 def _relay_channel_refusal() -> ChannelRequestError:
@@ -333,12 +334,6 @@ def build_entry(
             grant["owner_id"] = stored["owner_id"]
     elif owner_id:
         grant["owner_id"] = owner_id
-    kept_conversations = grant.get("allow_conversations")
-    if relay and not (
-        isinstance(kept_conversations, list)
-        and relay_listens([c for c in kept_conversations if isinstance(c, str)])
-    ):
-        raise _relay_channel_refusal()
     entry = {
         "command": [python or sys.executable, "-P", "-m", ct.module],
         "env": env,
@@ -357,6 +352,9 @@ def build_entry(
     # message never among them: with none listed it would name nobody, so it is
     # refused, checked on the list as kept or sent.
     saved = spec.bots[0]
+    # Checked on the list as the host reads it (ids stripped), kept or sent.
+    if relay and not relay_listens(list(saved.allow_conversations)):
+        raise _relay_channel_refusal()
     if EVERYONE in saved.allow_senders and not any(
         saved.lists_channel(c, ct.name) for c in saved.allow_conversations
     ):

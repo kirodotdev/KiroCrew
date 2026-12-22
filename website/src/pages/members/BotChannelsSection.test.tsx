@@ -104,6 +104,19 @@ describe('BotChannelsSection', () => {
     expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
   })
 
+  it('offers no restart for a token-less connection on socket mode, which no restart starts', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED, slack_transport: 'socket' as const, connections: [{
+        ...SAVED.connections[0], restart_needed: true, has_bot_token: false, has_app_token: false,
+      }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const row = await screen.findByTestId('bot-channel-slack')
+    expect(row.textContent).toContain(i18nT('pages.membersPage.bot_channels_status_needs_tokens'))
+    expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
+  })
+
   it('offers no restart once every connection runs', async () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue({

@@ -95,6 +95,11 @@ def lacks_own_app(spec: ServerSpec) -> bool:
     )
 
 
+def relay_carries(conversation: str) -> bool:
+    """Whether the relay carries *conversation*: any id but a direct message's (``D…``)."""
+    return not conversation.startswith("D")
+
+
 def without_own_app(spec: ServerSpec) -> ServerSpec:
     """*spec* with its own Slack app's settings dropped (:data:`DIRECT_ENV`)."""
     return replace(spec, env={k: v for k, v in spec.env.items() if k not in DIRECT_ENV})
@@ -114,8 +119,8 @@ def claims(specs: list[ServerSpec]) -> dict[str, str]:
                     bot.name,
                 )
             for conv in bot.allow_conversations:
-                if conv.startswith("D"):
-                    continue  # the relay carries no direct message
+                if not relay_carries(conv):
+                    continue
                 owner = out.setdefault(conv, spec.name)
                 if owner != spec.name:
                     logger.warning(
