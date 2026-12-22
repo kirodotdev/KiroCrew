@@ -70,6 +70,7 @@ const initialState: DashboardState = {
   unreadDrainHeld: true,
   slotsListPartial: false,
   slotsRestoring: null,
+  slotsAwaitSocketList: false,
   slotsHeldKeys: [],
   slotsHoldChannels: false,
   slotsLoaded: false,
@@ -922,6 +923,7 @@ const dashboardSlice = createSlice({
       state.unreadDrainHeld = true
       state.slotsListPartial = false
       state.slotsRestoring = null
+      state.slotsAwaitSocketList = true
       state.slotsHeldKeys = []
       state.slotsHoldChannels = false
       relayUnreadIfHolding(state, hadUnreadRelayHold)
@@ -932,6 +934,7 @@ const dashboardSlice = createSlice({
      *  older gateway and reads as complete. */
     sseSlotsPartial(state, action: PayloadAction<boolean>) {
       state.unreadDrainHeld = action.payload
+      if (state.slotsAwaitSocketList) state.slotsAwaitSocketList = false
       if (state.slotsListPartial === action.payload) return
       state.slotsListPartial = action.payload
       _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
@@ -1902,12 +1905,11 @@ export const selectSlotListPending = (state: { dashboard: DashboardState }): boo
 }
 
 /**
- * True while a restarted gateway is still looking for sessions. `slotsListPartial`
- * alone lasts longer: a chat that could not be read keeps it on for up to ten minutes
- * so its unread dot is not dropped, and nothing more is on its way then. The channel
- * hold is on from the start and ends with the last pass that adds sessions.
+ * True while a restarted gateway is still restoring sessions (`slotsRestoring`).
+ * `slotsListPartial` alone lasts longer: a chat that could not be read keeps it on for
+ * up to ten minutes so its unread dot is not dropped, and nothing more is on its way then.
  */
-const listRestoring = (d: DashboardState): boolean => d.slotsListPartial && d.slotsHoldChannels
+const listRestoring = (d: DashboardState): boolean => d.slotsListPartial && d.slotsRestoring != null
 export const selectSlotListRestoring = (state: { dashboard: DashboardState }): boolean =>
   listRestoring(state.dashboard)
 
@@ -1919,15 +1921,15 @@ export const selectSlotListRestoring = (state: { dashboard: DashboardState }): b
 export const selectSlotListLoading = (state: { dashboard: DashboardState }): boolean =>
   state.dashboard.connected && (selectSlotListRestoring(state) || selectSlotListPending(state))
 
-/** True while the gateway is going through the open tabs it had: a tab the list leaves
- *  out may still be on its way. Ends before `selectSlotListRestoring` does. */
-export const selectOpenTabsRestoring = (state: { dashboard: DashboardState }): boolean =>
-  state.dashboard.slotsListPartial && !!state.dashboard.slotsRestoring
+/** True while a chat the list leaves out may still be on its way: the gateway is still
+ *  restoring sessions, or this socket has not sent its first list yet. */
+export const selectSlotListWaiting = (state: { dashboard: DashboardState }): boolean =>
+  selectSlotListRestoring(state) || !!state.dashboard.slotsAwaitSocketList
 
-/** True once a list has landed and the gateway no longer restores sessions, so a chat
- *  the list leaves out does not exist. */
+/** True once a list has landed and no chat it leaves out is on its way, so a chat the
+ *  list leaves out does not exist. */
 export const selectSlotListComplete = (state: { dashboard: DashboardState }): boolean =>
-  state.dashboard.slotsLoaded && !selectSlotListRestoring(state)
+  state.dashboard.slotsLoaded && !selectSlotListWaiting(state)
 
 export default dashboardSlice.reducer
 

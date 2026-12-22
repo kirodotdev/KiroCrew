@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from chat_test_helpers import _make_state
 from open_slots_persistence_helpers import _seed_session
 
-from kiro_crew.dashboard import chat_persistence
+from kiro_crew.dashboard import channel_slots, chat_persistence
+from kiro_crew.dashboard import server as srv
+from kiro_crew.dashboard.state import DashboardState
 
 NAMES = ["chat-1-a", "chat-2-b", "chat-9-c"]
 
@@ -62,9 +67,10 @@ def test_each_restored_chat_can_be_sent_with_the_count(tmp_path, monkeypatch):
     # The first list already counts past the tab still owed: a chat made now cannot
     # take its number.
     assert counters[0] >= 9
-    # The block's own push still goes out, and names no count.
+    # The block's own push still goes out. The passes after the open tabs still add
+    # chats, so it says the restore runs, with no count.
     assert len(frames) == 4
-    assert frames[3].get("slotsRestoring") is None
+    assert tuple(frames[3]["slotsRestoring"]) == (0, 0)
 
 
 def test_a_chat_that_cannot_be_read_does_not_keep_the_restore_open(tmp_path, monkeypatch):
@@ -85,11 +91,12 @@ def test_a_chat_that_cannot_be_read_does_not_keep_the_restore_open(tmp_path, mon
             await chat_persistence.restore_open_slots_async(state)
         state.replace_channel_slot_holds((), hold_channels=False)
         state.finish_slot_list_rebuild()
+        state.end_restore_progress()
         state._do_slots_broadcast()
 
     asyncio.run(_restore())
-    # The unread dot of the missing chat keeps the list partial. The channel hold is off,
-    # and a page shows its loading note only while that hold is on.
+    # The unread dot of the missing chat keeps the list partial, but the restore is
+    # through, so a page shows no loading note.
     last = frames[-1]
     assert _keys(last) == NAMES[:2]
     assert last["slotsPartial"] is True
@@ -163,3 +170,166 @@ def test_a_batch_that_could_not_go_is_tried_at_the_next_chat():
     publish()
     publish()
     assert calls == [False, True]
+
+
+# --- When the lists stop saying the restore runs -------------------------------------
+
+
+@pytest.fixture
+def boot_state(monkeypatch, tmp_path) -> DashboardState:
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = DashboardState(
+        sessions=MagicMock(count=0), crons=MagicMock(), lessons=MagicMock(), start_time=0.0
+    )
+    monkeypatch.setattr(srv.cautious_boot, "pause_before", AsyncMock(return_value=None))
+    monkeypatch.setattr(srv.chat, "restore_recent_sessions_async", AsyncMock(return_value=0))
+    monkeypatch.setattr(channel_slots, "RECONCILE_INTERVAL_SECS", 3600)
+    # A tab that could not be read keeps ``slotsPartial`` on after the restore.
+    state.unrestored_slot_keys = {"chat-2-unreadable"}
+    return state
+
+
+def _boot_cfg(*, surface_channel_sessions: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(
+        dashboard=SimpleNamespace(
+            restore_window_minutes=30,
+            restore_sessions=True,
+            idle_slot_sweep_days=0,
+            surface_channel_sessions=surface_channel_sessions,
+        )
+    )
+
+
+def _restoring_of(frames: list[dict]) -> list:
+    return [f.get("slotsRestoring") for f in frames]
+
+
+async def _stop(state) -> None:
+    task = state._channel_slot_reconciler
+    if task is not None:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
+
+
+def test_a_list_sent_before_the_registry_is_read_says_the_restore_runs(boot_state, monkeypatch):
+    frames = _slot_frames(boot_state, monkeypatch)
+    boot_state.begin_slot_list_rebuild()
+    boot_state._do_slots_broadcast()
+    assert frames[-1]["slotsPartial"] is True
+    assert tuple(frames[-1]["slotsRestoring"]) == (0, 0)
+
+
+async def _boot_until_first_pass(state, monkeypatch, first_pass) -> list[dict]:
+    """Run the restore with *first_pass* as the channel listing; return the lists sent after.
+
+    Only the listing is replaced, so the reconciler's own pass handles what it returns.
+    """
+    frames = _slot_frames(state, monkeypatch)
+    seen: list = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _open(st, **_k) -> int:
+        seen.append(st.restore_progress)
+        return 0
+
+    async def _listing(st, _window):
+        seen.append(st.restore_progress)
+        entered.set()
+        await release.wait()
+        return first_pass()
+
+    monkeypatch.setattr(srv.chat, "restore_open_slots_async", _open)
+    monkeypatch.setattr(channel_slots, "_reconcile_with_status", _listing)
+    state.begin_slot_list_rebuild()
+    try:
+        await srv._restore_dashboard_sessions(state, _boot_cfg())
+        await asyncio.wait_for(entered.wait(), 5)
+        # Between the open tabs and the first channel pass: still restoring, no count.
+        assert seen == [(0, 0), (0, 0)]
+        state._do_slots_broadcast()
+        assert tuple(frames[-1]["slotsRestoring"]) == (0, 0)
+        sent = len(frames)
+        release.set()
+        await asyncio.wait_for(_until(lambda: state.restore_progress is None), 5)
+        return frames[sent:]
+    finally:
+        await _stop(state)
+
+
+async def _until(check) -> None:
+    while not check():
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_partial_first_channel_pass_ends_the_restore(boot_state, monkeypatch):
+    after = await _boot_until_first_pass(boot_state, monkeypatch, lambda: (0, False))
+    # The list that says so goes out though no row changed; the tab still keeps it partial.
+    assert after, "no list went out after the restore ended"
+    assert after[-1]["slotsPartial"] is True
+    assert after[-1].get("slotsRestoring") is None
+
+
+@pytest.mark.asyncio
+async def test_a_first_channel_pass_that_raises_ends_the_restore(boot_state, monkeypatch):
+    def _raises():
+        raise RuntimeError("cannot list channel sessions")
+
+    after = await _boot_until_first_pass(boot_state, monkeypatch, _raises)
+    assert after, "no list went out after the restore ended"
+    assert after[-1]["slotsPartial"] is True
+    assert after[-1].get("slotsRestoring") is None
+
+
+@pytest.mark.asyncio
+async def test_later_channel_passes_leave_the_restore_ended(boot_state, monkeypatch):
+    passes: list = []
+
+    async def _pass(st, _window) -> bool:
+        passes.append(st.restore_progress)
+        return False
+
+    monkeypatch.setattr(srv.chat, "restore_open_slots_async", AsyncMock(return_value=0))
+    monkeypatch.setattr(channel_slots, "_reconcile_pass", _pass)
+    monkeypatch.setattr(channel_slots, "RECONCILE_INTERVAL_SECS", 0)
+    boot_state.begin_slot_list_rebuild()
+    try:
+        await srv._restore_dashboard_sessions(boot_state, _boot_cfg())
+        await asyncio.wait_for(_until(lambda: len(passes) >= 3), 5)
+    finally:
+        await _stop(boot_state)
+    assert passes[0] == (0, 0)
+    assert passes[1:] == [None] * len(passes[1:])
+
+
+@pytest.mark.asyncio
+async def test_without_channel_surfacing_the_restore_ends_with_its_own_pass(
+    boot_state, monkeypatch
+):
+    frames = _slot_frames(boot_state, monkeypatch)
+    monkeypatch.setattr(srv.chat, "restore_open_slots_async", AsyncMock(return_value=0))
+    boot_state.begin_slot_list_rebuild()
+    await srv._restore_dashboard_sessions(boot_state, _boot_cfg(surface_channel_sessions=False))
+    assert boot_state.restore_progress is None
+    assert boot_state._channel_slot_reconciler is None
+    assert frames and frames[-1]["slotsPartial"] is True
+    assert frames[-1].get("slotsRestoring") is None
+
+
+@pytest.mark.asyncio
+async def test_a_restore_that_raises_ends_the_restore(boot_state, monkeypatch):
+    monkeypatch.setattr(
+        srv.chat, "restore_open_slots_async", AsyncMock(side_effect=RuntimeError("died"))
+    )
+    boot_state.begin_slot_list_rebuild()
+    with pytest.raises(RuntimeError):
+        await srv._restore_dashboard_sessions(boot_state, _boot_cfg())
+    assert boot_state.restore_progress is None
+
+
+def test_a_call_outside_the_restore_names_no_restore(tmp_path, monkeypatch):
+    state = _restoring_state(tmp_path, monkeypatch)
+    asyncio.run(chat_persistence.restore_open_slots_async(state))
+    assert state.restore_progress is None

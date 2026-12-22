@@ -714,8 +714,14 @@ async def restore_open_slots_async(
     snapshot a half-restored slot set over open_slots.json.
 
     *on_restored* is awaited with the key of each tab that has its slot, on the loop.
+
+    Inside the startup restore (``restore_progress`` set by
+    ``begin_slot_list_rebuild``) the loop counts ``(tabs done, tabs to do)`` there,
+    and the finally sets it back to ``(0, 0)``: the passes after this one still add
+    chats. Any other call leaves it alone.
     """
     restored = 0
+    counting = getattr(state, "restore_progress", None) is not None
     state.restoring_open_slots = True
     # Whether this restore reached the END of the seed, which is the only thing that
     # makes ``_slots`` the authoritative open-tab set. Set at each exit that really
@@ -786,7 +792,8 @@ async def restore_open_slots_async(
             )
             for reached, raw in _restore_queue(state, keys):
                 key = _sanitize_open_slot_key(raw)
-                state.restore_progress = (reached, len(keys))
+                if counting:
+                    state.restore_progress = (reached, len(keys))
                 if key is None or key in state._slots:
                     continue
                 # Same budget as the inline driver, with the pin read off the loop.
@@ -864,7 +871,8 @@ async def restore_open_slots_async(
                 if _recovered_slot is not None and not _recovered_slot.window_pending:
                     await _recover_mcp_app_claims_async(_recovered_slot)
                 if on_restored is not None and _recovered_slot is not None:
-                    state.restore_progress = (reached + 1, len(keys))
+                    if counting:
+                        state.restore_progress = (reached + 1, len(keys))
                     await on_restored(key)
                 # sleep(0) yields to the ready queue without adding wall-clock delay.
                 # Reached on EVERY outcome, including a failing tab (see the
@@ -902,7 +910,8 @@ async def restore_open_slots_async(
         # Always clear, even if a rehydrate raises — a stuck flag would silently
         # disable open-tab persistence for the rest of the process's life.
         state.restoring_open_slots = False
-        state.restore_progress = None
+        if counting:
+            state.restore_progress = (0, 0)
         # ``_slots`` is the authoritative open-tab set only once this restore has
         # ENUMERATED the whole seed and the seed was knowable in the first place.
         # Both halves are necessary and neither implies the other: a cancellation

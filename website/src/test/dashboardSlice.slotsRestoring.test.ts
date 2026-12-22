@@ -1,7 +1,7 @@
 /** A list the gateway labels partial while it restores chats after a start. */
 import { describe, it, expect, vi } from 'vitest'
 import reducer, {
-  addSlotOptimistic, fetchSlots, selectOpenTabsRestoring, selectSlotListComplete, selectSlotListLoading,
+  addSlotOptimistic, fetchSlots, selectSlotListComplete, selectSlotListLoading, selectSlotListRestoring, selectSlotListWaiting,
   sseConnected, sseSlotListHolds, sseSlotPatch, sseSlots, sseSlotsPartial, sseSlotsRestoring,
 } from '../store/dashboardSlice'
 import type { ChatSlot } from '../types'
@@ -14,8 +14,8 @@ const initial = reducer(undefined, { type: '@@INIT' })
 type State = typeof initial
 const run = (state: State, ...actions: Parameters<typeof reducer>[1][]): State => actions.reduce(reducer, state)
 const keys = (state: State) => state.slots.map(s => s.key)
-/** What a list from a gateway that still restores sessions sets first. */
-const restoring = [sseSlotListHolds({ heldKeys: [], holdChannels: true }), sseSlotsPartial(true)]
+/** What a list from a gateway that still restores sessions sets first (no count yet). */
+const restoring = [sseSlotListHolds({ heldKeys: [], holdChannels: true }), sseSlotsPartial(true), sseSlotsRestoring([0, 0])]
 /** A page that showed three chats before its gateway restarted. */
 const reconnected = () => run(initial, sseSlotsPartial(false), sseSlots([a, b, c]), sseConnected())
 
@@ -53,27 +53,38 @@ describe('a partial slot list', () => {
 describe('the loading selectors', () => {
   const read = (state: State) => ({
     loading: selectSlotListLoading({ dashboard: state }),
-    restoring: selectOpenTabsRestoring({ dashboard: state }),
+    restoring: selectSlotListRestoring({ dashboard: state }),
+    waiting: selectSlotListWaiting({ dashboard: state }),
     complete: selectSlotListComplete({ dashboard: state }),
   })
 
-  it('load from the connect until the complete list', () => {
+  it('load from the connect until the restore is through', () => {
     let state = run(initial, sseConnected())
-    expect(read(state)).toEqual({ loading: true, restoring: false, complete: false })
-    state = run(state, ...restoring, sseSlotsRestoring([1, 3]), sseSlots([a]))
-    expect(read(state)).toEqual({ loading: true, restoring: true, complete: false })
-    state = run(state, sseSlotsRestoring(null), sseSlots([a, b, c]))
-    expect(read(state)).toEqual({ loading: true, restoring: false, complete: false })
-    state = run(state, sseSlotsPartial(false), sseSlots([a, b, c]))
-    expect(read(state)).toEqual({ loading: false, restoring: false, complete: true })
+    expect(read(state)).toEqual({ loading: true, restoring: false, waiting: true, complete: false })
+    state = run(state, ...restoring, sseSlots([a]))
+    expect(read(state)).toEqual({ loading: true, restoring: true, waiting: true, complete: false })
+    state = run(state, sseSlotsRestoring([1, 3]), sseSlots([a, b]))
+    expect(read(state)).toEqual({ loading: true, restoring: true, waiting: true, complete: false })
+    state = run(state, sseSlotsRestoring([0, 0]), sseSlots([a, b, c]))
+    expect(read(state)).toEqual({ loading: true, restoring: true, waiting: true, complete: false })
+    state = run(state, sseSlotsPartial(false), sseSlotsRestoring(null), sseSlots([a, b, c]))
+    expect(read(state)).toEqual({ loading: false, restoring: false, waiting: false, complete: true })
   })
 
-  it('end with the restore when one chat could not be read', () => {
+  it('end with the restore when one chat could not be read or channels could not be listed', () => {
     const state = run(reconnected(), ...restoring, sseSlotsRestoring([2, 3]), sseSlots([a, b]),
-      sseSlotListHolds({ heldKeys: ['chat-3'], holdChannels: false }), sseSlotsPartial(true), sseSlotsRestoring(null), sseSlots([a, b]))
+      sseSlotListHolds({ heldKeys: ['chat-3'], holdChannels: true }), sseSlotsPartial(true), sseSlotsRestoring(null), sseSlots([a, b]))
     expect(state.slotsListPartial).toBe(true)
-    expect(read(state)).toEqual({ loading: false, restoring: false, complete: true })
+    expect(read(state)).toEqual({ loading: false, restoring: false, waiting: false, complete: true })
     expect(keys(state)).toEqual(['chat-1', 'chat-2'])
+  })
+
+  it('a list read over HTTP after a connect is not complete until the socket sends one', () => {
+    let state = run(initial, sseConnected(), fetchSlots.fulfilled([a], 'r1'))
+    expect(state.slotsLoaded).toBe(true)
+    expect(read(state)).toEqual({ loading: false, restoring: false, waiting: true, complete: false })
+    state = run(state, sseSlotsPartial(false), sseSlotsRestoring(null), sseSlots([a]))
+    expect(read(state)).toEqual({ loading: false, restoring: false, waiting: false, complete: true })
   })
 
   it('a reconnect forgets the last count', () => {

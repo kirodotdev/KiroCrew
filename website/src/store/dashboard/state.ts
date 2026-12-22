@@ -189,9 +189,14 @@ export interface DashboardState extends CloseWatchState {
    *  `unreadDrainHeld`, false until the gateway says so: it is what the unread
    *  counts read to leave out sessions a restoring gateway has not listed yet. */
   slotsListPartial: boolean
-  /** `[done, total]` open tabs the restoring gateway has gone through, as its last
-   *  partial `slots` frame said; null when it named no count. */
+  /** Set while the last partial `slots` frame said the gateway is still restoring
+   *  sessions: `[done, total]` open tabs it has gone through, total 0 when it named
+   *  no count. Null once nothing more is on its way. */
   slotsRestoring: [number, number] | null
+  /** True from `sseConnected` until that socket's first `slots` frame. A list read
+   *  over HTTP meanwhile fills the rows but may predate the restore, so it does not
+   *  make the list complete. False at boot: a store with no socket reads as before. */
+  slotsAwaitSocketList: boolean
   /** Known omitted keys that remain unsafe to drain after the global hold clears. */
   slotsHeldKeys: string[]
   /** Hold every channel-origin key when the gateway could not list channel sessions. */

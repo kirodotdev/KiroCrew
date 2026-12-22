@@ -1,7 +1,7 @@
 /** The chat page's own pick while the gateway still restores chats after a start: it
  *  waits for the chat this window remembers, makes no new chat, and calls no linked
  *  chat missing. Same child stubs and preload as ChatPage.crewAutoOpen. */
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, render, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -10,7 +10,10 @@ import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
-import { sseSlotListHolds, sseSlots, sseSlotsPartial, sseSlotsRestoring } from '../store/dashboardSlice'
+import { fetchSlots, sseConnected, sseSlotListHolds, sseSlots, sseSlotsPartial, sseSlotsRestoring } from '../store/dashboardSlice'
+import { restoringCount } from '../hooks/websocket/slotList'
+import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
+import { noteFeaturePreviewLockKnown } from '../utils/editionLocks'
 import { api } from '../api/client'
 
 const safeReload = vi.hoisted(() => ({ on: false }))
@@ -84,8 +87,10 @@ function makeStore(slots: ChatSlot[]) {
   } as unknown as Partial<RootState>)
 }
 
+let qc: QueryClient
+
 function renderChatPage(store: ReturnType<typeof createTestStore>, route = '/chat') {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
       <Provider store={store}>
@@ -99,6 +104,9 @@ function renderChatPage(store: ReturnType<typeof createTestStore>, route = '/cha
   )
 }
 
+// The page's first pick waits for the Feature Previews lock; this gateway has told it.
+beforeEach(() => { noteFeaturePreviewLockKnown() })
+
 afterEach(() => {
   vi.clearAllMocks()
   safeReload.on = false
@@ -108,15 +116,19 @@ afterEach(() => {
 
 type Store = ReturnType<typeof makeStore>
 const active = (store: Store) => store.getState().chat.activeSlot
-/** Let the page's effects, its lazy parts and the requests they start run. */
-const settle = () => {
-  let polls = 0
-  return waitFor(() => { if (++polls < 4) throw new Error('settling') })
-}
-const push = (store: Store, slots: ChatSlot[], restoring: [number, number] | null, partial = true) => act(() => {
-  store.dispatch(sseSlotListHolds({ heldKeys: [], holdChannels: partial }))
+/** Wait, under `act`, for what the page's own pick waits on besides the list: the
+ *  Feature Previews lock (known, `beforeEach`) and the Shared Crew capabilities read. */
+const settle = () => waitFor(() => {
+  expect(qc.getQueryState(sharedCrewKeys.capabilities)?.status).toBe('success')
+})
+/** Whether the page started a new chat: the request, or the create still on its way. */
+const created = (store: Store) =>
+  vi.mocked(api.createChatSlot).mock.calls.length > 0 || store.getState().chat.creatingSlot === true
+/** A `slots` frame as the WebSocket hook applies it; *restoring* is the wire field. */
+const push = (store: Store, slots: ChatSlot[], restoring: unknown, partial = true, holdChannels = partial) => act(() => {
+  store.dispatch(sseSlotListHolds({ heldKeys: [], holdChannels }))
   store.dispatch(sseSlotsPartial(partial))
-  store.dispatch(sseSlotsRestoring(restoring))
+  store.dispatch(sseSlotsRestoring(restoringCount(restoring)))
   store.dispatch(sseSlots(slots))
 })
 
@@ -144,13 +156,20 @@ describe('ChatPage while chats are being restored', () => {
     await waitFor(() => expect(active(store)).toBe('chat-1-100'))
   })
 
+  it('opens another chat at once when the remembered one is listed but may not open by itself', async () => {
+    localStorage.setItem('mc-active-slot-chat', 'chat-2-200')
+    const store = makeStore([slot('chat-1-100'), { ...slot('chat-2-200'), slack_list_hidden: true }])
+    renderChatPage(store)
+    await waitFor(() => expect(active(store)).toBe('chat-1-100'))
+  })
+
   it('makes no new chat until the list is complete', async () => {
     const store = makeStore([])
     renderChatPage(store)
     await settle()
-    act(() => { store.dispatch({ type: 'dashboard/fetchSlots/fulfilled', payload: [], meta: { requestId: 'r1' } }) })
+    act(() => { store.dispatch(fetchSlots.fulfilled([], 'r1')) })
     await settle()
-    expect(api.createChatSlot).not.toHaveBeenCalled()
+    expect(created(store)).toBe(false)
 
     push(store, [], null, false)
     await waitFor(() => expect(api.createChatSlot).toHaveBeenCalledTimes(1))
@@ -163,6 +182,58 @@ describe('ChatPage while chats are being restored', () => {
     await settle()
     expect(active(store)).toBeNull()
     push(store, [slot('chat-1-100'), wanted], [2, 3])
+    await waitFor(() => expect(active(store)).toBe('chat-2-200'))
+  })
+
+  it('makes a new chat once the restore is through, though a chat that could not be read keeps the list partial', async () => {
+    const store = makeStore([])
+    renderChatPage(store)
+    await settle()
+    act(() => { store.dispatch(fetchSlots.fulfilled([], 'r1')) })
+    // The first channel pass could not list every channel chat: the list stays partial
+    // and holds every channel chat, but nothing more is on its way.
+    push(store, [], undefined, true, true)
+    await waitFor(() => expect(api.createChatSlot).toHaveBeenCalledTimes(1))
+  })
+
+  it('makes no new chat from an HTTP list read before the socket sent its own', async () => {
+    const store = makeStore([])
+    renderChatPage(store)
+    await settle()
+    act(() => {
+      store.dispatch(sseConnected())
+      store.dispatch(fetchSlots.fulfilled([], 'r1'))
+    })
+    await settle()
+    expect(store.getState().dashboard.slotsLoaded).toBe(true)
+    expect(created(store)).toBe(false)
+
+    push(store, [], [0, 0])
+    await settle()
+    expect(created(store)).toBe(false)
+    push(store, [], undefined, false)
+    await waitFor(() => expect(api.createChatSlot).toHaveBeenCalledTimes(1))
+  })
+
+  it('keeps an address while the gateway has not read its open tabs yet', async () => {
+    const wanted = { ...slot('chat-2-200'), title: 'Alpha plan' }
+    const store = makeStore([slot('chat-1-100')])
+    // Before the open-tab registry is read the gateway names the restore with no count.
+    push(store, [slot('chat-1-100')], [0, 0])
+    renderChatPage(store, '/chat/alpha-plan')
+    await settle()
+    expect(active(store)).toBeNull()
+    push(store, [slot('chat-1-100'), wanted], [2, 3])
+    await waitFor(() => expect(active(store)).toBe('chat-2-200'))
+  })
+
+  it('waits for the chat a hub pane names before opening the remembered one', async () => {
+    localStorage.setItem('mc-active-slot-chat', 'chat-1-100')
+    const store = makeStore([slot('chat-1-100')])
+    renderChatPage(store, '/chat?lastSid=chat-2-200')
+    await settle()
+    expect(active(store)).toBeNull()
+    push(store, [slot('chat-1-100'), slot('chat-2-200')], [2, 3])
     await waitFor(() => expect(active(store)).toBe('chat-2-200'))
   })
 })

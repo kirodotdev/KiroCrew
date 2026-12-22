@@ -216,7 +216,9 @@ class DashboardState:
     restoring_open_slots: bool = False
     # Open-tab keys the startup restore owes and has not built; empty otherwise.
     restoring_open_slot_keys: frozenset[str] = frozenset()
-    # ``(tabs done, tabs to do)`` while the open-tab restore runs; None otherwise.
+    # Set while the startup restore may still add chats: ``(tabs done, tabs to do)``
+    # while the open-tab pass runs, ``(0, 0)`` (no count) before and after it until
+    # the first channel pass has returned; None otherwise (``end_restore_progress``).
     restore_progress: tuple[int, int] | None = None
 
     # False until the startup open-tab restore has run once. The periodic flush
@@ -1572,6 +1574,7 @@ class DashboardState:
 
     # The partial slot-list hold state machine (state_parts/slot_list_hold.py).
     begin_slot_list_rebuild = _slot_list_hold.begin_slot_list_rebuild
+    end_restore_progress = _slot_list_hold.end_restore_progress
     replace_channel_slot_holds = _slot_list_hold.replace_channel_slot_holds
     slot_list_held_keys = _slot_list_hold.slot_list_held_keys
     release_deleted_slot_keys = _slot_list_hold.release_deleted_slot_keys

@@ -117,8 +117,13 @@ describe('useWebSocket slotsPartial label', () => {
     expect(unreadSince('slot-b')).toBe(TS)
     expect(persisted()).toEqual(['slot-b'])
 
+    // Before or after the open tabs the gateway names the restore with no count.
+    act(() => { ws.simulateMessage({ type: 'slots', data: [rowA], slotsPartial: true, slotsRestoring: [0, 0] }) })
+    expect(globalStore.getState().dashboard.slotsRestoring).toEqual([0, 0])
+
     // A second identical partial frame (a slow restore pushes many) still drains nothing.
     act(() => { ws.simulateMessage({ type: 'slots', data: [rowA], slotsPartial: true }) })
+    expect(globalStore.getState().dashboard.slotsRestoring).toBeNull()
     expect(unread()).toEqual(['slot-b'])
     expect(persisted()).toEqual(['slot-b'])
 

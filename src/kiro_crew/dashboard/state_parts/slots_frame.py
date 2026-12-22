@@ -575,8 +575,9 @@ def _slots_ws_envelope(
         frame["slotsHeldKeys"] = slots_held_keys
     if slots_hold_channels:
         frame["slotsHoldChannels"] = True
-    if slots_restoring:
-        # How far the open-tab restore is: ``[tabs done, tabs to do]``.
+    if slots_restoring is not None:
+        # The startup restore is still adding chats: ``[tabs done, tabs to do]``,
+        # where 0 tabs to do means no count.
         frame["slotsRestoring"] = slots_restoring
     return frame
 

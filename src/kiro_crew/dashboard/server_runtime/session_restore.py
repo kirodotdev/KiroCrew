@@ -49,6 +49,10 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
     (one whose read or rehydrate failed, per ``unrestored_slot_notice``) is still
     absent from the slot list; a remote-only reopen seed never holds it. A hold that
     never clears ends at ``_SLOT_LIST_PARTIAL_DEADLINE_S``, armed here.
+
+    ``restore_progress`` (the ``slotsRestoring`` field) says the restore is still
+    adding chats. It ends with the reconciler's first pass, or here when no
+    reconciler was started (``end_restore_progress``).
     """
     reconciler_started = False
     state.arm_slot_list_rebuild_deadline()
@@ -182,3 +186,4 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         if not reconciler_started:
             state.replace_channel_slot_holds((), hold_channels=False)
             state.finish_slot_list_rebuild()
+            state.end_restore_progress()

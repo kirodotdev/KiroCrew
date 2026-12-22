@@ -41,6 +41,7 @@ from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard import token_secret
 from kiro_crew.dashboard.chat_handlers import api_chat_mode
 from kiro_crew.dashboard.chat_utils import _history_key_for, slot_history_key
+from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.crewmate_approval import seed_for_turn
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.history import transcript_sort_key
@@ -533,6 +534,32 @@ class TestARecordItCannotTrustKeepsNothing:
         after = await _boot(home)
         try:
             assert shown and all(shown)
+        finally:
+            await _settle(after)
+
+    @pytest.mark.asyncio
+    async def test_a_chat_of_the_same_session_rebuilt_later_takes_the_kept_mode_too(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        before = await _booted_with_mode(home, "trust")
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+        real = chat_trust_restart.restore_or_report
+
+        async def _another_chat_of_the_session_came_back(state, held):
+            slot = state.get_slot(KEY)
+            assert slot._trust is True
+            other = state.get_or_create_slot("chat-7-late")
+            other.linked_session_key = effective_session_key(slot)
+            assert other._trust is False
+            await real(state, held)
+
+        monkeypatch.setattr(
+            chat_trust_restart, "restore_or_report", _another_chat_of_the_session_came_back
+        )
+        after = await _boot(home)
+        try:
+            assert after.get_slot(KEY)._trust is True
+            assert after.get_slot("chat-7-late")._trust is True
         finally:
             await _settle(after)
 

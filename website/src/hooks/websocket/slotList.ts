@@ -75,11 +75,12 @@ function rowActivity(row: ChatSlot): string {
   return [row.messages ?? '', row.last_message ?? ''].join('\u0000')
 }
 
-/** The `[done, total]` a restoring gateway puts on its list, or null. */
-function restoringCount(raw: unknown): [number, number] | null {
+/** The `[done, total]` a restoring gateway puts on its list (total 0: no count), or
+ *  null when the list names no restore. */
+export function restoringCount(raw: unknown): [number, number] | null {
   if (!Array.isArray(raw)) return null
   const [done, total] = raw as unknown[]
-  return typeof done === 'number' && typeof total === 'number' && total > 0 ? [done, total] : null
+  return typeof done === 'number' && typeof total === 'number' && done >= 0 && total >= 0 ? [done, total] : null
 }
 
 /** Tell AppHost apps (`useAppEvents('slots')`) the session list changed.

@@ -84,7 +84,7 @@ function Sidebar() {
 function renderRestoring() {
   const base = createTestStore().getState().dashboard
   const store = createTestStore({
-    dashboard: { ...base, connected: true, slotsListPartial: true, slotsHoldChannels: true } as RootState['dashboard'],
+    dashboard: { ...base, connected: true, slotsListPartial: true, slotsHoldChannels: true, slotsRestoring: [0, 0] } as RootState['dashboard'],
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   qc.setQueryData(['chat-folders'], [])
@@ -142,6 +142,17 @@ describe('the sidebar while chats are being restored', () => {
     expect(screen.getByText('First chat back')).toBeTruthy()
     if (board) expect(screen.getByTestId('column-count-col-a').textContent).toBe('1')
     else expect(screen.getByTestId(/^older-sessions-hint-/)).toBeTruthy()
+  })
+
+  it('shows no loading line once the restore is through, though the list stays partial', () => {
+    const store = renderRestoring()
+    act(() => {
+      // The first channel pass could not list every channel chat.
+      store.dispatch(sseSlotsRestoring(null))
+      store.dispatch(sseSlots([FIRST]))
+    })
+    expect(store.getState().dashboard.slotsListPartial).toBe(true)
+    expect(screen.queryByTestId('slot-list-loading')).toBeNull()
   })
 
   it('a board column with no chats says so once the list is complete', () => {

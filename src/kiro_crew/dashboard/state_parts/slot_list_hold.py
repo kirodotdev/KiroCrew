@@ -9,7 +9,7 @@ name and keeps the fields on itself.
 
 Fields of ``DashboardState`` this module reads and writes:
 
-Writes: ``slot_list_rebuilding``, ``_slot_list_channel_held_keys``,
+Writes: ``slot_list_rebuilding``, ``restore_progress``, ``_slot_list_channel_held_keys``,
 ``_slot_list_released_keys``, ``_slot_list_hold_channels``,
 ``_slot_list_rebuild_finish_requested``, ``_slot_list_rebuild_began``,
 ``_slot_list_rebuild_deadline``, ``startup_tabs_rebuilt``.
@@ -56,6 +56,22 @@ def begin_slot_list_rebuild(self: DashboardState) -> None:
     self._slot_list_hold_channels = True
     self._slot_list_rebuild_finish_requested = False
     self._slot_list_rebuild_began = time.monotonic()
+    # Restoring, no count yet: the open-tab pass fills one in.
+    self.restore_progress = (0, 0)
+
+
+def end_restore_progress(self: DashboardState) -> None:
+    """Mark the startup restore through: no more chats are on their way from it.
+
+    Called once, when the first channel pass has returned, or at the end of the
+    restore when no channel pass was started. A list still labelled partial goes out
+    at once, so an open page learns it even when no row changed.
+    """
+    if self.restore_progress is None:
+        return
+    self.restore_progress = None
+    if self.slot_list_rebuilding:
+        self.push_slots_update()
 
 
 def replace_channel_slot_holds(

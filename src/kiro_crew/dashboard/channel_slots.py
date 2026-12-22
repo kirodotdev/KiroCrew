@@ -1992,8 +1992,9 @@ async def _reconcile_pass(state: "DashboardState", window_minutes: int) -> bool:
 
 
 async def channel_slot_reconciler(state: "DashboardState", window_minutes: int) -> None:
-    """Reconcile now and every interval, clearing the partial label once complete."""
+    """Reconcile now and every interval; the first pass, complete or not, ends the restore."""
     while True:
         if await _reconcile_pass(state, window_minutes):
             state.finish_slot_list_rebuild()
+        state.end_restore_progress()  # nothing to end after the first pass
         await asyncio.sleep(RECONCILE_INTERVAL_SECS)

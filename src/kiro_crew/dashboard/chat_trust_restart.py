@@ -965,6 +965,22 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     return True
 
 
+def _keep_for_late_sharers(state: Any, slot: Any, entry: HeldMode) -> None:
+    """Give *slot*'s kept mode to the chats of its session that were rebuilt after it."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    picked: set[str] = getattr(state, _PICKS_ATTR, set())
+    if _ALL_SESSIONS in picked or entry.session in picked:
+        return
+    holds = (_held_mode(slot), slot._mode_own_pick)
+    if any(
+        effective_session_key(other) == entry.session
+        and (_held_mode(other), other._mode_own_pick) != holds
+        for other in list(state._slots.values())
+    ):
+        _restore_kept(state, slot, entry)
+
+
 def _hand_to_workers(state: Any, entry: HeldMode) -> None:
     """Hand *entry*'s mode to its chat's inheriting workers, while the chat holds it."""
     from kiro_crew.dashboard.chat_handlers import _apply_inherited_postures
@@ -1167,7 +1183,11 @@ async def _restore(state: Any, held: tuple[HeldMode, ...]) -> list[tuple[HeldMod
             continue
         # An early one was given back as the chat was rebuilt. What the chat holds now is
         # that mode or a newer pick, and neither is a loss to report.
-        if entry in early or (entry.keep and await _keep(state, slot, entry)):
+        if entry in early:
+            _keep_for_late_sharers(state, slot, entry)
+            _hand_to_workers(state, entry)
+            continue
+        if entry.keep and await _keep(state, slot, entry):
             _hand_to_workers(state, entry)
             continue
         if entry.mode in _QUIET_MODES:

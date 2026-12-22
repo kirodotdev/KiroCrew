@@ -33,7 +33,7 @@ export function SlotListLoadingLine() {
       <Loader2 size={14} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
       <span role="status">{i18nT('pages.chatPage.loading')}</span>
       {/* Outside the live region: a screen reader hears "Loading" once, not every count. */}
-      {restoring && (
+      {restoring && restoring[1] > 0 && (
         <span className="ml-auto tabular-nums" data-testid="slot-list-loading-count">
           {i18nT('pages.chat.taskProgressBar.done_of_total', { done: fmtNumber(restoring[0]), total: fmtNumber(restoring[1]) })}
         </span>
