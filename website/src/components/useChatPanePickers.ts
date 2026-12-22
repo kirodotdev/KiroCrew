@@ -304,6 +304,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
   // another slot does not carry it along.
   const [projectSwitches, setProjectSwitches] = useState<Record<string, number>>({})
   const switchProject = useCallback(async (path: string) => {
+    if (!paneOnline) return // an open picker in a pane gone offline: refuse the write
     const slot = slotKey
     clearSlotWriteFailure(dispatch, setSwitchError)
     setProjectSwitches(prev => ({ ...prev, [slot]: (prev[slot] ?? 0) + 1 }))
@@ -324,7 +325,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
         return n > 1 ? { ...rest, [slot]: n - 1 } : rest
       })
     }
-  }, [dispatch, setSwitchError, slotKey])
+  }, [dispatch, setSwitchError, slotKey, paneOnline])
   const projectSwitching = (projectSwitches[slotKey] ?? 0) > 0
   const switchModel = useCallback(async (name: string) => {
     if (!paneOnline) return // an open picker in a pane gone offline: refuse the write

@@ -702,7 +702,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
         <button onClick={cancel} className="px-3 py-1 text-[13px] leading-5 text-muted hover:text-text rounded border border-border hover:bg-bg-hover transition-colors" title={i18nT('pages.chat.userMessage.cancel_esc')}>
           {i18nT('pages.chat.userMessage.cancel')}
         </button>
-        <button onClick={submit} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors" title={sendTitle}>
+        <button onClick={submit} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors" title={sendTitle} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.edit_messages')))}>
           <Send size={10} /> {i18nT('pages.chat.userMessage.send')}
         </button>
       </>

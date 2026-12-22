@@ -16,10 +16,7 @@ import {
 import { holdSlotUploadFailure, onSlotUploadFailureHeld, takeSlotUploadFailure } from '../utils/slotUploadFailures'
 import { runQueuedUpload } from '../utils/uploadQueue'
 import { i18nT } from '../i18n/t'
-import { usePaneOnline } from '../lib/offlineReading'
-
-/** The line a drop or paste refused offline shows. */
-export const offlineUploadHint = () => i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.add_files') })
+import { offlineUploadHint, usePaneOnline } from '../lib/offlineReading'
 
 /**
  * `ChatPane`'s attachment uploads: the upload mutation, one request per file

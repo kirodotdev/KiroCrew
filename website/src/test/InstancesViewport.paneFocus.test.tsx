@@ -8,7 +8,7 @@
  * factory applies only to the file it is written in.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, screen } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
 import InstancesViewport from '../components/InstancesViewport'
 import { setActiveId, setWarm } from '../store/instancesSlice'
@@ -223,6 +223,30 @@ describe('InstancesViewport gives the pane in front the keyboard (#55285)', () =
     act(() => { store.dispatch(setWarm({ id: 'cd-2', conn: { port: 7779, token: 'tok-auto' } })) })
     expect(frame('cd-2').getAttribute('src')).toBe(before)
     expect(store.getState().instances.ready['cd-2']).toBe(true)
+  })
+
+  it('a background pane keeps its page across the hub automatic same-port reconnect', async () => {
+    // cd-2 loads and announces it reads offline while cd-1 stays in front.
+    const store = createTestStore({
+      instances: {
+        warm: { 'cd-1': { port: 7778, token: 'tok' }, 'cd-2': { port: 7779, token: 'tok2' } },
+        activeId: 'cd-1', mru: ['cd-1', 'cd-2'], unread: {}, ready: { 'cd-1': true },
+      },
+    })
+    const { queryClient } = renderWithProviders(<InstancesViewport />, { store })
+    await announceReady(7779, { offlineReading: true })
+    // Its tunnel drops while it is in the background, and the hub reconnects it.
+    const down = { ...crew('cd-2', 7779), status: { instance_id: 'cd-2', state: 'error', error: 'ssh unreachable', local_port: 7779, remote_port: 7777 } }
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [crew('cd-1', 7778), down], warm_set_cap: 5 })
+    // The hub's next poll reads the tunnel down.
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['instances'] }) })
+    await waitFor(() => {
+      const data = queryClient.getQueryData<{ instances: { id: string; status?: { state?: string } }[] }>(['instances'])
+      expect(data?.instances.find(i => i.id === 'cd-2')?.status?.state).toBe('error')
+    })
+    const before = frame('cd-2').getAttribute('src')
+    act(() => { store.dispatch(setWarm({ id: 'cd-2', conn: { port: 7779, token: 'tok-auto' } })) })
+    expect(frame('cd-2').getAttribute('src')).toBe(before)
   })
 
   it('Reconnect on the same port re-mints the tunnel without navigating the kept page', async () => {

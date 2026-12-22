@@ -80,9 +80,9 @@ export function armHold(kept: KeptRefs, id: string, src: string | undefined): ()
   return () => { if (kept.hold[id] === src) delete kept.hold[id] }
 }
 
-/** srcFor's hold: the mint the card's Reconnect armed, on the same port, with
- *  no Retry asked for and for the page still loaded, keeps that page's src while
- *  the load key moves on. One shot. Null when it does not apply. */
+/** srcFor's hold: a same-port mint for the kept page, with no Retry asked for,
+ *  keeps that page's src while the load key moves on. Null when it does not
+ *  apply. */
 export function holdKeptSrc(
   kept: KeptRefs, id: string, cached: { load: string; src: string } | undefined,
   load: string, port: number, seq: number, relayed: boolean,
@@ -91,8 +91,8 @@ export function holdKeptSrc(
   if (armed && kept.until[id] !== undefined && Date.now() > kept.until[id]) { delete kept.hold[id]; delete kept.until[id] }
   if (!kept.hold[id] || !cached || relayed || cached.src !== armed) return null
   if (!cached.load.startsWith(`${port}|`) || !cached.load.endsWith(`||${seq}`)) return null
-  delete kept.hold[id]
-  delete kept.until[id]
+  // Left armed: this runs during render, which React may repeat, and the hold
+  // lapses on its own HOLD_GRACE_MS after the outage.
   kept.heldReady[id] = cached.src
   return { load, src: cached.src }
 }

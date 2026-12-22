@@ -562,5 +562,7 @@ const ElicitationCardInner = memo(function ElicitationCard({ message, slot }: { 
 })
 
 export default function OfflineAwareElicitationCard(props: { message: ChatMessage; slot: string | null }) {
+  // Only a pending request is held: a resolved one has nothing left to answer.
+  if (elicitationMetaOf(props.message).resolved) return <ElicitationCardInner {...props} />
   return <OfflineInert><ElicitationCardInner {...props} /></OfflineInert>
 }

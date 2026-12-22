@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useAppSelector } from '../store'
 import { isEmbeddedPane } from './embedded'
+import { i18nT } from '../i18n/t'
 
 /** How long the "Back online" state shows after the socket returns. */
 export const BACK_ONLINE_MS = 2600
@@ -111,3 +112,6 @@ function usePaneQuietFor(refetch?: () => Promise<unknown>): boolean {
   return quiet || settling
 }
 export const useOfflineQuietFor: (refetch?: () => Promise<unknown>) => boolean = READS_OFFLINE ? usePaneQuietFor : () => false
+
+/** The line a drop or paste refused offline shows. */
+export const offlineUploadHint = (): string => i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.add_files') })

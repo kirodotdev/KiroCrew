@@ -227,6 +227,8 @@ export default function SessionAutomationPopover({
   sessionMode = '',
 }: Props) {
   const paneOnline = usePaneOnline()
+  const paneOnlineRef = useRef(paneOnline)
+  paneOnlineRef.current = paneOnline
   const monitor = automation?.kind === 'structured_monitor' ? automation : null
   /* WHICH VIEW THIS OPENS ON, and the goal loop is the default. The bounded
      monitor accepts exactly one thing -- a pull request URL, validated against
@@ -340,6 +342,9 @@ export default function SessionAutomationPopover({
 
   const mutation = useMutation({
     mutationFn: (request: Mutation) => {
+      // Every monitor write goes through here; one left open as the pane went
+      // offline is refused before its request, and its dialog stays as it is.
+      if (!paneOnlineRef.current) return Promise.reject(new Error(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.set_goals') })))
       if (request.action === 'create') return api.monitorCreate(request.payload)
       if (request.action === 'update') return api.monitorUpdate(request.id, request.payload)
       if (request.action === 'stop') return api.monitorStop(request.id)
@@ -947,7 +952,7 @@ export default function SessionAutomationPopover({
                 <Btn
                   type="button"
                   danger
-                  disabled={busy}
+                  disabled={busy || !paneOnline}
                   data-testid="monitor-confirm-clear"
                   onClick={() => mutation.mutate({
                     action: 'clear',
@@ -979,7 +984,7 @@ export default function SessionAutomationPopover({
                 </Btn>
                 <SendBtn
                   type="button"
-                  disabled={busy || !monitor.actionable || sessionModeUnsupported}
+                  disabled={busy || !monitor.actionable || sessionModeUnsupported || !paneOnline}
                   onClick={() => mutation.mutate({
                     action: 'restart',
                     id: monitor.id,
@@ -995,7 +1000,7 @@ export default function SessionAutomationPopover({
           ) : confirmStop ? (
             <>
               <Btn type="button" disabled={busy} onClick={() => setConfirmStop(false)}>{i18nT('components.sessionAutomationPopover.cancel')}</Btn>
-              <Btn type="button" danger disabled={busy} onClick={() => mutation.mutate({ action: 'stop', id: monitor.id, captured: automation, slotKey, editorKey })}>{i18nT('components.sessionAutomationPopover.confirm_stop')}</Btn>
+              <Btn type="button" danger disabled={busy || !paneOnline} onClick={() => mutation.mutate({ action: 'stop', id: monitor.id, captured: automation, slotKey, editorKey })}>{i18nT('components.sessionAutomationPopover.confirm_stop')}</Btn>
             </>
           ) : (
             <>

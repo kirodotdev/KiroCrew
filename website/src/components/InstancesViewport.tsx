@@ -1637,6 +1637,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     warm: activeId !== null && !!warm[activeId], live: activeLive, timedOut: activeTimedOut, ready: activeReady, src: activeId ? srcCacheRef.current[activeId]?.src : undefined,
   })
   const showPanel = activeId !== null && (!warm[activeId] || !activeLive || activeTimedOut) && !keepOfflinePane
+  // A background pane keeps its page across the hub's own reconnect as well.
+  for (const id of Object.keys(warm)) if (id !== activeId) keptPaneView(kept, id, { warm: true, live: instancesQuery.data?.instances.find(i => i.id === id)?.status?.state === 'connected', timedOut: !!timedOut[id] && !ready[id], ready: !!ready[id], src: srcCacheRef.current[id]?.src })
   // Loading overlay: the active pane is warm and the backend says connected,
   // but the embedded SPA hasn't announced readiness yet. Without this the
   // window between Retry succeeding (setWarm) and the remote SPA rendering its
