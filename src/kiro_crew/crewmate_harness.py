@@ -5,7 +5,9 @@ run on, beside the model it already pins. The value is spelled as
 ``agent.acp_backend`` is in ``config.json`` (``kiro``, ``kas``, ``claude``, ...);
 ``""`` pins nothing and the Crew bot inherits the loaded ``agent.member_acp_backend``:
 a stored (legacy) value, else ``agent.acp_backend``, else KAS when Crew bots cannot
-run on that harness (``config.loader_builders._read_backend_choice``). One more
+run on that harness; where a policy denies KAS, the harness a Bot pin lands on
+(:func:`bot_fallback_backend`), or the gate's own landing when no selectable harness
+carries a Bot (``config.loader_builders._read_backend_choice``). One more
 case runs a Crew bot on KAS on its own: it inherits a harness that cannot carry its
 worker spec (:func:`inherited_falls_back`).
 :func:`crewmate_harness_source` says which of those decided it.
@@ -1255,7 +1257,9 @@ class CrewmateHarnessSource:
     *harness* is the stored spelling of what runs (``""`` when a pin cannot start);
     *source* is one of the ``SOURCE_*`` values: the Crew bot's own pin, a stored
     ``agent.member_acp_backend`` (legacy), ``agent.acp_backend`` (Settings -> Agent
-    Harness), KAS because Crew bots cannot run on that Settings harness, or KAS
+    Harness), KAS because Crew bots cannot run on that Settings harness (where a
+    policy denies KAS, the harness a Bot pin lands on, or the gate's own landing when
+    no selectable harness carries a Bot), or KAS
     for one Crew bot whose worker spec that harness cannot carry;
     *settings_harness* is the stored spelling of ``agent.acp_backend``, which the
     fallback alarm names.
