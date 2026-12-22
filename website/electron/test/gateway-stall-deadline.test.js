@@ -17,7 +17,7 @@ function dumpText(pid, due) {
     + `# If thread stacks appear below, the event loop wedged and faulthandler fired. alarm-due=${due}\n\n`;
 }
 
-function reader(t, files, { childPid = PID } = {}) {
+function reader(t, files, { childPid = PID, ...deps } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "stall-deadline-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const dir = path.join(home, "logs", "crash-dumps");
@@ -27,7 +27,7 @@ function reader(t, files, { childPid = PID } = {}) {
   }
   const logs = [];
   const hasTime = createStallDeadlineReader({
-    fs, path, home, childPid: () => childPid, log: (m) => logs.push(m), now: () => NOW,
+    fs, path, home, childPid: () => childPid, log: (m) => logs.push(m), now: () => NOW, ...deps,
   });
   return { hasTime, logs, dir };
 }
@@ -42,10 +42,10 @@ test("a deadline still ahead, or passed by no more than the margin, gives the ga
 
 for (const [name, files, opts, said] of [
   ["a deadline passed by more than the margin", only(PID, at(-DEADLINE_MARGIN_MS - 1000)), {}, /passed 16s ago/],
-  ["another gateway's file", only(PID + 1, at(20_000)), {}, /newest is for 4243/],
+  ["another gateway's file", only(PID + 1, at(20_000)), {}, /none of 1 dump files is for gateway pid 4242/],
   ["no alarm armed", only(PID, "----------"), {}, /no stall deadline armed/],
   ["no dump directory", null, {}, /no stall deadline to read/],
-  ["an empty dump directory", {}, {}, /newest is for none/],
+  ["an empty dump directory", {}, {}, /none of 0 dump files/],
 ]) {
   test(`${name} gives no time and says why`, async (t) => {
     const { hasTime, logs } = reader(t, files, opts);
@@ -81,13 +81,31 @@ test("a gateway this app did not spawn is not asked about", async (t) => {
   assert.deepStrictEqual(logs, []);
 });
 
-test("the newest file decides, so a restart in place is read from its own file", async (t) => {
+test("the gateway's newest file decides, so a restart in place is read from its own file", async (t) => {
   const { hasTime } = reader(t, {
     "loopstall-20261222T100000Z.txt": dumpText(PID, at(20_000)),
     "loopstall-20261222T110000Z.txt": dumpText(PID, at(-60_000)),
     "last-healthy-boot": "x",
   });
   assert.strictEqual(await hasTime(), false);
+});
+
+test("a newer file of another gateway on the same data home does not hide the deadline", async (t) => {
+  const { hasTime } = reader(t, {
+    ...only(PID, at(20_000)),
+    "loopstall-20261222T110000Z.txt": dumpText(PID + 1, at(-60_000)),
+    "loopstall-20261222T120000Z.txt": "",
+  });
+  assert.strictEqual(await hasTime(), true);
+});
+
+test("a dump folder that never answers gives no time instead of holding the monitor", { timeout: 10_000 }, async (t) => {
+  const { hasTime, logs } = reader(t, null, {
+    fs: { ...fs, promises: { ...fs.promises, readdir: () => new Promise(() => {}) } },
+    setTimeoutFn: (fn) => { queueMicrotask(fn); },
+  });
+  assert.strictEqual(await hasTime(), false);
+  assert.match(logs.join("\n"), /does not answer/);
 });
 
 function monitor({ error, hasTime }) {

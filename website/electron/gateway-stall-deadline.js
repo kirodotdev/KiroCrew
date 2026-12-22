@@ -14,6 +14,9 @@ const HEADER_BYTES = 4096;
 // The gateway writes the deadline once per 5 s look, a heartbeat can move it 5 s
 // further, and it is cut to whole seconds.
 const DEADLINE_MARGIN_MS = 15_000;
+// A data home that stopped answering must not hold the monitor, which probes again
+// only after this answer.
+const LOOKUP_MS = 5_000;
 
 /**
  * @param {object} o
@@ -23,26 +26,54 @@ const DEADLINE_MARGIN_MS = 15_000;
  * @param {() => number|null} o.childPid     the gateway this app spawned, if any
  * @param {(msg: string) => void} o.log
  * @param {() => number} [o.now]
+ * @param {typeof setTimeout} [o.setTimeoutFn]
  * @returns {() => Promise<boolean>}         true: the deadline has not passed
  */
-function createStallDeadlineReader({ fs, path, home, childPid, log, now = Date.now }) {
+function createStallDeadlineReader({ fs, path, home, childPid, log, now = Date.now, setTimeoutFn = setTimeout }) {
   const dir = path.join(home, ...DUMPS_DIR);
 
-  async function header() {
-    // The name holds the opening time, so the last one is this run's.
-    const newest = (await fs.promises.readdir(dir)).filter((name) => DUMP_NAME.test(name)).sort().pop();
-    if (!newest) return "";
+  async function header(name) {
     // Nonblocking, then regular files only, as crash_dump_store.py reads them: opening
-    // a pipe would never return, and the monitor would wait for it instead of
-    // restarting a dead gateway.
+    // a pipe would never return.
     const { O_RDONLY, O_NONBLOCK = 0, O_NOFOLLOW = 0 } = fs.constants;
-    const file = await fs.promises.open(path.join(dir, newest), O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    const file = await fs.promises.open(path.join(dir, name), O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
     try {
-      if (!(await file.stat()).isFile()) throw new Error(`${newest} is not a regular file`);
+      if (!(await file.stat()).isFile()) throw new Error(`${name} is not a regular file`);
       const { buffer, bytesRead } = await file.read(Buffer.alloc(HEADER_BYTES), 0, HEADER_BYTES, 0);
       return buffer.toString("utf8", 0, bytesRead);
     } finally {
       await file.close();
+    }
+  }
+
+  // The name holds the opening time, so the newest file with the pid is this run's.
+  // Another gateway on the same data home may have opened a newer one.
+  async function newestHeaderOf(pid) {
+    const names = (await fs.promises.readdir(dir)).filter((name) => DUMP_NAME.test(name)).sort().reverse();
+    let unread = "";
+    for (const name of names) {
+      let text;
+      try {
+        text = await header(name);
+      } catch (error) {
+        unread = `; ${error && error.message}`;
+        continue;
+      }
+      const owner = /^# PID: (\d+) /m.exec(text);
+      if (owner && Number(owner[1]) === pid) return text;
+    }
+    throw new Error(`none of ${names.length} dump files is for gateway pid ${pid}${unread}`);
+  }
+
+  async function withinLookupTime(lookup) {
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeoutFn(() => reject(new Error("the dump folder does not answer")), LOOKUP_MS);
+    });
+    try {
+      return await Promise.race([lookup, late]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -51,14 +82,9 @@ function createStallDeadlineReader({ fs, path, home, childPid, log, now = Date.n
     if (!pid) return false;
     let text;
     try {
-      text = await header();
+      text = await withinLookupTime(newestHeaderOf(pid));
     } catch (error) {
       log(`no stall deadline to read (${error && error.message})`);
-      return false;
-    }
-    const owner = /^# PID: (\d+) /m.exec(text);
-    if (!owner || Number(owner[1]) !== pid) {
-      log(`no stall deadline for gateway pid ${pid} (newest is for ${owner ? owner[1] : "none"})`);
       return false;
     }
     const due = /alarm-due=(\d+)/.exec(text);

@@ -9,11 +9,12 @@ import threading
 import time
 
 import pytest
+from test_crash_dump_store import opened_dump_file
 from test_stall_enrichment import loop_thread, wait_until_inside_handle
 
 from kiro_crew import platform_compat_metrics
 from kiro_crew.dashboard import loop_watchdog
-from kiro_crew.dashboard.crash_dump_store import _alarm_due, open_dump_file
+from kiro_crew.dashboard.crash_dump_store import _alarm_due
 from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog
 
 BUDGET = 25.0
@@ -126,11 +127,11 @@ def test_a_wedged_executor_gets_no_extra_time():
 
 
 def test_the_moved_deadline_is_in_the_dump_header_at_once(tmp_path):
-    dump = open_dump_file(tmp_path)
-    host = Host("new", 0.0, dump_file=dump)
-    for _ in range(8):
-        host.poll()
-        assert _alarm_due(dump.path) == int(host.due)
+    with opened_dump_file(tmp_path) as dump:
+        host = Host("new", 0.0, dump_file=dump)
+        for _ in range(8):
+            host.poll()
+            assert _alarm_due(dump.path) == int(host.due)
 
 
 def test_the_wait_is_logged_once_per_silence(caplog):
