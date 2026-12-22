@@ -295,14 +295,18 @@ async def resume_orphan(manager: Any, agent_id: str, state: dict[str, Any]) -> s
     # only the conversation to load and the cap above.
     cwd = await asyncio.to_thread(manager.recorded_cwd, agent_id)
     max_turns = state.get("max_turns")
-    info = await manager.continue_conversation_async(
-        owner,
-        RESUME_TASK,
-        parent_session_key=parent,
-        cwd=cwd,
-        max_turns=max_turns if type(max_turns) is int and max_turns > 0 else 0,
-        _settings_from=agent_id,
-    )
+    from kiro_crew.messaging import owner_grants
+
+    # A run a non-owner's channel turn reached resumes without the owner's grants.
+    with owner_grants.dispatching(state.get("owner_grants_withheld") is True):
+        info = await manager.continue_conversation_async(
+            owner,
+            RESUME_TASK,
+            parent_session_key=parent,
+            cwd=cwd,
+            max_turns=max_turns if type(max_turns) is int and max_turns > 0 else 0,
+            _settings_from=agent_id,
+        )
     if info is None or (info.done and info.error):
         logger.warning(
             "Resuming sub-agent %s after restart failed: %s",
