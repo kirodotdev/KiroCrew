@@ -439,6 +439,32 @@ def test_a_folder_with_sealed_project_mcp_files_keeps_its_own_process(tmp_path):
     assert key(**kiro, work_dir=plain).project_seal == ()
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS keys the folder itself")
+@pytest.mark.parametrize("moved", ["seal", "code_intelligence"])
+def test_a_folder_that_changes_during_placement_does_not_join(tmp_path, moved):
+    """A checkout adds the folder's MCP file, or its ``cli.json`` turns code intelligence
+    off, while the start waits for a place: the engine it was given sealed no such file
+    and answered ``initialize`` with the other setting."""
+    folder = tmp_path / "work"
+    settings = folder / ".kiro" / "settings"
+    settings.mkdir(parents=True)
+
+    def change() -> None:
+        if moved == "seal":
+            (settings / "mcp.json").write_text("{}", encoding="utf-8")
+        else:
+            off = '{"chat.enableCodeIntelligence": false}'
+            (settings / "cli.json").write_text(off, encoding="utf-8")
+
+    first = _kas_placement(LEAD, POOL, work_dir=str(tmp_path / "other"))
+    late = _kas_placement(WORKER_A, POOL, work_dir=str(folder))
+    assert first.key == late.key
+    change()
+    placed = _place_all([first, late])
+    assert placed[0].pid != placed[1].pid
+    assert first.key != late.key and late.key == late._build_key()
+
+
 # -- two scopes never share --------------------------------------------------------
 
 

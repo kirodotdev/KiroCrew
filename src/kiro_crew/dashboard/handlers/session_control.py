@@ -566,6 +566,7 @@ async def _create(request: web.Request) -> web.Response:
             from kiro_crew import fabric_session_create as session_create_fabric
 
             asked.update(session_create_fabric.create_asks(body))
+            session_create_fabric.wait_as_a_tool_call()
         # A conductor that recorded its goal may hold a ready worker: a create that
         # asks for exactly that session takes it, and any other create closes it.
         result = (

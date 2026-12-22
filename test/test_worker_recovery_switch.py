@@ -385,7 +385,7 @@ def test_a_start_retry_fired_while_off_leaves_no_stale_hand_over(monkeypatch, sw
     rung: list[str] = []
     _patch_ring(monkeypatch, rung)
     setattr(rec.state, wr._ATTR, rec)  # the gateway's one recovery
-    rec.starts_taken.add("w")
+    wr.notes(rec.state._slots["w"]).start_taken = True
     switch["on"] = False
     asyncio.run(rec._resume("w", "start_failed", ""))
     assert resumed == [] and len(rung) == 1

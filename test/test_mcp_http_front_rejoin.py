@@ -770,7 +770,7 @@ async def test_a_per_chat_rebuild_never_takes_another_grants_entry_in_the_copy(m
         await mine.copy.broadcast({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
         assert mine.events.qsize() == 1
         ask = {"jsonrpc": "2.0", "id": "s1", "method": "elicitation/create"}
-        assert mine.copy._owner_for(ask, None) is mine
+        assert mine.copy._owner_for(ask) is mine
     finally:
         http_front._GRANTS.clear()
         for copy in list(http_per_chat._COPIES.values()):

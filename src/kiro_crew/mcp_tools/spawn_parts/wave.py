@@ -894,6 +894,9 @@ class _SubAgentsStep(DeferredTool):
             )
         if self.forecast:
             sa_results.append(json.dumps({"status": "budget_forecast", "note": self.forecast}))
+        if runtime_fabric_on() and self.mcp_notes:
+            notes = list(dict.fromkeys(self.mcp_notes))
+            sa_results.append(json.dumps({"status": "mcp_servers", "notes": notes}))
         if self.resume_note:
             sa_results.append(json.dumps(self.resume_note))
         self._append_unsettled(sa_results)

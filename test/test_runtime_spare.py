@@ -117,3 +117,88 @@ async def test_shutdown_kills_the_spare_and_keeps_no_new_one():
     await runtime_spare.kill_spares(ro.table())
     assert a.runtime.killed.is_set()
     assert await ro.table().release(b.lease, keep_spare=True) is b.runtime
+
+
+@pytest.mark.asyncio
+async def test_a_shutdown_cut_at_the_spares_has_recorded_its_sessions(monkeypatch):
+    """The caller of ``close_all`` leaves it at a deadline, and a spare can take seconds
+    to die: the session map and the session-end records are written before it."""
+    from compaction_stop_declined_helpers import _setup
+
+    from kiro_crew import session_lifecycle
+
+    mgr, key, *_ = await _setup()
+    order: list[str] = []
+    real_aclose = mgr._session_map.aclose
+
+    async def aclose() -> None:
+        order.append("map")
+        await real_aclose()
+
+    async def ended(sessions, **_kwargs) -> None:
+        assert key in sessions
+        order.append("ended")
+
+    async def spares(_table) -> None:
+        order.append("spares")
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as m:
+        m.setattr(mgr._session_map, "aclose", aclose)
+        m.setattr(session_lifecycle, "record_sessions_ended", ended)
+        m.setattr(runtime_spare, "kill_spares", spares)
+        with pytest.raises(asyncio.CancelledError):
+            await mgr.close_all()
+    assert order == ["map", "ended", "spares"]
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_a_spare_whose_timer_already_fired():
+    """The timer took the entry out of the table, so only its kill task names it."""
+    acq = await _place("k", "dashboard:chat-1-1", _spawner())
+    await ro.table().release(acq.lease, keep_spare=True)
+    dying, let_die = asyncio.Event(), asyncio.Event()
+
+    async def slow_kill(*, expected: bool, reason: str) -> None:
+        dying.set()
+        await let_die.wait()
+        acq.runtime.killed.set()
+
+    acq.runtime.kill = slow_kill
+    [entry] = runtime_spare._spares(ro.table())
+    entry.spare_timer.cancel()
+    runtime_spare._expire(ro.table(), entry)
+    await finished(dying.wait(), "the timer's kill")
+    closing = asyncio.ensure_future(runtime_spare.kill_spares(ro.table()))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not closing.done()
+    let_die.set()
+    await finished(closing, "the shutdown")
+    assert acq.runtime.killed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_kills_every_spare_at_once(monkeypatch):
+    monkeypatch.setattr(rof, "spread_processes", lambda: 3)
+    spawn = _spawner()
+    placed = [await _place(f"k{n}", f"dashboard:chat-{n}-1", spawn) for n in range(3)]
+    asked: list[int] = []
+    all_asked = asyncio.Event()
+
+    def kill_of(runtime):
+        async def kill(*, expected: bool, reason: str) -> None:
+            asked.append(runtime.pid)
+            if len(asked) == 3:
+                all_asked.set()
+            await all_asked.wait()  # none ends until all were asked
+            runtime.killed.set()
+
+        return kill
+
+    for acq in placed:
+        acq.runtime.kill = kill_of(acq.runtime)
+        await ro.table().release(acq.lease, keep_spare=True)
+    await finished(runtime_spare.kill_spares(ro.table()), "the shutdown")
+    assert all(acq.runtime.killed.is_set() for acq in placed)

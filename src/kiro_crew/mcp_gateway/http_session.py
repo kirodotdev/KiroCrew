@@ -44,6 +44,9 @@ logger = logging.getLogger(__name__)
 STUB_MODULE = "kiro_crew.mcp_gateway.stub"
 _GRANT_TIMEOUT_SECS = 10.0
 _TOKEN_BYTES = 32
+#: The longest answer read from the daemon: every engine's handshake params come in one
+#: line (:func:`keep_handshakes`), each of them up to ``per_chat_record``'s bound.
+_ANSWER_LIMIT_BYTES = 64 * 1024 * 1024
 _CONTROL_PLANE = frozenset({MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS})
 #: The callback path in a front element's pinned ``oauth.redirectUri`` (KAS's own
 #: default path for a callback it chooses).
@@ -222,7 +225,7 @@ def stands_for_stub(element: Any) -> bool:
 
 async def _ask(socket_path: str, frame: dict[str, Any]) -> Any:
     """The daemon's answer to one control frame (``{}`` when it sent none)."""
-    reader, writer = await transport.connect(socket_path)
+    reader, writer = await transport.connect(socket_path, limit=_ANSWER_LIMIT_BYTES)
     try:
         writer.write(json.dumps(frame).encode("utf-8") + b"\n")
         await writer.drain()

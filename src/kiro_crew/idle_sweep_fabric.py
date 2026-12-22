@@ -17,6 +17,7 @@ function had at the base. A change to main's sweep is carried here by hand;
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from kiro_crew import session_hibernate as _hibernate
@@ -32,18 +33,21 @@ if TYPE_CHECKING:
 
 async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTally) -> None:
     now = self._deps.monotonic()
-    await _hibernate.expire_hibernated(self, now)
+    automated_timeout_secs = self._owner._cfg.session.automated_idle_timeout_secs
+    await _hibernate.expire_hibernated(self, now, timeout_secs, automated_timeout_secs)
     # The session object travels with its key: every judgement below is
     # about THAT incarnation, and the reset must not land on a different one
     # that took the key while this sweep was suspended.
     expired: list[tuple[str, bool, SessionEntry]] = []
     scan_stamps: dict[str, float | None] = {}
-    cotenant_ended = False
+    #: Candidates only hibernation ends, with the ordinary limit they keep if held.
+    early: dict[str, tuple[SessionEntry, int]] = {}
+    #: The shared runtimes this sweep ended a tenant of.
+    left_runtimes: list[object | None] = []
     total_checked = 0
     persistent_keys = self._deps.get_persistent_keys()
     channel_prefix = self._deps.get_channel_prefix()
     idle_exempt_keys = self._idle_exempt_keys()
-    automated_timeout_secs = self._owner._cfg.session.automated_idle_timeout_secs
     async with self._owner._lock:
         for key, session in self._owner._sessions.items():
             if key in persistent_keys or key.startswith(channel_prefix):
@@ -51,14 +55,15 @@ async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTa
             total_checked += 1
             if session.semaphore.locked() or _turn_waiting(self._owner, key):
                 continue
-            limit = _hibernate.limit_for(
-                self, key, session, _idle_limit(session, timeout_secs, automated_timeout_secs), now
-            )
+            full = _idle_limit(session, timeout_secs, automated_timeout_secs)
+            limit = _hibernate.limit_for(self, key, session, full, now)
             idle = key not in idle_exempt_keys and now - _last_activity(session, limit) > limit
             orphaned = self._owner_is_gone(key)
             if idle or orphaned:
                 expired.append((key, orphaned, session))
                 scan_stamps[key] = _hibernate.scan_stamp(session)
+                if limit < full and not orphaned:
+                    early[key] = (session, full)
         # A key is only worth remembering while the thing it describes still
         # exists, which bounds the record by two finite sets rather than by
         # uptime: the live session map, and the open slots themselves.
@@ -74,6 +79,19 @@ async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTa
         # requires absence from that same set.
         live_now = self.state.active_dashboard_slots or set()
         self.state.slot_owned_keys &= set(self._owner._sessions) | live_now
+
+    # The holds that read files, off the loop and outside the registry lock. A held
+    # session is a candidate only when it is idle past the ordinary limit too.
+    held: frozenset[str] = frozenset()
+    if early:
+        held = await asyncio.to_thread(
+            _hibernate.held_on_disk, self, {key: entry for key, (entry, _full) in early.items()}
+        )
+        expired = [
+            (key, orphaned, session)
+            for key, orphaned, session in expired
+            if key not in held or now - _last_activity(session, early[key][1]) > early[key][1]
+        ]
 
     # the caller writes the summary, so it counts resets, not candidates
     for key, is_orphan, scanned in tally.walk(expired, total_checked):
@@ -174,8 +192,11 @@ async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTa
         # the idle hold may name the key by now. The orphan axis ignores both and
         # re-asks the live set below.
         full = _idle_limit(scanned, timeout_secs, automated_timeout_secs)
-        limit = _hibernate.limit_for(self, key, scanned, full)
-        seen = _hibernate.recheck_activity(scanned, limit, scan_stamps.get(key), cotenant_ended)
+        limit = _hibernate.limit_for(self, key, scanned, full, held=key in held)
+        runtime = _hibernate.runtime_of(scanned)
+        seen = _hibernate.recheck_activity(
+            scanned, limit, scan_stamps.get(key), any(left is runtime for left in left_runtimes)
+        )
         if not is_orphan and (
             key in self._idle_exempt_keys() or self._deps.monotonic() - seen <= limit
         ):
@@ -329,7 +350,8 @@ async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTa
                 key,
             )
         else:
-            cotenant_ended = cotenant_ended or _hibernate.on_shared_process(scanned)
+            if _hibernate.on_shared_process(scanned):
+                left_runtimes.append(runtime)
             tally.ended.append(key)
             if hibernating:
                 _hibernate.note_left_early(key)

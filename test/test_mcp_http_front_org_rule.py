@@ -731,3 +731,30 @@ async def test_a_verdict_gatewayd_did_not_take_is_sent_again_until_it_does(
     for _ in range(3):
         await http_rule.resend_owed("/sock", 7)
     assert asked == [http_rule.HAND_BACK] * 3 and record.rule_taken == http_rule.HAND_BACK
+
+
+def test_a_verdict_the_engine_withdraws_is_withdrawn_at_gatewayd(sent: list) -> None:
+    runtime = _runtime()
+    record = _record(STUB, "dashboard:chat-a", {THIRD: []})
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "isEnterprise": False})
+    http_rule.bind(runtime, "s1", STUB)
+    # The organization's rule comes in force and its sandbox is not up yet.
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "policyState": "in-force"})
+    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "none yet"})
+    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "unavailable"})
+    rules = [rule for _path, _stub, rule in sent]
+    assert rules == [http_rule.NOT_IN_FORCE, http_rule.PENDING, http_rule.HAND_BACK]
+    assert record.frame["rule"] == http_rule.HAND_BACK
+
+
+@pytest.mark.asyncio
+async def test_a_grant_whose_verdict_is_withdrawn_waits_for_the_next_one() -> None:
+    grant = _grant(http_rule.NOT_IN_FORCE)
+    http_rule.take_from_frame(grant, {"rule": http_rule.NOT_IN_FORCE})
+    http_rule.take_from_frame(grant, {"rule": http_rule.PENDING})
+    waiting = asyncio.ensure_future(http_rule.held_back(grant, THIRD))
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert not waiting.done()
+    http_rule.take_from_frame(grant, {"rule": http_rule.HAND_BACK})
+    assert "is not started" in str(await finished(waiting, "the held request"))

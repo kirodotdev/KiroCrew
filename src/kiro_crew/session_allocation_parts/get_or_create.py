@@ -362,7 +362,8 @@ async def _held_start_permit(
     sem = self._start_sem
     notify_start_queue(self._deps.logger, on_queued, START_QUEUE_COLD_START)
     started = time.monotonic()
-    async with sem.held(priority), cold_start_sizing.unshared_permit(sem, backend, priority):
+    # The second permit first: a start queued on it holds nothing ``sem.drain`` waits for.
+    async with cold_start_sizing.unshared_permit(sem, backend, priority), sem.held(priority):
         wait_ms = (time.monotonic() - started) * 1000.0
         notify_start_queue(self._deps.logger, on_acquired, wait_ms, START_QUEUE_COLD_START)
         if wait_ms >= START_QUEUE_LOG_MIN_MS:

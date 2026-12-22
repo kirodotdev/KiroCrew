@@ -3737,8 +3737,24 @@ recorded handshake replayed. A server stays from its first such request
 long as before; `session` is the launcher's one mode, and a `--mode shared` an engine
 started before the upgrade still declares runs as `session`. A server that exits on its own ends the
 launcher with its status, so KAS sees the same failure; only a stop the launcher
-chose is hidden. On Windows each run of the server lives in a job object of its own
-(`kas_mcp_lazy._WindowsJob`, kill on close, its struct a pinned copy of
+chose is hidden.
+A launcher that ends in the middle of a stop (the engine's SIGTERM after it closed stdin,
+stdin closing during an idle stop) first ends that server's group, with SIGTERM and after
+`_END_GRACE_SECS` SIGKILL (`LazyServer.end_running`).
+A server that ends on its own has what it left in its group or job ended first, and its
+status is passed on as one the OS takes (a Windows crash's unsigned DWORD as signed).
+The client's requests and notifications are taken in order on a thread of their own, and
+its replies on the stdin reader, so a server that asks something while its handshake is
+replayed gets its answer (`LazyServer._relay_lines`).
+A request either side cancels is owed no answer, so it does not keep the server running.
+A `subscriptions/listen` no server takes is answered with an error and not kept.
+Its own request that the server is never sent, or a list it asked again that stays
+unanswered for one recheck window, does not keep the server running. It keeps at most
+`MAX_LISTS` (32) list answers, 1 MiB each and 2 MiB together, in memory and in its file
+(the bounds of `mcp_gateway.per_chat_record`); an answer past them, a later page of a long
+catalog say, is relayed and not kept (`test_kas_mcp_lazy_owed_and_bounds.py`).
+On Windows each run of the server lives in a job object of its own
+(`kas_mcp_lazy_windows_job._WindowsJob`, kill on close, its struct a pinned copy of
 `platform_compat_native`'s): the server is created suspended, put in the job and then
 resumed, so nothing it starts is outside. A stop ends the job, a grandchild whose own
 parent has gone included, and the kernel ends it when the launcher ends, however that
@@ -3824,7 +3840,9 @@ made current at each KAS session start (`kas_mcp_list_ask.scoped_current`, calle
 `create_session` and `load_session`): a launcher whose server runs listens on
 `cache/mcp-lazy/live/<key16>.<pid>` (POSIX `AF_UNIX`, bound only while its server
 runs), and the start connects to up to 3 of them, newest first, each of which asks its
-server every list again and answers once the answers are in the file. Starts that
+server every list again and answers once the answers are in the file. A socket nobody
+listens on (its launcher was killed) is removed and does not count: the start looks again
+while it finds one. Starts that
 arrive while an ask is in flight share it, the whole wait is bounded at
 `ASK_WAIT_SECS` (2 s), the shared ask's connect and read to each launcher are each
 bounded by the launcher's own wait for its server plus one second

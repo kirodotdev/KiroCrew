@@ -465,6 +465,8 @@ def test_a_stop_at_every_point_of_a_held_retry(point, tmp_path, monkeypatch):
 
     async def main() -> int:
         if point == "no hold at all":
+            # The Stop is told to the item, which this world's board cannot record.
+            monkeypatch.setattr(wr._Recovery, "_give_up", AsyncMock())
             slot.queue_append("a person's next message")
             await _stop(state, slot, replies)
             return 0

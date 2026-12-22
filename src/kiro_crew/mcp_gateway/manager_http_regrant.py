@@ -181,13 +181,12 @@ def _stop_checked(path: Any, pong: dict[str, Any]) -> str:
     """
     from kiro_crew.mcp_gateway import daemon_control  # noqa: PLC0415 -- on only
 
-    info = daemon_control.describe_daemon_detailed(path).info
-    if info is not None and (info.pid, info.start_time) != (
-        pong.get("pid"),
-        str(pong.get("start_time") or ""),
-    ):
-        return "absent"
-    return daemon_control.stop_daemon(path)
+    pid, start = pong.get("pid"), str(pong.get("start_time") or "")
+    return daemon_control.stop_daemon(
+        path,
+        wait_secs=daemon_control.TOTAL_SHUTDOWN_BUDGET_SECS,
+        expect=(pid if type(pid) is int else 0, start),
+    )
 
 
 async def adopt_or_restart(self: GatewayManager) -> str:

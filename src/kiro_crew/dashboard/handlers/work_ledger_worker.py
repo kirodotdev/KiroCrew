@@ -63,6 +63,7 @@ from kiro_crew.dashboard.handlers.work_ledger_refusals import (
     _validation_code,
 )
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics import work as work_metrics
 from kiro_crew.tracing import work as trace_work
 from kiro_crew.validation import (
@@ -277,6 +278,10 @@ async def _work_report(request: web.Request) -> web.Response:
         cleaned = crew_log_emit.safe_work_fields(cleaned)
     except crew_log_emit.WorkFieldError as exc:
         return _refuse_400(work_ledger.CODE_INVALID_VALUE, str(exc))
+    if runtime_fabric_on():  # the recovery counts its tries on the item's summary
+        from kiro_crew.dashboard.worker_recovery import worker_words
+
+        cleaned["summary"] = worker_words(str(cleaned.get("summary") or ""))
     # Checked here as well as in the store, so a bad part is refused by name before
     # the fit probe, and the probe measures the complete object the store keeps.
     try:

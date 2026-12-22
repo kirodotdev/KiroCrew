@@ -561,8 +561,10 @@ writes its own `MemoryMax` (with `MemorySwapMax=0`, which only tightens) only wh
 any host size: an off process writes a higher line only under 15 GiB, but a line raised by hand,
 or by a gateway with a higher configured `max_total_memory_mb`, is put back too on the next
 tick; off and main leave it. A lower line, configured by a neighbour or set by hand, stays, and so does a lower
-`TasksMax` (`ensure_agents_slice_limits(tasks=False)`; the start and the self-heal above
-still write `TasksMax`). It
+`TasksMax` (`sandbox_slice_fabric._write_memory_max`; the start and the self-heal above
+still write `TasksMax`). A pod restores the `MemoryMax` of its own child only and never writes the parent,
+`MemoryHigh` included, and a
+`MemoryMax` write that fails is tried again on each later tick. It
 writes its own `MemoryHigh` only when the slice reads it finite where its own answer lifts
 `MemoryHigh`, or finite and above its own finite line where it does not (memory guards on, or
 a backend whose chats do not share processes, Claude and Codex among them); a finite line

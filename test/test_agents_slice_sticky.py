@@ -464,26 +464,38 @@ def test_g_a_failed_memory_high_restore_warns_once_and_disarms(monkeypatch, tmp_
     assert manager.take() == [[*_SET, "MemoryHigh=infinity"]]
 
 
-def test_g_a_failed_max_restore_warns_once_and_disarms(monkeypatch, tmp_path, caplog):
+def test_g_a_failed_max_restore_warns_once_and_is_tried_again(monkeypatch, tmp_path, caplog):
     manager = _host(monkeypatch, tmp_path, ram_gib=8)
     _as(monkeypatch, fabric=True)
-    own = [*_SET, "MemoryMax=5120M", "MemorySwapMax=0", f"TasksMax={_TASKS}"]
     _start(manager)
     _write(manager, "memory.max", _main_max(8))
     manager.fails = "MemoryMax="
-    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+    with caplog.at_level(logging.INFO, logger="kiro_crew.sandbox"):
         assert _tick(manager) == [_max_call("5120M")]
-        assert _tick(manager) == []
-    failed = [
-        r
-        for r in caplog.records
-        if r.name == "kiro_crew.sandbox" and "could not apply the aggregate" in r.getMessage()
-    ]
-    assert len(failed) == 1
+        assert _tick(manager) == [_max_call("5120M")]
+    failed = [r.levelno for r in caplog.records if "could not put MemoryMax" in r.getMessage()]
+    assert failed == [logging.WARNING, logging.INFO]
     manager.fails = ""
-    monkeypatch.setattr(sandbox_cgroup, "_CGROUP_SCOPE_EPOCH", 8)
-    sandbox_slice._reapply_slice_limits_for_new_session()  # the next epoch's first spawn
-    assert manager.take() == [own]
+    assert _tick(manager) == [_max_call("5120M")]
+    assert _slice_pair(manager)[1] == str(5120 * _MIB)
+    assert _tick(manager) == []
+
+
+def test_a_pods_restore_writes_its_own_child_only(monkeypatch, tmp_path):
+    """The shared parent's TasksMax reads ``infinity`` and its MemoryHigh is the host
+    gateway's: a restore of the pod's memory line must change neither for every pod beside
+    it."""
+    manager = _host(monkeypatch, tmp_path, ram_gib=8)
+    _as(monkeypatch, fabric=True)
+    _start(manager)
+    monkeypatch.setenv("KIROCREW_POD", "1")
+    child = sandbox_slice._slice_limits_unit()
+    (manager.dir / child).mkdir()
+    (manager.dir / child / "memory.max").write_text(_bytes(_main_max(8)), encoding="utf-8")
+    (manager.dir / "memory.max").write_text(_bytes("5120M"), encoding="utf-8")
+    _write(manager, "memory.high", _main_high(8))  # the host gateway's own soft line
+    assert _tick(manager) == [[*_SET[:4], child, "MemoryMax=5120M", "MemorySwapMax=0"]]
+    assert _high(manager) == int(_main_high(8).rstrip("M")) * _MIB
 
 
 # -- the restore writes the whole pair or nothing --

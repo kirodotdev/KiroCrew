@@ -370,3 +370,32 @@ def test_a_plain_continue_from_any_parent_is_unchanged(world):
         {},
         None,
     )
+
+
+def test_a_stop_during_the_write_takes_the_grant_back(world, monkeypatch):
+    """The write's thread outlives the cancel, and the route never learns it landed."""
+    import threading
+
+    from kiro_crew.testing.wait import async_wait_until
+
+    started, go = threading.Event(), threading.Event()
+    real = route._grant
+
+    def slow(*args):
+        started.set()
+        assert go.wait(30)
+        return real(*args)
+
+    monkeypatch.setattr(route, "_grant", slow)
+
+    async def run():
+        call = asyncio.ensure_future(route.grant_for_continue(world.state, ["slack"], "r1", PARENT))
+        await async_wait_until(started.is_set)
+        call.cancel()
+        await asyncio.sleep(0)
+        go.set()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    asyncio.run(run())
+    assert world.writes == 2 and world.records[KEY].mcp_granted == ()

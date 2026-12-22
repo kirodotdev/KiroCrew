@@ -1369,7 +1369,7 @@ ceiling, against 4 live slots. The sweep asks the question off the reuse path,
 under `_bg_runtime_lock`, and retires only a runtime with NO active or
 initializing session. A KAS runtime is also retired once it has held no session
 for `BG_EMPTY_RETIRE_SECS` (120), counted from the first sweep that found it
-empty (`_empty_long_enough`): an empty engine still holds about 224 MB, and one
+empty (`_empty_long_enough`) since `get_bg_session` last chose it: an empty engine still holds about 224 MB, and one
 that served many sessions keeps the heap they grew.
 
 It PARKS rather than kills, through `_detach_bg_runtime_locked(..., park_only=True)`,
@@ -2771,7 +2771,7 @@ against sweep completeness, and are torn down at `close_all`.
   at 0 a session whose engine still works after the turn would be closed mid-work.
   A session that holds live work never hibernates (`session_hibernate.limit_for`,
   `keeps_resident`): one whose harness launched background work (any age; the
-  hold bounds only the ordinary expiry) or whose slot has an armed monitor loop
+  hold bounds only the ordinary expiry) or whose slot has an active monitor loop
   keeps the ordinary timeout and hold, and a probe that cannot answer keeps it
   too. So does one that carries an MCP server other than Kiro Crew's own
   (`session_hibernate.holds_tool_state`, read from the session's own MCP report, in
@@ -2785,8 +2785,10 @@ against sweep completeness, and are torn down at `close_all`.
   profile (`session_runs_remotely`); it keeps the ordinary timeout, as every chat
   does with the fabric off. The choice is read only for a session whose bound
   marker remains (`SessionEnvironmentChoices.may_be_bound`, one stat; every row
-  is written after its marker), so the sweep, synchronous on the loop, reads no
-  choices store for a chat never bound. A session whose marker remains counts as
+  is written after its marker), so the sweep reads no choices store for a chat never
+  bound. The two facts that can read a file, `resumable` and `workspace_hold`, are asked
+  off the event loop after the scan let the registry lock go
+  (`session_hibernate.held_on_disk`), only of the candidates hibernation alone would end. A session whose marker remains counts as
   bound when the store cannot be read; a never-bound session is local either way.
   The scan asks these holds only of a session idle past its hibernation limit
   (`limit_for` with the scan's `now`): one that is not is not idle past the
@@ -2801,11 +2803,12 @@ against sweep completeness, and are torn down at `close_all`.
   processes were stopped and started again (`session_hibernate.return_note`), unless the
   ordinary timeout passed first or the key starts a new conversation. One sweep ends every expired tenant of a shared process:
   ending one makes the engine send frames to its co-tenants, so once the sweep
-  has ended a tenant of a shared chat process, a co-tenant is re-read with the
-  frame stamp its scan saw (`session_hibernate.recheck_activity`); a turn, read
-  live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
-  records it due at the ordinary limit, and `expire_hibernated` fires
-  `on_session_expire` at a later sweep once that limit has passed, unless the
+  has ended a tenant of a shared chat process, a co-tenant on that same runtime
+  is re-read with the frame stamp its scan saw (`session_hibernate.recheck_activity`);
+  a turn, read live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
+  records its last activity, and `expire_hibernated` fires
+  `on_session_expire` at a later sweep once the ordinary limit in force at that sweep
+  has passed, unless the
   session came back first. Incognito and temporary sessions, and every other
   harness, keep the ordinary limit. There is no setting: with the runtime fabric off
   (`edition_locks.runtime_fabric_on`) `session_hibernate` is not loaded, `_expire_idle`
@@ -8209,10 +8212,12 @@ and capped at 16. On a backend whose chats share processes
 (`limits_off.shares_processes`, positive identity) `auto` leaves `_start_sem` a
 barrier only (`limits_off.UNLIMITED` permits, still drained by the identity
 sweep); Kiro CLI, Claude and every process-per-session backend keep main's width,
-and so does a cold start on such a backend on a sharing gateway: it also holds a
+and so does a cold start on such a backend on a sharing gateway, and any start once
+sharing is turned off live (the gate never shrinks): it also holds a
 permit of a second semaphore at main's width (`cold_start_sizing.unshared_permit`,
 keyed on the provider's own backend, sized at its first such start and widened wherever
-`widen_cold_start_queues` widens `_start_sem`).
+`widen_cold_start_queues` widens `_start_sem`). It takes that permit first, so a start
+still queued on it holds nothing the identity sweep's `drain` waits for.
 On the sharing backend every start
 held it from before its spawn until its MCP servers reported, a join to a running
 shared process included, so a burst of joins queued 8 at a time (64 chats: 31 s of
@@ -8242,23 +8247,29 @@ must not wait for a slot. A lifecycle lease
 (`mark_lifecycle_lease`) gives its own claim back (`give_back`), and its one later
 release does nothing: an idle listening life is not active work, and another turn's
 claim on the key keeps its count. A key owes at most one such release however often
-it gives back, since a channel member re-claims and gives back after each clear or
+it gives back, and only that holder's release uses it up (a failed claim of another task
+ends its own count, `end_claim`), since a channel member re-claims and gives back after each clear or
 reset but releases once. A lifecycle holder's active turns (`set_lifecycle_turn_active`) take no claim
 either, so the budget does not count them: a channel agent's turns can run past
 the memory the limit read. A won-race retry the same task makes inside one claim (`_BUDGET_CLAIM`)
 counts nothing. The limit is not a setting: the slots held now plus the slots
 free memory buys (`subagent._available_memory_gb`, cgroup-clamped, less
 `RESERVE_MB`, over `SESSION_COST_MB`, the measured cost of one more active session
-on KAS), fixed when read and re-read every 30 s. Free memory already excludes
+on KAS), fixed when read and re-read every 30 s. The gateway's budget never reads the host
+on its event loop: a reading past its age has the next one taken on a thread, one at a time,
+while the line goes on from the last (`AgentBudget._refresh`), and only a claim that finds
+none, or one older than 60 s (`STALE_SECS`: the first claim, or the first after an idle
+time), waits for it. Free memory already excludes
 what running sessions use, so their slots are added back rather than counted
 twice. At or below main's danger line (`resource_status.resolve_memory_lines`'s critical
-figure, asked through `fabric_engine_capacity.EngineCapacity.below_line`) agent work has
+figure, read with the free memory by `fabric_engine_capacity.EngineCapacity.below_line`) agent work has
 no floor: a claim that is neither a person's nor a conductor's own is not granted past
 the slots held at the reading, until it has waited `LOW_HOLD_SECS` (1,200 s, the lease
 table's own bound), after which it meets the ordinary limit. Above the line, and for a
 person or a conductor always, it never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
 rises past `machine_slots`, what the whole machine buys at the same price
-(physical memory, or the container's cgroup limit when lower, less `RESERVE_MB`),
+(physical memory, or the lowest cgroup limit agents run under when lower, never a cap on
+the gateway alone, less `RESERVE_MB`),
 so a slot held whose session has not yet taken its memory, and so is read again as
 free, cannot admit more turns than the machine holds (256 GB: 2032 slots; 16 GB:
 112). A held slot WEIGHS one session, except a lean one: a claim whose session's
@@ -8433,9 +8444,12 @@ half the limit, at least `MIN_SLOTS` (on an 8 GB host 3 engines of their own at 
 registry mode and 5 every-server claims where chats share, against 6 and 13 before this
 line, model), so heavy claims still run beside other work. A heavy waiter held only by its line
 (it fits the limit) never holds back a waiter of one slot or less behind it that fits, as a
-throttled or capped waiter does not (`AgentBudget._wake`, one walk that asks each waiter's
+throttled or capped waiter does not, and a waiter the walk leaves in line never ends it:
+a child behind it whose parent has a slot to lend still starts (`AgentBudget._wake`, one walk that asks each waiter's
 price once a wake, plus once more for a fairest pick that is not the head, which is judged by its own throttle and limit); claims heavier than a slot keep their order among themselves, and
-waiters full at the limit keep theirs. So it
+waiters full at the limit keep theirs. A claim heavier than the limit itself (a 3 GB
+process on a 4 GB host) runs alone: it is granted once nothing else is held
+(`AgentBudget._fits`), and holds nobody back until then. So it
 waits while lighter claims hold `in_use` above its line less its weight, with no bound:
 lighter claims that keep arriving keep passing it. On the 32 GB host in registry mode
 (`memory.high` 23,667 MiB, about 380 MB an engine) this holds 41 engines at once instead

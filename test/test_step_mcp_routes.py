@@ -144,7 +144,8 @@ async def test_only_a_run_an_agent_starts_or_that_names_servers_takes_the_step_d
 async def test_a_task_runs_names_are_checked_in_its_workspace_override(
     tmp_path, monkeypatch, runtime_fabric_on
 ):
-    """A run given a workspace dir runs its steps there, so that dir's spec is read."""
+    """A run's steps start in its workspace dir, else the configured one, else the
+    runner's own folder for the spec: the names are checked against that dir's spec."""
     from kiro_crew import automated_mcp_scope
 
     dirs: list[object] = []
@@ -169,8 +170,39 @@ async def test_a_task_runs_names_are_checked_in_its_workspace_override(
         spec, source="mcp", mcp_servers=["slack"], workspace_dir=str(repo)
     )
     await runner.start_background(spec, source="mcp", mcp_servers=["slack"])
+    configured = tmp_path / "configured"
+    configured.mkdir()
 
-    assert dirs == [str(repo.resolve()), None]
+    def adopt(*_args):
+        runner._workspace_dir = str(configured)
+
+    async def sized():
+        return (None, 1)
+
+    monkeypatch.setattr(runner, "_live_config_with_cap", sized)
+    monkeypatch.setattr(runner, "_refresh_from_config", adopt)
+    await runner.start_background(spec, source="mcp", mcp_servers=["slack"])
+
+    assert dirs == [str(repo.resolve()), str(tmp_path / "spec"), str(configured)]
+
+
+@pytest.mark.asyncio
+async def test_a_task_runs_reply_reads_the_same_folder(tmp_path, monkeypatch, runtime_fabric_on):
+    """What the reply says is left out is read from the folder the steps start in."""
+    from kiro_crew import automated_mcp_scope as scope
+
+    dirs: list[object] = []
+
+    def step_scope(_execution, _names, _agent, _backend, cwd):
+        dirs.append(cwd)
+        return None, {}
+
+    monkeypatch.setattr(scope, "_step_scope", step_scope)
+    runner = _task_runner(tmp_path)
+    await scope.run_reply_keys(
+        object(), ["slack"], cwd=lambda: scope.run_dir(runner, "", "/specs/plan.md")
+    )
+    assert dirs == [str(tmp_path / "plan")]
 
 
 @pytest.mark.asyncio

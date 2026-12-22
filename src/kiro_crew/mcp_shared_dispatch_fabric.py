@@ -19,7 +19,7 @@ import types
 from typing import Any, Callable
 
 from kiro_crew import mcp_shared_wire  # its ``respond`` read per call: the facade patches it
-from kiro_crew import mcp_shared_calls, mcp_shared_dispatch_wake
+from kiro_crew import mcp_shared_calls
 from kiro_crew.mcp_frame_bytes import WIRE_BYTES
 from kiro_crew.mcp_shared_calls import DeferredTool
 from kiro_crew.mcp_shared_calls_fabric import (
@@ -323,30 +323,22 @@ class LoopFabric:
         if self._ask_watch is not None:
             self._ask_watch.service(deferred, self.step_pool)
 
-    def finish_calls(
-        self,
-        deferred: dict[str, Any],
-        service: Callable[[], None],
-        harvest: Callable[[str, Any], Any],
+    def finish_at_eof(
+        self, deferred: dict[str, Any], harvest: Callable[[str, Any], Any], join_secs: float
     ) -> None:
-        """At stdin's end: the wait main's loop gives its one tool call, for every whole call.
-
-        Each runs on a pool thread that ends with the process, so without it a call
-        just read would never start and one under way would be cut with no line saying so.
-        """
-        deadline = time.monotonic() + mcp_shared_dispatch_wake._EOF_JOIN_SECS
-        service()
-        for key, entry in [(k, e) for k, e in deferred.items() if _orders(e)]:
+        """Wait up to *join_secs* for the calls running whole on the pool and answer them,
+        as the loop waits for the one on its worker thread; name each still running."""
+        whole = {k: e for k, e in deferred.items() if _orders(e) and e.stepping is not None}
+        if whole:
+            concurrent.futures.wait([e.stepping for e in whole.values()], timeout=join_secs)
+        for key, entry in whole.items():
+            harvest(key, entry)
             if entry.stepping is not None:
-                left = max(0.0, deadline - time.monotonic())
-                concurrent.futures.wait([entry.stepping], timeout=left)
-                harvest(key, entry)
-            if deferred.get(key) is entry and _orders(entry):
                 logger.warning(
                     "stdio EOF: tool call abandoned; tool=%s age_s=%.1f join_s=%.1f",
                     entry.tool_name,
-                    time.monotonic() - entry.deferred.due_at(),
-                    mcp_shared_dispatch_wake._EOF_JOIN_SECS,
+                    time.monotonic() - (entry.step_started or entry.step_queued),
+                    join_secs,
                 )
 
     def shutdown(self) -> None:

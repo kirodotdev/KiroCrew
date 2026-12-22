@@ -1249,6 +1249,20 @@ class TestABurstOfStartsStatsEachTreeBoundedTimes:
         assert trees.recorded_tree("dashboard:chat-1") is None
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_rows_of_gone_trees_never_fill_the_index(scratch_root: Path, monkeypatch) -> None:
+    """The row count has not doubled since the last prune, but the file nears its byte
+    cap: a new binding must still reach the disk, or a restart loses it."""
+    scratch_root.mkdir(parents=True)
+    monkeypatch.setattr(trees, "_TREE_INDEX_MAX_BYTES", 4096)
+    monkeypatch.setattr(trees_fabric, "_ROWS_AT_LAST_PRUNE", 1000)
+    for i in range(120):
+        tree = scratch_root / f"dashboard-chat-{i}-{i:08x}"
+        tree.mkdir()
+        assert trees.record_tree(f"dashboard:chat-{i}", tree), f"binding {i} was not persisted"
+        tree.rmdir()
+
+
 class TestOffTheIndexIsMains:
     """With the runtime fabric off: a prune on every write, a parse on every read."""
 

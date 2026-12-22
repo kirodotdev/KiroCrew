@@ -126,7 +126,8 @@ async def test_a_late_answer_never_reaches_the_sessions_own_stream(stopped_by: s
             await call
     assert session.waiters == {}
 
-    _feed(reader, _late(7), _NOTE)
+    # The daemon's own keepalive on the same connection is no MCP message either.
+    _feed(reader, {"type": "keepalive"}, _late(7), _NOTE)
 
     assert await finished(session.events.get(), "the session's next event") == _NOTE
     assert session.events.empty() and not session.closed

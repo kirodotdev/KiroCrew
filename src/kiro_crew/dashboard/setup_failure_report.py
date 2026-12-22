@@ -12,6 +12,7 @@ conductor wakes through the existing report wake.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from typing import Any
 
@@ -35,7 +36,7 @@ async def record_setup_failure(state: Any, session_key: str, error_text: str) ->
     """File the ``blocked`` report on *session_key*'s bound item; the item id or ``""``.
 
     ``""`` when the session is bound to no item, the item is closed, done or holds a
-    reasoned report, or the record did not land. Never raises.
+    reasoned report, the item went to another worker meanwhile, or the record did not land. Never raises.
     """
     # Imported on use: the recorder reaches the work-ledger handlers and the crew log's
     # storage, which a gateway that never fails a worker's start does not load.
@@ -53,7 +54,7 @@ async def record_setup_failure(state: Any, session_key: str, error_text: str) ->
             conductor_key,
             item_id,
             summary_for(error_text),
-            apply=work_ledger.apply_setup_failure_report,
+            apply=functools.partial(work_ledger.apply_setup_failure_report, worker_key=worker_key),
             operation=_OPERATION,
         )
     except Exception:

@@ -2192,7 +2192,26 @@ gateway start). With it off each is main's:
   and one inline evaluation (`mcp_work._accept_eval`), no `left`; on, it reads with
   `events=0` and is a parked call (`mcp_work_eval`) that evaluates for at most
   `CALL_BUDGET_SECS` (120 s) per call and always answers `left` (with `not_evaluated` when
-  it stopped early). Queued calls run in arrival order, as on main; on, a person's first,
+  it stopped early).
+  With `settle` each verdict and close names the bar it was judged against and the `done`
+  report it was judged for (`judged_report_at`, that report's `last_report_at`, taken off
+  the body by `pop_settle_marks`): the store refuses both under the item lock once either
+  was replaced, so an item whose worker withdrew its `done` during the check stays open.
+  Each settle write is posted once per request id (`mcp_work_once.post_once`, a pass's
+  verdict and close under one deadline); one whose reply stays lost is listed under
+  `write_unknown`, never `write_failed`, since the item may be closed.
+  A check is ended `CHECKS_END_SECS` (240 s) after the call began, so the writes that
+  follow end inside the caller's wait. An item cut short by earlier ones stays in
+  `not_evaluated` with nothing written; one that had the whole call is an `error`.
+  The items already judged are taken in a new order each call, after the ones with no
+  verdict, so a repeated call that runs out of time reaches each of them.
+  On, a `pr_checks` bar with no `repo` is `refused` like a relative `file` path: `gh` would
+  take the repository from the shared backend's own folder.
+  On, a code channel's conductor is refused `settle`, whose bars only the gateway reads,
+  with nothing evaluated or recorded.
+  A ledger-fed reply over its budget also cuts the lists that name what was left out,
+  each counted under `<list>_omitted` (`mcp_work_eval.fit_lists`).
+  Queued calls run in arrival order, as on main; on, a person's first,
   then a conductor's, then the rest, oldest first (`mcp_shared_dispatch_queue._take_next_call`).
   Parked steps go to the step pool with no rank and run in arrival order, as on main; on,
   each carries its caller's origin rank (`mcp_shared_dispatch_fabric.step_rank`) on the
@@ -8753,9 +8772,9 @@ frame was read.
 gets its answer, so the loop logs one WARNING, `stdio EOF: tool call abandoned;
 tool=<name> age_s=<run time> join_s=<wait>`, with no arguments, request id or
 result; a call that ends inside the wait is settled as any finished call is
-and logs nothing new. With
-calls offloaded (the fabric), every whole call on the step pool gets the same wait and, past it, its
-own line (`LoopFabric.finish_calls`).
+and logs nothing new. On a server that offloads its calls (`offload_calls`, the runtime
+fabric on) the same wait, answers and line cover the calls running whole on the step pool
+(`LoopFabric.finish_at_eof`).
 
 **The progress heartbeat.** A parked call whose `tools/call` carried a
 `_meta.progressToken` (a string or an integer; `request_progress_token`) gets an

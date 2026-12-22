@@ -341,3 +341,22 @@ def test_a_sweep_that_raises_still_lets_the_start_pass_run(monkeypatch) -> None:
     monkeypatch.setattr(batch, "restart_unstarted", start_pass)
     asyncio.run(wr.resume_after_start(SimpleNamespace(_slots={})))
     assert ran == ["sweep", "start pass"]
+
+
+def test_the_longest_seed_a_batch_takes_is_sent_again_whole(monkeypatch) -> None:
+    """With the restart notice in front it would pass the send's own limit."""
+    from kiro_crew.dashboard.session_control_parts.session_messaging import MAX_SEND_MESSAGE_CHARS
+
+    gateway = _Gateway(monkeypatch)
+    item_id = _kill_at_the_seed(monkeypatch, gateway)
+    board = wl.conductor_dir(CONDUCTOR)
+    session, spec = batch.stored_specs(board)[item_id]
+    seed = "s" * MAX_SEND_MESSAGE_CHARS
+    batch.store_specs(board, "b_00000001", session, {item_id: {**spec, "seed": seed}})
+    for path in (board / batch.BATCH_DIR).glob("b_*.json"):
+        if path.name != "b_00000001.json":
+            path.unlink()
+    _next_boot(monkeypatch, gateway, worker_back=True)
+    boot = _Boot(monkeypatch, gateway)
+    assert _boot(gateway) == 0
+    assert [sent["message"] == seed for sent in boot.sends] == [True]

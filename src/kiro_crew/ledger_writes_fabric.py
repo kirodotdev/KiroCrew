@@ -3,13 +3,17 @@
 :mod:`kiro_crew.work_ledger_writes` keeps main's admission and main's id minting; its
 on-only helpers (``_new_item_id_on``, ``_admit_create_on``) import this module only with
 ``edition_locks.runtime_fabric_on()`` true. Here: whether the open-item caps are lifted,
-and the id a batch dispatch preset. It imports nothing of the store's family, which
+the id a batch dispatch preset, and the report a settle write was judged for. It imports nothing of the store's family, which
 reaches the product through its two named modules only.
 """
 
 from __future__ import annotations
 
 import contextvars
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from kiro_crew import limits_off
 
@@ -17,6 +21,58 @@ from kiro_crew import limits_off
 #: dispatch, around its own create, to the id it minted and stored the spec under.
 #: No request field reaches it, so no caller chooses an id.
 PRESET_ITEM_ID: contextvars.ContextVar[str] = contextvars.ContextVar("preset_item_id", default="")
+
+
+#: What a worker's report writes on its item: together, which report it is.
+_REPORT_FIELDS = (
+    "status",
+    "reason",
+    "wake_at",
+    "summary",
+    "artifacts",
+    "pr",
+    "discussion",
+    "deliverables",
+    "last_report_at",
+    "received_at",
+)
+
+
+def report_identity(row: Mapping[str, Any]) -> str:
+    """One id for the report *row* (an item's stored dict, or its read row) holds.
+
+    Its whole content, since stamps have whole-second resolution: a correction filed in
+    the same second is another report.
+    """
+    held = {name: row.get(name) or None for name in _REPORT_FIELDS}
+    return hashlib.sha256(json.dumps(held, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def newest_events(events: Sequence[Any], cap: int) -> list[Any]:
+    """The newest *cap* of *events*, and a person's steer no decision has answered yet
+    in place of the oldest of them, however many reports came after it."""
+    kept = list(events[-cap:])
+    asks = [event for event in events if event.kind in ("steer", "decision")]
+    if asks and asks[-1].kind == "steer" and asks[-1] not in kept:
+        kept[0] = asks[-1]
+    return kept
+
+
+class JudgedBar(dict[str, Any]):
+    """The ``acceptance`` of a settle's verdict or close, with the report it was judged for.
+
+    The bar the evaluator measured, plus the :func:`report_identity` of the ``done`` it
+    answered. The record route builds it (``pop_settle_marks``) and the store reads it
+    under the item lock (:meth:`report_replaced`); to everything between it is the bar.
+    """
+
+    def __init__(self, bar: dict[str, Any], report: str) -> None:
+        super().__init__(bar)
+        self.report = report
+
+    def report_replaced(self, item: Any) -> bool:
+        """Whether *item*'s worker reported again after that ``done``."""
+        return item.status != "done" or report_identity(item.to_dict()) != self.report
 
 
 def ledger_items_lifted() -> bool:

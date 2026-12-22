@@ -642,7 +642,8 @@ class AutoNudgeService:
         # good. Not persisted: a restart re-arms on a fresh full interval anyway,
         # so the worst a lost entry costs is one extra deferral.
         self._start_failure_deferred: dict[str, int] = {}
-        #: Loop id -> the failure count past its bound whose back-off it paid (``_ledger_backoff``).
+        #: Loop id -> the failure count past its bound whose back-off it paid, ``~count`` where a
+        #: person's press paid it (``fabric_autonudge_firing.ledger_backoff``).
         self._ledger_backoff_paid: dict[str, int] = {}
         # Closed synchronously at shutdown entry, before any drain awaits. New
         # callers are refused after closure; a lease captured before closure

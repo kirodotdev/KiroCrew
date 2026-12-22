@@ -8,6 +8,11 @@ not change keeps it. Only the seams in ``history_projection_reads``,
 ``history_projection`` and ``history_append`` call here, each after reading the
 switch.
 
+The gateway's one log (``DashboardState.conversation_log``) writes every tab id, and an
+existing file's first one is minted at that write, so a file the index covers holds no
+tab id it lacks. Only a file put in the directory by something else can, and
+:func:`_only_new_file` sends that to a rebuild.
+
 The set of transcript names the built index covers rides on the log as
 ``_tab_index_names`` (``None`` until a fabric rebuild records it), under the log's
 lock.
@@ -73,6 +78,21 @@ def rebuild_tab_id_index(proj: "TranscriptReadProjection") -> None:
     log._tab_id_index = index
 
 
+def _only_new_file(log: "ConversationLog", key: str) -> bool:
+    """Whether no transcript besides *key*'s own is missing from the names the built index
+    covers: one listing. A file another writer created may carry any tab id, so with one
+    unseen the index cannot be amended in place. Holds the lock."""
+    names = getattr(log, _NAMES, None)
+    if names is None:
+        return False
+    facade = _facade()
+    try:
+        current = set(fnmatch.filter(os.listdir(log._dir), facade._TAB_ID_INDEX_GLOB))
+    except OSError:
+        return False
+    return not current - names - {facade.transcript_stem(key) + ".jsonl"}
+
+
 def note_created_tab_key(proj: "TranscriptReadProjection", key: str, tab_id: str) -> bool:
     """Add a transcript just created with *tab_id* to a built index in place.
 
@@ -86,7 +106,8 @@ def note_created_tab_key(proj: "TranscriptReadProjection", key: str, tab_id: str
 
     The same holds for an existing file whose FIRST tab id was just written: the
     rebuild that built the index found no tab id on it, so it sits in no chain. False
-    when that cannot be shown -- the key is already in another chain -- and the
+    when that cannot be shown -- the key is already in another chain, or a transcript
+    another writer created is not in the index (:func:`_only_new_file`) -- and the
     caller drops the index instead; True when the index is right.
     """
     facade = _facade()
@@ -100,10 +121,10 @@ def note_created_tab_key(proj: "TranscriptReadProjection", key: str, tab_id: str
             return True
         if any(chained in keys for other, keys in index.items() if other != tab_id):
             return False
+        if not _only_new_file(log, key):
+            return False
         keys = index.setdefault(tab_id, [])
-        names = getattr(log, _NAMES, None)
-        if names is not None:
-            names.add(facade.transcript_stem(key) + ".jsonl")
+        getattr(log, _NAMES).add(facade.transcript_stem(key) + ".jsonl")
         if chained not in keys:
             keys.append(chained)
             keys.sort(key=_index_key_filename)
@@ -130,22 +151,14 @@ def joins_as_only_new_file(
     Anything else is a rebuild. Holds the lock.
     """
     log = proj._log
-    names = getattr(log, _NAMES, None)
-    if names is None or tab_id in index:
+    if tab_id in index or not _only_new_file(log, key):
         return False
     facade = _facade()
-    own = facade.transcript_stem(key) + ".jsonl"
     chained = facade._index_key_for_stem(facade.transcript_stem(key))
-    try:
-        current = set(fnmatch.filter(os.listdir(log._dir), facade._TAB_ID_INDEX_GLOB))
-    except OSError:
-        return False
-    if current - names - {own}:
-        return False
     if any(chained in keys for keys in index.values()):
         return False
     index[tab_id] = [chained]
-    names.add(own)
+    getattr(log, _NAMES).add(facade.transcript_stem(key) + ".jsonl")
     return True
 
 
@@ -168,11 +181,20 @@ def index_new_tab_id(log: "ConversationLog", key: str, before: Any, after: Any) 
 
 
 def update_metadata(proj: "SessionMetadataProjection", key: str, fields: dict) -> None:
-    """``SessionMetadataProjection.update_metadata`` for a write naming a tab id."""
+    """``SessionMetadataProjection.update_metadata`` for a write naming a tab id.
+
+    A legacy transcript with no metadata line is left as it is, so the tab id never
+    reached its file and the index does not take it."""
     before = proj._log.get_metadata(key).get("tab_id")
-    rewrite_metadata_line(
-        proj._log,
-        key,
-        lambda _path, head, _rows: proj._metadata_replacement(key, head, fields),
-    )
-    index_new_tab_id(proj._log, key, before, fields["tab_id"])
+    written = False
+
+    def replacement(_path: Any, head: str | None, _rows: Any) -> bytes | None:
+        # Asked again under the lock when the file moved: the last answer is the write.
+        nonlocal written
+        content = proj._metadata_replacement(key, head, fields)
+        written = content is not None
+        return content
+
+    rewrite_metadata_line(proj._log, key, replacement)
+    if written:
+        index_new_tab_id(proj._log, key, before, fields["tab_id"])

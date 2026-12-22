@@ -486,23 +486,35 @@ def _spy_steps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     return steps
 
 
+@pytest.mark.parametrize("stored", [None, False, True], ids=["unset", "off", "on"])
 def test_cli_and_slim_start_run_the_same_steps_for_an_mcp_server(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stored: bool | None
 ) -> None:
     """The gateway launches every own MCP server through the slim path, so a
     start-up step added to ``cli.main`` must be added to ``slim_server`` too.
     Both paths run here with each step spied: the ordered steps and the
-    environment each leaves behind must match."""
+    environment each leaves behind must match. *stored* is the saved Runtime Fabric
+    switch, which a server no gateway started reads for itself."""
     from kiro_crew import cli
 
     home = tmp_path / "home"
     home.mkdir()
+    if stored is not None:
+        previews = {"feature_previews": {"runtime_fabric": stored}}
+        (home / "config.json").write_text(json.dumps({"dashboard": previews}), encoding="utf-8")
 
     def run(path) -> tuple[list[str], dict[str, str | None]]:
         with monkeypatch.context() as m:
             m.setenv("KIROCREW_HOME", str(home))
             m.delenv("KIROCREW_PROJECT_DIR", raising=False)
             m.delenv("KIROCREW_PORT", raising=False)
+            for var in (
+                "KIROCREW_RUNTIME_FABRIC",
+                "KIROCREW_BOUND_PORT",
+                "KIROCREW_SESSION_KEY",
+                "KIROCREW_STUB_SESSION_TOKEN",
+            ):
+                m.delenv(var, raising=False)
             m.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
             m.setenv("KIROCREW_SANDBOX_LEVEL", "strict")
             for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
@@ -524,6 +536,41 @@ def test_cli_and_slim_start_run_the_same_steps_for_an_mcp_server(
     assert cli_steps.index("config_keys") < cli_steps.index("logging")
     assert slim_steps == cli_steps
     assert slim_env == cli_env
+    assert slim_env.get("KIROCREW_RUNTIME_FABRIC") == ("1" if stored else None)
+
+
+@pytest.mark.parametrize(
+    "mark", ["KIROCREW_BOUND_PORT", "KIROCREW_SESSION_KEY", "KIROCREW_STUB_SESSION_TOKEN"]
+)
+def test_a_slim_server_a_gateway_launched_reads_that_gateways_off(
+    startup: dict, monkeypatch: pytest.MonkeyPatch, mark: str
+) -> None:
+    """The preview was saved on, and the gateway still runs with it off: its launcher
+    cleared the environment, so only the gateway's own marks reach the server."""
+    previews = {"feature_previews": {"runtime_fabric": True}}
+    Path(os.environ["KIROCREW_HOME"], "config.json").write_text(
+        json.dumps({"dashboard": previews}), encoding="utf-8"
+    )
+    for name in ("KIROCREW_BOUND_PORT", "KIROCREW_SESSION_KEY", "KIROCREW_STUB_SESSION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "")  # restored after the test
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC")
+    monkeypatch.setenv(mark, "x")
+    assert mcp_entry.slim_server(["mcp-guide"]) is not None
+    assert os.environ["KIROCREW_RUNTIME_FABRIC"] == "0"
+
+
+def test_a_slim_server_keeps_the_switch_its_gateway_handed_it(
+    startup: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gateway's frozen value wins over a stored one saved since."""
+    previews = {"feature_previews": {"runtime_fabric": True}}
+    Path(os.environ["KIROCREW_HOME"], "config.json").write_text(
+        json.dumps({"dashboard": previews}), encoding="utf-8"
+    )
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    assert mcp_entry.slim_server(["mcp-guide"]) is not None
+    assert os.environ["KIROCREW_RUNTIME_FABRIC"] == "0"
 
 
 def test_slim_start_primes_config_keys_without_admission_side_effects(

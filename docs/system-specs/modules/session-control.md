@@ -854,7 +854,11 @@ read): a create past it, and a dry run that finds it full, is refused
 counts like any other (`fabric_session_create.spend_create_rate` is not called then). With the
 fabric on, a create past the window waits for room instead (it looks again at least
 every second, so it takes a place given back within that) and an own-ledger dispatch
-is not counted, once per item. The place is taken before the create's own checks, so a
+is not counted, once per item. The `session_create` route waits at most
+`create_rate_limit_fabric.TOOL_CALL_WAIT_SECS` (60 s): room that would come later than
+that is refused `create_rate_limited` at once, so no session opens after the tool call
+that asked for it has ended. It does not queue behind a create of the same caller that may
+wait longer. A batch start and a workflow have no such call and wait on. The place is taken before the create's own checks, so a
 create refused before the rate guard (where main spends it) gives it back through the
 route's and a batch start's refusal path (`release_ledger_exempt`), under the caller
 key it was taken under, so a caller whose tab closed meanwhile gets it back; a workflow's
@@ -3290,6 +3294,8 @@ predicate ships with that reader, not here. Because that read carries no `status
 code-channel callers only): the stored bars are evaluated there by the tool's own evaluator
 and the answer carries each item's `id`, `verdict` and skip `why` alone, never the bar or the
 check's output.
+With the runtime fabric on, `settle` is refused there: the caller records each answer with
+`work_ledger_record`.
 
 **Its workers' state, and a link to each.** `session_status` (admitted, creator-fenced) lists
 only the workers this conductor created, each with its state -- `working` / `queued` / `idle` /

@@ -108,6 +108,7 @@ def test_a_stop_whose_close_fails_names_the_session_left_open(monkeypatch) -> No
 #: Each step a start can fail at, as a change to the gateway or the board.
 _FAILURES = {
     "note_start": lambda mp, g, b: mp.setattr(fabric, "batch_note_start", lambda k, i: False),
+    "item_unreadable": lambda mp, g, b: _unreadable_once(mp),
     "create_raises": lambda mp, g, b: mp.setattr(sc, "create_session", _raise(OSError("eio"))),
     "create_no_target": lambda mp, g, b: mp.setattr(sc, "create_session", _no_target),
     "bind_refused": lambda mp, g, b: b.plans.update(bind=[{"ok": False, "code": "x"}] * 9),
@@ -117,6 +118,21 @@ _FAILURES = {
         mp.setattr(sc, "close_target", _raise(RuntimeError("no"))),
     ),
 }
+
+
+def _unreadable_once(mp) -> None:
+    """The start's own read of its item meets an I/O fault; every later read is fine."""
+    real, left = wl.read_work_item, [1]
+
+    def read(*args: Any, strict: bool = False, **kw: Any) -> Any:
+        if left[0]:
+            left[0] = 0
+            if strict:
+                raise OSError("eio")
+            return None
+        return real(*args, strict=strict, **kw)
+
+    mp.setattr(wl, "read_work_item", read)
 
 
 async def _no_target(*_a: Any, **_k: Any) -> dict:
@@ -444,7 +460,7 @@ def test_a_bind_whose_outcome_cannot_be_read_leaves_its_session_open(monkeypatch
     real_read = wl.read_work_item
 
     def read(*a: Any, strict: bool = False, **k: Any):
-        if strict:
+        if strict and gateway.created:  # from the bind on
             raise OSError("the board cannot be read")
         return real_read(*a, **k)
 

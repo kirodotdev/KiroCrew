@@ -406,7 +406,12 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             if founding is None and self._engines(key, person) >= engine_ceiling() and not person:
                 # At the host's engine ceiling a worker's start waits for a place on
                 # an engine (a start in flight finishing, a lease going): it is never
-                # refused and never piles onto an engine still connecting.
+                # refused and never piles onto an engine still connecting. A step or
+                # sub-agent, which spreads by count, first takes the open engine with the
+                # fewest: no engine can be founded for it here.
+                entry = self._pick(key, cap=cap, session_key=session_key, spread=False)
+                if entry is not None:
+                    return self._mint(entry, session_key, cap=cap, joined=True, held=held)
                 await self._park(PLACE_RECHECK_SECS, clock, parked)
                 continue
             if founding is None and self._engines(key, person) >= engine_ceiling():
@@ -628,9 +633,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         """Park while this key's processes of *person*'s class are all starting and the
         budget is spent: a start counts only the engines :meth:`_pick` could give it.
 
-        True after a wait (look again); False to found a process now. The wait is
-        bounded by :data:`START_BURST_WINDOW_SECS`, after which a start in flight
-        stops counting anyway.
+        True when a place event woke it (look again); False to found a process now,
+        also after :data:`PLACE_RECHECK_SECS` with no event.
         """
         now = _now()
         open_entries = [

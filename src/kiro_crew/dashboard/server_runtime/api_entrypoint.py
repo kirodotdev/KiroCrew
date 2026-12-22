@@ -446,7 +446,14 @@ async def start_api_server(
     # widened bind.
     _api_sock = await _reserve_dashboard_port(bind_addr, port)
     try:
-        site = web.SockSite(runner, _api_sock)
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if runtime_fabric_on():  # start() listens again, at the site's own depth
+            from kiro_crew.dashboard import agent_ipc  # noqa: PLC0415
+
+            site = web.SockSite(runner, _api_sock, **agent_ipc.fabric_backlog())
+        else:
+            site = web.SockSite(runner, _api_sock)
         await site.start()
     except BaseException:
         _api_sock.close()

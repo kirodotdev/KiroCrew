@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures ride along
+    _SLOTS,
     CONDUCTOR_A,
     _clean_slots,
     _dispatched,
@@ -701,6 +702,7 @@ def test_already_pending_items_go_after_the_unjudged_ones(tmp_path):
         render=lambda doc: json.dumps(doc),
         reported_since_fail=lambda item_id: False,
         clock=lambda: now[0],
+        shuffle=lambda judged: None,
     )
     answer = json.loads(drive_deferred(call))
     assert answer["not_evaluated"] == ["it_00000000", "it_00000001", "it_00000002"]
@@ -865,7 +867,9 @@ async def test_a_conductor_at_its_own_seat_cap_does_not_hold_the_start_lane(monk
     )
     reached: list[str] = []
     monkeypatch.setattr(
-        batch_fabric, "batch_item_unstarted", lambda key, item_id: reached.append(key) and False
+        batch_fabric,
+        "batch_item_unstarted",
+        lambda key, item_id, **_k: reached.append(key) and False,
     )
 
     def _start(key: str) -> "asyncio.Task[None]":
@@ -935,7 +939,7 @@ async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeyp
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
     monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
-    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id, **_k: True)
     monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
 
     def _start(item_id: str) -> "asyncio.Future[None]":
@@ -1011,7 +1015,7 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
     monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
-    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id, **_k: True)
     monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
     await finished(
         batch.start_items(
@@ -1383,3 +1387,104 @@ async def test_a_batch_whose_session_title_is_not_text_is_refused_whole(monkeypa
     assert (reply["code"], reply["error"]) == ("invalid_value", "session_title must be a string")
     assert wl.list_work_items(CONDUCTOR_A) == []
     assert not list((wl.conductor_dir(CONDUCTOR_A) / batch.BATCH_DIR).glob("*.json"))
+
+
+@pytest.mark.asyncio
+async def test_the_summary_keeps_a_steer_behind_many_newer_reports():
+    (item_id,) = _board(1)
+    wl.apply_person_steer(CONDUCTOR_A, item_id, "use the other branch")
+    for index in range(routes._MAX_EVENT_TAIL):
+        for status in ("question", "progress"):
+            wl.apply_worker_report(CONDUCTOR_A, item_id, status=status, summary=f"r{index}")
+    (row,) = (await _read("?summary=true"))["needs_you"]
+    assert row["item_id"] == item_id and "steer" in row["needs"]
+    wl.apply_conductor_action(CONDUCTOR_A, "decide", item_id=item_id, decision="ok")
+    page = await _read("?summary=true")
+    assert all("steer" not in r["needs"] for r in page["needs_you"])
+
+
+@pytest.mark.asyncio
+async def test_a_listed_row_carries_its_failure_count_and_a_reply_is_listed(monkeypatch):
+    monkeypatch.setattr("kiro_crew.work_preview.remote_dispatch", lambda: True)
+    (item_id,) = _board(1)
+    wl.apply_worker_report(CONDUCTOR_A, item_id, status="reply", summary="it is main")
+    wl.apply_conductor_action(CONDUCTOR_A, "verdict", item_id=item_id, verdict="fail", fails=2)
+    (row,) = (await _read("?summary=true"))["needs_you"]
+    assert (row["fails"], row["needs"][0], row["summary"]) == (2, "reply", "it is main")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+async def test_a_report_that_copies_the_recoverys_trace_is_stored_as_the_workers(monkeypatch, on):
+    """The recovery counts its tries on the item's summary; off, the text is main's."""
+    from kiro_crew.dashboard.worker_recovery import tries_spent
+
+    (item_id,) = _board(1)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if on else "0")
+    said = "Auto-resume 6/6: the agent process died"
+    body = {"status": "progress", "summary": said}
+    resp = await routes.api_work_report(
+        _req("POST", "/api/work-ledger/report", body=body, sk="chat-w0")
+    )
+    assert resp.status == 200, resp.text
+    stored = wl.read_work_item(CONDUCTOR_A, item_id).summary
+    assert (stored, tries_spent(stored)) == ((f"Worker: {said}", 0) if on else (said, 6))
+
+
+@pytest.mark.asyncio
+async def test_a_steer_outlives_the_event_logs_cap():
+    from kiro_crew.work_ledger_records import MAX_EVENTS_PER_ITEM
+
+    (item_id,) = _board(1)
+    wl.apply_person_steer(CONDUCTOR_A, item_id, "use the other branch")
+    for index in range(MAX_EVENTS_PER_ITEM // 2 + 5):
+        for status in ("blocked", "progress"):
+            wl.apply_worker_report(CONDUCTOR_A, item_id, status=status, summary=f"r{index}")
+    events = wl.read_events(CONDUCTOR_A, item_id)
+    assert len(events) == MAX_EVENTS_PER_ITEM and events[0].kind == "steer"
+    (row,) = (await _read("?summary=true"))["needs_you"]
+    assert row["item_id"] == item_id and row["needs"] == ["steer"]
+    wl.apply_conductor_action(CONDUCTOR_A, "decide", item_id=item_id, decision="ok")
+    wl.apply_worker_report(CONDUCTOR_A, item_id, status="blocked", summary="next")
+    assert all(e.kind != "steer" for e in wl.read_events(CONDUCTOR_A, item_id))
+
+
+@pytest.mark.asyncio
+async def test_a_worker_whose_seed_waits_on_its_paused_slot_is_not_silent(monkeypatch):
+    wl.ensure_conductor(CONDUCTOR_A, goal="fleet")
+    item_id = wl.apply_conductor_action(
+        CONDUCTOR_A, "create", title="t", acceptance={"kind": "human_approval"}
+    )["item"].item_id
+    _dispatched("chat-w0", CONDUCTOR_A)
+    wl.apply_conductor_action(CONDUCTOR_A, "bind", item_id=item_id, worker_session_key="chat-w0")
+    assert (await _read("?summary=true"))["reconcile"]["silent_ids"] == [item_id]
+    _SLOTS["chat-w0"]._queue = [{"content": "the seed"}]
+    page = await _read("?summary=true")
+    assert page["reconcile"]["open_working"] == 1 and page["needs_you"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["verdict", "close"])
+async def test_a_settle_never_lands_on_a_report_corrected_in_the_same_second(monkeypatch, action):
+    """Stamps have whole seconds: the correction differs only in what it says."""
+    from kiro_crew.ledger_writes_fabric import report_identity
+    from kiro_crew.mcp_work_eval import JUDGED_REPORT_FIELD
+
+    (item_id,) = _board(1)
+    monkeypatch.setattr(wl, "_now_iso", lambda: "2027-01-01T00:00:00Z")
+    done = {"status": "done", "summary": "did it"}
+    wl.apply_worker_report(CONDUCTOR_A, item_id, **done, artifacts={"commit": "a"})
+    (row,) = (await _read("?events=0"))["items"]
+    body = {
+        "item_id": item_id,
+        "acceptance": row["acceptance"],
+        JUDGED_REPORT_FIELD: report_identity(row),
+    }
+    ruled = {"action": "verdict", "verdict": "pass"}
+    if action == "close":
+        assert (await _record(CONDUCTOR_A, {**body, **ruled}))[0] == 200
+    wl.apply_worker_report(CONDUCTOR_A, item_id, **done, artifacts={"commit": "b"})
+    write = ruled if action == "verdict" else {"action": "close", "state": "accepted"}
+    status, answer = await _record(CONDUCTOR_A, {**body, **write})
+    assert status == 400 and "reported again" in answer["error"], answer
+    assert wl.read_work_item(CONDUCTOR_A, item_id).state == "open"

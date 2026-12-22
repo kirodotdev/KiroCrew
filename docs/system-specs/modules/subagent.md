@@ -442,8 +442,9 @@ default, at the gate, the pump's pick and the release alike (`fairness_fabric._j
 on a KAS gateway, a sub-agent sharing a Kiro CLI parent's process keeps the spawn floor
 (`fairness_fabric.floor_lifted_for`) and the pressure hold (`fairness_fabric.pressure_for`), and
 the pick passes over it while held without re-entering the gate. No start's floor is lifted
-while the host is at or below main's danger line (`fabric_engine_capacity.EngineCapacity.below_line`,
-Linux and Windows): a KAS start waits on the spawn floor there, as on main. A shared row refilled from the
+while the host is at or below main's danger line (`AgentBudget.below_danger_line`,
+which reads the host on the spot when the last reading is missing or over 60 s old; Linux and
+Windows): a KAS start waits on the spawn floor there, as on main. A shared row refilled from the
 store carries no kept backend: its first pick reads its own, and the gate's re-entry keeps its
 parent's. With the runtime fabric on, the manager also watches
 `agent.acp_backend`, `agent.chat_runtime_sharing_harnesses` and `dashboard.feature_previews`
@@ -6914,7 +6915,10 @@ The mechanism is one extra window plus one env value, applied at three seams:
   A process launched for one session gets the value in its environment
   (`launch_fabric.session_scratch`), a child of another harness included. The digest
   is of the chat's key, so a resume that is handed its recorded directory finds the
-  folder again (the ownership check below still hands back no directory two chats'
+  folder again. A chat recorded on a directory it has no folder in (it worked there with
+  the fabric off) keeps the directory itself, so its files stay where it left them:
+  `open_folder(recorded=True)`, asked by its own process's launch, puts a plain file at the
+  folder's name, and every later start reads that (the ownership check below still hands back no directory two chats'
   trees recorded). A folder that cannot be made (a link at its name, a window that
   is gone) leaves the session on the window. Limits: only the Kiro engine takes a
   value per session, so chats sharing a process of another harness still share one

@@ -465,3 +465,62 @@ def test_a_persons_stop_over_a_marked_turn_is_still_told_once(monkeypatch, auto_
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert item.summary.startswith(wr.RECOVERY_PERSON_STOPPED) and item.status == "blocked"
     assert resumed == [] and len(filed) == 1 and len(rung) == 1
+
+
+def _reports_fail(monkeypatch, times: int) -> None:
+    import kiro_crew.dashboard.memory_guard_report as mgr
+
+    real, left = mgr.record_gateway_report, [times]
+
+    async def record(*args: Any, **kwargs: Any) -> str:
+        if left[0]:
+            left[0] -= 1
+            return ""
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "record_gateway_report", record)
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("interrupted", [True, False], ids=["cut", "reads settled"])
+def test_on_a_refused_turns_report_that_did_not_land_is_filed_again(
+    monkeypatch, interrupted
+) -> None:
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    item_id = _bound_item()
+    rec, resumed, _filed = _counting_harness(monkeypatch, interrupted=interrupted)
+    _reports_fail(monkeypatch, 2)
+    rung: list[str] = []
+    _patch_ring(monkeypatch, rung)
+    monkeypatch.setattr(wr, "save_now", _saved)
+    monkeypatch.setattr(ch, "_is_interrupted", lambda _slot: interrupted)
+    slot = rec.state._slots["w"] = _OpenSlot(rec.state._slots["w"].key)
+    slot.messages.append({"role": "error", "content": "c", "meta": {"kind": "model_unavailable"}})
+    turn = SimpleNamespace(state=rec.state, slot=slot, session_key=WORKER)
+    rec._ensure_running = lambda: None  # type: ignore[method-assign]
+
+    async def main() -> None:
+        reason = wr.REFUSED + "model_unavailable"
+        await rec._stopped(turn, "chat_stopped_error", wr.open_item(WORKER), reason, "")
+
+    with pytest.raises(RuntimeError):  # what ``_never_escapes`` turns into a later try
+        asyncio.run(main())
+    for _ in range(2):
+        asyncio.run(rec._resume("w", wr.REFUSED + "model_unavailable", ""))
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item.status == "blocked" and "model unavailable" in item.summary
+    assert rung == ["chat_stopped_error"] and resumed == []
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_on_a_sign_in_probe_after_the_last_try_is_still_sent(monkeypatch) -> None:
+    """The sign-in wait's own trace did not land, so the item still reads the last try."""
+    item_id = _bound_item()
+    rec, resumed, filed = _counting_harness(monkeypatch)
+    cap = wr.max_tries()
+    wl.apply_recovery_report(
+        CONDUCTOR, item_id, summary=f"{wr.TRACE_PREFIX} {cap}/{cap}: x", wake_at=wr._iso_in(60)
+    )
+    asyncio.run(rec._resume("w", "signed_out", ""))
+    assert len(resumed) == 1 and filed == []
