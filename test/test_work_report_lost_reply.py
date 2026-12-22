@@ -389,7 +389,7 @@ async def test_a_caller_without_the_internal_secret_keeps_no_reply(route, path):
 async def test_a_record_replay_is_withheld_from_a_code_channel_conductor(monkeypatch):
     """The kept reply may predate the code-channel route, so it is not replayed there."""
 
-    async def _admitted(request: web.Request, operation: str) -> tuple[str, None]:
+    async def _admitted(request: web.Request, operation: str, **_kw: object) -> tuple[str, None]:
         return CONDUCTOR, None
 
     monkeypatch.setattr(routes, "_caller_key", _admitted)
