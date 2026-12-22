@@ -941,8 +941,14 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
                 return None
             nxt = _every_due_ts(last, sched.every_secs, now)
             return _next_unskipped_ts(job, nxt if nxt > now else now)
-        if sched.kind == "at" and sched.at_ts is not None:
-            return _next_unskipped_ts(job, sched.at_ts) if sched.at_ts > now else None
+        if sched.kind == "at" and sched.at_ts:
+            if sched.at_ts > now:
+                return _next_unskipped_ts(job, sched.at_ts)
+            # Enabled past its time, a one-shot is still queued (a fire that never
+            # started keeps it): its next run is the timer's next attempt, at once
+            # when that attempt lies ahead of a clock that stepped back.
+            ahead = job.last_run_ts is not None and _ahead_of_clock(job.last_run_ts, now)
+            return _next_unskipped_ts(job, now if ahead else max(_at_next_attempt_ts(job), now))
         if sched.kind == "cron" and sched.cron_expr is not None:
             tz = _job_tz(job)
             base = seams.datetime.fromtimestamp(now, tz=tz).replace(tzinfo=None)

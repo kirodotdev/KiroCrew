@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_background_jobs as jobs
 from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
@@ -30,6 +31,8 @@ pytestmark = pytest.mark.usefixtures("healthy_host_memory")
 SID = "sid-run-1"
 JOB = "job-1"
 _CAPS = {"_meta": {"kiro": {"extensionMethods": list(bt.JOB_CLIENT_METHODS)}}}
+#: How long a test grant lasts; it ends long before.
+_GRANT_SECS = 3600
 
 
 @pytest.fixture
@@ -759,6 +762,35 @@ async def test_a_late_moved_job_after_a_grant_ended_is_stopped_once(run, monkeyp
             await asyncio.sleep(0)
     finally:
         settle.release("cron:nightly")
+    assert run.cancels == [{"jobId": JOB}]
+    assert bt.STORE.get(SID, JOB).stop_reason == bt.STOP_TRUST_EXPIRED
+
+
+@pytest.mark.asyncio
+async def test_a_grant_that_lapsed_unread_stops_the_job_whose_first_update_reads_it(run):
+    # Nothing read the grant after its deadline, so the job's own first update is the
+    # read that ends it: that end counts for this job.
+    from kiro_crew.dashboard import background_tasks as dash_bt
+    from kiro_crew.safety_override import safety_override
+
+    state = SimpleNamespace(
+        _slots={},
+        _background_tasks=set(),
+        sessions=SimpleNamespace(get_provider=lambda _key: None),
+        broadcast_ws=lambda *_args: None,
+    )
+    grant = safety_override()
+    assert grant.activate("dashboard", _GRANT_SECS).active
+    dash_bt.install(state)
+    settle.admit("cron:nightly")
+    try:
+        settle.track("cron:nightly", run)
+        grant._expires_at = platform_compat.deadline_now() - 1  # past its deadline, not read yet
+        _start_job()
+        await async_wait_until(lambda: run.cancels)
+    finally:
+        settle.release("cron:nightly")
+        dash_bt.uninstall()
     assert run.cancels == [{"jobId": JOB}]
     assert bt.STORE.get(SID, JOB).stop_reason == bt.STOP_TRUST_EXPIRED
 

@@ -486,6 +486,41 @@ async def test_a_retry_with_the_same_idempotency_key_sends_one_note(store, clock
 
 
 @pytest.mark.asyncio
+async def test_a_keyed_retry_after_its_conversation_is_deleted_replays_the_note(
+    store, clock, world
+) -> None:
+    tokens = _grant(store, clock, [ENTITLEMENT])
+    world.conversations.owned = {"conv_mine": tokens["grant_id"]}
+    body = {"title": "x", "conversation": "conv_mine"}
+    keyed = {"Idempotency-Key": "k-gone"}
+    first = await _send(_as_app(_request(world, body, headers=keyed), store, tokens))
+    world.conversations.owned = {}
+    again = await _send(_as_app(_request(world, body, headers=keyed), store, tokens))
+    assert first[0] == again[0] == 201
+    assert first[1]["id"] == again[1]["id"]
+    assert len(world.notes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_keyed_send_to_an_unknown_conversation_is_400_and_keeps_no_result(
+    store, clock, world
+) -> None:
+    tokens = _grant(store, clock, [ENTITLEMENT])
+    body = {"title": "x", "conversation": "conv_mine"}
+    keyed = {"Idempotency-Key": "k-unknown"}
+    status, answer, _headers = await _send(
+        _as_app(_request(world, body, headers=keyed), store, tokens)
+    )
+    assert (status, answer["error"]["param"]) == (400, "conversation")
+    world.conversations.owned = {"conv_mine": tokens["grant_id"]}
+    status, _answer, _headers = await _send(
+        _as_app(_request(world, body, headers=keyed), store, tokens)
+    )
+    assert status == 201
+    assert len(world.notes) == 1
+
+
+@pytest.mark.asyncio
 async def test_the_note_text_is_in_no_audit_row(store, clock, world) -> None:
     tokens = _grant(store, clock, [ENTITLEMENT])
     request = _as_app(

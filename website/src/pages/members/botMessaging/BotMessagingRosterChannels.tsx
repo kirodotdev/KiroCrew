@@ -50,7 +50,7 @@ function ListFailed({ testId, askAgent, className }: { testId: string; askAgent:
 }
 
 function useChannels() {
-  return useConversations().filter(c => c.kind === 'channel')
+  return useConversations().filter(c => c.kind === 'channel' && !c.homeOf)
 }
 
 function RosterRows({ onOpened }: { onOpened?: () => void }) {

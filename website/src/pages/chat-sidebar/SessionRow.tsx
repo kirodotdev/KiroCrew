@@ -532,9 +532,10 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     const manualOff = !isPinned && manualReorderOff === true
     // Shown on the rows a drag can place in the manual order.
     const manualHandle = manualSort && !isPinned && dndRow && pinnedReorderEnabled && !manualOff
-    // Alt+ArrowUp/Down moves a pinned row in every sort, and an unpinned row
-    // only under Manual: in another sort the chord stays the page's (the
-    // transcript's turn step), and a keystroke never switches the sort.
+    // Alt+ArrowUp/Down moves a pinned row in every sort (outside Manual the
+    // move switches the sort to Manual, as a drop does), and an unpinned row
+    // only under Manual: in another sort its chord stays the page's (the
+    // transcript's turn step).
     const keyboardMovable = dndRow && pinnedReorderEnabled && (isPinned || manualSort) && !manualOff
     const agentName = s.agent || defaultAgent || ''
     // What the row SHOWS, kept separate from `agentName` on purpose. That value
@@ -1513,7 +1514,11 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           {/* The root of the Crew Mode worker in the pane: said for readers too,
               not by the tint alone. */}
           {isCrewParent && <span className="sr-only" data-testid="crew-parent-hint">{i18nT('components.crewMode.parent_row_hint')}</span>}
-          {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key && (
+          {/* An unpinned chat joining the pinned rows lands where it is
+              dropped only under Manual; another sort places the new pin
+              itself, so no line shows there. */}
+          {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key
+            && (manualSort || !isPinned || activeDraggedPinnedIndex >= 0) && (
             <RowInsertionLine pinned={isPinned} joining={isPinned && activeDraggedPinnedIndex < 0}
               below={isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex} />
           )}

@@ -200,6 +200,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         ensure_line_buffered_stdout _is_windows_store_python_stub find_python_interpreter
         process_alarm_available arm_process_alarm boottime_now awake_now process_start_boot_secs
         process_age_secs strftime raise_nofile_soft_limit nofile_soft_limit python_launcher_hops
+        deadline_now _DEADLINE_CLOCK_ID _deadline_clock_id
         """.split()),
     "kiro_crew.platform_compat_links": tuple("""
         symlink_or_junction _ISJUNCTION _FILE_ATTRIBUTE_REPARSE_POINT
@@ -350,7 +351,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
         terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors
         _POST_KILL_DRAIN_SECS _STDLIB_RUN run_killing_tree_on_timeout
-        stdlib_run_killing_tree_on_timeout
+        stdlib_run_killing_tree_on_timeout run_stopping_own_tree_on_timeout
+        _STOP_POLL_SECS _communicate_until_stopped
         """.split()),
     "kiro_crew.platform_compat_metrics": tuple("""
         _MACH_TASK_BASIC_INFO _MachTimeValue _MachTaskBasicInfo _MACH_TASK_BASIC_INFO_COUNT

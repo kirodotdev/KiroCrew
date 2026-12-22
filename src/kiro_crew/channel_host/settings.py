@@ -83,6 +83,21 @@ class BotSpec:
         dm = _DM_PREFIX.get(channel_type)
         return dm is not None and conversation.startswith(dm)
 
+    def lists_channel(self, conversation: str, channel_type: str = "") -> bool:
+        """Whether *conversation* is written in this bot's list and is no one-to-one
+        direct message: where a ``*`` in ``allow_senders`` stands for everyone in it.
+
+        No for every conversation of a chat app with no direct-message rule (an
+        entry that names no ``channel_type`` included): a direct message there
+        cannot be told from a channel.
+        """
+        dm = _DM_PREFIX.get(channel_type)
+        return (
+            dm is not None
+            and conversation in self.allow_conversations
+            and not conversation.startswith(dm)
+        )
+
 
 @dataclass(frozen=True)
 class ServerSpec:

@@ -223,7 +223,8 @@ class _BuiltTargets(set[str]):
     roots themselves cannot either: ``_resolve_root_anchors`` canonicalises every
     root first, so the symlink has to sit BELOW the resolved root -- which is why
     relocating the exported config root alone does not trip it while a symlinked
-    ``goose`` directory under it does.
+    ``goose`` directory under it does. Nor can a WSL Windows profile that is a link: the
+    listing resolves it at each build, so a repointed one is seen at the next build.
 
     The LEAF-BEARING override roots are ``KIROCREW_HOME``, ``KIRO_HOME``, and every
     variable in ``host_auth.home_override_env_vars()``. That table is the
@@ -247,8 +248,9 @@ class _BuiltTargets(set[str]):
     carried. A resolved path that comes back different came through a symlink at
     or below a resolved root, and THAT is the entry a repoint can move out from
     under a cached set. When nothing resolved differently there is no
-    resolution-derived entry to go stale, so the long adaptive expiry is safe;
-    when one did, the expiry is pinned to the floor. See
+    resolution-derived entry to go stale but the folder a WSL Windows profile link
+    resolves to, and repointing that link takes Windows administrator rights, so the long
+    adaptive expiry is safe; when one did, the expiry is pinned to the floor. See
     :func:`_home_targets_ttl`.
 
     The roots cannot trip it. Every root reaching the builder is already
@@ -468,10 +470,13 @@ def _anchor_targets(
         sensitive_targets |= {_anchor(logical_home, d) for d in home_dirs}
     # Each WSL Windows profile is one more home for the floor entries and the publish-artifact
     # parents (not a write-only row): each is anchored there and resolved, as under ``$HOME``.
+    # A profile that is a link is resolved under the folder the listing resolved it to.
     anchored = _SENSITIVE_HOME_DIRS + _KEYSTONE_ARTIFACT_PARENTS
-    for p in _wsl_windows_profiles():
-        for full in (_spelled_under(p, d) for d in anchored if d in listed):
-            sensitive_targets |= {full.casefold(), (resolve_target(full) or full).casefold()}
+    for p, real in _wsl_windows_profiles():
+        for d in anchored:
+            if d in listed:
+                full, under = _spelled_under(p, d), _spelled_under(real, d)
+                sensitive_targets |= {full.casefold(), (resolve_target(under) or under).casefold()}
     # When KIROCREW_HOME points to a non-default path, the keystone secrets
     # (token_signing.key, refresh_chains.json, .local_secret, sel_hmac.key,
     # security_policy.json etc.) live directly under it — NOT under either of
@@ -697,7 +702,8 @@ _HOME_TARGETS_TTL_SECS = 0.1
 # both repoint an ANCHOR and every anchor is part of the cache KEY: a repointed
 # ``$HOME`` or ``KIROCREW_HOME`` re-keys and misses the cache at any expiry,
 # which ``test_repointed_home_symlink_is_not_served_from_cache_at_the_longest_expiry``
-# pins at the maximum expiry as well as at the floor.
+# pins at the maximum expiry as well as at the floor. The WSL Windows profiles are the
+# anchor roots outside the key: the build lists them, and resolves a profile link, itself.
 #
 # Both inputs are NAMED constants, each pinned by a test, and each an OPERATOR
 # KNOB read once at import and fail-soft to its reviewed default:
@@ -825,7 +831,8 @@ def _home_targets_ttl(rebuild_secs: float, *, resolution_differed: bool = True) 
     floor, so that window stays at 0.1s and does not grow.  False means nothing
     resolved differently, so the set holds nothing a repoint can stale WITHOUT
     first creating a symlink at a protected entry or inside the crew home, which
-    is a write the write gate refuses; the adaptive expiry applies.  It defaults
+    is a write the write gate refuses, or changing a WSL Windows profile link,
+    which takes Windows administrator rights; the adaptive expiry applies.  It defaults
     to True so every caller that cannot prove otherwise gets the short expiry.
 
     A STALLED rebuild never reaches here -- it raises and no entry is written --
@@ -1101,7 +1108,8 @@ def _resolved_root_key() -> _ResolvedRoots:
     """Return the roots the target set is anchored on.
 
     Mirrors how :func:`_home_dir_targets_uncached` derives its anchors, so the
-    cache key changes exactly when the anchors would. Falls back to the
+    cache key changes exactly when the anchors would, except for a WSL Windows profile:
+    the build lists those itself and resolves a profile link there. Falls back to the
     unresolved form on OSError/ValueError the same way the builder does.
 
     ``kiro_home`` is the resolved ``KIRO_HOME`` override (kiro-cli's own home

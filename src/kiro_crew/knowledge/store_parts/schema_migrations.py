@@ -97,6 +97,22 @@ def _init_schema(self: KnowledgeStore):
                 DELETE FROM entity_aliases WHERE entity_id = old.id;
             END;
 
+            -- One row per (entity, audience of a document that wrote its
+            -- description or aliases; '' is Global): knowledge/audience.py
+            -- shows that text to a bot or an app only when it may read every
+            -- audience listed. A row outlives its document, so the text stays
+            -- hidden from readers that never could read the writer.
+            CREATE TABLE IF NOT EXISTS entity_text_writers (
+                entity_id TEXT NOT NULL,
+                audience TEXT NOT NULL,
+                PRIMARY KEY (entity_id, audience)
+            ) WITHOUT ROWID;
+
+            CREATE TRIGGER IF NOT EXISTS entity_text_writers_del AFTER DELETE ON entities
+            FOR EACH ROW BEGIN
+                DELETE FROM entity_text_writers WHERE entity_id = old.id;
+            END;
+
             CREATE TABLE IF NOT EXISTS entity_relations (
                 id TEXT PRIMARY KEY,
                 source_id TEXT NOT NULL REFERENCES entities(id),
@@ -559,6 +575,10 @@ def _migrate(self: KnowledgeStore):
         self.db.execute("ALTER TABLE sources ADD COLUMN summary_topic TEXT")
     if "summary_themes" not in src_cols:
         self.db.execute("ALTER TABLE sources ADD COLUMN summary_themes TEXT")
+    # Who reads the source: NULL is Global (every bot, and every row made before
+    # this column), a member id is that one bot (``knowledge/audience.py``).
+    if "audience" not in src_cols:
+        self.db.execute("ALTER TABLE sources ADD COLUMN audience TEXT")
     # Backfill columns on the document-state tables. Each table itself is
     # created by ``_init_schema``, which runs first on every construction, so
     # only the per-column ALTERs belong here.

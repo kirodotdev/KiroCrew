@@ -125,6 +125,8 @@ export function useMessageActions({
     // truncated or sent until the pane is back.
     if (!paneOnline) return false
     const snapshot = [...messagesRef.current]
+    // The edited row's own id, never a guess: a just-sent row has none yet.
+    const mid = snapshot[index]?.ts === ts ? snapshot[index].meta?.mid : undefined
     dispatch(truncateAfterIndex(index))
     dispatch(appendMessage({ role: 'user', content: newContent, cls: '', ts: new Date().toISOString() }))
     announceSent?.(newContent)
@@ -148,7 +150,7 @@ export function useMessageActions({
       dispatch(replaceMessages(snapshot))
       // Name the server's reason, or the restored edit reads as a lost click.
       showRefusedPress('edit_resend', e)
-    })
+    }, typeof mid === 'string' ? mid : undefined)
   }, [activeSlot, slotRunning, activeSlotRemoteBound, messagesRef, store, dispatch, setRegenerating, showRefusedPress, announceSent, paneOnline])
 
   // ⌘↑ / Ctrl+Up: open the LAST user message in the existing

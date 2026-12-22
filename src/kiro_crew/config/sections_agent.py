@@ -291,7 +291,9 @@ class AgentConfig:
             "Bot ACP backend",
             "Legacy backend for bot DM sessions and their workers. Omitted or '': "
             "Bots follow agent.acp_backend, or run on 'kas' when that is a harness "
-            "bots cannot run on. A stored value (claude, codex, kas, ...) still wins "
+            "bots cannot run on; where a policy denies 'kas', on the harness a bot "
+            "pinned to that one lands on, or the first selectable harness when none "
+            "can carry a bot. A stored value (claude, codex, kas, ...) still wins "
             "over agent.acp_backend; a bot's own agents.<name>.acp_backend wins over "
             "both. Bots run on KAS as their Kiro backend, so 'kiro' here also "
             "selects KAS. Members dispatch work into worker sessions through "
@@ -1270,13 +1272,13 @@ class AgentConfig:
             "min(cpus, 4) for TOKIO_WORKER_THREADS and RAYON_NUM_THREADS; on other "
             "hosts no default is set. kirocrew "
             "doctor shows the value in force. A value set here wins, e.g. "
-            '{"TOKIO_WORKER_THREADS": "8"}. Only '
-            "TOKIO_WORKER_THREADS and RAYON_NUM_THREADS are accepted, each a "
-            "decimal integer string from 1 to 1024; any other "
-            "entry is ignored with a warning. Kiro Crew's own agent environment "
-            "scrub still applies. Every process the agent runs (tools, MCP servers, "
-            "your own programs) inherits these variables too. Takes effect on the "
-            "next spawn.",
+            '{"TOKIO_WORKER_THREADS": "8"}. Only TOKIO_WORKER_THREADS and RAYON_NUM_THREADS are '
+            "accepted, each a decimal integer string from 1 to 1024. kirocrew config set with a "
+            "key and a value refuses any other name; an entry that reaches the file anyway (a "
+            "hand edit, config set --file, a value that is not such a string) is ignored with a "
+            "warning. Kiro Crew's own agent environment scrub still applies. Every process the "
+            "agent runs (tools, MCP servers, your own programs) inherits these variables too. "
+            "Takes effect on the next spawn.",
         ),
     )
     env: dict[str, str] = field(

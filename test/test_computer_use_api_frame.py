@@ -1,4 +1,4 @@
-"""POST /api/computer-use/frame, the live-view (PiP) ingress, and the relay that feeds it.
+"""POST /api/computer-use/frame, the live-view ingress, and the relay that feeds it.
 
 The ingress takes only a loopback POST carrying the verified secret and delivers
 a frame to owner sockets only, and ``build_frame_payload`` bounds every field. The
@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 import http.server
 import threading
+import time
 from unittest.mock import patch
 
 import pytest
@@ -102,7 +103,8 @@ class TestFrameIngress:
         app["state"].deliver_ws_owners = _deliver
         with patch("kiro_crew.dashboard.origin.is_loopback", return_value=True):
             async with TestClient(TestServer(app)) as client:
-                resp = await client.post("/api/computer-use/frame", json=_VALID_FRAME)
+                before = time.time()
+                resp = await client.post("/api/computer-use/frame", json={**_VALID_FRAME, "ts": 1})
                 body = await resp.json()
         assert resp.status == 200
         assert body == {"ok": True, "subscribers": 3}
@@ -110,6 +112,8 @@ class TestFrameIngress:
         event, payload = seen[0]
         assert event == "computer_use_frame"
         assert payload["data"] == "QUJD" and payload["format"] == "jpeg"
+        # The gateway's own time of the relay, never one the body names.
+        assert before <= payload["ts"] <= time.time()
         app["state"].broadcast_ws.assert_not_called()
 
     @pytest.mark.asyncio

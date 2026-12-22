@@ -267,7 +267,9 @@ def _realpath_memoizing_folders(path: str, folders: dict[str, str]) -> str:
     return answer
 
 
-def _realpath_sharing_folders(path: str, plain: set[str], folders: dict[str, str]) -> str:
+def _realpath_sharing_folders(
+    path: str, plain: set[str], folders: dict[str, str], missing: set[str]
+) -> str:
     """``os.path.realpath(path)``, reading each folder on the way once per *plain*.
 
     ``realpath`` walks a path from the root, one ``lstat`` per folder, so a batch of
@@ -278,6 +280,8 @@ def _realpath_sharing_folders(path: str, plain: set[str], folders: dict[str, str
     The answer is ``realpath``'s. A path with no link on the way resolves to itself:
     each prefix that is not a link is kept, and one that is missing or unreadable is
     kept as spelled, which is what non-strict ``realpath`` does one folder at a time.
+    Nothing below a missing prefix exists, so no name below it is a link and none is
+    read: *missing* holds the prefixes this batch found missing.
     The moment a prefix IS a link the WHOLE path goes to ``os.path.realpath``, so
     targets, chains, ``..`` inside a target and loops are resolved by the standard
     library with its own state, never composed here. A path this walk does not read
@@ -297,10 +301,15 @@ def _realpath_sharing_folders(path: str, plain: set[str], folders: dict[str, str
     prefix = ""
     for name in names:
         prefix = f"{prefix}{os.sep}{name}"
+        if prefix in missing:
+            return path
         if prefix in plain:
             continue
         try:
             is_link = os.lstat(prefix).st_mode & _S_IFMT == _S_IFLNK
+        except FileNotFoundError:
+            missing.add(prefix)
+            return path
         except OSError:
             is_link = False
         if is_link:
@@ -317,10 +326,11 @@ def realpaths_sharing_folders(paths: list[str]) -> list[str | None]:
     """
     plain: set[str] = set()
     folders: dict[str, str] = {}
+    missing: set[str] = set()
     out: list[str | None] = []
     for path in paths:
         try:
-            out.append(_realpath_sharing_folders(path, plain, folders))
+            out.append(_realpath_sharing_folders(path, plain, folders, missing))
         except (OSError, ValueError):
             out.append(None)
     return out
@@ -336,10 +346,12 @@ def realpath_many(raw_paths: list[bytes]) -> list[bytes]:
     """
     plain: set[str] = set()
     folders: dict[str, str] = {}
+    missing: set[str] = set()
     out: list[bytes] = []
     for raw in raw_paths:
         try:
-            out.append(os.fsencode(_realpath_sharing_folders(os.fsdecode(raw), plain, folders)))
+            decoded = os.fsdecode(raw)
+            out.append(os.fsencode(_realpath_sharing_folders(decoded, plain, folders, missing)))
         except (OSError, ValueError):
             out.append(b"")
     return out

@@ -390,7 +390,9 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     from kiro_crew.platform_compat_kill import (  # noqa: F401
         _POST_KILL_DRAIN_SECS,
         _STDLIB_RUN,
+        _STOP_POLL_SECS,
         REAP_TIMEOUT_SECS,
+        _communicate_until_stopped,
         _discard_output_until_exit,
         _end_windows_tree_survivors,
         _isolated_group_of_live_child,
@@ -412,6 +414,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         pgroup_exists,
         pin_windows_process_tree,
         run_killing_tree_on_timeout,
+        run_stopping_own_tree_on_timeout,
         stdlib_run_killing_tree_on_timeout,
         terminate_and_reap,
         terminate_and_reap_sync,
@@ -786,6 +789,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     )
     from kiro_crew.platform_compat_runtime import (  # noqa: F401
         _BROWSER_CHILD_SOURCE,
+        _DEADLINE_CLOCK_ID,
         _ENABLE_PROCESSED_OUTPUT,
         _ENABLE_VIRTUAL_TERMINAL_PROCESSING,
         _EXIT_FLUSH_DEADLINE_SECS,
@@ -804,6 +808,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WINDOWS_ARM_MACHINES,
         BUNDLED_BACKEND_DIST_DIRNAME,
         REEXEC_CHILDREN_ENV,
+        _deadline_clock_id,
         _disarm_process_alarm_before_exec,
         _drain_event_log_for_exit,
         _drop_workspace_fallback_for_successor,
@@ -821,6 +826,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         boottime_now,
         browser_open_with_user_lookup,
         cancel_wheel_applies_in_flight,
+        deadline_now,
         ensure_line_buffered_stdout,
         ensure_utf8_console,
         execv_target_available,
