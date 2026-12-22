@@ -85,10 +85,9 @@ def _specs(
     """One :class:`footprint.ServerSpec` per declared server. BLOCKING.
 
     ``shared_now`` reads the RUNNING routing set (*routed*: the target stems
-    the live daemon was started with; with the runtime fabric on, only those an
-    overlay still names), not the saved stub list: a server enabled since the
-    last gateway start is saved intent only, and reloading a chat cannot move
-    it onto a backend the daemon does not serve.
+    the live daemon was started with), not the saved stub list: a server
+    enabled since the last gateway start is saved intent only, and reloading
+    a chat cannot move it onto a backend the daemon does not serve.
 
     The agent specs first, then ``settings/mcp.json`` for every server no agent
     spec declares (a spec's own entry wins, as it does in kiro-cli's merge). An
