@@ -327,6 +327,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # that asks for the report (spawn_receipts_fabric).
         ("kiro_crew.dashboard.messaging_api.run_control", "_flag_collected_inline"),
         ("kiro_crew.subagent_read_collected", "answer_full_read"),
+        # B#51: a long reply's digest is taken in the form KAS sends (spawn_reply_cut_fabric).
+        ("kiro_crew.spawn_call_receipts", "reply_digest"),
         ("kiro_crew.dashboard.messaging_api.spawn", "api_spawn"),
         ("kiro_crew.dashboard.messaging_api.spawn", "api_spawn_continue"),
         ("kiro_crew.dashboard.server_runtime.workflow_startup", "_initialize_workflow_service"),
@@ -1408,7 +1410,9 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/slack/gateway_runtime/nudge_dashboard_fire.py": "L8a",
     "src/kiro_crew/slack/gateway_runtime/process_entry.py": "L1",
     "src/kiro_crew/slack/handler_runtime/turn.py": "L8b",
+    "src/kiro_crew/spawn_call_receipts.py": "L4",
     "src/kiro_crew/spawn_receipts_fabric.py": "L4",
+    "src/kiro_crew/spawn_reply_cut_fabric.py": "L4",
     "src/kiro_crew/spec_lookup_fabric.py": "L7b",
     "src/kiro_crew/start_pause.py": "L3",
     "src/kiro_crew/subagent_manager/admission/fairness.py": "L4",

@@ -395,3 +395,144 @@ def test_rf_row_b51_a_status_read_with_no_room_for_its_tag_marks_nothing(
 
     assert tool.reply_text() == "x" * MAX_RESPONSE_LEN
     assert mark == {}
+
+
+# ── a reply of 30,000 characters or more, which KAS cuts on the ACP wire ─────
+
+
+def _cut_by_kas(text: str) -> str:
+    """*text* as KAS 0.66.179 puts it on the wire (``capToolResultForWire`` in
+    ``dist/server/acp-server.js``), counted in UTF-16 units as JavaScript counts."""
+    units = [
+        int.from_bytes(raw[i : i + 2], "little")
+        for raw in [text.encode("utf-16-le")]
+        for i in range(0, len(raw), 2)
+    ]
+    if len(units) < 30_000:
+        return text
+    head, tail = 500, len(units) - 500
+    if 0xD800 <= units[head - 1] <= 0xDBFF:
+        head -= 1
+    if 0xDC00 <= units[tail] <= 0xDFFF:
+        tail += 1
+
+    def chars(part: list[int]) -> str:
+        return b"".join(u.to_bytes(2, "little") for u in part).decode("utf-16-le")
+
+    return f"{chars(units[:head])}\n...[truncated {tail - head} chars]...\n{chars(units[tail:])}"
+
+
+def _long_child(aid: str) -> str:
+    return f"{aid} " + "0123456789" * 120
+
+
+async def _woken_long(
+    monkeypatch: pytest.MonkeyPatch, backend: str, *, pooled: bool = True, cut: Any = _cut_by_kas
+) -> dict[str, Any]:
+    """30 children of 1,200 characters each, whose reply *backend* reports under *cut*."""
+    tool = await asyncio.to_thread(
+        _run_tool, monkeypatch, _children(30), CHANNEL, pooled=pooled, result_of=_long_child
+    )
+    assert len(tool.reply_text()) > 30_000
+    _run_on(monkeypatch, backend)
+    frame = _result_frame(backend, cut(tool.reply_text()))
+    return await _channel_parent([tool], reports=[[frame]])
+
+
+@pytest.mark.asyncio
+async def test_rf_row_b51_a_long_reply_kas_cuts_wakes_the_parent_zero_times(
+    monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None
+) -> None:
+    seen = await _woken_long(monkeypatch, KAS)
+
+    assert seen["injected"] == []
+    assert seen["delivered"] == 30
+
+
+@pytest.mark.asyncio
+async def test_rf_row_b51_off_a_long_reply_wakes_the_parent_zero_times(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer the case above has to equal: the chat's own server, off."""
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    seen = await _woken_long(monkeypatch, KAS, pooled=False)
+
+    assert seen["injected"] == []
+    assert seen["delivered"] == 30
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", sorted(CAPTURES))
+async def test_rf_row_b51_a_long_reply_a_harness_reports_whole_wakes_the_parent_zero_times(
+    monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None, backend: str
+) -> None:
+    seen = await _woken_long(monkeypatch, backend, cut=lambda text: text)
+
+    assert seen["injected"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "other",
+    [
+        lambda text: text.replace("child-0", "child-x"),
+        lambda text: text + "one more",
+        lambda text: text[:4096] + "\nfull output saved to /tmp/spill.txt",
+    ],
+    ids=["another-calls-first-child", "another-length", "spilled"],
+)
+async def test_rf_row_b51_a_cut_frame_of_another_reply_wakes_the_parent(
+    monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None, other: Any
+) -> None:
+    """Never a loss: only this call's own cut reply confirms its children."""
+    seen = await _woken_long(monkeypatch, KAS, cut=lambda text: _cut_by_kas(other(text)))
+
+    assert sorted(seen["injected"]) == sorted(_children(30))
+    assert seen["delivered"] == 30
+
+
+#: Results whose cut falls beside, and inside, a character of two UTF-16 units.
+_LONG_RESULTS = {
+    "ascii": "0123456789" * 3_500,
+    "non-bmp": "\U0001f600" * 17_500,
+    "non-bmp-odd": "x" + "\U0001f600" * 17_500,
+    "non-bmp-under-30000-code-points": "\U0001f600" * 15_100,
+    "cjk": "\u4f60\u597d" * 16_000,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result", _LONG_RESULTS.values(), ids=_LONG_RESULTS)
+@pytest.mark.parametrize("own", [True, False], ids=["own-read", "another-runs-read"])
+async def test_rf_row_b51_a_long_status_read_kas_cuts_wakes_only_without_its_report(
+    monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None, result: str, own: bool
+) -> None:
+    tool, _ = _status_read(monkeypatch, result)
+    _run_on(monkeypatch, KAS)
+    text = tool.reply_text() if own else tool.reply_text().replace("child0", "child9")
+    frame = _cut_by_kas(text)
+    assert len(frame) < 1_100
+
+    seen = await _channel_parent([tool], reports=[_status_frames(KAS, frame)])
+
+    assert seen["injected"] == ([] if own else ["child0"])
+    assert seen["delivered"] == 1
+
+
+@pytest.mark.parametrize("fabric", [True, False], ids=["on", "off"])
+def test_rf_row_b51_only_a_long_reply_with_the_fabric_on_has_another_digest_than_mains(
+    monkeypatch: pytest.MonkeyPatch, fabric: bool
+) -> None:
+    import hashlib
+
+    from kiro_crew.spawn_call_receipts import reply_digest
+
+    def plain(text: str) -> str:
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
+    for size in (29_999, 30_000):
+        text = "x" * size
+        cut = fabric and size >= 30_000
+        assert reply_digest(text) == plain(_cut_by_kas(text) if cut else text)
+        assert (reply_digest(_cut_by_kas(text)) == reply_digest(text)) is (fabric or size < 30_000)

@@ -9,8 +9,10 @@ any other harness would be woken once more by each child its own call already re
 The report is a ``completed`` tool result of the parent's own session whose text is the
 reply. Only the digest is matched, not the tool's name, which half the harnesses leave off
 the frame: the reply names each child by its random run id, so a result holds that text
-only once the harness received the whole reply. A reply the broker spilled or a stub's
-error frame has another text, confirms nothing, and the completions are delivered.
+only once the harness received the whole reply. KAS cuts a reply of 30,000 characters or
+more on the wire, so the digest of a long reply is taken in the form KAS sends
+(``kiro_crew.spawn_reply_cut_fabric``). A reply the broker spilled or a stub's error frame
+has another text, confirms nothing, and the completions are delivered.
 
 On kiro-cli main's parser notes ``spawn_sub_agents`` calls alone. A ``spawn_status`` read
 marks here too, so its reply is noted here; without that no report could confirm it.
@@ -38,10 +40,12 @@ from kiro_crew.acp_backends import (
     ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
 )
 
-#: The harnesses whose captured ``completed`` frames carry an MCP result's text whole
+#: The harnesses whose captured ``completed`` frames carry an MCP result's text
 #: (``test/fixtures/acp_frames/<harness>/``), beside kiro-cli
 #: (:data:`ACP_BACKENDS_SPAWN_CALL_RECEIPTS`), whose ``spawn_sub_agents`` calls the shared
-#: parser notes and whose ``spawn_status`` reads :func:`note_result` does.
+#: parser notes and whose ``spawn_status`` reads :func:`note_result` does. Those captures
+#: are short. KAS cuts a long result and is matched in that form; whether another harness
+#: cuts one is not known, and a reply it cut its own way would confirm nothing.
 #: Antigravity is not one: its terminal frame carries the call's title, not its result.
 REPORTING_BACKENDS: frozenset[str] = frozenset(
     {
@@ -92,7 +96,7 @@ def _joined(blocks: Any) -> str | None:
 
 
 def result_text(update: dict[str, Any]) -> str | None:
-    """The whole text of the MCP result a terminal frame carries, or None.
+    """The text of the MCP result a terminal frame carries, or None.
 
     kiro-cli's ``rawOutput.items[].Json`` is read as main's parser reads it. Elsewhere
     ``rawOutput`` first, since ``content`` is the harness's display copy; a harness that
