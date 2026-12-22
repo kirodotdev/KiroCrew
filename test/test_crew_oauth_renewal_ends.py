@@ -195,6 +195,56 @@ async def test_a_disconnect_finishes_when_its_caller_leaves(store, monkeypatch):
     assert store.read(SLUG) is None
 
 
+@pytest.mark.asyncio
+async def test_a_disconnect_revokes_the_pair_it_renewed_when_a_reader_writes_the_grant_id(
+    store, endpoint, monkeypatch
+):
+    """A pair stored without a grant id gets one from the first reader, at a new revision."""
+    store.replace("slack", Tokens("a1", "r1", 1.0, ""))
+    revoked: list[str] = []
+
+    async def _revoke(_slug: str, tokens: Tokens) -> bool:
+        revoked.append(tokens.access)
+        return True
+
+    monkeypatch.setattr(crew_oauth, "_revoke", _revoke)
+    caller = asyncio.create_task(crew_oauth.disconnect("slack"))
+    await await_until(endpoint.asked)
+    await asyncio.to_thread(crew_oauth.ensure_grant_id, "slack", store)  # an app call's read
+    endpoint.answer.set()
+    assert await caller == {"removed": True, "revoked": True}
+    assert revoked == ["a2"], "the live pair is the one revoked"
+    assert store.read("slack") is None
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_revokes_once_when_a_reader_writes_the_grant_id(store, monkeypatch):
+    revoked: list[str] = []
+
+    async def _revoke(_slug: str, tokens: Tokens) -> bool:
+        revoked.append(tokens.access)
+        await asyncio.to_thread(crew_oauth.ensure_grant_id, SLUG, store)
+        return len(revoked) == 1  # a provider refuses a token it already revoked
+
+    monkeypatch.setattr(crew_oauth, "_revoke", _revoke)
+    assert await crew_oauth.disconnect(SLUG) == {"removed": True, "revoked": True}
+    assert revoked == ["a1"]
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_still_revokes_when_the_grant_id_cannot_be_saved(store, monkeypatch):
+    revoked: list[str] = []
+
+    async def _revoke(_slug: str, tokens: Tokens) -> bool:
+        revoked.append(tokens.access)
+        return True
+
+    monkeypatch.setattr(crew_oauth, "_revoke", _revoke)
+    monkeypatch.setattr(store, "commit", _raises(OSError("disk full")))
+    assert await crew_oauth.disconnect(SLUG) == {"removed": True, "revoked": True}
+    assert revoked == ["a1"]
+
+
 # --- the gateway leaves ------------------------------------------------------
 
 
@@ -212,6 +262,7 @@ async def test_the_last_step_of_a_restart_waits_for_a_renewal(store, endpoint):
 @pytest.mark.asyncio
 async def test_the_exit_wait_is_bounded_and_free_when_nothing_runs(store, endpoint, caplog):
     await finished(renewal_tasks.drain_renewals(600), "nothing runs, so nothing is waited for")
+    renewal_tasks.reopen_renewals()
     caller = asyncio.create_task(crew_oauth.access_grant(SLUG))
     await await_until(endpoint.asked)
     for timeout in (0.05, -1.0):
@@ -219,6 +270,37 @@ async def test_the_exit_wait_is_bounded_and_free_when_nothing_runs(store, endpoi
     assert "still running at exit" in caplog.text
     endpoint.answer.set()
     await caller
+
+
+@pytest.mark.asyncio
+async def test_no_renewal_starts_once_a_restart_looked_for_running_ones(store, endpoint):
+    endpoint.answer.set()
+    await pre_exec_stops.drain_queued_writes()  # nothing runs: it closes admission all the same
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await calls._access_token(SLUG, None)
+    assert (err.value.status, err.value.code) == (502, "connection_unreachable")
+    assert "Try again" in err.value.message
+    assert endpoint.sent == [], "the provider is not asked, so the refresh token is not spent"
+    assert _access(store) == "a1" and connect_card_raise._dead == {}
+    assert not crew_oauth._refresh_locks[SLUG].locked()
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_queued_behind_the_one_a_restart_waits_for_is_refused(store, endpoint):
+    first = asyncio.create_task(crew_oauth.access_grant(SLUG))
+    await await_until(endpoint.asked)
+    queued = asyncio.create_task(crew_oauth.access_grant(SLUG))
+    lock = crew_oauth._refresh_locks[SLUG]
+    await async_wait_until(lambda: len(getattr(lock, "_waiters", None) or ()) == 1)
+    drain = asyncio.create_task(renewal_tasks.drain_renewals())
+    await asyncio.sleep(0)  # the drain takes its snapshot
+    endpoint.error = CrewOAuthError("token_unreachable")
+    endpoint.answer.set()
+    ended = await asyncio.gather(first, queued, return_exceptions=True)
+    await drain
+    assert [getattr(e, "code", None) for e in ended] == ["token_unreachable", "gateway_restarting"]
+    assert crew_oauth.is_transient("gateway_restarting"), "chat is told to try again"
+    assert endpoint.sent == ["r1"]
 
 
 # --- how it ends -------------------------------------------------------------

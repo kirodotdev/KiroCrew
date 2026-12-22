@@ -26,11 +26,13 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 
 from kiro_crew import cli, eventlog_hooks, platform_compat, pre_exec_stops
+from kiro_crew.connections import renewal_tasks
+from kiro_crew.connections.crew_oauth import CrewOAuthError
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import chat as dashboard_chat
 from kiro_crew.dashboard.handlers import updates
 from kiro_crew.slack import events
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 from kiro_crew.tracing import provider as tracing_provider
 
 
@@ -110,6 +112,34 @@ async def test_a_restart_drains_the_queued_writes_before_it_ends(
     assert restart.order.index("close_all") < restart.order.index("session log"), restart.order
     if ends_with == "exec":
         assert restart.order.index("pre-exec stop") < restart.order.index("session log")
+
+
+@pytest.mark.parametrize("run", [_dashboard_restart, _slack_restart], ids=["dashboard", "slack"])
+@pytest.mark.asyncio
+async def test_a_restart_called_off_after_its_drain_admits_renewals_again(run, monkeypatch) -> None:
+    restart = _Restart()
+    monkeypatch.setattr(dashboard_chat, "save_all_slots_to_history", lambda _state: None)
+    monkeypatch.setattr(crew_log_emit, "drain_for_shutdown", lambda: True)
+    monkeypatch.setattr(pre_exec_stops, "_stops", {})
+    drained = asyncio.Event()
+
+    async def _flush_spans() -> None:
+        drained.set()
+        await asyncio.Event().wait()  # held here until the restart is cancelled
+
+    monkeypatch.setattr(tracing_provider, "flush_for_exit", _flush_spans)
+
+    async def _renewal() -> str:
+        return "renewed"
+
+    task = asyncio.ensure_future(run(restart, monkeypatch))
+    await await_until(drained)
+    with pytest.raises(CrewOAuthError):
+        await renewal_tasks.run_to_end(_renewal())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await renewal_tasks.run_to_end(_renewal()) == "renewed"
 
 
 @pytest.mark.asyncio

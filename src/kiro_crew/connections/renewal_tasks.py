@@ -3,7 +3,9 @@
 A provider spends a single-use refresh token when it answers, so a renewal cut
 between that answer and the vault commit loses the sign-in. :func:`run_to_end` runs
 such work as its own task: a cancelled caller stops waiting, the work goes on.
-:func:`drain_renewals` is the bounded wait an exit makes for what is still running.
+:func:`drain_renewals` is the bounded wait an exit makes for what is still running; it
+admits no new work first, and :func:`reopen_renewals` admits it again when the exit is
+called off.
 """
 
 from __future__ import annotations
@@ -23,14 +25,25 @@ RENEWAL_DRAIN_SECS = 9.0
 #: Strong references: the loop keeps only weak ones, and a caller may have left.
 _running: set[asyncio.Task[Any]] = set()
 
+#: Set once the process is about to end: work started now could be cut half way.
+_closed = False
+
 
 async def run_to_end(
     work: Coroutine[Any, Any, _T], ended: Callable[[], object] | None = None
 ) -> _T:
     """Await *work* in its own task, which a cancelled caller does not cancel.
 
-    *ended* is called once the task is over, however it ends.
+    *ended* is called once the task is over, however it ends. Once :func:`drain_renewals`
+    closed admission the work does not start: ``gateway_restarting``, to be tried again.
     """
+    if _closed:
+        from kiro_crew.connections.crew_oauth import CrewOAuthError  # circular import
+
+        work.close()
+        if ended is not None:
+            ended()
+        raise CrewOAuthError("gateway_restarting")
     task = asyncio.get_running_loop().create_task(work)
     _running.add(task)
 
@@ -46,9 +59,21 @@ async def run_to_end(
 
 
 async def drain_renewals(timeout: float = RENEWAL_DRAIN_SECS) -> None:
-    """Wait at most *timeout* s for the work still running; at once when there is none."""
+    """Admit no new work, then wait at most *timeout* s for what still runs.
+
+    Closed before the look at what runs, also when nothing does, so no work starts
+    between that look and the end of the process.
+    """
+    global _closed
+    _closed = True
     if not _running:
         return
     _, late = await asyncio.wait(set(_running), timeout=max(0.0, timeout))
     if late:
         logger.warning("%d sign-in renewal(s) still running at exit", len(late))
+
+
+def reopen_renewals() -> None:
+    """Admit work again: the restart that drained was called off and the gateway serves on."""
+    global _closed
+    _closed = False

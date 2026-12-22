@@ -43,7 +43,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any
 
@@ -69,7 +69,7 @@ logger = logging.getLogger(__name__)
 MAX_REQUEST_BYTES = 1024 * 1024
 #: Deepest nesting of the arguments.
 MAX_INPUT_DEPTH = 32
-#: Seconds one call may take end to end, the whole MCP session included.
+#: Seconds one call may take end to end: the checks, the sign-in and the MCP session.
 TIMEOUT_S = 60.0
 #: Calls of one app that may run at once.
 MAX_IN_FLIGHT = 8
@@ -688,7 +688,7 @@ async def call_connection_tool(
     sent: list[str] = []
     failure: ConnectionCallError | None = None
     try:
-        result = await _call(app, slug, tool, arguments, seams or DEFAULT_SEAMS, sent)
+        result = await _in_time(_call(app, slug, tool, arguments, seams or DEFAULT_SEAMS, sent))
     except _Refused as refused:
         audit_connection_call(app, slug, tool, caller, "denied", refused.reason)
         failure = _redacted_error(refused.error, sent)
@@ -727,6 +727,19 @@ def _redacted_error(exc: ConnectionCallError, sent: list[str]) -> ConnectionCall
         remove_sent(exc.message, sent),
         upstream=remove_sent(exc.upstream, sent),
     )
+
+
+async def _in_time(call: Coroutine[Any, Any, dict[str, Any]]) -> dict[str, Any]:
+    """*call* under the one deadline of a call: its checks and its session together.
+
+    The cut ends the wait, not a sign-in renewal already running, which is its own task.
+    """
+    try:
+        return await asyncio.wait_for(call, timeout=TIMEOUT_S)
+    except asyncio.TimeoutError:
+        raise ConnectionCallError(
+            504, "connection_unreachable", "The Connection did not answer in time."
+        ) from None
 
 
 async def _call(
@@ -768,14 +781,7 @@ async def _call(
         denial = await asyncio.to_thread(seams.governance_denial, app, slug, tool)
         if denial:
             raise ConnectionCallError(403, "connection_governance_denied", denial)
-        try:
-            result, status = await asyncio.wait_for(
-                _run(app, slug, tool, arguments, seams, sent), timeout=TIMEOUT_S
-            )
-        except asyncio.TimeoutError:
-            raise ConnectionCallError(
-                504, "connection_unreachable", "The Connection did not answer in time."
-            ) from None
+        result, status = await _run(app, slug, tool, arguments, seams, sent)
         # Before success is recorded: an answer that cannot be handed on is a bad reply.
         try:
             result = remove_sent(result, sent)

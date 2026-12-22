@@ -698,14 +698,20 @@ provider's token endpoint rejected that newer grant's refresh token on the retry
 chat's proxy and for app calls. A caller may leave while it waits for the lock, and then no
 renewal starts. Once one runs it is its own task (`renewal_tasks.run_to_end`): it holds the
 lock through the vault write and marks or clears the card itself, because the provider spends
-a single-use refresh token when it answers. `disconnect` runs the same way. The gateway's exit
-waits for what is running (`drain_renewals`), at most 9 seconds from the start of the
-shutdown; a planned restart waits at most as long, once, just before it replaces the process
-(`pre_exec_stops.drain_queued_writes`). `needs_auth` means the grant is absent or refused, or
-the client registration it was issued to is gone, nothing else: `grant_unreadable` is a
-vault or an entry that did not open, `renewal_failed` a failed vault write, and a token
-endpoint's 5xx, 407, 408 or 429 keeps its status as the code (`token_error`), whatever error
-its body names. The proxy tells the harness to try again for each of these.
+a single-use refresh token when it answers. `disconnect` runs the same way, and it too writes a
+missing grant id before it renews or revokes, so a reader that writes one meanwhile cannot move
+the revision it works from: the pair it revokes is the live one. The gateway's exit waits for
+what is running (`drain_renewals`), at most 9 seconds from the start of the shutdown; a planned
+restart waits at most as long, once, just before it replaces the process
+(`pre_exec_stops.drain_queued_writes`). Both close admission before they look at what is
+running: a renewal or a Disconnect that comes later is refused before it asks the provider
+(`gateway_restarting`: an app reads `connection_unreachable`, chat reads try again), and
+`pre_exec_stops.restart_called_off` opens admission again when the restart does not happen.
+`needs_auth` means the grant is absent or refused, or the client registration it was issued to
+is gone, nothing else: `grant_unreadable` is a vault or an entry that did not open,
+`renewal_failed` a failed vault write, and a token endpoint's 5xx, 407, 408 or 429 keeps its
+status as the code (`token_error`), whatever error its body names. The proxy tells the harness
+to try again for each of these.
 
 A row with a held grant that
 the page cannot sign in to (added any other way, so the gateway refuses its mint) says in

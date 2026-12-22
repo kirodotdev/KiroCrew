@@ -17,6 +17,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,6 +49,7 @@ from kiro_crew.apps.manager import (
 from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS, AppManifest
 from kiro_crew.apps.point_grants import explicit_only_grant_families, point_grant_families
 from kiro_crew.testing.synthetic_credentials import synth
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until, finished
 
 APP = "jira-board"
 SLUG = "atlassian"
@@ -1085,6 +1087,51 @@ async def test_a_timeout_writes_one_row(
     assert (
         rows == [("error", "connection_unreachable (outcome unknown)")] and calls._in_flight == {}
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+@pytest.mark.parametrize("check", ["approval", "sign_in_state", "governance_denial"])
+async def test_a_check_that_hangs_ends_at_the_calls_deadline(
+    mcp: tuple[FakeMcp, FakeSeams],
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[tuple[str, str]],
+    check: str,
+) -> None:
+    """The deadline runs from the entry of the call: a stuck disk holds neither app nor slot."""
+    fake, _seams = mcp
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+
+    def _hangs(*_a: Any) -> Any:
+        loop.call_soon_threadsafe(entered.set)
+        release.wait(FALLBACK_TIMEOUT_SECS)
+        return frozenset() if check == "approval" else None
+
+    async def _deadline(work: Any, timeout: float) -> Any:
+        # ``wait_for`` at its deadline, reached exactly when the check hangs.
+        assert timeout == calls.TIMEOUT_S
+        task = asyncio.ensure_future(work)
+        await await_until(entered)
+        task.cancel()
+        await asyncio.wait({task})
+        raise asyncio.TimeoutError
+
+    if check == "approval":
+        monkeypatch.setattr(calls, "app_connection_calls", _hangs)
+    else:
+        hung = dataclasses.replace(calls.DEFAULT_SEAMS, **{check: _hangs})
+        monkeypatch.setattr(calls, "DEFAULT_SEAMS", hung)
+    timed = SimpleNamespace(**{**vars(asyncio), "wait_for": _deadline})
+    monkeypatch.setattr(calls, "asyncio", timed)
+    try:
+        with pytest.raises(calls.ConnectionCallError) as err:
+            await finished(_call(), "the call ends while its check still hangs")
+    finally:
+        release.set()
+    assert (err.value.status, err.value.code) == (504, "connection_unreachable")
+    assert rows == [("error", "connection_unreachable (outcome unknown)")]
+    assert calls._in_flight == {} and not fake.called.is_set()
 
 
 @pytest.mark.asyncio

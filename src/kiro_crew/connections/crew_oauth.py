@@ -210,6 +210,7 @@ def safe_error_code(value: Any, default: str) -> str:
 _TRANSIENT_CODES = frozenset(
     {
         "exchange_failed",
+        "gateway_restarting",
         "server_error",
         "slow_down",
         "temporarily_unavailable",
@@ -1534,7 +1535,13 @@ async def _disconnect(slug: str, store: TokenStore) -> dict[str, bool]:
             _audit("connections_crew_oauth_disconnect", "ok", slug, "revoke_kept_shared")
             return {"removed": removed, "revoked": False, "shared": True}
         for _ in range(_DISCONNECT_ROUNDS):
-            held = await asyncio.to_thread(store.read, slug)
+            held: tuple[Tokens, str] | None
+            try:
+                # Its grant id first: a reader that wrote one during the refresh or the
+                # revoke below would move the revision both of them start from.
+                held = await _identified(slug, store)
+            except CrewOAuthError:
+                held = await asyncio.to_thread(store.read, slug)
             if held is None:
                 # An entry Crew cannot parse is never used, but must not outlive Disconnect.
                 if await asyncio.to_thread(store.present, slug):
