@@ -263,24 +263,33 @@ def _model_device() -> str:
     return "cpu"
 
 
-def _cpu_lacks_native_bf16() -> bool:
-    """Whether this is an x86 CPU whose flags name neither avx512_bf16 nor amx_bf16.
+def _x86_cpu_flags() -> list[set[str]]:
+    """The flags of each CPU ``/proc/cpuinfo`` lists, or none where it lists none.
 
-    torch computes bfloat16 there by conversion, and float32 gives the same
-    answers several times faster; torch's own mkldnn bf16 probe still says yes,
-    so the flags decide. Read as ``embeddings_native._linux_x86_64_cpu_flags``
-    reads them, which this environment cannot import. No x86 flags line
-    (aarch64, macOS, Windows) answers False.
+    Read as ``embeddings_native._linux_x86_64_cpu_flags`` reads them, which this
+    environment cannot import. Only x86 prints a ``flags`` line, so aarch64,
+    macOS and Windows answer an empty list. ``strands_decider_cpu.py`` carries
+    the same function, and a test keeps the two equal.
     """
     try:
         with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
-            cpus = [
+            return [
                 set(value.split())
                 for key, _, value in (line.partition(":") for line in f)
                 if key.strip() == "flags"
             ]
     except OSError:
-        return False
+        return []
+
+
+def _cpu_lacks_native_bf16() -> bool:
+    """Whether this is an x86 CPU whose flags name neither avx512_bf16 nor amx_bf16.
+
+    torch computes bfloat16 there by conversion, and float32 gives the same
+    answers several times faster; torch's own mkldnn bf16 probe still says yes,
+    so the flags decide. No x86 flags line (aarch64, macOS, Windows) answers False.
+    """
+    cpus = _x86_cpu_flags()
     return bool(cpus) and not any(cpu & {"avx512_bf16", "amx_bf16"} for cpu in cpus)
 
 
@@ -291,13 +300,16 @@ def _float32_fits() -> bool:
     ``memory.max`` and ``memory.high`` from this process's cgroup up to the root
     at least one, so a limit that fits bfloat16 never kills or throttles a float32
     load. A level without the file has no memory controller, so no limit there.
-    Anything else unread (cgroup v1, a hidden file, Windows) answers False.
+    macOS has no cgroups, so there physical memory alone decides. Anything else
+    unread (cgroup v1, a hidden file, Windows) answers False.
     """
     try:
         if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") < (
             FLOAT32_RAM_FACTOR * FLOAT32_PEAK_BYTES
         ):
             return False
+        if sys.platform == "darwin":
+            return True
         # Bytes split at LF only: the kernel prints a group's path raw, in any bytes.
         with open("/proc/self/cgroup", "rb") as f:
             group = next(line[3:] for line in f.read().split(b"\n") if line.startswith(b"0::"))

@@ -1,17 +1,19 @@
-"""Serve Strands Decider 2B for Kiro Crew's decision seam.
+"""Serve Strands Decider v2 E2B for Kiro Crew's decision seam.
 
 Runs inside the model's own environment, never the gateway's: it imports torch,
-transformers, peft and strands_decider, which Kiro Crew does not depend on. The
-checkpoint is the LoRA adapter and head; the Qwen base it adapts is mirrored
-beside it in ``base/``. Both were downloaded and verified by the gateway, so
-nothing here reaches the network.
+transformers and strands_decider, which Kiro Crew does not depend on. The
+checkpoint is one merged Gemma 4 model with its readout, downloaded and
+verified by the gateway, so nothing here reaches the network.
+
+The model loads as bfloat16 on the Apple silicon GPU, and on a CPU whose x86
+flags all name avx512_bf16 or amx_bf16. Otherwise a CPU load is float32 when the
+machine has the memory for it, and bfloat16 when it does not.
 """
 
 import argparse
 import asyncio
 import contextlib
 import gc
-import json
 import os
 import sys
 import threading
@@ -34,12 +36,17 @@ TORCH_THREADS = _torch_threads()
 os.environ.setdefault("OMP_NUM_THREADS", str(TORCH_THREADS))
 os.environ.setdefault("MKL_NUM_THREADS", str(TORCH_THREADS))
 # How long a decision waits for the one in progress before it is refused. The
-# client's own timeout is 5 s and one CPU inference takes about 3 s, so a request
-# queued longer than this would be answered after its caller gave up.
+# client's own timeout is 5 s and one CPU inference takes a second or more, so a
+# request queued longer than this would be answered after its caller gave up.
 QUEUE_WAIT_SECS = 1.0
 # The gateway counts this server ready only once it echoes this secret, so a
 # program that took the port while the weights loaded is never mistaken for it.
 ATTEST = os.environ.pop("KIROCREW_LOCAL_ATTEST", "")
+# What a float32 load holds at its peak, measured on an x86 CPU without native
+# bf16: 27.4 GiB while it loads, about 19 GiB once loaded.
+FLOAT32_PEAK_BYTES = 28 << 30
+# float32 only on a machine with this many times that peak.
+FLOAT32_RAM_FACTOR = 1
 
 
 def _wait_for_end_of_input() -> None:
@@ -76,11 +83,83 @@ def _exit_when_gateway_lets_go() -> None:
 
 threading.Thread(target=_exit_when_gateway_lets_go, daemon=True).start()
 
+
+def _x86_cpu_flags() -> list[set[str]]:
+    """The flags of each CPU ``/proc/cpuinfo`` lists, or none where it lists none.
+
+    Read as ``embeddings_native._linux_x86_64_cpu_flags`` reads them, which this
+    environment cannot import. Only x86 prints a ``flags`` line, so aarch64,
+    macOS and Windows answer an empty list. ``plumb_cpu.py`` carries the same
+    function, and a test keeps the two equal.
+    """
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
+            return [
+                set(value.split())
+                for key, _, value in (line.partition(":") for line in f)
+                if key.strip() == "flags"
+            ]
+    except OSError:
+        return []
+
+
+def _float32_fits() -> bool:
+    """Whether the machine, and every cgroup this process is in, holds a float32 load.
+
+    The machine needs ``FLOAT32_RAM_FACTOR`` float32 peaks, and each cgroup v2
+    ``memory.max`` and ``memory.high`` from this process's cgroup up to the root
+    at least one, so a limit that fits bfloat16 never kills or throttles a float32
+    load. A level without the file has no memory controller, so no limit there.
+    macOS has no cgroups, so there physical memory alone decides. Anything else
+    unread (cgroup v1, a hidden file, Windows) answers False.
+    """
+    try:
+        if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") < (
+            FLOAT32_RAM_FACTOR * FLOAT32_PEAK_BYTES
+        ):
+            return False
+        if sys.platform == "darwin":
+            return True
+        # Bytes split at LF only: the kernel prints a group's path raw, in any bytes.
+        with open("/proc/self/cgroup", "rb") as f:
+            group = next(line[3:] for line in f.read().split(b"\n") if line.startswith(b"0::"))
+        cgroup = "/sys/fs/cgroup" + group.decode(errors="surrogateescape").rstrip("/")
+        with open(cgroup + "/cgroup.controllers", encoding="utf-8"):
+            pass
+        while True:
+            for name in ("memory.max", "memory.high"):
+                try:
+                    with open(f"{cgroup}/{name}", encoding="utf-8") as f:
+                        limit = f.read().strip()
+                except FileNotFoundError:
+                    continue
+                if limit != "max" and int(limit) < FLOAT32_PEAK_BYTES:
+                    return False
+            if cgroup == "/sys/fs/cgroup":
+                return True
+            cgroup = cgroup.rsplit("/", 1)[0]
+    except (AttributeError, OSError, StopIteration, ValueError):
+        return False
+
+
+def _dtype(device: str) -> str:
+    """``bfloat16`` on the GPU, or on a CPU whose x86 flags all name avx512_bf16 or amx_bf16.
+
+    Otherwise ``float32`` when the machine holds one float32 peak, and
+    ``bfloat16`` when it does not or cannot be read.
+    """
+    if device != "cpu":
+        return "bfloat16"
+    cpus = _x86_cpu_flags()
+    if cpus and all(cpu & {"avx512_bf16", "amx_bf16"} for cpu in cpus):
+        return "bfloat16"
+    return "float32" if _float32_fits() else "bfloat16"
+
+
 import torch  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi.responses import PlainTextResponse  # noqa: E402
-from strands_decider import modeling  # noqa: E402
-from strands_decider.server import create_app, get_engine  # noqa: E402
+from strands_decider.server import create_app  # noqa: E402
 
 torch.set_num_threads(TORCH_THREADS)
 torch.set_num_interop_threads(1)
@@ -89,20 +168,6 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--weights", required=True)
 parser.add_argument("--port", type=int, required=True)
 args = parser.parse_args()
-
-# The checkpoint's config names its base by Hub id; the pinned files cannot be
-# edited, so the id is replaced with the mirrored copy as the config is read.
-BASE_DIR = os.path.join(args.weights, "base")
-_from_json = modeling.StrandsDeciderConfig.from_json
-
-
-def _from_json_local_base(path: str) -> "modeling.StrandsDeciderConfig":
-    config = _from_json(path)
-    config.base_model = BASE_DIR
-    return config
-
-
-modeling.StrandsDeciderConfig.from_json = staticmethod(_from_json_local_base)  # type: ignore[method-assign]
 
 
 def _model_device() -> str:
@@ -122,10 +187,21 @@ def _release_mps() -> None:
         pass
 
 
+def _create(weights: str, device: str, dtype: str) -> Any:
+    return create_app(
+        weights,
+        device=device,
+        dtype=dtype,
+        model_name="strands-decider-2b",
+        queue_timeout=QUEUE_WAIT_SECS,
+    )
+
+
 def _load_app(weights: str) -> Any:
     device = _model_device()
+    dtype = _dtype(device)
     try:
-        app = create_app(weights, device=device, model_name="strands-decider-2b")
+        app = _create(weights, device, dtype)
     except Exception as exc:
         if device == "cpu":
             raise
@@ -134,8 +210,9 @@ def _load_app(weights: str) -> Any:
     if app is None:
         _release_mps()
         device = "cpu"
-        app = create_app(weights, device=device, model_name="strands-decider-2b")
-    print(f"strands-decider device={device}", file=sys.stderr, flush=True)
+        dtype = _dtype(device)
+        app = _create(weights, device, dtype)
+    print(f"strands-decider device={device} dtype={dtype}", file=sys.stderr, flush=True)
     return app
 
 
@@ -145,56 +222,6 @@ app = _load_app(args.weights)
 @app.get("/kirocrew-attest", include_in_schema=False)
 def _attest() -> PlainTextResponse:
     return PlainTextResponse(ATTEST, status_code=200 if ATTEST else 404)
-
-
-def _blank_null_criteria(body: bytes) -> bytes:
-    # Kiro Crew sends an option with no rubric as ``null``; Strands' schema
-    # types every rubric as a string and answers 422 to a null one, which would
-    # skip every decision. An empty rubric means the same thing to it.
-    try:
-        data = json.loads(body)
-    except ValueError:
-        return body
-    questions = data.get("questions") if isinstance(data, dict) else None
-    if not isinstance(questions, dict):
-        return body
-    for question in questions.values():
-        criteria = question.get("criteria") if isinstance(question, dict) else None
-        if isinstance(criteria, dict):
-            for option, rubric in criteria.items():
-                if rubric is None:
-                    criteria[option] = ""
-    return json.dumps(data).encode()
-
-
-class _NullCriteriaToEmpty:
-    """ASGI wrapper applying ``_blank_null_criteria`` to decision requests."""
-
-    def __init__(self, inner: Any) -> None:
-        self.inner = inner
-
-    async def __call__(self, scope, receive, send):  # type: ignore[no-untyped-def]
-        if scope["type"] != "http" or scope.get("path") != "/v1/systemone":
-            return await self.inner(scope, receive, send)
-        chunks = []
-        while True:
-            message = await receive()
-            chunks.append(message.get("body", b""))
-            if not message.get("more_body"):
-                break
-        body = _blank_null_criteria(b"".join(chunks))
-        headers = [(k, v) for k, v in scope["headers"] if k != b"content-length"]
-        headers.append((b"content-length", str(len(body)).encode()))
-        delivered = False
-
-        async def replay():  # type: ignore[no-untyped-def]
-            nonlocal delivered
-            if delivered:
-                return await receive()
-            delivered = True
-            return {"type": "http.request", "body": body, "more_body": False}
-
-        await self.inner(dict(scope, headers=headers), replay, send)
 
 
 def _disk_waits() -> tuple[int, int | None]:
@@ -241,16 +268,13 @@ def _log_disk_waits(name: str):  # type: ignore[no-untyped-def]
 class _OneAtATime:
     """ASGI wrapper running one decision request at a time.
 
-    Strands' endpoint is synchronous, so its framework runs each request on a
-    thread pool of about 40 with no lock, and every inference uses
-    ``TORCH_THREADS`` cores. Concurrent requests then oversubscribe the CPU until
-    each takes longer than the client waits, and an abandoned request would
-    still be computed to the end. A request that cannot start within
-    ``QUEUE_WAIT_SECS`` is answered 503 at once; the gate records it as a
-    provider error and the caller falls back as it does for any refused
-    decision. ``stop_if_client_gone``, registered on each model layer, stops
-    the decision in progress before its next layer once its client has closed
-    the connection, so the lock is free for the next one.
+    The engine already runs one inference at a time. This wrapper also runs one
+    request at a time so that ``stop_if_client_gone``, registered on each model
+    layer, stops the decision in progress before its next layer once its client
+    has closed the connection, and the lock is free for the next one. A request
+    that cannot start within ``QUEUE_WAIT_SECS`` is answered 503 at once;
+    ``decide`` records it as a provider error and the caller falls back as it
+    does for any refused decision.
     """
 
     def __init__(self, inner: Any, wait_secs: float) -> None:
@@ -310,11 +334,10 @@ class _OneAtATime:
             self.lock.release()
 
 
-gate = _OneAtATime(_NullCriteriaToEmpty(app), QUEUE_WAIT_SECS)
-# Strands has no step of its own to stop a decision at, but the Qwen base it
-# adapts calls each decoder layer as a module, so torch runs this check before
-# every layer.
-for layer in get_engine().model.torso.get_base_model().layers:
+gate = _OneAtATime(app, QUEUE_WAIT_SECS)
+# Strands has no step of its own to stop a decision at, but the Gemma 4 decoder
+# calls each layer as a module, so torch runs this check before every layer.
+for layer in app.state.engine.backend.model.model.language_model.layers:
     layer.register_forward_pre_hook(gate.stop_if_client_gone)
 
 uvicorn.run(gate, host="127.0.0.1", port=args.port, log_level="warning")

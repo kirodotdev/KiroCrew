@@ -1,15 +1,12 @@
-"""The Strands Decider launcher's ASGI wrappers: null rubrics, one decision at a time,
-and a decision stopped once its client has gone.
+"""The Strands Decider launcher's ASGI gate and its dtype choice.
 
-Kiro Crew's wire format types each option's rubric as nullable and sends ``null``
-for an option with none; Strands Decider's server types every rubric as a string
-and answers 422 to a null one, so without the rewrite every decision would be
-skipped. Its endpoint also runs every request concurrently on a thread pool, so
-the launcher admits one decision at a time, refuses one that cannot start in
-time and stops one whose client has closed the connection. The launcher runs
-in the model's own environment and imports torch and strands_decider at module
-level, so these tests load only its wrapper definitions from source and drive
-them as plain ASGI with no server.
+Strands Decider's engine runs one inference at a time, and the launcher also
+admits one decision at a time: it refuses one that cannot start in time and
+stops one whose client has closed the connection. Kiro Crew sends ``null`` for
+an option with no rubric, and the v2 server reads it as no rubric, so the body
+reaches the app as sent. The launcher runs in the model's own environment and
+imports torch and strands_decider at module level, so these tests load only its
+definitions from source and drive them as plain ASGI with no server.
 """
 
 from __future__ import annotations
@@ -17,11 +14,12 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
-import json
+import io
 import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -39,15 +37,17 @@ _LAUNCHER = (
     / "strands_decider_cpu.py"
 )
 _NAMES = {
-    "_blank_null_criteria",
-    "_NullCriteriaToEmpty",
     "_OneAtATime",
     "_disk_waits",
     "_log_disk_waits",
+    "_x86_cpu_flags",
+    "_float32_fits",
+    "_dtype",
 }
+_CONSTANTS = {"FLOAT32_PEAK_BYTES", "FLOAT32_RAM_FACTOR"}
 
 
-def _load() -> dict:
+def _load(namespace: dict | None = None) -> dict:
     tree = ast.parse(_LAUNCHER.read_text(encoding="utf-8"))
     defs: list[ast.stmt] = [
         node
@@ -55,17 +55,23 @@ def _load() -> dict:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in _NAMES
     ]
     assert {d.name for d in defs if isinstance(d, (ast.FunctionDef, ast.ClassDef))} == _NAMES
+    defs += [
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id in _CONSTANTS for t in node.targets)
+    ]
     # The launcher's own imports are not lifted, so the names its definitions
     # use are seeded here; compiling with dont_inherit keeps this module's
     # __future__ flags from deciding whether its annotations evaluate.
-    namespace: dict = {
-        "json": json,
+    namespace = {
         "Any": Any,
         "asyncio": asyncio,
         "threading": threading,
         "contextlib": contextlib,
         "sys": sys,
         "time": time,
+        **(namespace or {}),
     }
     code = compile(
         ast.Module(body=defs, type_ignores=[]), str(_LAUNCHER), "exec", dont_inherit=True
@@ -77,85 +83,258 @@ def _load() -> dict:
 
 
 _NS = _load()
-_blank = _NS["_blank_null_criteria"]
-_Wrapper = _NS["_NullCriteriaToEmpty"]
 _Gate = _NS["_OneAtATime"]
 
 
-def _request(criteria: dict) -> dict:
-    return {"questions": {"q": {"type": "choice", "criteria": criteria}}, "state": {}}
-
-
-def test_the_client_sends_null_rubrics_and_they_arrive_as_empty_strings() -> None:
+def test_the_client_sends_an_option_with_no_rubric_as_null() -> None:
     wire = _to_wire({}, "strands-decider-2b", [Choice(id="q", prompt="Which?", options=["a", "b"])])
+
     assert wire["questions"]["q"]["criteria"] == {"a": None, "b": None}
-
-    out = json.loads(_blank(json.dumps(wire).encode()))
-
-    assert out["questions"]["q"]["criteria"] == {"a": "", "b": ""}
-    assert out["questions"]["q"]["instructions"] == "Which?"
-    assert out["model"] == "strands-decider-2b"
+    assert wire["model"] == "strands-decider-2b"
 
 
-def test_rubric_text_and_list_criteria_are_kept() -> None:
-    body = json.dumps(_request({"a": None, "b": "pick b when it rains"})).encode()
-    body_score = json.dumps(
-        {"questions": {"s": {"type": "score", "criteria": ["low", "high"]}}}
-    ).encode()
+def _dtype(cpuinfo: str | None, float32_fits: bool = True) -> str:
+    def fake_open(path: str, *_args: Any, **_kwargs: Any) -> io.StringIO:
+        if path != "/proc/cpuinfo" or cpuinfo is None:
+            raise FileNotFoundError(path)
+        return io.StringIO(cpuinfo)
 
-    out = json.loads(_blank(body))
-
-    assert out["questions"]["q"]["criteria"] == {"a": "", "b": "pick b when it rains"}
-    assert json.loads(_blank(body_score))["questions"]["s"]["criteria"] == ["low", "high"]
-
-
-def test_bodies_without_criteria_pass_through_byte_identical() -> None:
-    for body in (b"not json", b"[1, 2]", json.dumps({"questions": []}).encode()):
-        assert _blank(body) == body
+    namespace = _load({"open": fake_open})
+    namespace["_float32_fits"] = lambda: float32_fits
+    return namespace["_dtype"]("cpu")
 
 
-def _drive(path: str, chunks: list[bytes]) -> tuple[bytes, dict]:
-    seen: dict = {}
+_AMX = "flags\t: avx2 amx_bf16 amx_tile\n"
+_NO_BF16 = "flags\t: fpu sse2 avx2 avx512f avx512bw\n"
 
-    async def inner(scope, receive, send):  # type: ignore[no-untyped-def]
-        message = await receive()
-        seen["body"] = message["body"]
-        seen["headers"] = dict(scope["headers"])
 
-    pending = [
-        {"type": "http.request", "body": c, "more_body": i < len(chunks) - 1}
-        for i, c in enumerate(chunks)
+@pytest.mark.parametrize(
+    "cpuinfo",
+    [
+        pytest.param(_AMX * 2, id="amx"),
+        pytest.param("flags\t: avx2 avx512f avx512_bf16\n", id="avx512-bf16"),
+    ],
+)
+def test_bfloat16_on_an_x86_cpu_with_native_bf16(cpuinfo: str) -> None:
+    assert _dtype(cpuinfo, float32_fits=True) == "bfloat16"
+
+
+@pytest.mark.parametrize(
+    "cpuinfo",
+    [
+        pytest.param(_NO_BF16 * 2, id="no-bf16"),
+        pytest.param(_AMX + _NO_BF16, id="hybrid"),
+        pytest.param("flags\t:\n", id="empty-flags"),
+        pytest.param("Features\t: fp asimd bf16\n", id="aarch64"),
+        pytest.param(None, id="no-cpuinfo"),
+    ],
+)
+def test_any_other_cpu_is_float32_when_it_fits_and_bfloat16_when_not(
+    cpuinfo: str | None,
+) -> None:
+    assert _dtype(cpuinfo, float32_fits=True) == "float32"
+    assert _dtype(cpuinfo, float32_fits=False) == "bfloat16"
+
+
+_GIB = 1 << 30
+_ROOMY_CGROUP = {
+    "/proc/self/cgroup": "0::/user.slice/strands.scope\n",
+    "/sys/fs/cgroup/user.slice/strands.scope/cgroup.controllers": "memory pids\n",
+    "/sys/fs/cgroup/user.slice/strands.scope/memory.max": "max\n",
+}
+
+
+def _float32_fits(
+    ram_gib: float, platform: str, files: dict[str, str], sysconf: bool = True
+) -> bool:
+    def fake_open(path: str, mode: str = "r", **_kwargs: Any) -> Any:
+        if path not in files:
+            raise FileNotFoundError(path)
+        raw = io.BytesIO(files[path].encode())
+        return raw if "b" in mode else io.TextIOWrapper(raw, encoding="utf-8")
+
+    pages = int(ram_gib * _GIB) // 4096
+    fake_os: Any = SimpleNamespace()
+    if sysconf:
+        fake_os.sysconf = lambda name: {"SC_PHYS_PAGES": pages, "SC_PAGE_SIZE": 4096}[name]
+    namespace = _load({"open": fake_open, "os": fake_os, "sys": SimpleNamespace(platform=platform)})
+    return namespace["_float32_fits"]()
+
+
+@pytest.mark.parametrize(
+    ("ram_gib", "platform", "files"),
+    [
+        pytest.param(31.3, "linux", _ROOMY_CGROUP, id="linux-32gb"),
+        pytest.param(32, "darwin", {}, id="mac-32gb"),
+        pytest.param(28, "darwin", {}, id="mac-28gib"),
+    ],
+)
+def test_float32_fits_a_machine_that_holds_one_float32_peak(
+    ram_gib: float, platform: str, files: dict[str, str]
+) -> None:
+    assert _float32_fits(ram_gib, platform, files)
+
+
+@pytest.mark.parametrize(
+    ("ram_gib", "platform", "files"),
+    [
+        pytest.param(24, "darwin", {}, id="mac-24gb"),
+        pytest.param(16, "darwin", {}, id="mac-16gb"),
+        pytest.param(15.3, "linux", _ROOMY_CGROUP, id="linux-16gb"),
+        pytest.param(27.9, "linux", _ROOMY_CGROUP, id="linux-just-under-28gib"),
+        pytest.param(
+            64,
+            "linux",
+            {
+                **_ROOMY_CGROUP,
+                "/sys/fs/cgroup/user.slice/memory.high": f"{20 * _GIB}\n",
+            },
+            id="parent-memory-high",
+        ),
+        pytest.param(
+            64,
+            "linux",
+            {
+                **_ROOMY_CGROUP,
+                "/sys/fs/cgroup/user.slice/strands.scope/memory.max": f"{20 * _GIB}\n",
+            },
+            id="cgroup-limit",
+        ),
+        pytest.param(
+            64,
+            "linux",
+            {
+                **_ROOMY_CGROUP,
+                "/sys/fs/cgroup/user.slice/strands.scope/memory.max": f"{26 * _GIB}\n",
+            },
+            id="cgroup-limit-under-28gib",
+        ),
+        pytest.param(64, "linux", {"/proc/self/cgroup": "4:memory:/docker/x\n"}, id="cgroup-v1"),
+        pytest.param(64, "linux", {}, id="no-proc"),
+    ],
+)
+def test_float32_does_not_fit_below_one_float32_peak_or_an_unread_limit(
+    ram_gib: float, platform: str, files: dict[str, str]
+) -> None:
+    assert not _float32_fits(ram_gib, platform, files)
+
+
+def test_float32_does_not_fit_where_memory_cannot_be_read() -> None:
+    assert not _float32_fits(64, "win32", {}, sysconf=False)
+    assert not _float32_fits(64, "linux", _ROOMY_CGROUP, sysconf=False)
+
+
+def _create_app_keywords() -> dict[str, str]:
+    tree = ast.parse(_LAUNCHER.read_text(encoding="utf-8"))
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "create_app"
     ]
+    assert len(calls) == 1
+    return {k.arg: ast.unparse(k.value) for k in calls[0].keywords if k.arg}
 
-    async def receive():  # type: ignore[no-untyped-def]
-        return pending.pop(0)
 
-    raw = b"".join(chunks)
-    scope = {
-        "type": "http",
-        "path": path,
-        "headers": [(b"content-length", str(len(raw)).encode()), (b"x-other", b"1")],
+def test_the_launcher_serves_the_model_in_the_chosen_dtype() -> None:
+    keywords = _create_app_keywords()
+
+    assert keywords["device"] == "device"
+    assert keywords["dtype"] == "dtype"
+    assert keywords["queue_timeout"] == "QUEUE_WAIT_SECS"
+    source = ast.unparse(ast.parse(_LAUNCHER.read_text(encoding="utf-8")))
+    assert source.count("dtype = _dtype(device)") == 2
+
+
+def _code_of(path: Path, name: str) -> str:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+    first = fn.body[0]
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+        fn.body = fn.body[1:]
+    return ast.unparse(fn)
+
+
+@pytest.mark.parametrize("name", ["_x86_cpu_flags", "_float32_fits"])
+def test_both_launchers_carry_the_same_cpu_and_memory_reads(name: str) -> None:
+    plumb = _LAUNCHER.with_name("plumb_cpu.py")
+
+    assert _code_of(_LAUNCHER, name) == _code_of(plumb, name)
+
+
+@pytest.mark.parametrize("name", ["_x86_cpu_flags", "_float32_fits"])
+def test_the_gateway_reads_the_host_as_the_launcher_does(name: str) -> None:
+    from kiro_crew.decisions import local_dtype
+
+    assert _code_of(Path(local_dtype.__file__), name) == _code_of(_LAUNCHER, name)
+    assert (local_dtype.FLOAT32_PEAK_BYTES, local_dtype.FLOAT32_RAM_FACTOR) == (28 << 30, 1)
+
+
+@pytest.mark.parametrize(
+    ("platform", "machine", "flags", "fits", "float32"),
+    [
+        ("darwin", "arm64", [], True, False),
+        ("darwin", "arm64", [], False, False),
+        ("darwin", "x86_64", [], True, True),
+        ("linux", "x86_64", [{"avx2"}], True, True),
+        ("linux", "x86_64", [{"avx2"}], False, False),
+        ("linux", "x86_64", [{"amx_bf16"}, {"avx512_bf16"}], True, False),
+        ("linux", "x86_64", [{"amx_bf16"}, {"avx2"}], True, True),
+        ("linux", "aarch64", [], True, True),
+        ("win32", "AMD64", [], False, False),
+    ],
+)
+def test_the_gateway_predicts_the_launchers_dtype(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    machine: str,
+    flags: list[set[str]],
+    fits: bool,
+    float32: bool,
+) -> None:
+    from kiro_crew.decisions import local_dtype
+
+    monkeypatch.setattr(local_dtype, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(local_dtype, "platform", SimpleNamespace(machine=lambda: machine))
+    monkeypatch.setattr(local_dtype, "_x86_cpu_flags", lambda: flags)
+    monkeypatch.setattr(local_dtype, "_float32_fits", lambda: fits)
+    device = "mps" if (platform, machine) == ("darwin", "arm64") else "cpu"
+    namespace = _load()
+    namespace["_x86_cpu_flags"] = lambda: flags
+    namespace["_float32_fits"] = lambda: fits
+
+    assert local_dtype.strands_loads_float32() is float32
+    assert (namespace["_dtype"](device) == "float32") is float32
+
+
+def test_the_gateway_predicts_bfloat16_on_a_mac_whose_cpu_would_run_float32(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.decisions import local_dtype
+
+    monkeypatch.setattr(local_dtype, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(local_dtype, "platform", SimpleNamespace(machine=lambda: "arm64"))
+    monkeypatch.setattr(local_dtype, "_float32_fits", lambda: True)
+    namespace = _load()
+    namespace["_x86_cpu_flags"] = lambda: []
+    namespace["_float32_fits"] = lambda: True
+
+    assert local_dtype.strands_loads_float32() is False
+    assert namespace["_dtype"]("cpu") == "float32"
+
+
+def test_float32_needs_one_float32_peak() -> None:
+    tree = ast.parse(_LAUNCHER.read_text(encoding="utf-8"))
+    values = {
+        t.id: ast.unparse(n.value)
+        for n in tree.body
+        if isinstance(n, ast.Assign)
+        for t in n.targets
+        if isinstance(t, ast.Name) and t.id in ("FLOAT32_RAM_FACTOR", "FLOAT32_PEAK_BYTES")
     }
-    asyncio.run(_Wrapper(inner)(scope, receive, None))
-    return seen["body"], seen["headers"]
-
-
-def test_decision_requests_reach_the_app_rewritten_with_a_matching_length() -> None:
-    raw = json.dumps(_request({"a": None, "b": None})).encode()
-
-    body, headers = _drive("/v1/systemone", [raw[:10], raw[10:]])
-
-    assert json.loads(body)["questions"]["q"]["criteria"] == {"a": "", "b": ""}
-    assert headers[b"content-length"] == str(len(body)).encode()
-    assert headers[b"x-other"] == b"1"
-
-
-def test_other_routes_are_not_touched() -> None:
-    raw = json.dumps(_request({"a": None})).encode()
-
-    body, _ = _drive("/kirocrew-attest", [raw])
-
-    assert body == raw
+    assert values == {
+        "FLOAT32_RAM_FACTOR": "1",
+        "FLOAT32_PEAK_BYTES": "28 << 30",
+    }
 
 
 #: Admission wait for a request that must be admitted. It only bounds a run that
@@ -327,7 +506,7 @@ class _Layers:
 def test_a_decision_whose_client_left_stops_at_its_next_layer_and_frees_the_gate() -> None:
     async def main() -> tuple:
         app = _Layers()
-        gate = _Gate(_Wrapper(app), 0.01)
+        gate = _Gate(app, 0.01)
         assert hasattr(gate, "stop_if_client_gone"), "the gate has no check to run before a layer"
         app.hook = gate.stop_if_client_gone
         scope = {"type": "http", "path": _DECIDE, "headers": []}
@@ -372,10 +551,10 @@ def test_a_decision_that_waited_for_disk_is_logged_and_other_routes_are_not(
     assert log.endswith(" s, 35700 major page faults, 5120 MiB read from disk\n")
 
 
-def test_the_launcher_hooks_every_base_layer_before_it_serves() -> None:
+def test_the_launcher_hooks_every_decoder_layer_before_it_serves() -> None:
     source = _LAUNCHER.read_text(encoding="utf-8")
-    gate = source.find("gate = _OneAtATime(_NullCriteriaToEmpty(app), QUEUE_WAIT_SECS)")
-    layers = source.find("for layer in get_engine().model.torso.get_base_model().layers:")
+    gate = source.find("gate = _OneAtATime(app, QUEUE_WAIT_SECS)")
+    layers = source.find("for layer in app.state.engine.backend.model.model.language_model.layers:")
     hook = source.find("layer.register_forward_pre_hook(gate.stop_if_client_gone)")
     serve = source.find("uvicorn.run(gate,")
     assert -1 < gate < layers < hook < serve

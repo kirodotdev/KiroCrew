@@ -17,17 +17,18 @@ talks to it unchanged. This module owns three things:
   launcher, both shipped beside this module in ``local_servers/``.
 
 The quality numbers are the share of Jev's correct answers each model matched on
-the same 231 public JevBench items (easy, original and hard tiers), measured on a
-10-core CPU. Jev answered 200 of them correctly (48/48, 71/72, 81/111); the hard
-tier gets its own number because it is where the models separate. They are
-measurements of one host, not guarantees, and the card says so.
+the same 231 public JevBench items (easy, original and hard tiers). Jev answered
+200 of them correctly (48/48, 71/72, 81/111); the hard tier gets its own number
+because it is where the models separate. Each preset is measured on a 10-core CPU
+unless its entry names another host. They are measurements of one host, not
+guarantees, and the card says so.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from urllib.parse import urlsplit
 
 import yarl
@@ -69,18 +70,11 @@ RECOMMEND_RAM_FACTOR = 4
 
 @dataclass(frozen=True)
 class ModelFile:
-    """One weight file: its path under the model directory, sha256 and size.
-
-    *source*, when set, is the file's CDN path relative to :data:`MODEL_CDN`, for a
-    file mirrored from a different upstream repository than the preset's own --
-    the base model an adapter checkpoint is trained on. Empty means the preset's
-    ``<id>/<revision>/<path>``.
-    """
+    """One weight file: its path under the model directory, sha256 and size."""
 
     path: str
     sha256: str
     size: int
-    source: str = ""
 
 
 @dataclass(frozen=True)
@@ -98,10 +92,10 @@ class LocalModel:
     hard_relative_pct: int
     #: Peak resident memory of the server, measured, in GB.
     peak_ram_gb: float
-    #: Median seconds per decision on 10 CPU cores. Also the preset's declared
-    #: typical answer time where it is above the local spec's (``gate.capabilities``).
+    #: Median seconds per decision on a CPU. Also the preset's declared typical
+    #: answer time where it is above the local spec's (``gate.capabilities``).
     p50_secs: float
-    #: 95th-percentile seconds per decision on 10 CPU cores.
+    #: 95th-percentile seconds per decision on a CPU.
     p95_secs: float
     #: ``provider.timeout_ms`` written when the preset is chosen. Each decision
     #: point still clamps its own wait, so a slow answer degrades to "no decision".
@@ -113,6 +107,7 @@ class LocalModel:
     #: Launcher and dependency lock, by name under ``local_servers/``.
     launcher: str
     requirements: str
+    float32_peak_ram_gb: float | None = None
 
     @property
     def recommended_total_ram_gb(self) -> int:
@@ -132,8 +127,6 @@ class LocalModel:
 
     def file_url(self, f: ModelFile) -> str:
         """The CDN url of *f*."""
-        if f.source:
-            return f"{MODEL_CDN}/{f.source}"
         return f"{MODEL_CDN}/{self.id}/{self.revision}/{f.path}"
 
 
@@ -204,108 +197,72 @@ LOCAL_MODELS: tuple[LocalModel, ...] = (
     ),
     LocalModel(
         id="strands-decider-2b",
-        name="Strands Decider 2B",
+        name="Strands Decider v2 E2B",
         model="strands-decider-2b",
         default_port=8106,
-        jev_relative_pct=84,
-        hard_relative_pct=69,
-        peak_ram_gb=12.0,
-        p50_secs=0.64,
-        p95_secs=11.7,
+        jev_relative_pct=101,
+        hard_relative_pct=104,
+        peak_ram_gb=9.7,
+        p50_secs=1.1,
+        p95_secs=3.4,
         timeout_ms=5000,
-        revision="bb282d786bc251fd4e3068de3ada9ddbb38127cd",
-        # The LoRA adapter and head, plus the Qwen3.5-2B base they adapt, mirrored
-        # under ``base/``: the checkpoint names its base by Hub id, and the server
-        # would otherwise fetch it from the Hub on first start.
+        revision="eca68159a790d1e7ff93559d166dc3fbe24d5975",
+        # Strands Decider v2 E2B (strands-decider-E2B-gemma4-v2-2611), measured in
+        # bfloat16 with 4 torch threads on an 8-vCPU x86 host with AMX. JevBench:
+        # 202 of 231 correct (Jev: 200), 84 of 111 hard (Jev: 81). Peak memory is
+        # 9.7 GB on long JevBench items and 6.6 GB on Kiro Crew's own request shapes.
+        # Latency is Kiro Crew's shapes: p50 is model.route with no history, p95 the
+        # 11-option skills.select menu.
         files=(
             ModelFile(
-                "LICENSE.md",
-                "95e36511c33366a2105047cae24c04a60f09c4c755662050986eaf5547bf6fe9",
-                13079,
+                "LICENSE",
+                "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+                11358,
             ),
             ModelFile(
                 "NOTICE",
-                "3736ca5d7bfabf07ffdb2ad03fa92764c1a47cbb9649d97b92e7a505103be958",
-                456,
+                "85012916fa1247d58cdbf786496c3e6c86ed0e0ce7c86125d3075a0e6fb43cac",
+                714,
             ),
             ModelFile(
-                "chat_template.jinja",
-                "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80",
-                7755,
+                "config.json",
+                "1b28f3d2c3100f6c594754b81107428bd7b822a7f48272ca681dae9d2ec38330",
+                4954,
             ),
             ModelFile(
-                "head.safetensors",
-                "daad0727152b6185447cee36f78230c144312feb7b19f02749b19645238b5287",
-                4213224,
+                "decision_config.json",
+                "3eafa83fff4e497b4283ef684e59b6928011584901ae2b273c78ccf975b59b00",
+                5746,
             ),
             ModelFile(
-                "hobson_config.json",
-                "2ae86f2ed56975f68e8f2f368104df8ce0ff4b7d9d146dcaf8eec5626d62449d",
-                743,
+                "model.safetensors",
+                "593a28a67754653c7ffffff80a5186f18966cc6262c2f4f097414c187e5fd48c",
+                10246621918,
             ),
             ModelFile(
-                "lora/adapter_config.json",
-                "eb48e4ff81569664c4dd2a504b53da598eeaa390c265c2269ce4fe7526eab38a",
-                1271,
+                "processor_config.json",
+                "32bdf45d2ad4cc29a0822ddd157a182de76644f0419a6228d151495256e9813c",
+                1689,
             ),
             ModelFile(
-                "lora/adapter_model.safetensors",
-                "701bdb895887097f7954ec7eb06f7937d3b790035b5462195eb26abd80a4aebc",
-                67324872,
-            ),
-            ModelFile(
-                "provenance.json",
-                "eb9ab7e029d9cc6718a6302a3edc6085bbb42c4ee42284b8ee7727f0ab4416a1",
-                970,
+                "readout.safetensors",
+                "37b3f1c4670f1afb78007624e3ec2a2f55503d9b78602216e2f29a4cfb5111f6",
+                783472,
             ),
             ModelFile(
                 "tokenizer.json",
-                "a2cdd2e108566b09079afa8d266e9e65e7c280f27b771218237a06de5ba9cd86",
-                19989592,
+                "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f",
+                32169626,
             ),
             ModelFile(
                 "tokenizer_config.json",
-                "8671bed7c852ce9e661be94f179a7b4ffd091c2a65aea0363e5501c20318ee45",
-                1128,
-            ),
-            ModelFile(
-                "train_config.json",
-                "5d15c863a3b83103d4d59068a8341b61745b10079d6f8509fab537415d1eb31e",
-                1465,
-            ),
-            ModelFile(
-                "base/LICENSE",
-                "50cbab8a892c5f2993b8c7351a99182507472def3b1374558308605d99b86b32",
-                11343,
-                source="qwen3.5-2b-base/b1485b2fa6dfa1287294f269f5fb618e03d52d7c/LICENSE",
-            ),
-            ModelFile(
-                "base/NOTICE",
-                "18b57614497ebdb5811d9e9963a57ca0d6f005aaf1f2f4c923df857a49d2eefa",
-                286,
-                source="qwen3.5-2b-base/b1485b2fa6dfa1287294f269f5fb618e03d52d7c/NOTICE",
-            ),
-            ModelFile(
-                "base/config.json",
-                "ed1c1723241f23f7f4e23430759cbd7dcfb4103cbdfe052bfe7626b57c2615b4",
-                2908,
-                source="qwen3.5-2b-base/b1485b2fa6dfa1287294f269f5fb618e03d52d7c/config.json",
-            ),
-            ModelFile(
-                "base/model.safetensors-00001-of-00001.safetensors",
-                "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d",
-                4548221488,
-                source="qwen3.5-2b-base/b1485b2fa6dfa1287294f269f5fb618e03d52d7c/model.safetensors-00001-of-00001.safetensors",
-            ),
-            ModelFile(
-                "base/model.safetensors.index.json",
-                "74d2ddfe79f10f35b27b498632f02b97b60dd9ec39b35d7c5a890c399284e319",
-                64460,
-                source="qwen3.5-2b-base/b1485b2fa6dfa1287294f269f5fb618e03d52d7c/model.safetensors.index.json",
+                "9f4fec4b1dc6ecddf8f4a92e9caea5971c0e67d81309f3f9066a2bee8c362633",
+                3082,
             ),
         ),
         launcher="strands_decider_cpu.py",
         requirements="strands-decider-2b.requirements.txt",
+        float32_peak_ram_gb=29.4,
     ),
     LocalModel(
         id="laya",
@@ -442,10 +399,16 @@ def active_id(endpoint: object, model: object) -> str:
     return "custom"
 
 
-def as_payload(m: LocalModel) -> dict:
-    """*m* as the JSON the dashboard reads: the numbers a reader chooses by."""
+def as_payload(m: LocalModel, float32: bool = False) -> dict:
+    """*m* as the JSON the dashboard reads: the numbers a reader chooses by.
+
+    With *float32*, a preset that has a float32 figure reports it, and the threshold
+    that figure gives, in place of its bfloat16 ones.
+    """
+    if float32 and m.float32_peak_ram_gb is not None:
+        m = replace(m, peak_ram_gb=m.float32_peak_ram_gb)
     payload = asdict(m)
-    for internal in ("files", "launcher", "requirements", "revision"):
+    for internal in ("files", "launcher", "requirements", "revision", "float32_peak_ram_gb"):
         payload.pop(internal)
     payload["download_bytes"] = m.download_bytes
     payload["recommended_total_ram_gb"] = m.recommended_total_ram_gb
