@@ -71,6 +71,13 @@ async def _lazy_pane_relay_mint(request: web.Request) -> web.StreamResponse:
     return await instance_pane_relay.api_instances_pane_relay(request)
 
 
+async def _lazy_memory_erase(request: web.Request) -> web.StreamResponse:
+    """A connected Crew's own memory erase, imported on its first request."""
+    from kiro_crew.dashboard import instance_memory_erase
+
+    return await instance_memory_erase.api_instances_memory_erase(request)
+
+
 async def _lazy_pane_relay_renew(request: web.Request) -> web.StreamResponse:
     """The capability renewal, imported on its first request like the relay itself."""
     from kiro_crew.dashboard import instance_pane_relay
@@ -219,6 +226,9 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/instances/{id}/send-session", handlers_instances.api_instances_send_session
     )
+    # Remove's "delete its memory from my Kiro account": asks the crew for one step
+    # of its own erase (dashboard/instance_memory_erase.py). Before the catch-all.
+    app.router.add_post("/api/instances/{id}/memory-erase", _lazy_memory_erase)
     # One turn against a HEADLESS remote crew (Fargate or MicroVM), which has no
     # dashboard to embed and serves only a turn route. The gateway is the client
     # because the crew's control secret must not reach the browser. Registered

@@ -16,4 +16,5 @@ the person deleted in Kiro Files is deleted here.
 * :mod:`.local` reads the stores through Crew's own memory provider.
 * :mod:`.engine` runs one pass: take the removals down, send the memory up.
 * :mod:`.service` decides when a pass runs and what it covers.
+* :mod:`.erase` deletes this instance's memory from the account when its owner asks.
 """

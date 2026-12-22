@@ -13,6 +13,11 @@ point signs nothing and sends nothing, so no registration, upload, listing or
 download leaves the machine. The Kiro account's own memory sync switch is a third,
 separate control: the service applies it, and only once a request is made.
 
+One entry point asks the policy alone (:func:`policy_forbids`): deleting this
+instance's memory from the account at the owner's request (:mod:`.erase`). It sends
+record ids and no memory, and an owner who turned the setting off may still delete
+the copy the account holds.
+
 :func:`host_can_restore` is the other thing every restore entry point asks before
 it offers or lists anything: whether this host can publish a restored home at all.
 """

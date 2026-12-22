@@ -8311,6 +8311,7 @@ and only when three controls allow it: the owner's setting `memory.cloud_sync_en
 security policy's `capabilities.memory_cloud_sync` (read before any request is signed, so a
 Crew that turned it off or was forbidden sends nothing), and the Kiro service's own memory
 sync switch for the account and its organization.
+Deleting an instance's memory from the account when its owner removes that Crew from another Crew's list is run by the Crew being removed, with its own sign-in, for the machine owner's browser session only; the policy alone can forbid it, and no credential or memory crosses the connection ([memory-skills-hooks](memory-skills-hooks.md#deleting-an-instances-memory-from-the-account-erasepy)).
 The home pins the server-derived tenant/owner proof. Account changes do not rebind it. A
 Files snapshot can be imported in the owner terminal into a new home, or while creating a new EC2 Crew in the wizard. The source catalog and the launch selection both require the machine owner's browser session (`handlers/launch_sources.owner_browser_refusal`). Internal callers, app tokens, relayed panes and teammates cannot select a source. No dashboard or agent RPC accepts import
 bytes, destination paths, or credentials

@@ -8598,6 +8598,64 @@ A change listing retains at most 200,000 validated Crew record IDs across writes
 
 Structured facts project their text from the scrubbed native value. Their fingerprint includes the projection version, so the next successful upload pass refreshes older records without changing their IDs.
 
+### Deleting an instance's memory from the account (`erase.py`)
+
+Remove on a connected Crew's row (Settings → Remote Crew) asks what to do with that Crew's
+memory in the Kiro account. **Keep its memory in my Kiro account** is the default and
+changes nothing in the account. **Delete its memory from my Kiro account** deletes the
+memory records of that Crew's instance namespace (`CREW-<instance id>`) before the row is
+removed. The result is what deleting each of those memories in Kiro Files gives:
+
+- The registration in `CREW-INSTANCES` is not touched. The instance stays listed in Kiro
+  Files, with no memory.
+- Nothing is changed on the Crew's machine by the erase itself: its stores, sync state and
+  instance record are as they were. Remove does not stop the Crew. To its next pass the
+  deleted records are deletions the person made in the account, so it deletes the local
+  item paired with each one (`engine._Pass.pull`). The hold on a pass that would delete
+  most of what it sent (`MASS_DELETE_MIN`) covers deletions a pass sends up, not removals
+  it takes down, so it does not keep these. Memory the Crew saves afterwards is sent as
+  new records while its sync stays on.
+
+**The Crew deletes its own memory.** It knows its instance ID and holds its own Kiro
+sign-in, so no credential and no memory crosses the connection between the two machines.
+
+| Step | Where | What it does |
+|---|---|---|
+| the browser | `RemoteCrewPanelRemoveMemory.tsx` (`eraseCrewMemory`) | repeats the hub request while the answer is `more`; stops when a step leaves no fewer records than the one before, or after `MAX_ERASE_STEPS` |
+| the hub | `POST /api/instances/{id}/memory-erase` (`dashboard/instance_memory_erase.py`) | asks the Crew for one step over the existing connection (`SshTunnelManager.proxy_request`, an empty JSON body); reads only `state`, `deleted`, `remaining` and a known `reason` from the reply |
+| the Crew | `POST /api/memory/cloud-sync/erase` (`handlers/memory_cloud_erase.py`) | runs `erase.erase_step` and audits the outcome |
+
+`erase_step` holds the lock rounds hold (`service.store_lock`), lists the namespace
+(`CloudMemory.list_changes(None)`, bounded as for a pass) and deletes at most
+`STEP_DELETES` (50) of the listed records, pausing `WRITE_PAUSE_SECS` before each. It keeps
+no state: the listing names only records the account still holds, so repeating a step after
+a failure deletes what is left, and a step on an empty namespace answers `done`.
+
+**Who may run it.** Both routes admit the machine owner's own dashboard session only
+(`owner_browser_refusal`: no internal caller, app token, relayed pane or teammate), and the
+hub route also passes the instances owner gate. The browser's chat proxy to a Crew does not
+reach the Crew's route. On the Crew:
+
+| Check | Outcome when it fails |
+|---|---|
+| `control.policy_forbids`, before anything is read and before each request | `stopped: sync_forbidden`, written to the security event log as `memory_cloud_erase` |
+| a Kiro sign-in in the vault | `stopped: sign_in` |
+| the registration of this home's instance, read with the pinned sign-in, carries the owner binding this home recorded | `stopped: account_unverified`. Every account has a namespace of the same name, so another account's is never listed or emptied |
+| the same sign-in identity for every request of the step | `stopped: account_unverified` |
+
+The owner's setting `memory.cloud_sync_enabled` is not asked: it says whether this Crew
+sends its memory up, and an owner who turned it off may still delete the copy the account
+holds. The erase session sends `GetMemory`, `ListMemoryChanges` and `DeleteMemory` and
+refuses `PutMemory`. A home that never finished a registration sent no memory, so its
+answer is `done`.
+
+**What the owner sees.** While the Crew deletes, the row shows a pending line and the choice
+is locked. A step that stops, a Crew that does not answer (`unreachable`) and one whose
+version has no erase (`unsupported`) leave the row listed: the notice names the cause, says
+whether nothing or only part was deleted, and says the memory is still in the Kiro account
+and can be deleted in Kiro Files. The choice goes back to keeping, and Remove takes the Crew
+off the list only on another click.
+
 ### One-time restore to a fresh home
 
 From the signed-in owner's interactive terminal, run `kirocrew setup --restore-memory recovered-crew`.

@@ -194,6 +194,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/memory/cloud-restore/instances"): RouteAccess(
         "memory.cloud_restore.list", UNSTABLE
     ),
+    # The same gate (handlers/memory_cloud_erase.py). Deletes records of this Crew's
+    # own instance from the account with the vault's Kiro sign-in, one bounded step
+    # a request; changes nothing on this machine.
+    ("POST", "/api/memory/cloud-sync/erase"): RouteAccess("memory.cloud_sync.erase", UNSTABLE),
+    # The same gate, then the instances owner gate (dashboard/instance_memory_erase.py).
+    # Asks a connected crew for one step of that erase; deletes nothing itself.
+    ("POST", "/api/instances/{id}/memory-erase"): RouteAccess("instances.memory_erase", UNSTABLE),
     # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     # Owner dashboard only, lane-checked; removes only a failed launch that left
     # nothing behind (dashboard/handlers_cloud_launch_close.py).
