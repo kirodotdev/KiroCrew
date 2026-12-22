@@ -106,6 +106,16 @@ process.stdout.write(JSON.stringify(out));
 """
 
 
+def _node_env(node: str) -> dict[str, str]:
+    """The start environment of the version probe and the run: no inherited ``NODE_OPTIONS``."""
+    return {
+        **_windows_startup_env(os.environ),
+        # Windows: execSync/exec need an absolute cmd.exe; only its path is carried.
+        **{k: v for k, v in os.environ.items() if k.upper() == "COMSPEC"},
+        "PATH": str(Path(node).parent),
+    }
+
+
 def _node() -> str | None:
     """The Node on PATH when it is 18 or newer (top-level await, ``??``), else None."""
     node = shutil.which("node")
@@ -118,6 +128,7 @@ def _node() -> str | None:
             text=True,
             encoding="utf-8",
             timeout=30,  # flake-ok: a hang guard on a version probe, not a wait
+            env=_node_env(node),
             check=True,
         )
         major = int(done.stdout.strip().lstrip("v").split(".")[0])
@@ -127,6 +138,12 @@ def _node() -> str | None:
 
 
 _NODE = _node()
+
+
+@pytest.mark.skipif(_NODE is None, reason="needs Node 18 or newer")
+def test_a_node_option_the_shell_sets_does_not_hide_node(monkeypatch):
+    monkeypatch.setenv("NODE_OPTIONS", "--no-such-node-option")
+    assert _node() == _NODE
 
 
 @pytest.mark.skipif(_NODE is None, reason="needs Node 18 or newer")
@@ -147,13 +164,7 @@ def test_the_preload_keeps_the_key_in_the_engine_and_out_of_every_child(monkeypa
         encoding="utf-8",
         timeout=60,  # flake-ok: a hang guard on a real Node run, not a wait
         cwd=str(tmp_path),
-        env={
-            **_windows_startup_env(os.environ),
-            # Windows: execSync/exec need an absolute cmd.exe; only its path is carried.
-            **{k: v for k, v in os.environ.items() if k.upper() == "COMSPEC"},
-            "PATH": str(Path(_NODE).parent),
-            "KIRO_API_KEY": _KEY,
-        },
+        env={**_node_env(_NODE), "KIRO_API_KEY": _KEY},
         check=True,
     )
     seen = json.loads(done.stdout)
