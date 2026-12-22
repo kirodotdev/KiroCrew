@@ -919,7 +919,13 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             if is_new_slot:
                 _retract_failed_newborn(state, slot)
             return _mate_home_locked_response()
-        chat_sandbox_floor.stamp_slot(slot, sandbox_floor, effective_session_key(slot))
+        floor_error = await chat_sandbox_floor.stamp_slot_error(
+            state, slot, sandbox_floor, effective_session_key(slot)
+        )
+        if floor_error:
+            if is_new_slot:
+                _retract_failed_newborn(state, slot)
+            return web.json_response(floor_error, status=503)
         # Pin title if explicitly provided (prevents auto-title from overwriting).
         # A cron caller uses this route as both create and reopen. Its title names
         # the new session, but a later reopen must not undo a user's rename.
@@ -955,6 +961,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # checked against the store this route gives the slot.
             from kiro_crew.dashboard.cron_inject import seed_minted_cron_tab
 
+            chat_sandbox_floor.restore_slot_floor(slot, persisted_cron_meta)
             seed_minted_cron_tab(state, slot, persisted_cron_meta)
         # File the slot before the coalesced broadcast, so its first appearance
         # in every client is already inside the folder.

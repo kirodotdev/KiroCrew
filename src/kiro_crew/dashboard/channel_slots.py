@@ -61,6 +61,7 @@ import weakref
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Iterable
 
+from kiro_crew.chat_sandbox_floor import note_floor, restore_slot_floor, slot_floor
 from kiro_crew.dashboard.channel_folders import (
     CHANNEL_CONFIG_SECTIONS,
     configured_folder_name,
@@ -471,10 +472,9 @@ def _rebind_unbound_channel_slot(
     bind_transcript(state, slot)
     # Flagged, or the periodic flush skips it and the next restart refuses all over again.
     slot._dirty = True
-    # The rebind changes the slot's effective key, so the registry still holds the
-    # unbound phantom -- and every "does this session have a tab?" gate reads it.
-    # Neither rebind path increments the reconciler's surfaced count, so the
-    # republish cannot live in its sync gate.
+    # The effective key moved: note the chat's floor under it, and republish the registry every
+    # tab gate reads, which still holds the unbound phantom (no rebind bumps the surfaced count).
+    note_floor(effective_session_key(slot), slot_floor(slot))
     _sync_dashboard_slots(state)
     return True
 
@@ -583,6 +583,7 @@ def surface_channel_session(
     # against the live write target to tell a routing drift apart from a
     # delete-recreate.
     slot._disk_meta_key = slot_history_key(slot)
+    restore_slot_floor(slot, meta)
     slot._memory_assignment_from_history = True
     # Model and reasoning_effort go through the shared restore helper so this
     # path validates them exactly like the persistence loaders and History

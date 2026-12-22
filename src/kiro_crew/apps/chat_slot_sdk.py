@@ -504,8 +504,10 @@ class ChatSlotSDK:
         ``chat_sandbox_floor.SandboxFloorRefused``, a :class:`ValueError` carrying a
         ``code``, and creates nothing. Unlike the fields above it reaches an existing
         slot too: its floor is raised to *sandbox*, never lowered, and a live session
-        spawned looser is replaced at its next turn. ``""`` or ``None`` asks for none.
-        :meth:`status` reads the floor and the tier back.
+        spawned looser is replaced at its next turn. The floor is saved before success;
+        a failed write raises :class:`OSError` without publishing the new floor. A cold
+        open keeps the saved floor even when ``sandbox`` is omitted. ``""`` or ``None``
+        asks for no additional floor. :meth:`status` reads the floor and the tier back.
         """
         self.check_key(key)
         for name, value in (
@@ -533,6 +535,10 @@ class ChatSlotSDK:
                 raise ChatSlotRefused(
                     f"{key!r} is a legacy key: it opens only a slot this app already holds"
                 )
+            saved_floor = _host("kiro_crew.chat_sandbox_floor", "restored")(
+                meta.get("sandbox_floor")
+            )
+            floor = _host("kiro_crew.chat_sandbox_floor", "strictest")(floor, saved_floor)
             if hidden:
                 may_hide = _host("kiro_crew.apps.hidden_sessions", "may_hide_sessions")
                 if not await asyncio.to_thread(may_hide, self._app):
@@ -548,7 +554,7 @@ class ChatSlotSDK:
         if existing is not None:
             self._require_own(existing)
             await _load_window(existing)
-            self._stamp_floor(existing, floor)
+            await self._stamp_floor(state, existing, floor)
             return existing, False
         # An empty model leaves the choice to the chat runner, as the route does, and
         # an empty agent or workspace leaves the slot's own default.
@@ -573,7 +579,7 @@ class ChatSlotSDK:
             raise ChatSlotRefused(f"chat slot {key!r} is held by someone else")
         if birth_project and not getattr(slot, "project", ""):
             slot.project = birth_project
-        self._stamp_floor(slot, floor)
+        await self._stamp_floor(state, slot, floor)
         return slot, True
 
     async def _judged_floor(self, sandbox: str | None) -> str:
@@ -583,11 +589,13 @@ class ChatSlotSDK:
         gateway = await asyncio.to_thread(_host("kiro_crew.sandbox", "configured_sandbox_mode"))
         return str(_host("kiro_crew.chat_sandbox_floor", "judged_floor")(sandbox, gateway))
 
-    def _stamp_floor(self, slot: Any, floor: str) -> None:
-        """Raise *slot*'s floor to *floor* and note it for the session its turns run on."""
+    async def _stamp_floor(self, state: Any, slot: Any, floor: str) -> None:
+        """Save *slot*'s raised floor before publishing it for the session its turns run on."""
         if floor:
             session_key = _host("kiro_crew.dashboard.chat_utils_slots", "effective_session_key")
-            _host("kiro_crew.chat_sandbox_floor", "stamp_slot")(slot, floor, session_key(slot))
+            await _host("kiro_crew.chat_sandbox_floor", "stamp_slot")(
+                state, slot, floor, session_key(slot)
+            )
 
     async def _judged_project(self, project: str) -> str:
         """*project* resolved by the new-chat route's own check, or :class:`ChatSlotProjectRefused`."""

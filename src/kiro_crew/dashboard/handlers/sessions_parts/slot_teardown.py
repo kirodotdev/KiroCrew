@@ -286,6 +286,18 @@ async def _remove_slot_for_history_key(
                 key,
                 ", ".join(released),
             )
+    # The process-local floor belongs to this conversation too. Check and retire
+    # without an await, so cleanup cannot clear a replacement slot's floor.
+    from kiro_crew.chat_sandbox_floor import forget_floor
+
+    forget_floor(
+        claim.session_key or key,
+        live_keys=(
+            *(effective_session_key(current) for current in state._slots.values()),
+            *state.sessions.session_keys(),
+        ),
+    )
+
     # A deleted conversation keeps no MCP resource subscription (RFC §4.7); a key a
     # live slot or runtime still owns keeps them, as its cron jobs are kept above.
     # Bounded and fail-soft: the row is already gone. Call-time: keeps the gateway

@@ -19,7 +19,8 @@ import re
 from typing import Any, Callable, Optional
 
 from kiro_crew import platform_compat
-from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+from kiro_crew.chat_sandbox_floor import note_floor, restore_slot_floor, slot_floor
+from kiro_crew.dashboard.chat_utils import dashboard_slot_key, effective_session_key
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
@@ -295,6 +296,8 @@ def inject_workflow_result(
                 from kiro_crew.dashboard.transcript_binding import bind_transcript
 
                 bind_transcript(state, slot)
+                # A floor the slot already carries follows it onto the originating key.
+                note_floor(effective_session_key(slot), slot_floor(slot))
             if minted or minted_line is not None:
                 _title_and_file_fallback(state, run_id, snapshot, slot, minted_line or {})
 
@@ -516,6 +519,7 @@ def _mint_result_tab(
     # tags, colour and project directory are the line's, which a new tab starts
     # from and its saves write back.
     if line is not None:
+        restore_slot_floor(slot, line)
         _restore_source_links_off(slot, line)
         seed_tab_marks(state, slot, line)
         seed_project_line(state, slot, line)

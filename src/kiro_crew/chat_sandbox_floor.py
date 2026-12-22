@@ -13,10 +13,11 @@ A floor the order does not know is refused, and so is one looser than the gatewa
 the stricter of the two: a floor is raised, never lowered.
 
 The floor sticks to the chat. It rides the slot's metadata line (:data:`META_KEY`) and is
-noted here by session key at birth and at each restore of that line, and the provider
-factory reads it here for every start of the key, whoever asks for it: a turn, an eager
-spawn, a reset or hard-stop respawn, a compaction restart, a model swap. A live session
-spawned looser than the floor is recycled at its next claim, as for a stricter
+noted here under the session key the chat's turns run on: at birth, at each restore once
+the slot's link is read, and whenever a link moves the chat onto another session. The
+provider factory reads it here for every start of the key, whoever asks for it: a turn,
+an eager spawn, a reset or hard-stop respawn, a compaction restart, a model swap. A live
+session spawned looser than the floor is recycled at its next claim, as for a stricter
 ``agent.sandbox`` (``eviction._sandbox_tightened``); a pooled child, spawned with no key,
 is never handed to a key with a floor; a dedicated sub-agent process of the chat takes
 the chat's floor (:func:`inherit_floor`). A later looser ``agent.sandbox`` leaves the
@@ -27,20 +28,24 @@ Owning spec: ``docs/system-specs/modules/app-kit-platform.md`` § 41.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 #: The slot attribute and the metadata-line key that carry a chat's floor.
 META_KEY = "sandbox_floor"
 
-#: :class:`SandboxFloorRefused` codes.
+#: Floor refusal and persistence error codes.
 UNKNOWN_SANDBOX = "unknown_sandbox"
 SANDBOX_LOOSER_THAN_GATEWAY = "sandbox_looser_than_gateway"
+SANDBOX_FLOOR_UNPERSISTED = "sandbox_floor_unpersisted"
 
-#: Every chat's floor, by session key without its ``dashboard`` layer prefix. Noted at a
-#: chat's birth and at each restore of its metadata line, and for a dedicated sub-agent
-#: process from its parent's, so the provider factory, which holds only a session key,
-#: reads it with no file read. An entry is only raised, never dropped: a key reused after
-#: its chat is gone starts stricter, never looser.
+#: Every chat's floor, by session key without its ``dashboard`` layer prefix. Noted under
+#: the key a chat's turns run on: at birth, at each restore once its link is read, at each
+#: later link, and for a dedicated sub-agent process from its parent's. The provider factory
+#: reads it with no file read. An entry is only raised during the chat's lifetime;
+#: confirmed permanent deletion retires it once no live slot or runtime owns its key.
 _FLOORS: dict[str, str] = {}
 
 
@@ -122,6 +127,13 @@ def floor_for(session_key: str | None) -> str:
     return _FLOORS.get(_key(session_key), "") if session_key else ""
 
 
+def forget_floor(session_key: str, *, live_keys: Iterable[str]) -> None:
+    """Retire a deleted chat's floor only when none of its key's aliases is still live."""
+    key = _key(session_key)
+    if all(_key(live) != key for live in live_keys):
+        _FLOORS.pop(key, None)
+
+
 def inherit_floor(child_key: str, parent_key: str | None) -> None:
     """Give a sub-agent's own session *child_key* the floor of the chat *parent_key*."""
     note_floor(child_key, floor_for(parent_key))
@@ -147,15 +159,70 @@ def slot_floor(slot: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def stamp_slot(slot: Any, floor: str, session_key: str) -> None:
-    """Raise *slot*'s floor to *floor*, never lower it, and note it for *session_key*."""
+async def stamp_slot(state: Any, slot: Any, floor: str, session_key: str) -> None:
+    """Persist the raised floor before publishing it; a failed write leaves it untouched."""
     if not floor:
         return
+    from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.dashboard.slot_persistence import metadata_codec
+
+    log = state.conversation_log
+    if log is None:
+        raise OSError("Could not save the chat's sandbox floor")
+    history_key = slot_history_key(slot)
     raised = strictest(slot_floor(slot), floor)
-    if raised != slot_floor(slot):
-        setattr(slot, META_KEY, raised)
-        slot._dirty = True
-    note_floor(session_key, raised)
+    # A message-less newborn needs a complete birth line; an existing transcript
+    # needs only its floor changed, never its rows or other saved settings.
+    fields = metadata_codec.encode(
+        slot,
+        folds=metadata_codec.SaveFolds(
+            memory_mode=slot.memory_mode, created_at=slot.created_at, tab_id=slot._tab_id
+        ),
+    )
+
+    def guard(meta: dict) -> bool:
+        if (
+            state.get_slot(slot.key) is not slot
+            or slot_history_key(slot) != history_key
+            or log.delete_in_flight(history_key)
+        ):
+            return False
+        if meta:
+            fields.clear()
+        fields[META_KEY] = strictest(raised, restored(meta.get(META_KEY)))
+        return True
+
+    async def commit() -> None:
+        if not await asyncio.to_thread(
+            log.update_metadata_if, history_key, fields, guard, require_write=True
+        ):
+            raise OSError("Could not save the chat's sandbox floor")
+        if state.get_slot(slot.key) is not slot or slot_history_key(slot) != history_key:
+            raise OSError("The chat changed while saving its sandbox floor")
+        # A concurrent raise may have completed while this write awaited its worker.
+        setattr(slot, META_KEY, strictest(slot_floor(slot), fields[META_KEY]))
+        note_floor(session_key, slot_floor(slot))
+
+    # Cancellation cannot strand a committed floor without its in-memory publication.
+    await run_to_completion(commit())
+
+
+async def stamp_slot_error(
+    state: Any, slot: Any, floor: str, session_key: str
+) -> dict[str, str] | None:
+    """The create route's error body when a floor cannot be saved, otherwise ``None``."""
+    try:
+        await stamp_slot(state, slot, floor, session_key)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Could not save the chat's sandbox floor", exc_info=True
+        )
+        return {
+            "error": "Could not save the chat's sandbox floor. Try again.",
+            "code": SANDBOX_FLOOR_UNPERSISTED,
+        }
+    return None
 
 
 def restored(value: object) -> str:
@@ -163,6 +230,14 @@ def restored(value: object) -> str:
     if not isinstance(value, str) or tier_name(value) != value:
         return ""
     return "" if value == _scale()[0] else value
+
+
+def restore_slot_floor(slot: Any, meta: Mapping[str, Any]) -> None:
+    """Restore a saved floor without lowering a live one, then note it under the final key."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    setattr(slot, META_KEY, strictest(slot_floor(slot), restored(meta.get(META_KEY))))
+    note_floor(effective_session_key(slot), slot_floor(slot))
 
 
 def slot_sandbox_status(state: Any, slot: Any, session_key: str) -> dict[str, str]:
@@ -194,18 +269,22 @@ def slot_sandbox_status(state: Any, slot: Any, session_key: str) -> dict[str, st
 
 __all__ = [
     "META_KEY",
+    "SANDBOX_FLOOR_UNPERSISTED",
     "SANDBOX_LOOSER_THAN_GATEWAY",
     "UNKNOWN_SANDBOX",
     "SandboxFloorRefused",
     "floor_for",
+    "forget_floor",
     "inherit_floor",
     "judged_floor",
     "note_floor",
+    "restore_slot_floor",
     "restored",
     "session_tier",
     "slot_floor",
     "slot_sandbox_status",
     "stamp_slot",
+    "stamp_slot_error",
     "strictest",
     "tier_name",
 ]

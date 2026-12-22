@@ -15183,11 +15183,19 @@ order does not know or one looser than the operator's `agent.sandbox`
 `sandbox_looser_than_gateway`, a 400 on the route), and raise the slot's `sandbox_floor`
 to it, never lower it, on a new slot and an existing one alike. The order is governance's
 `sandbox` scale (`off < standard < cc < strict`, `auto` read as `standard`), the one
-`sandbox.min_level` clamps on. The floor rides the metadata line and is noted by session
-key at birth and at each restore, and the provider factory raises every start of that key
-to it after `agent.harness_sandbox` (`config/loader_config.py`), so a turn, an eager spawn,
-a reset or hard-stop respawn, a compaction restart and a model swap all start at it. A
-live session spawned looser is recycled at its next claim, the check a stricter
+`sandbox.min_level` clamps on. The floor's metadata write is awaited before the slot or
+registry publishes it and before either open path returns success; a message-less chat
+gets a birth line too. A failed write raises from the SDK or answers 503 on the route,
+leaving the previous floor unchanged. A cold `open` keeps the saved floor even when
+`sandbox` is omitted. The floor is noted under the session key the chat's turns run on:
+at birth, at each restore once the link is read (`metadata_codec.seed_session_keyed`),
+and wherever a link moves the chat (a History resume past its refusals, a cron or workflow
+bind, or a channel rebind). Fresh channel surfaces, cron tabs and workflow result tabs
+also restore the floor from the saved line. Confirmed permanent deletion retires the
+entry only when no live slot or runtime owns that key. The provider factory raises every
+start of that key to it after `agent.harness_sandbox` (`config/loader_config.py`), so a turn,
+an eager spawn, a reset or hard-stop respawn, a compaction restart and a model swap all
+start at it. A live session spawned looser is recycled at its next claim, the check a stricter
 `agent.sandbox` already makes (`eviction._sandbox_tightened`, which now also reads the
 key's floor); a pooled child is never handed to a key with a floor
 (`bypass_sandbox_floor`); a dedicated sub-agent process of the chat takes its floor
