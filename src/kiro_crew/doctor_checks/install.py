@@ -3,8 +3,8 @@
 The project directory, the data home and a leftover legacy home, deployed cron
 scripts and installed skills against their sources, the ``kirocrew`` launcher on
 ``PATH``, the program the installed service starts, an editable install's source
-checkout, the Python import path, and the timezone data the runtime resolves zones
-from.
+checkout, the Python import path, the timezone data the runtime resolves zones
+from, and whether the Windows long-path setting is on.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import sys
 import zoneinfo
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import render
@@ -965,3 +966,50 @@ def _doctor_tls_trust(issues: list[str]) -> None:
     print("               download behind a corporate root fails verification.")
     print("               Fix: update or reinstall Kiro Crew, then restart the gateway.")
     issues.append("tls trust")
+
+
+_FILE_SYSTEM_KEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
+_LONG_PATHS_COMMAND = (
+    r"New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem"
+    " -Name LongPathsEnabled -Value 1 -PropertyType DWord -Force"
+)
+
+
+def _long_paths_value() -> object | None:
+    try:
+        import winreg as _winreg
+
+        winreg: Any = _winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _FILE_SYSTEM_KEY) as key:
+            value, _kind = winreg.QueryValueEx(key, "LongPathsEnabled")
+    except FileNotFoundError:
+        return 0
+    except (ImportError, OSError):
+        return None
+    return value
+
+
+def _doctor_long_paths() -> None:
+    if not cli_doctor.platform_compat.IS_WINDOWS:
+        return
+    value = _long_paths_value()
+    if value is None:
+        print("  long paths:  ⚠  could not read LongPathsEnabled")
+        return
+    if value == 1 and isinstance(value, int):
+        print("  long paths:  ✅ on (LongPathsEnabled = 1)")
+        return
+    shown = value if isinstance(value, int) else render._safe_display(value)
+    print(f"  long paths:  ⚠  off (LongPathsEnabled = {shown})")
+    render._print_wrapped(
+        "A file whose full path passes 259 characters can fail to open or show as "
+        "missing, for example deep files in a Bot's git worktree."
+    )
+    render._print_wrapped("Fix: open PowerShell as administrator and run:")
+    print(f"{render._INDENT}{_LONG_PATHS_COMMAND}")
+    render._print_wrapped(
+        "Then restart Kiro Crew. This fixes it only in part: Windows lifts the limit "
+        "just for programs built to use long paths. Python 3.6 and later from "
+        "python.org is one. Other programs may still stop at 259 characters, and git "
+        "also needs its own core.longpaths setting."
+    )

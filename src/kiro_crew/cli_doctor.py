@@ -1096,6 +1096,7 @@ def _doctor(
     install._doctor_sqlite_fts5(issues)
     install._doctor_tz_data(issues)
     install._doctor_tls_trust(issues)
+    install._doctor_long_paths()
 
     # ── Source Checkout (source/editable installs only) ──
     # Gated on the checkout markers themselves (setup.cfg + src/kiro_crew, via
