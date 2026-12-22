@@ -197,28 +197,6 @@ def _cron_owner(job: Any) -> str:
     return "user"
 
 
-def _cron_target(job: Any) -> str:
-    """Every destination the saved job itself names, in this order and joined by
-    ``, ``: a chat session, a Slack channel (and thread), a channel pin. Delivery
-    posts to each one a job names, so none hides another. Empty when it names
-    none.
-
-    shortcut: no inference of where an unnamed job delivers. That is decided at
-    fire time from the job's kind, the gateway's channels and its owner
-    (``cron_delivery``), so a guess here would misstate it; show the dispatch
-    destination once the scheduler records one per run.
-    """
-    named = []
-    if getattr(job, "target_session_key", ""):
-        named.append(str(job.target_session_key))
-    if getattr(job, "channel", ""):
-        thread = getattr(job, "thread_ts", "") or ""
-        named.append(f"{job.channel}:{thread}" if thread else str(job.channel))
-    if getattr(job, "channel_type", "") and getattr(job, "target_id", ""):
-        named.append(f"{job.channel_type}:{job.target_id}")
-    return ", ".join(named)
-
-
 def _cron_state(job: Any) -> str:
     if getattr(job, "auto_paused", False):
         return "auto-paused"
@@ -279,9 +257,14 @@ def _cron_rows(
                     kind="check-in" if check_in else _cron_kind(job),
                     name=_text(job.name),
                     owner=_text(_cron_owner(job)),
-                    target=_text(
-                        _check_in_target(job, bot_names) if check_in else _cron_target(job)
-                    ),
+                    # shortcut: a schedule's delivery is decided at fire time from
+                    # several fields (a target chat unless hidden, a channel and
+                    # thread, a pin, a Crew API conversation; `cron_delivery`), and
+                    # re-deriving it here would have to mirror every one of those rules. So
+                    # a schedule shows no target; its Open link shows the job on
+                    # the Schedule page. Upgrade when the scheduler records the
+                    # destinations of each run.
+                    target=_text(_check_in_target(job, bot_names)) if check_in else "",
                     next_fire=(
                         _stamp(compute_next_run_ts(job, now)) if scheduler_running else None
                     ),

@@ -202,35 +202,19 @@ def test_with_the_cron_scheduler_stopped_no_job_shows_a_next_run(stores) -> None
 
 
 @pytest.mark.parametrize(
-    "fields, target",
+    "fields",
     [
-        ({}, ""),
-        ({"session_key": "discord:bot:direct:42"}, ""),
-        ({"target_session_key": "chat-9"}, "chat-9"),
-        ({"channel": "C1", "thread_ts": "1.2"}, "C1:1.2"),
-        ({"channel_type": "telegram", "target_id": "99"}, "telegram:99"),
-        # Delivery posts to every destination a job names, so each is listed.
-        ({"target_session_key": "chat-9", "channel": "C1"}, "chat-9, C1"),
-        (
-            {"target_session_key": "chat-9", "channel_type": "telegram", "target_id": "99"},
-            "chat-9, telegram:99",
-        ),
-        (
-            {
-                "target_session_key": "chat-9",
-                "channel": "C1",
-                "thread_ts": "1.2",
-                "channel_type": "telegram",
-                "target_id": "99",
-            },
-            "chat-9, C1:1.2, telegram:99",
-        ),
+        {},
+        {"session_key": "discord:bot:direct:42"},
+        {"target_session_key": "chat-9"},
+        {"target_session_key": "chat-9", "hide_in_chat": True},
+        {"channel": "C1", "thread_ts": "1.2"},
+        {"channel_type": "telegram", "target_id": "99"},
+        {"crew_api_conversation": "conv-1"},
     ],
 )
 @pytest.mark.parametrize("notify_only", [False, True])
-def test_a_job_target_is_only_what_the_saved_job_names(
-    tmp_path, fields, target, notify_only
-) -> None:
+def test_a_schedule_shows_no_target(tmp_path, fields, notify_only) -> None:
     home = tmp_path / "home"
     home.mkdir()
     CronService(base_dir=home).add_job(
@@ -241,8 +225,10 @@ def test_a_job_target_is_only_what_the_saved_job_names(
     doc["jobs"][0].update(fields)
     cron_path.write_text(json.dumps(doc), encoding="utf-8")
     (row,) = inv.collect(home, tmp_path / "ws")["rows"]
-    # Where an unnamed job delivers is decided at fire time; nothing is guessed.
-    assert row["target"] == target
+    # Delivery is decided at fire time from several fields; the tab does not
+    # re-derive it, and the Open link shows the job itself.
+    assert row["target"] == ""
+    assert row["open"] == f"/schedule?job={row['id']}"
 
 
 @pytest.mark.parametrize(
