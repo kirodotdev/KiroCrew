@@ -321,7 +321,7 @@ _ADDED_SENTENCES: dict[str, str] = {
     "task_run": (
         ". Name the MCP servers the steps call in mcp_servers: on kas a "
         "default-agent step carries no MCP server it was not named, unless it is a "
-        "Bot's run."
+        "Bot's run or a cron turn starts it."
     ),
     "workflow_run": (
         " In a script, pass mcp_servers=[...] to each ctx.agent() call that "

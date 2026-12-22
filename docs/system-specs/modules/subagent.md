@@ -1958,7 +1958,9 @@ execution record is derived and before the manager counts the submission:
   counted) and an `mcp_note` line, which both tools print once. The run's first prompt carries the `[WORKER MCP]` "not given"
   block (`context_assembly/worker_mcp.turn_block`, which for a `subagent:` key
   renders only that block), and Crew's gate refuses a withheld server's call with
-  `mcp_server_not_given`, telling the run to say so in its reply.
+  `mcp_server_not_given`, telling the run to say so in its reply. The servers a run in a
+  remote workspace reaches it by are never withheld
+  (`worker_mcp_selection._serves_remote_workspace`).
 - The selection is on the run's own record (`subagent:<id>`), so every projection
   of that session reads it, and a continuation re-binds the same record.
 - **Adding one later.** `spawn_continue(mcp_servers=...)` is the way to add a server
@@ -6774,7 +6776,10 @@ Decision + lifecycle:
   also refuses a process the parent holds a chat-sharing lease on; this line does not
   (`providers/acp.py`, `is_session_sharing_eligible`): chats share a process by
   default here, keyed to one trust scope (`ChatRuntimeKey`), and the refusal would
-  give every sub-agent of a pooled chat a process of its own. Each term reads fields
+  give every sub-agent of a pooled chat a process of its own. One kind of child is still
+  refused there, by `_should_use_session_sharing_impl`: one for which the engine would
+  start MCP servers itself (`fabric_session_verdict.child_may_ride`,
+  [runtime-ownership](runtime-ownership.md)). Each term reads fields
   set at spawn, so the answer is safe on the event loop; anything unreadable is
   dedicated. `_run_inner` then caps a KAS parent at
   `KAS_SHARED_CHILDREN_PER_PARENT` (8) children (`_kas_shared_slot_taken`): the

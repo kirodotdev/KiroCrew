@@ -353,6 +353,8 @@ async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTa
             if _hibernate.on_shared_process(scanned):
                 left_runtimes.append(runtime)
             tally.ended.append(key)
+            if hibernating:
+                _hibernate.note_left_early(key)
             self._deps.emit_counter(
                 self._deps.get_session_idle_expired_event(),
                 {"turn_active": turn_active, "orphaned": bool(is_orphan)},

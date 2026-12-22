@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.metrics.usage_attrs import (
     _CURRENT_TRIGGER,
@@ -35,9 +36,11 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's own be
 
 KEY = "dashboard:chat-hibernate"
 TIMEOUT = 10_000
+#: What a worker nobody named a server for carries.
+LEAN = ("kirocrew-core", "kirocrew-work")
 
 
-def _factory(*, kas: bool = True, shared: bool = False):
+def _factory(*, kas: bool = True, shared: bool = False, servers: tuple[str, ...] = LEAN):
     def factory(session_key=None, agent=None, channel_id=None, **kwargs):
         provider = AsyncMock()
         provider._client._shared_runtime = shared
@@ -45,6 +48,10 @@ def _factory(*, kas: bool = True, shared: bool = False):
         provider.has_active_turn = lambda: False
         provider.is_kas_backend = kas
         provider.memory_mode = "persistent"
+        report = McpSessionReport()
+        report.begin_session([])
+        report.record_declared({"mcpServers": {n: {} for n in servers}})
+        provider.mcp_session_report = lambda: report
         return provider
 
     return factory
@@ -539,4 +546,174 @@ async def test_the_holds_that_read_files_run_off_the_loop_with_no_lock_held(monk
     await _idle_past_hibernation(manager)
     assert asked == [("resumable", False, False), ("workspace", False, False)]
     assert KEY not in manager._sessions and expired == []
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize(
+    ("trigger", "key"),
+    [(TRIGGER_CRON, KEY), (None, "subagent:kept-1"), (TRIGGER_USER, KEY)],
+    ids=["worker", "kept-sub-agent", "person"],
+)
+async def test_rf_row_12_a_session_holding_a_server_that_may_keep_state_stays(trigger, key, shared):
+    """Its open page or login would end with the session, and no load brings it back, so
+    it idles for main's timeout. A lean one leaves early (``test_background_sessions_leave
+    _sooner``)."""
+    manager, expired = _manager(shared=shared, servers=(*LEAN, "puppeteer"))
+    manager.mark_continuable("subagent:kept-1")
+    await _turn(manager, trigger, key)
+    await _idle_for(manager, TIMEOUT - 60, key)
+    await manager._expire_idle(TIMEOUT)
+    assert key in manager._sessions and manager._cleanup.state.hibernated == {}
+    await _idle_for(manager, TIMEOUT + 60, key)
+    await manager._expire_idle(TIMEOUT)
+    assert key not in manager._sessions and expired == [key]
+    await manager.close_all()
+
+
+def _reported(**fields: object) -> SimpleNamespace:
+    report = McpSessionReport(**fields)
+    report.begin_session([{"name": n} for n in fields.get("configured", ())])
+    return SimpleNamespace(provider=SimpleNamespace(mcp_session_report=lambda: report))
+
+
+def test_rf_row_12_what_counts_as_a_server_that_may_keep_state():
+    from kiro_crew.session_hibernate import holds_tool_state
+
+    assert not holds_tool_state(_reported())
+    lean = _reported(configured=LEAN)
+    assert not holds_tool_state(lean)
+    # A server the engine started from a config of its own is on no list Crew sent.
+    lean.provider.mcp_session_report().record_event("mcp_server_initialized", "from-mcp-json")
+    assert holds_tool_state(lean)
+    assert holds_tool_state(_reported(configured=(*LEAN, "slack")))
+    many = _reported(configured=LEAN)
+    many.provider.mcp_session_report().declared_omitted = 1
+    assert holds_tool_state(many)
+    assert not holds_tool_state(
+        SimpleNamespace(provider=SimpleNamespace(mcp_session_report=lambda: None))
+    )
+
+
+@pytest.mark.asyncio
+async def test_rf_row_12_an_unreadable_report_keeps_the_session():
+    manager, _expired = _manager()
+    await _turn(manager, TRIGGER_CRON)
+
+    def unreadable():
+        raise RuntimeError("no client")
+
+    manager._sessions[KEY].provider.mcp_session_report = unreadable
+    await _idle_for(manager, AUTOMATED_HIBERNATE_AFTER_SECS + 1)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY in manager._sessions
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_rf_row_60_a_session_back_early_is_told_once():
+    from kiro_crew.session_hibernate import return_note
+
+    manager, _expired = _manager()
+    await _turn(manager, TRIGGER_CRON)
+    assert return_note(KEY, has_history=True) == ""
+    await _idle_for(manager, AUTOMATED_HIBERNATE_AFTER_SECS + 1)
+    await manager._expire_idle(TIMEOUT)
+    await _turn(manager)
+    # A sweep between the return and its first prompt does not lose the note.
+    await manager._expire_idle(TIMEOUT)
+    assert "tool processes were stopped" in return_note(KEY, has_history=True)
+    assert return_note(KEY, has_history=True) == ""
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_rf_row_60_nothing_is_said_past_mains_timeout_or_to_a_new_conversation():
+    from kiro_crew.session_hibernate import return_note
+
+    manager, expired = _manager()
+    for past_main in (True, False):
+        await _turn(manager, TRIGGER_CRON)
+        await _idle_for(manager, AUTOMATED_HIBERNATE_AFTER_SECS + 1)
+        await manager._expire_idle(TIMEOUT)
+        if past_main:
+            _left(manager, TIMEOUT + 1)
+            await manager._expire_idle(TIMEOUT)
+            assert expired == [KEY] and return_note(KEY, has_history=True) == ""
+        else:
+            assert return_note(KEY, has_history=False) == ""
+            assert return_note(KEY, has_history=True) == ""
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_rf_row_60_an_ordinary_expiry_and_a_declined_reset_say_nothing(monkeypatch):
+    from kiro_crew.session_hibernate import return_note
+
+    manager, _expired = _manager()
+    await _turn(manager, TRIGGER_CRON)
+    await _idle_for(manager, TIMEOUT + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY not in manager._sessions and return_note(KEY, has_history=True) == ""
+    await _turn(manager, TRIGGER_CRON)
+    await _idle_for(manager, AUTOMATED_HIBERNATE_AFTER_SECS + 1)
+    with monkeypatch.context() as patched:
+        patched.setattr(manager, "reset", AsyncMock(return_value=False))
+        await manager._expire_idle(TIMEOUT)
+    assert return_note(KEY, has_history=True) == ""
+    await manager.close_all()
+
+
+def test_rf_row_60_the_first_prompt_back_carries_the_note_once(monkeypatch, tmp_path):
+    """A resumed session's first prompt says it; the next one, and a chat that never left,
+    do not. Off, no prompt asks."""
+    from kiro_crew.context import ContextBuilder
+    from kiro_crew.memory import MemoryStore
+    from kiro_crew.session_hibernate import note_left_early
+    from kiro_crew.skills import SkillsLoader
+
+    builder = ContextBuilder(
+        MemoryStore(tmp_path / "ws"),
+        skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+    )
+
+    def prompt(**kw) -> str:
+        return builder.build_message("go on", session_key=KEY, agent="kirocrew", **kw)[0]
+
+    said = "tool processes were stopped"
+    assert said not in prompt(is_new_session=True, resumed=True)
+    note_left_early(KEY)
+    assert said in prompt(is_new_session=True, resumed=True)
+    assert said not in prompt(is_new_session=False)
+    note_left_early(KEY)
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC")
+    assert said not in prompt(is_new_session=True, resumed=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held_by", ["", "remote workspace", "no resume", "another session"])
+async def test_live_work_reads_the_disk_facts_off_the_loop(monkeypatch, held_by):
+    """A chat leaving a shared engine inside its turn asks them too, on a thread, and what
+    it judged must still be the session when they answer."""
+    import threading
+
+    from kiro_crew import session_hibernate
+
+    manager, _expired = _manager()
+    await _turn(manager)
+    loop_thread, threads = threading.get_ident(), []
+
+    def workspace(_key):
+        threads.append(threading.get_ident())
+        if held_by == "another session":
+            manager._sessions[KEY] = SimpleNamespace(provider=manager._sessions[KEY].provider)
+        return held_by == "remote workspace"
+
+    monkeypatch.setattr(session_hibernate, "workspace_hold", workspace)
+    monkeypatch.setattr(session_hibernate, "resumable", lambda *_a: held_by != "no resume")
+    session = manager._sessions[KEY]
+    assert await session_hibernate.holds_live_work(manager, KEY) is bool(held_by)
+    assert threads and loop_thread not in threads
+    manager._sessions[KEY] = session
     await manager.close_all()

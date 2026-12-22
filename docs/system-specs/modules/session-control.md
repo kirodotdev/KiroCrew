@@ -1272,7 +1272,10 @@ block naming them once per context window
 ([context-management](../../architecture/context-management.md)), and Crew's gate
 refuses a call to one with `mcp_server_not_given`, naming the server and how its
 conductor grants it (the `mcp-not-given` row,
-[memory-skills-hooks](memory-skills-hooks.md)).
+[memory-skills-hooks](memory-skills-hooks.md)). A session that runs in a remote
+workspace is never refused the servers it reaches it by (`workspace`,
+`connected-computer-*`): the start adds them after the selection and takes the local
+file and shell tools away.
 
 With `crew` or `work_item` the remote create refuses it (`mcp_servers_with_crew`).
 

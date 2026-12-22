@@ -49,7 +49,7 @@ Who may call
 * A POST body must be one JSON-RPC 2.0 message (``"jsonrpc": "2.0"``); anything else
   is ``400`` and reaches no backend.
 * A request to a server that is not Kiro Crew's waits for the session's verdict under
-  the organization's sandbox rule and is served only when no sandbox is required
+  the organization's sandbox rule and is served only when no sandbox is asked for
   (:mod:`kiro_crew.mcp_gateway.http_rule`). Every session's opening passes the same gate
   (:meth:`_VirtualSession.open`), whatever asked for it: a request, an event stream's
   rejoin, an open ahead of any request, a per-chat copy's start.
@@ -124,7 +124,12 @@ from kiro_crew.mcp_gateway.http_front_stop import (  # noqa: F401
     stop,
     sweep_gone,
 )
-from kiro_crew.mcp_gateway.http_front_stream import _handle_get, _next_event  # noqa: F401
+from kiro_crew.mcp_gateway.http_front_stream import (  # noqa: F401
+    OUTCOME_UNKNOWN,
+    _handle_get,
+    _next_event,
+    call_event,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +166,11 @@ _MAX_LINE_SIZE = 2048
 _SSE_KEEPALIVE_SECS = 15.0
 #: How long a POST waits to answer with plain JSON; past it the answer is streamed.
 _ANSWER_AS_JSON_SECS = 10.0
+#: The same for a ``tools/call``, sooner: a daemon killed under one not streamed yet
+#: leaves its client a bare "fetch failed", which does not say that it may have run.
+#: The engine's start re-attempt reads that text (``acp.mcp_reattempt``), so the
+#: requests of a session start keep the longer wait.
+_CALL_AS_JSON_SECS = 1.0
 #: Live grants: sha256(token) -> grant, at most one per live KAS session. A grant
 #: ends when its session ends (the gateway's ``http_revoke``) or its KAS process is
 #: gone (:func:`sweep_gone`), so this bounds live sessions, not tokens. A memory
@@ -457,14 +467,17 @@ def apply_grant(
         if register is None:
             return {"type": "http-refused", "reason": f"unusable launch: {name}"}
         eligible = launch is not None and name not in control_plane and name not in secret
+        keys = None
         if name in rejoin_per_chat or (not rejoin and eligible and _kept_per_chat(register)):
-            if not eligible:
+            keys = _per_chat_keys(name, register, launch) if eligible else None
+            if keys is None and rejoin:
                 # A re-grant runs the first grant's checks: a server that is not
                 # to be served per chat now answers 404 rather than reach a shared
                 # or daemon-environment backend.
                 continue
+        if keys is not None:
             registers[name] = register
-            per_chat[name] = _per_chat_keys(name, register, launch)
+            per_chat[name] = keys
         elif rejoin or name in control_plane or _backend_up(register):
             registers[name] = register
         else:
@@ -1239,7 +1252,10 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     from aiohttp import web
 
     call = asyncio.ensure_future(_answer(session, msg))
-    done, _ = await asyncio.wait({call}, timeout=_ANSWER_AS_JSON_SECS)
+    plain = _ANSWER_AS_JSON_SECS
+    if msg.get("method") == "tools/call":
+        plain = min(plain, _CALL_AS_JSON_SECS)
+    done, _ = await asyncio.wait({call}, timeout=plain)
     headers = {"Mcp-Session-Id": session.session_id} if session.session_id in grant.sessions else {}
     if done:
         return web.json_response(call.result(), headers=headers)
@@ -1251,6 +1267,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     response = web.StreamResponse(headers={**sse, **headers})
     try:
         await response.prepare(request)
+        # Names the call, so its client asks the next daemon for it if this one dies.
+        await response.write(call_event(msg.get("id")))
         while True:
             done, _ = await asyncio.wait({call}, timeout=_SSE_KEEPALIVE_SECS)
             if done:
@@ -1268,11 +1286,11 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
 
 
 async def _answer(session: "_VirtualSession", msg: dict[str, Any]) -> dict[str, Any]:
-    """The JSON-RPC answer to *msg*, or the error a session that ended answers."""
+    """The JSON-RPC answer to *msg*, or, when its session ended, that it may have run."""
     try:
         return await session.request(msg)
     except ConnectionError:
-        error = {"code": -32603, "message": "the MCP session ended"}
+        error = {"code": -32603, "message": f"the MCP session ended, so {OUTCOME_UNKNOWN}"}
         return {"jsonrpc": "2.0", "id": msg.get("id"), "error": error}
 
 

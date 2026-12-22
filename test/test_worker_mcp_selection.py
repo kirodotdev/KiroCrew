@@ -1473,3 +1473,37 @@ def test_the_step_and_sub_agent_refusal_names_the_fix():
     # Owner review 3, P2: the refusal a person reads names where to put the server.
     for where in ("mcp_servers=[...]", "spawn_run", "ctx.agent()", "task_run"):
         assert where in sel.HOW_TO_ASK_IN_REPLY
+
+
+@pytest.fixture
+def _remote_run(monkeypatch):
+    """A sub-agent run in a remote workspace, and one here, each narrowed to nothing."""
+    from kiro_crew import session_environment as se
+
+    monkeypatch.setattr(sel, "session_template", lambda key: "kirocrew")
+    monkeypatch.setitem(se._remote_workspaces, "subagent:away", ("rfbox", "/home/user/work"))
+
+
+@pytest.mark.parametrize(
+    "selection", [(), ("slack",)], ids=["automated-turn-named-none", "spawn-run-named-one"]
+)
+@pytest.mark.parametrize("server", ["workspace", "connected-computer-files"])
+def test_rf_row_122_a_remote_run_keeps_the_servers_it_reaches_its_workspace_by(
+    _remote_run, monkeypatch, selection, server
+):
+    """They are its only way to read a file or run a command, and no starter can name them."""
+    monkeypatch.setattr(sel, "session_scope", lambda key: (selection, False))
+    assert sel.gate_refusal("subagent:away", server) is None
+    here = sel.gate_refusal("subagent:here", server)
+    assert here and here.startswith(f"mcp_server_not_given: {server} was not given")
+    assert sel.gate_refusal("subagent:away", "jira").startswith("mcp_server_not_given: jira")
+    assert sel.gate_refusal("subagent:away", "workspace-notes") is not None
+
+
+def test_rf_row_121_an_unreadable_record_does_not_take_the_workspace_away(_remote_run, monkeypatch):
+    def unreadable(key):
+        raise sel.SelectionUnreadable(key)
+
+    monkeypatch.setattr(sel, "session_scope", unreadable)
+    assert sel.gate_refusal("subagent:away", "workspace") is None
+    assert sel.gate_refusal("subagent:away", "jira").startswith(sel.UNREADABLE_CODE)

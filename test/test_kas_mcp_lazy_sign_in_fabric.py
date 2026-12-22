@@ -179,6 +179,13 @@ async def _two_chats_one_running(monkeypatch, key: object = None) -> AcpRuntime:
     return runtime
 
 
+async def _shown(runtime: AcpRuntime, monkeypatch, flow: str) -> None:
+    """The engine opened *flow* for ``remote`` and its link reached a chat."""
+    replies = _answers(runtime, monkeypatch)
+    await runtime._answer_open_external_url(5, _lazy(flow))
+    assert replies == [("result", 5, {"success": True})]
+
+
 # ── switch on ───────────────────────────────────────────────────────────────
 
 
@@ -671,29 +678,68 @@ async def test_a_finished_re_sign_in_keeps_the_engine_open_to_new_chats(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "ended",
+    ("flow", "ended"),
     [
-        {"serverName": "remote", "success": False, "oauthFlowId": "flow-unknown"},
-        {"serverName": "remote", "oauthFlowId": "flow-1"},
-        {"serverName": "remote"},
+        ("flow-1", {"serverName": "remote", "success": False, "oauthFlowId": "flow-1"}),
+        ("flow-1", {"serverName": "remote", "oauthFlowId": "flow-1"}),
+        ("", {"serverName": "remote", "success": False}),
     ],
-    ids=["no-flow-matches", "no-success-field", "no-id"],
+    ids=["refused", "no-success-field", "no-id"],
 )
-async def test_any_sign_in_end_without_success_closes_the_engine(
-    runtime_fabric_on, monkeypatch, ended
+async def test_a_shown_sign_in_that_ends_without_success_once_closes_the_engine(
+    runtime_fabric_on, monkeypatch, flow, ended
 ):
     """Crew never sees why a sign-in did not finish (the refusal reaches the person's
-    browser, not Crew), so every end without ``success: true`` counts, one that matches
-    no link this runtime delivered (refused, its session left) included."""
+    browser, not Crew), so one end without ``success: true`` of a link a chat was shown
+    is enough."""
     _shared_crew(monkeypatch, False)
     runtime = await _two_chats_one_running(monkeypatch)
     table = runtime_ownership.table()
+    await _shown(runtime, monkeypatch, flow)
 
     await settle_mid_session_sign_in(runtime, ended)
 
     assert table.leases_on_runtime(runtime) == 2
     joined, placed = await _new_chat(table, _key())
     assert joined is False and placed is not runtime
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["unknown-flow", "refused-link", "session-left", "ended-twice"])
+async def test_a_sign_in_end_no_chat_was_shown_leaves_the_engine_open(
+    runtime_fabric_on, monkeypatch, case
+):
+    """An end that matches no link a live session was shown says nothing about the
+    client the engine registered: a new chat still joins the engine."""
+    _shared_crew(monkeypatch, False)
+    runtime = await _two_chats_one_running(monkeypatch)
+    table = runtime_ownership.table()
+    flow = "flow-1"
+    if case == "refused-link":
+        # No holder's turn runs, so Crew refuses the link and no chat gets a card.
+        _turn_answered(runtime, 41)
+        replies = _answers(runtime, monkeypatch)
+        await runtime._answer_open_external_url(5, _lazy())
+        assert replies == [("error", 5, _TWO_HOLD)]
+    elif case == "ended-twice":
+        await _shown(runtime, monkeypatch, flow)
+        await settle_mid_session_sign_in(
+            runtime, {"serverName": "remote", "success": True, "oauthFlowId": flow}
+        )
+    else:
+        await _shown(runtime, monkeypatch, flow)
+        if case == "unknown-flow":
+            flow = "flow-unknown"
+        else:
+            # The session the link went to left; one registered since under its id
+            # was shown nothing.
+            runtime._session_queues["s2"] = asyncio.Queue()
+
+    await settle_mid_session_sign_in(
+        runtime, {"serverName": "remote", "success": False, "oauthFlowId": flow}
+    )
+
+    assert await _new_chat(table, _key()) == (True, runtime)
 
 
 @pytest.mark.asyncio
@@ -713,8 +759,11 @@ async def test_the_failed_sign_in_close_counts_once_as_a_sign_in_reclaim(
     _shared_crew(monkeypatch, False)
     runtime = await _two_chats_one_running(monkeypatch)
 
-    for _ in range(2):
-        await settle_mid_session_sign_in(runtime, {"serverName": "remote", "success": False})
+    for flow in ("flow-1", "flow-2"):
+        await _shown(runtime, monkeypatch, flow)
+        await settle_mid_session_sign_in(
+            runtime, {"serverName": "remote", "success": False, "oauthFlowId": flow}
+        )
 
     assert counted == [{"reason": "sign_in"}]
 
@@ -727,7 +776,7 @@ async def test_a_failed_sign_in_end_closes_only_the_engine_that_sent_it(
     _shared_crew(monkeypatch, False)
     runtime = await _two_chats_one_running(monkeypatch)
     table = runtime_ownership.table()
-    other = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
+    other = _runtime(("s9", ["remote"]))
     other._process = SimpleNamespace(returncode=None, pid=_PIDS[2])
 
     async def spawn_other() -> AcpRuntime:
@@ -737,8 +786,12 @@ async def test_a_failed_sign_in_end_closes_only_the_engine_that_sent_it(
     second = await table.acquire(_key(), "dashboard:chat-2", spawn_other, cap=8)
     assert second.runtime is other and second.joined is False
 
-    await settle_mid_session_sign_in(other, {"serverName": "remote", "success": False})
+    await _shown(other, monkeypatch, "flow-1")
+    await settle_mid_session_sign_in(
+        other, {"serverName": "remote", "success": False, "oauthFlowId": "flow-1"}
+    )
 
+    assert [entry.closed for entry in table._entries if entry.runtime is other] == [True]
     assert await _new_chat(table, _key()) == (True, runtime)
 
 

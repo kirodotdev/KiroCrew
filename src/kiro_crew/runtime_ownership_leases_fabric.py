@@ -53,6 +53,15 @@ logger = logging.getLogger("kiro_crew.runtime_ownership")
 START_BURST = 4
 
 
+#: How many turns may be RUNNING on a person's engine before a new chat goes to another
+#: one. One node thread runs every turn of an engine. Measured (32 vCPU Linux host, one
+#: engine of 60 chats with 2,000-turn histories, K sending at once, first token p50/p95
+#: against a process each): K = 4, +0.7/+1.6 s; K = 8, +4.0/+4.6 s; K = 60, +42/+48 s
+#: with the thread 83-88% busy and the host about 5%. Idle chats cost no thread, so an
+#: engine still fills to its cap of leases; each further engine holds about 176 MiB.
+BUSY_TURNS = 4
+
+
 #: The longest a start counts as in flight when nothing reports it finished: past
 #: the longest MCP readiness wait a start can take (330 s), so a start still
 #: connecting keeps its place. With 30 s, starts that took minutes stopped counting
@@ -213,6 +222,14 @@ class _Entry(_main._Entry):
         sid = self.unconfirmed.get(session_key)
         return bool(sid) and sid in getattr(self.runtime, "_unconfirmed_teardowns", ())
 
+    def running_turns(self) -> int:
+        """How many turns run on this engine now, from the set its runtime keeps for its
+        frame router (``AcpRuntime.mark_turn_active``: from just before a prompt is written
+        until its stream ends). Every session on the engine counts, a background task's too,
+        and so does a turn waiting for an approval. Not in it: a turn still being prepared,
+        and work the engine runs outside a prompt of ours."""
+        return len(getattr(self.runtime, "_turn_active_sessions", ()))
+
     def starting(self, now: float) -> int:
         """How many leases here are still starting (at most the window old)."""
         self.minted_at = {
@@ -283,6 +300,9 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         #: Whether a session key's chat is a person's (``dashboard.person_chats_fabric``);
         #: None until a dashboard binds it.
         self.person_chats: Callable[[str], bool] | None = None
+        #: Whether leaving its engine now would end work a session key's session holds
+        #: (``session_hibernate.holds_live_work``); None until a dashboard binds it.
+        self.live_work: Callable[[str], Awaitable[bool]] | None = None
 
     def is_person_chat(self, session_key: str) -> bool:
         """Whether *session_key* is a chat a person opened, whatever turn starts it now."""
@@ -303,7 +323,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
 
         Placement: the runtime this session key last landed on, when it is still
         alive, compatible and has room -- which keeps a restart on the process
-        its history is on -- then the first compatible runtime with room,
+        its history is on -- then the first compatible runtime with room (for a
+        person's start, one running fewer than :data:`BUSY_TURNS` turns),
         otherwise ``spawn()``. A start burst (:data:`START_BURST`) sends a returning
         chat on as it does any other. A session whose close went unconfirmed goes back
         to the runtime still holding it first (:meth:`_pick`). Compatible means an
@@ -581,6 +602,25 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             if session_key and _pid_of(entry.runtime) == pid and self._alive(entry):
                 entry.unconfirmed[session_key] = session_id
 
+    def resident_engines(self, session_key: str) -> list[OwnedRuntime]:
+        """The live runtimes that may still hold *session_key*'s session, after a close they
+        did not answer."""
+        held = [e for e in self._entries if e.holds_unconfirmed(session_key)]
+        return [e.runtime for e in held if self._alive(e)]
+
+    def goes_back(self, key: Hashable, session_key: str, cap: int) -> bool:
+        """Whether :meth:`_pick` sends this start back to one of them now."""
+        return any(self._takes_back(e, key, session_key, cap) for e in self._entries)
+
+    def _takes_back(self, entry: _Entry, key: Hashable, session_key: str, cap: int) -> bool:
+        return (
+            entry.key == key
+            and entry.holds_unconfirmed(session_key)
+            and len(entry.leases) < cap
+            and session_key not in entry.leases.values()
+            and self._alive(entry)
+        )
+
     def _wake_place_waiters(self) -> None:
         waiters, self._place_waiters = self._place_waiters, []
         for waiter in waiters:
@@ -720,6 +760,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         now = _now()
         burst = start_burst()
         person = _person_start()
+        busy = []
         for entry in self._entries:
             if (
                 entry.cap > 1
@@ -730,7 +771,12 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 and not self._drained_for_age(entry)
                 and entry.starting(now) < burst
             ):
+                if person and entry.running_turns() >= BUSY_TURNS:
+                    busy.append(entry)
+                    continue
                 return True
+        if any(not self._person_may_found(entry.key) for entry in busy):
+            return True  # :meth:`_pick` joins the least busy one
         return any(
             f.cap > 1 and f.person == person and len(f.sessions) < min(f.cap, burst)
             for f in self._foundings
@@ -791,17 +837,15 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         person: bool = False,
         spread: bool = True,
     ) -> _Entry | None:
-        """*spread* False: a step joins the engine with the fewest, as past the spread ceiling."""
+        """*spread* False: a step joins the engine with the fewest, as past the spread ceiling.
+
+        Nothing here awaits, and :meth:`_mint` follows without one, so the turns and leases
+        read are the ones the choice is made on.
+        """
         for entry in self._entries:
             # Still resident there, so KAS refuses its prompt from any other engine: back
             # to it whatever closed it, its burst, its age or its class.
-            if (
-                entry.key == key
-                and entry.holds_unconfirmed(session_key)
-                and len(entry.leases) < cap
-                and session_key not in entry.leases.values()
-                and self._alive(entry)
-            ):
+            if self._takes_back(entry, key, session_key, cap):
                 return entry
         now = _now()
         sticky = self._last_for_session.get(session_key)
@@ -819,6 +863,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             return sticky
         open_entries = []
         bursting = []
+        busy = []
         for entry in self._entries:
             if (
                 entry.key == key
@@ -832,8 +877,14 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                     bursting.append(entry)
                     continue
                 if not runtime_spread.is_busy_key(session_key):
+                    if person and entry.running_turns() >= BUSY_TURNS:
+                        busy.append(entry)
+                        continue
                     return entry
                 open_entries.append(entry)
+        if busy and not self._person_may_found(key):
+            # No engine may be opened for it: a busy one is slower, never a refusal or a wait.
+            return min(busy, key=lambda e: (e.running_turns(), len(e.leases)))
         if not open_entries:
             # Every engine is mid-burst: found another only below the host's ceiling.
             # At it, a person's start joins the engine holding the fewest sessions;
@@ -849,6 +900,19 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             loads, sum(1 for e in self._entries if e.key == key and not e.closed)
         )
         return None if at is None else open_entries[at]
+
+    def _person_may_found(self, key: Hashable) -> bool:
+        """Whether a person's start may open one more engine of *key* because the open ones
+        are busy (:data:`BUSY_TURNS`): below :func:`engine_ceiling`, below the processes a
+        burst spreads over (past them :meth:`_wait_for_a_place` could park it), and while
+        :data:`ENGINE_FOUND_MB` fits the agent budget's room. With no engine to join it is
+        not asked: :meth:`_price_founding` never holds a person's start."""
+        from kiro_crew.agent_budget import AGENT_BUDGET
+
+        if self._engines(key, True) >= min(engine_ceiling(), burst_processes()):
+            return False
+        room = AGENT_BUDGET.founding_room_mb()
+        return room is None or room >= ENGINE_FOUND_MB
 
     def _price_founding(
         self, key: Hashable, person: bool, held: float | None, budget: Any, overdue: bool = False

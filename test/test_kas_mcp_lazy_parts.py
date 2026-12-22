@@ -13,7 +13,6 @@ import os
 import socket
 import stat
 import sys
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -181,20 +180,37 @@ def test_an_answer_to_a_closed_connection_is_dropped() -> None:
 
 
 def test_the_accept_loop_ends_when_its_socket_fails() -> None:
+    readable, writer = socket.socketpair()
+    keep, closed = socket.socketpair()
+    writer.send(b"x")
+
     class _Sock:
+        """A listener that is ready: first with a client that has gone, then broken."""
+
         calls = 0
+
+        def fileno(self) -> int:
+            return readable.fileno()
 
         def accept(self) -> Any:
             self.calls += 1
             if self.calls == 1:
-                raise socket.timeout()
+                raise BlockingIOError()
             raise OSError("closed")
 
-    asker = kas_mcp_lazy._AskSocket(None, None)
+        def __enter__(self) -> "_Sock":
+            return self
+
+        def __exit__(self, *_exc: Any) -> None:
+            return None
+
     sock = _Sock()
-    asker.sock = sock  # type: ignore[assignment]
-    asker._accept(sock, lambda: True)  # type: ignore[arg-type]
+    with readable, writer, keep:
+        kas_mcp_lazy._AskSocket(None, None)._accept(
+            sock, closed, lambda: True  # type: ignore[arg-type]
+        )
     assert sock.calls == 2
+    assert closed.fileno() == -1
 
 
 # -- start turns ---------------------------------------------------------------
@@ -436,41 +452,3 @@ def test_main_carries_on_when_a_signal_cannot_be_handled(monkeypatch: pytest.Mon
     monkeypatch.setattr(kas_mcp_lazy.LazyServer, "run", lambda self, stdin: 0)
     monkeypatch.setattr(kas_mcp_lazy.signal, "signal", refuse)
     assert kas_mcp_lazy.main(["--recheck", "0.01", "--", "srv"]) == 0
-
-
-@pytest.mark.skipif(kas_mcp_lazy.fcntl is None, reason="turns are flock files")
-def test_a_server_that_never_answers_its_handshake_gives_its_turn_back(tmp_path, monkeypatch):
-    """Four of them held every turn, and a healthy server waited out its engine's patience."""
-    monkeypatch.setattr(kas_mcp_lazy, "_SLOT_WAIT_SECS", 0.0)
-    slots = kas_mcp_lazy._StartSlots(str(tmp_path), 1)
-    silent = [sys.executable, "-c", "import sys; sys.stdin.read()"]
-    waits: list[float] = []
-    backend = kas_mcp_lazy._Backend(silent, slots.acquire())
-    try:
-        assert slots.acquire() is None
-        monkeypatch.setattr(backend.ready, "wait", lambda secs: waits.append(secs) or False)
-        backend.end_turn()
-        assert waits == [kas_mcp_lazy._TURN_SECS] and not backend.ready.is_set()
-        turn = slots.acquire()
-        assert turn is not None
-        backend.mark_ready(True)  # a late answer gives back no turn of another's
-        assert slots.acquire() is None
-        kas_mcp_lazy._release(turn)
-    finally:
-        backend.stop()
-        backend.proc.stdout.close()
-
-
-def test_each_start_that_holds_a_turn_is_timed(monkeypatch, tmp_path):
-    ended = threading.Event()
-
-    class _Held:
-        slot = 3
-
-        def end_turn(self) -> None:
-            ended.set()
-
-    monkeypatch.setattr(kas_mcp_lazy, "_Backend", lambda *_a, **_k: _Held())
-    monkeypatch.setattr(kas_mcp_lazy.LazyServer, "_pump", lambda self, backend: None)
-    kas_mcp_lazy.LazyServer(["srv"], 1.0, None)._start()
-    assert ended.wait(FALLBACK_TIMEOUT_SECS)

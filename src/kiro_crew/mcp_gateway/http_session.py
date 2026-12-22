@@ -26,6 +26,7 @@ import functools
 import json
 import logging
 import secrets
+import time
 from typing import Any, Awaitable, Callable, Optional, TypeVar
 from urllib.parse import quote
 
@@ -117,8 +118,8 @@ def http_element(element: dict[str, Any], port: int, token: str) -> dict[str, An
         "url": f"http://127.0.0.1:{port}/mcp/{quote(name, safe='')}",
         "headers": [{"name": "Authorization", "value": f"Bearer {token}"}],
     }
-    for key in ("timeout", "timeoutMs", "waitForReady"):
-        # The server's declared connect budget and wait, which the KAS pin reads off
+    for key in ("timeout", "timeoutMs"):
+        # The server's declared connect budget, which the KAS pin reads off
         # the element (``kas_legacy_negotiation._pin_legacy_negotiation``) as off its stub.
         if key in element:
             out[key] = element[key]
@@ -146,6 +147,10 @@ class _Granted:
         self.rule_taken: Any = frame.get("rule")
         #: Set by :func:`serve_over_http`: read by :func:`claim_may_wait`.
         self.claim_may_wait = False
+        #: When it was granted, and whether its start then took longer than the front
+        #: holds a request for the organization rule: set and read by :mod:`http_rule`.
+        self.granted_at = time.monotonic()
+        self.start_outlasted_rule_wait = False
 
 
 #: stub session token -> its live grant. Ended by :func:`revoke_http_session`; a
@@ -301,7 +306,9 @@ async def serve_over_http(
 
     # A confined session's stubs carry the per-chat mark (``session_confinement``):
     # only Kiro Crew's own control plane reaches the gateway; every other server
-    # stays a stub and runs per chat inside the session's sandbox, as on main.
+    # stays a stub and runs per chat inside the session's sandbox, as on main. So does
+    # one that declares ``waitForReady``: the engine names the session's rule only once
+    # that server is ready (``http_rule``).
     servers = {
         e["name"]: argv
         for e in entries
@@ -637,6 +644,7 @@ async def regrant_after_restart(socket_path: str, daemon_pid: Any) -> int:
         record.daemon_pid = now_pid
         record.rule_taken = frame.get("rule")
         granted += 1
+        http_rule.resend_if_changed(stub, record, frame.get("rule"))
     if _PASS_TOLD.get(socket_path) != daemon_pid:
         # The daemon holds the requests of tokens it does not know until this pass is
         # over (``http_front._authorized_or_held``); told once per daemon.

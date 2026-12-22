@@ -18,7 +18,7 @@ from chat_runtime_sharing_helpers import PlacementGateway, SessionPlacementProvi
 
 import kiro_crew.platform.context as platform_context
 import kiro_crew.runtime_ownership as ro
-from kiro_crew import limits_off, session_environment, session_mounts, turn_class
+from kiro_crew import limits_off, runtime_spare, session_environment, session_mounts, turn_class
 from kiro_crew.acp import launch_fabric
 from kiro_crew.acp.chat_runtime_sharing import set_share_tree_placement_reader
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
@@ -85,7 +85,9 @@ def test_two_trees_with_masks_never_share_an_engine(edition, masks):
     asyncio.run(scenario())
 
 
-def test_a_warm_spare_is_taken_only_by_its_own_tree(edition):
+def test_a_warm_spare_is_taken_only_by_its_own_tree(edition, monkeypatch):
+    # Windows keeps no spare for an engine keyed by its folder (test_rf_row_72_*).
+    monkeypatch.setattr(runtime_spare, "_holds_folder", lambda _entry: False)
     edition.masks = {k: _hidden(k[-1]) for k in _ROOTS}
 
     async def scenario():

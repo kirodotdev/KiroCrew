@@ -181,7 +181,9 @@ def test_workflow_run_and_task_run_say_to_name_servers():
         assert "on kas a default-agent step carries no MCP server it was not named" in (
             tool["description"]
         )
-        assert tool["description"].endswith(", unless it is a Bot's run.")
+    assert wf["description"].endswith(", unless it is a Bot's run.")
+    # A cron turn's task keeps its agent's servers (``AGENT_TASK_SOURCES``).
+    assert task["description"].endswith(", unless it is a Bot's run or a cron turn starts it.")
     assert task["inputSchema"]["properties"]["mcp_servers"]["type"] == "array"
     assert validate_tool_args({"spec": "x", "mcp_servers": ["a"]}, TASK_RUN_SCHEMA)[
         "mcp_servers"
@@ -381,3 +383,16 @@ def test_a_steps_names_are_checked_against_the_spec_of_the_dir_it_starts_in(monk
     asyncio.run(prepare_step(run, SimpleNamespace(), key, opts, None, {}, None, cwd="/repo"))
 
     assert table[key].mcp_selection == ("repo-only",)
+
+
+@pytest.mark.parametrize(
+    ("source", "names", "kept"),
+    [("cron", None, None), ("cron", ["slack"], ("slack",)), ("mcp", None, ())],
+    ids=["cron", "cron-named", "agent-call"],
+)
+def test_rf_row_50_a_cron_started_task_has_the_servers_main_gives(source, names, kept):
+    """Nobody is there to name what a scheduled run's step turns out to miss."""
+    execution = _execution()
+    if scope.scopes_task_run(source, names):
+        execution = scope.step_execution(execution, names)
+    assert execution.mcp_selection == kept

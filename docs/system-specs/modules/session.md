@@ -2757,7 +2757,8 @@ against sweep completeness, and are torn down at `close_all`.
 
   3600 s is the default `session.timeout_secs`, so with that default a person's chat
   ends when it does with the fabric off and never hibernates; a longer timeout still
-  lets it leave its process after an hour, and defers only the expiry. A session no
+  lets one with Crew's servers only leave its process after an hour, and defers only
+  the expiry. A session no
   later start can resume keeps `session.timeout_secs` (`session_hibernate.resumable`,
   the `resumable` fact of `fabric_session_verdict`): an incognito or temporary one,
   and any stateless key (`session_parts/policy.py`: a side chat, a reply thread, a
@@ -2772,7 +2773,11 @@ against sweep completeness, and are torn down at `close_all`.
   `keeps_resident`): one whose harness launched background work (any age; the
   hold bounds only the ordinary expiry) or whose slot has an active monitor loop
   keeps the ordinary timeout and hold, and a probe that cannot answer keeps it
-  too. So does a session bound to a remote workspace
+  too. So does one that carries an MCP server other than Kiro Crew's own
+  (`session_hibernate.holds_tool_state`, read from the session's own MCP report, in
+  memory): such a server may keep state in its process or per connection, which the end
+  loses and `session/load` does not bring back. So a worker with Crew's servers only
+  leaves early and one given a server of the person's does not. So does a session bound to a remote workspace
   (`session_hibernate.workspace_hold`): its runtime holds the guest worker, relay
   and Git proxy, and ending the runtime stops them and every command the worker
   still runs. Bound means its runtime works in a remote workspace now
@@ -2794,7 +2799,9 @@ against sweep completeness, and are torn down at `close_all`.
   last holder; an unconfirmed close closes the process to joins instead of
   freeing room), on a process of its own the process ends. The session map
   still names the session id, so the next message resumes it with `session/load`
-  and nothing is shown. One sweep ends every expired tenant of a shared process:
+  and nothing is shown. That message's prompt tells the model once that its tool
+  processes were stopped and started again (`session_hibernate.return_note`), unless the
+  ordinary timeout passed first or the key starts a new conversation. One sweep ends every expired tenant of a shared process:
   ending one makes the engine send frames to its co-tenants, so once the sweep
   has ended a tenant of a shared chat process, a co-tenant on that same runtime
   is re-read with the frame stamp its scan saw (`session_hibernate.recheck_activity`);
@@ -5136,6 +5143,8 @@ On the dashboard chat, a turn whose message is a sub-agent completion the model 
 Invariant: the turn is never re-sent once a tool ran in it, since that could repeat a side effect. `stream_and_collect` tags the `AcpError` it raises with `turn_tool_activity` (`acp_error_after_tool_activity` reads it); the cron post-token CONTINUE marks any loss after its first prompt the same way. The Slack path gates on streamed output or a tool card, the channel path on tool events, and the subagent run on `tool_count`. A gated turn still resets, so the next message reconnects.
 
 Not armed: Telegram/Discord transport dispatch, workflows, the task-queue ACP adapter and the CLI chat surface a lost session as a plain error.
+
+With the runtime fabric on, a chat can also give up its session on purpose: it leaves a shared engine for one of its own ([runtime-ownership](runtime-ownership.md), "A chat on a shared engine whose agent turns to such servers"). The error takes this same path, and carries `session_lost_reason` `engine_native_leave`, on which the dashboard arm leaves `_session_not_found_retry_used` as it is: nothing was lost, the next engine is not shared so the leave cannot repeat, and a real loss right after it still has its one retry.
 
 ### Cross-Provider Continuity
 
