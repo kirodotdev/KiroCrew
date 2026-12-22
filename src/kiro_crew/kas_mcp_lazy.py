@@ -1225,6 +1225,8 @@ class LazyServer:
                     request = _cancelled_id(msg)
                     if not self.owed.get(request, "\0").startswith("\0"):
                         del self.owed[request]
+                    if self.listen is not None and self.listen[1] == request:
+                        self.listen = None  # closed: no later server is sent it
                 self._client_notification(method, line)
             else:
                 self._client_request(msg, method, line)

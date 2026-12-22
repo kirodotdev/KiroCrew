@@ -369,3 +369,32 @@ def test_the_ids_of_cut_answers_are_cut_and_counted_last():
         out = json.loads(text)
         kept = len(out.get("results", out.get("not_settled")))
         assert kept + len(out["omitted"]) + out["omitted_omitted"] == 3000
+
+
+# -- the count a settle answers with --
+
+
+@pytest.mark.asyncio
+async def test_a_settled_fail_is_answered_with_the_count_now_on_the_ledger(tmp_path, monkeypatch):
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1, failing=1)
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    for count in (1, 2):
+        doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+        assert doc["not_settled"][0]["fails"] == count, doc
+        assert wl.read_work_item(CONDUCTOR_A, item_id).fails == count
+        wl.apply_worker_report(CONDUCTOR_A, item_id, status="done", summary="again")
+
+
+def test_a_fail_that_was_not_written_is_answered_with_the_count_before_it(tmp_path):
+    board = _settle_board(tmp_path, n=1)
+    call = mcp_work_eval.LedgerEval(
+        board,
+        None,
+        screen=lambda entry: (entry, None),
+        evaluate_one=lambda entry: {"id": entry["id"], "verdict": "fail", "evidence": "no"},
+        finish=lambda doc, whole: json.dumps(doc),
+        settle=True,
+        record=lambda body: {"error": "refused"},
+        render=lambda doc: json.dumps(doc),
+    )
+    assert json.loads(drive_deferred(call))["not_settled"][0]["fails"] == 0

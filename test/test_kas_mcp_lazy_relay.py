@@ -829,3 +829,21 @@ def test_a_cancel_that_names_the_handshake_leaves_it_owed(relay: _Relay) -> None
     for params in ({"requestId": 1}, {"requestId": "other"}, None):
         relay.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params})
     assert list(relay.lazy.owed.values()) == ["\0init"]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_listen_the_client_cancelled_is_not_sent_to_the_next_server(
+    relay: _Relay, stopped: bool
+) -> None:
+    relay.open()
+    relay.send(_request("l:0", "subscriptions/listen"))
+    cancel = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "l:0"}}
+    if not stopped:
+        relay.send(cancel)
+        wait_until(lambda: "notifications/cancelled" in relay.server().methods())
+    relay.idle_stop()
+    if stopped:
+        relay.send(cancel)
+    relay.send(_call(2, "count"))
+    relay.answer(2)
+    assert "subscriptions/listen" not in relay.server().methods()
