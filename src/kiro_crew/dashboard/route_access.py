@@ -105,6 +105,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
     # cron job, remove it, or allow it once and run the job now.
     ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
+    # The contract the cloud scheduler that delivers runs codes to; its shapes are
+    # pinned by test_cron_schedule_delivery_route.py.
+    ("POST", "/api/v1/crew/schedule-deliveries"): RouteAccess("crons.deliver", PREVIEW),
     # Owner dashboard only (handlers/deny_scope_route.py), and not a teammate's
     # (``security_policy.write``). The write sets deny rules' scope stops in the
     # keystone denied_commands.json.

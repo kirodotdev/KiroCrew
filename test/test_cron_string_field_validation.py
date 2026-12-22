@@ -392,6 +392,14 @@ class TestAntiDrift:
             "last_error_kind",
             # Set only by a run that met a Kiro limit: a digest the gateway computes.
             "usage_hold_account",
+            # Set only by a delivered run, from its own claim's token; never persisted.
+            "delivery_run",
+            # Set only by a drain or merge that holds a consume: the job's own schedule
+            # identity (``schedule.schedule_identity``).
+            "removal_held",
+            # Set only by the timer's fire, with ``last_fired_occurrence``: the job's own
+            # schedule identity (``schedule.schedule_identity``).
+            "last_fired_schedule",
         }
     )
 

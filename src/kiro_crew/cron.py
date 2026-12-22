@@ -74,6 +74,7 @@ from kiro_crew.config.loader import (  # noqa: F401 -- patch seams the owners re
     data_home,
     published_config_timezone,
 )
+from kiro_crew.config.service_sections import CRON_DISPATCH_TIMER
 from kiro_crew.constants import env_flag_enabled
 from kiro_crew.cron_history import CronHistoryStore, CronRunRecord  # noqa: F401 -- re-exported
 from kiro_crew.cron_service.auto_vouch import carry_unchecked
@@ -168,6 +169,7 @@ from kiro_crew.cron_service.schedule import (  # noqa: F401 -- re-exported
     resolve_timezone_name,
     validate_cron_expr,
 )
+from kiro_crew.cron_service.service import delivery as _delivery
 from kiro_crew.cron_service.service import job_ownership as _job_ownership
 from kiro_crew.cron_service.service import job_removal as _job_removal
 from kiro_crew.cron_service.service import job_writes as _job_writes
@@ -478,6 +480,14 @@ class CronPauseNotSaved(RuntimeError):
     """
 
 
+class CronCancelNotSaved(CronStoreBusy):
+    """Raised by :meth:`CronService.cancel` when a delivered run it took before its launch
+    could not be cancelled durably: its row did not reach the store, or the scheduler will
+    deliver it again. Nothing was cancelled, and the run starts as though no Cancel came,
+    so a retry of the Cancel can stop it then.
+    """
+
+
 class CronOwnershipError(PermissionError):
     """Raised when a job a caller must own is missing or not its own under the store lock."""
 
@@ -582,6 +592,15 @@ class CronService:
     # claimed, and a job that falls due meanwhile stays due. hold_claims sets it
     # on the instance; the class default covers a service built without __init__.
     _claims_held: bool = False
+    # What starts a scheduled run, read at start (``delivery.open_deliveries``): the
+    # timer by default, so a service built without start() fires as it always has.
+    _dispatch: str = CRON_DISPATCH_TIMER
+    # Set once start() has filed what the previous process left (``open_deliveries``);
+    # until then a delivery is answered ``retry``.
+    _deliveries_ready: bool = False
+    # Set by ``open_deliveries`` once the start-time breaker pass has run, so a timer
+    # tick may retry the start-time settle only from then on.
+    _deliveries_opened: bool = False
 
     def __init__(
         self,
@@ -653,6 +672,26 @@ class CronService:
         # under the store lock (_drain_pending_removals_locked), so a completed
         # one-shot is eventually removed and never re-fires meanwhile.
         self._pending_removals: set[str] = set()
+        # Deliveries accepted (their occurrence and claim are on disk) while admission
+        # refused or the job was taken, by job id: the timer tick starts each once
+        # there is room (``delivery._start_queued_deliveries``). Loop-owned.
+        self._delivery_queue: dict[str, Any] = {}
+        # Job id -> [its decision lock, how many decisions hold or wait for it]: one
+        # delivery decision per job at a time (``delivery._decide_delivery``), which the
+        # tick's queue drain leaves alone; and the decisions in flight, held so a request
+        # dropped mid-write cannot let one be collected. Loop-owned.
+        self._delivery_locks: dict[str, list[Any]] = {}
+        self._delivery_tasks: set[asyncio.Task[Any]] = set()
+        # Run token -> (job id, row owed or None) of a delivered run whose claim settle
+        # did not land; each delivery tick tries it again. Loop-owned.
+        self._unsettled_claims: dict[str, tuple[str, Any, bool]] = {}
+        # Jobs whose timer history the start settle could not read for the seed: each
+        # answers retry until a tick reads it (delivery._retry_unread_seeds).
+        self._seed_unread: set[str] = set()
+        # Run token -> (job id, its history row) of a consumed delivered one-shot whose
+        # row did not land and whose marker now carries it; each delivery tick and
+        # stop() file it again and clear the marker once it lands. Loop-owned.
+        self._owed_marker_rows: dict[str, tuple[str, Any]] = {}
         # The schedule that fired, for each queued ``delete_after_run`` consume
         # (the drain keeps a row given a new schedule since), and ``None`` for a
         # queued Done(), which removes the job whatever its schedule. An entry lives
@@ -855,6 +894,42 @@ class CronService:
     _arm_timer = _wake_timer._arm_timer
     _tick_scan_locked = _wake_timer._tick_scan_locked
     _on_timer = _wake_timer._on_timer
+    # Runs a cloud scheduler delivers: ``kiro_crew.cron_service.service.delivery``.
+    run_delivered = _delivery.run_delivered
+    _decide_delivery = _delivery._decide_delivery
+    _decide_delivery_locked = _delivery._decide_delivery_locked
+    requeue_held_one_shot = _delivery.requeue_held_one_shot
+    _record_delivery_locked = _delivery._record_delivery_locked
+    _settle_delivery_rows = _delivery._settle_delivery_rows
+    _file_owed_rows_locked = _delivery._file_owed_rows_locked
+    _rewrite_claim_locked = _delivery._rewrite_claim_locked
+    _save_claims_locked = _delivery._save_claims_locked
+    _take_queued_locked = _delivery._take_queued_locked
+    _reserve_delivered = _delivery._reserve_delivered
+    _queued_claim_stored = _delivery._queued_claim_stored
+    _settle_claim_locked = _delivery._settle_claim_locked
+    forget_delivered_claim = _delivery.forget_delivered_claim
+    _settle_ended_deliveries = _delivery._settle_ended_deliveries
+    _breaker_withholds = _delivery._breaker_withholds
+    _store_gone = _delivery._store_gone
+    _idle_for_queue = _delivery._idle_for_queue
+    _start_one_queued = _delivery._start_one_queued
+    _cancel_reservation = _delivery._cancel_reservation
+    _settle_reservation_cancel = _delivery._settle_reservation_cancel
+    _release_reservation = _delivery._release_reservation
+    _cancel_claim_locked = _delivery._cancel_claim_locked
+    _requeue_stored_claims = _delivery._requeue_stored_claims
+    delivered_one_shot_spent = _delivery.delivered_one_shot_spent
+    _retry_unread_seeds = _delivery._retry_unread_seeds
+    _settling_runs = _delivery._settling_runs
+    _queue_entry_current = _delivery._queue_entry_current
+    _remark_queued = _delivery._remark_queued
+    _settle_opening = _delivery._settle_opening
+    _launch_delivered = _delivery._launch_delivered
+    _start_queued_deliveries = _delivery._start_queued_deliveries
+    _settle_cut_deliveries = _delivery._settle_cut_deliveries
+    open_deliveries = _delivery.open_deliveries
+    read_dispatch_mode = _delivery.read_dispatch_mode
     # Running one job: ``kiro_crew.cron_service.service.run_execution``.
     _run_job_isolated = _run_execution._run_job_isolated
     _execute_with_timeout = _run_execution._execute_with_timeout
@@ -1210,6 +1285,10 @@ class CronService:
                     # disabled on the next reload despite the explicit resume.
                     clears_auto_pause = enabled and record.auto_paused
                     if clears_auto_pause:
+                        from kiro_crew.cron_service.service.delivery import reopen_parked_one_shot
+
+                        # Under a cloud scheduler nothing else would run it again.
+                        reopen_parked_one_shot(record)
                         record.auto_paused = False
                         # Reset the counter too, or the next failure would
                         # re-auto-pause at once (as record_success does).

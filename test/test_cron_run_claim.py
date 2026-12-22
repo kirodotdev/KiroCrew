@@ -143,6 +143,8 @@ class TestReleaseClearsEveryField:
             "task",
             "taken",
             "cancelled",
+            "decided",
+            "cancel_outcome",
             "reaped",
             "settling",
             "outcome_reset",

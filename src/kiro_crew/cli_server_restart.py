@@ -967,12 +967,17 @@ def _print_running_cron_runs() -> None:
     marker a run writes once its payload starts (``cron_inflight``), kept to
     markers whose writer is alive here: one a crashed gateway left names no run
     that is still going. A run still in its jitter wait has started nothing, and
-    ``read_markers`` leaves its marker out. Best-effort: nothing readable prints nothing.
+    ``read_markers`` leaves its marker out, and one that carries an outcome had ended
+    and waits only for its history row. Best-effort: nothing readable prints nothing.
     """
     from kiro_crew import cron_inflight
 
     try:
-        live = [m for m in cron_inflight.read_markers(config_dir()) if m.owner_alive() is True]
+        live = [
+            m
+            for m in cron_inflight.read_markers(config_dir())
+            if m.outcome is None and m.owner_alive() is True
+        ]
         if not live:
             return
         try:

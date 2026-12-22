@@ -32,6 +32,7 @@ from kiro_crew.cron_service.execution import (
     pause_changed_since_start,
 )
 from kiro_crew.cron_service.model import CronJob
+from kiro_crew.cron_service.schedule import schedule_identity
 from kiro_crew.cron_service.settlement import (
     TerminalSettlementPending,
     apply_settlement_record,
@@ -238,7 +239,7 @@ def _save_held_run_records_locked(self: CronService) -> None:
         self._release_held_run_record(record)
 
 
-def _flush_held_run_records(self: CronService) -> None:
+def _flush_held_run_records(self: CronService, settling: frozenset[str] = frozenset()) -> None:
     """Persist held run records and deferred removals for :meth:`stop`. WORKER-THREAD ONLY.
 
     The tick's locked work (:meth:`_tick_scan_locked`), which a cancelled timer skips.
@@ -248,7 +249,7 @@ def _flush_held_run_records(self: CronService) -> None:
     try:
         with self._file_lock():
             self._sync()
-            drained = self._drain_pending_removals_locked()
+            drained = self._drain_pending_removals_locked(settling)
             self._save_held_run_records_locked()
     except (CronStoreBusy, OSError, CronStoreMigrationError) as exc:
         logger.warning("Cron: held run records not saved at stop: %s", exc)
@@ -308,18 +309,43 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
             # as `defer_removal`: a persisted pause (`user_paused`, which
             # `enabled` is re-derived from) stops every tick re-firing the
             # already-run job, and the queue entry makes a later pass retry.
-            try:
-                self._bump_grant_epochs_for({job.id})
-            except (OSError, ValueError):
-                logger.warning(
-                    "One-shot delete held for %s: grant-epoch bump failed",
-                    job.id,
-                    exc_info=True,
-                )
+            # A history row a delivered schedule's claim owes (one decided while
+            # this run was in flight) is held the same way: the delete would take
+            # the only copy of it with the job.
+            # So is a delivered run whose outcome marker did not land (``removal_held``
+            # on its record): its claim is then the run's only record.
+            held = bool(job.removal_held) or (
+                job.id in by_id and self._file_owed_rows_locked(by_id[job.id])
+            )
+            if not held:
+                try:
+                    self._bump_grant_epochs_for({job.id})
+                except (OSError, ValueError):
+                    held = True
+                    logger.warning(
+                        "One-shot delete held for %s: grant-epoch bump failed",
+                        job.id,
+                        exc_info=True,
+                    )
+            if held:
                 removed_one_shot = False
                 if job.id in by_id:
                     by_id[job.id].enabled = False
                     by_id[job.id].user_paused = True
+                    # Recorded on the job, so a restart's drain still finishes the
+                    # consume, and an edit to another schedule lifts this pause.
+                    by_id[job.id].removal_held = schedule_identity(by_id[job.id])
+                    if job.delivery_outcome is not None:
+                        # The run's claim becomes the row it owes, with how the run
+                        # came out, so a row filed after an exit does not read "Not run".
+                        by_id[job.id].delivery_claims = [
+                            (
+                                job.delivery_outcome
+                                if c.get("run") == job.delivery_run and "note" not in c
+                                else c
+                            )
+                            for c in by_id[job.id].delivery_claims
+                        ]
                 self.defer_removal(job.id, job.schedule)
             else:
                 # Consuming the one-shot retires its principal cron:<job id>,

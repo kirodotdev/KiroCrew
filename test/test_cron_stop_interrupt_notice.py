@@ -736,3 +736,15 @@ def test_restart_names_no_run_whose_writer_is_not_alive_here(capsys) -> None:
     (before,) = _restart_through_the_service(capsys)
 
     assert "cron job" not in before
+
+
+def test_restart_names_no_run_that_ended_and_waits_only_for_its_row(capsys) -> None:
+    """An outcome marker's run ended: only its history row is still to be filed."""
+    ended = cron_inflight.RunOutcome(status="success")
+    cron_inflight.write_marker(
+        config_dir(), "e5f6a7", "ended-report", started_at=1_700_000_000.0, run="r3", outcome=ended
+    )
+
+    (before,) = _restart_through_the_service(capsys)
+
+    assert "cron job" not in before

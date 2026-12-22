@@ -227,6 +227,7 @@ def _build_cron_config(cron_data: dict) -> CronConfig:
         max_workers=section.read(
             "max_workers", _safe_int, CRON_MAX_WORKERS_MIN, CRON_MAX_WORKERS_MAX
         ),
+        dispatch=str(section.get("dispatch")),
     )
 
 

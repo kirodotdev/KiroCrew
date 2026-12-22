@@ -184,13 +184,16 @@ def claims_held(self: CronService) -> bool:
     return self._claims_held
 
 
-def _claim_run(self: CronService, job_id: str, trigger: str, initiator: str = "") -> _RunClaim:
+def _claim_run(
+    self: CronService, job_id: str, trigger: str, initiator: str = "", marker_run: str = ""
+) -> _RunClaim:
     """Claim ``job_id`` for a new run and return the claim (:meth:`RunClaims.claim`).
 
     The dispatchers' one door: :meth:`run_job` and the due-scan call it in
-    the loop step that found the job idle.
+    the loop step that found the job idle, and so does a delivered run's reservation
+    (``delivery._reserve_delivered``), with the token its store write names.
     """
-    return self._runs.claim(job_id, trigger, initiator)
+    return self._runs.claim(job_id, trigger, initiator, marker_run)
 
 
 def attach_run_task(self: CronService, job_id: str, task: asyncio.Task[Any]) -> None:
@@ -235,7 +238,7 @@ def run_waiting_until(self: CronService, job_id: str) -> float | None:
 
 
 def run_trigger(self: CronService, job_id: str) -> str | None:
-    """How a job's running run was started (``"manual"`` or ``"scheduled"``), or None."""
+    """How a job's running run was started (``"manual"``, ``"scheduled"`` or ``"delivered"``), or None."""
     claim = self._runs.claims.get(job_id)
     return claim.trigger if claim is not None else None
 

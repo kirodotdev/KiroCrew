@@ -15,6 +15,7 @@ and unresolvable timezones, and a bounded memo of cron expression descriptions.
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
 import math
 import random
@@ -67,6 +68,32 @@ _JITTER_DAILY_MAX = 59 * 60  # 0–59 minutes for daily jobs
 # wait bounds how long a resumed host keeps sleeping past a deadline the wall
 # clock already crossed: at most one slice of awake time.
 _JITTER_WALL_SLICE_SECS = 30
+
+
+def schedule_identity(job: CronJob) -> str:
+    """What decides *job*'s occurrences: its kind and the time, interval or expression.
+
+    A delivered occurrence accepted for one identity is not the job's after an edit
+    to another (``delivery``). The zone counts only for a cron expression: a one-shot's
+    time and an interval are absolute.
+    """
+    schedule = job.schedule
+    # As floats: a store or an import can hold 300.0 where an update writes 300, and the
+    # same interval must not read as an edit.
+    if schedule.kind == "at":
+        return f"at|{float(schedule.at_ts or 0)!r}"
+    if schedule.kind == "every":
+        return f"every|{float(schedule.every_secs or 0)!r}"
+    identity = f"{schedule.kind}|{schedule.cron_expr}|{job.timezone}"
+    if len(identity) <= _IDENTITY_MAX_CHARS:
+        return identity
+    # A long expression (long lists) is kept as its digest: the store keeps a claim's
+    # identity to a bound, and one it cut would match no edit.
+    return f"{schedule.kind}|sha256:{hashlib.sha256(identity.encode()).hexdigest()}"
+
+
+#: The longest identity :func:`schedule_identity` spells out; the store keeps 512.
+_IDENTITY_MAX_CHARS = 256
 
 
 def cron_expr_matches(expr: str, dt: datetime) -> bool:
@@ -1212,6 +1239,23 @@ def _skipped_cron_minute(job: CronJob, now: float, since: float | None, tz: tzin
             return float(minute)
         minute -= 60
     return None
+
+
+def fired_cron_minute(job: CronJob, now: float, since: float | None = None) -> float | None:
+    """The cron minute a fire of *job* due at *now* is for, or ``None`` for no cron job.
+
+    The minute of *now* when the expression matches it, else the minute a late tick
+    skipped (:func:`_skipped_cron_minute`), which :func:`is_due` fired it for.
+    """
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    expr = job.schedule.cron_expr
+    if job.schedule.kind != "cron" or not expr:
+        return None
+    tz = _job_tz(job)
+    if seams.cron_expr_matches(expr, seams.datetime.fromtimestamp(now, tz=tz)):
+        return float(int(now) // 60 * 60)
+    return _skipped_cron_minute(job, now, since, tz)
 
 
 def is_due(job: CronJob, now: float, since: float | None = None) -> bool:

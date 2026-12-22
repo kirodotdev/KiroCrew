@@ -26,6 +26,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.cron")
 
 
+#: How a run was started, as its claim and its history row carry it.
+TRIGGER_SCHEDULED = "scheduled"  # the gateway's own timer (the due-scan)
+TRIGGER_MANUAL = "manual"  # a person or an app asked for it now
+TRIGGER_DELIVERED = "delivered"  # a cloud scheduler delivered the occurrence
+
+#: The triggers no one is watching: a stopped run's terminal record is held until a
+#: store write lands it, because no person is there to start it again.
+UNATTENDED_TRIGGERS = frozenset({TRIGGER_SCHEDULED, TRIGGER_DELIVERED})
+
+
 async def _manual_run_refused() -> bool:
     """The coroutine :meth:`CronService.run_job` hands back without a claim.
 
@@ -51,7 +61,8 @@ class _RunClaim:
     instead of needing its own pop at every release site.
     """
 
-    #: ``"manual"`` (``run_job``) or ``"scheduled"`` (the due-scan).
+    #: ``"manual"`` (``run_job``), ``"scheduled"`` (the due-scan) or ``"delivered"``
+    #: (``run_delivered``).
     trigger: str
     #: Epoch time the claim was taken -- the run's ``started_at`` for its
     #: history row and ``running_since``.
@@ -103,6 +114,16 @@ class _RunClaim:
     #: outlive its run or be read by another run of the job, so no site has
     #: to consume it.
     cancelled: bool = False
+    #: A delivered run's reservation (``delivery._reserve_delivered``): resolved by its
+    #: owner, the drain or the delivery, once its store write returns, with whether the
+    #: scheduler will deliver the run again (the write was refused). A Cancel of the
+    #: reservation waits on it before it writes the run's row. None for any other claim.
+    decided: asyncio.Future[bool] | None = field(default=None, repr=False)
+    #: Set by ``cancel()`` on a reservation it took: ``filed`` (its row replaced the run's
+    #: claim), ``none`` (nothing of the run is stored, or ever will be) or ``refused`` (it
+    #: wrote nothing, and the claim is the owner's again). The owner waits on it before it
+    #: starts or drops the run.
+    cancel_outcome: asyncio.Future[str] | None = field(default=None, repr=False)
     #: Set by ``_force_reap`` on the claim it took, before its kill awaits:
     #: the reaper killed this run and writes its terminal row, so the run's
     #: finalizer writes none. Same lifetime as ``cancelled``.
@@ -146,15 +167,22 @@ class RunClaims:
         self.claims: dict[str, _RunClaim] = {}
         self.generations: dict[str, int] = {}
 
-    def claim(self, job_id: str, trigger: str, initiator: str = "") -> _RunClaim:
+    def claim(
+        self, job_id: str, trigger: str, initiator: str = "", marker_run: str = ""
+    ) -> _RunClaim:
         """Claim ``job_id`` for a new run and return the claim. Loop-side, await-free.
 
         The caller has just established that the job is idle in this same loop
         step (``run_job``'s guard, the due-scan's ``not in self.claims`` filter),
         so the claim is stored unconditionally and becomes the job's occupancy at
         once. The claim is handed to the run task rather than read back by it.
+
+        ``marker_run``, when given, is the run's token: a delivered run's was written
+        to the store before the run was claimed, so its row and marker carry that one.
         """
         claim = _RunClaim(trigger=trigger, claimed_at=time.time(), initiator=initiator)
+        if marker_run:
+            claim.marker_run = marker_run
         self.claims[job_id] = claim
         return claim
 

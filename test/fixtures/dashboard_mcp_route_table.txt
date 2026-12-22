@@ -208,6 +208,7 @@ PUT /api/crons/{job_id}/secrets api_cron_secret_grant
 PUT /api/crons/{job_id}/deny-rules api_cron_deny_rules
 POST /api/crons/{job_id}/enable api_cron_enable
 POST /api/crons/{job_id}/run api_cron_run
+POST /api/v1/crew/schedule-deliveries api_cron_schedule_delivery
 POST /api/crons/{job_id}/cancel api_cron_cancel
 POST /api/crons/{job_id}/to-chat api_cron_to_chat
 POST /api/crons/{job_id}/ack api_cron_ack

@@ -330,7 +330,13 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "last_retry_run_ts": j.last_retry_run_ts,
                 "has_result": bool(j.last_result),
                 "has_slot": live[j.id][0],
-                "next_run_ts": compute_next_run_ts(j, now=now),
+                # None for a one-shot a cloud scheduler already decided that nothing runs
+                # again: the timer does not fire it and a redelivery reads already_ran.
+                "next_run_ts": (
+                    None
+                    if state.crons.delivered_one_shot_spent(j) is True
+                    else compute_next_run_ts(j, now=now)
+                ),
                 # A cron expression that matches no calendar date (`0 0 31 2 *`):
                 # saved as given, so the page says the job never runs.
                 "never_runs": never_fires(j.schedule),

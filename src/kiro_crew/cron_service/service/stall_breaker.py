@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from kiro_crew import cron_inflight, stall_attribution
 from kiro_crew.cron_history import CronRunRecord
 from kiro_crew.cron_service.execution import interruption_note
+from kiro_crew.cron_service.schedule import schedule_identity
 from kiro_crew.cron_service.store import CronStoreUnreadable
 
 if TYPE_CHECKING:
@@ -160,6 +161,49 @@ def _loop_stall_breaker_verdict(self: CronService) -> str | None:
     return paused
 
 
+_ParkFields = tuple[bool, bool, "str | None", "float | None", "str | None", str]
+
+
+def park_fields(job: CronJob, *, last_run_ts: float, last_error: str) -> _ParkFields:
+    """Set *job*'s auto-pause fields in memory; returns the old ones for
+    :func:`restore_park_fields`. The caller saves them under its store lock."""
+    before: _ParkFields = (
+        job.enabled,
+        job.auto_paused,
+        job.last_status,
+        job.last_run_ts,
+        job.last_error,
+        job.last_error_kind,
+    )
+    job.enabled = False
+    job.auto_paused = True
+    job.last_status = "error"
+    job.last_run_ts = last_run_ts
+    job.last_error = last_error
+    job.last_error_kind = ""
+    return before
+
+
+def restore_park_fields(job: CronJob, before: _ParkFields) -> None:
+    (
+        job.enabled,
+        job.auto_paused,
+        job.last_status,
+        job.last_run_ts,
+        job.last_error,
+        job.last_error_kind,
+    ) = before
+
+
+def unknown_outcome_note(job_id: str) -> str:
+    """The row and ``last_error`` of a one-shot parked because its run's outcome is unknown."""
+    return (
+        "Interrupted: a hard exit left this one-shot's outcome unknown. "
+        "The job was paused instead of running automatically; resume with "
+        f"`kirocrew cron resume {job_id}`."
+    )
+
+
 def _save_auto_pause(
     service: CronService,
     job: "CronJob",
@@ -174,33 +218,13 @@ def _save_auto_pause(
     A failed save restores the old in-memory fields, so the job is left as the
     store holds it and a later pass retries the pause from there.
     """
-    before = (
-        job.enabled,
-        job.auto_paused,
-        job.last_status,
-        job.last_run_ts,
-        job.last_error,
-        job.last_error_kind,
-    )
-    job.enabled = False
-    job.auto_paused = True
-    job.last_status = "error"
-    job.last_run_ts = last_run_ts
-    job.last_error = last_error
-    job.last_error_kind = ""
+    before = park_fields(job, last_run_ts=last_run_ts, last_error=last_error)
     try:
         service._save()
     except (OSError, CronStoreUnreadable) as exc:
         # These are exactly the store-write failures `_save` exposes. Do not
         # fold a serialization bug or BaseException into an unwritable store.
-        (
-            job.enabled,
-            job.auto_paused,
-            job.last_status,
-            job.last_run_ts,
-            job.last_error,
-            job.last_error_kind,
-        ) = before
+        restore_park_fields(job, before)
         logger.warning("%s: %s", failure_message, exc)
         return False
     if not before[1]:
@@ -360,6 +384,57 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
             or (self._jobs and not self._path.exists())
         ):
             return False
+        if run is not None and marker.outcome is not None:
+            # A run that ended, whose own row may not have landed: it was not
+            # interrupted, so its row is filed as it came out, and nothing is told.
+            outcome = marker.outcome
+            listed = next((j for j in self._jobs if j.id == marker.job_id), None)
+            if (
+                listed is not None
+                and not listed.removal_held
+                and outcome.schedule in ("", schedule_identity(listed))
+            ):
+                # The marker is written before the merge, so an exit before the merge
+                # landed leaves the one-shot in the store: it would run again, now or
+                # once resumed. The consume the merge owed is held here, in this write
+                # (``removal_held``, and its pause; an owner's own pause stays in
+                # ``user_pause_requested`` for a lift), and the first drain finishes it.
+                # Only while the job has the schedule its run fired for: one moved since
+                # is kept, as the merge keeps it, and runs at its new time. The merge
+                # consumes by the run's own ``delete_after_run``, so the job's is not
+                # asked here either. Only a
+                # consume is owed: a run its merge would keep (failed, held, never
+                # started) writes no outcome marker. A write that does not land keeps
+                # the marker, which holds the job out of the due scan.
+                before_hold = (listed.enabled, listed.user_paused, listed.removal_held)
+                before_claims = listed.delivery_claims
+                listed.enabled, listed.user_paused = False, True
+                listed.removal_held = schedule_identity(listed)
+                # The run's own claim goes in the same write: the marker files its row,
+                # and an unsettled claim would hold the removal (``_run_unsettled``).
+                listed.delivery_claims = [c for c in before_claims if c.get("run") != run]
+                try:
+                    self._save()
+                except (OSError, CronStoreUnreadable) as exc:
+                    listed.enabled, listed.user_paused, listed.removal_held = before_hold
+                    listed.delivery_claims = before_claims
+                    logger.warning("ended cron one-shot not held: %s", exc)
+                    return False
+            ended = CronRunRecord(
+                run_id=run,
+                job_id=marker.job_id,
+                job_name=marker.name,
+                trigger=outcome.trigger or marker.trigger,
+                started_at=marker.started_at,
+                finished_at=outcome.finished_at or marker.started_at,
+                # The marker's start is the run's own, so its row says how long it ran.
+                duration_ms=int(max(0.0, (outcome.finished_at or 0.0) - marker.started_at) * 1000),
+                status=outcome.status,
+                summary=outcome.summary,
+                error="" if outcome.status == "success" else outcome.summary,
+            )
+            # History off files nothing, and nothing waits on the row: the marker goes.
+            return self._history.file_run_sync(ended) or not self._history.enabled
         job = next((j for j in self._jobs if j.id == marker.job_id), None)
         consumed = job is None
         if job is None:
@@ -374,17 +449,15 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
         history_error: OSError | None = None
         if run is not None:
             try:
-                if self._history.has_run_sync(job.id, run):
+                # Filed already, the index completed from its row if an append
+                # reached only the job file.
+                if self._history.filed_sync(job.id, run):
                     return True
             except OSError as exc:
                 history_error = exc
         park_failed = False
         if parks_one_shot:
-            note = (
-                "Interrupted: a hard exit left this one-shot's outcome unknown. "
-                "The job was paused instead of running automatically; resume with "
-                f"`kirocrew cron resume {job.id}`."
-            )
+            note = unknown_outcome_note(job.id)
             # One park per run, so a pass that retries a kept marker leaves an
             # operator's resume standing while a later run's cut is parked again.
             park_failed = (
@@ -404,15 +477,24 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
             return False
         if park_failed:
             return False
+        previous = (job.last_run_ts, job.last_fired_occurrence, job.last_fired_schedule)
+        changed = False
         if job.schedule.kind == "every" and (job.last_run_ts or 0.0) < marker.started_at:
-            previous = job.last_run_ts
             job.last_run_ts = marker.started_at
+            changed = True
+        if not consumed and marker.fired_occurrence > job.last_fired_occurrence:
+            # The occurrence the cut run fired for: no merge recorded it, and a delivery
+            # of it after a switch to a cloud scheduler must read as decided.
+            job.last_fired_occurrence = marker.fired_occurrence
+            job.last_fired_schedule = marker.fired_schedule
+            changed = True
+        if changed:
             try:
                 self._save()
             except (OSError, CronStoreUnreadable) as exc:
                 # The pair ``_save`` raises for a store it could not write
                 # (see ``_save_auto_pause``).
-                job.last_run_ts = previous
+                job.last_run_ts, job.last_fired_occurrence, job.last_fired_schedule = previous
                 logger.warning("cut cron run not filed: %s", exc)
                 return False
     record = CronRunRecord(

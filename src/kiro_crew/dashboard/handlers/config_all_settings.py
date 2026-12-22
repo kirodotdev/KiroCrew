@@ -53,6 +53,9 @@ READONLY_REASONS: dict[str, str] = {
     "memory.provider.id": WHY_OWNED,
     "memory.provider.switched_at": WHY_OWNED,
     "memory.provider.stop_learning_ack": WHY_OWNED,
+    # What starts a scheduled run: the host that delivers runs sets it with its own
+    # scheduler, and a flip here would leave a gateway that no one starts runs on.
+    "cron.dispatch": WHY_OWNED,
     # What the agent may run.
     "agent.conductor_own_child_verbs": WHY_SAFETY,
     "agent.sandbox_allow_no_isolation": WHY_SAFETY,

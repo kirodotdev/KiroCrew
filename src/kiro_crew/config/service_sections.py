@@ -33,6 +33,13 @@ CRON_MAX_WORKERS_DEFAULT = 4
 CRON_MAX_WORKERS_MIN = 1
 CRON_MAX_WORKERS_MAX = 32
 
+#: ``cron.dispatch``: what starts a scheduled run. ``timer`` is the gateway's own
+#: timer; ``delivery`` is a host that receives each due occurrence from a cloud
+#: scheduler (``POST /api/v1/crew/schedule-deliveries``) and fires nothing itself.
+CRON_DISPATCH_TIMER = "timer"
+CRON_DISPATCH_DELIVERY = "delivery"
+CRON_DISPATCH_MODES = (CRON_DISPATCH_TIMER, CRON_DISPATCH_DELIVERY)
+
 
 @dataclass
 class TaskRunnerConfig:
@@ -184,8 +191,25 @@ class CronConfig:
             max=CRON_MAX_WORKERS_MAX,
         ),
     )
+    dispatch: str = field(
+        default=CRON_DISPATCH_TIMER,
+        metadata=_meta(
+            "Schedule dispatch",
+            "What starts a scheduled run. 'timer' (default): this gateway's own timer. "
+            "'delivery': a cloud scheduler delivers each due run to this gateway, which "
+            "then starts no scheduled run by itself; set by the host that runs it, such "
+            "as a Kiro Web box. Takes effect at the next gateway start.",
+            restart=True,
+            # __post_init__ reads any other value as timer.
+            enum=list(CRON_DISPATCH_MODES),
+        ),
+    )
 
     def __post_init__(self) -> None:
+        # A hand-edited value falls back to the gateway's own timer: reading a typo as
+        # delivery would stop every schedule on a host no scheduler delivers to.
+        if self.dispatch not in CRON_DISPATCH_MODES:
+            self.dispatch = CRON_DISPATCH_TIMER
         # A hand-edited value must not wedge cron dispatch: 0 workers runs nothing.
         value = self.max_workers
         if isinstance(value, bool) or not isinstance(value, int):

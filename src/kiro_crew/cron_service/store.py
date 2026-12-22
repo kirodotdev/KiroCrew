@@ -239,6 +239,136 @@ def _acked_items_field(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+#: The most unsettled entries one job keeps (``CronJob.delivery_claims``): a job runs one
+#: run at a time and holds at most one queued delivery, and a row owed is filed at the
+#: next pass, so a longer list is a hand edit or a history store that refuses writes;
+#: the newest entries are kept.
+MAX_DELIVERY_CLAIMS = 32
+
+#: The most decided occurrences one job keeps (``CronJob.decided_occurrences``): above a
+#: scheduler's retry window for a once-a-minute schedule, so a lost-response retry of
+#: an occurrence that ran still reads as decided after newer ones.
+MAX_DECIDED_OCCURRENCES = 128
+
+
+def _decided_occurrences_field(value: Any) -> list[float]:
+    """``decided_occurrences`` as stored: the finite numbers, sorted, the newest kept."""
+    if not isinstance(value, list):
+        return []
+    kept = sorted({float(v) for v in value if _is_representable_number(v)})
+    return kept[-MAX_DECIDED_OCCURRENCES:]
+
+
+#: The longest run token, delivery id and owed-row note a stored claim keeps. A run
+#: token is 32 hex characters (``uuid4().hex``) or a 12-character derived id; a
+#: delivery id is the scheduler's execution id; a note is cut to
+#: ``delivery.OWED_NOTE_MAX_CHARS`` when it is written.
+_RUN_TOKEN_MAX_CHARS = 64
+_DELIVERY_ID_MAX_CHARS = 256
+_NOTE_MAX_CHARS = 2000
+
+#: The run times an owed row's entry keeps (``delivery._settle_claim_locked``).
+_RUN_TIMES = ("started_at", "finished_at", "duration_ms")
+#: The statuses a merged run's stored outcome may have (``CronRunRecord.status``).
+_OUTCOME_STATUSES = frozenset({"success", "failure", "timeout", "cancelled", "held"})
+
+
+def _run_outcome_field(value: Any) -> dict[str, Any] | None:
+    """A merged claim's ``outcome`` as stored, or None when it is not well formed."""
+    status = value.get("status") if isinstance(value, dict) else None
+    # A string first: an unhashable value would raise, and drop the whole job with it.
+    if not isinstance(status, str) or status not in _OUTCOME_STATUSES:
+        return None
+    if not all(_is_representable_number(value.get(k)) for k in _RUN_TIMES):
+        return None
+    note = value.get("note")
+    return {
+        "status": value["status"],
+        "note": note[:_NOTE_MAX_CHARS] if isinstance(note, str) else "",
+        "started_at": float(value["started_at"]),
+        "finished_at": float(value["finished_at"]),
+        "duration_ms": int(value["duration_ms"]),
+        **({"idle": True} if value.get("idle") is True else {}),
+    }
+
+
+def _delivery_claims_field(value: Any) -> list[dict[str, Any]]:
+    """``delivery_claims`` as stored, keeping only well-formed entries.
+
+    An entry is a mapping with a string ``run`` and finite numbers ``occurrence`` and
+    ``at``; anything else (a hand edit, an archive's null) is dropped, so a malformed
+    entry can neither fail the load nor file a row the next start cannot name.
+    """
+    if not isinstance(value, list):
+        return []
+    kept = [
+        {
+            "run": c["run"],
+            "occurrence": float(c["occurrence"]),
+            "delivery_id": (
+                c["delivery_id"][:_DELIVERY_ID_MAX_CHARS]
+                if isinstance(c.get("delivery_id"), str)
+                else ""
+            ),
+            "at": float(c["at"]),
+            # An entry that owes a history row rather than a run (``delivery._row_entry``).
+            **({"note": c["note"][:_NOTE_MAX_CHARS]} if isinstance(c.get("note"), str) else {}),
+            # That row's status, when it is not ``cancelled`` (``CronRunRecord.status``).
+            **(
+                {"status": c["status"]}
+                if c.get("status") in ("success", "failure", "timeout", "held")
+                else {}
+            ),
+            # An owed row's run was a script's Skip() (``CronRunRecord.idle``).
+            **({"idle": True} if c.get("idle") is True else {}),
+            # A run accepted into the queue and not launched yet (``delivery``), and the
+            # schedule it was accepted for (``schedule.schedule_identity``).
+            **({"queued": True} if c.get("queued") is True else {}),
+            **(
+                {"schedule": c["schedule"]}
+                if isinstance(c.get("schedule"), str) and 0 < len(c["schedule"]) <= 512
+                else {}
+            ),
+            # A one-shot's run its merge found held before dispatch (``execution``).
+            **({"held": True} if c.get("held") is True else {}),
+            # The run's merge landed (``execution.apply_run_record``).
+            **({"merged": True} if c.get("merged") is True else {}),
+            # A merged run that owes no row, or how it came out (``execution.apply_run_record``).
+            **({"quiet": True} if c.get("quiet") is True else {}),
+            **({"outcome": outcome} if (outcome := _run_outcome_field(c.get("outcome"))) else {}),
+            # An owed row's run's own times (``delivery._settle_claim_locked``), all three.
+            **(
+                {k: float(c[k]) for k in ("started_at", "finished_at")}
+                | {"duration_ms": int(c["duration_ms"])}
+                if all(_is_representable_number(c.get(k)) for k in _RUN_TIMES)
+                else {}
+            ),
+        }
+        for c in value
+        if isinstance(c, dict)
+        and isinstance(c.get("run"), str)
+        and 0 < len(c["run"]) <= _RUN_TOKEN_MAX_CHARS
+        and _is_representable_number(c.get("occurrence"))
+        and _is_representable_number(c.get("at"))
+    ]
+    # Only rows owed are dropped past the cap, oldest first, never a run claim
+    # (``delivery._capped``): this process writes one per delivered run, at most a
+    # few. More than the cap of them is no store this code wrote (a hand edit, a
+    # restore), and the newest are kept so the record stays bounded.
+    extra = len(kept) - MAX_DELIVERY_CLAIMS
+    dropped = {i for i, c in enumerate(kept) if "note" in c} if extra > 0 else set()
+    dropped = set(sorted(dropped)[:extra]) if extra > 0 else dropped
+    bounded = [c for i, c in enumerate(kept) if i not in dropped]
+    if len(bounded) > MAX_DELIVERY_CLAIMS:
+        bounded = sorted(bounded, key=lambda c: c["at"])[-MAX_DELIVERY_CLAIMS:]
+    if len(bounded) < len(value):
+        logger.warning(
+            "Cron: %d malformed or excess delivery claim(s) dropped at load",
+            len(value) - len(bounded),
+        )
+    return bounded
+
+
 def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> CronJob:
     """Build one :class:`CronJob` from its serialized record.
 
@@ -450,6 +580,12 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         last_retry_count=_guard_num("last_retry_count", 0),
         last_retry_run_ts=_guard_num("last_retry_run_ts", 0.0),
         run_generation=_guard_num("run_generation", 0),
+        last_delivered_occurrence=_guard_num("last_delivered_occurrence", 0.0),
+        delivery_claims=_delivery_claims_field(j.get("delivery_claims")),
+        decided_occurrences=_decided_occurrences_field(j.get("decided_occurrences")),
+        removal_held=_guard_str("removal_held")[:512],
+        last_fired_occurrence=_guard_num("last_fired_occurrence", 0.0),
+        last_fired_schedule=_guard_str("last_fired_schedule")[:512],
         user_pause_generation=_guard_num("user_pause_generation", 0),
         user_pause_requested=j.get("user_pause_requested") is True,
         agent_sequence=_str_list("agent_sequence"),
@@ -743,6 +879,20 @@ def job_record(j: CronJob) -> dict[str, Any]:
     # The servers its agent runs called, by the same rule.
     if j.mcp_servers_used:
         record["mcp_servers_used"] = dict(j.mcp_servers_used)
+    # What a cloud scheduler delivered (``cron.dispatch = delivery``), by the same
+    # rule: a gateway on its own timer never writes either.
+    if j.last_delivered_occurrence:
+        record["last_delivered_occurrence"] = j.last_delivered_occurrence
+    if j.delivery_claims:
+        record["delivery_claims"] = [dict(c) for c in j.delivery_claims]
+    if j.decided_occurrences:
+        record["decided_occurrences"] = list(j.decided_occurrences)
+    if j.removal_held:
+        record["removal_held"] = j.removal_held
+    if j.last_fired_occurrence:
+        record["last_fired_occurrence"] = j.last_fired_occurrence
+    if j.last_fired_schedule:
+        record["last_fired_schedule"] = j.last_fired_schedule
     return record
 
 
@@ -755,7 +905,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
 #: ``limit_hold_until``, ``usage_hold_until``, ``usage_hold_account``,
 #: ``wait_for_host_sign_in`` (written only when off),
-#: ``mcp_servers_used``, and a
+#: ``mcp_servers_used``, ``last_delivered_occurrence``, ``delivery_claims``,
+#: ``decided_occurrences``, ``removal_held``, ``last_fired_occurrence``, ``last_fired_schedule``, and a
 #: non-default ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
 #: at the default). A record key outside this set came from a newer build. A key
 #: inside it is this build's to write or to omit, so a value this build cleared
@@ -794,6 +945,12 @@ _KNOWN_JOB_KEYS = frozenset(
             target_id="-",
             last_error_kind="-",
             mcp_servers_used={"-": 0},
+            last_delivered_occurrence=1.0,
+            delivery_claims=[{"run": "-"}],
+            decided_occurrences=[1.0],
+            removal_held="-",
+            last_fired_occurrence=1.0,
+            last_fired_schedule="-",
             auto_pause_after_failures=0,
             alert_after_failures=2,
             acked_item_ids=["-"],

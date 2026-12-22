@@ -554,6 +554,54 @@ class CronJob:
     #: An integer, not a timestamp: Windows' ``time.time()`` ticks every ~15.6 ms,
     #: so two claims can tie. 0 = a job that never ran.
     run_generation: int = 0
+    #: The newest occurrence (UTC epoch seconds of its scheduled time) a cloud
+    #: scheduler delivered and this gateway decided under ``cron.dispatch = delivery``
+    #: (``cron_service.service.delivery``): a delivery at or before it starts nothing.
+    #: Written only under the store lock by that decision, and only ever raised:
+    #: ``apply_run_record`` keeps the larger of the stored and the record's value, so
+    #: a run that started before a newer delivery cannot write the older one back.
+    #: 0.0 = none delivered.
+    last_delivered_occurrence: float = 0.0
+    #: Delivered runs this gateway accepted and has not settled yet, each
+    #: ``{"run", "occurrence", "delivery_id", "at"}``, and the history rows a delivery
+    #: decision owes, the same with a ``note`` (``delivery._row_entry``). Written with
+    #: ``last_delivered_occurrence`` before the delivery is answered, so a run a crash
+    #: cut before it left any other trace is still filed at the next start
+    #: (``_settle_cut_deliveries``). The run settles its own entry once its row is
+    #: filed (``delivery.forget_delivered_claim``), and the merge marks it ``held`` when
+    #: the run was held before dispatch; one still waiting for room is marked ``queued``
+    #: (with the ``schedule`` it was accepted for). The next start queues either again.
+    delivery_claims: list[dict[str, Any]] = field(default_factory=list)
+    #: The occurrences decided under delivery, newest ``store.MAX_DECIDED_OCCURRENCES``,
+    #: so a retry of one older than ``last_delivered_occurrence`` still reads as decided.
+    #: Written with it, under the store lock, by the delivery decision only.
+    decided_occurrences: list[float] = field(default_factory=list)
+    #: The schedule (``schedule.schedule_identity``) whose one-shot consume is held while
+    #: a delivered schedule's owed history rows do not file, "" for none. The hold also
+    #: pauses the job (``user_paused``); a later drain finishes the consume once the rows
+    #: file, after a restart too, and an edit to another schedule lifts the pause with
+    #: the hold (``job_removal._drain_pending_removals_locked``).
+    removal_held: str = ""
+    #: The cron occurrence the timer last fired this job for (``wake_timer``), 0.0 for
+    #: none. Only ever raised, by the run's merge, so a cloud scheduler's delivery of
+    #: the same occurrence after a switch to ``cron.dispatch = delivery`` is decided.
+    last_fired_occurrence: float = 0.0
+    #: The schedule that fire was for (``schedule.schedule_identity``), "" for none: a
+    #: delivery reads ``last_fired_occurrence`` only while the job still has it, so an
+    #: edit since makes the new schedule's occurrences the job's own again.
+    last_fired_schedule: str = ""
+    #: Runtime-only: the in-flight marker token of the delivered run executing on
+    #: this object ("" for any other run), which tells the merge which
+    #: ``delivery_claims`` entry it settles. Set by ``_run_job_isolated``.
+    delivery_run: str = ""
+    #: Runtime-only: the history row a delivered run that ended owes when its outcome
+    #: marker did not land (``delivery._row_entry`` with the run's status and times),
+    #: which its merge writes in place of its claim when it holds the consume.
+    delivery_outcome: dict[str, Any] | None = None
+    #: Runtime-only: how a delivered run came out (status, note and times), or
+    #: ``{"quiet": True}`` for a run that owes no row, which its merge stores on the
+    #: run's claim with the ``merged`` mark (``execution.apply_run_record``).
+    delivery_row: dict[str, Any] | None = None
 
     # The MCP servers the job's agent runs called: name -> runs since the last
     # call. Written by each agent run (``mcp_check.after_agent_run``) and read by

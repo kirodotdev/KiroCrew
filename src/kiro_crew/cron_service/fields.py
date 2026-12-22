@@ -76,6 +76,16 @@ _PROJECT_PATH_AGENT_ONLY = (
 )
 
 
+def _refuse_undeliverable_interval(every_secs: int | None) -> None:
+    """Raise ``ValueError`` for an interval a cloud scheduler cannot keep (``cron.dispatch``)."""
+    from kiro_crew.cron_service.service.delivery import configured_dispatch, interval_refusal
+
+    if every_secs and every_secs % 60:
+        refusal = interval_refusal(every_secs, configured_dispatch())
+        if refusal:
+            raise ValueError(refusal)
+
+
 def resolve_project_path(raw: str) -> str:
     """Validate a job's ``project_path`` and return its resolved form.
 
@@ -551,6 +561,8 @@ def build_job(
             raise ValueError(f"Invalid cron expression: {cron_expr}")
         schedule = CronSchedule(kind="cron", cron_expr=pin_random_cron_fields(cron_expr, job_id))
     elif every_secs:
+        # The interval asked for, before the timer's minimum, as an update checks it.
+        _refuse_undeliverable_interval(every_secs)
         schedule = CronSchedule(kind="every", every_secs=max(every_secs, _MIN_INTERVAL_SECS))
     elif at_ts:
         schedule = CronSchedule(kind="at", at_ts=at_ts)
@@ -696,6 +708,7 @@ def apply_job_update(
             raise ValueError(f"Invalid interval: {kwargs['every_secs']}")
         if val < _MIN_INTERVAL_SECS:
             raise ValueError(f"Interval must be >= {_MIN_INTERVAL_SECS}s, got {val}")
+        _refuse_undeliverable_interval(val)
     # The once-a-day floor, judged on the schedule and switch this update
     # leaves; only a request that names either one is checked.
     _schedule = job.schedule

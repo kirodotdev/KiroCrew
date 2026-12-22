@@ -224,6 +224,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         ContextBuilder,
     )
     from kiro_crew.cron import (  # noqa: F401
+        CronCancelNotSaved,
         CronPauseNotSaved,
         CronPendingMismatch,
         CronStoreBusy,

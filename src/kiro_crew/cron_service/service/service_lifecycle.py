@@ -15,8 +15,9 @@ it on each call (``seams``).
 Instance fields written: ``_loop``, ``_reaper_task``, ``_running``, ``_timer_task``,
 ``quarantined_store``.
 
-Instance fields read: ``_held_run_records``, ``_history``, ``_interrupt_alerts``, ``_jobs``,
-``_load_failed``, ``_path``, ``_pending_removals``.
+Instance fields read: ``_delivery_tasks``, ``_held_run_records``, ``_history``,
+``_interrupt_alerts``, ``_jobs``, ``_load_failed``, ``_owed_marker_rows``, ``_path``,
+``_pending_removals``, ``_unsettled_claims``.
 """
 
 from __future__ import annotations
@@ -124,6 +125,9 @@ async def start(self: CronService) -> None:
     # the first due check and the first prompt do not run before it is known.
     # The timer's scan keeps it current from here (see _tick_scan_locked).
     await asyncio.to_thread(host_timezone.refresh_host_timezone)
+    # Before the service runs: a tick armed by a write during the awaits below must
+    # already know whether it may start a due job.
+    await self.read_dispatch_mode()
     self._running = True
     await self._history.rotate_all()
     # BEFORE the timer is armed: a job the previous gateway died running
@@ -131,6 +135,10 @@ async def start(self: CronService) -> None:
     # timer fires. The breaker must have paused it by then or the boot
     # re-runs the crash.
     await asyncio.to_thread(self._apply_loop_stall_breaker)
+    # After the breaker, which files the cut runs it holds markers for, so a delivered
+    # run's claim is filed from its own row once; before the timer, whose ticks start
+    # the queued deliveries.
+    await self.open_deliveries()
     self._arm_timer()
     logger.info("Cron service started with %d jobs", len(self._jobs))
 
@@ -162,6 +170,18 @@ async def stop(self: CronService) -> None:
     if self._timer_task:
         self._timer_task.cancel()
         self._timer_task = None
+    cut: asyncio.CancelledError | None = None
+    if self._delivery_tasks:
+        # A delivery decision or queue start mid-write sees the stop once its write
+        # returns, and leaves its claim as the next start reads it (delivery). Shielded,
+        # as the runs below: a bound that cuts this stop must not cut that settle.
+        try:
+            await asyncio.shield(asyncio.gather(*self._delivery_tasks, return_exceptions=True))
+        except asyncio.CancelledError as exc:
+            # A bound cut the stop during a delivery's store write (each lock spin may
+            # take _FILE_LOCK_TIMEOUT_SECS): the runs are cancelled and the held records
+            # flushed all the same, without waiting for the runs, then the cut goes on.
+            cut = exc
     claims = [claim for claim in self._claims.values() if claim.task is not None]
     tasks = [claim.task for claim in claims if claim.task is not None]
     for claim in claims:
@@ -169,6 +189,10 @@ async def stop(self: CronService) -> None:
         # would end it at its marker clear, before its row and its merge.
         if not claim.settling and claim.task is not None:
             claim.task.cancel()
+    if cut is not None:
+        if self._held_run_records or self._pending_removals:
+            await asyncio.to_thread(self._flush_held_run_records, self._settling_runs())
+        raise cut
     if tasks:
         try:
             # Shielded: a bound that cuts this stop (the gateway's graceful budget,
@@ -186,7 +210,11 @@ async def stop(self: CronService) -> None:
     # A record or a removal the store lock refused is held in memory only; save it before
     # this process goes, or the next one finds the job due again.
     if self._held_run_records or self._pending_removals:
-        await asyncio.to_thread(self._flush_held_run_records)
+        await asyncio.to_thread(self._flush_held_run_records, self._settling_runs())
+    # So is a delivered run's claim settle that did not land: one more try, or the next
+    # start files a quiet run that succeeded as cut.
+    if self._unsettled_claims or self._owed_marker_rows:
+        await self._settle_ended_deliveries()
     notices = set(self._interrupt_alerts)
     if notices:
         _, late = await asyncio.wait(notices, timeout=seams._INTERRUPT_ALERT_WAIT_SECS)

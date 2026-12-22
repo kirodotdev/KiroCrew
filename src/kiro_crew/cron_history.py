@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import sys
 import uuid
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
@@ -457,7 +458,7 @@ class CronRunRecord:
     # The job's name when it ran: a job that removed itself keeps its runs, and
     # History names them by it (``history_job_name``).
     job_name: str = ""
-    trigger: str = "scheduled"  # "scheduled" | "manual"
+    trigger: str = "scheduled"  # "scheduled" | "manual" | "delivered"
     started_at: float = 0.0
     finished_at: float = 0.0
     duration_ms: int = 0
@@ -468,11 +469,17 @@ class CronRunRecord:
     # The run's CronJob.last_error_kind, including "host_sign_in_held".
     last_error_kind: str = ""
     idle: bool = False  # a script's Skip(): it ran and found nothing to do
+    #: What the run's merge decides for its delivered ``delete_after_run`` one-shot
+    #: (``execution.one_shot_decision``): ``consume``, ``park``, ``retry`` or ``keep``. The
+    #: row lands when a busy store refuses the merge, so the next start decides from it.
+    one_shot: str = ""
 
     def to_dict(self, include_trace: bool = True) -> dict[str, Any]:
         d = asdict(self)
         if not include_trace:
             d.pop("trace", None)
+        if not d["one_shot"]:
+            del d["one_shot"]  # every other row keeps its shape
         return d
 
     @classmethod
@@ -741,6 +748,50 @@ class CronHistoryStore:
             return False
         return True
 
+    def file_run_sync(self, record: CronRunRecord) -> bool:
+        """Write *record* to whichever of its job file and the index lacks its run id. WORKER-THREAD ONLY.
+
+        For a row owed by id (a delivered schedule's, ``cron_service.service.delivery``):
+        an append that wrote the job file and failed on the index is completed, and one
+        that wrote both is not written twice. True once both hold the row.
+        """
+        self._fit(record)
+        if not self._enabled:
+            return False
+        try:
+            fd = self._lock()
+            try:
+                job_path = self._job_path(record.job_id)
+                job_lines = _raw_lines(job_path) if job_path.exists() else []
+                job_row = _first_served_row_with_run_id(job_lines, record.run_id)
+                if job_row is None:
+                    append_line(
+                        job_path,
+                        json.dumps(record.to_dict(include_trace=True)),
+                        opener=owner_only_opener,
+                    )
+                if job_path != self._index_path:
+                    lines = _raw_lines(self._index_path) if self._index_path.exists() else []
+                    if _first_served_row_with_run_id(lines, record.run_id) is None:
+                        # The run's own row when its append reached the job file: the
+                        # owed one is rebuilt from the claim, with the occurrence for its
+                        # times, and the two histories would tell the run apart.
+                        indexed = (
+                            {k: v for k, v in job_row.items() if k != "trace"}
+                            if job_row is not None
+                            else record.to_dict(include_trace=False)
+                        )
+                        append_line(self._index_path, json.dumps(indexed), opener=owner_only_opener)
+                if job_path != self._index_path:
+                    _trim_file(job_path, self._max_records_per_job)
+                _trim_file(self._index_path, self._max_index_records)
+            finally:
+                self._unlock(fd)
+        except OSError as exc:
+            self._degrade("append", exc)
+            return False
+        return True
+
     def _append_sync(self, record: CronRunRecord) -> None:
         fd = self._lock()
         try:
@@ -869,6 +920,54 @@ class CronHistoryStore:
         except FileNotFoundError:
             return None
         return _first_served_row_with_run_id(lines, run_id)
+
+    def filed_sync(self, job_id: str, run_id: str) -> bool:
+        """Whether *job_id*'s file holds a row with *run_id*, the index completed from it. WORKER-THREAD ONLY.
+
+        For a reader that settles a run on finding its row (a delivered schedule's
+        start-time pass, the loop-stall breaker): an append that wrote the job file
+        and failed on the index has the index row written from the job file's, so the
+        owner's unfiltered history still lists it. Raises the ``OSError`` of a read or
+        write that failed. With history off it only reads, as :meth:`has_run_sync`.
+        """
+        if not self.has_run_sync(job_id, run_id):
+            return False
+        if not self._enabled:
+            return True
+        fd = self._lock()
+        try:
+            job_path = self._job_path(job_id)
+            row = self._get_run_detail_sync(job_id, run_id)
+            if row is not None and job_path != self._index_path:
+                lines = _raw_lines(self._index_path) if self._index_path.exists() else []
+                if _first_served_row_with_run_id(lines, run_id) is None:
+                    indexed = {k: v for k, v in row.items() if k != "trace"}
+                    append_line(self._index_path, json.dumps(indexed), opener=owner_only_opener)
+                    _trim_file(self._index_path, self._max_index_records)
+            return True
+        finally:
+            self._unlock(fd)
+
+    def last_started_sync(self, job_id: str, trigger: str) -> float:
+        """Start of *job_id*'s newest run with *trigger*, 0.0 for none. WORKER-THREAD ONLY.
+
+        Reads the job's own file, as :meth:`has_run_sync` does, so it answers with
+        history off too. Raises the ``OSError`` of a read that failed.
+        """
+        rows, _ = self._get_job_history_sync(job_id, 0, sys.maxsize)  # newest first
+        for row in rows:
+            # A run held before dispatch (a host sign-in) did not run its occurrence.
+            if row.get("trigger") == trigger and row.get("status") != "held":
+                started = row.get("started_at")
+                return float(started) if isinstance(started, (int, float)) else 0.0
+        return 0.0
+
+    def run_row_sync(self, job_id: str, run_id: str) -> dict[str, Any] | None:
+        """*job_id*'s row for *run_id* from its own file, None for none. WORKER-THREAD ONLY.
+
+        Raises the ``OSError`` of a read that failed.
+        """
+        return self._get_run_detail_sync(job_id, run_id)
 
     def has_run_sync(self, job_id: str, run_id: str) -> bool:
         """Whether *job_id*'s own history file holds a row with *run_id*. WORKER-THREAD ONLY.

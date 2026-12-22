@@ -446,11 +446,19 @@ async def _cancel_cron_run(state: "DashboardState", cancel_key: str) -> bool:
     ``CronPauseNotSaved`` (the run is cancelled; only a one-shot's pause did not
     reach the store) for the caller to report as the Schedule page does.
     """
+    from kiro_crew.cron import CronCancelNotSaved
+
     job_id = cancel_key.removeprefix("cron:")
     crons = getattr(state, "crons", None)
     if crons is None or job_id == cancel_key or not job_id or ":" in job_id:
         return False
-    return bool(await crons.cancel(job_id))
+    try:
+        return bool(await crons.cancel(job_id))
+    except CronCancelNotSaved:
+        # A delivered run not started yet, whose cancel did not reach the store: it
+        # starts, so the Stop goes on as a turn stop, which ends it once it runs.
+        logger.info("Stop: the cancel of cron job %s was not saved", job_id, exc_info=True)
+        return False
 
 
 async def _may_cancel_cron_run(

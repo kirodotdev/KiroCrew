@@ -575,6 +575,7 @@ POST /api/terminal/sessions
 POST /api/update-message
 POST /api/update/approve
 POST /api/update/revalidate
+POST /api/v1/crew/schedule-deliveries
 POST /api/webhook-connections
 POST /api/webhook-connections/remove
 POST /api/webhook-connections/rotate

@@ -18,7 +18,12 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.cron import CronPauseNotSaved, CronStoreBusy, CronStoreUnreadable
+from kiro_crew.cron import (
+    CronCancelNotSaved,
+    CronPauseNotSaved,
+    CronStoreBusy,
+    CronStoreUnreadable,
+)
 from kiro_crew.cron_history import history_job_name
 from kiro_crew.dashboard.chat_persistence import _restore_dismissed_source_links
 from kiro_crew.dashboard.cron_inject import (
@@ -364,6 +369,12 @@ async def api_cron_cancel(request: web.Request) -> web.Response:
         return web.json_response({"error": "job not found"}, status=404)
     try:
         cancelled = await state.crons.cancel(job_id)
+    except CronCancelNotSaved as exc:
+        # Nothing was cancelled: the delivered run starts, and a retry can stop it then.
+        return web.json_response(
+            {"error": str(exc), "code": "cron_cancel_not_saved", "retryable": True},
+            status=503,
+        )
     except CronPauseNotSaved as exc:
         # The run is cancelled; only the one-shot's pause did not reach the store.
         state.push_refresh("crons")
