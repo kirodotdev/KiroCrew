@@ -72,8 +72,9 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const yoloScope = useAppSelector(s => s.dashboard.status?.yolo_scope)
   // Whether this page picked the mode since it opened: the note under the row says so.
   const [picked, setPicked] = useState(false)
-  // The answer to the last "Use in open chats too": done, or the warning or failure it carries.
-  const [applied, setApplied] = useState<{ mode: StartMode; saved: boolean } | null>(null)
+  // The answer to the last "Use in open chats too": how many chats it changed, and
+  // whether the default was saved. Chats a newer pick won are not counted.
+  const [applied, setApplied] = useState<{ mode: StartMode; saved: boolean; count: number } | null>(null)
   const [applyFailed, setApplyFailed] = useState('')
   const pressPending = useAllChatsPressInFlight()
   // What the button reaches, on hover and keyboard focus: every open chat.
@@ -107,7 +108,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const apply = useMutation({
     mutationFn: (m: StartMode) => api.chatAllChatsMode(m, '', shown),
     onSuccess: (reply, m) => {
-      setApplied({ mode: m, saved: reply?.saved !== false })
+      setApplied({ mode: m, saved: reply?.saved !== false, count: typeof reply?.applied === 'number' ? reply.applied : 0 })
       // Each chat's picker reads Approve for me from its own capabilities read.
       void qc.invalidateQueries({ queryKey: ['slot-selection-capabilities'] })
     },
@@ -140,7 +141,11 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
     ? i18nT('settings.chat.defaultApprovalMode.policy_fallback', { mode: modeLabel(current) })
     : done
       // A press the disk did not keep is an error notice below, not a receipt.
-      ? applied.saved ? i18nT('settings.chat.defaultApprovalMode.applied', { mode: modeLabel(current) }) : ''
+      ? applied.saved
+        ? applied.count > 0
+          ? i18nT('settings.chat.defaultApprovalMode.applied', { count: applied.count })
+          : i18nT('settings.chat.defaultApprovalMode.applied_none')
+        : ''
       // At rest, what the button reaches, in view and not only in its tip: a
       // touch press gets no hover first.
       : !picked ? i18nT('settings.chat.defaultApprovalMode.reach_note')
@@ -202,10 +207,10 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
           )}
           {/* No hand-off, for the same New Session Folders draft as the save notice. */}
           {applyFailed && <div className="basis-full"><ErrorNotice variant="inline" message={applyFailed} /></div>}
-          {/* No hand-off, for the same draft. The chats changed; only the save did not. */}
+          {/* No hand-off, for the same draft. The counted chats changed; only the save did not. */}
           {done && !applied.saved && (
             <div className="basis-full">
-              <ErrorNotice variant="inline" impact="partial" message={i18nT('settings.chat.defaultApprovalMode.applied_not_saved', { mode: modeLabel(current) })} />
+              <ErrorNotice variant="inline" impact="partial" message={i18nT('settings.chat.defaultApprovalMode.applied_not_saved', { count: applied.count })} />
             </div>
           )}
           {gatewayYolo && !applyFailed && (

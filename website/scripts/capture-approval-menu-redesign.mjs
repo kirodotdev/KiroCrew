@@ -199,8 +199,8 @@ for (const theme of ['light', 'dark']) {
 
     // ---- the note after a press: done, not confirmed saved, refused
     for (const [scene, allChats, text] of [
-      ['applied', null, 'Done. Your open chats use Trust where they can.'],
-      ['not-saved', 'not_saved', 'could not save it'],
+      ['applied', null, 'Done. 3 open chats changed.'],
+      ['not-saved', 'not_saved', 'could not save the default'],
       ['apply-failed', 'fail', 'Could not change the open chats'],
       ['apply-changed', 'changed', 'Another window changed the default'],
       ['overlay', 'overlay', 'is set in config.local.json'],

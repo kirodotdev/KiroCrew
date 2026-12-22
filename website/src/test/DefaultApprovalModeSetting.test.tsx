@@ -111,7 +111,7 @@ describe('DefaultApprovalModeSetting', () => {
     expect(button).toHaveTextContent('Use in open chats too')
     await act(async () => { fireEvent.click(button) })
     expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('trust', '', 'trust')
-    expect(await screen.findByTestId('default-approval-mode-changed')).toHaveTextContent('Done. Your open chats use Trust where they can.')
+    expect(await screen.findByTestId('default-approval-mode-changed')).toHaveTextContent('Done. 3 open chats changed.')
     // The button stays: another window may move the chats again.
     expect(screen.getByTestId('default-approval-mode-use-open')).toBeInTheDocument()
   })
@@ -138,10 +138,10 @@ describe('DefaultApprovalModeSetting', () => {
     renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
     await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
-    await screen.findByText('Done. Your open chats use Trust where they can.')
+    await screen.findByText('Done. 3 open chats changed.')
     server.mode = 'trust_reads'
     await act(async () => { await lastQc.invalidateQueries({ queryKey: ['dashboardConfig'] }) })
-    await waitFor(() => expect(screen.queryByText('Done. Your open chats use Trust where they can.')).toBeNull())
+    await waitFor(() => expect(screen.queryByText('Done. 3 open chats changed.')).toBeNull())
     expect(screen.getByTestId('default-approval-mode-use-open')).toBeInTheDocument()
   })
 
@@ -172,14 +172,28 @@ describe('DefaultApprovalModeSetting', () => {
     expect(screen.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings/security/approval')
   })
 
+  it('counts the chats the gateway changed, and says when it changed none', async () => {
+    server.mode = 'trust'
+    mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'trust', applied: 1 })
+    renderSetting()
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    expect(await screen.findByTestId('default-approval-mode-changed')).toHaveTextContent('Done. 1 open chat changed.')
+    // A newer pick won every chat: the gateway skipped them all and says applied 0.
+    mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'trust', applied: 0 })
+    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    expect(await screen.findByText('No open chat changed.')).toBeInTheDocument()
+    expect(screen.queryByText(/^Done\./)).toBeNull()
+  })
+
   it('says so when the disk did not keep it', async () => {
     mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'trust', applied: 1, saved: false })
     server.mode = 'trust'
     renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
     await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
-    // A partial error notice, not the muted receipt: the chats changed, the save did not.
-    const notice = await screen.findByText('Your open chats use Trust now, but Kiro Crew could not save it. Press “Use in open chats too” again.')
+    // A partial error notice, not the muted receipt: the counted chats changed, the save did not.
+    const notice = await screen.findByText('1 open chat changed, but Kiro Crew could not save the default. Press “Use in open chats too” again.')
     expect(screen.getByTestId('default-approval-mode-changed').querySelector('[role="status"].text-muted')).toHaveTextContent(/^$/)
     expect(notice).toBeInTheDocument()
   })
@@ -213,11 +227,11 @@ describe('DefaultApprovalModeSetting', () => {
     renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
     await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
-    await screen.findByText('Done. Your open chats use Trust where they can.')
+    await screen.findByText('Done. 3 open chats changed.')
     mocks.chatAllChatsMode.mockRejectedValueOnce(new Error('down'))
     await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
     expect(await screen.findByText('Could not change the open chats. Try again.')).toBeInTheDocument()
-    expect(screen.queryByText('Done. Your open chats use Trust where they can.')).toBeNull()
+    expect(screen.queryByText('Done. 3 open chats changed.')).toBeNull()
   })
 
   it('says so when the open chats could not be changed, and keeps the button', async () => {
