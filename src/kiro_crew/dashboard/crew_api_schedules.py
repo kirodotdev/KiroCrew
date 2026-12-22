@@ -697,6 +697,15 @@ async def _run(request: web.Request) -> web.StreamResponse:
     who = await _caller(request, op)
     if isinstance(who, web.Response):
         return who
+    # Only the caller is checked before a replay. The schedule lookup and the Bot check
+    # run for a run about to start, so a keyed retry of an accepted run replays even
+    # after the schedule is deleted.
+    schedule = {"schedule": request.match_info["schedule_id"]}
+    return await idempotency.run_once(request, schedule, lambda: _run_now(request, who))
+
+
+async def _run_now(request: web.Request, who: _Who) -> web.Response:
+    op = RUN_OPERATION
     try:
         job = await _own(request, who)
         # An unreadable store finds no job: answer that, not a 404.
@@ -707,15 +716,6 @@ async def _run(request: web.Request) -> web.StreamResponse:
         return await _unavailable(request, op)
     if job is None:
         return await _not_found(request, op)
-    # The caller's own checks above run before a replay; the Bot check below runs only
-    # for a run about to start, so a keyed retry of an accepted run still replays.
-    return await idempotency.run_once(
-        request, {"schedule": ID_PREFIX + job.id}, lambda: _run_now(request, who, job)
-    )
-
-
-async def _run_now(request: web.Request, who: _Who, job: Any) -> web.Response:
-    op = RUN_OPERATION
     if who.credential is not None:
         try:
             await asyncio.to_thread(crew_api_grant_turn.admit, who.credential, job.agent_id)

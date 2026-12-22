@@ -1538,6 +1538,27 @@ async def test_a_keyed_run_replays_after_the_bot_is_taken_from_the_grant(client)
 
 
 @pytest.mark.asyncio
+async def test_a_keyed_run_replays_after_the_schedule_is_deleted(client) -> None:
+    # The schedule is looked up only for a run about to start. Another key, no key or
+    # another grant's same key finds it gone.
+    _, created = await _create(client)
+    path = _item(created["id"], run=True)
+    keyed = {**_as_grant(), "Idempotency-Key": "run-1"}
+    first, one = await _call(client, "POST", path, {}, keyed)
+    assert first.status == 202, one
+    await _settled(client, created["id"])
+    response, deleted = await _call(client, "DELETE", _item(created["id"]))
+    assert response.status == 200, deleted
+    again, two = await _call(client, "POST", path, {}, keyed)
+    assert again.status == 202, two
+    assert two == one
+    other = {**_as_grant(OTHER_GRANT), "Idempotency-Key": "run-1"}
+    for headers in ({**_as_grant(), "Idempotency-Key": "run-2"}, _as_grant(), other):
+        response, body = await _call(client, "POST", path, {}, headers)
+        _error(response, body, 404, "not_found")
+
+
+@pytest.mark.asyncio
 async def test_a_revoke_deletes_the_grants_schedules(client) -> None:
     _, mine = await _create(client)
     _, others = await _create(client, headers=_as_grant(OTHER_GRANT))
