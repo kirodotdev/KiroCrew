@@ -23,8 +23,9 @@
  *  - After a load, one missed LOAD_DEADLINE_MS revokes the lease (a new document
  *    must boot). The deadline runs from the first load nobody has answered: a
  *    later load rotates the nonce but keeps it, so a document that keeps
- *    reloading itself faster than the deadline cannot stay ready. Otherwise CHECK_MISSES_TO_REVOKE consecutive missed
- *    CHECK_DEADLINE_MS deadlines do, so one long task in the pane is no verdict.
+ *    reloading itself faster than the deadline cannot stay ready. Otherwise
+ *    CHECK_MISSES_TO_REVOKE consecutive missed CHECK_DEADLINE_MS deadlines do,
+ *    so one long task in the pane is no verdict.
  *    Revoking clears readiness, so the load watchdog, its error panel and Retry
  *    take over. A load never clears readiness by itself: a new document can
  *    announce ready before its iframe `load` fires (see paneLoadFailure.ts).
@@ -224,6 +225,7 @@ export function usePaneLease(opts: {
         stopTimer(l)
         l.nonces.clear()
         l.misses = 0
+        l.revoked = false
         l.givenUp = true
       },
       holdsRetry: (id, capable) => capable && !!leasesRef.current.get(id)?.givenUp,

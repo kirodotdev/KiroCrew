@@ -1050,6 +1050,60 @@ describe('InstancesViewport pane ready lease', () => {
     expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
   })
 
+  it('after a lost lease, a reload on the same port and token waits for its app before it is ready', async () => {
+    const p = await mountReadyPane()
+    await p.load()
+    await p.advance(15_000)
+    expect(p.isReady()).toBe(false)
+    // The page reloads itself (or Retry remounts it on the same credential).
+    await p.load()
+    // Its entry script answers before the app and its bridge mount.
+    await p.alive(p.lastNonce())
+    expect(p.isReady()).toBe(false)
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
+    })
+    expect(p.isReady()).toBe(true)
+  })
+
+  it('a renewal that completes after the pane got a newer token does not overwrite it', async () => {
+    let resolve: (v: { state: string; local_port: number; token: string }) => void = () => {}
+    vi.mocked(api.refreshInstanceToken).mockImplementation(() => new Promise(r => { resolve = r }))
+    const p = await mountReadyPane()
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-auth-expired' }, origin: PANE }))
+    })
+    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
+    // A reconnect re-warms the pane with a newer token on the same port.
+    await act(async () => { p.store.dispatch(setWarm({ id: 'cd-1', conn: { port: 7778, token: 'tok-new' } })) })
+    await act(async () => { resolve({ state: 'connected', local_port: 7778, token: 'tok-old-renewal' }) })
+    expect(p.store.getState().instances.warm['cd-1'].token).toBe('tok-new')
+  })
+
+  it('a pane the lease revoked, then given up on, is not revived by the answer pending at the give-up', async () => {
+    const p = await mountReadyPane()
+    const post = (data: unknown) => act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data, origin: PANE }))
+    })
+    // The lease revokes the pane, so it holds the restore permission.
+    await p.load()
+    await p.advance(15_000)
+    expect(p.isReady()).toBe(false)
+    // The same document announces ready (permission still held), then its auth
+    // budget runs out while the ping sent with that announcement is pending.
+    await post({ type: 'mc-embedded-ready', v: 1, lease: 1 })
+    for (let i = 0; i < 3; i++) {
+      await post({ type: 'mc-auth-expired' })
+      await p.advance(11_000)
+    }
+    const pending = p.lastNonce()
+    await post({ type: 'mc-auth-expired' })
+    expect(p.isReady()).toBe(false)
+    await p.alive(pending)
+    expect(p.isReady()).toBe(false)
+    expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+  })
+
   it('a document that keeps reloading without answering loses ready 15 s after the first unanswered load', async () => {
     const p = await mountReadyPane()
     // An error page that refreshes itself every 5 s and never answers.

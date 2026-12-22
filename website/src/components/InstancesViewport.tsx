@@ -419,18 +419,27 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       if (!canRefreshNow(id)) return
       refreshingRef.current.add(id)
       const started = store.getState().instances.warm[id]
+      // Evicted, disconnected or re-warmed while a request was in flight:
+      // committing would remount the pane (and evict a different one) or
+      // overwrite a newer connection. The store is current before a render,
+      // so it is read here rather than `warm`.
+      const stillStarted = () => {
+        const now = store.getState().instances.warm[id]
+        return !!now && !!started && now.port === started.port && now.token === started.token
+      }
       try {
         const res = await api.refreshInstanceToken(id)
         const port = res.local_port || warmRef.current[id]?.port
         if (res.token && port) {
+          // Checked before the page credential too, so a pane that is gone
+          // does not mint one for nothing.
+          if (!stillStarted()) {
+            paneLog('remint-dropped', { id })
+            return
+          }
           // The gateway re-minted for its own port; this page may be on another.
           const conn = await paneCredentialFor(id, { port, token: res.token })
-          // Evicted, disconnected or re-warmed while these requests were in
-          // flight: committing would remount the pane (and evict a different
-          // one) or overwrite a newer connection. The store is current before
-          // a render, so it is read here rather than `warm`.
-          const now = store.getState().instances.warm[id]
-          if (!now || !started || now.port !== started.port || now.token !== started.token) {
+          if (!stillStarted()) {
             paneLog('remint-dropped', { id })
             return
           }

@@ -205,4 +205,23 @@ describe('InstancesViewport on a page served on another port than its gateway', 
     expect(store.getState().instances.warm['cd-1']).toBeUndefined()
     expect(document.querySelector('iframe')).toBeNull()
   })
+
+  it('mints no page credential for a pane evicted while its token was renewed', async () => {
+    let answer: (v: { instance_id: string; state: string; local_port: number; token: string }) => void = () => {}
+    vi.mocked(api.refreshInstanceToken).mockImplementation(() => new Promise(r => { answer = r }))
+    vi.mocked(api.embedInstanceToken).mockResolvedValue({ token: 'page-tok-2', port: 7778, ttl: '30m' })
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'page-tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: {} },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-auth-expired' }, origin: 'http://127.0.0.1:7778' }))
+    })
+    await waitFor(() => expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1))
+    // Evicted during the token renewal, before the page credential is asked for.
+    act(() => { store.dispatch(removeWarm('cd-1')) })
+    await act(async () => { answer({ instance_id: 'cd-1', state: 'connected', local_port: 7778, token: tokenNaming(5476) }) })
+    expect(api.embedInstanceToken).not.toHaveBeenCalled()
+    expect(store.getState().instances.warm['cd-1']).toBeUndefined()
+  })
 })
