@@ -594,7 +594,15 @@ def overlay_read_view(data: dict, base_shadow: dict) -> dict | None:
     return view
 
 
-def overlay_keys_not_in_effect(overlay: dict, config_cls: type) -> set[tuple[str, ...]]:
+#: A legacy top-level section name the loader still reads, mapped to its current
+#: name: ``build_config`` takes the legacy section from the merged document when
+#: that document has no section under the current name.
+_LEGACY_SECTION_ALIASES: dict[str, str] = {"wechat": "wecom"}
+
+
+def overlay_keys_not_in_effect(
+    overlay: dict, config_cls: type, base: dict | None = None
+) -> set[tuple[str, ...]]:
     """The unmodelled key paths of *overlay* whose value no reader takes.
 
     The readers of :data:`OVERLAY_READ_UNMODELLED_KEYS` merge the overlay over
@@ -611,6 +619,9 @@ def overlay_keys_not_in_effect(overlay: dict, config_cls: type) -> set[tuple[str
     that record is not asked (it skips an empty ``apps`` or ``templates`` name and
     drops an unsafe ``agents`` row), so a modelled field of a record it does not
     build is not listed.
+
+    A legacy section alias (:data:`_LEGACY_SECTION_ALIASES`) is in effect, and not
+    listed, when neither *overlay* nor *base* (config.json) holds its current name.
     """
     shape = config_cls()
     hints = typing.get_type_hints(config_cls)
@@ -621,10 +632,13 @@ def overlay_keys_not_in_effect(overlay: dict, config_cls: type) -> set[tuple[str
         records = _walk(overlay, dotted)
         if isinstance(records, dict):
             setattr(shape, attr, dict.fromkeys(records, typing.get_args(hints[attr])[1]))
+    present = set(overlay) | set(base or ())
     paths: set[tuple[str, ...]] = {
         (top,)
         for top in overlay
-        if top not in _KNOWN_CONFIG_SECTIONS and top not in OVERLAY_READ_UNMODELLED_KEYS
+        if top not in _KNOWN_CONFIG_SECTIONS
+        and top not in OVERLAY_READ_UNMODELLED_KEYS
+        and not (top in _LEGACY_SECTION_ALIASES and _LEGACY_SECTION_ALIASES[top] not in present)
     }
     for section, unknown in _collect_extra_section_keys(overlay, shape).items():
         head = tuple(section.split("."))

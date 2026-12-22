@@ -1229,6 +1229,15 @@ def _read_overlay() -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
+def _read_base() -> dict:
+    """Return ``config.json`` as a dict, or ``{}`` when absent or unreadable."""
+    try:
+        raw = json.loads(read_endorsed_config_text(config_path()))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
 def _overlay_shadowing_keys(
     leaf_paths: list[tuple[str, ...]], overlay: dict | None = None
 ) -> set[tuple[str, ...]]:
@@ -1289,7 +1298,7 @@ def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, .
     """
     overlay = _read_overlay()
     depth = len(key.split("."))
-    not_in_effect = overlay_keys_not_in_effect(overlay, KiroCrewConfig)
+    not_in_effect = overlay_keys_not_in_effect(overlay, KiroCrewConfig, _read_base())
     return {
         path
         for path in _overlay_shadowing_keys(_written_leaf_paths(key, value), overlay)

@@ -11,7 +11,8 @@ like any other, and the keys named and their judgement come from one read of the
 (the row whose later read holds the key; the other row passes on both trees). Whether the
 loader builds a record is not judged: a record it skips loses its made-up key's line only.
 The control tests pass without the change: they name a modelled key, a key of the registry,
-an overlay scalar over a modelled section and ``slack.dm_activation``, and show the value
+an overlay scalar over a modelled section, ``slack.dm_activation`` and the legacy ``wechat``
+section when neither file holds ``wecom`` (the loader reads it merged), and show the value
 ``config get`` answers. Each test builds its own two files and drives ``_config_cmd`` in
 process under a temp data home.
 """
@@ -167,6 +168,15 @@ NOT_IN_EFFECT = [
         3,
         id="R3-overlay-scalar-at-a-made-up-section",
     ),
+    pytest.param(
+        {"wecom": {"enabled": False}, "wechat": {"enabled": False}},
+        {"wechat": {"enabled": False}},
+        "wechat.enabled",
+        "true",
+        "wechat.enabled",
+        True,
+        id="A1-legacy-wechat-beside-a-wecom-section",
+    ),
 ]
 
 
@@ -300,6 +310,14 @@ def test_control_overlay_scalar_at_a_modelled_section_is_named(home: Path, capsy
     assert _named(capsys.readouterr().err) == ["agent"]
     _run(home, "get", "agent.log_level", None)
     assert capsys.readouterr().out.split() == [default]
+
+
+def test_control_legacy_wechat_section_with_no_wecom_is_named(home: Path, capsys) -> None:
+    # With no wecom section in either file the loader reads wechat from the merged document.
+    _files(home, {"wechat": {"enabled": False}}, {"wechat": {"enabled": False}})
+    capsys.readouterr()
+    _set(home, "wechat.enabled", "true")
+    assert _named(capsys.readouterr().err) == ["wechat.enabled"]
 
 
 def test_control_slack_dm_activation_read_in_its_section_is_named(home: Path, capsys) -> None:

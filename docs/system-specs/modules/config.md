@@ -1610,7 +1610,8 @@ or directly inside a modelled section or a named record: no reader takes the ove
 for it, and where it has a reader, that reader takes `config.json` alone
 (`resolution.overlay_keys_not_in_effect`). That rule runs the loader's capture on the model's
 shape, each record the overlay names standing in by its map's record type, so it needs no
-loaded config. A key deeper inside a modelled
+loaded config. The legacy `wechat` section (`resolution._LEGACY_SECTION_ALIASES`) is still
+named when neither file holds `wecom`: the loader then reads it from the merged document. A key deeper inside a modelled
 field's own object is not judged by that rule, and neither is whether the loader builds a
 record: a modelled field of one it skips (an empty `apps` or `templates` name, an unsafe
 `agents` row) is still named. The warning's keys and that
