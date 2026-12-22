@@ -33,6 +33,7 @@ from conftest import requires_symlinks
 from kiro_crew import session_storage
 from kiro_crew.history import transcript_stem
 from kiro_crew.session_storage import SessionIndex, SessionStorageError
+from kiro_crew.testing.links import make_dir_link
 
 
 def _multi_index(stem_to_sid: dict[str, str], active: set[str] | None = None) -> SessionIndex:
@@ -821,7 +822,7 @@ class TestCrewLogsAreTheSessions:
         # Linked to a directory INSIDE the session store, so the origin checks pass and
         # the restore reaches the link refusal itself.
         threads.rmdir()
-        threads.symlink_to(crew_home / "sessions" / "archive", target_is_directory=True)
+        make_dir_link(threads, crew_home / "sessions" / "archive")
 
         assert session_storage.restore(batch.batch_id) == 0
 
