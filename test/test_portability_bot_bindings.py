@@ -403,9 +403,70 @@ def test_claims_stop_at_the_file_cap(tmp_path, monkeypatch):
     monkeypatch.setattr(bindings, "MAX_CLAIM_FILES", 2)
     snap = _snap(tmp_path)
     claims = _claims_dir(snap)
-    for slug in ("a", "b", "c"):
+    for slug in ("a", "b", "c", "d"):
         (claims / f"{slug}.json").write_text("{}", encoding="utf-8")
-    assert bindings.read_archive_binding_claims(snap) == {"a": {}, "b": {}}
+
+    read = bindings.read_archive_binding_claims(snap)
+
+    assert read == {"a": {}, "b": {}}
+    # The two past the cap are counted: not read, and not kept by name.
+    assert (read.unread, read.read_through) == (2, "b.json")
+    assert bindings.unread_claims(read) == 2
+    assert read.may_be_unread("c") and read.may_be_unread("zed")
+    # An examined slug, and one that sorts before the last file examined, had no
+    # unread claim.
+    assert not read.may_be_unread("a") and not read.may_be_unread("aa")
+
+
+def test_a_claim_set_under_the_cap_leaves_nothing_unread(tmp_path):
+    snap = _snap(tmp_path)
+    (_claims_dir(snap) / "atlas.json").write_text("{}", encoding="utf-8")
+
+    read = bindings.read_archive_binding_claims(snap)
+
+    assert (read.unread, bindings.unread_claims(read)) == (0, 0)
+    assert not read.may_be_unread("zed")
+    # A plain mapping holds every claim there is; no claim set at all counts none.
+    assert bindings.unread_claims({"atlas": {}}) == 0
+    assert bindings.unread_claims(None) == 0
+
+
+def test_a_claim_the_cap_left_unread_keeps_its_veto(tmp_path, monkeypatch):
+    # Atlas's claim file sorts past the cap, so it is counted and never opened. What it
+    # says is not known (this one names another member id), so the binding is not
+    # rebuilt, and the reason says the record was not read.
+    _write_config()
+    monkeypatch.setattr(bindings, "MAX_CLAIM_FILES", 1)
+    snap = _snap(tmp_path)
+    claims = _claims_dir(snap)
+    (claims / "aaa.json").write_text("{}", encoding="utf-8")
+    (claims / "atlas.json").write_text(
+        json.dumps({**_derived_claim(), "member_id": "someone-else"}), encoding="utf-8"
+    )
+
+    read = bindings.read_archive_binding_claims(snap)
+    outcome = _rebuild(claims=read)
+
+    assert (outcome.status, outcome.reason) == ("not_rebuilt", "unreadable_record")
+    assert not dm_binding_path("atlas").exists()
+    assert read == {"aaa": {}} and read.unread == 1
+
+
+def test_a_bot_no_unread_claim_can_name_is_still_rebuilt(tmp_path, monkeypatch):
+    # Files are examined in name order. Atlas sorts before the last one examined and
+    # has no entry, so it had no claim file: the unread one cannot name it.
+    _write_config()
+    monkeypatch.setattr(bindings, "MAX_CLAIM_FILES", 1)
+    snap = _snap(tmp_path)
+    claims = _claims_dir(snap)
+    for slug in ("b", "zed"):
+        (claims / f"{slug}.json").write_text("{}", encoding="utf-8")
+
+    read = bindings.read_archive_binding_claims(snap)
+    outcome = _rebuild(claims=read)
+
+    assert (outcome.status, outcome.reason) == ("rebuilt", "")
+    assert read.unread == 1 and not read.may_be_unread("atlas")
 
 
 def test_a_linked_claim_vetoes_the_rebuild_end_to_end(tmp_path):

@@ -1097,6 +1097,31 @@ class TestSummary:
         assert summary["refused_merges"] == ["bots"]
         assert not [line for line in summary["items"] if late in line]
 
+    def test_claim_files_the_cap_left_unread_are_counted_out_loud(self):
+        # The binding files past the read cap were never opened. The import says how
+        # many, in the summary and in one report line; it flags nothing by itself (a
+        # Bot one of them may name has its own ``not_rebuilt`` binding row).
+        claims = portability_bot_bindings.BindingClaims({"atlas": {}})
+        claims.unread = 3
+        summary: dict = {"items": []}
+        prepared = portability_bots.PreparedBots(
+            bots=[_bot("Atlas")],
+            slugs={"Atlas": "atlas"},
+            pre=portability_bots.PreImport(claims=claims),
+        )
+
+        portability_bots._write_summary(
+            summary, prepared, [], [], {}, {}, {"bot_stores": 1}, archive_bots=True
+        )
+
+        cap = portability_bot_bindings.MAX_CLAIM_FILES
+        assert summary["bot_binding_claims_unread"] == 3
+        assert summary["items"] == [
+            f"bot bindings (3 archive binding files past the first {cap} were not read)"
+        ]
+        assert summary["report_items"] == summary["items"]
+        assert "refused_merges" not in summary
+
     def test_every_report_line_is_listed_in_report_items(self):
         atlas, bea = _bot("Atlas"), _bot("Bea")
         summary = _summary_for(

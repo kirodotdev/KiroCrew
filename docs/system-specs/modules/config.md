@@ -2358,15 +2358,20 @@ whole Bot with no notice adds no line. An archive whose manifest lacks `bot_stor
 and whose config names at least one Bot other than `default` sets
 `bot_dashboards_not_carried` and adds one line saying Bot dashboards were not
 carried, and a manifest with either
-`_more` count adds one line with that count. Archive-authored text is clipped with
+`_more` count adds one line with that count. An archive with more binding files than
+the import examines (`portability_bot_bindings.MAX_CLAIM_FILES`) sets
+`bot_binding_claims_unread` to the number it counted without opening and adds one line
+with that count; the line alone does not touch `refused_merges`, and each Bot such a
+file may name has its binding `not_rebuilt` / `unreadable_record` (see
+[security](security.md)). Archive-authored text is clipped with
 `portability_templates._clip`. Every per-Bot report line goes to `summary.items`
 AND to `summary.report_items` (`portability_bots.report_lines`); the Portability tab
 leaves exactly the `report_items` entries out of its applied count. The tab has no
 per-Bot lines yet: it shows a Bot that is not whole, an archive Bot that was not added
 included, and a failed Bot step, only through `bots` in `refused_merges` (its
 `import_items_refused` line, "left unchanged", inexact for a Bot that was installed),
-and nothing for a notice, withheld Bot chats, missing Bot dashboards or the `_more`
-counts. The `items` lines are only in the import's JSON response (`summary`), which
+and nothing for a notice, withheld Bot chats, missing Bot dashboards, the `_more`
+counts or the unread binding count. The `items` lines are only in the import's JSON response (`summary`), which
 no screen and no CLI command shows yet. The missing-agent-template warning
 (`portability_templates.missing_crew_templates`) looks for each agent file in both
 `kiro_agents_dir()` and `mate_agents_dir()`, as the loader resolves agent files, so a

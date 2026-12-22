@@ -1664,7 +1664,10 @@ imported Bot the checks run in this order:
    an object whose `member_id`, `member`, `slug`, `slot_key` and `memory_store`
    equal the derived values (`archive_binding_disagrees`). An unreadable claim
    blocks writing a NEW binding, but an existing binding that names the Bot stays
-   `kept` (step 1). Just before writing, `rebuild_bindings` re-checks that no
+   `kept` (step 1). So does a claim file the import counted and did not open (one
+   past the first 1,000 in name order): each Bot it may name, by
+   `BindingClaims.may_be_unread`, gets no new binding (`unreadable_record`; see
+   [security](security.md)). Just before writing, `rebuild_bindings` re-checks that no
    binding file appeared for the slug; one that appeared is `kept` when it names the
    Bot, else `binding_exists_unusable`, and is never overwritten. After the write
    `read_dm_binding_for_slot(slot_key)` must name the Bot.

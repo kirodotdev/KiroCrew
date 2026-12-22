@@ -48,8 +48,10 @@ logger = logging.getLogger(__name__)
 #: Largest archive binding file read as a claim; a bigger one reads as ``None``.
 MAX_CLAIM_BYTES = 4 * 1024
 
-#: Most archive binding files examined; the rest are not read at all. A claim only
-#: vetoes, so one left unread can never make a rebuild happen that would not.
+#: Most archive binding files examined, in name order; the rest are counted and not
+#: opened. A claim only vetoes, and one that was not examined keeps its veto: a Bot
+#: that may be named by an unread claim gets no rebuilt binding
+#: (:meth:`BindingClaims.may_be_unread`), and the import says how many were not read.
 MAX_CLAIM_FILES = 1000
 
 _PART = "binding"
@@ -109,24 +111,48 @@ def _read_claim(snap: Path, name: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def read_archive_binding_claims(snap: Path) -> dict[str, dict | None]:
+class BindingClaims(dict[str, dict | None]):
+    """The archive's binding claims by slug, and what the file cap left unread.
+
+    The entries are the claims that were examined: at most :data:`MAX_CLAIM_FILES`.
+    ``unread`` counts the claim files past that cap in name order; none of them was
+    opened and no name of theirs is kept. ``read_through`` is the name of the last
+    file examined, so what the cap left out is told from one name: a claim file that
+    sorts after it was not examined.
+    """
+
+    unread: int = 0
+    read_through: str = ""
+
+    def may_be_unread(self, slug: str) -> bool:
+        """Whether *slug* may be named by a claim file that was counted and not read.
+
+        True when some file was left unread, *slug* has no examined claim, and its file
+        name sorts after the last one examined. A slug that sorts before it and has no
+        entry had no claim file at all.
+        """
+        return self.unread > 0 and slug not in self and slug + _CLAIM_SUFFIX > self.read_through
+
+
+def read_archive_binding_claims(snap: Path) -> BindingClaims:
     """The binding files the archive carries, by slug: the parsed object, or ``None``.
 
     *snap* is the archive's top directory inside the import's private extraction
     directory. Only ``member-records/member-bindings/<slug>.json`` entries whose
     stem is a valid slug are claims; at most :data:`MAX_CLAIM_FILES` of them are
-    examined, in name order. A link, a non-regular file, a file over
-    :data:`MAX_CLAIM_BYTES`, bytes that are not UTF-8 JSON, or JSON that is not an
-    object reads as ``None``: present, so it vetoes, but never read as content.
+    examined, in name order, and every one past that is counted in
+    :attr:`BindingClaims.unread` without being opened. A link, a non-regular file, a
+    file over :data:`MAX_CLAIM_BYTES`, bytes that are not UTF-8 JSON, or JSON that is
+    not an object reads as ``None``: present, so it vetoes, but never read as content.
     Nothing here raises for an archive's contents.
     """
     fs = _pf()
+    claims = BindingClaims()
     if not fs._real_dir(fs._listing(snap).get(MEMBER_RECORDS_LEAF)):
-        return {}
+        return claims
     records = snap / MEMBER_RECORDS_LEAF
     if not fs._real_dir(fs._listing(records).get(members_mod.DM_BINDINGS_DIR_NAME)):
-        return {}
-    claims: dict[str, dict | None] = {}
+        return claims
     examined = 0
     for name in sorted(fs._listing(records / members_mod.DM_BINDINGS_DIR_NAME)):
         if not name.endswith(_CLAIM_SUFFIX):
@@ -137,8 +163,11 @@ def read_archive_binding_claims(snap: Path) -> dict[str, dict | None]:
         except members_mod.MemberSlugError:
             continue
         if examined >= MAX_CLAIM_FILES:
-            break
+            # Counted, never opened: what it says is not known, so it still vetoes.
+            claims.unread += 1
+            continue
         examined += 1
+        claims.read_through = name
         try:
             claims[slug] = _read_claim(snap, name)
         except Exception:  # an archive's bytes must never fail the import
@@ -303,7 +332,23 @@ def _ladder(
             for key in _CLAIM_KEYS
         ):
             return outcome("not_rebuilt", "archive_binding_disagrees")
+    elif _may_be_unread(claims, bot.slug):
+        # Claim files past the cap were counted, not read. One of them may name this
+        # Bot, and a claim that was not examined keeps its veto.
+        return outcome("not_rebuilt", "unreadable_record")
     return PartOutcome(bot.name, _PART, REBUILD), generation
+
+
+def unread_claims(claims: object) -> int:
+    """How many archive claim files *claims* left unread (:attr:`BindingClaims.unread`).
+
+    ``0`` for a plain mapping, which holds every claim there is, and for ``None``.
+    """
+    return claims.unread if isinstance(claims, BindingClaims) else 0
+
+
+def _may_be_unread(claims: object, slug: str) -> bool:
+    return isinstance(claims, BindingClaims) and claims.may_be_unread(slug)
 
 
 def binding_ladder(
@@ -431,7 +476,9 @@ def rebuild_bindings(
        (``execution_context.member_config_for_id``); (b) its slug is no other
        addressable name's; (c) the derived slot equals the Bot's; (d) *claims* could
        be read (``None``: ``unreadable_record``) and a claim for the slug agrees on
-       ``member_id``, ``member``, ``slug``, ``slot_key`` and ``memory_store``
+       ``member_id``, ``member``, ``slug``, ``slot_key`` and ``memory_store``, and no
+       claim file the cap left unread may name the slug
+       (:meth:`BindingClaims.may_be_unread`: ``unreadable_record``)
        (:func:`identity_refusal` decides (a) and (b)). The written binding must then
        resolve to the Bot through ``read_dm_binding_for_slot``, else it is removed
        again.

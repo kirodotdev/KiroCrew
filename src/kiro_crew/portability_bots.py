@@ -1010,7 +1010,10 @@ def restore_bots(
     ``bots`` (``bots_more``), ``bot_transcripts_orphaned`` and the items lines, each
     also listed in ``report_items`` (:func:`report_lines`).
     ``bot_dashboards_not_carried`` is reported only when the archive config names at
-    least one Bot. ``PreparedBots.unproven_files`` is set right after the crewmate
+    least one Bot, and ``bot_binding_claims_unread`` only when the archive holds more
+    binding files than the import examines
+    (``portability_bot_bindings.MAX_CLAIM_FILES``).
+    ``PreparedBots.unproven_files`` is set right after the crewmate
     step, so it holds also when a later step fails. Never raises: a failure of the
     whole step sets ``bots_failed`` to the exception's class name, with an items line.
     """
@@ -1307,6 +1310,15 @@ def _write_summary(
     if archive_bots and "bot_stores" not in manifest:
         summary["bot_dashboards_not_carried"] = True
         lines.append("bot dashboards (not carried: the archive was made before Bot stores)")
+    # Binding files past the read cap were counted and never opened. Say how many: a
+    # Bot one of them may name has its binding ``not_rebuilt`` / ``unreadable_record``.
+    claims_unread = portability_bot_bindings.unread_claims(bots.claims)
+    if claims_unread:
+        summary["bot_binding_claims_unread"] = claims_unread
+        lines.append(
+            f"bot bindings ({claims_unread} archive binding files past the first "
+            f"{portability_bot_bindings.MAX_CLAIM_FILES} were not read)"
+        )
     records_more = _more_count(manifest, "member_records_not_carried_more")
     if records_more:
         summary["member_records_not_carried_more"] = records_more

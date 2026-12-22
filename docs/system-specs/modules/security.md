@@ -1744,7 +1744,12 @@ Bot is imported and each is `config_rejected`. What the code does
   can veto (a pinned open read through `portability_bot_types.read_fd_at_most`, at
   most 4 KiB per file and 1,000 files; a link or an oversize file is never read): a claim whose `member_id`, `member`, `slug`, `slot_key` or
   `memory_store` differs from the derived binding refuses the rebuild with
-  `archive_binding_disagrees`. A forged binding therefore cannot point a Bot's thread
+  `archive_binding_disagrees`. A claim file past the 1,000 examined (in name order) is
+  counted and never opened, and it keeps its veto: `BindingClaims.unread` holds the
+  count and `BindingClaims.may_be_unread` says which slugs such a file may name (no
+  examined claim, and a file name after the last one examined), and each of those Bots
+  gets no rebuilt binding (`not_rebuilt` / `unreadable_record`). The import reports the
+  count (`bot_binding_claims_unread` and one report line). A forged binding therefore cannot point a Bot's thread
   at another member's store. One ladder (`portability_bot_bindings.binding_ladder`) decides the binding.
 - **Page snapshots (`crew-panels/`) are regenerated, never carried.** The page in force
   is rebuilt from the carried artifact only when its digest matches the pin and it is
