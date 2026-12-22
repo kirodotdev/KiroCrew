@@ -11259,6 +11259,7 @@
         "mcp_client_secret_open": "Aggiungi il client secret",
         "mcp_sign_in_elsewhere": "{{server}} richiede l'accesso e la scheda per accedere è nella chat “{{chat}}”. Le chiamate a {{server}} da questa chat attendono che l'accesso sia completato.",
         "mcp_sign_in_in_line": "L'accesso a {{server}} parte da solo quando termina l'accesso a {{other}} nella chat “{{chat}}”.",
+        "mcp_sign_in_queued": "L'accesso a {{server}} parte da solo quando termina l'accesso o la riconnessione di un altro server MCP.",
         "mcp_sign_in_worker": "La chat di lavoro “{{chat}}” richiede l'accesso a {{server}}. Apri quella chat per accedere.",
         "harness_mode_changed": "Questa sessione è passata alla modalità {{mode}}.",
         "harness_task_completed": "Attività in background completata: {{task}}{{detail}}",

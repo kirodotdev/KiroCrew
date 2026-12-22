@@ -820,7 +820,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # On, chats that wait for a sign-in another chat shows get a row that names it
         # (mcp_sign_in_elsewhere_fabric), and a failed card names a new chat.
         ("kiro_crew.dashboard.chat_turn.mcp_session", "_mark_mcp_oauth_completed"),
-        ("kiro_crew.dashboard.chat_turn.mcp_session", "_notice_mcp_sign_in_needed"),
+        ("kiro_crew.dashboard.chat_turn.mcp_session", "_publish_session_mcp_report"),
         ("kiro_crew.dashboard.chat_turn.mcp_session", "_show_mcp_oauth_request"),
     }
 )

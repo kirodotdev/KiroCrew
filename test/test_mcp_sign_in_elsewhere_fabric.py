@@ -25,21 +25,20 @@ from kiro_crew.acp import kas_mcp_lazy_sign_in as lazy
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_KAS_MCP_STATUS, JsonRpcMessage
 from kiro_crew.agent_sdk import mcp_sign_in_fabric as engine
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import mcp_sign_in_elsewhere_fabric as rows
 from kiro_crew.dashboard.chat_turn import mcp_session
 from kiro_crew.dashboard.state import _ChatSlot
-from kiro_crew.testing.ids import unallocatable_pids
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 _URL = "https://auth.example.com/authorize?state=1"
-#: The engine's pid, which no live process can own.
-[_PID] = unallocatable_pids(1)
 
 
 def _runtime(**servers: dict[str, str]) -> AcpRuntime:
     """A live KAS engine: one session per keyword, holding ``{server: "connected"|"unsigned"}``."""
     runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
-    runtime._process = SimpleNamespace(returncode=None, pid=_PID)
+    runtime._process = SimpleNamespace(returncode=None, pid=UNALLOCATABLE_PID)
     for session_id, held in servers.items():
         runtime._session_queues[session_id] = asyncio.Queue()
         runtime._open_mcp_report(session_id, [{"name": name} for name in held])
@@ -403,6 +402,81 @@ async def test_rf_row_32_a_sign_in_in_line_names_the_one_it_waits_for(
     await resets.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", ["left", "re-attempt"])
+async def test_rf_row_32_a_sign_in_in_line_behind_no_open_chat_says_so(
+    runtime_fabric_on, monkeypatch, busy
+):
+    runtime = _runtime(s1={"a": "unsigned"}, s2={"b": "unsigned"})
+    resets = _Resets(runtime, monkeypatch)
+    monkeypatch.setattr(AcpRuntime, "reattempts_mcp_servers", property(lambda self: True))
+    world = _World(runtime, monkeypatch, s1="Release notes", s2="Bug triage")
+    rows.turn_admitted(world, world.slot("s2"), world.provider("s2"), person=True)  # type: ignore[arg-type]
+    if busy == "left":
+        assert runtime.begin_mcp_sign_in("s1", "a") is True
+        del world._slots["chat-s1"]
+    else:
+        assert runtime.begin_mcp_reattempt("s1", "a") is True
+
+    assert runtime.begin_mcp_sign_in("s2", "b") is True
+
+    [row] = world.told("s2")
+    assert (row["notice"], row["server"], row["chat"]) == ("mcp_sign_in_queued", "b", "")
+    await resets.close()
+
+
+@pytest.mark.asyncio
+async def test_rf_row_32_a_turn_admitted_before_the_card_is_told_though_its_prompt_is_not_sent(
+    runtime_fabric_on, monkeypatch, one_connection
+):
+    """Admission found no card yet, and the engine owes this chat no answer yet."""
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Release notes", s2="Bug triage")
+    world.running("s1", 1)
+    turn = asyncio.get_running_loop().create_future()
+    world.slot("s2").task = turn  # type: ignore[assignment]
+    rows.turn_admitted(world, world.slot("s2"), world.provider("s2"), person=True)  # type: ignore[arg-type]
+    assert world.told("s2") == []
+
+    await world.show("s1", "remote")
+
+    assert world.told("s2") == [_elsewhere("Release notes")]
+    turn.cancel()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("success", [True, False], ids=["signed-in", "failed"])
+async def test_rf_row_32_an_idle_chats_card_closes_when_its_sign_in_ends(
+    runtime_fabric_on, monkeypatch, success
+):
+    """No turn reads the idle chat's queue, and its next turn drops what waits there."""
+    world = _World(_runtime(s1=_ON), monkeypatch, s1="Release notes")
+    rows.turn_admitted(world, world.slot("s1"), world.provider("s1"), person=True)  # type: ignore[arg-type]
+    await world.show("s1", "remote")
+
+    await lazy.settle_mid_session_sign_in(
+        world.runtime, {"serverName": "remote", "success": success, "oauthFlowId": "flow-1"}
+    )
+
+    meta = world.slot("s1").messages[-1]["meta"]
+    assert (bool(meta.get("completed")), bool(meta.get("failed"))) == (success, not success)
+    assert world.runtime._session_queues["s1"].qsize() == 1, "a running turn still reads it"
+
+
+@pytest.mark.asyncio
+async def test_rf_row_32_off_the_end_goes_to_the_queue_alone(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    world = _World(_runtime(s1=_ON), monkeypatch, s1="Release notes")
+    rows.turn_admitted(world, world.slot("s1"), world.provider("s1"), person=True)  # type: ignore[arg-type]
+    await world.show("s1", "remote")
+
+    await lazy.settle_mid_session_sign_in(
+        world.runtime, {"serverName": "remote", "success": True, "oauthFlowId": "flow-1"}
+    )
+
+    assert "completed" not in world.slot("s1").messages[-1]["meta"]
+    assert world.runtime._session_queues["s1"].qsize() == 1
+
+
 # ── row 58: the conductor ───────────────────────────────────────────────────
 
 
@@ -445,26 +519,76 @@ async def test_rf_row_58_a_chat_an_agent_opened_tells_the_chat_that_opened_it(
     assert world.told("s1") == [_worker_row("Helper")]
 
 
-@pytest.mark.asyncio
-async def test_rf_row_58_a_worker_that_starts_unsigned_is_named_once_per_server(
-    runtime_fabric_on, monkeypatch, bound
-):
-    """The worker's own "needs you to sign in" row, then one line in its conductor's chat."""
-    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Plan", s2="Fix the parser")
-    provider = SimpleNamespace()
+def _publish(world: _World, session_id: str, monkeypatch, *waiting: str) -> None:
+    """*session_id*'s chat publishes its session's MCP report, as at each turn's admission."""
     monkeypatch.setattr(
-        chat_runner, "capabilities_of", lambda _p: SimpleNamespace(backend=ACP_BACKEND_KAS)
+        chat_runner,
+        "_session_mcp_report",
+        lambda _p: SimpleNamespace(payload=lambda: {"awaiting_auth": list(waiting)}),
     )
+    provider = world.provider(session_id)
+    provider.capabilities = capabilities_for(ACP_BACKEND_KAS)
+    mcp_session._publish_session_mcp_report(world, world.slot(session_id), provider)  # type: ignore[arg-type]
 
-    for _start in range(2):
-        world.slot("s2")._mcp_sign_in_notice_shown = False
-        world.slot("s2").messages.clear()
-        mcp_session._notice_mcp_sign_in_needed(
-            world, world.slot("s2"), {"awaiting_auth": ["remote"]}, provider  # type: ignore[arg-type]
-        )
+
+def _kinds(world: _World, session_id: str) -> list[str]:
+    return [m["meta"]["kind"] for m in world.slot(session_id).messages]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named_before", [False, True], ids=["first", "after-a-persons-chat"])
+async def test_rf_row_58_a_worker_that_starts_unsigned_is_named_to_its_conductor(
+    runtime_fabric_on, monkeypatch, bound, named_before
+):
+    """One line in the conductor's chat however often the worker publishes, and one in the
+    worker's own saying how: also once a person's plain chat named the server, after which
+    main names it in no other chat of the run."""
+    world = _World(
+        _runtime(s1=_ON, s2=_ON, s4=_ON), monkeypatch, s1="Plan", s2="Fix the parser", s4="Mine"
+    )
+    if named_before:
+        world.slot("s4")._origin = "user"
+        _publish(world, "s4", monkeypatch, "remote")
+        await asyncio.gather(*world._background_tasks)
+        assert _kinds(world, "s4") == ["mcp_sign_in_needed"]
+        assert world._mcp_sign_in_notice_servers == {"remote"}
+
+    for _publishes in range(3):
+        _publish(world, "s2", monkeypatch, "remote")
         await asyncio.gather(*world._background_tasks)
 
-    assert [m["meta"]["kind"] for m in world.slot("s2").messages] == ["mcp_sign_in_needed"]
+    assert world.told("s1") == [_worker_row("Fix the parser")]
+    assert _kinds(world, "s2") == ["mcp_sign_in_needed"]
+    assert world.slot("s2").messages[0]["meta"]["servers"] == ["remote"]
+
+
+@pytest.mark.asyncio
+async def test_rf_row_58_each_worker_and_each_server_is_named(runtime_fabric_on, monkeypatch):
+    """A second worker on the same server, and a second server of a worker already named."""
+    monkeypatch.setattr(work_ledger, "read_binding", lambda _key, **_kw: ("chat-s1", "it_1"))
+    world = _World(_runtime(s1=_ON, s2=_ON, s3=_ON), monkeypatch, s1="Plan", s2="A", s3="B")
+
+    for session_id, waiting in (("s2", ["remote"]), ("s3", ["remote"]), ("s2", ["remote", "x"])):
+        _publish(world, session_id, monkeypatch, *waiting)
+        await asyncio.gather(*world._background_tasks)
+
+    assert world.told("s1") == [_worker_row("A"), _worker_row("B"), _worker_row("A", "x")]
+
+
+@pytest.mark.asyncio
+async def test_rf_row_58_a_card_and_an_unsigned_report_are_one_row(
+    runtime_fabric_on, monkeypatch, bound
+):
+    """The server of an open card reads as waiting for a sign-in too, before and after it ends."""
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Plan", s2="Fix the parser")
+    await world.show("s2", "remote")
+    _publish(world, "s2", monkeypatch, "remote")
+    assert not world._background_tasks
+    world.runtime._mcp_lazy_sign_in_flows.clear()  # type: ignore[union-attr]
+
+    _publish(world, "s2", monkeypatch, "remote")
+    await asyncio.gather(*world._background_tasks)
+
     assert world.told("s1") == [_worker_row("Fix the parser")]
 
 
@@ -472,15 +596,10 @@ async def test_rf_row_58_a_worker_that_starts_unsigned_is_named_once_per_server(
 async def test_rf_row_58_off_a_worker_that_starts_unsigned_tells_nobody_else(monkeypatch, bound):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Plan", s2="Fix the parser")
-    monkeypatch.setattr(
-        chat_runner, "capabilities_of", lambda _p: SimpleNamespace(backend=ACP_BACKEND_KAS)
-    )
 
-    mcp_session._notice_mcp_sign_in_needed(
-        world, world.slot("s2"), {"awaiting_auth": ["remote"]}, SimpleNamespace()  # type: ignore[arg-type]
-    )
+    _publish(world, "s2", monkeypatch, "remote")
 
-    assert len(world.slot("s2").messages) == 1
+    assert _kinds(world, "s2") == ["mcp_sign_in_needed"]
     assert not world._background_tasks and world.slot("s1").messages == []
 
 
