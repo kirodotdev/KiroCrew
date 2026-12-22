@@ -17,6 +17,8 @@ import contextlib
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
+from kiro_crew.mcp_gateway.stub_connect_fabric import CONNECT_METHODS
+
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.http_front import _Grant
 
@@ -175,6 +177,17 @@ def stopping() -> bool:
     from kiro_crew.mcp_gateway import http_front as front
 
     return bool(front._STATE.get("stopping"))
+
+
+def leaves_to_next_daemon(method: Any) -> bool:
+    """Whether this daemon is stopping and *method* is one an engine's connect sends.
+
+    Such a request is left unanswered: its connection then closes, and the stub
+    (``stub_connect_fabric``) or the engine (``acp.mcp_reattempt``) sends it again to the
+    next daemon. An error would end the connect, and the engine never starts that server
+    again for the session.
+    """
+    return stopping() and method in CONNECT_METHODS
 
 
 async def begin_stop() -> None:
