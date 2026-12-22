@@ -111,11 +111,12 @@ Start from every override the release has now, including any given with
 `--set`, then upgrade with that whole file:
 
 ```bash
-helm get values <release> --namespace <namespace> -o yaml > <release>-values.yaml
-# Edit <release>-values.yaml: keep your overrides, drop image.digest,
-# image.tag and kiroCliBin unless you mean to keep them.
+values="$(mktemp)"
+helm get values <release> --namespace <namespace> -o yaml > "$values"
+# Edit "$values": keep your overrides, drop image.digest, image.tag and
+# kiroCliBin unless you mean to keep them.
 helm upgrade <release> oci://ghcr.io/kirodotdev/charts/kiro-crew --version 0.3.0 \
-  --namespace <namespace> --reset-values -f <release>-values.yaml
+  --namespace <namespace> --reset-values -f "$values"
 ```
 
 - An override missing from that file takes the new chart's default. A
