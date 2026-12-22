@@ -151,8 +151,9 @@ async def test_a_broken_work_probe_keeps_every_worker_and_says_none_expired(capl
     assert ended == [] and all(key in manager._sessions for key in keys)
     assert _summaries(caplog) == [(logging.INFO, 5, 0, keys)]
     sweep = [r for r in caplog.records if r.name == "kiro_crew.session"]
+    # The cleanup loop's own first pass warns here too: these providers have no pid.
     warnings = [r.getMessage() for r in sweep if r.levelno >= logging.WARNING]
-    assert len(warnings) == 1 and "work probe failed" in warnings[0], warnings
+    assert sum("work probe failed" in message for message in warnings) == 1, warnings
     keeping = [
         r.getMessage()
         for r in sweep

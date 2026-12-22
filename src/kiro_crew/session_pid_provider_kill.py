@@ -506,8 +506,8 @@ def _marked_group_members(
     a member whose start cannot be read is left out. *proc_root* substitutes a
     fixture process table.
 
-    Linux only. The environ read is Linux-only and fail-closed everywhere else,
-    so the answer is ``{}`` on macOS and Windows and the caller signals nothing
+    Linux only. The group read is Linux-only and fail-closed everywhere else, so
+    the answer is ``{}`` on macOS and Windows and the caller signals nothing
     -- a missed reap there, never a wrong kill. Zombies are skipped: they hold
     no memory and cannot be signalled into exiting.
 
@@ -563,7 +563,7 @@ def _signal_pid_by_identity(pid: int, sig: int, start: str) -> bool:
     number no matter how long the descriptor is held. The order is open, then
     verify, then signal -- opening first is what makes the verification binding.
 
-    ``pidfd_open`` needs Linux 5.3 and this whole path is Linux-only, but a
+    ``pidfd_open`` needs Linux 5.3, and macOS has none, but a
     kernel without it must still be reachable, so there the re-verified
     ``os.kill`` stands: the same narrow window as before, never a wider one.
     """
@@ -950,8 +950,8 @@ def _sync_kill_provider(provider: object) -> None:
     session_pid.  That cycle was fatal, not cosmetic: importing ``session_pid``
     first raised ``ImportError`` on ``_track_pid``.  It is why sibling
     leaves carry ``LLMProvider = Any`` runtime stubs and why ``session_pid``
-    reaches acp.client through function-local imports (``_kill_pid_tree``,
-    ``_kill_orphan_work_tree``).  ``test_agent_lifecycle_cycle.py``
+    reaches acp.client through function-local imports (``_kill_pid_tree``).
+    ``test_agent_lifecycle_cycle.py``
     pins the absence; keep this leaf ignorant of the agent layer.
 
     """

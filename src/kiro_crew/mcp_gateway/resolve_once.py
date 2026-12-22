@@ -86,6 +86,7 @@ from kiro_crew.sandbox import (
     sandboxed_spawn_argv,
     sandboxed_spawn_argv_async,
 )
+from kiro_crew.spawn_owner import stamp_spawn_owner
 
 logger = logging.getLogger(__name__)
 
@@ -816,6 +817,7 @@ async def install(
     # can be vouched for after npm's own pid has been reaped.
     spawn_instance = secrets.token_hex(8)
     spawn_env[KIROCREW_SPAWN_INSTANCE_ENV] = spawn_instance
+    stamp_spawn_owner(spawn_env)
     from kiro_crew.deploy.engine import aws_spawn_command
     from kiro_crew.shell_quoting import WindowsCommandLine
 

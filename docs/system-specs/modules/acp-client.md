@@ -7888,8 +7888,8 @@ with `_CLIENT_SCOPE_UNIT_PREFIX`), and keeps the unit systemd received in
 scopes (`session_scope_reap.kept_scopes`, `containment.populated_scopes`) do not
 count a client process. The token is the client's `process_instance`, and the
 client writes it to the child's environment as `KIROCREW_SPAWN_INSTANCE` (with
-`KIROCREW_SPAWN_HOME`) through `LaunchRequest.env_after_marker`, as the runtime
-does. A client child therefore carries its own client's token, not one it
+`KIROCREW_SPAWN_HOME`, and `KIROCREW_SPAWN_OWNER` for the process that mints it) through
+`LaunchRequest.env_after_marker`, as the runtime does. A client child therefore carries its own client's token, not one it
 inherited. That is what lets `runtime_reconcile`'s live-owner condition anchor a
 harness an agent starts from a client session's shell tool to the recorded client
 root; without it the harness read as unowned and was reclaimed while the session

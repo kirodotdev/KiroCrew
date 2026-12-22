@@ -505,10 +505,12 @@ class TestTheOnDemandLaneCannotBecomeAGate:
             "src/kiro_crew/session_pid_orphan_scan.py",
             "src/kiro_crew/session_pid_provider_kill.py",
             "src/kiro_crew/session_pid_rss.py",
+            "src/kiro_crew/session_pid_test_runs.py",
             "src/kiro_crew/session_pid_tracking.py",
             "src/kiro_crew/session_lifecycle.py",
             "src/kiro_crew/session_cleanup.py",
             "src/kiro_crew/session_pool.py",
+            "src/kiro_crew/spawn_owner.py",
             "test/test_darwin_native_provider_reap.py",
         } <= set(paths)
 

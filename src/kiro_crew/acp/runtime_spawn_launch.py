@@ -139,6 +139,7 @@ from kiro_crew.session_pid import (
     _track_session_pid,
     register_protected_pid,
 )
+from kiro_crew.spawn_owner import stamp_spawn_owner
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -945,6 +946,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         # whose home is absent or differs, since the orphan-sweep marker is
         # shared by every install on this uid.
         env[KIROCREW_SPAWN_HOME_ENV] = str(data_home())
+        stamp_spawn_owner(env)
         # Which authored agent it is spawned for -- the same name the spawn
         # log line carries. A host that binds its agent over the wire (the KAS
         # relay) shows no ``--agent`` in argv, so the environment is the one

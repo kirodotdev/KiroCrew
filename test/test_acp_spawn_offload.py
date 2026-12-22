@@ -675,8 +675,13 @@ class TestRuntimeSpawnCarriesItsInstance:
     async def test_env_instance_matches_process_instance(self, tmp_path, monkeypatch) -> None:
         from kiro_crew.constants import (
             KIROCREW_SPAWN_INSTANCE_ENV,
+            KIROCREW_SPAWN_OWNER_ENV,
             KIROCREW_SPAWNED_ENV,
         )
+        from kiro_crew.spawn_owner import stamp_spawn_owner
+
+        # As in a Kiro Crew that an agent of another one started.
+        monkeypatch.setenv(KIROCREW_SPAWN_OWNER_ENV, "4242:1")
 
         class _StopSpawn(Exception):
             pass
@@ -717,6 +722,9 @@ class TestRuntimeSpawnCarriesItsInstance:
         instance = seen_env.get(KIROCREW_SPAWN_INSTANCE_ENV)
         assert instance, "the child env carries no spawn instance"
         assert runtime._process_instance == instance
+        own: dict[str, str] = {}
+        stamp_spawn_owner(own)
+        assert seen_env[KIROCREW_SPAWN_OWNER_ENV] == own[KIROCREW_SPAWN_OWNER_ENV], "not inherited"
 
 
 class TestRuntimeProjectedLaunchDocuments:

@@ -21,6 +21,7 @@ _RUNNING = {
     "KIROCREW_RUNTIME_PYTHON": "/operator/checkout/.venv/bin/python3",
     "KIROCREW_SPAWN_HOME": "/operator/data-home",
     "KIROCREW_SPAWN_INSTANCE": "operator-instance",
+    "KIROCREW_SPAWN_OWNER": "4242:1",
 }
 
 

@@ -104,7 +104,7 @@ def test_the_orphan_sweep_runs_the_system_ps(monkeypatch: pytest.MonkeyPatch):
 
     def _check_output(cmd: list[str], **_kwargs: object) -> bytes:
         spawned.append(cmd)
-        return b"4242 1\n"
+        return b" 4242     1 ??       01:00 /usr/bin/thing\n"
 
     # Shared names of the session_pid family are patched on its facade, which
     # reaches every owner that binds them.

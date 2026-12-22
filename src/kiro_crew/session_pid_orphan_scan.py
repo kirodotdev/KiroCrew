@@ -1,7 +1,7 @@
 """Finding untracked orphans: processes Kiro Crew spawned that no tracking record names.
 
-The positive-identity predicate of each orphan class (MCP server, unreachable gatewayd,
-work process), the environ markers they read, the reparented-pid walk,
+The positive-identity predicate of each orphan class (MCP server, unreachable gatewayd),
+the environ markers they read, the reparented-pid walk and the ``ps`` process table,
 the tracked-pid snapshot and the report of untracked managed runtimes, and the find phase
 of the orphan sweep, :func:`find_orphan_mcp_candidates`.
 
@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from kiro_crew import platform_compat
 from kiro_crew.constants import (
@@ -25,6 +26,7 @@ from kiro_crew.constants import (
     KIROCREW_SANDBOX_TOOL_VALUE,
     KIROCREW_SPAWN_HOME_ENV,
     KIROCREW_SPAWN_INSTANCE_ENV,
+    KIROCREW_SPAWN_OWNER_ENV,
     KIROCREW_SPAWNED_ENV,
     KIROCREW_SPAWNED_VALUE,
 )
@@ -70,13 +72,12 @@ _ORPHAN_SWEEP_MAX_KILLS = 30
 
 _ORPHAN_MIN_AGE_SECONDS = 120  # Never reap processes younger than this
 
-# Dedicated, more conservative age floor for the WORK-process orphan class
-# (agent-spawned pytest/build/shim subtrees identified purely by the
-# KIROCREW_SPAWNED environ marker — see _is_sweepable_orphan_work). Work
-# processes get a much more generous grace than the 120s MCP floor: a
-# long-running legitimate build or test run whose agent briefly detaches must
-# not be raced, and the floor also guarantees a just-detached spawn is never
-# swept before its agent could have re-attached tracking.
+# Dedicated, more conservative age floor for an ended agent's leftover test runs
+# (session_pid_test_runs._leftover_test_runs). They get a much more generous
+# grace than the 120s MCP floor: a long-running legitimate test run whose agent
+# briefly detaches must not be raced, and the floor also guarantees a
+# just-detached spawn is never swept before its agent could have re-attached
+# tracking. It is not waited out for a run whose agent this gateway ended itself.
 _ORPHAN_WORK_MIN_AGE_SECONDS = 600
 
 # Execnet's popen-worker bootstrap: the single ``-c`` payload pytest-xdist
@@ -116,15 +117,11 @@ def _work_sweep_cmdline_is_test_runner(cmdline: bytes) -> bool:
     return False
 
 
-# A candidate PID can exit between the /proc (or ps) snapshot and the per-PID
-# probe. Linux surfaces that as FileNotFoundError/ProcessLookupError reading
-# /proc/<pid>/cmdline; macOS as a non-zero `ps -p <pid>` exit. All three mean
-# "already gone", which is the sweep's goal — not a failure worth a traceback.
-_PID_VANISHED_ERRORS = (
-    FileNotFoundError,
-    ProcessLookupError,
-    subprocess.CalledProcessError,
-)
+# A candidate PID can exit between the /proc snapshot and the per-PID probe,
+# which surfaces as FileNotFoundError/ProcessLookupError reading
+# /proc/<pid>/cmdline. Both mean "already gone", which is the sweep's goal —
+# not a failure worth a traceback.
+_PID_VANISHED_ERRORS = (FileNotFoundError, ProcessLookupError)
 
 #: Must track :data:`kiro_crew.sandbox._SANDBOX_ARTIFACT_PREFIX`. Spelled as a literal
 #: rather than read through the accessor the managed-agent gate uses, because the tuple
@@ -237,13 +234,58 @@ def _accepted_subreaper_pids() -> set[int]:
 _orphan_scan_skip_logged = False
 
 
-def _our_orphan_pids() -> list[int]:
+class _PsRow(NamedTuple):
+    """One process: its parent, whether it has a terminal, its age and its command line."""
+
+    ppid: int
+    has_tty: bool
+    age: float
+    cmdline: bytes
+
+
+def _own_ps_rows() -> dict[int, _PsRow]:
+    """Every process of this user from ONE ``ps``, for a host without ``/proc``.
+
+    Empty when ``ps`` failed, so a sweep then finds nothing. A ``ps`` per process costs
+    a fork each, which a loaded host is short of exactly when the sweep has most to do.
+    """
+    uid = platform_compat.effective_uid()
+    if uid is None:
+        return {}
+    columns: list[str] = []
+    for name in ("pid", "ppid", "tty", "etime", "command"):
+        columns += ["-o", f"{name}="]
+    try:
+        out = subprocess.check_output(
+            [_trusted_ps(), "-xww", *columns, "-U", str(uid)],
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.warning("Reading the process table with ps failed", exc_info=True)
+        return {}
+    rows: dict[int, _PsRow] = {}
+    for line in out.splitlines():
+        fields = line.split(None, 4)
+        if len(fields) < 4 or not fields[0].isdigit() or not fields[1].isdigit():
+            continue
+        rows[int(fields[0])] = _PsRow(
+            int(fields[1]),
+            not fields[2].startswith((b"?", b"-")),
+            _parse_etime(fields[3].decode("ascii", "replace")),
+            fields[4] if len(fields) > 4 else b"",
+        )
+    return rows
+
+
+def _our_orphan_pids(rows: dict[int, _PsRow] | None = None) -> list[int]:
     """PIDs owned by current user whose parent is init (pid 1) or systemd --user.
 
     POSIX-only: relies on ``os.getuid`` and either ``/proc`` (Linux) or ``ps``
     (macOS). On Windows there is no init/systemd concept and no ``os.getuid``;
     the orphan-sweep is inactive there and returns an empty list, saying so once
-    per process so a log can tell "no orphans" from "not looked".
+    per process so a log can tell "no orphans" from "not looked". *rows* is a
+    process table the caller already read with ``ps``.
     """
     global _orphan_scan_skip_logged
     if platform_compat.IS_WINDOWS:
@@ -274,19 +316,9 @@ def _our_orphan_pids() -> list[int]:
                     result.append(pid)
             return result
         else:
-            result = []
-            out = subprocess.check_output(
-                [_trusted_ps(), "-o", "pid=,ppid=", "-U", str(my_uid)],
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-            )
-            for ln in out.decode().splitlines():
-                parts = ln.split()
-                if len(parts) == 2 and parts[0].isdigit():
-                    pid, ppid = int(parts[0]), int(parts[1])
-                    if ppid in accepted_ppids:
-                        result.append(pid)
-            return result
+            if rows is None:
+                rows = _own_ps_rows()
+            return [pid for pid, row in rows.items() if row.ppid in accepted_ppids]
     except Exception:
         logger.warning("_our_orphan_pids failed", exc_info=True)
     return []
@@ -337,6 +369,54 @@ def _is_marked_mcp_launcher(cmdline: bytes) -> bool:
     return any(marker in normalized for marker in _MARKED_MCP_LAUNCHER_MARKERS)
 
 
+def _env_entries(pid: int, proc_root: Path | None = None) -> list[bytes] | None:
+    """*pid*'s exec-time environment as ``KEY=VALUE`` entries, ``None`` when unreadable.
+
+    ``/proc/<pid>/environ`` on Linux, ``sysctl KERN_PROCARGS2`` on macOS, both fixed at
+    exec. No other platform has a same-uid reader, so there it is always ``None``. An
+    explicit *proc_root* always takes the ``/proc`` path, so a fixture's answer never
+    depends on the host.
+    """
+    if proc_root is None:
+        if sys.platform == "darwin":
+            return platform_compat.darwin_process_environ(pid)
+        if sys.platform != "linux":
+            return None
+    root = proc_root if proc_root is not None else Path("/proc")
+    try:
+        environ = (root / str(pid) / "environ").read_bytes()
+    except OSError:
+        return None
+    return environ.split(b"\x00")
+
+
+class _SpawnMarks(NamedTuple):
+    """The marks an agent runtime's spawn puts on its environment, inherited below it."""
+
+    spawned: bool
+    home: str | None
+    instance: str | None
+    owner: str | None
+
+
+def _spawn_marks(entries: list[bytes]) -> _SpawnMarks:
+    """The spawn marks in *entries*; an absent or empty one is ``None``."""
+
+    def value(key: str, encoding: str) -> str | None:
+        prefix = f"{key}=".encode()
+        for entry in entries:
+            if entry.startswith(prefix):
+                return entry[len(prefix) :].decode(encoding, "replace") or None
+        return None
+
+    return _SpawnMarks(
+        f"{KIROCREW_SPAWNED_ENV}={KIROCREW_SPAWNED_VALUE}".encode() in entries,
+        value(KIROCREW_SPAWN_HOME_ENV, "utf-8"),
+        value(KIROCREW_SPAWN_INSTANCE_ENV, "ascii"),
+        value(KIROCREW_SPAWN_OWNER_ENV, "ascii"),
+    )
+
+
 def _read_env_has_kirocrew_marker(pid: int, proc_root: Path | None = None) -> bool | None:
     """Tri-state read of *pid*'s ``KIROCREW_SPAWNED`` environment marker.
 
@@ -360,59 +440,23 @@ def _read_env_has_kirocrew_marker(pid: int, proc_root: Path | None = None) -> bo
     exec-time environment. Every other platform has no such oracle and stays
     ``None``, which the boolean wrapper turns into a refusal.
     """
-    needle = f"{KIROCREW_SPAWNED_ENV}={KIROCREW_SPAWNED_VALUE}".encode()
-    if proc_root is None:
-        if sys.platform == "darwin":
-            entries = platform_compat.darwin_process_environ(pid)
-            return None if entries is None else needle in entries
-        if sys.platform != "linux":
-            return None
-    root = proc_root if proc_root is not None else Path("/proc")
-    try:
-        environ = (root / str(pid) / "environ").read_bytes()
-    except OSError:
-        return None
-    return needle in environ.split(b"\x00")
+    entries = _env_entries(pid, proc_root)
+    return None if entries is None else _spawn_marks(entries).spawned
 
 
 def _env_spawn_instance(pid: int, proc_root: Path | None = None) -> str | None:
     """*pid*'s ``KIROCREW_SPAWN_INSTANCE``, or ``None`` when absent or unreadable.
 
-    Same read as :func:`_read_env_has_kirocrew_marker`, same Linux-only,
-    fail-closed posture. The value is the per-spawn token the runtime put on its
-    root's environment; every descendant inherits it, and a runtime spawned
-    later carries a different one -- which is the whole point of reading it.
+    The per-spawn token the runtime put on its root's environment; every descendant
+    inherits it, and a runtime spawned later carries a different one -- which is the
+    whole point of reading it.
     """
-    if sys.platform != "linux" and proc_root is None:
-        return None
-    root = proc_root if proc_root is not None else Path("/proc")
-    prefix = f"{KIROCREW_SPAWN_INSTANCE_ENV}=".encode()
-    try:
-        environ = (root / str(pid) / "environ").read_bytes()
-    except OSError:
-        return None
-    for entry in environ.split(b"\x00"):
-        if entry.startswith(prefix):
-            value = entry[len(prefix) :]
-            return value.decode("ascii", "replace") if value else None
-    return None
+    return _spawn_marks(_env_entries(pid, proc_root) or []).instance
 
 
 def _env_spawn_home(pid: int, proc_root: Path | None = None) -> str | None:
-    """*pid*'s ``KIROCREW_SPAWN_HOME``, or ``None`` when absent or unreadable. Linux only."""
-    if sys.platform != "linux" and proc_root is None:
-        return None
-    root = proc_root if proc_root is not None else Path("/proc")
-    prefix = f"{KIROCREW_SPAWN_HOME_ENV}=".encode()
-    try:
-        environ = (root / str(pid) / "environ").read_bytes()
-    except OSError:
-        return None
-    for entry in environ.split(b"\x00"):
-        if entry.startswith(prefix):
-            value = entry[len(prefix) :]
-            return value.decode("utf-8", "replace") if value else None
-    return None
+    """*pid*'s ``KIROCREW_SPAWN_HOME``, or ``None`` when absent or unreadable."""
+    return _spawn_marks(_env_entries(pid, proc_root) or []).home
 
 
 def _env_is_sandbox_tool(pid: int, proc_root: Path | None = None) -> bool | None:
@@ -437,19 +481,9 @@ def _env_is_sandbox_tool(pid: int, proc_root: Path | None = None) -> bool | None
     *proc_root* is the fixture seam: an explicit value always takes the ``/proc`` path,
     so a test's verdict never depends on the host it runs on.
     """
+    entries = _env_entries(pid, proc_root)
     needle = f"{KIROCREW_SANDBOX_TOOL_ENV}={KIROCREW_SANDBOX_TOOL_VALUE}".encode()
-    if proc_root is None:
-        if sys.platform == "darwin":
-            entries = platform_compat.darwin_process_environ(pid)
-            return None if entries is None else needle in entries
-        if sys.platform != "linux":
-            return None
-    root = proc_root if proc_root is not None else Path("/proc")
-    try:
-        environ = (root / str(pid) / "environ").read_bytes()
-    except OSError:
-        return None
-    return needle in environ.split(b"\x00")
+    return None if entries is None else needle in entries
 
 
 def _env_has_kirocrew_marker(pid: int, proc_root: Path | None = None) -> bool:
@@ -613,61 +647,6 @@ def _is_agent_runtime_anchor(cmdline: bytes, *, has_kirocrew_marker: bool) -> bo
     if basename in _MANAGED_AGENT_RUNTIME_BASENAMES:
         return True
     return has_kirocrew_marker and _is_marked_mcp_launcher(cmdline)
-
-
-def _is_sweepable_orphan_work(pid: int, cmdline: bytes, age_seconds: float) -> bool:
-    """Third positive-identity path: agent-spawned TEST-RUNNER process
-    (pytest coordinator or pytest-xdist/execnet worker) that outlived its
-    agent session.
-
-    The positive identity is the conjunction of:
-
-    1. A structural test-runner argv match
-       (:func:`_work_sweep_cmdline_is_test_runner`). Test runners
-       are never legitimate long-lived daemons, unlike other marked-but-
-       detached processes an agent may deliberately leave running (a preview
-       server started with ``start_new_session=True``, for instance) — those
-       are intentional survivors and MUST NOT be swept, so a marker alone is
-       not sufficient identity.
-    2. The ``KIROCREW_SPAWNED`` environ marker (:func:`_env_has_kirocrew_marker`,
-       Linux-only, fail-closed elsewhere). The marker is only ever injected
-       into environments Kiro Crew itself spawns (sandbox wrapper, ACP client
-       and runtime, MCP gateway backend) and is inherited by every descendant,
-       so it can never identify a user-launched process.
-    3. Reparenting to init/systemd --user — guaranteed by the caller, which
-       only iterates :func:`_our_orphan_pids` — AND the owning session's
-       LEADER being gone (:func:`_work_orphan_session_leader_alive`). Kiro
-       Crew starts every agent runtime with ``start_new_session=True``, so
-       the runtime is a session leader and every descendant inherits its SID
-       — including through ``nohup`` and reparenting. A work process whose
-       session leader still exists belongs to a LIVE agent session that may
-       be polling its output (a backgrounded test run, for instance) and is
-       never swept; only when the leader is gone has the owning session
-       positively ended, making the run unreachable by any agent.
-    4. Age above :data:`_ORPHAN_WORK_MIN_AGE_SECONDS` — deliberately much
-       higher than the 120s MCP floor so a just-detached spawn is never raced
-       and a slow-but-legitimate long test run gets generous grace.
-
-    Two NEGATIVE gates keep the blast radius tight: managed agent runtimes
-    (:data:`_MANAGED_AGENT_MARKERS`) stay owned by their own tracked-PID
-    lifecycle, and gateway/CLI entrypoints (:data:`_GATEWAY_MARKERS`) are
-    excluded so agent-launched peer gateways (e.g. dev pods) are never swept.
-    """
-    if age_seconds < _ORPHAN_WORK_MIN_AGE_SECONDS:
-        return False
-    if not cmdline:
-        return False  # kernel thread / zombie — nothing meaningful to kill
-    normalized = cmdline.replace(b"\x00", b" ")
-    if any(marker in normalized for marker in _GATEWAY_MARKERS):
-        return False
-    if not _work_sweep_cmdline_is_test_runner(cmdline):
-        return False
-    basename = _work_orphan_basename(cmdline)
-    if _basename_names_a_harness(basename):
-        return False
-    if _work_orphan_session_leader_alive(pid):
-        return False  # owning agent session still live — a backgrounded run
-    return _env_has_kirocrew_marker(pid)
 
 
 # PIDs already reported by the untracked-runtime detector, so a persisting
@@ -843,10 +822,7 @@ def _is_untracked_managed_agent_orphan(pid: int, cmdline: bytes, tracked_pids: s
       ``kiro_session_pids.txt`` and cannot see a PID the file never recorded.
     * :func:`_is_sweepable_orphan_mcp` declines it — a runtime argv is not an
       MCP entrypoint.
-    * :func:`_is_sweepable_orphan_work` NEGATIVE-gates
-      :data:`_MANAGED_AGENT_MARKERS` (runtimes are owned by their tracked-PID
-      lifecycle, not by the marker sweep) and separately requires a test-runner
-      argv.
+    * ``session_pid_test_runs._leftover_test_runs`` requires a test-runner argv.
 
     Positive identity is the conjunction of: reparenting to init/``systemd
     --user`` — guaranteed by the caller, which only iterates
@@ -946,34 +922,6 @@ def confirm_untracked_agent_runtimes() -> set[int]:
     return found
 
 
-def _work_orphan_session_leader_alive(pid: int, proc_root: Path | None = None) -> bool:
-    """True when *pid*'s session LEADER still exists as a session leader.
-
-    The SID of an agent-spawned work process is the PID of the kiro-cli
-    runtime that (transitively) spawned it — the runtime is started with
-    ``start_new_session=True`` and neither ``nohup`` nor reparenting to init
-    changes a process's SID. A live leader means the owning agent session may
-    still be driving or polling the work process, so the sweep must leave it
-    alone. PID-recycling is handled by requiring the leader candidate to
-    itself be a session leader (a leader's SID equals its own PID); a
-    recycled PID that is not a leader does not resurrect ownership.
-
-    FAIL-CLOSED for the sweep: any read failure returns True ("assume
-    alive"), so the work path never kills without positively verifying the
-    owning session ended.
-    """
-    sid = _linux_pid_sid(pid, proc_root)
-    if sid <= 0:
-        return True  # unreadable — assume the owner is alive, do not sweep
-    if sid == pid:
-        # The work process became its own session leader (setsid'd daemon):
-        # SID carries no ownership information. Assume alive — the shape gate
-        # already restricts this path to test runners, and a coordinator that
-        # setsid'd itself is not distinguishable from an owned one.
-        return True
-    return _linux_session_leader_alive(sid, proc_root)
-
-
 def _linux_session_leader_alive(sid: int, proc_root: Path | None = None) -> bool:
     """True unless *sid* has provably stopped leading session *sid*.
 
@@ -981,8 +929,8 @@ def _linux_session_leader_alive(sid: int, proc_root: Path | None = None) -> bool
     session (a recycled pid that is not a leader does not resurrect
     ownership; a kernel thread reads session 0, which is such a reading). A
     leader that is present but whose stat cannot be read is assumed alive:
-    only a pid whose entry is absent counts as gone. Shared by the orphan-work
-    sweep and ``runtime_reconcile._session_leader_alive``.
+    only a pid whose entry is absent counts as gone. Read by
+    ``runtime_reconcile._session_leader_alive``.
     """
     leader_sid = _linux_pid_sid(sid, proc_root)
     if leader_sid >= 0:
@@ -991,11 +939,15 @@ def _linux_session_leader_alive(sid: int, proc_root: Path | None = None) -> bool
     return (root / str(sid)).exists()
 
 
-def find_orphan_mcp_candidates(active_pids: set[int]) -> list[int]:
+def find_orphan_mcp_candidates(
+    active_pids: set[int], rows: dict[int, _PsRow] | None = None
+) -> list[int]:
     """Scan process table for orphaned MCP processes not in any active set.
 
     Returns candidate PIDs. Caller should re-verify against fresh active PIDs
-    before killing (two-phase pattern to eliminate races).
+    before killing (two-phase pattern to eliminate races). *rows* is a process
+    table the caller already read with ``ps``; without one, a host that has no
+    ``/proc`` reads it here, once for the whole scan.
 
     Also REPORTS — never returns as a candidate — any untracked managed-agent
     runtime orphan (:func:`_is_untracked_managed_agent_orphan`). That class is
@@ -1006,7 +958,9 @@ def find_orphan_mcp_candidates(active_pids: set[int]) -> list[int]:
     candidates: list[int] = []
     my_pid = os.getpid()
 
-    orphan_pids = _our_orphan_pids()
+    if rows is None and sys.platform != "linux":
+        rows = _own_ps_rows()
+    orphan_pids = _our_orphan_pids(rows)
     # Read once per scan, not per PID: the files are small but the scan is not.
     # Empty on Windows and on any run with no orphans, so the diagnostic read is
     # skipped entirely in the common case.
@@ -1023,20 +977,12 @@ def find_orphan_mcp_candidates(active_pids: set[int]) -> list[int]:
                 # canonical process age — immune to /proc mtime heuristic issues.
                 pid_age = _linux_pid_age(pid)
             else:
-                # Single ps call fetches both age and command (two -o flags
-                # avoid the BSD header-label comma ambiguity). etime is
-                # whitespace-free, so split(None, 1) cleanly separates the
-                # two fields.
-                ps_out = subprocess.check_output(
-                    [_trusted_ps(), "-o", "etime=", "-o", "command=", "-p", str(pid)],
-                    stderr=subprocess.DEVNULL,
-                    timeout=2,
-                )
-                fields = ps_out.split(None, 1)
-                pid_age = _parse_etime(fields[0].decode() if fields else "")
-                cmdline = fields[1] if len(fields) > 1 else b""
+                row = (rows or {}).get(pid)
+                if row is None:
+                    continue
+                pid_age, cmdline = row.age, row.cmdline
         except _PID_VANISHED_ERRORS:
-            # Expected TOCTOU race: the PID was in the /proc (or ps) snapshot
+            # Expected TOCTOU race: the PID was in the /proc snapshot
             # taken by _our_orphan_pids() and exited before this probe read it.
             # That is the outcome the sweep wants, so log one line — a stack
             # trace here would overstate a routine event.
@@ -1071,13 +1017,8 @@ def find_orphan_mcp_candidates(active_pids: set[int]) -> list[int]:
                     _work_orphan_basename(cmdline).decode("utf-8", "replace"),
                     pid_age,
                 )
-        if not (
-            _is_sweepable_orphan_mcp(pid, cmdline)
-            or _is_sweepable_orphan_gatewayd(cmdline)
-            or _is_sweepable_orphan_work(pid, cmdline, pid_age)
-        ):
-            continue
-        candidates.append(pid)
+        if _is_sweepable_orphan_mcp(pid, cmdline) or _is_sweepable_orphan_gatewayd(cmdline):
+            candidates.append(pid)
 
     # Keep only what is still detected, so a persisting orphan stays deduped
     # while a vanished PID re-arms the report for a future process.

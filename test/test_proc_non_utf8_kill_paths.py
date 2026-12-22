@@ -75,7 +75,7 @@ class TestALiveProcessUnderTheName:
         with renamed_child(with_grandchild=True) as (leader, work):
             assert sp._linux_pid_sid(leader) == leader
             assert sp._linux_pid_sid(work) == leader
-            assert sp._work_orphan_session_leader_alive(work) is True
+            assert sp._linux_session_leader_alive(leader) is True
             assert runtime_reconcile._session_leader_alive(work) is True
 
     def test_its_parent_start_and_identity_are_read(self) -> None:

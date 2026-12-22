@@ -5925,6 +5925,7 @@ generic set of environment variables. No app-specific variables are ever injecte
 | `KIROCREW_PROXY_SECRET` | only if a secret exists | The per-app secret used to verify the `X-KiroCrew-Proxy` header (see above). |
 | `KIROCREW_SPAWNED` | yes | `1`: a Kiro Crew gateway spawned this process. |
 | `KIROCREW_SPAWN_INSTANCE` | yes | An id unique to this spawn. |
+| `KIROCREW_SPAWN_OWNER` | yes | The gateway process that started this one, as `<pid>:<start identity>`. Empty when it could not be read. |
 | `KIROCREW_GATEWAY_ORIGIN_PROOF` | only if a secret exists and the origin is set | `HMAC-SHA256(app_secret, KIROCREW_GATEWAY_ORIGIN)`, hex. Recompute it with your secret to confirm the injected origin was minted by this gateway, rather than an inherited or spoofed env value. Omitted whenever the origin is omitted (nothing to prove) or no secret exists (nothing to key it with). |
 
 Security and lifecycle:

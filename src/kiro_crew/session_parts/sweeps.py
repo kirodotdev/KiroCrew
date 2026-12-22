@@ -96,7 +96,8 @@ from kiro_crew.session_pid import (
     _prune_stale_session_token_files,
     _rss_mb_from_tree,
     cleanup_orphaned_session_roots,
-    find_orphan_mcp_candidates,
+    find_leftover_test_runs,
+    find_orphan_candidates,
     get_session_rss_mb,
     kill_orphan_mcps,
 )
@@ -152,8 +153,12 @@ def _cleanup_deps(self: SessionManager) -> CleanupDeps:
         kill_confirmed_and_writeback=lambda gateway_pid, candidates, dead: (
             _kill_confirmed_and_writeback(gateway_pid, candidates, dead)
         ),
-        find_orphan_mcp_candidates=lambda active_pids: find_orphan_mcp_candidates(active_pids),
-        kill_orphan_mcps=lambda candidates: kill_orphan_mcps(candidates),
+        # Same resolved home again: only a test run stamped with it is ever a candidate.
+        find_orphan_mcp_candidates=lambda active_pids: find_orphan_candidates(
+            active_pids, data_home
+        ),
+        find_leftover_test_runs=lambda active_pids: find_leftover_test_runs(active_pids, data_home),
+        kill_orphan_mcps=lambda pids, active_pids: kill_orphan_mcps(pids, active_pids),
         reap_agent_scopes=lambda active_pids: reap_abandoned_agent_scopes(active_pids),
         # Session members too: a timed-out shell job reparented to init still
         # counts against its runtime's ceiling. Measurement only.

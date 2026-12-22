@@ -224,7 +224,7 @@ def _kill_orphan_mcp_descendants(
 ) -> int:
     """SIGKILL leftover subtree members of a reaped MCP-launcher orphan, leaf-first.
 
-    Mirrors :func:`_kill_orphan_work_tree`: descendants were enumerated once
+    Descendants were enumerated once
     (preorder) and are killed in reverse so every process dies before its
     parent. *budget* is the caller's remaining
     :data:`_ORPHAN_SWEEP_MAX_KILLS` allowance, so subtree members count

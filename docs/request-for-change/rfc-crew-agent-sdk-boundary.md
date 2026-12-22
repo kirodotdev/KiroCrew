@@ -765,7 +765,7 @@ supervisor owns process supervision**, and `session_pid.py`'s agent-process half
 moves in.
 
 What that has to accomplish is the cycle `session_pid → acp.client → session →
-session_pid`, whose two live sites are `_kill_pid_tree` and `_kill_orphan_work_tree` (both a
+session_pid`, whose live site is `_kill_pid_tree` (a
 lazy `from kiro_crew.acp.client import _get_child_pids`). Deleting the
 `acp/worker_pool.py` `register_protected_pid` import guard is a *consequence* of the move, not the proof it worked —
 that edge is one-way and the guard exists for standalone importability (§2.4). The

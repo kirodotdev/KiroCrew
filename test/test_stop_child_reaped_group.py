@@ -20,7 +20,7 @@ import pytest
 from spawn_lifeline import lifeline_fd_fixture  # noqa: F401
 from spawn_lifeline import sleeper
 
-from kiro_crew import platform_compat, session_pid_provider_kill
+from kiro_crew import platform_compat, session_pid, session_pid_provider_kill
 from kiro_crew.acp import launch
 from kiro_crew.constants import (
     KIROCREW_SPAWN_HOME_ENV,
@@ -57,7 +57,7 @@ def _spies(monkeypatch, members: dict[int, str | None]):
     monkeypatch.setattr(
         session_pid_provider_kill, "_marked_group_members", lambda *a, **k: dict(members)
     )
-    monkeypatch.setattr(session_pid_provider_kill, "_signal_pid_by_identity", by_identity)
+    monkeypatch.setattr(session_pid, "_signal_pid_by_identity", by_identity)
     return group, by_identity, killpg
 
 

@@ -221,7 +221,7 @@ def _cleanup(
         recorded["pid_kills"].extend(confirmed)
         return len(confirmed)
 
-    def kill_mcps(pids: list[int]) -> int:
+    def kill_mcps(pids: list[int], active_pids: set[int]) -> int:
         recorded["mcp_kills"].extend(pids)
         return len(pids)
 
@@ -250,6 +250,7 @@ def _cleanup(
         find_orphan_mcp_candidates=lambda pids: list(
             candidates if mcp_candidates is None else mcp_candidates
         ),
+        find_leftover_test_runs=lambda pids: [],
         kill_orphan_mcps=kill_mcps,
         reap_agent_scopes=lambda pids: None,
         build_child_map=dict,

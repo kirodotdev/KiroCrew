@@ -1287,8 +1287,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "service/linux_install.py::_write_unit_via_sudo",
         "service/macos.py::_launchctl",
         "session_pid.py::kill_orphan_mcps",
-        "session_pid_orphan_scan.py::_our_orphan_pids",
-        "session_pid_orphan_scan.py::find_orphan_mcp_candidates",
+        "session_pid_orphan_scan.py::_own_ps_rows",
         # The abandoned-agent-scope reaper's two systemctl calls are gateway
         # maintenance against this install's own units, not agent work. The binary
         # comes only from platform_compat.trusted_system_bin("systemctl")'s fixed

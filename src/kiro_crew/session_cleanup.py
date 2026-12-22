@@ -277,7 +277,8 @@ class CleanupDeps:
     periodic_pid_sweep: PeriodicPidSweep
     kill_confirmed_and_writeback: PidWriteback
     find_orphan_mcp_candidates: Callable[[set[int]], list[int]]
-    kill_orphan_mcps: Callable[[list[int]], int]
+    find_leftover_test_runs: Callable[[set[int]], list[int]]
+    kill_orphan_mcps: Callable[[list[int], set[int]], int]
     # Linux/systemd agent-scope reaper. Takes the live provider PID set and
     # returns a summary object exposing ``.reclaimed`` (int). Typed loosely so
     # this module need not import ``session_scope_reap`` at module load.
@@ -1198,23 +1199,19 @@ class SessionCleanup:
     async def _cleanup_loop(self) -> None:
         interval = self._adopt_idle_policy()
 
-        # One reclaim pass at START, and deliberately NOT awaited here. Every
-        # other sweep in this loop is housekeeping that can wait an interval, but
-        # this one reclaims the runtime-tmpfs entries whose exhaustion makes
-        # `systemd-run --scope` fail, and a host in that state cannot spawn an
-        # agent AT ALL -- so an update that installs the fix must apply it now,
-        # not in 5-10 minutes. Fire-and-forget for two reasons: the loop's other
-        # sweeps (idle sessions, PIDs, MCPs) must not queue behind it, and a pass
-        # slowed by a pathological pile or a stalled filesystem must not be able
-        # to keep this loop from ever starting. The work itself is bounded twice
-        # over: it runs in the maintenance executor (never on the event loop) and
-        # the sweep enforces its own wall-clock budget per pass, resuming on the
-        # next tick. Cancelled on shutdown with the loop.
-        boot_reclaim = asyncio.create_task(self._sweep_sandbox_artifacts())
+        # Two passes at START, NOT awaited, so a slow one never delays the ticks.
+        # The sandbox reclaim cannot wait an interval: with the runtime tmpfs full,
+        # `systemd-run --scope` fails and no agent spawns AT ALL. Nor can the test
+        # runs a dead gateway's agents left: they hold the CPU this start needs.
+        first_passes = (
+            asyncio.create_task(self._sweep_sandbox_artifacts()),
+            asyncio.create_task(self._sweep_orphans(self._deps.find_leftover_test_runs)),
+        )
         try:
             await self._run_cleanup_ticks(interval)
         finally:
-            boot_reclaim.cancel()
+            for task in first_passes:
+                task.cancel()
 
     async def _run_cleanup_ticks(self, interval: float) -> None:
         # The sleep is chopped into short waits so a config write that shortens
@@ -1582,12 +1579,15 @@ class SessionCleanup:
             self._deps.logger.debug("Orphan PID sweep failed", exc_info=True)
 
     async def _sweep_untracked_mcps(self) -> None:
+        await self._sweep_orphans(self._deps.find_orphan_mcp_candidates)
+
+    async def _sweep_orphans(self, find: Callable[[set[int]], list[int]]) -> None:
         try:
             sweep_pids, sweep_safe = self._active_pids()
             if sweep_safe:
                 candidates = await asyncio.get_running_loop().run_in_executor(
                     self._deps.get_maintenance_executor(),
-                    self._deps.find_orphan_mcp_candidates,
+                    find,
                     sweep_pids,
                 )
                 if candidates:
@@ -1608,12 +1608,12 @@ class SessionCleanup:
                                     self._deps.get_maintenance_executor(),
                                     self._deps.kill_orphan_mcps,
                                     barriered,
+                                    fresh_pids,
                                 )
                             confirmed = barriered
-                            # As above: this phase re-verifies each cmdline
-                            # immediately before the signal and skips any that
-                            # fails to match, so the permitted count is an upper
-                            # bound on the killed one.
+                            # As above: this phase re-verifies each cmdline right before
+                            # the signal and skips any that fails to match, so the
+                            # permitted count is an upper bound on the killed one.
                             audit_kill_phase(
                                 allowed=len(confirmed),
                                 killed=mcp_killed if isinstance(mcp_killed, int) else 0,

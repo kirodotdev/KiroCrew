@@ -27,9 +27,9 @@ logger = logging.getLogger("kiro_crew.session_pid")
 
 # Basenames of agent runtimes whose lifecycle Kiro Crew manages through PID-file
 # tracking (kiro_pids.txt / kiro_session_pids.txt). Consulted to re-validate tracked
-# PIDs before a kill, and as a NEGATIVE gate in the work-orphan sweep: these
+# PIDs before a kill: these
 # runtimes are reclaimed by their own tracked-PID sweep, never by the
-# marker-based work sweep (see _is_sweepable_orphan_work).
+# leftover-test-run sweep, which requires a test-runner argv.
 #
 # PROJECTED from the backend registry rather than spelled here. A hand-written
 # pair ("kiro-cli", "claude") answered for two of the eight harnesses Crew
@@ -72,9 +72,8 @@ _MANAGED_AGENT_MARKERS: tuple[str, ...] = tuple(
     sorted(set(agent_process_markers()) | set(_LEGACY_AGENT_MARKERS))
 )
 
-#: Matched as an EXACT argv0 basename, for the two consumers whose subject is a
-#: basename rather than a command line: the work sweep's negative gate
-#: (:func:`_is_sweepable_orphan_work`) and the untracked-runtime report
+#: Matched as an EXACT argv0 basename, for the consumer whose subject is a
+#: basename rather than a command line: the untracked-runtime report
 #: (:func:`_is_untracked_managed_agent_orphan`).
 #:
 #: Exact, because substring over a basename over-matches on the short generic names

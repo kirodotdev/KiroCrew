@@ -6907,7 +6907,7 @@ other. That covers the root's exit check (`_pid_exited_but_unreaped`: a zombie
 or a pid that is gone has exited, a present pid whose state cannot be read has
 not), both group scans (`_pgroup_has_member_besides`, `_marked_group_members`,
 which takes each member's start id from the same read that admitted it), the
-session-leader check the orphan-work sweep and the reconciler ask
+session-leader check the reconciler asks
 (`_linux_session_leader_alive`: only a leader that is gone or reads another
 session, a kernel thread's session 0 included, counts as ended), the parent edges (`get_ppid`, `_is_our_descendant`,
 `_pid_parent_and_token`, `_our_orphan_pids`), the child map, the reconciler's
@@ -7001,6 +7001,54 @@ parent PID explicitly avoids this.
   `MAX_TICK_INTERVAL_SECS` (300) when idle expiry is off
 - **At shutdown**: `cleanup_orphaned_sessions()` on signal/exit
 
+### Leftover test runs
+
+An agent that dies with its gateway leaves the commands it started running, and a
+pytest among them keeps its CPU and memory with nobody reading the result.
+`session_pid_test_runs.find_leftover_test_runs` finds those runs. Other test runners
+(jest, vitest) are never looked for. All of these must hold, and a read that fails
+leaves the process alone:
+
+1. The process is a plain pytest run (or its xdist worker) by its kernel argv: pytest is
+   argv0, or what the interpreter (or `coverage run`) runs right after its own options. A
+   word further on never counts (`screen -dmS t python -m pytest`, `coverage run
+   server.py -m pytest`). Every option, `PYTEST_ADDOPTS` included, must be on the lists
+   of known ones, so `-f`, `--pdb` or an option nobody listed leaves it alone. So does a
+   plugin named by `-p` or `PYTEST_PLUGINS`. Options in pytest's ini file are not read.
+   Its own environment carries `KIROCREW_SPAWNED`, this data home in
+   `KIROCREW_SPAWN_HOME`, and a `KIROCREW_SPAWN_INSTANCE`.
+2. Nothing alive may still want that instance's work: no agent runtime or gateway with
+   the stamp, nothing with the stamp below a gateway, no agent or gateway whose
+   environment cannot be read, and no live session leader outside the run. A run with a
+   session of its own (`setsid`, or a shell above it that leads one) was detached on
+   purpose and its chat may go on with a new runtime, so it also waits for the Kiro Crew
+   process that started its agent to be gone. `KIROCREW_SPAWN_OWNER`
+   (`<pid>:<start identity>`, `spawn_owner.py`) names that process. Every place that
+   mints an instance stamps its own process, never an inherited stamp, so a gateway and a
+   `kirocrew run` on one data home leave each other's runs alone. No stamp, or one that
+   cannot be checked, leaves the run alone.
+3. Every process above it, up to init or the systemd user manager, is a shell or a
+   command wrapper (`timeout`, `nice`, `uv`, ...). So `bash -c "cd x && pytest | tail"` is
+   found by its runner, and a run below a gateway, `make` or a server is not.
+4. No terminal on it or above it.
+5. It is older than `_ORPHAN_WORK_MIN_AGE_SECONDS` (600), or this gateway ended its
+   agent itself (`note_ended_spawn_instance`, called by the two tracked-root sweeps).
+6. At the signal, its start identity is the one read before all of the above.
+
+The kill phase (`end_leftover_test_runs`) asks 1 to 5 again on one fresh process
+table and with the active pids collected after the find phase, then ends the runner's
+children first and the runner last. A child is ended only while it has the runner's marks
+and session. Left alone, with everything below it: a child in a session of its own, an
+agent, a gateway, an active pid. A shell is never signalled, but it is looked through,
+also when macOS hides its environment; it ends once its command does, and one that loops
+can start its command again. The sweep's kill cap counts every process, and the runner
+stays until its children are done, so the next pass finds the rest.
+
+Linux reads `/proc`; macOS reads one `ps` for the whole find phase and the marks through
+`sysctl KERN_PROCARGS2`; Windows does nothing. The sweep runs on every cleanup tick, and
+its first pass, for test runs only, is a background task the cleanup loop starts with,
+never part of the boot path.
+
 ### Unreachable gatewayd reclamation
 
 `mcp_gateway.gatewayd` daemons are their own session/process-group leaders
@@ -7021,7 +7069,7 @@ provably unreachable regardless of who launched it.
   Any other stat failure (EACCES/EIO) is inconclusive and never counts.
   POSIX-only — a Windows named pipe has no directory entry to observe.
 - **Sweep-side reap (defense in depth)**: `_is_sweepable_orphan_gatewayd` is
-  a fourth positive-identity path in the untracked orphan sweep. It overrides
+  a positive-identity path of its own in the untracked orphan sweep. It overrides
   the `_GATEWAY_MARKERS` exclusion only for a structural
   `-m kiro_crew.mcp_gateway.gatewayd` argv whose `--socket` path is gone
   (NUL-separated argv only — the space-joined `ps` fallback cannot delimit

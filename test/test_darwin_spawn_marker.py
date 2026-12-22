@@ -256,11 +256,11 @@ class TestPlatformArms:
 
 
 class TestTheArmLicensesNothingElse:
-    """Seven predicates read this marker; exactly one gains a macOS verdict.
+    """On macOS this marker alone licenses one class, the MCP launcher.
 
     The oracle is shared, so making it answer on macOS could in principle hand
     kill authority to every other sweep class at once. It does not: each of the
-    others is blocked by a *different* Linux-only read it ALSO requires, and
+    others is blocked by a *different* read it ALSO requires, and
     these tests force the marker to its most permissive answer to prove the
     block is the other read rather than the marker.
     """
@@ -277,9 +277,13 @@ class TestTheArmLicensesNothingElse:
             assert sp._env_has_kirocrew_marker(4242) is True, "fixture must be permissive"
             yield
 
-    def test_the_work_class_still_declines(self, darwin_with_marker) -> None:
-        """Its session-leader test reads ``/proc`` and fails closed to "alive"."""
-        assert sp._is_sweepable_orphan_work(4242, self._PYTEST_PS, 86_400.0) is False
+    def test_the_marker_alone_does_not_make_a_leftover_test_run(
+        self, darwin_with_marker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A test run is also asked for its data home and its spawn instance."""
+        monkeypatch.setattr(pc, "darwin_process_argv", lambda _pid: ["pytest", "test"])
+        table = {4242: sp._PsRow(1, False, 86_400.0, self._PYTEST_PS)}
+        assert sp.find_leftover_test_runs(set(), None, table) == []
 
     @pytest.mark.skipif(
         sys.platform == "win32",

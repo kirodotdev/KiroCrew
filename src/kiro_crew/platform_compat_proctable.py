@@ -1471,6 +1471,8 @@ class ProcStat(NamedTuple):
     start_ticks: int | None = None
     rss_pages: int | None = None
     cpu_ticks: int | None = None
+    #: The controlling terminal's device number, 0 for none.
+    tty_nr: int | None = None
 
 
 def _linux_proc_root(proc_root: "Path | None") -> "Path | None":
@@ -1519,6 +1521,7 @@ def read_proc_stat(pid: int, *, proc_root: "Path | None" = None) -> "ProcStat | 
         start_ticks=_stat_token_int(tokens, 19),
         rss_pages=_stat_token_int(tokens, 21),
         cpu_ticks=None if utime is None or stime is None else utime + stime,
+        tty_nr=_stat_token_int(tokens, 4),
     )
 
 

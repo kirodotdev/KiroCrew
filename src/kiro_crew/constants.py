@@ -36,6 +36,10 @@ KIROCREW_SPAWN_INSTANCE_ENV = "KIROCREW_SPAWN_INSTANCE"
 # this is what tells this install's runtime from a sibling install's on the same
 # uid. Read only to WITHHOLD a kill: absent or different means not ours.
 KIROCREW_SPAWN_HOME_ENV = "KIROCREW_SPAWN_HOME"
+# The Kiro Crew process that minted the instance, ``<pid>:<start identity>``, set and
+# inherited the same way (``spawn_owner``). Read only to WITHHOLD a kill: while that
+# process is alive, or when it cannot be told, its detached test runs are left alone.
+KIROCREW_SPAWN_OWNER_ENV = "KIROCREW_SPAWN_OWNER"
 # The authored agent an ``AcpRuntime`` child is spawned for, set beside the
 # instance and inherited the same way. A host that takes its agent on the command
 # line shows it in argv; a host that binds the agent over the wire (the KAS relay)

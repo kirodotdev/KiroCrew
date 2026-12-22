@@ -31,9 +31,10 @@ from test_acp_scope_admission import _IN, _OUT, _REAL_WAIT, _sleeper
 from kiro_crew.acp import scope_admission
 from kiro_crew.acp.client import AcpClient, AcpError, AcpProcessDied
 from kiro_crew.acp.client_timeouts import _INIT_TIMEOUT
-from kiro_crew.constants import KIROCREW_SPAWN_INSTANCE_ENV
+from kiro_crew.constants import KIROCREW_SPAWN_INSTANCE_ENV, KIROCREW_SPAWN_OWNER_ENV
 from kiro_crew.sandbox_slice import _SCOPE_UNIT_PREFIX, name_scope_unit, scope_unit_name
 from kiro_crew.shared_crew.containment import RUNTIME_SCOPE_PREFIX
+from kiro_crew.spawn_owner import stamp_spawn_owner
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import finished
@@ -538,7 +539,11 @@ async def _spawned_args(client: AcpClient, wrap: Any) -> tuple[tuple[str, ...], 
 
 @_POSIX_LAUNCHER_ONLY
 @pytest.mark.asyncio
-async def test_the_spawn_names_its_scope_after_its_process_instance(tmp_path: Path) -> None:
+async def test_the_spawn_names_its_scope_after_its_process_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As in a Kiro Crew that an agent of another one started.
+    monkeypatch.setenv(KIROCREW_SPAWN_OWNER_ENV, "4242:1")
     client = AcpClient(work_dir=tmp_path)
 
     args, env = await _spawned_args(client, lambda argv: [*_STAND_IN_SCOPE, "--", *argv])
@@ -552,6 +557,9 @@ async def test_the_spawn_names_its_scope_after_its_process_instance(tmp_path: Pa
     # The child carries the same token, so the reconciler can anchor a harness the
     # session's shell tool starts to this recorded process.
     assert env.get(KIROCREW_SPAWN_INSTANCE_ENV) == instance
+    own: dict[str, str] = {}
+    stamp_spawn_owner(own)
+    assert env[KIROCREW_SPAWN_OWNER_ENV] == own[KIROCREW_SPAWN_OWNER_ENV], "not inherited"
 
 
 @_POSIX_LAUNCHER_ONLY

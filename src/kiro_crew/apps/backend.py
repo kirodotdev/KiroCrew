@@ -72,6 +72,7 @@ from kiro_crew.sandbox import (
     wrap_argv,
 )
 from kiro_crew.sel import sel
+from kiro_crew.spawn_owner import stamp_spawn_owner
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 # ``importlib.reload`` of this module re-executes it in its existing namespace, and the
@@ -876,6 +877,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     spawn_instance = uuid.uuid4().hex[:16]
     env[KIROCREW_SPAWNED_ENV] = KIROCREW_SPAWNED_VALUE
     env[KIROCREW_SPAWN_INSTANCE_ENV] = spawn_instance
+    stamp_spawn_owner(env)
     # Trusted gateway origin for the backend's own callbacks to this gateway
     # (e.g. POST /api/notifications/push on a declared channel). It is injected
     # ONLY from hard evidence of the port THIS gateway actually owns:

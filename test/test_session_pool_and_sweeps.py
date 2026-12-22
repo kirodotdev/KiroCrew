@@ -284,7 +284,7 @@ class TestCleanupLoop:
     Every sweep the loop dispatches is stubbed: these tests pin the LOOP's
     wiring (which sweeps run, with what args, and when), not sweep behavior —
     each sweep has its own tests in its own module. Leaving a sweep unstubbed
-    (notably ``find_orphan_mcp_candidates``, a full process-table scan, and
+    (notably ``find_orphan_candidates``, a full process-table scan, and
     ``cleanup_orphaned_session_roots``, which reads the operator's real
     ``~/.kirocrew`` PID file) made each test take ~10-20s of wall-clock and
     probe live system state — both banned by testing-conventions.md.
@@ -303,7 +303,8 @@ class TestCleanupLoop:
             patch("kiro_crew.session._periodic_pid_sweep", return_value=([], [])),
             patch("kiro_crew.session._kill_confirmed_and_writeback", return_value=0),
             patch("kiro_crew.session.cleanup_orphaned_session_roots", return_value=0),
-            patch("kiro_crew.session.find_orphan_mcp_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_orphan_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_leftover_test_runs", return_value=[]),
             patch("kiro_crew.session.shutdown_event") as mock_event,
         ):
             # First wait_for returns TimeoutError (normal wakeup), second signals shutdown
@@ -329,7 +330,8 @@ class TestCleanupLoop:
             patch("kiro_crew.session._periodic_pid_sweep", return_value=([], [])),
             patch("kiro_crew.session._kill_confirmed_and_writeback", return_value=0),
             patch("kiro_crew.session.cleanup_orphaned_session_roots", return_value=0),
-            patch("kiro_crew.session.find_orphan_mcp_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_orphan_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_leftover_test_runs", return_value=[]),
             patch("kiro_crew.session.shutdown_event") as mock_event,
         ):
             call_count = [0]
@@ -362,7 +364,8 @@ class TestCleanupLoop:
             patch("kiro_crew.session._periodic_pid_sweep", return_value=([], [])),
             patch("kiro_crew.session._kill_confirmed_and_writeback", return_value=0),
             patch("kiro_crew.session.cleanup_orphaned_session_roots", return_value=0),
-            patch("kiro_crew.session.find_orphan_mcp_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_orphan_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_leftover_test_runs", return_value=[]),
             patch("kiro_crew.session.shutdown_event") as mock_event,
         ):
             mock_event.is_set = lambda: mock_expire.await_count >= 1
@@ -420,7 +423,8 @@ class TestCleanupLoop:
             patch("kiro_crew.session._periodic_pid_sweep", return_value=([], [])),
             patch("kiro_crew.session._kill_confirmed_and_writeback", return_value=0),
             patch("kiro_crew.session.cleanup_orphaned_session_roots", return_value=0),
-            patch("kiro_crew.session.find_orphan_mcp_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_orphan_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_leftover_test_runs", return_value=[]),
             patch("kiro_crew.session.shutdown_event") as mock_event,
         ):
             mock_event.is_set = lambda: mock_sweep.call_count >= 1
@@ -646,7 +650,8 @@ class TestCleanupLoopResilience:
         with (
             patch.object(SessionCleanup, "MAX_TICK_INTERVAL_SECS", 0),
             patch.object(mgr, "_expire_idle", side_effect=_expire_then_stop),
-            patch("kiro_crew.session.find_orphan_mcp_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_orphan_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_leftover_test_runs", return_value=[]),
         ):
             await await_until(
                 asyncio.ensure_future(mgr._cleanup_loop()),
@@ -678,7 +683,8 @@ class TestCleanupLoopResilience:
         with (
             patch.object(SessionCleanup, "MAX_TICK_INTERVAL_SECS", 0),
             patch.object(mgr, "_expire_idle", side_effect=_crash_and_stop),
-            patch("kiro_crew.session.find_orphan_mcp_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_orphan_candidates", return_value=[]),
+            patch("kiro_crew.session_parts.sweeps.find_leftover_test_runs", return_value=[]),
         ):
             with caplog.at_level(logging.ERROR):
                 await await_until(

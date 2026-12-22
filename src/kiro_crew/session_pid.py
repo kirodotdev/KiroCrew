@@ -53,7 +53,6 @@ from kiro_crew.runtime_ownership import (  # noqa: F401
 from kiro_crew.session_pid_harness import (  # noqa: F401
     _is_managed_agent_process,
     _pid_cmdline,
-    _work_orphan_basename,
 )
 from kiro_crew.session_pid_mappings import (
     _prune_stale_session_pid_files,
@@ -65,16 +64,15 @@ from kiro_crew.session_pid_orphan_kill import (
     _kill_orphan_mcp_descendants,
     _orphan_descendants,
     _sel_orphan_kill,
-    _sel_orphan_work_kill,
 )
 from kiro_crew.session_pid_orphan_scan import (
     _ORPHAN_MIN_AGE_SECONDS,
     _ORPHAN_SWEEP_MAX_KILLS,
     _accepted_subreaper_pids,
     _env_has_kirocrew_marker,
+    _env_spawn_instance,
     _is_sweepable_orphan_gatewayd,
     _is_sweepable_orphan_mcp,
-    _is_sweepable_orphan_work,
     _linux_pid_age,
     _trusted_ps,
 )
@@ -83,6 +81,11 @@ from kiro_crew.session_pid_provider_kill import (
     _tracked_child_has_runtime_identity,
 )
 from kiro_crew.session_pid_rss import _build_child_map
+from kiro_crew.session_pid_test_runs import (
+    _names_a_test_run,
+    end_leftover_test_runs,
+    note_ended_spawn_instance,
+)
 from kiro_crew.session_pid_tracking import (
     _pid_file_lock,
     _pid_file_path,
@@ -97,6 +100,7 @@ from kiro_crew.session_pid_tracking import (
     _windows_pending_pid_entry,
     _write_back_pid_file,
 )
+from kiro_crew.spawn_owner import spawn_owner_is_gone  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -548,9 +552,11 @@ def _sweep_pid_entries(
             if dry_run:
                 candidates.append(pid)
                 continue
+            instance = _env_spawn_instance(pid)
             total_killed, root_killed = _kill_pid_tree(pid)
             killed += total_killed
             if root_killed:
+                note_ended_spawn_instance(instance)
                 killed_or_dead.add(stripped)
             else:
                 if not platform_compat.pid_exists(pid):
@@ -1110,9 +1116,11 @@ def cleanup_orphaned_session_roots() -> int:
                 continue
 
         # Confirmed orphan: kill the process tree
+        instance = _env_spawn_instance(child_pid)
         total_killed, root_killed = _kill_pid_tree(child_pid)
         killed += total_killed
         if root_killed:
+            note_ended_spawn_instance(instance)
             entries_to_remove.add(stripped)
         else:
             # Check if root died between our signal and now
@@ -1134,10 +1142,12 @@ def cleanup_orphaned_session_roots() -> int:
     return killed
 
 
-def kill_orphan_mcps(pids: list[int]) -> int:
+def kill_orphan_mcps(pids: list[int], active_pids: Iterable[int] = ()) -> int:
     """Kill confirmed orphan MCP processes. Uses killpg if isolated, else direct kill.
 
     Re-verifies cmdline immediately before kill to mitigate PID-reuse TOCTOU.
+    A leftover test run among *pids* is ended by :func:`end_leftover_test_runs`, which
+    leaves alone what *active_pids*, the processes this gateway uses, still own.
 
     POSIX-only: the whole flow depends on process groups (``os.getpgrp`` /
     ``os.killpg`` / ``os.getpgid``) and ``signal.SIGKILL``, none of which exist
@@ -1153,10 +1163,11 @@ def kill_orphan_mcps(pids: list[int]) -> int:
     # (one full /proc pass) and only when a marked MCP orphan is actually
     # confirmed -- the common sweep finds none and pays nothing.
     child_map: dict[int, list[int]] | None = None
+    test_runs = [pid for pid in pids if _names_a_test_run(pid)]
     for pid in pids:
         if killed >= _ORPHAN_SWEEP_MAX_KILLS:
             break
-        if pid == my_pid:
+        if pid == my_pid or pid in test_runs:
             continue
         try:
             # Start identity FIRST -- before any other read about this pid.
@@ -1297,16 +1308,6 @@ def kill_orphan_mcps(pids: list[int]) -> int:
             gw_age = _linux_pid_age(pid) if sys.platform == "linux" else 0.0
             if gw_age >= _ORPHAN_MIN_AGE_SECONDS and _is_sweepable_orphan_gatewayd(cmdline):
                 killed += _kill_orphan_gatewayd(pid, cmdline)
-                continue
-            # Work-class orphan (KIROCREW_SPAWNED marker, no launcher shape).
-            # Re-verify the full identity — including the age floor — right
-            # before the kill; _is_sweepable_orphan_work fails closed off Linux.
-            work_age = _linux_pid_age(pid) if sys.platform == "linux" else 0.0
-            if _is_sweepable_orphan_work(pid, cmdline, work_age):
-                killed += _kill_orphan_work_tree(
-                    pid, cmdline, work_age, budget=_ORPHAN_SWEEP_MAX_KILLS - killed
-                )
-                continue
         except (
             ProcessLookupError,
             PermissionError,
@@ -1330,79 +1331,23 @@ def kill_orphan_mcps(pids: list[int]) -> int:
                 )
             except Exception:
                 logger.debug("SEL orphan-kill audit failed", exc_info=True)
+    if test_runs and killed < _ORPHAN_SWEEP_MAX_KILLS:
+        # Re-verified there too, all of them against one fresh process table.
+        killed += end_leftover_test_runs(
+            test_runs, set(active_pids), _ORPHAN_SWEEP_MAX_KILLS - killed
+        )
     if killed:
         logger.warning("Orphan MCP sweep: killed %d untracked process(es)", killed)
-    return killed
-
-
-def _kill_orphan_work_tree(pid: int, cmdline: bytes, age_seconds: float, budget: int) -> int:
-    """SIGKILL a confirmed work-class orphan and its WHOLE subtree, leaf-first.
-
-    Deliberately NOT :func:`_kill_pid_tree`: that helper only reaps
-    descendants that are themselves managed agent runtimes (kiro-cli/claude),
-    which is correct for tracked agent PIDs but wrong here — every descendant
-    of a marked work orphan inherited the ``KIROCREW_SPAWNED`` environment
-    and is sweepable (an orphaned pytest's own python/shim children are
-    exactly the processes that pile up).
-
-    Descendants are enumerated once (preorder) and killed in reverse, so
-    every process dies before its parent — no child is re-parented away
-    mid-kill and the enumeration stays valid. The root goes last. *budget*
-    bounds the total SIGKILLs so the caller's global
-    :data:`_ORPHAN_SWEEP_MAX_KILLS` cap covers subtree members too; if the
-    budget runs out mid-subtree the survivors are re-reaped next sweep cycle.
-
-    Returns the number of processes killed.
-    """
-    if budget <= 0:
-        return 0
-    descendants: list[int] = []
-    try:
-        # circular import: session_pid → acp.client → session → session_pid
-        from kiro_crew.acp.client import _get_child_pids
-
-        descendants = _get_child_pids(pid)
-    except Exception:
-        logger.debug("Error enumerating descendants of work orphan %s", pid, exc_info=True)
-    my_pid = os.getpid()
-    basename = _work_orphan_basename(cmdline).decode("utf-8", errors="replace")
-    killed = 0
-    for target in [*reversed(descendants), pid]:
-        if killed >= budget:
-            break  # global kill cap exhausted; next sweep cycle finishes the job
-        if target <= 0 or target == my_pid:
-            continue
-        try:
-            platform_compat.kill_pid(target, platform_compat.SIGKILL)
-            killed += 1
-            if target == pid:
-                logger.info(
-                    "Orphan work sweep: SIGKILL pid=%d basename=%s age=%ds "
-                    "reason=KIROCREW_SPAWNED work orphan (reparented to init)",
-                    target,
-                    basename,
-                    int(age_seconds),
-                )
-            else:
-                logger.info(
-                    "Orphan work sweep: SIGKILL pid=%d reason=descendant of work orphan %d",
-                    target,
-                    pid,
-                )
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-    if killed:
-        _sel_orphan_work_kill(pid, basename, age_seconds, cmdline, killed)
     return killed
 
 
 # ── The split-out owners ──
 # This module keeps the reaper's kill passes: the startup and periodic sweeps of the tracked
 # pids, the pass over orphaned MCP children in ``kiro_pids.txt``, the session-root sweep, the
-# kill phase of the untracked-orphan sweep, and the two tree kills they end in, which walk
+# kill phase of the untracked-orphan sweep, and the tree kill of a tracked runtime, which walks
 # descendants through the ACP layer. The tracking files, the harness classification, the
-# session RSS, the mapping prune, the orphan classification, the provider teardown and the
-# orphan kills live in the owners below.
+# session RSS, the mapping prune, the orphan classification, the provider teardown, the
+# orphan kills and the leftover test runs live in the owners below.
 # Every name an owner defines still resolves as ``kiro_crew.session_pid.<name>``, and a write
 # through this module (``monkeypatch.setattr``, ``mock.patch``) reaches every owner holding the
 # name (``kiro_crew._facade_mirror``). No owner imports this module; a higher owner imports a
@@ -1418,6 +1363,7 @@ _OWNERS = (
     "kiro_crew.session_pid_orphan_scan",
     "kiro_crew.session_pid_provider_kill",
     "kiro_crew.session_pid_orphan_kill",
+    "kiro_crew.session_pid_test_runs",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
@@ -1450,6 +1396,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sandbox_launcher_wrapped_argv,
         _token_is_node_adapter_entry,
         _without_dynamic_loader,
+        _work_orphan_basename,
     )
     from kiro_crew.session_pid_mappings import (  # noqa: F401
         _LINK_NOFOLLOW,
@@ -1473,6 +1420,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _pid_parent_and_token,
         _prune_from_orphan_walk,
         _sel_orphan_mcp_subtree_kill,
+        _sel_orphan_work_kill,
     )
     from kiro_crew.session_pid_orphan_scan import (  # noqa: F401
         _CLAUDE_RUNTIME_FLAGS,
@@ -1488,9 +1436,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SANDBOX_LAUNCHER_MARKER,
         _XDIST_BOOTSTRAP,
         _claude_argv_is_a_runtime,
+        _env_entries,
         _env_is_sandbox_tool,
         _env_spawn_home,
-        _env_spawn_instance,
         _env_value,
         _gatewayd_socket_arg,
         _is_agent_runtime_anchor,
@@ -1502,12 +1450,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _linux_session_leader_alive,
         _orphan_scan_skip_logged,
         _our_orphan_pids,
+        _own_ps_rows,
         _parse_etime,
+        _PsRow,
         _read_env_has_kirocrew_marker,
         _read_tracked_agent_pids,
         _reported_untracked_agent_pids,
+        _spawn_marks,
+        _SpawnMarks,
         _tracked_agent_pids,
-        _work_orphan_session_leader_alive,
         _work_sweep_cmdline_is_test_runner,
         confirm_untracked_agent_runtimes,
         find_orphan_mcp_candidates,
@@ -1562,6 +1513,40 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         end_session_leftovers,
         find_session_leftovers,
         get_session_rss_mb,
+    )
+    from kiro_crew.session_pid_test_runs import (  # noqa: F401
+        _COVERAGE_FLAGS,
+        _COVERAGE_VALUED,
+        _GATEWAY_COMMANDS,
+        _PYTEST_FLAGS,
+        _PYTEST_LETTERS,
+        _PYTEST_VALUED,
+        _PYTEST_VALUED_LETTERS,
+        _PYTHON_FLAGS,
+        _PYTHON_NAME,
+        _PYTHON_VALUED,
+        _SHELL_NAMES,
+        _WRAPPER_NAMES,
+        _abandoned_instance,
+        _adds_no_other_option,
+        _after_options,
+        _argv_bytes,
+        _ended_spawn_instances,
+        _is_plain_run,
+        _leftover_test_runs,
+        _Lineage,
+        _lineage,
+        _members_to_end,
+        _names_a_gateway,
+        _only_starts_commands,
+        _own_processes,
+        _owned_instances,
+        _proc_row,
+        _pytest_args,
+        _runs_a_gateway,
+        _runs_a_test_runner,
+        find_leftover_test_runs,
+        find_orphan_candidates,
     )
     from kiro_crew.session_pid_tracking import (  # noqa: F401
         _FILETIME_TICKS_PER_SECOND,

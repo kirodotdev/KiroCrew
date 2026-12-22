@@ -118,7 +118,7 @@ BYPASS_SITES: dict[str, int] = {
     "pdf_extract.py": 1,
     "remote_session/workspace_tools.py": 1,
     "sandbox_probe.py": 1,
-    "session_pid.py": 7,
+    "session_pid.py": 6,
     "session_pid_orphan_kill.py": 4,
     "session_pid_provider_kill.py": 5,
     "testing/harness.py": 6,

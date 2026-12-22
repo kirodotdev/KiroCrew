@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -602,29 +603,27 @@ class TestFindOrphanMcpCandidates:
         assert records[0].exc_info is None
         assert "vanished before probe" in records[0].getMessage()
 
-    def test_vanished_pid_on_macos_ps_exit_logs_no_traceback(
+    @pytest.mark.skipif(sys.platform == "win32", reason="the orphan sweep is POSIX-only")
+    def test_a_failed_macos_ps_finds_nothing_and_says_so(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """`ps -p <dead-pid>` exits non-zero — same race, same quiet handling."""
+        """The scan has one ``ps``; without its table no process is a candidate."""
         from kiro_crew.session_pid import find_orphan_mcp_candidates
 
         with (
-            patch("kiro_crew.session_pid._our_orphan_pids", return_value=[9140]),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch(
                 "kiro_crew.session_pid.subprocess.check_output",
-                side_effect=subprocess.CalledProcessError(1, "ps"),
-            ),
-            patch("os.getpid", return_value=1),
-            caplog.at_level("DEBUG", logger="kiro_crew.session_pid"),
+                side_effect=subprocess.TimeoutExpired("ps", 5),
+            ) as ps,
+            caplog.at_level("WARNING", logger="kiro_crew.session_pid"),
         ):
             mock_sys.platform = "darwin"
             result = find_orphan_mcp_candidates(active_pids=set())
 
         assert result == []
-        records = [r for r in caplog.records if "9140" in r.getMessage()]
-        assert len(records) == 1
-        assert records[0].exc_info is None
+        assert ps.call_count == 1
+        assert "process table with ps failed" in caplog.text
 
     def test_unexpected_probe_error_keeps_traceback(self, caplog: pytest.LogCaptureFixture) -> None:
         """A genuinely unexpected probe failure still logs exc_info."""
@@ -768,9 +767,9 @@ class TestFindOrphanMcpCandidates:
         from kiro_crew.session_pid import find_orphan_mcp_candidates
 
         def mock_check_output(cmd, **kwargs):
-            # Single combined ps call returns "<etime> <command...>"
+            # The one ps of the scan: pid, ppid, tty, etime, command
             if "etime=" in cmd and "command=" in cmd:
-                return b"   05:00 python3 /tmp/kirocrew_sandbox_xyz.py"
+                return b"  420     1 ??  05:00 python3 /tmp/kirocrew_sandbox_xyz.py"
             return b""
 
         with (

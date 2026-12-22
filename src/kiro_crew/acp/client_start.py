@@ -149,6 +149,7 @@ from kiro_crew.sandbox import (
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.slack.team_ids import apply_slack_team_env
+from kiro_crew.spawn_owner import stamp_spawn_owner
 from kiro_crew.startup_deadline import cancel_outcome
 
 if TYPE_CHECKING:
@@ -532,6 +533,7 @@ async def _spawn(self: AcpClient) -> None:
         # shell tool on this path is reclaimed while the session is still serving.
         env[KIROCREW_SPAWN_INSTANCE_ENV] = instance
         env[KIROCREW_SPAWN_HOME_ENV] = str(data_home())
+        stamp_spawn_owner(env)
 
     def _name_scope(argv: list[str]) -> tuple[list[str], str]:
         # A no-op where the wrap did not happen, as on the runtime: the unit is
