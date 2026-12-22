@@ -395,6 +395,9 @@ def take_back(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) 
     owner_origin = record.directive_user_origin and bool(
         slot._steer_owner_origin.get(record.message, False)
     )
+    teammate_origin = record.directive_user_origin and bool(
+        slot._steer_teammate_origin.get(record.message, False)
+    )
     # Same read for the composer mark: a take-back to the queue is still the
     # session's own human's send, so it keeps passing the sub-agent hold.
     composer_send = record.message in slot._steer_act_now
@@ -412,6 +415,7 @@ def take_back(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) 
             record.message,
             directive_user_origin=record.directive_user_origin,
             directive_owner_origin=owner_origin,
+            directive_teammate_origin=teammate_origin,
             composer_send=composer_send,
             attachments=attachment_meta(held),
             quote=quote_meta(held).get("quote"),
@@ -442,6 +446,7 @@ def forget_pending_steer(slot: "_ChatSlot", message: str) -> None:
         slot._steer_user_origin,
         slot._steer_channel_origin,
         slot._steer_owner_origin,
+        slot._steer_teammate_origin,
         slot._steer_admissions,
         slot._steer_attachment_meta,
         slot._steer_decision_strips,

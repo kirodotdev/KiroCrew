@@ -148,6 +148,7 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
             status=409,
         )
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+    from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
 
     if not slot.queue_edit_by_id(
         queue_id,
@@ -155,6 +156,7 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
         directive_user_origin=not bool(request.get("app", "")),
         # The replacement words are the editor's: see ``api_chat``.
         directive_owner_origin=is_host_owner_dashboard_request(request),
+        directive_teammate_origin=teammate_passes_owner_gate(request),
     ):
         return web.json_response({"error": "queue item not found"}, status=404)
     # The stored text is what the edit normalized to (attachment markers are

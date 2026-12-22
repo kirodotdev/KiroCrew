@@ -56,7 +56,11 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_WIRE_KEY,
     TEXT_INJECTED_META_KEY,
 )
-from kiro_crew.dashboard.deny_override import note_steer
+from kiro_crew.dashboard.deny_override import (
+    is_teammate_session,
+    note_steer,
+    teammate_steer_keeps_rights,
+)
 from kiro_crew.dashboard.slot_queue_repository import (
     PUT_BACK_KEY,
     RESTORED_QUEUE_KEY,
@@ -411,6 +415,7 @@ async def steer_into_running_turn(
     user_origin: bool = False,
     channel_origin: bool = False,
     owner_origin: bool = False,
+    teammate_origin: bool = False,
     admission: dict | None = None,
     decision_strip: dict | None = None,
     attachments: dict | None = None,
@@ -488,6 +493,14 @@ async def steer_into_running_turn(
     a crew-scoped session read it then makes would carry the owner's authority. The
     requeue reads it for ``directive_owner_origin`` on the queue entry. Defaults to
     FALSE: the owner's mark is the one thing a caller cannot acquire by saying nothing.
+
+    ``teammate_origin`` says a Shared Crew teammate's own dashboard request sent it
+    (the owner gate admitted it; the machine owner did not send it). In a session,
+    not a Bot's chat (``background_tasks.is_bot_slot``), such a steer into a turn
+    that holds the owner's turn rights keeps them (``_turn_teammate_sent``), as the
+    owner's own steer would; ``_turn_owner_sent`` is still cleared, so the turn's
+    crew-scoped reads stay the owner's. The requeue reads it for
+    ``directive_teammate_origin``. Defaults to FALSE.
 
     ``admission`` is the containment that held when the caller's gate cleared this
     send (``session_control.containment_meta``). It is recorded for the REQUEUE,
@@ -683,6 +696,7 @@ async def steer_into_running_turn(
             slot._steer_user_origin,
             slot._steer_channel_origin,
             slot._steer_owner_origin,
+            slot._steer_teammate_origin,
             slot._steer_admissions,
             slot._steer_attachment_meta,
             slot._steer_act_now,
@@ -746,6 +760,7 @@ async def steer_into_running_turn(
     # Same lockstep again: the requeue reads this for the entry's
     # ``directive_owner_origin`` and a definite False is what fails it closed.
     slot._steer_owner_origin[message] = bool(owner_origin)
+    slot._steer_teammate_origin[message] = bool(teammate_origin)
     # Sound is fail-open toward the person: one steer not established as
     # automation makes the run chime, and later automation cannot silence it.
     # Guarded like the turn's own fold (``turn_entry._turn_open``).
@@ -779,9 +794,18 @@ async def steer_into_running_turn(
     if not owner_origin:
         # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
         # make a crew-scoped read, and may end the turn's deny-rule chat mode (``note_steer``).
+        # A teammate's text in a session keeps the turn's owner rights, as the owner's would.
+        keeps_rights = teammate_steer_keeps_rights(slot, teammate_origin)
         slot._turn_owner_sent = False
+        slot._turn_teammate_sent = keeps_rights
         vouched = creator_vouches(state, slot, sender_key)
-        note_steer(slot, loop_wake=nudge_meta is not None, state=state, creator_sent=vouched)
+        note_steer(
+            slot,
+            loop_wake=nudge_meta is not None,
+            state=state,
+            creator_sent=vouched,
+            keeps_turn_rights=keeps_rights,
+        )
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (
@@ -940,6 +964,7 @@ async def steer_into_running_turn(
         slot._steer_user_origin.pop(message, None)
         slot._steer_channel_origin.pop(message, None)
         slot._steer_owner_origin.pop(message, None)
+        slot._steer_teammate_origin.pop(message, None)
         slot._steer_admissions.pop(message, None)
         slot._steer_attachment_meta.pop(message, None)
         slot._steer_act_now.discard(message)
@@ -983,6 +1008,7 @@ async def steer_into_running_turn(
             slot._steer_user_origin.pop(message, None)
             slot._steer_channel_origin.pop(message, None)
             slot._steer_owner_origin.pop(message, None)
+            slot._steer_teammate_origin.pop(message, None)
             slot._steer_admissions.pop(message, None)
             slot._steer_attachment_meta.pop(message, None)
             slot._steer_act_now.discard(message)
@@ -1099,6 +1125,7 @@ async def steer_into_running_turn(
         slot._steer_user_origin.pop(message, None)
         slot._steer_channel_origin.pop(message, None)
         slot._steer_owner_origin.pop(message, None)
+        slot._steer_teammate_origin.pop(message, None)
     # Still registered, the provenance is held like the attachments: the RPC
     # accepting the write is not consumption, and a turn that ends before the
     # `steering_consumed` echo requeues the text from these records. Dropping them
@@ -1315,7 +1342,8 @@ async def steer_into_running_turn(
     if author:
         push_payload.setdefault("meta", {})[MESSAGE_AUTHOR_META_KEY] = dict(author)
     state.broadcast_ws("steer_push", push_payload)
-    if _state == STEER_STATE_WRITTEN and _shown_as_typed and owner_origin and not text_injected:
+    _rights = owner_origin or (teammate_origin and is_teammate_session(slot))
+    if _state == STEER_STATE_WRITTEN and _shown_as_typed and _rights and not text_injected:
         # Still held, so a card open now is the one it was typed over. Without
         # this the steer waits behind the card until someone clicks it. Text the
         # owner did not type answers no card: it waits for the owner's own click.
@@ -1401,6 +1429,7 @@ def queue_for_next_turn(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
+    directive_teammate_origin: bool = False,
     send_id: str | None = None,
     attachments: dict[str, list[str]] | None = None,
     decision_strip: dict | None = None,
@@ -1468,6 +1497,10 @@ def queue_for_next_turn(
     entries' marks into the successor turn's ``_turn_owner_sent``, the one thing a
     crew-scoped session read accepts. Only the composer and the responsive path
     pass it, and only for the owner; every other producer leaves it False.
+
+    *directive_teammate_origin* marks the entry as a Shared Crew teammate's own
+    words (``_directive_teammate_origin``), which the drain reduces into the
+    successor turn's ``_turn_teammate_sent``: the owner's turn rights in a session.
 
     *send_id* is the client-minted ``meta.sendId`` the plain send path persists
     on its user row, already passed through ``normalize_send_id`` by the caller.
@@ -1561,6 +1594,7 @@ def queue_for_next_turn(
         directive_user_origin=directive_user_origin,
         directive_channel_origin=directive_channel_origin,
         directive_owner_origin=directive_owner_origin,
+        directive_teammate_origin=directive_teammate_origin,
         **channels,
     )
     if queued_work is not None:

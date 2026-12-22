@@ -1106,6 +1106,11 @@ async def _run_chat(
     # starts takes it with it, and one that does not declare starts from False.
     # Adopted into `_turn_owner_sent` only for a turn the person sent.
     _directive_owner_origin: bool = False,
+    # Whether a Shared Crew teammate's own dashboard request dispatched it (the
+    # owner gate admitted it, the machine owner did not send it). Declared by the
+    # same handlers, carried the same way; adopted into `_turn_teammate_sent` only
+    # for a turn the person sent in a session, never in a Bot's chat.
+    _directive_teammate_origin: bool = False,
     # The message is turn CONTENT and its first word is never read as a dashboard
     # command: set by the drain for an entry the channel hand-off stamped
     # (``COMMANDS_OFF_META_KEY``). A channel's own queue already replays every
@@ -1208,6 +1213,7 @@ async def _run_chat(
         _directive_channel_origin=_directive_channel_origin and not _app_wrote,
         _directive_source_channels=_directive_source_channels,
         _directive_owner_origin=_directive_owner_origin and not _app_wrote,
+        _directive_teammate_origin=_directive_teammate_origin and not _app_wrote,
         # Nor is its first word a dashboard command, nor do its mentions name the
         # owner's prompts or skills.
         _commands_off=_commands_off or _app_wrote,

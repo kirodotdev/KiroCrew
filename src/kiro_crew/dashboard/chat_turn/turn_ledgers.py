@@ -196,6 +196,11 @@ def _queue_recovery(
     _recovery_owner_origin = getattr(turn.slot, "_turn_owner_sent", False) is True and bool(
         _directive_user_origin
     )
+    # The teammate mark the same way: the retry of a teammate's turn in a session
+    # keeps the owner's turn rights it held.
+    _recovery_teammate_origin = getattr(turn.slot, "_turn_teammate_sent", False) is True and bool(
+        _directive_user_origin
+    )
     _on_consumed = turn._on_consumed
     _on_irreversibly_consumed = turn._on_irreversibly_consumed
     _recovery_turn_id = turn._recovery_turn_id
@@ -342,6 +347,7 @@ def _queue_recovery(
         directive_user_origin=_directive_user_origin,
         directive_channel_origin=_directive_channel_origin,
         directive_owner_origin=_recovery_owner_origin,
+        directive_teammate_origin=_recovery_teammate_origin,
     )
     # A recovery a Regenerate turn queues before it has any reply (a replay of
     # its message or a continuation) is the same Regenerate's next attempt: it

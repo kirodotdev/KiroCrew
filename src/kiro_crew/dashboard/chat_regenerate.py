@@ -62,6 +62,7 @@ from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
 
 logger = logging.getLogger(__name__)
 
@@ -482,6 +483,7 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 # request's flattened prompt), so it never starts an MCP sign-in.
                 _message_is_typed=False,
                 _directive_owner_origin=source_providers.is_host_owner_dashboard_request(request),
+                _directive_teammate_origin=teammate_passes_owner_gate(request),
                 # See ``api_chat``: an observed app must be NAMED, because the
                 # actor resolver's fallback is ``user``. ``""`` is the parameter's
                 # own default and reads as "not named".
@@ -1026,6 +1028,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         # The edited words are whoever sent THIS request's, so the turn's owner
         # mark is this request's, not the original row's.
         _owner_sent = source_providers.is_host_owner_dashboard_request(request)
+        _teammate_sent = teammate_passes_owner_gate(request)
 
         async def _edit_resend_dispatch() -> None:
             await dispatch_ready.wait()
@@ -1036,6 +1039,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     _bc,
                     _directive_user_origin=not bool(request_app),
                     _directive_owner_origin=_owner_sent,
+                    _directive_teammate_origin=_teammate_sent,
                     # See ``api_chat``: an observed app must be NAMED, because the
                     # actor resolver's fallback is ``user``. ``""`` is the
                     # parameter's own default and reads as "not named".

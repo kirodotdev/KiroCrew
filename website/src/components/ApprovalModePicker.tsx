@@ -10,7 +10,8 @@ import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
 import { queryClient as dashboardQueryClient } from '../api/queryClient'
-import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+import { useViewerClearsOwnerGate, useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+import { isMemberThreadSlot } from '../hooks/unreadOnAttention'
 import { safeSetItem } from '../utils/safeStorage'
 import { settingsPath } from './settingsPath'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
@@ -311,9 +312,12 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   const isModeVisible = (k: string) => k !== 'yolo' && (k !== 'approve_for_me' || (!remote && (approveForMe !== undefined || mode === k)))
     && (!remote || mode !== 'yolo') && (!isModeBlocked(k) || k === mode)
   // The owner's controls: the All chats pills and the per-chat YOLO row, shown
-  // once the gateway confirms the owner. Anyone else's press would be refused.
+  // once the gateway confirms the owner, or a teammate outside a Bot's chat.
+  // Anyone else's press would be refused.
   const { owner } = useViewerIsNotOwner(dashboardQueryClient)
-  const ownerControls = !remote && owner
+  const clearsOwnerGate = useViewerClearsOwnerGate(dashboardQueryClient)
+  const botChat = useAppSelector(s => isMemberThreadSlot(slotKey, s.dashboard.slots))
+  const ownerControls = !remote && (owner || (clearsOwnerGate && !botChat))
   // The All chats mode: the new-chat default, the one store the pill writes.
   const allChatsQuery = useQuery<{ default_approval_mode?: string }>({
     queryKey: ALL_CHATS_READ_KEY, queryFn: fetchDashboardConfig, staleTime: 30_000, enabled: ownerControls,

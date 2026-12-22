@@ -37,7 +37,10 @@ class TestDequeueNextSystemMessage:
     def test_only_user_messages_holds_all(self):
         """With only user messages queued, nothing drains and the queue is intact."""
         slot = _ChatSlot("s1")
-        slot._queue = [{"id": "a", "content": "keep working"}, {"id": "b", "content": "and this too"}]
+        slot._queue = [
+            {"id": "a", "content": "keep working"},
+            {"id": "b", "content": "and this too"},
+        ]
 
         next_msg, consumed = _dequeue_next_system_message(slot)
 
@@ -59,7 +62,10 @@ class TestDequeueNextSystemMessage:
         """A queued sub-agent completion drains; a leading user message stays queued."""
         sa = f"{SUBAGENT_COMPLETION_PREFIX}\nAgent `a1` completed \u2705\nResult"
         slot = _ChatSlot("s1")
-        slot._queue = [{"id": "a", "content": "tangential question"}, {"id": "b", "content": sa, "kind": SUBAGENT_COMPLETION_KIND}]
+        slot._queue = [
+            {"id": "a", "content": "tangential question"},
+            {"id": "b", "content": sa, "kind": SUBAGENT_COMPLETION_KIND},
+        ]
 
         next_msg, consumed = _dequeue_next_system_message(slot)
 
@@ -72,7 +78,10 @@ class TestDequeueNextSystemMessage:
         """A queued cron notification drains; user messages stay queued."""
         cron = f"{CRON_NOTIFY_PREFIX}daily]: run report"
         slot = _ChatSlot("s1")
-        slot._queue = [{"id": "a", "content": "hi there"}, {"id": "b", "content": cron, "kind": CRON_NOTIFICATION_KIND}]
+        slot._queue = [
+            {"id": "a", "content": "hi there"},
+            {"id": "b", "content": cron, "kind": CRON_NOTIFICATION_KIND},
+        ]
 
         next_msg, consumed = _dequeue_next_system_message(slot)
 
@@ -84,7 +93,10 @@ class TestDequeueNextSystemMessage:
         """A leading sub-agent completion drains directly."""
         sa = f"{SUBAGENT_COMPLETION_PREFIX}\nAgent `x` completed \u2705\nDone"
         slot = _ChatSlot("s1")
-        slot._queue = [{"id": "a", "content": sa, "kind": SUBAGENT_COMPLETION_KIND}, {"id": "b", "content": "user follow-up"}]
+        slot._queue = [
+            {"id": "a", "content": sa, "kind": SUBAGENT_COMPLETION_KIND},
+            {"id": "b", "content": "user follow-up"},
+        ]
 
         next_msg, consumed = _dequeue_next_system_message(slot)
 
@@ -123,7 +135,9 @@ class TestDequeueSteerIntent:
         assert [c["id"] for c in consumed] == ["b"]
         assert [q["content"] for q in slot._queue] == ["after the wave"]
 
-    @pytest.mark.parametrize("meta", [None, {}, {COMPOSER_SEND_META: "true"}, {COMPOSER_SEND_META: 1}])
+    @pytest.mark.parametrize(
+        "meta", [None, {}, {COMPOSER_SEND_META: "true"}, {COMPOSER_SEND_META: 1}]
+    )
     def test_only_a_literal_true_releases(self, meta):
         slot = _ChatSlot("s1")
         slot._queue = [{"id": "a", "content": "wait", "meta": meta}]
@@ -188,7 +202,9 @@ class TestSteerFallbackSurvivesTheHold:
         slot.queue_append("queued before, waits for the wave")
 
         async with TestClient(TestServer(_make_app(state))) as client:
-            resp = await client.post("/api/chat", json={"slot": "s1", "message": "act now", "steer": True})
+            resp = await client.post(
+                "/api/chat", json={"slot": "s1", "message": "act now", "steer": True}
+            )
             assert (await resp.json()).get("steered") is True
 
         # The turn ends without kiro-cli consuming the steer.
@@ -210,7 +226,9 @@ class TestSteerFallbackSurvivesTheHold:
         slot._acp_client = None  # no steer-capable client: the steer falls to the queue
 
         async with TestClient(TestServer(_make_app(state))) as client:
-            resp = await client.post("/api/chat", json={"slot": "s1", "message": "act now", "steer": True})
+            resp = await client.post(
+                "/api/chat", json={"slot": "s1", "message": "act now", "steer": True}
+            )
             assert (await resp.json()).get("queued") is True
 
         assert slot._queue[-1]["meta"][COMPOSER_SEND_META] is True
@@ -252,8 +270,14 @@ class TestSteerFallbackSurvivesTheHold:
             patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
             patch.object(chat_runner, "_run_chat", return_value=MagicMock()) as run_chat,
         ):
-            assert await chat_runner._start_next_queued_turn(state, slot, required_queue_id=held) is False
-            assert await chat_runner._start_next_queued_turn(state, slot, required_queue_id=mine) is True
+            assert (
+                await chat_runner._start_next_queued_turn(state, slot, required_queue_id=held)
+                is False
+            )
+            assert (
+                await chat_runner._start_next_queued_turn(state, slot, required_queue_id=mine)
+                is True
+            )
         assert run_chat.call_args.args[2] == "mine"
         assert [q["id"] for q in slot._queue] == [held]
 
@@ -361,6 +385,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -373,7 +398,9 @@ class TestApiChatSubagentQueueGate:
         slot = state.get_or_create_slot("s1")
 
         async with TestClient(TestServer(_make_app(state))) as client:
-            resp = await client.post("/api/chat?ws=1", json={"message": "tangential q", "slot": "s1"})
+            resp = await client.post(
+                "/api/chat?ws=1", json={"message": "tangential q", "slot": "s1"}
+            )
             assert resp.status == 200
             data = await resp.json()
 
@@ -413,7 +440,9 @@ class TestApiChatSubagentQueueGate:
         app = _make_app(state)
         app.middlewares.insert(0, _internal)
         async with TestClient(TestServer(app)) as client:
-            resp = await client.post("/api/chat?ws=1", json={"message": "from a cron", "slot": "s1"})
+            resp = await client.post(
+                "/api/chat?ws=1", json={"message": "from a cron", "slot": "s1"}
+            )
             assert (await resp.json()).get("queued") is True
             assert ran["called"] is False
             _busy(slot)
@@ -444,13 +473,16 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             return None
 
         monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._run_chat", fake_run_chat)
         ann = identity.tailnet_principal("ann@example.com", "phone", Provenance.TAILSCALE_SERVE)
-        actor = ActorContext(principal=ann, request_id="r", transport=Transport.HTTP, correlation_id="r")
+        actor = ActorContext(
+            principal=ann, request_id="r", transport=Transport.HTTP, correlation_id="r"
+        )
         monkeypatch.setattr(identity, "actor_of", lambda _request: actor)
         subs = MagicMock()
         subs.running_agents_for = MagicMock(return_value=[{"id": "a1"}])
@@ -465,7 +497,9 @@ class TestApiChatSubagentQueueGate:
         app = _make_app(state)
         app.middlewares.insert(0, _unmarked)
         async with TestClient(TestServer(app)) as client:
-            resp = await client.post("/api/chat?ws=1", json={"message": "after the wave", "slot": "s1"})
+            resp = await client.post(
+                "/api/chat?ws=1", json={"message": "after the wave", "slot": "s1"}
+            )
             assert (await resp.json()).get("queued") is True
 
         assert slot._queue[0]["meta"]["author"]["id"] == ann.id
@@ -515,6 +549,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -546,6 +581,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             ran["called"] = True
@@ -578,6 +614,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             direct.append(msg)

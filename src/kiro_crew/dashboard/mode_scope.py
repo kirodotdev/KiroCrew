@@ -22,8 +22,11 @@
 * :func:`chat_yolo_pick`: ``POST /api/chat/mode`` with ``yolo`` on a named chat
   while the scope is per chat arms that chat's own YOLO (``chat_yolo``).
 
-All three are the machine owner's own: an app token, an internal caller, a
-Shared Crew teammate and a relayed pane are refused.
+The YOLO scope is the machine owner's own. All chats and a chat's own YOLO are the
+owner's and, in a session, a Shared Crew teammate's too
+(the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session");
+a Bot's chat keeps a teammate's pick a teammate's. An app token, an internal caller
+and a relayed pane are refused.
 """
 
 from __future__ import annotations
@@ -48,17 +51,47 @@ ALL_CHATS_MODES = ("normal", "trust_reads", "approve_for_me", "trust")
 _SEL_CALLER = "dashboard:all_chats"
 
 
-def _owner_only(request: web.Request, code: str) -> web.Response | None:
-    """403 unless the machine owner's own dashboard sent *request*."""
-    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+def _teammate_outside_session(request: web.Request, slot: Any) -> bool:
+    """Whether *request* is a teammate's pressing from a slot that is not a session."""
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+    from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+
+    return is_shared_crew_teammate(request) and not is_teammate_session(slot)
+
+
+def _press_caller(request: web.Request) -> str:
+    """The audit caller of an All chats press: the pill, and a teammate's own subject.
+
+    The owner's press keeps :data:`_SEL_CALLER`; a Shared Crew teammate's names them,
+    so the record says who changed a setting every chat shares.
+    """
+    from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+
+    if is_shared_crew_teammate(request):
+        return ":".join((_SEL_CALLER, str(request.get("user") or "teammate")))
+    return _SEL_CALLER
+
+
+def _owner_only(request: web.Request, code: str, *, teammate: bool = False) -> web.Response | None:
+    """403 unless the machine owner's own dashboard sent *request*.
+
+    *teammate* also admits a Shared Crew teammate's own dashboard (the All chats
+    pill: the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session").
+    An app, an internal caller and a relayed pane are refused either way.
+    """
+    from kiro_crew.dashboard.handlers.source_providers import (
+        is_host_owner_dashboard_request,
+        is_owner_dashboard_request,
+    )
     from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
 
+    admits = is_owner_dashboard_request if teammate else is_host_owner_dashboard_request
     if (
         request.get("app")
         or request.get("internal_auth") is True
         or request.headers.get("X-Internal-Secret") is not None
         or relayed_by_pane(request)
-        or not is_host_owner_dashboard_request(request)
+        or not admits(request)
     ):
         return web.json_response(
             {"ok": False, "error": "only the machine owner can change this", "code": code},
@@ -578,6 +611,7 @@ async def apply_all_chats(
     plan: list[tuple[Any, int]] | None = None,
     saved_keys: set[str] | None = None,
     still: Callable[[], bool] | None = None,
+    caller: str = _SEL_CALLER,
 ) -> int:
     """Put every chat All chats reaches on *mode*. Returns how many changed.
 
@@ -651,7 +685,7 @@ async def apply_all_chats(
                 slot_key=slot.key,
                 request_app="",
                 cron_creator="",
-                audit_caller=lambda _label: _SEL_CALLER,
+                audit_caller=lambda _label: caller,
                 still_live=_still_follows,
                 owner_set=True,
             )
@@ -711,7 +745,7 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
     from kiro_crew.approval_mode_policy import session_mode_permitted
     from kiro_crew.dashboard.chat_handlers import read_bounded_json
 
-    denied = _owner_only(request, "all_chats_owner_only")
+    denied = _owner_only(request, "all_chats_owner_only", teammate=True)
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
@@ -737,6 +771,17 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
         )
     raw_slot = body.get("slot")
     pressed = state._slots.get(raw_slot) if isinstance(raw_slot, str) and raw_slot else None
+    if _teammate_outside_session(request, pressed):
+        # A teammate holds the pill only from a session they are in: not a Bot's
+        # chat, nor a channel-, Slack-, cron- or app-bound one.
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "only the machine owner can change this",
+                "code": "all_chats_owner_only",
+            },
+            status=403,
+        )
     # The pressed chat's pick count now, before the press awaits anything.
     seen = _pick_gens(state).get(_session_of(pressed), 0) if pressed is not None else None
     from kiro_crew.config.loader import overlay_pins
@@ -766,8 +811,10 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
                 return await _changed_response(current)
         expected = shown if isinstance(shown, str) else None
         if mode == ALL_CHATS_OFF:
-            return await _press_off(state, pressed, expected)
-        return await _press_all_chats(state, mode, pressed, seen, expected)
+            return await _press_off(state, pressed, expected, caller=_press_caller(request))
+        return await _press_all_chats(
+            state, mode, pressed, seen, expected, caller=_press_caller(request)
+        )
 
 
 def _all_chats_in(data: dict) -> str:
@@ -810,7 +857,11 @@ async def _changed_response(current: str | None = None) -> web.Response:
 
 
 async def _press_off(
-    state: DashboardState, pressed: Any, expected: str | None = None
+    state: DashboardState,
+    pressed: Any,
+    expected: str | None = None,
+    *,
+    caller: str = _SEL_CALLER,
 ) -> web.Response:
     """The lit pill pressed again: All chats off; new chats open on Normal, no chat changes."""
     from kiro_crew import kept_grants
@@ -845,7 +896,7 @@ async def _press_off(
         )
     try:
         sel().log_api_access(
-            caller=_SEL_CALLER,
+            caller=caller,
             operation=f"all_chats_mode:{ALL_CHATS_OFF}",
             outcome="disabled",
             resources=getattr(pressed, "key", ""),
@@ -861,6 +912,8 @@ async def _press_all_chats(
     pressed: Any,
     pressed_seen: int | None,
     expected: str | None = None,
+    *,
+    caller: str = _SEL_CALLER,
 ) -> web.Response:
     from kiro_crew.dashboard import yolo_migration
 
@@ -880,7 +933,14 @@ async def _press_all_chats(
         return not_saved_response()
     try:
         return await _press_saved(
-            state, mode, pressed, plan, saved, {slot.key for slot in keeps}, expected
+            state,
+            mode,
+            pressed,
+            plan,
+            saved,
+            {slot.key for slot in keeps},
+            expected,
+            caller=caller,
         )
     finally:
         saved.release()
@@ -894,6 +954,8 @@ async def _press_saved(
     saved: Pick,
     saved_keys: set[str],
     expected: str | None = None,
+    *,
+    caller: str = _SEL_CALLER,
 ) -> web.Response:
     from kiro_crew.sel import sel
 
@@ -925,7 +987,7 @@ async def _press_saved(
         )
     try:
         sel().log_api_access(
-            caller=_SEL_CALLER,
+            caller=caller,
             operation=f"all_chats_mode:{mode}",
             outcome="enabled",
             resources=getattr(pressed, "key", ""),
@@ -933,7 +995,7 @@ async def _press_saved(
     except Exception:
         logger.warning("SEL audit failed for the All chats mode", exc_info=True)
     applied = await apply_all_chats(
-        state, mode, pressed, saved=saved, plan=plan, saved_keys=saved_keys
+        state, mode, pressed, saved=saved, plan=plan, saved_keys=saved_keys, caller=caller
     )
     return web.json_response({"ok": True, "mode": mode, "applied": applied, "saved": written})
 
@@ -1097,6 +1159,7 @@ async def chat_yolo_pick(
         pick=pick.gen or 0,
         current=pick.is_newest,
         saved=yolo_saved,
+        caller=audit_caller("dashboard:chat_yolo"),
     ):
         if not yolo_policy_permits():
             return web.json_response(

@@ -16,7 +16,7 @@ rule id or custom rule id. A rule on with no entry has its class's default stop
 self-guard key, a governance pin, an overlay pattern) has no stop: it refuses
 flatly in every mode, and the scope is never read for it. Nor is it read for a
 turn that is not the owner's own dashboard work (a cron, an app, a channel, a
-Slack-linked chat, a teammate): those turns get no card and keep refusing.
+Slack-linked chat, a teammate's in a Bot's chat): those get no card and keep refusing.
 
 An organisation's policy can raise a rule's stop (``deny_rule_min_stop``,
 :func:`policy_min_stop`): a rule that is on reaches at least that stop, whatever

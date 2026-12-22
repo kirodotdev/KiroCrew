@@ -6,7 +6,8 @@ import ErrorNotice from './ErrorNotice'
 import { useAppSelector } from '../store'
 import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
 import { queryClient as dashboardQueryClient } from '../api/queryClient'
-import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+import { useViewerClearsOwnerGate, useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+import { isMemberThreadSlot } from '../hooks/unreadOnAttention'
 import { guideTrustRoot } from '../guide/trustRoot'
 import { i18nT } from '../i18n/t'
 import { activeElementIsEditable } from '../utils/editableTarget'
@@ -32,13 +33,16 @@ interface TrustDefaultTipProps {
  * keeps switching chats to Trust by hand: Trust can be the new-chat default.
  * It only opens the mode menu, whose Trust row's All chats pill sets it; it
  * changes no setting. Shown only to a
- * viewer the gateway confirms is the owner (a teammate cannot change the row),
+ * viewer the gateway confirms is the owner, or a teammate outside a Bot's chat,
  * and only while the default is not Trust and the policy offers Trust.
  */
 export default function TrustDefaultTip({ anchorRef, slotKey, remote, busy, onOpen }: TrustDefaultTipProps) {
   const due = useSyncExternalStore(subscribeTrustDefaultTip, trustDefaultTipDue, () => false)
   const ownerCheck = useViewerIsNotOwner(dashboardQueryClient)
-  const { owner } = ownerCheck
+  // The owner, or a teammate outside a Bot's chat: they hold the All chats pill too.
+  const clearsOwnerGate = useViewerClearsOwnerGate(dashboardQueryClient)
+  const botChat = useAppSelector(s => isMemberThreadSlot(slotKey, s.dashboard.slots))
+  const owner = ownerCheck.owner || (clearsOwnerGate && !botChat)
   const focused = useAppSelector(s => s.chat.activeSlot) === slotKey
   const disabledModes = useAppSelector(s => s.dashboard.status?.disabled_approval_modes)
   const cfgQuery = useQuery<{ default_approval_mode?: string }>({
