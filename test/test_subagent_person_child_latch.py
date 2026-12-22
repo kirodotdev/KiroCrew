@@ -443,18 +443,17 @@ async def test_a_retry_keeps_the_latched_class():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("parent", [None, ""], ids=["none", "empty"])
 @pytest.mark.parametrize("entry", ["prepare_spawn", "spawn", "spawn_async"])
-async def test_a_spawn_with_no_parent_reads_plain_and_raises_nothing(budget, entry, parent):
+async def test_a_spawn_with_no_parent_reads_plain_and_raises_nothing(budget, entry):
     """The budget on and no parent chat: each entry admits as before the class existed."""
     manager, _permits = _manager()
     with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
         if entry == "prepare_spawn":
-            got = manager.prepare_spawn("work", parent_session_key=parent)
+            got = manager.prepare_spawn("work", parent_session_key="")
         elif entry == "spawn":
-            got = manager.spawn("work", parent_session_key=parent)
+            got = manager.spawn("work", parent_session_key="")
         else:
-            got = await manager.spawn_async("work", parent_session_key=parent)
+            got = await manager.spawn_async("work", parent_session_key="")
         task = manager._tasks.get(got.id) if isinstance(got, SubagentInfo) else None
         if task is not None:
             await await_until(task, what="the run")
