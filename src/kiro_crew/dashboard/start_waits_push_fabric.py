@@ -20,7 +20,7 @@ def bind(state: DashboardState) -> None:
     """Push *state*'s slot list (coalesced there) whenever a start begins or ends a wait."""
     from kiro_crew.agent_budget import AGENT_BUDGET
 
-    AGENT_BUDGET.waits.changed = state.push_slots_update
+    AGENT_BUDGET.waits.changed = lambda: state.push_slots_update()
 
 
 def slot_closing() -> None:

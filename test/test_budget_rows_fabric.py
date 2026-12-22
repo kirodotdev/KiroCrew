@@ -158,7 +158,7 @@ class _Waits(waits_fabric.StartWaits):
 
 @pytest.mark.asyncio
 async def test_rf_row_17_waiting_for_a_slot_never_expires(monkeypatch):
-    monkeypatch.setattr(waits_fabric, "LIMIT_TTL_SECS", TICK)
+    monkeypatch.setattr(waits_fabric, "LIMIT_TTL_SECS", TICK)  # flake-ok: a pace, waits on looks
     waits = _Waits(waits_fabric.SLOT)
 
     async def wait() -> None:
@@ -179,7 +179,7 @@ async def test_rf_row_17_waiting_for_a_slot_never_expires(monkeypatch):
 )
 @pytest.mark.asyncio
 async def test_rf_row_17_an_expired_wait_names_its_own_cause(monkeypatch, kind, text):
-    monkeypatch.setattr(waits_fabric, "LIMIT_TTL_SECS", TICK)
+    monkeypatch.setattr(waits_fabric, "LIMIT_TTL_SECS", TICK)  # flake-ok: a pace, waits on looks
 
     async def wait() -> None:
         async with waits_fabric.bounded(_Waits(kind), "subagent:a", 2 * TICK):

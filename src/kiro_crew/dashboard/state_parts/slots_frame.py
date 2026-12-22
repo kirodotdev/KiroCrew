@@ -1236,7 +1236,8 @@ def _build_rows(
             if runtime_fabric_on():
                 from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
 
-                AGENT_BUDGET.waits.put_on_row(d, effective_session_key(s))
+                if AGENT_BUDGET.waits:
+                    AGENT_BUDGET.waits.put_on_row(d, effective_session_key(s))
             if stamp_slack is not None:
                 stamp_slack(s, d)
             out.append(d)

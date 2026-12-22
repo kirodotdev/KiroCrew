@@ -126,7 +126,8 @@ async def test_rf_row_55_a_closed_session_wakes_the_parked_start(budget, state, 
     starts = work_dispatch_batch._Starts()
     monkeypatch.setattr(work_dispatch_batch, "STARTS", starts)
     monkeypatch.setattr(work_dispatch_batch, "_seat_refusal", refusal)
-    monkeypatch.setattr(work_dispatch_batch, "SEAT_RECHECK_SECS", NEVER_SECS)
+    recheck = "SEAT_RECHECK_SECS"
+    monkeypatch.setattr(work_dispatch_batch, recheck, NEVER_SECS)
     parked = asyncio.ensure_future(work_dispatch_batch._wait_for_a_seat(state, SLOT_KEY))
     await async_wait_until(lambda: len(starts._seat_waiters) == 1)
     assert len(asked) == 1

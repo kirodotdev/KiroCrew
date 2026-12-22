@@ -87,6 +87,10 @@ class StartWaits:
         #: Called when a wait opens or ends; the dashboard's push of the slot list.
         self.changed: Callable[[], None] | None = None
 
+    def __bool__(self) -> bool:
+        """Whether any start waits: a row's key is asked for only then."""
+        return bool(self._notes)
+
     @contextlib.contextmanager
     def note(
         self, key: str, kind: str | Callable[[], str], parent: str | None = None
