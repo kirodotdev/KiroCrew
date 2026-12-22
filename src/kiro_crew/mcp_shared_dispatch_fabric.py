@@ -11,6 +11,7 @@ the switch off the loop never imports this module and runs main's body.
 
 from __future__ import annotations
 
+import concurrent.futures
 import functools
 import logging
 import time
@@ -301,6 +302,24 @@ class LoopFabric:
                     )
         if self._ask_watch is not None:
             self._ask_watch.service(deferred, self.step_pool)
+
+    def finish_at_eof(
+        self, deferred: dict[str, Any], harvest: Callable[[str, Any], Any], join_secs: float
+    ) -> None:
+        """Wait up to *join_secs* for the calls running whole on the pool and answer them,
+        as the loop waits for the one on its worker thread; name each still running."""
+        whole = {k: e for k, e in deferred.items() if _orders(e) and e.stepping is not None}
+        if whole:
+            concurrent.futures.wait([e.stepping for e in whole.values()], timeout=join_secs)
+        for key, entry in whole.items():
+            harvest(key, entry)
+            if entry.stepping is not None:
+                logger.warning(
+                    "stdio EOF: tool call abandoned; tool=%s age_s=%.1f join_s=%.1f",
+                    entry.tool_name,
+                    time.monotonic() - (entry.step_started or entry.step_queued),
+                    join_secs,
+                )
 
     def shutdown(self) -> None:
         for pool in (self.step_pool, self._list_pool):
