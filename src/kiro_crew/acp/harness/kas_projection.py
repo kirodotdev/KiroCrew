@@ -40,6 +40,9 @@ class ProjectionRequest:
     #: The session's ``(selection, bare)`` (``worker_mcp_selection.session_scope``),
     #: read on the event loop before the build; ``(None, False)`` for none.
     mcp_scope: tuple[tuple[str, ...] | None, bool] = (None, False)
+    #: Whether the engine starts none of its own MCP servers for this session yet
+    #: (``acp.engine_native_leave.deferred``): fabric only.
+    engine_native_deferred: bool = False
     #: Whether this session's Crew pointers reach the registry loopback site
     #: (``kas_registry_loopback.harness_marks_pointers``), read off the harness.
     marks_pointers: bool = False
@@ -550,6 +553,13 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     # The own agents the mount left out, denied by name before its deny on
     # every name: the engine's refusal quotes the first deny that matches.
     custom_agents = name_left_out(custom_agents, agent, refused - listed)
+    if runtime_fabric_on():
+        if req.engine_native_deferred:
+            from kiro_crew.acp.kas_engine_native import without_engine_servers  # noqa: PLC0415
+
+            custom_agents = without_engine_servers(
+                custom_agents, agent, spec, session_cwd or work_dir
+            )
     custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
     custom_agents = with_rendered_prompt(custom_agents, agent, session_key, PROVIDER_LABEL_KAS)
     # Resolved HERE, in this thread, for the runtime's hoist: the managed

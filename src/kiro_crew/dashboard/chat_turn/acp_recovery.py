@@ -40,6 +40,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
     acp_error_is_connection_failure,
@@ -584,6 +585,14 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     # retry per landed turn: a backend that loses it again ends here.
     # A credential failure rides the same path, worded for its cause.
     _creds = acp_error_needs_fresh_credentials(exc)
+    _leaves = False
+    if runtime_fabric_on():
+        from kiro_crew.fabric_session_verdict import ENGINE_NATIVE_LEAVE  # noqa: PLC0415
+
+        # A chat leaving its shared engine for one of its own
+        # (``acp.engine_native_leave``): nothing was lost, so the turn keeps its one
+        # retry. It cannot repeat, because the next engine is not shared.
+        _leaves = getattr(exc, "session_lost_reason", "") == ENGINE_NATIVE_LEAVE
     logger.warning(
         "Backend %s for slot %s — re-loading on a fresh runtime",
         "could not load its cloud credentials" if _creds else "lost the session",
@@ -607,8 +616,9 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     # the stop machine gains a kill-only counter.
     if _should_suppress_requeue(slot) or _stop_pressed(turn):
         pass
-    elif _prompt_depth == 0 and not slot._session_not_found_retry_used:
-        slot._session_not_found_retry_used = True
+    elif _prompt_depth == 0 and (_leaves or not slot._session_not_found_retry_used):
+        if not _leaves:
+            slot._session_not_found_retry_used = True
         slot.append(
             "error",
             CREDENTIAL_RELOAD_RETRY_NOTICE if _creds else SESSION_NOT_FOUND_RETRY_TEXT,

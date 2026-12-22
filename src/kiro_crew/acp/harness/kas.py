@@ -717,14 +717,17 @@ class KasHarness(MembershipHarness):
 
         fabric = runtime_fabric_on()
         mcp_scope: Any = (None, False)
+        engine_native_deferred = False
         if fabric:
             from kiro_crew import worker_mcp_selection  # noqa: PLC0415
+            from kiro_crew.acp.engine_native_leave import deferred  # noqa: PLC0415
 
             try:
                 mcp_scope = await asyncio.to_thread(worker_mcp_selection.session_scope, session_key)
             except worker_mcp_selection.SelectionUnreadable as exc:
                 # The servers it was given are unknown: not started, rather than with all.
                 raise AcpAgentUnavailable(str(exc), agent=agent) from None
+            engine_native_deferred = deferred(self, session_key)
         request = kas_projection.ProjectionRequest(
             agent=agent,
             work_dir=work_dir,
@@ -741,6 +744,7 @@ class KasHarness(MembershipHarness):
             session_head_sent=bool(self.session_head_sent),
             spawn_sandbox_mode=self.spawn_sandbox_mode,
             mcp_scope=mcp_scope,
+            engine_native_deferred=engine_native_deferred,
             marks_pointers=_loopback.harness_marks_pointers(self),
             required=required,
             harness=None if fabric else self,

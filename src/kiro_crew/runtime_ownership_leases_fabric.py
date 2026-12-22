@@ -300,6 +300,9 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         #: Whether a session key's chat is a person's (``dashboard.person_chats_fabric``);
         #: None until a dashboard binds it.
         self.person_chats: Callable[[str], bool] | None = None
+        #: Whether leaving its engine now would end work a session key's session holds
+        #: (``session_hibernate.holds_live_work``); None until a dashboard binds it.
+        self.live_work: Callable[[str], Awaitable[bool]] | None = None
 
     def is_person_chat(self, session_key: str) -> bool:
         """Whether *session_key* is a chat a person opened, whatever turn starts it now."""
@@ -594,6 +597,25 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             if session_key and _pid_of(entry.runtime) == pid and self._alive(entry):
                 entry.unconfirmed[session_key] = session_id
 
+    def resident_engines(self, session_key: str) -> list[OwnedRuntime]:
+        """The live runtimes that may still hold *session_key*'s session, after a close they
+        did not answer."""
+        held = [e for e in self._entries if e.holds_unconfirmed(session_key)]
+        return [e.runtime for e in held if self._alive(e)]
+
+    def goes_back(self, key: Hashable, session_key: str, cap: int) -> bool:
+        """Whether :meth:`_pick` sends this start back to one of them now."""
+        return any(self._takes_back(e, key, session_key, cap) for e in self._entries)
+
+    def _takes_back(self, entry: _Entry, key: Hashable, session_key: str, cap: int) -> bool:
+        return (
+            entry.key == key
+            and entry.holds_unconfirmed(session_key)
+            and len(entry.leases) < cap
+            and session_key not in entry.leases.values()
+            and self._alive(entry)
+        )
+
     def _wake_place_waiters(self) -> None:
         waiters, self._place_waiters = self._place_waiters, []
         for waiter in waiters:
@@ -819,13 +841,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         for entry in self._entries:
             # Still resident there, so KAS refuses its prompt from any other engine: back
             # to it whatever closed it, its burst, its age or its class.
-            if (
-                entry.key == key
-                and entry.holds_unconfirmed(session_key)
-                and len(entry.leases) < cap
-                and session_key not in entry.leases.values()
-                and self._alive(entry)
-            ):
+            if self._takes_back(entry, key, session_key, cap):
                 return entry
         now = _now()
         sticky = self._last_for_session.get(session_key)
