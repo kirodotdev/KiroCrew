@@ -45,9 +45,11 @@ _ERR_PREVIEW_LEN = 200
 _RESULT_PREVIEW_LEN = 120
 
 
-def _format_next_run(job: Any, now: float, local_tz: Any) -> str:
+def _format_next_run(
+    job: Any, now: float, local_tz: Any, *, waiting_until: float | None = None
+) -> str:
     """Format the 'Next run' suffix for a job, or empty string if no next run."""
-    nxt = compute_next_run_ts(job, now=now)
+    nxt = waiting_until if waiting_until is not None else compute_next_run_ts(job, now=now)
     if nxt is None:
         return ""
     delta = nxt - now

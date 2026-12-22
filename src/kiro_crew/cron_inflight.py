@@ -470,6 +470,23 @@ def running_since_by_job(base_dir: Path) -> dict[str, float]:
     return since
 
 
+def waiting_since_by_job(base_dir: Path) -> dict[str, float]:
+    """Start time of each job whose claimed run is waiting out jitter, keyed by job id.
+
+    Like :func:`running_since_by_job`, only a marker whose writer is confirmed
+    alive counts; for a job with two, the newest start wins.
+    """
+    since: dict[str, float] = {}
+    try:
+        markers = _all_markers(base_dir)
+    except Exception:  # noqa: BLE001 - an unreadable marker dir marks nothing
+        return since
+    for m in markers:
+        if m.phase == JITTER_PHASE and m.owner_alive() is True:
+            since[m.job_id] = max(m.started_at, since.get(m.job_id, 0.0))
+    return since
+
+
 def running_note(started_at: float) -> str:
     """The ``[running since HH:MM UTC]`` note every cron listing shows for a run in flight."""
     return f"[running since {time.strftime('%H:%M UTC', time.gmtime(started_at))}]"
