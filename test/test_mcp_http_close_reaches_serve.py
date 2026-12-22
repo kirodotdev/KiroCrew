@@ -22,7 +22,7 @@ from typing import Any, Optional
 import mcp_http_memory_wire as wire
 import pytest
 
-from kiro_crew.mcp_gateway import http_front, http_rule
+from kiro_crew.mcp_gateway import http_front, http_front_events, http_rule
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until
 
@@ -84,9 +84,9 @@ class _Daemon:
                 writer.close()
 
 
-class _Recording(asyncio.Queue):  # type: ignore[type-arg]
-    def __init__(self, maxsize: int) -> None:
-        super().__init__(maxsize=maxsize)
+class _Recording(http_front_events.EventQueue):
+    def __init__(self) -> None:
+        super().__init__()
         self.ids: list[Any] = []
 
     def put_nowait(self, item: Any) -> None:
@@ -106,7 +106,7 @@ async def _opened(daemon: _Daemon) -> http_front._VirtualSession:
         rule=http_rule.NOT_IN_FORCE,
     )
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
-    session.events = _Recording(http_front._MAX_QUEUED_EVENTS)
+    session.events = _Recording()
     await session.open(daemon.serve)
     return session
 
@@ -448,7 +448,7 @@ async def test_each_queued_server_request_is_answered_exactly_once(seed: int) ->
     rng = random.Random(seed)
     daemon = _Daemon()
     session = await _opened(daemon)
-    cap = http_front._MAX_QUEUED_EVENTS
+    cap = http_front_events.MAX_QUEUED_EVENTS
     frames = [
         dict(_REQ, id=f"srv-{i}") if rng.random() < 0.5 else _note(i)
         for i in range(cap + rng.randrange(0, 8))
@@ -500,7 +500,7 @@ async def test_a_queue_full_refusal_then_the_pumps_close_reaches_serve() -> None
     """The pump refuses, then closes in the same turn at EOF: serve still reads it."""
     daemon = _Daemon()
     session = await _opened(daemon)
-    frames = [_REQ] + [_note(i) for i in range(http_front._MAX_QUEUED_EVENTS)]
+    frames = [_REQ] + [_note(i) for i in range(http_front_events.MAX_QUEUED_EVENTS)]
     daemon.writer.write(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
     daemon.writer.write_eof()  # the pump ends at EOF and closes the session
     await _settled(session)
@@ -649,7 +649,7 @@ async def test_a_per_chat_relay_waits_for_each_refusal(
         lambda: (
             chat.events.full()
             # Less the one the relay holds and the one the pump took out to refuse.
-            and virtual.events.qsize() >= http_front._MAX_QUEUED_EVENTS - 2
+            and virtual.events.qsize() >= http_front_events.MAX_QUEUED_EVENTS - 2
             and pump_waits() > 0
             and front_drains() > 1  # the relay's and the pump's
             and flood_waits() > 0

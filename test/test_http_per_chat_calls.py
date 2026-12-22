@@ -1,0 +1,220 @@
+"""A per-chat copy keeps each call its session's: its cancel, its progress, its questions.
+
+A chat and its sub-agent share one copy of a per-chat server, each on an MCP session of
+its own. A call belongs to its session from the moment it arrives, so a cancel or a
+close while the copy still starts withdraws it; its progress and the requests its
+server sends for it reach that session alone. What the chat was told (its lists, its
+log level) is what a copy started again is checked against and given.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Iterator
+
+import pytest
+
+from kiro_crew.mcp_gateway import backend_routing, http_per_chat, per_chat_copy, per_chat_record
+from kiro_crew.testing.wait import async_wait_until, await_until
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("runtime_fabric_on")]
+
+_INIT = {"protocolVersion": "2025-06-18", "capabilities": {}}
+
+
+class _Server:
+    """The copy's daemon connection: answers at once, or once released for ``hold``."""
+
+    def __init__(self) -> None:
+        self.closed = False
+        self.sent: list[dict[str, Any]] = []
+        self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.waiters: dict[str, Any] = {}
+        self.opening = asyncio.Event()
+        self.may_open = asyncio.Event()
+        self.may_open.set()
+        self.release = asyncio.Event()
+        self.tools = [{"name": "navigate"}]
+
+    async def open(self, serve: Any) -> None:
+        self.opening.set()
+        await self.may_open.wait()
+
+    async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
+        self.sent.append(msg)
+        self.waiters[f'"{msg["id"]}"'] = True
+        try:
+            if (msg.get("params") or {}).get("name") == "hold":
+                await self.release.wait()
+            result = {"tools": self.tools} if msg["method"] == "tools/list" else {}
+            return {"jsonrpc": "2.0", "id": msg["id"], "result": result}
+        finally:
+            del self.waiters[f'"{msg["id"]}"']
+
+    async def send(self, msg: dict[str, Any]) -> None:
+        self.sent.append(msg)
+
+    def close(self) -> None:
+        self.closed = True
+
+    def calls(self, method: str = "tools/call") -> list[dict[str, Any]]:
+        return [m for m in self.sent if m.get("method") == method]
+
+
+@pytest.fixture
+def servers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_Server]]:
+    monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    yield [_Server(), _Server()]
+    for copy in list(http_per_chat._COPIES.values()):
+        copy.close()
+
+
+def _copy(servers: list[_Server]) -> http_per_chat.PerChatCopy:
+    started = iter(servers)
+    copy = http_per_chat.copy_for("k-calls", "browser", "rk", lambda: (next(started), None))
+    copy.init_request = {"jsonrpc": "2.0", "method": "initialize", "params": _INIT}
+    return copy
+
+
+def _session(copy: http_per_chat.PerChatCopy) -> http_per_chat.PerChatSession:
+    return http_per_chat.PerChatSession(copy, lambda sid: None)
+
+
+def _call(session: Any, req_id: Any, name: str, token: Any = None) -> "asyncio.Task[Any]":
+    params: dict[str, Any] = {"name": name}
+    if token is not None:
+        params["_meta"] = {"progressToken": token, "other": 1}
+    msg = {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": params}
+    return asyncio.ensure_future(session.request(msg))
+
+
+def _cancel(req_id: Any) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {"requestId": req_id},
+    }
+
+
+@pytest.mark.parametrize("how", ["cancel", "close"])
+async def test_a_call_ended_while_the_copy_starts_never_reaches_the_server(servers, how):
+    server = servers[0]
+    server.may_open.clear()
+    copy = _copy(servers)
+    session, other = _session(copy), _session(copy)
+    call = _call(session, 7, "navigate")
+    await await_until(server.opening, what="the copy's start")
+    if how == "cancel":
+        await session.send(_cancel(7))
+    else:
+        session.close()
+    server.may_open.set()
+    reply = await await_until(call, what="the ended call's answer")
+    assert reply["error"]["message"] == "request cancelled"
+    assert (await await_until(_call(other, 1, "navigate"), what="the next call"))["result"] == {}
+    # Only the other session's call ran, and nothing is taken for a call still running.
+    assert len(server.calls()) == 1 and not copy.orphaned
+    assert not server.calls("notifications/cancelled")
+
+
+async def test_progress_reaches_the_session_that_asked_for_it_under_its_own_token(servers):
+    server = servers[0]
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    calls = [_call(chat, 1, "hold", token=5), _call(agent, 1, "hold", token=5)]
+    await async_wait_until(lambda: len(server.calls()) == 2)
+    tokens = [m["params"]["_meta"]["progressToken"] for m in server.calls()]
+    assert len(set(tokens)) == 2 and server.calls()[0]["params"]["_meta"]["other"] == 1
+    for token in (tokens[1], "never-asked"):
+        params = {"progressToken": token, "progress": 1}
+        server.events.put_nowait(
+            {"jsonrpc": "2.0", "method": "notifications/progress", "params": params}
+        )
+    server.events.put_nowait({"jsonrpc": "2.0", "method": "notifications/message"})
+    await async_wait_until(lambda: chat.events.qsize() == 1 and agent.events.qsize() == 2)
+    assert agent.events.get_nowait()["params"] == {"progressToken": 5, "progress": 1}
+    server.release.set()
+    for call in calls:
+        await await_until(call, what="a held call")
+    assert copy._progress_to == {}
+
+
+async def test_a_request_named_by_the_copys_id_reaches_the_session_whose_call_it_is(servers):
+    server = servers[0]
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    calls = [_call(chat, 1, "hold"), _call(agent, 1, "hold")]
+    await async_wait_until(lambda: len(server.calls()) == 2)
+    params = {"_meta": {"relatedRequestId": server.calls()[1]["id"]}}
+    ask = {"jsonrpc": "2.0", "id": "q", "method": "elicitation/create", "params": params}
+    server.events.put_nowait(ask)
+    await async_wait_until(lambda: agent.events.qsize() == 1)
+    assert chat.events.empty() and len(copy._owner_of) == 1
+    server.release.set()
+    for call in calls:
+        await await_until(call, what="a held call")
+
+
+@pytest.mark.parametrize("per_chat", [True, False])
+async def test_the_daemon_names_a_call_by_the_id_its_copy_sent_it_under(monkeypatch, per_chat):
+    delivered: list[tuple[str, dict[str, Any]]] = []
+
+    async def deliver(stub: str, msg: dict[str, Any]) -> None:
+        delivered.append((stub, msg))
+
+    backend: Any = SimpleNamespace(
+        _pending_requests={"gw-1-9": SimpleNamespace(stub_uuid="u", original_id="copy-3")},
+        _deliver_to_stub=deliver,
+    )
+    monkeypatch.setattr(per_chat_copy, "launch_of", lambda b: object() if per_chat else None)
+    params = {"_meta": {"relatedRequestId": "gw-1-9"}, "message": "?"}
+    ask = {"jsonrpc": "2.0", "id": 1, "method": "elicitation/create", "params": params}
+    await backend_routing._route_backend_message(
+        backend, ask, msg_id=1, method="elicitation/create"
+    )
+    ((stub, msg),) = delivered
+    assert stub == "u" and msg["params"]["message"] == "?"
+    assert msg["params"]["_meta"]["relatedRequestId"] == ("copy-3" if per_chat else "gw-1-9")
+    assert params["_meta"] == {"relatedRequestId": "gw-1-9"}
+
+
+async def test_a_copy_started_again_is_checked_against_what_a_running_one_answered(servers):
+    first, second = servers
+    copy = _copy(servers)
+    session = _session(copy)
+    # Nothing on record: the first copy itself answers the list and takes the level.
+    level = {"level": "debug"}
+    for n, (method, params) in enumerate([("tools/list", {}), ("logging/setLevel", level)]):
+        msg = {"jsonrpc": "2.0", "id": n, "method": method, "params": params}
+        if method == "logging/setLevel":
+            assert copy.running
+        assert "result" in await session.request(msg)
+    assert copy.stop_if_idle(copy.last_activity + 10**6)
+    second.tools = [{"name": "navigate"}, {"name": "click"}]
+    await await_until(_call(session, 9, "navigate"), what="the call that starts it again")
+    assert [m["params"] for m in second.calls("logging/setLevel")] == [level]
+    assert len(second.calls("tools/list")) == 1
+    changed = [session.events.get_nowait() for _ in range(session.events.qsize())]
+    assert [m["method"] for m in changed] == ["notifications/tools/list_changed"]
+
+
+async def test_a_server_that_never_answers_its_log_level_or_a_list_holds_no_call(
+    servers, monkeypatch
+):
+    server = servers[0]
+    copy = _copy(servers)
+    session = _session(copy)
+    copy.log_level = "debug"
+    copy._note_given("tools/list", "{}", "digest")
+    monkeypatch.setattr(http_per_chat, "_START_ANSWER_SECS", 0)
+    answer = server.request
+
+    async def request(msg: dict[str, Any]) -> Any:
+        if msg["method"] in ("logging/setLevel", "tools/list"):
+            await asyncio.Event().wait()
+        return await answer(msg)
+
+    monkeypatch.setattr(server, "request", request)
+    assert (await await_until(_call(session, 1, "navigate"), what="the call"))["result"] == {}
