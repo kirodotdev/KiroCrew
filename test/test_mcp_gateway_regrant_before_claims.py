@@ -94,7 +94,7 @@ async def test_a_request_held_at_listen_gets_its_re_grant_behind_a_slow_claim_re
 
     landed: list[tuple[int, bool, str]] = []
 
-    async def _regrant(_socket_path: str, _daemon_pid: Any) -> int:
+    async def _regrant(_socket_path: str, _daemon_pid: Any, **_kwargs: Any) -> int:
         # The daemon takes the person's re-grant here, as its control socket would.
         open_then = http_front._in_regrant_window()
         answer = http_front.apply_grant(_person_regrant(), ME, ME)["type"]

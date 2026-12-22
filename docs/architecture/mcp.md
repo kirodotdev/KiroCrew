@@ -3124,14 +3124,16 @@ spawn the restarted daemon learns from a session's claim alone the token binding
 identity rests on, the session's confinement and its folder (which a third-party server's
 paths are scoped to), while a grant names its own caller and the restarted front holds
 requests only for one grant frame's timeout from listen, moved by each re-grant it takes.
-So the claims of every session that may need one are sent first, whole; then the re-grant
-pass runs beside the remaining claims and the agent bindings, one lane failing logged and
-never stopping the other. A claim waits for that second lane only when the gateway knows
-nothing reads it before the grant (`http_session.claim_may_wait`, looked up by the stub
-session token both are kept under; no record is the first group): a live grant of a start
+So the re-grant pass runs beside the claims, one lane failing logged and never stopping
+the other, and a session that may need its claim is granted again right behind that
+claim (sent once, by whichever lane reaches it first), never behind another session's.
+The other lane sends those claims first, then the rest, then the agent bindings. A
+session's re-grant goes ahead of its claim only when the gateway knows nothing reads the
+claim before the grant (`http_session.claim_may_wait`, looked up by the stub session
+token both are kept under; no record means it may need it): a live grant of a start
 that kept no stub, served only Kiro Crew's control plane, and is not confined, by the
 start or by the claim (`test_mcp_gateway_claim_order_after_restart.py`,
-`test_mcp_gateway_regrant_before_claims.py`,
+`test_mcp_gateway_regrant_before_claims.py`, `test_manager_http_regrant_lanes.py`,
 `test_mcp_gateway_restart_replay_side_by_side.py`). The pass sends one frame after another, sessions a person waits
 on first (the grant's `caller.origin` is `person`), then a conductor's, then the rest,
 each group in its old order (`_pass_rank`, `test_mcp_http_regrant_order.py`). A projection a
@@ -3140,8 +3142,9 @@ person's turn re-sends (`apply_pending_mcp_reinjection`) loads with that turn's 
 turn, which its budget claim raises to the person's lane (`session_parts.claims._budget_claim`),
 re-sends as a person's, the mark its cold start already mints; a worker's turn stays
 background (`test_kas_mcp_reinject_priority.py`). gatewayd's `http grant recorded` line
-names the grant's session key, origin and whether it is a re-grant. A record the daemon does not grant again on that socket is
-dropped, and that session's servers answer `401`. Until that first pass is over the
+names the grant's session key, origin and whether it is a re-grant. A record the daemon refuses to grant again on that socket is
+dropped, and that session's servers answer `401`; one a daemon answered `no listener` for
+(its front not up yet, or stopped) is kept for the next pong. Until that first pass is over the
 restarted daemon holds a request no live grant admits (`_authorized_or_held`, on all three
 routes), whether or not its body is all in: a body still arriving stays where it is, as
 the rest of the connection does (a split POST is held and served like a whole one, and holds
@@ -7855,8 +7858,8 @@ call of that turn refused. So the gateway keeps the last claim frame it built fo
 each live session (`claim._SENT_CLAIMS`, dropped with the session's agent binding
 at teardown) and sends them again once a daemon it spawned is serving
 (`GatewayManager._replay_bindings_when_ready`, held in `manager_http_regrant.py`: the
-claims of the sessions that may need one, then `claim.replay_claims` of the rest and
-`claim.replay_agent_bindings` beside the HTTP front's re-grant pass). The frame is replayed as built, with the runtime's
+claims of the sessions that may need one, then those of the rest and
+`claim.replay_agent_bindings`, beside the HTTP front's re-grant pass). The frame is replayed as built, with the runtime's
 start token read when the claim was made, so a recycled pid is not named.
 
 A claim carries a session key or gatewayd discards it, so every provider is told

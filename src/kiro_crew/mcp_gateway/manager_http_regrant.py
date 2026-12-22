@@ -82,11 +82,25 @@ async def _replay_on(self: GatewayManager) -> None:
     from kiro_crew.mcp_gateway import manager as _manager
     from kiro_crew.mcp_gateway.http_session import claim_may_wait, regrant_after_restart
 
-    async def claims_then_bindings(path: str, tokens: set[str], failed: Exception | None) -> None:
-        if failed is not None:
-            raise failed  # the first claims' failure ends this lane, as it ended the replay
-        if tokens:
-            await _claim.replay_claims(path, tokens)
+    path = str(self._spec.socket_path)
+    claimed: dict[str, asyncio.Future[int]] = {}
+
+    def claim_once(token: str) -> asyncio.Future[int]:
+        # One replay per token, whichever lane asks first; the other waits for the same.
+        if token not in claimed:
+            claimed[token] = asyncio.ensure_future(_claim.replay_claims(path, {token}))
+        return claimed[token]
+
+    async def claims_then_bindings(first: list[str], rest: set[str]) -> None:
+        clock = asyncio.get_running_loop().time
+        for token in first:
+            asked = clock()
+            await claim_once(token)
+            if clock() - asked >= _claim._CLAIM_TIMEOUT_SECS:
+                break  # the daemon did not answer: no further claim waits out its timeout
+        else:
+            if rest:
+                await _claim.replay_claims(path, rest)
         await _claim.replay_agent_bindings(path)
 
     try:
@@ -95,22 +109,27 @@ async def _replay_on(self: GatewayManager) -> None:
         if await self._wait_for_socket(
             self._spec.socket_path, _manager._SOCKET_READY_SLOW_START_SECS
         ):
-            # Every claim a call may read before its session's grant lands goes first,
-            # whole (``claim_may_wait``); then, side by side, the re-grants (a held front
-            # request waits only for them) and the rest of the claims, then the bindings.
-            path = str(self._spec.socket_path)
+            # Side by side, so no session's re-grant waits for another's claim: the
+            # re-grants (a held front request waits only for them), each right behind its
+            # own session's claim where a call may read that one (``claim_may_wait``); and
+            # every claim, those first, then the bindings.
             waits = {
                 token
                 for token, frame in _claim._SENT_CLAIMS.items()
                 if claim_may_wait(token) and frame.get("confined") is not True
             }
-            failed: Exception | None = None
-            try:
-                await _claim.replay_claims(path, set(_claim._SENT_CLAIMS) - waits)
-            except Exception as exc:  # noqa: BLE001 - logged by its lane below
-                failed = exc
-            regrant = regrant_after_restart(path, http_listener.serving_daemon(path))
-            chain = claims_then_bindings(path, waits, failed)
+            first = [token for token in _claim._SENT_CLAIMS if token not in waits]
+
+            before_grant = frozenset(first)
+
+            async def claim_before(token: str) -> None:
+                if token in before_grant:
+                    await claim_once(token)
+
+            regrant = regrant_after_restart(
+                path, http_listener.serving_daemon(path), before=claim_before
+            )
+            chain = claims_then_bindings(first, waits)
             for lane in await asyncio.gather(regrant, chain, return_exceptions=True):
                 if isinstance(lane, Exception):
                     logger.debug("mcp-gateway: restart replay failed", exc_info=lane)

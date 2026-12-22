@@ -340,3 +340,42 @@ async def test_an_empty_tool_list_is_never_answered_from_the_record(servers):
     assert copy.stop_if_idle(copy.last_activity + 10**6)
     assert (await session.request(listing))["result"] == {"tools": second.tools}
     assert not copy.running
+
+
+async def test_lists_a_slow_start_left_unanswered_are_checked_behind_the_call(servers, monkeypatch):
+    server = servers[0]
+    copy = _copy(servers)
+    session = _session(copy)
+    copy.log_level = "debug"
+    copy._note_given("prompts/list", "{}", "digest")
+    copy._note_given("tools/list", "{}", "digest")
+    monkeypatch.setattr(http_per_chat, "_START_ANSWER_SECS", 0)  # the level took all of it
+    assert (await await_until(_call(session, 1, "navigate"), what="the call"))["result"] == {}
+    await async_wait_until(lambda: session.events.qsize() == 2)
+    told = [session.events.get_nowait()["method"] for _ in range(2)]
+    assert told == ["notifications/prompts/list_changed", "notifications/tools/list_changed"]
+    assert len(server.calls("tools/list")) == 1
+
+
+async def test_a_closed_copy_checks_no_list_behind_a_call(servers, monkeypatch):
+    copy = _copy(servers)
+    answer, asked = servers[0].request, asyncio.Event()
+
+    async def request(msg: dict[str, Any]) -> Any:
+        if msg["method"] == "tools/list":
+            asked.set()
+            await asyncio.Event().wait()
+        return await answer(msg)
+
+    monkeypatch.setattr(servers[0], "request", request)
+    session = _session(copy)
+    copy._note_given("tools/list", "{}", "digest")
+    monkeypatch.setattr(http_per_chat, "_START_ANSWER_SECS", 0)
+    await await_until(_call(session, 1, "navigate"), what="the call")
+    late = copy._late
+    assert late is not None
+    await await_until(asked, what="the late list request")
+    copy.close()
+    await asyncio.wait([late])
+    assert late.cancelled()
+    assert session.events.empty()

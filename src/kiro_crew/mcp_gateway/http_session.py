@@ -36,6 +36,7 @@ from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON
 from kiro_crew.mcp_gateway import http_listener, http_rule, transport
 from kiro_crew.mcp_gateway.claim import build_claim_frame
+from kiro_crew.mcp_gateway.hashing import expand_stub_flags
 from kiro_crew.mcp_gateway.http_rule import FRONT_RULE_VERSION
 from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
 
@@ -92,9 +93,12 @@ def _stub_argv(element: Any) -> list[str] | None:
     if at == 0 or args[at - 1] != "-m":
         return None
     argv = [str(a) for a in args[at + 1 :]]
-    if "--refuse" in argv:
-        return None
-    return argv
+    try:
+        # The rewriter carries the flags in one envelope token, which its process expands.
+        refuses = "--refuse" in expand_stub_flags(argv)
+    except ValueError:
+        refuses = False  # gatewayd reads the same envelope and refuses the grant
+    return None if refuses else argv
 
 
 def http_element(element: dict[str, Any], port: int, token: str) -> dict[str, Any]:
@@ -248,6 +252,9 @@ async def _grant(
 ) -> tuple[int, int, list[str] | None, list[str]]:
     """``(port, daemon_pid, served, per_chat)`` of the grant, or ``(0, 0, [], [])``.
 
+    ``ConnectionError`` from a daemon whose front is not serving: a session start keeps
+    its stubs, and a re-grant keeps its record for the next pass.
+
     ``served`` is ``None`` from a daemon whose answer names no list; it served the
     control plane only. ``per_chat`` names the served servers that run one copy per
     chat (``http_per_chat``); empty from a daemon that names none. A daemon whose
@@ -274,6 +281,9 @@ async def _grant(
                 [str(n) for n in per_chat] if isinstance(per_chat, list) else [],
             )
     reason = answer.get("reason") if isinstance(answer, dict) else None
+    if reason == "no listener":
+        # The daemon answers before its front serves, or after it stopped: not a verdict.
+        raise ConnectionError("gatewayd's HTTP front is not serving")
     logger.info("http MCP grant not given (%s); the session keeps its stubs", reason)
     return 0, 0, [], []
 
@@ -584,7 +594,11 @@ async def keep_handshakes(socket_path: str) -> None:
             record.frame = dict(record.frame, init_params=params)
 
 
-async def regrant_after_restart(socket_path: str, daemon_pid: Any) -> int:
+async def regrant_after_restart(
+    socket_path: str,
+    daemon_pid: Any,
+    before: Optional[Callable[[str], Awaitable[Any]]] = None,
+) -> int:
     """Grant every live session again to the gatewayd now answering as *daemon_pid*.
 
     A restarted gatewayd holds no grant, while each KAS session keeps the URL and
@@ -592,7 +606,8 @@ async def regrant_after_restart(socket_path: str, daemon_pid: Any) -> int:
     socket (``http_listener``), so the URL is the same listener the token was minted
     for and never a port that was free in between. A record the daemon does not
     grant again on that socket is dropped: its session's servers then answer 401.
-    Returns how many were granted.
+    Returns how many were granted. *before* is awaited with each stub token right before
+    its grant is sent (its claim, on a restart's replay: ``manager_http_regrant``).
 
     A stub token's revoke ends every grant of it whatever order it and a re-grant
     arrive in, on every daemon: each revoke still owed is sent first, a record is read
@@ -624,6 +639,10 @@ async def regrant_after_restart(socket_path: str, daemon_pid: Any) -> int:
         if record.port != held:
             _GRANTED.pop(stub, None)
             continue
+        if before is not None:
+            await before(stub)
+            if _GRANTED.get(stub) is not record:
+                continue
         frame = dict(record.frame, regrant=True)
         try:
             port, now_pid, _, _ = await asyncio.wait_for(
