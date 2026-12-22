@@ -86,3 +86,14 @@ def test_only_a_session_with_its_own_library_is_told_of_one(env, kind, told, leg
     )
     counts = {key: prompt.count(crewmate_prompts.text(key).strip()) for key in (_DESK, _WORKER)}
     assert counts == {key: int(key == told) for key in (_DESK, _WORKER)}
+
+
+@pytest.mark.parametrize(("key", "worker"), [(_DESK, False), (_WORKER, True)])
+def test_the_text_does_not_use_up_the_bots_own_room(env, key, worker):  # noqa: F811
+    """The essentials cap is for what the user wrote: Kiro Crew's own text rides on
+    top of it, so this one never pushes out a project guide."""
+    ours: list[str] = []
+    env.builder._build_member_section(
+        env.member, strict=True, desk_withheld=worker, own_worker=worker, crew_text_out=ours
+    )
+    assert crewmate_prompts.text(key) in ours

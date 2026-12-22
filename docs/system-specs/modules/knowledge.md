@@ -349,8 +349,8 @@ One path adds documents without the user registering a source by hand, and it is
 agent's: the `knowledge_add_document` MCP tool. A document for the Global row is
 gated off by default on `knowledge.auto_add_documents`, which keeps the shared
 library to what the owner asked it to hold; a bot's document goes to that bot's own
-row (§ Audience) whatever the switch says, since only that bot, its workers and the
-owner read it, as with the bot's own memory. `add_agent_document_route` reads the whole
+row (§ Audience) whatever the switch says, since no other bot reads it, as with the
+bot's own memory. `add_agent_document_route` reads the whole
 body first and decides after it, so a grant lost or a chat turned incognito during the
 upload stops the write (`test_a_right_lost_during_the_upload_adds_nothing`):
 `knowledge_writer`, so a session it cannot vouch for gets 409

@@ -18,12 +18,12 @@ library unless they asked for sources.
 ## Step 0: say what adding needs
 
 Adding to the shared (Global) library works only when
-`knowledge.auto_add_documents` is on, and it is off by default. A bot adds to its
-own library whether it is on or off: if your instructions give you one, say that
-the pages go there, where only you, your workers and the owner read them, and
-skip the rest of this step. Otherwise you cannot read the setting, so find out when
-you first call the tool (Step 4). If the person has not mentioned it, say now
-that adding needs it, and that you can still list candidates either way.
+`knowledge.auto_add_documents` is on, and it is off by default. A bot that has a
+library of its own adds there instead, on or off: if your instructions give you
+one, say that the pages go there, where no other bot reads them, and skip the rest
+of this step. Otherwise you cannot read the setting, so find out when you first
+call the tool (Step 4). If the person has not mentioned it, say now that adding
+may need it, and that you can still list candidates either way.
 
 ## Step 1: search
 

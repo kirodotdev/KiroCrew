@@ -657,13 +657,11 @@ def build_member_section(
     # its documents go to the Global library, so it is told nothing of this.
     row_member_id = getattr(crew, "member_id", "")
     if own_library and row_member_id:
-        if not desk_withheld:
-            parts.append(_prompt("conductor.knowledge_item"))
-        elif own_worker:
-            worker_knowledge = _prompt("worker.knowledge")
-            parts.append(worker_knowledge)
+        key = "worker.knowledge" if desk_withheld else "conductor.knowledge_item"
+        if own_worker or not desk_withheld:
+            parts.append(_prompt(key))
             if crew_text_out is not None:
-                crew_text_out.append(worker_knowledge)
+                crew_text_out.append(parts[-1])
     if rules:
         # The header names what it outranks. Without the protocol layer there
         # is no "working protocol above" to name, so that clause goes with it.
