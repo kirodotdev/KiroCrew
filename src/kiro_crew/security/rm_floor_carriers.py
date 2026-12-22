@@ -1,6 +1,6 @@
 """The script a cmd or PowerShell carrier runs, for the always-on rm floor.
 
-``cmd /c <line>`` (or ``/k``) runs the rest of its line, and ``powershell -Command <words>`` (and
+``cmd /c <line>`` (or ``/k``, ``/r``) runs the rest of its line, and ``powershell -Command <words>`` (and
 ``pwsh``) joins the words after the switch into the script it runs. The shared nested-shell
 walk reads only POSIX shells, so :mod:`rm_floor` asks here for these payloads too. The
 reading only adds payloads: it never removes one the shared walk finds.

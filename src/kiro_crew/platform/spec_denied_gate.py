@@ -260,7 +260,7 @@ def deny_readings(command: object) -> tuple[object, ...]:
     file name and ASCII lower-cased, read without an ``.exe``, ``.cmd`` or ``.bat``
     suffix and with it (``C:\\Git\\cmd\\Git.EXE push`` reads ``git push`` and
     ``git.exe push``; an empty file name, as in ``cd\\``, adds none), and for a ``cmd``
-    with ``/c`` or ``/k`` the line it runs as written, read the same way. A line
+    with ``/c``, ``/k`` or ``/r`` the line it runs as written, read the same way. A line
     that opens with a double or single quote is also read with that quote and its
     last one taken off and the spaces after it skipped, as ``cmd`` does
     (``cmd /c "Git.EXE push"`` and ``cmd /c ' Git.EXE push'`` read ``git push``).

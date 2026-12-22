@@ -14,7 +14,8 @@ import pytest
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
 
 from kiro_crew import platform_compat
-from kiro_crew.security import is_denied, rm_floor
+from kiro_crew.platform import spec_denied_gate
+from kiro_crew.security import argv_rules, is_denied, rm_floor
 
 pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
 
@@ -36,7 +37,7 @@ _PS_PROGRAMS = (
     r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
 )
 _PS_SWITCHES = ("-c", "-co", "-com", "-command", "-Command", "-COMMAND", "-cOmMaNd")
-_CMD_SWITCHES = ("/c", "/C", "/k", "/K", "/s/c", "/d /c")
+_CMD_SWITCHES = ("/c", "/C", "/k", "/K", "/r", "/R", "/s/c", "/s/r", "/d /c", "/d /r")
 
 
 def _refusal_id(command: str) -> "str | None":
@@ -153,6 +154,40 @@ def test_the_walk_without_carriers_stands_when_the_carrier_reading_fails(
     assert rm_floor._rm_wipe_targets_nested(f"{_RM_WIPE}; cmd /c echo hi") == {"home"}
     with pytest.raises(RecursionError):
         rm_floor._rm_wipe_targets_nested("cmd /c echo hi")
+
+
+def test_reading_the_older_run_switch_changes_no_line_read_before() -> None:
+    """``/r`` is read only where no ``/c`` or ``/k`` is: a line read before reads the same."""
+    read = argv_rules._cmd_line_args
+    assert read(["/r", "x", "y"]) == ["x", "y"]
+    assert read(["/R", "x"]) == ["x"]
+    assert read(["/s/r", "x"]) == ["x"]
+    assert read(["/r", "/c", "x"]) == ["x"]  # as before the older switch was read
+    assert read(["/r/k", "x"]) == ["x"]
+    assert read(["/r", "x"], older=False) is None
+    assert read(["x", "/r", "y"]) is None
+
+
+def test_the_program_word_stays_on_cmd_after_the_older_run_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``cmd.exe /r x`` is still read as ``cmd /r x`` too, so an owner's row that names
+    that spelling keeps matching: the program word is not moved past ``/r``."""
+    assert argv_rules._win_program_index(["cmd.exe", "/r", "x.exe"]) == 0
+    assert argv_rules._win_program_index(["cmd.exe", "/c", "x.exe"]) == 2
+    for windows in (False, True):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        assert is_denied("cmd.exe /r tool arg", denied_regexes=["cmd /r tool"]) is not None
+
+
+def test_the_other_readers_of_the_cmd_line_read_the_older_run_switch(windows: None) -> None:
+    """Each reader that takes cmd's line from the one switch reader gains the ``/r`` line:
+    the argv rules' commands, the deny rows' nested payload and a spec's denied readings."""
+    line = "cmd /r tool.exe arg"
+    assert ("tool.exe", ["arg"]) in argv_rules._commands(line)
+    assert is_denied('cmd /r "tool arg"', denied_regexes=["^tool arg"]) is not None
+    assert "tool arg" in spec_denied_gate.deny_readings(line)
+    assert spec_denied_gate.spec_denied_match(["tool"], line) is True
 
 
 def test_a_program_that_only_ends_in_a_carrier_name_is_over_refused(windows: None) -> None:
