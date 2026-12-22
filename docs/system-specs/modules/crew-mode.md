@@ -2116,7 +2116,11 @@ goal, which the Bot restates first and asks the user to confirm or change;
 guesses from the name follow that draft and never replace it. An
 unreadable goal record only means the kickoff asks for the goal. Once the user
 states or confirms the goal, the Bot proposes it with `set_goal` (a
-`crewmate.goal` card) rather than offering a schedule: follow-up on a goal is
+`crewmate.goal` card) rather than offering a schedule, unless the wording the
+user confirms is already one of its goals word for word (a `crewmate.create`
+card's goal is):
+then it says the goal is saved and proposes no card, since that card would be
+refused `no_change`. Follow-up on a goal is
 the check-ins, which the goal-setup nudge (`dashboard/goal_setup.py`) leads to
 with `set_check_ins` after the goal is saved. The member identity sentence
 (`context_assembly/member.py`) carries the same principle on every DM turn: a
