@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import signal
 import sys
@@ -233,7 +234,7 @@ class PaneForwards:
             )
         )
         self._held[port] = (task, stop)
-        task.add_done_callback(lambda done, p=port: self._ended(p, done))
+        task.add_done_callback(functools.partial(self._ended, port))
 
     def _ended(self, port: int, task: asyncio.Task[None]) -> None:
         """Forget a forward whose loop died on its own, so a later ``forward`` can rebuild it."""
