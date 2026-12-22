@@ -345,6 +345,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_tools.spawn", "spawn_continue"),
         ("kiro_crew.mcp_tools.spawn", "spawn_run"),
         ("kiro_crew.mcp_tools.spawn", "spawn_run._submit_one"),
+        ("kiro_crew.mcp_tools.spawn_parts.wave", "_SubAgentsStep._collect"),
         ("kiro_crew.mcp_tools.spawn_parts.wave", "_SubAgentsStep._submit_one"),
         ("kiro_crew.mcp_tools.spawn_parts.wave", "spawn_sub_agents"),
         ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.floor_lifted_for"),
