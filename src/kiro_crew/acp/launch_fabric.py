@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping
 from kiro_crew import cpu_lane
 from kiro_crew.acp import child_spawn_record
 from kiro_crew.limits_off import arriving
+from kiro_crew.session_scratch_fabric import SCRATCH_ENV, open_folder
 from kiro_crew.start_priority import StartPriority
 
 
@@ -45,6 +46,20 @@ async def scope_argv(
         scope = _background_scope(scope)
     with arriving(backend):
         return await host._to_thread_guarding_sandbox(scope, argv), background
+
+
+async def session_scratch(host: Any, backend: str, env: Any) -> None:
+    """Name the starting chat's own scratch folder, where it has one (``session_scratch_fabric``).
+
+    A per-chat process reads it from here, and so does a command the Kiro engine's
+    background-process tool starts, which takes no per-session value."""
+    if getattr(host, "_remote_workspace", None) is not None:
+        return
+    key = getattr(host, "_founder_session_key", "") or getattr(host, "_session_key", "")
+    window = host._shared_scratch or host._scratch_dir
+    folder = await host._to_thread_guarding_sandbox(open_folder, key or "", window, backend)
+    if folder is not None:
+        env[SCRATCH_ENV] = str(folder)
 
 
 async def inject_xdist_auto_cap(

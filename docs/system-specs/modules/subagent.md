@@ -6841,6 +6841,31 @@ The mechanism is one extra window plus one env value, applied at three seams:
   spawns with the replacement's own directory — the sessions lose their staged
   files to the tampering, the tree stays on disk unowned for a human, and the
   `_bg` slot is never locked out of a runtime.
+- **With the runtime fabric on, one folder per chat inside that directory.** A
+  shared engine is one process with one environment, so with one value for all its
+  chats two that picked one name (`run.log`, a clone) would overwrite each other.
+  `session_scratch_fabric.with_session_scratch` gives a Kiro engine session
+  `chat-<digest of its key>` inside `work_scratch_dir` and sends it as
+  `_meta.kiro.shellEnvironment` on `session/new` and `session/load`, which the
+  engine applies to that session's shell commands and to its native sub-agents'.
+  Everything else on this page stays per process: the mounted window (no new window,
+  mask or refusal), `.owner`, the tree index, the sweep, `TMPDIR` and the engine
+  log. So `work_scratch_dir` still names the window, a file a reply attaches is
+  still looked for under it, and chats on one engine can still read each other's
+  folders. A `spawn_run` child uses its parent chat's folder on either kind of
+  process (`follow_parent`, called by `turn_session.acquire_session`), and so does a
+  workflow step on its chat's process (`kas_mcp_session_scope.share_parent_scope`).
+  A process launched for one session gets the value in its environment
+  (`launch_fabric.session_scratch`), a child of another harness included. The digest
+  is of the chat's key, so a resume that is handed its recorded directory finds the
+  folder again (the ownership check below still hands back no directory two chats'
+  trees recorded). A folder that cannot be made (a link at its name, a window that
+  is gone) leaves the session on the window. Limits: only the Kiro engine takes a
+  value per session, so chats sharing a process of another harness still share one
+  folder; and that engine does not hand the value to a command its separate process
+  tool (`control_bash_process`, in the sessions that have it) starts, which sees the
+  value the process was launched with. A command the shell tool puts in the
+  background has the session's own value. With the fabric off nothing here runs.
 - **A resumed conversation rejoins its tree.** A key whose process ended (a
   gateway restart, a transient backend exit) resumes on the tree it had, not on a
   fresh allocation whose old tree an hour's sweep would take with the work in it. The index lives in `agent_scratch_trees`. `get_or_create` awaits

@@ -1803,6 +1803,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     if runtime_fabric_on():
         from kiro_crew.acp import launch_fabric  # noqa: PLC0415 -- on only
 
+        await launch_fabric.session_scratch(host, request.backend, env)
         await launch_fabric.inject_xdist_auto_cap(
             host, request.backend, tools.inject_xdist_auto_cap, env
         )
