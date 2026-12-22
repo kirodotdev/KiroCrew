@@ -892,11 +892,21 @@ async def api_spawn(request: web.Request) -> web.Response:
     cwd = cleaned.get("cwd") or ""
     model = cleaned.get("model") or ""
     reasoning_effort = cleaned.get("reasoning_effort") or ""
+    # A worker naming its own agent is the omitted spawn (``resolve_spawn_agent``
+    # drops the name at admission), so the light tier treats it as one too.
+    from kiro_crew.mate_worker import names_own_worker
+
+    named_own_worker = (
+        not crew
+        and not _app_token_caller(request)
+        and not admitted_execution.app
+        and names_own_worker(agent, admitted_execution)
+    )
     model, reasoning_effort, light_note, light_warning, light_lean = await _light_tier_pins(
         cleaned,
         model,
         reasoning_effort,
-        named_elsewhere=bool(agent or crew or cleaned.get("backend")),
+        named_elsewhere=bool((agent and not named_own_worker) or crew or cleaned.get("backend")),
         execution=admitted_execution,
         backend=backend,
         start_backend=start_backend,
@@ -1045,6 +1055,8 @@ async def api_spawn(request: web.Request) -> web.Response:
             **({"app": app_token} if (app_token := _app_token_caller(request)) else {}),
             _memory_mode=admitted_mode,
             _execution_context=admitted_execution.to_record(),
+            # The parent's execution, not a child record an earlier pass wrote.
+            _execution_is_parent=True,
             _parent_spawn_policy=parent_spawn_policy,
             _parent_project_dirs=parent_dirs,
             **({"_preassigned_id": run_id} if run_id else {}),
