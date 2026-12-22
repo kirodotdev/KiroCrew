@@ -1938,7 +1938,7 @@ async def _get_or_create_impl(
                 first_turn.is_new,
                 first_turn.resumed,
             )
-    elif not await retire_below_floor(self, key, session, _won_race_retries):
+    elif not await retire_below_floor(self, key, session, _won_race_retries, resumed=resumed):
         return result
 
     maximum = constants.won_race_max_retries

@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 
 async def retire_below_floor(
-    allocation: SessionAllocationService, key: str, session: Any, retries: int
+    allocation: SessionAllocationService, key: str, session: Any, retries: int, *, resumed: bool
 ) -> bool:
     """Retire a looser new session with the live-session recycle, then bound its retry.
 
@@ -23,6 +23,17 @@ async def retire_below_floor(
         return False
     from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
 
+    if not resumed:
+        provider = session.provider
+        sid = (
+            provider.client._session_id
+            if allocation._deps.is_acp_provider(provider)
+            else provider.session_id
+        )
+        session_map = allocation._owner._session_map
+        # Only this unused start's id; a deferred promotion keeps its older conversation.
+        if sid and session_map.mapped_sid(key) == sid:
+            session_map.clear_sid(key)
     try:
         await _drain_despite_cancellation(
             allocation._evict_stale_session(key, session, held_by_caller=True)

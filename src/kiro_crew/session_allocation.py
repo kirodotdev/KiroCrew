@@ -1271,7 +1271,7 @@ class SessionAllocationService:
             # Gives the permit back unless a teardown during the call already did.
             self._release_reacquired(key, session)
             raise
-        if await retire_below_floor(self, key, session, _won_race_retries):
+        if await retire_below_floor(self, key, session, _won_race_retries, resumed=False):
             # A shared host cannot raise its spawn tier; retry on a dedicated provider.
             return await owner.get_or_create(
                 key,

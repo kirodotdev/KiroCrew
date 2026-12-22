@@ -217,9 +217,21 @@ async def get_subagent_runtime(
             ):
                 kwargs["sandbox_mode"] = configured
             if floor_for(parent_session_key):
+                from kiro_crew.acp.types import ACP_BACKEND_KIRO
+                from kiro_crew.mcp_gateway.session_confinement import (
+                    PER_CHAT_ENV,
+                    uses_shared_backends,
+                )
+
                 kwargs["sandbox_mode"] = session_tier(
                     kwargs.get("sandbox_mode", _SANDBOX_MODE_FALLBACK), parent_session_key
                 )
+                if kwargs.get("mcp_gateway_overlay") is not None and not await asyncio.to_thread(
+                    uses_shared_backends,
+                    kwargs.get("acp_backend", ACP_BACKEND_KIRO),
+                    kwargs["sandbox_mode"],
+                ):
+                    kwargs["extra_env"] = {**(kwargs.get("extra_env") or {}), PER_CHAT_ENV: "1"}
             # A live runtime spawned looser than a fresh one would be is replaced,
             # its runs stopped first so each reads its death as that stop.
             alive = existing is not None and existing.is_alive()

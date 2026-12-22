@@ -15258,7 +15258,9 @@ before publication; an unfloored reopen after retirement uses the gateway tier.
 
 The floor does not confine peer sessions, cron jobs, task runs or workflows the chat's agent
 creates. They run at the gateway's tier. An app that needs that confinement withholds
-those tools from its agent. The SDK has no call that removes an established floor; only deleting
+those tools from its agent. Side chats and threads a person opens on this chat also start
+at the gateway's tier, with read-only tools at most. The SDK has no call that removes an
+established floor; only deleting
 the chat removes it. An app open that loses its key to a person's new chat during the
 floor write is refused and removes the records it created when they are still unchanged
 and unshared. The writer lock covers the claim, value and linked-source checks and the

@@ -286,23 +286,35 @@ async def test_a_linked_chat_delete_retires_both_keys(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("parent_live", [False, True])
+@pytest.mark.parametrize("floor", ["", "strict"])
 async def test_a_companion_process_starts_at_its_parent_chats_floor(
-    tmp_path, monkeypatch, parent_live
+    tmp_path, monkeypatch, parent_live, floor
 ):
+    from types import SimpleNamespace
     from unittest.mock import patch
+
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
 
     state = _make_state(tmp_path)
     share_store(monkeypatch, state)
     key = "dashboard:hosting"
-    await _strict_record(state, key)
     manager = session_manager()
+    parent_env = {"LOCAL_OPTION": "kept"}
     if parent_live:
-        await manager.get_or_create(key)
+        provider, _, _ = await manager.get_or_create(key)
         manager.release(key)
+        provider.client = SimpleNamespace(
+            _sandbox_mode="auto",
+            _extra_env=parent_env,
+            _mcp_gateway_overlay=tmp_path / "overlay",
+        )
+    if floor:
+        await _strict_record(state, key)
 
     class Runtime:
         def __init__(self, agent=None, **kwargs):
             self.sandbox_mode = kwargs.get("sandbox_mode", "auto")
+            self.extra_env = kwargs.get("extra_env", {})
 
         async def spawn(self, **kwargs):
             return None
@@ -313,7 +325,12 @@ async def test_a_companion_process_starts_at_its_parent_chats_floor(
     with patch("kiro_crew.session._load_bg_runtime_types", return_value=(Runtime, OSError)):
         runtime = await manager.get_subagent_runtime(key)
         assert await manager.get_subagent_runtime(key) is runtime
-    assert runtime.sandbox_mode == "strict"
+    assert runtime.sandbox_mode == (floor or "auto")
+    expected_env = dict(parent_env) if parent_live else {}
+    if parent_live and floor:
+        expected_env[PER_CHAT_ENV] = "1"
+    assert runtime.extra_env == expected_env
+    assert parent_env == {"LOCAL_OPTION": "kept"}
     manager._subagent_runtimes.clear()
     await manager.close_all()
 
@@ -1100,21 +1117,105 @@ async def test_new_provider_handoff_ignores_an_unrelated_floor(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_new_provider_handoff_keeps_the_resumed_conversation(monkeypatch):
+@pytest.mark.parametrize("deferred", [False, True])
+async def test_new_provider_handoff_drops_only_its_unused_resume_id(
+    tmp_path, monkeypatch, deferred
+):
     from dataclasses import replace
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from kiro_crew.acp.types import ACP_BACKEND_KAS, ACP_BACKEND_KIRO, PROVIDER_LABEL_DEFAULT
+    from kiro_crew.session import FirstTurnState
 
     manager, providers, rows, killed = _handoff_manager(monkeypatch)
     service = manager._allocation_boundary()
-    service._deps = replace(service._deps, is_claude_provider=lambda p: True)
-    key, sid = "dashboard:resume-handoff", "saved-conversation"
-    manager._session_map.set(
-        key, sid, provider=service._deps.constants.provider_label_claude, cwd="/ws", kas_memory=""
+    label = PROVIDER_LABEL_DEFAULT if deferred else "kas"
+    service._deps = replace(
+        service._deps, is_acp_provider=lambda p: True, provider_label=lambda p: label
     )
+    key, previous = "dashboard:unused-handoff", "saved-conversation"
+    if deferred:
+        (tmp_path / f"{previous}.json").write_text("{}", encoding="utf-8")
+        (tmp_path / f"{previous}.jsonl").write_text(
+            '{"role":"user","content":"prior history"}\n', encoding="utf-8"
+        )
+        monkeypatch.setattr("kiro_crew.session_map._kiro_sessions_dir", lambda: tmp_path)
+        manager._session_map.set(key, previous, provider=label, cwd="/ws", kas_memory="off")
+    original = manager._provider_factory
+    attempts = []
+
+    def factory(*args, **kwargs):
+        provider = original(*args, **kwargs)
+        first = len(providers) == 1
+        provider.is_kas_backend = False
+        provider._history_replay_needed = deferred and first
+        provider.defer_replay_sid_promotion = deferred
+        provider.client = SimpleNamespace(
+            _session_id=f"fresh-{len(providers)}",
+            resumed=False,
+            backend=ACP_BACKEND_KIRO if deferred else ACP_BACKEND_KAS,
+        )
+
+        def resume(sid):
+            attempts.append(sid)
+            if not first:
+                provider.client.resumed = True
+                provider.client._session_id = sid
+
+        provider.client.set_resume_session_id = Mock(side_effect=resume)
+
+        async def start():
+            if first:
+                await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
+
+        provider.start.side_effect = start
+        return provider
+
+    monkeypatch.setattr(manager, "_provider_factory", factory)
+    try:
+        provider, is_new, resumed = await manager.get_or_create(key)
+        assert attempts == ([previous, previous] if deferred else [])
+        assert is_new and resumed is deferred
+        assert len(providers) == 2 and provider.sandbox_mode == "strict"
+        assert rows[0].first_turn is FirstTurnState.NOTHING_ARMED
+        providers[0].shutdown.assert_awaited_once()
+        assert manager._session_map.get(key) == (previous if deferred else "fresh-2")
+        assert manager.allocation_predecessor(key) == (previous if deferred else "fresh-1")
+        assert not manager.consume_replay_suppression(key)
+        manager.release(key)
+    finally:
+        await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_new_provider_handoff_keeps_the_resumed_conversation(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+    manager, providers, rows, killed = _handoff_manager(monkeypatch)
+    service = manager._allocation_boundary()
+    label = service._deps.constants.provider_label_claude
+    service._deps = replace(
+        service._deps, is_acp_provider=lambda p: True, provider_label=lambda p: label
+    )
+    key, sid = "dashboard:resume-handoff", "saved-conversation"
+    manager._session_map.set(key, sid, provider=label, cwd="/ws", kas_memory="off")
     original = manager._provider_factory
 
     def factory(*args, **kwargs):
         provider = original(*args, **kwargs)
         provider.session_id = sid
+        provider.is_kas_backend = False
+        provider.client = SimpleNamespace(
+            _session_id=sid,
+            resumed=True,
+            backend=ACP_BACKEND_CLAUDE,
+            set_resume_session_id=Mock(),
+        )
 
         async def raise_floor():
             await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
@@ -1124,11 +1225,12 @@ async def test_new_provider_handoff_keeps_the_resumed_conversation(monkeypatch):
 
     monkeypatch.setattr(manager, "_provider_factory", factory)
     try:
-        provider, _, _ = await manager.get_or_create(key)
+        provider, _, resumed = await manager.get_or_create(key)
+        assert resumed is True
         assert provider.sandbox_mode == "strict"
         assert len(providers) == 2
         for candidate in providers:
-            candidate.set_resume_session_id.assert_called_once_with(sid)
+            candidate.client.set_resume_session_id.assert_called_once_with(sid)
         assert manager._session_map.get(key) == sid
         providers[0].shutdown.assert_awaited_once()
         manager.release(key)
@@ -1299,7 +1401,7 @@ async def test_cancelled_final_recycle_settles_the_claimants_permit(monkeypatch)
         chat_sandbox_floor.note_floor(key, "strict")
         claimed.set()
         await await_until(recycle)
-        await retire_below_floor(service, key, rows[0], 0)
+        await retire_below_floor(service, key, rows[0], 0, resumed=False)
 
     task = asyncio.create_task(claim())
     try:
