@@ -27,7 +27,7 @@ import { mergePaneSends, paneRestoreText, parsePaneSent, type PaneSentRestore } 
 import { busySteerFlag } from './chat-input/busySend'
 import { stagedProjectTurnKey } from './chat-input/stagedProject'
 import { withQueuedAsBubbles } from './chat/crewmateBubbles'
-import { filterCrewmateChatWithBrowser } from './chat/crewmateBrowserLive'
+import { filterCrewmateChatWithLiveCards } from './chat/crewmateLiveCards'
 import { crewmateFollowUps } from './chat/crewmateChips'
 import { AWAITING_REPLY_ACTIVITY, useCrewmateAwaitingReply } from './chat/useCrewmateAwaitingReply'
 import { preparingCaption as preparingCaptionFor } from './chat/preparingCaption'
@@ -447,7 +447,7 @@ export default function ChatPane({
   // Queued rows are drawn in place from the slot's full row list, so a parked
   // message sits where it was sent (`withQueuedAsBubbles`).
   const messages = useMemo(
-    () => (crewmate ? filterCrewmateChatWithBrowser(withQueuedAsBubbles(allMessages, crewmateBubbleQueue)) : paneMessages),
+    () => (crewmate ? filterCrewmateChatWithLiveCards(withQueuedAsBubbles(allMessages, crewmateBubbleQueue)) : paneMessages),
     [crewmate, allMessages, paneMessages, crewmateBubbleQueue],
   )
   // A queued turn opens without the composer going idle (#20350).
@@ -970,7 +970,7 @@ export default function ChatPane({
     }),
     [paneProjectSwitchOff, anchorProjectBtn, setProjectPickerOpen],
   )
-  const { listMessages, renderers, unfold } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true, onSwitchProject, onOpenProjectPicker })
+  const { listMessages, renderers, unfold, liveSessionKey } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true, onSwitchProject, onOpenProjectPicker })
   // ⌘F / Ctrl+F opens the chat's history search while this pane offers it.
   const search = useMessageSearch(slotKey, findInChat)
   const { open: openSearch, close: closeSearch } = search
@@ -1284,7 +1284,7 @@ export default function ChatPane({
             // The slot's own liveness too, not only this session's stream: a
             // DM/member pane observing a turn driven elsewhere still follows.
             running={running || !!paneSlot?.running}
-            renderers={renderers}
+            renderers={renderers} liveSessionKey={liveSessionKey}
             hideCardOwnedOAuth={connectionsUiOn}
             // No "Ask the agent" on this list's notices: the hand-off navigates
             // away and unmounts the pane. Its composer text, files and pastes are

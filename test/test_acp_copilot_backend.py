@@ -964,6 +964,41 @@ async def test_the_spawn_hands_the_config_back_to_this_child_alone(tmp_path, mon
         await client._discard_copilot_mcp_config()
 
 
+@pytest.mark.asyncio
+async def test_a_windows_npm_shim_is_replaced_by_its_native_binary(tmp_path, monkeypatch) -> None:
+    """The session runs the ``copilot.exe`` the npm ``.cmd`` shim's loader starts."""
+    from kiro_crew.acp import launch as launch_mod
+    from kiro_crew.acp.harness.base import SpawnContext
+
+    npm_dir = tmp_path / "npm"
+    exe = npm_dir.joinpath(
+        "node_modules", "@github", "copilot", "node_modules", "@github", "copilot-win32-x64"
+    )
+    exe.mkdir(parents=True)
+    exe = exe / "copilot.exe"
+    exe.write_bytes(b"MZ")
+    shim = npm_dir / "copilot.cmd"
+    shim.write_text("@echo off\n", encoding="utf-8")
+    client = AcpClient(work_dir=tmp_path, acp_backend=COPILOT)
+
+    async def _resolve(_backend):
+        return (str(shim), [str(shim), "--acp"], "copilot", "copilot")
+
+    monkeypatch.setattr(launch_mod, "resolve_self_served_launch", _resolve)
+    monkeypatch.setattr(launch_mod, "_run_preflight_bounded", AsyncMock(return_value=()))
+    monkeypatch.setattr(copilot_mod, "copilot_repo_config_issue", lambda _folder: "")
+    client._prepare_session_mcp = AsyncMock()  # type: ignore[method-assign]
+    client._session_mcp_servers = lambda: []  # type: ignore[method-assign]
+    ctx = SpawnContext.__new__(SpawnContext)
+    object.__setattr__(ctx, "session", client)
+    object.__setattr__(ctx, "work_dir", tmp_path)
+    object.__setattr__(ctx, "sandbox_mode", "auto")
+    monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
+
+    plan = await copilot_mod.CopilotLaunch().resolve_spawn(ctx)
+    assert plan.argv == [str(exe.resolve()), "--acp"]
+
+
 @requires_symlinks
 def test_the_config_path_is_the_resolved_spelling(tmp_path, monkeypatch) -> None:
     """The sandbox carve-out matches the realpath spelling, so the file must use it."""

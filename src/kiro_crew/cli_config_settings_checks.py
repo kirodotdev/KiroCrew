@@ -20,12 +20,15 @@ def settings_value_error(key: str, value: object) -> str | None:
     the Bot routes' ``MEMBER_APPROVAL_MODES``, and an effort pin
     (:func:`_is_effort_pin`) to a level the loader keeps, and a name in a role map
     to the roles its loader reads (:func:`_unread_role_error`), and a name in
-    ``decisions.model_route`` to its loader's tiers (:func:`_unread_tier_error`), and
+    ``decisions.model_route`` to its loader's tiers (:func:`_unread_tier_error`), and a
+    name in ``agent.child_env_defaults`` to its loader's names
+    (:func:`_unread_env_name_error`), and
     ``decisions.nudge_wake.provider`` to the names its reader keeps, and the two
     profile slugs (``_PROFILE_SLUG_KEYS``) to the slugs the profile block matches. The loader
     clamps or replaces a number outside the range, falls back to UTC for a zone it
     cannot load, reads an effort level it does not know as unset, reads no pin under a
-    role it does not know, drops a route tier it does not know and reads a judge provider
+    role it does not know, drops a route tier or a child env name it does not know and
+    reads a judge provider
     it does not know as ``auto``, so a
     write that stores one reads back as a different setting than the one the command
     printed (kirodotdev/KiroCrew#48647). A profile slug the block does not match is kept
@@ -58,7 +61,7 @@ def _value_error(parts: list[str], value: object) -> str | None:
         if value in MEMBER_APPROVAL_MODES or value in (None, ""):
             return None
         return "approval_mode must be one of " + ", ".join(MEMBER_APPROVAL_MODES)
-    unread = _unread_role_error(parts) or _unread_tier_error(parts)
+    unread = _unread_role_error(parts) or _unread_tier_error(parts) or _unread_env_name_error(parts)
     if unread:
         return unread
     if _is_effort_pin(parts):
@@ -206,3 +209,19 @@ def _unread_tier_error(parts: list[str]) -> str | None:
     if parts[2] in DECISION_MODEL_ROUTE_TIERS:
         return None
     return "not a tier the loader reads; tiers: " + ", ".join(DECISION_MODEL_ROUTE_TIERS)
+
+
+def _unread_env_name_error(parts: list[str]) -> str | None:
+    """Why the loader sets no variable for the name *parts* names, or None.
+
+    ``agent.child_env_defaults`` is read name by name from the loader's own list and
+    any other name is dropped, so a default under another name is stored and reaches
+    no child.
+    """
+    if len(parts) != 3 or parts[:2] != ["agent", "child_env_defaults"]:
+        return None
+    from kiro_crew.config.sections import CHILD_ENV_DEFAULT_NAMES
+
+    if parts[2] in CHILD_ENV_DEFAULT_NAMES:
+        return None
+    return "not a name the loader reads; names: " + ", ".join(sorted(CHILD_ENV_DEFAULT_NAMES))

@@ -18,12 +18,13 @@
       "rate_limited_by_the_tunnel_edge_http_429_too_man": "Tünel ucu istekleri sınırladı (HTTP 429) — kısa sürede çok fazla istek gönderildi. Pano otomatik olarak yeniden dener; sorun sürerse birkaç saniye bekleyip sayfayı yeniden yükleyin.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "Bir terminalde kirocrew token komutunu çalıştırın, ardından oturum açma URL'sini aşağıya yapıştırıp Enter tuşuna basın.",
+      "browser_not_signed_in": "Bu tarayıcıda oturum açılmamış.",
       "scan_qr_cancel": "Taramayı iptal et",
       "scan_qr_code": "QR kodunu tara",
       "scan_qr_point_camera": "Kamerayı masaüstünde gösterilen oturum açma QR koduna doğrultun.",
       "server_temporarily_unavailable_http_status": "Sunucu geçici olarak kullanılamıyor (HTTP {{status}})",
       "session_expired": "Oturumun süresi doldu.",
-      "session_expired_sign_in_again": "Oturum açma bilgileriniz artık geçerli değil. Bir terminalde kirocrew token komutunu çalıştırın, ardından yeniden oturum açmak için oturum açma URL'sini bu sayfanın üstündeki başlığa yapıştırın.",
+      "session_expired_sign_in_again": "Oturum açmak için bir terminalde kirocrew token komutunu çalıştırın, ardından oturum açma URL'sini bu sayfanın üstündeki başlığa yapıştırın.",
       "sign_in_page_gateway_id": "Bu sayfayı {{id}} kimlikli {{productName}} sunuyor. kirocrew token komutu URL'nizle birlikte farklı bir kimlik yazdırdıysa o URL başka bir {{productName}} içindir.",
       "sign_in_url_not_verified_here": "Bu {{productName}}, oturum açma URL'sini doğrulayamadı. Bu adres, kastettiğinizden farklı bir {{productName}} örneğine ulaşıyor olabilir (örneğin yönlendirilmiş bir bağlantı noktası üzerinden) veya URL eksik kopyalanmış olabilir. Bu adresin kastettiğiniz {{productName}} örneğine ulaştığından emin olun, orada kirocrew token komutunu çalıştırın ve yeni oturum açma URL'sini aşağıya yapıştırın.",
       "stale_owner_session": "Bu oturum, yapılandırılan sahipten önce açılmış. Yeniden oturum açın.",
@@ -84,6 +85,7 @@
     "gateway_connected": "Ağ geçidi bağlı",
     "gateway_connecting": "Ağ geçidine bağlanılıyor…",
     "gateway_offline_reconnecting": "Ağ geçidi çevrimdışı — yeniden bağlanılıyor",
+    "not_signed_in_see_banner_above": "Oturum açılmamış — yukarıdaki başlığa bakın",
     "gateway_offline_session_expired_see_banner_above": "Ağ geçidi çevrimdışı — oturumun süresi doldu, yukarıdaki başlığa bakın",
     "host_offline_reconnects": "Ağ geçidi bu makinedeyse bir terminalde {{command}} komutuyla başlatın. Ona bir port yönlendirmesiyle ulaşıyorsanız yönlendirmenin hâlâ açık olduğunu kontrol edin. Ağ geçidi geri geldiğinde bu sayfa yeniden bağlanır.",
     "host_offline_sessions_kept": "Oturumlarınız korunur.",
@@ -3250,6 +3252,7 @@
       "status_applying": "Uygulanıyor…",
       "status_applying_step": "Adım {{done}}/{{total}} uygulanıyor…",
       "status_previewing": "Önizleme güncelleniyor…",
+      "status_stopped_step": "Adım {{step}}/{{total}} tamamlanmadı. “Devam et” işlemi bu adımdan itibaren yeniden başlatır.",
       "status_undoing": "Geri alınıyor…",
       "status_waiting_signin": "Oturum açmayı tamamlamanız bekleniyor…",
       "template_link": "Bunu varsayılan bot şablonunuzda değiştirin",
@@ -3811,32 +3814,14 @@
       "unknown": "Bilinmiyor"
     },
     "computerUseLiveView": {
-      "close": "Kapat",
-      "close_live_desktop_view": "Canlı masaüstü görünümünü kapat",
-      "desktop": "Masaüstü",
-      "desktop_app": "Masaüstü — {{name}}",
-      "desktop_live": "Masaüstü — canlı",
-      "drag_to_resize": "Yeniden boyutlandırmak için sürükleyin",
-      "enlarge": "Büyüt",
-      "enlarge_live_desktop_view": "Canlı masaüstü görünümünü büyüt",
+      "agents_window": "Ajanın penceresi",
+      "ended": "Bitti",
       "live_desktop_view": "Canlı masaüstü görünümü",
-      "minimize_live_desktop_view_to_corner": "Canlı masaüstü görünümünü köşeye küçült",
-      "minimize_to_corner": "Köşeye küçült",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "Henüz masaüstü karesi yok. Kareler, ajan bir uygulama penceresini okuduğunda görünür — parola alanı içeren bir pencere için ise hiçbir zaman görünmez.",
+      "no_picture_yet": "Henüz görüntü yok.",
+      "password_windows_never_shown": "Parola alanı içeren pencereler asla gösterilmez.",
       "read_only": "Salt okunur",
-      "read_only_relayed_from_the_agent_s_own_screensho": "Salt okunur — ajanın kendi ekran görüntülerinden aktarılır",
-      "resize_live_desktop_view_bottom": "Canlı masaüstü görünümünü yeniden boyutlandır (alt)",
-      "resize_live_desktop_view_bottom_left": "Canlı masaüstü görünümünü yeniden boyutlandır (sol alt)",
-      "resize_live_desktop_view_bottom_right": "Canlı masaüstü görünümünü yeniden boyutlandır (sağ alt)",
-      "resize_live_desktop_view_left": "Canlı masaüstü görünümünü yeniden boyutlandır (sol)",
-      "resize_live_desktop_view_right": "Canlı masaüstü görünümünü yeniden boyutlandır (sağ)",
-      "resize_live_desktop_view_top": "Canlı masaüstü görünümünü yeniden boyutlandır (üst)",
-      "resize_live_desktop_view_top_left": "Canlı masaüstü görünümünü yeniden boyutlandır (sol üst)",
-      "resize_live_desktop_view_top_right": "Canlı masaüstü görünümünü yeniden boyutlandır (sağ üst)",
-      "show_live_desktop_view": "Canlı masaüstü görünümünü göster",
-      "shrink": "Küçült",
-      "shrink_live_desktop_view": "Canlı masaüstü görünümünü küçült",
-      "updated": "güncellendi"
+      "updated": "güncellendi",
+      "view_full_screen": "Tam ekranda görüntüle"
     },
     "concurrencyCutChip": {
       "exec_lowered": "<0>Düşürülmüş sınır:</0> <1>şerit başına aynı anda en fazla {{cap}} ajan, önceki sınır {{configured}}</1>",
@@ -5432,6 +5417,12 @@
       "agent_recheck_still_missing": "Denetlendi: {{name}} ağ geçidi ana makinesinde kullanıma hazır değil.",
       "agent_installed": "Yüklü",
       "agent_missing_components": "Eksik: {{components}}",
+      "server_copy_antigravity_install": "{{url}} dosyasını indir ve {{server}} ile {{helper}} dosyalarını PATH üzerindeki tek bir dizine çıkar ya da ANTIGRAVITY_ACP_BIN değerini agy_acp_server yürütülebilir dosyasına ayarla.",
+      "server_copy_antigravity_verified": "{{productName}} yalnızca Google Antigravity ACP {{versions}} sürümlerini doğrular ve diğer sürümleri doğrulanana kadar reddeder.",
+      "server_copy_antigravity_install_any_host": "{{version}} sürümünü kur: agy-acp-server-{{version}}-PLATFORM.zip dosyasını https://dl.google.com/agy-extensions/releases/OS/ adresinden indir (OS macos, linux veya windows; PLATFORM darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 veya windows-arm64) ya da ANTIGRAVITY_ACP_BIN değerini agy_acp_server yürütülebilir dosyasına ayarla.",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP kendi başına oturum açar. Ağ geçidi ana makinesindeki bir terminalde $GEMINI_HOME/antigravity-acp/settings.json dosyasında auth.type değerini oauth-personal olarak ayarla ve yeni bir sohbet başlat; çalışma zamanı Google oturum açma sayfasını tarayıcıda açar.",
+      "server_copy_host_terminal_note": "Kurulumdan sonra ağ geçidi sahibi, Terminal paneli açıksa panonun Terminal panelinden böyle bir terminal açabilir.",
+      "server_copy_antigravity_verified_only": "{{productName}} yalnızca Google Antigravity ACP {{versions}} sürümlerini doğrular ve diğer sürümleri reddeder.",
       "agent_not_installed": "Yüklü değil",
       "agent_ready_to_use": "{{name}} yüklü ve kullanıma hazır.",
       "agent_recheck_failed": "{{name}} için kontrol başarısız oldu. “Yeniden denetle” düğmesine basın.",
@@ -5535,6 +5526,7 @@
       "setup_intro": "<0>{{platform}} ağ geçidi ana makinesinde</0> bir kodlama ajanını çalışır duruma getirin; ardından pano otomatik olarak açılır.",
       "setup_intro_unknown_platform": "<0>Ağ geçidi ana makinesinde</0> bir kodlama ajanını çalışır duruma getirin; ardından pano otomatik olarak açılır.",
       "setup_marker_retry_body": "{{productName}} panoyu açtı, ancak kurulumun tamamlandığını kaydedemedi. Bu işlem başarılı olana kadar bu ağ geçidindeki diğer tarayıcılar ve kişiler kurulum ekranını görmeye devam edebilir.",
+      "sign_in_to_continue": "Devam etmek için giriş yapın.",
       "sign_in_again_to_continue": "Devam etmek için yeniden giriş yapın.",
       "sign_in_bundled_hint": "Uzun yol, masaüstü uygulamasının kendi Kiro CLI kopyasıdır ({{binary}}). Bu komutlardan birini tam olarak gösterildiği gibi çalıştırın.",
       "sign_in_bundled_hint_windows": "Baştaki uzun bölüm PowerShell'i başlatır ve masaüstü uygulamasının kendi Kiro CLI kopyasını ({{binary}}) otomatik güncellemesi kapalı olarak çalıştırır. Bu komutlardan birini PowerShell'de veya Komut İstemi'nde tam olarak gösterildiği gibi çalıştırın.",
@@ -7618,6 +7610,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Aşağıda daha fazla",
+      "resize_section_list": "Bölüm listesini yeniden boyutlandır",
       "update_available": "güncelleme var"
     },
     "sideSheet": {
@@ -7821,7 +7814,9 @@
     },
     "computerUseLive": {
       "live": "Canlı · salt okunur",
-      "last_screenshot": "Son ekran görüntüsü",
+      "live_view_off": "Canlı görünüm kapalı",
+      "not_updating": "Güncellenmiyor",
+      "turn_on_in_settings": "Ayarlar'da aç",
       "reason_secure_field": "Duraklatıldı: parola alanı",
       "reason_walk_incomplete": "Duraklatıldı: çok büyük",
       "reason_window_unavailable": "Duraklatıldı: pencere yok",
@@ -7835,10 +7830,11 @@
       "reason_not_driving": "Durduruldu: ajan boşta",
       "reason_consent_pending": "İlk görüntü bekleniyor",
       "reason_stalled": "Durduruldu: çok yavaş",
-      "reason_busy": "Durduruldu: başka sohbette",
+      "reason_busy": "Başka bir sohbetin canlı görünümü bitince başlar.",
       "reason_disabled": "Bilgisayar Kullanımı kapalı",
       "reason_live_off": "Canlı görünüm kapalı",
       "reason_unsupported": "Burada kullanılamıyor",
+      "reason_another_window": "Duraklatıldı: başka bir sohbetin penceresi bekleniyor",
       "reason_other": "Duraklatıldı"
     },
     "startupModules": {
@@ -9463,6 +9459,8 @@
     "topics": "Konular",
     "updated_on": "{{date}} tarihinde güncellendi",
     "weaker_hidden": "Gizlenen zayıf eşleşmeler: {{count}}",
+    "knowledge_docs_failed": "Bu Bot'un Knowledge kaynakları okunamadı.",
+    "knowledge_docs": "Bu botun bilgisi: {{formatted}}",
     "undecodable_files_title": "Belleğe alınmadı: geçerli UTF-8 değil",
     "undecodable_files_fix": "Bellek klasöründeki her dosyayı UTF-8 metin olarak kaydedin: {{files}}",
     "undecodable_files_more": "+{{more}} tane daha"
@@ -12657,6 +12655,10 @@
         "move_all_waiting": "Onayınızı bekleyen bir görev henüz arka plana taşınamaz.",
         "move_all_failed": "Çalışan görevler arka plana taşınamadı.",
         "panel_keys_tip": "X, çerçeveli görevi durdurur. Shift+X, bu sohbette çalışan tüm arka plan görevlerini (henüz listelenmeyenler dahil) ve ajanın bir arka plan görevi için turunu durdurur."
+      },
+      "cronForkHint": {
+        "fork": "Yeni sohbette devam et",
+        "hint": "Bu zamanlanmış görevin sohbetinin izinleri sınırlıdır. Yeni bir sohbet olağan izinlerinizi kullanır."
       }
     },
     "chatPage": {
@@ -12974,6 +12976,7 @@
       "bulk_switch_switched_other": "{{count}} oturum değiştirildi: {{names}}",
       "cancel": "İptal",
       "chat_with_folder": "{{folder}} ile sohbet et",
+      "open_bot_of_folder": "Aç: {{name}}",
       "checking": "Denetleniyor…",
       "checking_remote_instances": "Uzak ekipler denetleniyor…",
       "checks_failed": "Denetimler başarısız",
@@ -15124,6 +15127,16 @@
         "word_count_approx_other": "~{{n}} sözcük",
         "word_count_one": "{{n}} sözcük",
         "word_count_other": "{{n}} sözcük"
+      },
+      "audience": {
+        "all_sources": "Tüm kaynaklar",
+        "global": "Genel (tüm Bot'lar)",
+        "global_only": "Yalnızca genel",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot'lar yüklenemedi.",
+        "for_bot": "Yalnızca Bot {{name}} için",
+        "removed_bot": "kaldırılmış bir bot",
+        "add_for": "Kimin için"
       }
     },
     "layoutEditorHarness": {
@@ -19985,6 +19998,8 @@
         "whats_new_in": "{{version}} sürümündeki yenilikler"
       },
       "remoteControlCard": {
+        "copy_endpoint_id": "Uç nokta kimliğini kopyala",
+        "endpoint_id": "Uç nokta kimliği",
         "cannot_host_yet": "Uzaktan Kontrol, uzaktan erişime izin veren bir şirket SSO oturumunun açılmasını bekliyor (Ayarlar → Kiro hesabı). O zamana kadar bu ekibe hiçbir şey ulaşamaz.",
         "connecting": "Uzaktan Kontrol açık ve bağlanıyor. Yeniden başlatma gerekmez.",
         "load_failed": "Uzaktan Kontrol ayarı okunamadı",

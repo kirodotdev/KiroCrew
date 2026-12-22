@@ -744,6 +744,8 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
         # each gate by the record's instance; the id is opaque. The
         # executor sets the task's run before it awaits this callback.
         approval_id = f"task-gate-{task.index}-{uuid.uuid4().hex[:8]}"
+        from kiro_crew.messaging import owner_grants
+
         result = await self.dashboard_state.request_approval(
             approval_id=approval_id,
             source="taskrunner",
@@ -751,6 +753,7 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
             tool_purpose="Task requires manual approval before execution",
             run_task_id=task.run_task_id,
             task_index=task.index,
+            person_only=owner_grants.asking_run_withheld(),
         )
         sel().log_api_access(
             caller="taskrunner",
@@ -850,7 +853,8 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
 
         restart_admission.wire(self.dashboard_state, self)
     if self.dashboard_state and not self._test_mode:
-        # Told when Crew bots cannot follow the Settings harness and run on KAS.
+        # Told when Crew bots cannot follow the Settings harness; the notice says
+        # where they run instead.
         from kiro_crew import crewmate_harness_notice
 
         crewmate_harness_notice.schedule(self.dashboard_state)

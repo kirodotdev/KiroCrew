@@ -215,8 +215,9 @@
       "file_pending_review_outside_app_exit": "Échec de l’enregistrement. Ce fichier de paramètres a été modifié en dehors de {{productName}}. Appuie sur {{control}}, vérifie la modification dans Paramètres → Sécurité, puis réessaie.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "Lance kirocrew token dans un terminal, colle l’URL de connexion ci-dessous, puis appuie sur Entrée.",
+      "browser_not_signed_in": "Ce navigateur n’est pas connecté.",
       "session_expired": "Session expirée.",
-      "session_expired_sign_in_again": "Ta connexion n’est plus valide. Exécute kirocrew token dans un terminal, puis colle l’URL de connexion dans la bannière en haut de cette page pour te reconnecter.",
+      "session_expired_sign_in_again": "Pour te connecter, exécute kirocrew token dans un terminal, puis colle l’URL de connexion dans la bannière en haut de cette page.",
       "stale_owner_session": "Cette session est antérieure au propriétaire configuré. Reconnectez-vous.",
       "stale_owner_session_sign_in_again": "Cette session est antérieure au propriétaire configuré (elle a été ouverte avant la définition de KIROCREW_OWNER_ID). Exécutez kirocrew token dans un terminal, puis collez l'URL de connexion dans la bannière en haut de cette page pour vous reconnecter.",
       "stream_ended_without_completion": "Flux interrompu avant la fin",
@@ -276,6 +277,7 @@
     "host_offline_title": "Impossible de joindre la passerelle.",
     "host_offline_reconnects": "Si la passerelle est sur cette machine, relance-la depuis un terminal avec {{command}}. Si tu y accèdes via une redirection de port, vérifie que la redirection est toujours active. Cette page se reconnecte dès son retour.",
     "host_offline_sessions_kept": "Tes sessions sont conservées.",
+    "not_signed_in_see_banner_above": "Non connecté — voir la bannière ci-dessus",
     "gateway_offline_session_expired_see_banner_above": "Passerelle hors ligne — session expirée, voir la bannière ci-dessus",
     "i_d_like_to_request_a_feature": "J’aimerais demander une fonctionnalité !",
     "iam_identity_center": "IAM Identity Center",
@@ -3568,32 +3570,14 @@
       "hide_resolved_count_other": "Masquer {{count}} résolus"
     },
     "computerUseLiveView": {
-      "close": "Fermer",
-      "close_live_desktop_view": "Fermer la vue du bureau en direct",
-      "desktop": "Bureau",
-      "desktop_app": "Bureau — {{name}}",
-      "desktop_live": "Bureau — en direct",
-      "drag_to_resize": "Fais glisser pour redimensionner",
-      "enlarge": "Agrandir",
-      "enlarge_live_desktop_view": "Agrandir la vue du bureau en direct",
+      "agents_window": "Fenêtre de l’agent",
+      "ended": "Terminé",
       "live_desktop_view": "Vue du bureau en direct",
-      "minimize_live_desktop_view_to_corner": "Réduire la vue du bureau en direct dans le coin",
-      "minimize_to_corner": "Réduire dans le coin",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "Pas encore d’images du bureau. Les images apparaissent quand l’agent lit une fenêtre d’application — et jamais pour une fenêtre contenant un champ de mot de passe.",
+      "no_picture_yet": "Pas encore d’image.",
+      "password_windows_never_shown": "Les fenêtres contenant un champ de mot de passe ne sont jamais affichées.",
       "read_only": "Lecture seule",
-      "read_only_relayed_from_the_agent_s_own_screensho": "Lecture seule — relayé depuis les captures d’écran de l’agent",
-      "resize_live_desktop_view_bottom": "Redimensionner la vue du bureau en direct (bas)",
-      "resize_live_desktop_view_bottom_left": "Redimensionner la vue du bureau en direct (en bas à gauche)",
-      "resize_live_desktop_view_bottom_right": "Redimensionner la vue du bureau en direct (en bas à droite)",
-      "resize_live_desktop_view_left": "Redimensionner la vue du bureau en direct (gauche)",
-      "resize_live_desktop_view_right": "Redimensionner la vue du bureau en direct (droite)",
-      "resize_live_desktop_view_top": "Redimensionner la vue du bureau en direct (haut)",
-      "resize_live_desktop_view_top_left": "Redimensionner la vue du bureau en direct (en haut à gauche)",
-      "resize_live_desktop_view_top_right": "Redimensionner la vue du bureau en direct (en haut à droite)",
-      "show_live_desktop_view": "Afficher la vue du bureau en direct",
-      "shrink": "Réduire",
-      "shrink_live_desktop_view": "Réduire la vue du bureau en direct",
-      "updated": "mise à jour"
+      "updated": "mise à jour",
+      "view_full_screen": "Voir en plein écran"
     },
     "contentRenderer": {
       "changes_update_svg_preview_as_you_type": "Les modifications mettent à jour l’aperçu pendant la saisie.",
@@ -4528,6 +4512,7 @@
       "set_up_kiro": "Configurer Kiro",
       "setup": "Configuration",
       "setup_check_unavailable": "Vérification de la configuration indisponible",
+      "sign_in_to_continue": "Connecte-toi pour continuer.",
       "sign_in_again_to_continue": "Reconnectez-vous pour continuer.",
       "sign_in_bundled_hint": "Le long chemin est la copie de Kiro CLI intégrée à l’application de bureau ({{binary}}). Exécute l’une de ces commandes exactement telle qu’elle est affichée.",
       "sign_in_bundled_hint_windows": "La longue première partie lance PowerShell et exécute la copie de Kiro CLI intégrée à l’application de bureau ({{binary}}), avec sa mise à jour automatique désactivée. Exécute l’une de ces commandes exactement telle qu’elle est affichée, dans PowerShell ou l’invite de commandes.",
@@ -4591,6 +4576,12 @@
       "agent_install_adapter_on_host": "Installe l’adaptateur ACP de {{name}} ({{components}}) sur l’hôte de la passerelle.",
       "agent_cli_found": "La CLI de {{name}} a été trouvée sur l’hôte de la passerelle.",
       "agent_missing_components": "Composants manquants : {{components}}",
+      "server_copy_antigravity_install": "Télécharge {{url}} et décompresse {{server}} et {{helper}} dans un même répertoire du PATH, ou définis ANTIGRAVITY_ACP_BIN sur son exécutable agy_acp_server.",
+      "server_copy_antigravity_verified": "{{productName}} ne vérifie que Google Antigravity ACP {{versions}} et refuse les autres versions tant qu’elles ne sont pas vérifiées.",
+      "server_copy_antigravity_install_any_host": "Installe {{version}} : télécharge agy-acp-server-{{version}}-PLATFORM.zip depuis https://dl.google.com/agy-extensions/releases/OS/ (OS vaut macos, linux ou windows ; PLATFORM vaut darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 ou windows-arm64), ou définis ANTIGRAVITY_ACP_BIN sur son exécutable agy_acp_server.",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP se connecte de son côté. Dans un terminal sur l’hôte de la passerelle, définis auth.type sur oauth-personal dans $GEMINI_HOME/antigravity-acp/settings.json et démarre un nouveau chat ; le runtime ouvre la connexion Google dans le navigateur.",
+      "server_copy_host_terminal_note": "Après la configuration, le propriétaire de la passerelle peut ouvrir un tel terminal depuis le panneau Terminal du tableau de bord, là où ce panneau est activé.",
+      "server_copy_antigravity_verified_only": "{{productName}} ne vérifie que Google Antigravity ACP {{versions}} et refuse les autres versions.",
       "agent_install_needs_node": "Cette commande nécessite Node.js et npm sur l’hôte de la passerelle. <0>Télécharger Node.js</0>",
       "agent_install_then_check": "Après l’installation, appuie sur Revérifier pour que la passerelle recherche à nouveau {{name}}.",
       "agent_recheck_still_missing": "Vérifié : {{name}} n’est pas prêt à l’emploi sur l’hôte de la passerelle.",
@@ -6011,6 +6002,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Plus bas",
+      "resize_section_list": "Redimensionner la liste des sections",
       "update_available": "mise à jour disponible"
     },
     "sideSheet": {
@@ -7952,6 +7944,7 @@
       "status_applying": "Application en cours…",
       "status_applying_step": "Application de l’étape {{done}} sur {{total}}…",
       "status_previewing": "Mise à jour de l'aperçu…",
+      "status_stopped_step": "L’étape {{step}} sur {{total}} n’a pas abouti. Appuie sur Continuer pour reprendre à partir de cette étape.",
       "status_undoing": "Annulation en cours…",
       "status_waiting_signin": "En attente de la fin de ta connexion…",
       "title_hook_create": "Ajouter un hook : {{name}}",
@@ -8862,7 +8855,9 @@
     },
     "computerUseLive": {
       "live": "En direct · lecture seule",
-      "last_screenshot": "Dernière capture",
+      "live_view_off": "La vue en direct est désactivée",
+      "not_updating": "Pas de mise à jour",
+      "turn_on_in_settings": "Activer dans les Réglages",
       "reason_secure_field": "Pause : mot de passe",
       "reason_walk_incomplete": "Pause : fenêtre trop grande",
       "reason_window_unavailable": "Pause : fenêtre indisponible",
@@ -8876,10 +8871,11 @@
       "reason_not_driving": "Arrêté : agent inactif",
       "reason_consent_pending": "En attente d’une capture",
       "reason_stalled": "Arrêté : capture trop lente",
-      "reason_busy": "Arrêté : autre chat en direct",
+      "reason_busy": "Démarre quand la vue en direct d'un autre chat se termine.",
       "reason_disabled": "Arrêté : Computer Use coupé",
       "reason_live_off": "Arrêté : direct désactivé",
       "reason_unsupported": "Indisponible ici",
+      "reason_another_window": "Pause : en attente de la fenêtre d’un autre chat",
       "reason_other": "En pause"
     },
     "yoloMigrationNotice": {
@@ -12162,6 +12158,10 @@
         "move_all_waiting": "Une tâche qui attend ton approbation ne peut pas encore passer en arrière-plan.",
         "move_all_failed": "Impossible de passer les tâches en cours en arrière-plan.",
         "panel_keys_tip": "X arrête la tâche encadrée. Maj+X arrête toutes les tâches d'arrière-plan en cours de ce chat, même celles pas encore listées, et le tour de l'agent pour une tâche d'arrière-plan."
+      },
+      "cronForkHint": {
+        "fork": "Continuer dans un nouveau chat",
+        "hint": "Le chat de cette tâche planifiée a des autorisations limitées. Un nouveau chat utilise tes autorisations habituelles."
       }
     },
     "chatPage": {
@@ -12985,6 +12985,7 @@
       "muted": "En sourdine : ni son, ni notification, ni badge",
       "process_released": "En veille : se réveille au prochain message",
       "chat_with_folder": "Chat avec {{folder}}",
+      "open_bot_of_folder": "Ouvrir {{name}}",
       "conductor_tag": "conducteur",
       "models": "Filtrer par modèle",
       "model_default_label": "Aucun modèle choisi (défaut de l’agent)",
@@ -14680,6 +14681,16 @@
         "extraction_effort_label": "Effort d'extraction",
         "effort_hint": "Par défaut, l'effort est High jusqu'à ce que tu choisisses un niveau.",
         "effort_model_unknown_hint": "Le modèle est choisi à l'exécution, donc l'effort ne s'applique que si le modèle résolu le prend en charge. Par défaut, l'effort est High."
+      },
+      "audience": {
+        "all_sources": "Toutes les sources",
+        "global": "Global (tous les Bots)",
+        "global_only": "Global uniquement",
+        "show_documents_for": "Bot",
+        "bots_failed": "Impossible de charger les Bots.",
+        "for_bot": "Uniquement pour le Bot {{name}}",
+        "removed_bot": "un Bot supprimé",
+        "add_for": "Disponible pour"
       }
     },
     "localStorageDebug": {
@@ -20376,6 +20387,8 @@
       },
       "remoteControlCard": {
         "title": "Contrôle à distance",
+        "endpoint_id": "ID du point de terminaison",
+        "copy_endpoint_id": "Copier l’ID du point de terminaison",
         "on": "Le contrôle à distance est activé. Ton compte Kiro peut accéder à {{productName}} depuis tes autres appareils.",
         "not_connected": "Le Contrôle à distance est activé mais pas connecté. Si tu l’as configuré depuis le dernier démarrage de {{productName}}, redémarre {{productName}}. Si la tuile Tunnel de l’Aperçu affiche une erreur, cette erreur en donne la raison. Si le Contrôle à distance utilise la connexion Kiro de cette Crew, il lui faut une connexion SSO d’entreprise valide. Connecte-toi avec le SSO de ton entreprise dans Réglages → Compte Kiro.",
         "connecting": "Le contrôle à distance est activé et se connecte. Aucun redémarrage n’est nécessaire.",
@@ -22988,7 +23001,9 @@
     "copy_reason_provider_active": "Arrêtée : un fournisseur de mémoire remplace la mémoire de {{target}}.",
     "copy_reason_bot_deleted": "{{target}} a été supprimé. Pour annuler ceci, crée un bot avec sa mémoire.",
     "copy_reason_restored": "Arrêtée : la mémoire de {{store}} a été restaurée depuis une sauvegarde. Copie à nouveau pour continuer.",
-    "copy_reason_repeated_error": "Arrêtée : échec 3 fois de suite. Copie à nouveau pour continuer."
+    "copy_reason_repeated_error": "Arrêtée : échec 3 fois de suite. Copie à nouveau pour continuer.",
+    "knowledge_docs_failed": "Impossible de lire les sources Knowledge de ce Bot.",
+    "knowledge_docs": "Connaissances de ce Bot : {{formatted}}"
   },
   "uiLocations": {
     "description": {
