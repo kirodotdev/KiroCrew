@@ -23,7 +23,6 @@ _UNREAD = {
     "masks": Tri.UNKNOWN,
     "registry_declared": True,
     "org_rule_start": "hand_back",
-    "resumable": False,
     "engine_native": Tri.YES,
 }
 
@@ -63,6 +62,13 @@ def test_early_hibernation_is_held_as_the_workspace_hold_holds_it(monkeypatch, r
     monkeypatch.setattr(session_environment, "session_environments_enabled", lambda: False)
     facts = SessionFacts(remote_workspace=remote)
     assert verdict.may_hibernate_early(facts) is not session_hibernate.workspace_hold(_KEY)
+
+
+@pytest.mark.parametrize(("resumable", "early"), [(None, True), (True, True), (False, False)])
+def test_a_session_that_cannot_be_resumed_never_hibernates_early(resumable, early):
+    facts = SessionFacts(resumable=resumable)
+    assert verdict.may_hibernate_early(facts) is early
+    assert verdict.join_refusal(facts) == "" and verdict.http_replace_scope(facts) == "all"
 
 
 def test_with_every_slot_unset_no_answer_restricts_anything():

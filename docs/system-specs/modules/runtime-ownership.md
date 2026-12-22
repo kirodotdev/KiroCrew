@@ -291,21 +291,22 @@ Nothing splits the pool by person or by app. A stored
 `agent.chat_runtime_sharing_isolate_people` is an unknown key: it loads without an
 error, is kept on save as main keeps any unknown key, and nothing reads it.
 
-**The session verdict.** `fabric_session_verdict` (fabric-only; no caller asks it yet)
-holds one placement's facts in `SessionFacts` and answers three questions from them:
-`join_refusal` (why the session keeps an engine of its own), `http_replace_scope` (which
-MCP entries the HTTP front may replace) and `may_hibernate_early`. It adds to the checks
-the callers already make and replaces none of them. Each fact has one owner. The share
-placement owns `masks` and `engine_native`, which decide joining; the HTTP front's
-session setup owns `registry_declared` and `org_rule_start`, which decide the HTTP
-scope; the idle sweep owns `resumable`, which decides early hibernation. An owner that
-does not fill its slot leaves it `None`, and no answer changes on it, so today the
-answers are the ones in place: `facts_at_placement` fills `remote_workspace` and
-`bound_work_dir`, main's `session_environment` and `session_workspace` refusals, a remote
-workspace also holds a session to the ordinary idle timeout, and the HTTP scope is
-`all`. No fact names a person. `JOIN_REFUSALS` lists every join refusal code with main's
-code for the same refusal; `test_fabric_session_verdict.py` reads the codes from the
-source, so a code missing from the table fails.
+**The session verdict.** `fabric_session_verdict` (fabric-only) holds one placement's
+facts in `SessionFacts` and answers three questions from them: `join_refusal` (why the
+session keeps an engine of its own), `http_replace_scope` (which MCP entries the HTTP
+front may replace) and `may_hibernate_early`. It adds to the checks the callers already
+make and replaces none of them. Each fact has one owner. The share placement owns
+`masks` and `engine_native`, which decide joining; the HTTP front's session setup owns
+`registry_declared` and `org_rule_start`, which decide the HTTP scope; the idle sweep
+owns `resumable` (`session_hibernate.resumable`), which decides early hibernation, and
+is the one caller so far. An owner that does not fill its slot leaves it `None`, and no
+answer changes on it, so today the answers are the ones in place: `facts_at_placement`
+fills `remote_workspace` and `bound_work_dir`, main's `session_environment` and
+`session_workspace` refusals, a remote workspace also holds a session to the ordinary
+idle timeout, and the HTTP scope is `all`. No fact names a person. `JOIN_REFUSALS` lists
+every join refusal code with main's code for the same refusal;
+`test_fabric_session_verdict.py` reads the codes from the source, so a code missing from
+the table fails.
 
 `limits_off` names the memory and concurrency limits: some of `session_cap` (no per-process session cap), `start_gates` (no width
 on the `session/new` gates, the cold-start permits or the spawn admission),

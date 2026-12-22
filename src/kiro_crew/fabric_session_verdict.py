@@ -1,7 +1,8 @@
 """The facts the runtime fabric reads about one session's placement, and three answers.
 
-Fabric-only: with the ``runtime_fabric`` switch off nothing imports it. No caller asks
-it yet. An answer decides only from the facts here; the checks a caller already makes
+Fabric-only: with the ``runtime_fabric`` switch off nothing imports it. The idle sweep
+asks :func:`may_hibernate_early` (``session_hibernate``); the other two answers have no
+caller yet. An answer decides only from the facts here; the checks a caller already makes
 stay with it (``chat_sharing_ineligible_reason``, ``session_idle_clock.hibernate_limit``,
 ``fabric_runtime_session_setup.session_confined``), and every one of them must agree.
 
@@ -54,7 +55,7 @@ class SessionFacts:
       of ``mcp_gateway.http_rule.VERDICTS``. Kept on the Crew session record. Owner:
       the same setup; decides the HTTP scope.
     * ``resumable``: whether a later ``session/load`` can bring the session back
-      (``session_parts.policy``). Owner: the idle sweep; decides early hibernation.
+      (``session_hibernate.resumable``). Owner: the idle sweep; decides early hibernation.
     * ``engine_native``: whether the engine starts MCP servers of its own for the
       session, outside Crew's session scope. UNKNOWN: unreadable. Owner: the share
       placement; decides joining.
@@ -136,7 +137,8 @@ def http_replace_scope(facts: SessionFacts) -> HttpScope:
 def may_hibernate_early(facts: SessionFacts) -> bool:
     """Whether no fact here holds an idle session to the ordinary idle timeout.
 
-    A remote workspace does, as ``session_hibernate.workspace_hold`` does: ending the
-    runtime stops the commands still running there.
+    A remote workspace does (ending the runtime stops the commands still running there),
+    and so does a session that cannot be resumed: its next start would know nothing of
+    the conversation.
     """
-    return not facts.remote_workspace
+    return not facts.remote_workspace and facts.resumable is not False
