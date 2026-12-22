@@ -421,7 +421,7 @@ def _reset_usage_limit_pause():
     background passes, mute the cron bell, or lend its windows' reset to the tests
     after it on the worker. ``reset_state`` clears ``_hold_until``, ``_noticed_reset``,
     ``_windows``, ``_refresh_requested``, ``_limit_met_at``,
-    ``_account``, ``_named_account``, ``_refresher`` and ``_hold_releaser``."""
+    ``_account``, ``_hold_account``, ``_windows_open`` and ``_refresher``."""
 
     def clear():
         module = sys.modules.get("kiro_crew.usage_limit_pause")

@@ -1,16 +1,16 @@
-"""A scheduled job's saved usage-limit hold ends when the account can run again.
+"""A scheduled job's hold ends when the account can run again before the reset.
 
 Spec: ``docs/system-specs/common/error-handling.md``, "Usage limit mid-turn", rule 3. Each
-test holds a real job in a real cron store with a Kiro 402, then publishes a usage reading
-the way the dashboard does, and reads the store back.
+test holds a real job in a real cron store with a Kiro 402, publishes a usage reading the
+way the dashboard does, and asks the job, as the scheduler does, how long it waits.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,7 +19,6 @@ from usage_limit_fakes import kas_402_error
 from kiro_crew import usage_limit_pause
 from kiro_crew.acp.client import AcpError, _raise_acp_error
 from kiro_crew.cron import CronJob, CronService
-from kiro_crew.dashboard import usage_limit_refresh
 from kiro_crew.dashboard.handlers import sessions
 from kiro_crew.usage_limit_cron_hold import hold_for_usage_limit
 
@@ -64,126 +63,164 @@ def _other_harness_limit() -> AcpError:
     return _raised({"code": -32000, "message": message, "data": {}}, "claude")
 
 
-def _stored(base: Path, job_id: str) -> CronJob:
+def _stored(base: Path) -> CronJob:
     svc = CronService(base_dir=base)
     svc._load()
-    job = svc.get_job(job_id)
-    assert job is not None
+    (job,) = svc.list_jobs(include_disabled=True)
     return job
 
 
-async def _held(base: Path, exc: AcpError, **fields: Any) -> tuple[CronService, Any, str]:
-    """A service whose one job met *exc* and saved its hold, bound to the pause rule."""
+def _waits(base: Path) -> float | None:
+    """The stored job's wait in days, as every schedule reader asks for it."""
+    until = _stored(base).failure_backoff_until()
+    return None if until is None else round((until - time.time()) / _DAY, 1)
+
+
+async def _run(svc: CronService, *limits: AcpError) -> CronJob:
+    """Run the one job of *svc* once for each of *limits*, each run meeting that limit."""
+    (job,) = svc.list_jobs(include_disabled=True)
+    for exc in limits:
+
+        async def turn(run: CronJob, exc: AcpError = exc) -> None:
+            assert hold_for_usage_limit(run, exc, None) is not None
+            run.last_status = "error"
+
+        svc._on_job = turn
+        await svc._execute_with_timeout(job)
+        await asyncio.to_thread(svc._merge_job_result, job)
+        (job,) = svc.list_jobs(include_disabled=True)
+    return job
+
+
+async def _held(base: Path, *limits: AcpError) -> CronService:
+    """A service whose one job met *limits* while account ``a`` had its weekly window spent."""
     svc = CronService(base_dir=base)
     svc._load()
-    job_id = (await svc.add_job_async(name="watcher", message="m", every_secs=300)).id
-    state = SimpleNamespace(crons=svc, _background_tasks=set())
-    usage_limit_refresh.bind(state)
+    await svc.add_job_async(name="watcher", message="m", every_secs=300)
     _publish("a", weekly=100.0)
-
-    async def turn(run: CronJob) -> None:
-        assert hold_for_usage_limit(run, exc, None) is not None
-        run.last_status = "error"
-        for name, value in fields.items():
-            setattr(run, name, value)
-
-    svc._on_job = turn
-    job = svc.get_job(job_id)
-    assert job is not None
-    await svc._execute_with_timeout(job)
-    await asyncio.to_thread(svc._merge_job_result, job)
-    assert _stored(base, job_id).limit_hold_until > time.time()
-    return svc, state, job_id
-
-
-async def _settle(state: Any) -> None:
-    await asyncio.gather(*list(state._background_tasks))
+    await _run(svc, *limits)
+    assert _waits(base) is not None
+    return svc
 
 
 @pytest.mark.asyncio
-async def test_another_account_ends_the_saved_hold(tmp_path: Path) -> None:
-    svc, state, job_id = await _held(tmp_path, _kiro_402())
+async def test_another_account_ends_the_hold(tmp_path: Path) -> None:
+    await _held(tmp_path, _kiro_402())
     # Spent too, so only the change of account can end the hold.
     _publish("b", weekly=100.0)
-    await _settle(state)
-    stored = _stored(tmp_path, job_id)
-    assert (stored.limit_hold_until, stored.limit_hold_from_usage) == (0.0, False)
-    live = svc.get_job(job_id)
-    assert live is not None and live.failure_backoff_until() is None
+    assert _waits(tmp_path) is None
+    # Back on the spent account, the job would only meet the limit again.
+    _publish("a", weekly=100.0)
+    assert _waits(tmp_path) == 6.0
 
 
 @pytest.mark.asyncio
-async def test_a_reading_with_no_spent_window_ends_the_saved_hold(tmp_path: Path) -> None:
-    _svc, state, job_id = await _held(tmp_path, _kiro_402())
+async def test_leaving_the_account_ends_the_hold_before_the_next_reading(tmp_path: Path) -> None:
+    await _held(tmp_path, _kiro_402())
+    usage_limit_pause.forget_account()
+    assert _waits(tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_a_reading_with_no_spent_window_ends_the_hold(tmp_path: Path) -> None:
+    await _held(tmp_path, _kiro_402())
     _publish("a", weekly=40.0)
-    await _settle(state)
-    assert _stored(tmp_path, job_id).limit_hold_until == 0.0
+    assert _waits(tmp_path) is None
+    # A failed refresh carries no windows and takes nothing back.
+    sessions._publish_usage({"available": False})
+    assert _waits(tmp_path) is None
 
 
 @pytest.mark.asyncio
 async def test_the_hold_stays_while_a_window_is_spent(tmp_path: Path) -> None:
-    _svc, state, job_id = await _held(tmp_path, _kiro_402())
-    before = _stored(tmp_path, job_id).limit_hold_until
+    await _held(tmp_path, _kiro_402())
     _publish("a", weekly=100.0)
-    # A reading with no windows says nothing about them.
-    usage_limit_pause.note_usage_windows([])
-    await _settle(state)
-    stored = _stored(tmp_path, job_id)
-    assert (stored.limit_hold_until, stored.limit_hold_from_usage) == (before, True)
+    sessions._publish_usage({"available": False})
+    assert _waits(tmp_path) == 6.0
 
 
 @pytest.mark.asyncio
 async def test_a_reading_that_names_no_account_is_no_change_of_account(tmp_path: Path) -> None:
-    _svc, state, job_id = await _held(tmp_path, _kiro_402())
-    before = _stored(tmp_path, job_id).limit_hold_until
+    await _held(tmp_path, _kiro_402())
     _publish(None, weekly=100.0)
+    assert _waits(tmp_path) == 6.0
     _publish("a", weekly=100.0)
-    await _settle(state)
-    assert _stored(tmp_path, job_id).limit_hold_until == before
+    assert _waits(tmp_path) == 6.0
     # A move to another account is still seen across a reading that named none.
     _publish(None, weekly=100.0)
     _publish("b", weekly=100.0)
-    await _settle(state)
-    assert _stored(tmp_path, job_id).limit_hold_until == 0.0
+    assert _waits(tmp_path) is None
 
 
 @pytest.mark.asyncio
-async def test_a_limit_that_named_its_own_reset_keeps_its_hold(tmp_path: Path) -> None:
-    """Another harness's limit: the Kiro account's change and its reading do not concern it."""
-    _svc, state, job_id = await _held(tmp_path, _other_harness_limit())
-    before = _stored(tmp_path, job_id).limit_hold_until
-    _publish("b", weekly=5.0)
-    await _settle(state)
-    assert _stored(tmp_path, job_id).limit_hold_until == before
-
-
-@pytest.mark.asyncio
-async def test_a_failure_streak_keeps_its_backoff(tmp_path: Path) -> None:
-    _svc, state, job_id = await _held(
-        tmp_path, _kiro_402(), consecutive_failures=6, auto_pause_after_failures=0
-    )
-    _publish("b", weekly=5.0)
-    await _settle(state)
-    stored = _stored(tmp_path, job_id)
-    assert stored.limit_hold_until == 0.0 and stored.consecutive_failures == 6
-
-
-@pytest.mark.asyncio
-async def test_a_failed_save_keeps_the_hold_and_the_next_reading_ends_it(
+async def test_a_store_that_cannot_be_written_does_not_keep_the_hold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    svc, state, job_id = await _held(tmp_path, _kiro_402())
-    before = _stored(tmp_path, job_id).limit_hold_until
+    svc = await _held(tmp_path, _kiro_402())
 
     def refuse() -> None:
         raise OSError("disk full")
 
-    with monkeypatch.context() as patched:
-        patched.setattr(svc, "_save", refuse)
-        _publish("a", weekly=40.0)
-        await _settle(state)
-    live = svc.get_job(job_id)
-    assert live is not None and live.limit_hold_until == before
-    _publish("a", weekly=40.0)
-    await _settle(state)
-    assert _stored(tmp_path, job_id).limit_hold_until == 0.0
+    monkeypatch.setattr(svc, "_save", refuse)
+    _publish("b", weekly=100.0)
+    (live,) = svc.list_jobs()
+    assert live.failure_backoff_until() is None and _waits(tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_a_run_saved_after_the_change_does_not_bring_the_hold_back(tmp_path: Path) -> None:
+    svc = await _held(tmp_path, _kiro_402())
+    (live,) = svc.list_jobs()
+    finishing = copy.deepcopy(live)
+    _publish("b", weekly=100.0)
+    await asyncio.to_thread(svc._merge_job_result, finishing)
+    assert _stored(tmp_path).usage_hold_until > time.time(), "the late save wrote it"
+    assert _waits(tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_a_reset_another_harness_named_outlives_the_kiro_hold(tmp_path: Path) -> None:
+    await _held(tmp_path, _kiro_402(), _other_harness_limit())
+    assert _waits(tmp_path) == 6.0, "the later of the two"
+    _publish("b", weekly=5.0)
+    assert _waits(tmp_path) == 1.0
+
+
+@pytest.mark.asyncio
+async def test_the_new_accounts_own_limit_holds_the_job(tmp_path: Path) -> None:
+    svc = await _held(tmp_path, _kiro_402())
+    _publish("b", weekly=100.0)
+    await _run(svc, _kiro_402())
+    assert _waits(tmp_path) == 6.0
+    _publish("a", weekly=100.0)
+    assert _waits(tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_after_a_restart_the_hold_stands_until_a_reading_disproves_it(tmp_path: Path) -> None:
+    await _held(tmp_path, _kiro_402())
+    usage_limit_pause.reset_state()  # what a new process starts from
+    assert _waits(tmp_path) == 6.0
+    _publish("a", weekly=100.0)
+    assert _waits(tmp_path) == 6.0
+    _publish("b", weekly=100.0)
+    assert _waits(tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_a_success_clears_both_resets_and_the_store_names_no_account(tmp_path: Path) -> None:
+    await _held(tmp_path, _kiro_402(), _other_harness_limit())
+    job = _stored(tmp_path)
+    assert len(job.usage_hold_account) == 16 and "@" not in job.usage_hold_account
+    job.record_success()
+    assert (job.limit_hold_until, job.usage_hold_until, job.usage_hold_account) == (0.0, 0.0, "")
+
+
+def test_every_api_key_has_one_tag_as_its_identity_lasts_one_process() -> None:
+    from kiro_crew.agent_sdk.engine_sign_in import api_key_identity
+
+    tags = set()
+    for account in (api_key_identity("one"), api_key_identity("two"), "login"):
+        usage_limit_pause.note_account((account, None))
+        tags.add(usage_limit_pause.hold_account())
+    assert len(tags) == 2

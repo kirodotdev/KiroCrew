@@ -7,11 +7,10 @@ whose reset is known), the run:
 
 - is not charged: ``consecutive_failures`` does not move, so the job does not
   march toward auto-pause or the failure backoff;
-- holds the job until the reset (``CronJob.limit_hold_until``), which every
+- holds the job until the reset (``CronJob.limit_hold_until``, or ``usage_hold_until``
+  for a reset read off the account's usage), which every
   schedule reader honours through ``CronJob.failure_backoff_until`` (the
-  Schedule board does not show it as failures), or until the account changes or has
-  no spent window, when a usage reading gave the reset
-  (:func:`kiro_crew.usage_limit_pause.set_hold_releaser`);
+  Schedule board does not show it as failures);
 - writes its ending into the job's tab, and rings the bell once per window,
   not once per job (:func:`kiro_crew.usage_limit_pause.first_notice`).
 
@@ -42,6 +41,7 @@ def hold_for_usage_limit(job: Any, exc: BaseException, dashboard_state: Any) -> 
     """
     from kiro_crew.usage_limit_pause import (
         first_notice,
+        hold_account,
         limit_reset_at,
         note_hold,
         reset_from_usage,
@@ -54,10 +54,15 @@ def hold_for_usage_limit(job: Any, exc: BaseException, dashboard_state: Any) -> 
     reset_at = limit_reset_at(exc)
     if reset_at is None:
         return None
-    current = job.limit_hold_until
-    if isinstance(current, bool) or not isinstance(current, (int, float)) or current < reset_at:
+    if reset_from_usage(exc):
+        # The newest reading replaces an older one's reset, another account's included.
+        job.usage_hold_until, job.usage_hold_account = reset_at, hold_account()
+    elif (
+        isinstance(current := job.limit_hold_until, bool)
+        or not isinstance(current, (int, float))
+        or current < reset_at
+    ):
         job.limit_hold_until = reset_at
-        job.limit_hold_from_usage = reset_from_usage(exc)
     # This run's own outcome: its history row reads ``held`` (``execution.close_run``).
     job.usage_limit_held_run = True
     note_hold(reset_at)

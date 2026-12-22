@@ -42,6 +42,7 @@ the error names its harness.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import threading
@@ -72,11 +73,15 @@ _windows: tuple[UsageWindowReading, ...] = ()
 _refresh_requested = False
 _limit_met_at: float | None = None
 _account: tuple[str | None, ...] | None = None
-#: The last account a reading named, kept across readings that name none.
-_named_account: tuple[str | None, ...] | None = None
+#: The account scheduled jobs' saved holds are judged against (:func:`usage_hold_stands`):
+#: the tag of the last account a reading named, "" before the first, :data:`_LEFT` once
+#: that account was left and no reading named the next.
+_hold_account = ""
+_LEFT: Final[str] = "left"
+#: Whether the newest reading that carried windows had none spent.
+_windows_open = False
 _refresher: Callable[[], Awaitable[object]] | None = None
 _refreshing: set[asyncio.Future[object]] = set()
-_hold_releaser: Callable[[], None] | None = None
 
 #: The longest a caller waits for :func:`resolve_reset`'s reading: the usage
 #: client's own deadline for one read.
@@ -111,13 +116,14 @@ def note_usage_windows(windows: Sequence[UsageWindowReading]) -> None:
 
     A spent window alone stops nothing (bonus or pack credits may still pay), so the
     hold starts only when a Kiro 402 was met in the last :data:`_LIMIT_MET_SECS`. An
-    empty *windows* is a reading without windows. A reading with windows and none spent
-    ends the holds saved on scheduled jobs (:func:`set_hold_releaser`).
+    empty *windows* is a reading without windows.
     """
-    global _windows, _limit_met_at
+    global _windows, _limit_met_at, _windows_open
     reset_at = spent_reset_at(list(windows))
     with _lock:
         _windows = tuple(windows)
+        if windows:
+            _windows_open = not any(w.spent for w in windows)
         met = _limit_met_at is not None and time.monotonic() - _limit_met_at <= _LIMIT_MET_SECS
         # The same bound :func:`limit_reset_at` holds a wait to, so a far reset
         # (a spent monthly window) stops work as before and holds nothing.
@@ -128,8 +134,6 @@ def note_usage_windows(windows: Sequence[UsageWindowReading]) -> None:
             reset_at = None
     if reset_at is not None:
         note_hold(reset_at)
-    if windows and not any(w.spent for w in windows):
-        _release_saved_holds()
 
 
 def note_published_windows(published: object) -> None:
@@ -149,11 +153,11 @@ def note_published_windows(published: object) -> None:
 
 def forget_account() -> None:
     """The signed-in account changed: drop its windows, its hold and any 402 not yet read."""
-    global _named_account
+    global _hold_account, _windows_open
     _drop_account_state()
     with _lock:
-        _named_account = None
-    _release_saved_holds()
+        _hold_account = _LEFT
+        _windows_open = False
 
 
 def _drop_account_state() -> None:
@@ -165,26 +169,38 @@ def _drop_account_state() -> None:
         _limit_met_at = None
 
 
-def set_hold_releaser(releaser: Callable[[], None] | None) -> None:
-    """Register what ends the holds saved on scheduled jobs, or clear it.
+def _account_tag(account: tuple[str | None, ...]) -> str:
+    """A short digest of *account* to save beside a hold: the store names no account.
 
-    The jobs keep their hold in the cron store, out of this module's reach. *releaser*
-    runs on the event loop and must not block. It ends only a hold whose reset came
-    from a usage reading (:func:`reset_from_usage`): another harness's limit says
-    nothing about this account.
+    An API key's identity is salted per process, so every key has one tag: a digest of it
+    would read as another account after each restart.
     """
-    global _hold_releaser
-    _hold_releaser = releaser
+    from kiro_crew.agent_sdk.engine_sign_in import API_KEY_IDENTITY_PREFIX  # lazy: SDK package
+
+    parts = [
+        API_KEY_IDENTITY_PREFIX if part and part.startswith(API_KEY_IDENTITY_PREFIX) else part or ""
+        for part in account
+    ]
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:16]
 
 
-def _release_saved_holds() -> None:
-    releaser = _hold_releaser
-    if releaser is None:
-        return
-    try:
-        releaser()
-    except Exception:  # noqa: BLE001 - the usage reading that asked must still land
-        logger.warning("Could not end the scheduled jobs' usage-limit holds", exc_info=True)
+def hold_account() -> str:
+    """The tag of the account the readings are for, "" when none is known."""
+    with _lock:
+        return "" if _hold_account == _LEFT else _hold_account
+
+
+def usage_hold_stands(account: str) -> bool:
+    """Whether a hold until a reset read off the usage of *account* (its tag) still applies.
+
+    Not once the readings are for another account, or while the newest one with windows
+    has none spent. Judged on every read of the schedule and never written, so no save or
+    late merge can lose or undo the end of a hold. Before this process has a reading, or
+    for a hold that names no account, nothing disproves it: it stands.
+    """
+    with _lock:
+        current, windows_open = _hold_account, _windows_open
+    return not windows_open and (not account or not current or account == current)
 
 
 def note_account(account: tuple[str | None, ...]) -> None:
@@ -192,21 +208,21 @@ def note_account(account: tuple[str | None, ...]) -> None:
 
     Kept here, not taken from the last reading served: a failure marker that names
     no account can come between the two accounts, and must not hide the change.
-    An *account* of only empty parts is an unknown one: it proves no change, so the
-    holds saved on scheduled jobs end only at a named account that is not the last named.
+    An *account* of only empty parts is an unknown one: it proves no change to the holds
+    scheduled jobs saved (:func:`usage_hold_stands`).
     """
-    global _account, _named_account
+    global _account, _hold_account, _windows_open
     known = account if any(account) else None
+    tag = "" if known is None else _account_tag(known)
     with _lock:
         changed = _account is not None and _account != known
-        moved = known is not None and _named_account not in (None, known)
     if changed:
         _drop_account_state()
     with _lock:
         _account = known
-        _named_account = known or _named_account
-    if moved:
-        _release_saved_holds()
+        if tag and tag != _hold_account:
+            _hold_account = tag
+            _windows_open = False
 
 
 def reset_from_usage(exc: BaseException) -> bool:
@@ -325,15 +341,15 @@ def first_notice(reset_at: float) -> bool:
 
 
 def reset_state() -> None:
-    """Forget the holds, the notice, the windows, any refresh request and both hooks. Test helper."""
+    """Forget the hold, the notice, the windows, any refresh request and the refresher. Test helper."""
     global _hold_until, _noticed_reset, _windows, _refresh_requested, _limit_met_at, _refresher
-    global _account, _named_account, _hold_releaser
+    global _account, _hold_account, _windows_open
     _refresher = None
-    _hold_releaser = None
     _refreshing.clear()
     with _lock:
         _account = None
-        _named_account = None
+        _hold_account = ""
+        _windows_open = False
         _hold_until = None
         _noticed_reset = None
         _windows = ()
@@ -346,6 +362,7 @@ __all__ = [
     "SCOPE",
     "first_notice",
     "forget_account",
+    "hold_account",
     "hold_in_force",
     "hold_until",
     "limit_reset_at",
@@ -359,7 +376,7 @@ __all__ = [
     "reset_from_usage",
     "reset_state",
     "resolve_reset",
-    "set_hold_releaser",
     "set_usage_refresher",
     "take_refresh_request",
+    "usage_hold_stands",
 ]

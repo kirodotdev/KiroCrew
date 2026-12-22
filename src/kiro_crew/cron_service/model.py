@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from kiro_crew.cron_service.schedule import _ahead_of_clock, _job_tz
+from kiro_crew.usage_limit_pause import usage_hold_stands
 
 # The cron subsystem logs on one channel whichever owner emits the record, so an
 # operator's logger filter and the tests' caplog targets keep matching.
@@ -96,6 +97,22 @@ def held_for_usage_limit(last_status: object, last_error_kind: object) -> bool:
     return last_status == "error" and last_error_kind == USAGE_LIMIT_HELD_KIND
 
 
+def limit_hold_ends(job: Any) -> float:
+    """Epoch *job*'s usage-limit holds end, the later of its two; 0.0 for none.
+
+    ``limit_hold_until`` is a reset the limit itself named. ``usage_hold_until`` was read
+    off the usage of ``usage_hold_account``, and counts only while the readings still
+    agree (:func:`~kiro_crew.usage_limit_pause.usage_hold_stands`).
+    """
+    ends = [getattr(job, "limit_hold_until", 0.0)]
+    if usage_hold_stands(getattr(job, "usage_hold_account", "")):
+        ends.append(getattr(job, "usage_hold_until", 0.0))
+    return max(
+        (float(at) for at in ends if isinstance(at, (int, float)) and not isinstance(at, bool)),
+        default=0.0,
+    )
+
+
 def usage_limit_wait(job: Any, now: float) -> tuple[bool, float | None]:
     """Whether *job*'s last run met a spent usage limit, and the reset it still waits for.
 
@@ -108,11 +125,11 @@ def usage_limit_wait(job: Any, now: float) -> tuple[bool, float | None]:
         held_for_usage_limit(getattr(job, "last_status", None), getattr(job, "last_error_kind", ""))
         and getattr(job, "auto_paused", False) is not True
     )
-    at = getattr(job, "limit_hold_until", 0.0)
-    ahead = isinstance(at, (int, float)) and not isinstance(at, bool) and at > now
+    at = limit_hold_ends(job)
+    ahead = at > now
     # A paused job runs at no reset, so it names none; its held outcome stays.
     waits = held and ahead and getattr(job, "enabled", True) is not False
-    return held, (float(at) if waits else None)
+    return held, (at if waits else None)
 
 
 def parked_by_its_run(
@@ -442,10 +459,11 @@ class CronJob:
     # failure backoff, and the run that met the limit counts toward no auto-pause
     # (``kiro_crew.usage_limit_pause``). 0.0 = none.
     limit_hold_until: float = 0.0
-    # Whether that reset came from the signed-in Kiro account's usage reading, so a sign-in
-    # with another account, or a reading with no spent window, ends the hold early
-    # (``release_usage_limit_holds_async``). False for a limit that named its own reset.
-    limit_hold_from_usage: bool = False
+    # The same wait when the reset was read off the account's usage (a Kiro 402 names
+    # none), and that account's tag: kept apart, as it can end before its reset
+    # (:func:`limit_hold_ends`).
+    usage_hold_until: float = 0.0
+    usage_hold_account: str = ""
     # How many consecutive failed runs auto-pause this job. 0 = never auto-pause
     # (the job keeps running however often it fails, on the failure backoff of
     # :meth:`failure_backoff_until` from the default threshold on). Read it through
@@ -717,23 +735,16 @@ class CronJob:
         """Epoch before which a failing job must not fire, or ``None``.
 
         The later of the failure-streak backoff (:meth:`_streak_backoff_until`) and,
-        with *hold*, a usage-limit hold still ahead (``limit_hold_until``), so every
+        with *hold*, a usage-limit hold still ahead (:func:`limit_hold_ends`), so every
         schedule reader (``is_due``, ``next_wake_secs``, ``compute_next_run_ts``)
         waits for a spent limit's reset too. A disabled job waits for neither. *hold* False is the
         streak alone, which the Schedule board reports as failures.
         """
         streak = self._streak_backoff_until(now)
-        held = self.limit_hold_until
-        if (
-            not hold
-            or isinstance(held, bool)
-            or not isinstance(held, (int, float))
-            or not held
-            or not self.enabled
-            or held <= (time.time() if now is None else now)
-        ):
+        held = limit_hold_ends(self)
+        if not hold or not self.enabled or held <= (time.time() if now is None else now):
             return streak
-        return float(held) if streak is None else max(streak, float(held))
+        return held if streak is None else max(streak, held)
 
     def _streak_backoff_until(self, now: float | None = None) -> float | None:
         """Epoch before which a job failing run after run must not fire, or ``None``.
@@ -886,7 +897,7 @@ class CronJob:
         self.auto_paused_at_start = None
         self.consecutive_failures = 0
         self.limit_hold_until = 0.0
-        self.limit_hold_from_usage = False
+        self.usage_hold_until, self.usage_hold_account = 0.0, ""
         self.last_failure_hash = ""
         self.last_failure_at = 0.0
         if self.auto_paused:

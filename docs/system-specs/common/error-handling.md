@@ -766,13 +766,15 @@ each surface does what it did before.
    charged (no `consecutive_failures`, so no auto-pause and no failure backoff),
    the job's `limit_hold_until` is set to the reset and persisted, and
    `CronJob.failure_backoff_until` returns it, so `is_due`, `next_wake_secs` and
-   `compute_next_run_ts` all wait for it. A success clears it. When the
-   reset was read off the account's usage (`limit_hold_from_usage`, a Kiro 402), the
-   hold also ends when the signed-in account changes (a reading that names no account
-   is no change), or when a new reading has windows
-   and none is spent (`CronService.release_usage_limit_holds_async`, asked through
-   `usage_limit_pause.set_hold_releaser`); a limit that named its own reset keeps its
-   hold, and a failure streak keeps its backoff. The
+   `compute_next_run_ts` all wait for it. A success clears it. A reset
+   read off the account's usage (a Kiro 402) is saved apart, as `usage_hold_until` with a
+   tag of the account (`usage_hold_account`), and the later of the two resets counts
+   (`limit_hold_ends`). That usage hold also stops counting once the readings are for
+   another account (a reading that names none proves no change), and while the newest
+   reading with windows has none spent. The schedule judges this on every read
+   (`usage_limit_pause.usage_hold_stands`) and writes nothing. The readings live in the
+   gateway process: after a restart the hold counts until a reading disproves it, and
+   `cron_list` in another process still names the wait. The
    Schedule board's failure-backoff note (`backoff_delaying_next_run`) leaves the
    hold out, since it is no failure; the board's next run names the reset. The run's
    history row is `held`, not `failure` (`execution.close_run`, through

@@ -430,7 +430,8 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         last_failure_at=_guard_num("last_failure_at", 0.0),
         consecutive_failures=_guard_num("consecutive_failures", 0),
         limit_hold_until=_guard_num("limit_hold_until", 0.0),
-        limit_hold_from_usage=j.get("limit_hold_from_usage") is True,
+        usage_hold_until=_guard_num("usage_hold_until", 0.0),
+        usage_hold_account=_guard_str("usage_hold_account"),
         skip_dates=_str_list("skip_dates"),
         timezone=_guard_str("timezone"),
         persistent_session=j.get("persistent_session", True),
@@ -664,8 +665,10 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["user_pause_generation"] = j.user_pause_generation
     if j.limit_hold_until:
         record["limit_hold_until"] = j.limit_hold_until
-    if j.limit_hold_from_usage:
-        record["limit_hold_from_usage"] = True
+    if j.usage_hold_until:
+        record["usage_hold_until"] = j.usage_hold_until
+    if j.usage_hold_account:
+        record["usage_hold_account"] = j.usage_hold_account
     if j.user_pause_requested:
         record["user_pause_requested"] = True
     # The optional ownership keys follow the same compatibility rule. An older
@@ -738,7 +741,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
 #: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
-#: ``limit_hold_until``, ``limit_hold_from_usage``, ``wait_for_host_sign_in`` (written only when off),
+#: ``limit_hold_until``, ``usage_hold_until``, ``usage_hold_account``,
+#: ``wait_for_host_sign_in`` (written only when off),
 #: ``mcp_servers_used``, and a
 #: non-default ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
 #: at the default). A record key outside this set came from a newer build. A key
@@ -754,7 +758,8 @@ _KNOWN_JOB_KEYS = frozenset(
             user_pause_generation=1,
             user_pause_requested=True,
             limit_hold_until=1.0,
-            limit_hold_from_usage=True,
+            usage_hold_until=1.0,
+            usage_hold_account="-",
             managed_by="-",
             app_manifest_digest="-",
             crew_api_conversation="-",

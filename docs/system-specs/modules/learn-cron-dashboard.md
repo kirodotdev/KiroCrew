@@ -1428,9 +1428,8 @@ state the alert exists to prevent.
 - **A spent usage limit that names its reset holds an agent job, uncharged.**
   `_cron_single_failure` hands such a
   run to `usage_limit_cron_hold.hold_for_usage_limit` before any alert or
-  charge: no `record_failure`, `limit_hold_until` set to the reset (persisted,
-  cleared by a success, and for a Kiro limit by an account change or a usage reading
-  with no spent window) and honoured through `failure_backoff_until`, one tab row,
+  charge: no `record_failure`, `limit_hold_until` set to the reset, or `usage_hold_until`
+  when it was read off the account's usage (persisted, cleared by a success) and honoured through `failure_backoff_until`, one tab row,
   and one bell per window rather than per job (`error-handling.md`, "Usage limit
   mid-turn"). The run's history row is `held` rather than `failure`, and the board
   row's `usage_limit_held_until` makes the Schedule list show the wait, not Failed.
