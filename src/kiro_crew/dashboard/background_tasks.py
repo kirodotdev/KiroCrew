@@ -1075,11 +1075,11 @@ def note_typed_turn(turn: Any, slot: Any, client: Any) -> None:
                 # A job's wake waits on the session for a reader, and this turn's
                 # drain hands it over: the session knows, whatever the job store,
                 # which may have dropped and remade its record, still counts.
-                turn._kas_wake = True
+                turn._kas_wake = slot._turn_job_wake = True
                 slot._kas_typed_mark = ("", (-1, 0))
     except Exception:  # noqa: BLE001 -- unknown: fail closed
         logger.debug("typed turn's wake mark unreadable; its cards ask nobody", exc_info=True)
-        turn._kas_wake = True
+        turn._kas_wake = slot._turn_job_wake = True
         slot._kas_typed_mark = ("", (-1, 0))  # no record has it: reads as a wake
 
 
@@ -1117,9 +1117,10 @@ def _is_mark(mark: Any) -> TypeGuard[tuple[str, tuple[int, int]]]:
 def slot_asks_nobody(slot: Any) -> bool:
     """:func:`wake_asks_nobody` for *slot*'s current or last turn, read from the slot alone.
 
-    For the grant checks that see no turn (``state.yolo_reaches``,
-    ``tool_approval._slot_is_trusted``): a Bot slot whose turn is a job's wake
-    (``_turn_kas_wake_sid``) or a typed turn that read one. Never raises.
+    For the checks that see no turn (a card or ask that would open, a deny-rule
+    waiver, Trust reads and Approve for me): a Bot slot whose turn is a job's wake
+    (``_turn_kas_wake_sid``) or a typed turn that read one. Trust and YOLO do not read
+    it (:func:`wake_takes_no_grant`). Never raises.
     """
     try:
         if not wake_has_no_asker(slot):
@@ -1202,7 +1203,8 @@ def wake_asks_nobody(turn: Any, slot: Any) -> bool:
         return True
     mark = getattr(turn, "_kas_wake_mark", None)
     if _is_mark(mark) and bt.STORE.wakes_unread_since(mark[0], mark[1]):
-        turn._kas_wake = True  # kept: a later drop of the job record cannot undo it
+        # kept: a later drop of the job record cannot undo it
+        turn._kas_wake = slot._turn_job_wake = True
         return True
     # Whatever the slot alone reads as asking nobody, the turn does too, so no
     # card :func:`slot_asks_nobody` let through (``deny_override``) can be answered.
@@ -1210,13 +1212,56 @@ def wake_asks_nobody(turn: Any, slot: Any) -> bool:
 
 
 def wake_takes_no_grant(turn: Any, slot: Any) -> bool:
-    """Whether *turn*'s calls take no Trust or YOLO answer: a job's wake off the chat's mode.
+    """Whether *turn*'s calls take no Trust or YOLO answer: a job's wake someone else may be behind.
 
-    A wake turn where :func:`wake_follows_chat_mode` is False, or any turn that asks
-    nobody (:func:`wake_asks_nobody`, a Bot's typed turn that reads a wake included).
+    Only a wake turn in a chat :func:`wake_withholds_grants` names. Every other wake, a
+    Bot's or a conductor's worker's included, takes the chat's Trust and YOLO as any
+    other turn of the chat does. A card such a wake still raises in a Bot's chat is
+    declined unasked (:func:`wake_asks_nobody`).
     """
     wake = getattr(turn, "_kas_wake", False) is True
-    return (wake and not wake_follows_chat_mode(slot)) or wake_asks_nobody(turn, slot)
+    return wake and wake_withholds_grants(slot)
+
+
+def running_wake_takes_no_grant(slot: Any) -> bool:
+    """:func:`wake_takes_no_grant` for *slot*'s running turn, read from the slot alone.
+
+    For the checks that see no turn (the browser's script card, what a sub-agent the
+    turn starts inherits): a job's wake (``_turn_job_wake``, set at the turn's open)
+    that :func:`wake_withholds_grants` names. Never raises.
+    """
+    try:
+        return (
+            bool(getattr(slot, "running", False))
+            and getattr(slot, "_turn_job_wake", False) is True
+            and wake_withholds_grants(slot)
+        )
+    except Exception:  # noqa: BLE001 -- unknown: no grant answers
+        return True
+
+
+def wake_withholds_grants(slot: Any) -> bool:
+    """Whether a job's wake in *slot* may read work that could not take the chat's grants.
+
+    Two cases. A Dashboard card's or an untrusted channel sender's turn ran in the chat
+    since this process started (``_wake_card_wrote``): such a turn takes no Trust or
+    YOLO, so neither may the wake of a job it started. A job never outlives the engine,
+    so a job alive now was started by a turn this process saw, and the mark needs no
+    restore. Or, under the Shared Crew preview, where a teammate can write in the
+    owner's chat, someone other than the owner and the chat's verified creator wrote in
+    it (``_wake_foreign_wrote``, :func:`creator_vouches`); with the preview off no
+    teammate reaches the chat. An unreadable preview reads as on. Never raises.
+    """
+    if getattr(slot, "_wake_card_wrote", False) is True:
+        return True
+    if getattr(slot, "_wake_foreign_wrote", False) is not True:
+        return False
+    try:
+        from kiro_crew.shared_crew.preview import preview_enabled
+
+        return preview_enabled() is not False
+    except Exception:  # noqa: BLE001 -- unreadable: the card asks
+        return True
 
 
 async def tell_linked_thread(state: Any, slot: Any, session_key: str) -> None:
@@ -1238,9 +1283,11 @@ async def tell_linked_thread(state: Any, slot: Any, session_key: str) -> None:
 
 
 def wake_follows_chat_mode(slot: Any) -> bool:
-    """Whether a turn KAS started for a background job may take the chat's Trust or YOLO.
+    """Whether a turn KAS started for a background job follows the chat's mode for a deny rule.
 
-    The turn reads that job's output, which no person saw.
+    Read for the deny-rule override only (``turn_entry``'s ``_turn_mode_opener``): its
+    Trust and YOLO answer follow :func:`wake_takes_no_grant` instead. The turn reads that
+    job's output, which no person saw.
 
     The rule a chat's other background turns follow
     (``deny_override.turn_opens_in_chat_mode``): only while nobody but the owner wrote
@@ -1249,8 +1296,8 @@ def wake_follows_chat_mode(slot: Any) -> bool:
 
     "Nobody but the owner" is read from ``_wake_foreign_wrote``, which its writers set
     wherever they set ``_others_wrote`` except for a live send from the chat's
-    verified creator (:func:`creator_vouches`): a conductor's own worker keeps its
-    Trust on its wakes. The deny-rule readers of ``_others_wrote`` do not change.
+    verified creator (:func:`creator_vouches`). The deny-rule readers of
+    ``_others_wrote`` do not change.
     """
     if getattr(slot, "_wake_foreign_wrote", False) is True or is_bot_slot(slot):
         return False
@@ -1465,6 +1512,8 @@ __all__ = [
     "wake_allowed",
     "wake_paused_until",
     "wake_asks_nobody",
+    "running_wake_takes_no_grant",
+    "wake_withholds_grants",
     "wake_takes_no_grant",
     "wake_follows_chat_mode",
     "creator_vouches",

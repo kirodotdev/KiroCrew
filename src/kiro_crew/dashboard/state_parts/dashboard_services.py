@@ -477,12 +477,12 @@ def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = Fals
     turn a channel message started or steered, or a slot linked to a channel, keeps
     asking as it did before the flag armed a grant. Callers AND it with
     ``is_yolo_active``. With no gateway grant, a chat's own YOLO reaches its slot
-    only (``effective_mode.chat_yolo_reaches``). Never a Bot's running turn that asks
-    nobody (``background_tasks.running_asks_nobody``).
+    only (``effective_mode.chat_yolo_reaches``). Never a job's wake that takes no
+    grant (``background_tasks.running_wake_takes_no_grant``).
     """
-    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+    from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
 
-    if running_asks_nobody(slot):
+    if running_wake_takes_no_grant(slot):
         return False
     if not safety_override().has_grant():
         from kiro_crew.dashboard.effective_mode import chat_yolo_reaches

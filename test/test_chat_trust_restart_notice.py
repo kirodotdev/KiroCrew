@@ -1292,11 +1292,11 @@ class TestManyChats:
 
 
 def _wake_follows(slot, monkeypatch: pytest.MonkeyPatch) -> bool:
-    """Whether a job's wake turn in *slot* takes the chat's Trust (preview off)."""
+    """Whether a job's wake turn in *slot* takes the chat's Trust under the Shared Crew
+    preview, the one place its wake mark decides that."""
     from kiro_crew.dashboard import background_tasks
 
-    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
-    monkeypatch.setattr(background_tasks, "wake_asks_nobody", lambda _turn, _slot: False)
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: True)
     wake = SimpleNamespace(_kas_wake=True)
     return background_tasks.wake_takes_no_grant(wake, slot) is False
 

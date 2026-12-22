@@ -226,8 +226,9 @@ def _slot_is_trusted(slot: Any, *, granted: bool = False) -> bool:
       cooperation required from whatever armed it.
 
     Strictly additive: the scope is consulted only when the slot carries a key.
-    A Bot's job turn takes no Trust; *granted* asks whether the grant is on anyway,
-    for a check that holds back because of it (``turn_ending``, the channel host).
+    A job's wake that takes no grant (``background_tasks.running_wake_takes_no_grant``)
+    reads it as off; *granted* asks whether the grant is on anyway, for a check that
+    holds back because of it (``turn_ending``, the channel host).
 
     Deliberately does NOT renew the grant. The task runner slides its grant forward
     on tool activity because the run's own progress is the liveness signal; a crew's
@@ -235,9 +236,9 @@ def _slot_is_trusted(slot: Any, *, granted: bool = False) -> bool:
     keep its grant alive off its own tool calls — which is the bound this is for.
     """
     if getattr(slot, "_trust", False):
-        return granted or not _bg().slot_asks_nobody(slot)  # a Bot's job turn takes none
+        return granted or not _bg().running_wake_takes_no_grant(slot)
     scope = str(getattr(slot, "_trust_scope", "") or "")
-    if not scope or (not granted and _bg().slot_asks_nobody(slot)):
+    if not scope or (not granted and _bg().running_wake_takes_no_grant(slot)):
         return False
     from kiro_crew.dashboard.approval_posture import remote_scope_denied
 
@@ -326,7 +327,7 @@ def _native_crew_should_auto_approve(native_tracker, state, slot, turn=None) -> 
     if not has_active_crew:
         return False
     hook = state.context_builder and state.context_builder.hooks.auto_approve_subagent_tools
-    if hook or (turn is not None and _bg().wake_asks_nobody(turn, slot)):
+    if hook or (turn is not None and _bg().wake_takes_no_grant(turn, slot)):
         return bool(hook)
     return bool(_slot_is_trusted(slot) or (state.is_yolo_active() and state.yolo_reaches(slot)))
 
@@ -1601,7 +1602,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         slot_trusted = False
         yolo_active = False
     if _bg().wake_takes_no_grant(turn, slot):
-        slot_trusted = yolo_active = False  # a job's wake: the background-turn mode rule
+        slot_trusted = yolo_active = False  # a job's wake a teammate may be behind
     # Approve for me: KAS's own verdict that it would run this call. It approves
     # the call here, where Trust and YOLO do, so every check above has already run
     # on it, and only while the owner check holds for this session and turn.

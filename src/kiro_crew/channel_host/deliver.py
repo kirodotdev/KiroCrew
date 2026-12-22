@@ -247,7 +247,7 @@ async def _resolve_slot(state: "DashboardState", session_key: str) -> Optional["
 def _slot_trusted(slot: Any) -> bool:
     from kiro_crew.dashboard.chat_runner import _slot_is_trusted
 
-    # The grant itself: a Bot's job turn reads Trust as off, yet the grant is on.
+    # The grant itself: a job's wake that takes no grant reads Trust as off.
     return bool(_slot_is_trusted(slot, granted=True))
 
 

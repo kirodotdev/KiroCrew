@@ -3,8 +3,8 @@
 A Bot's ``member-<slug>`` thread gets jobs as a plain chat does
 (``kas_background_jobs.is_bot_thread``). Other people write there, and only a typed
 message names who may answer a turn's cards, so a turn a job's end starts there takes
-no Trust or YOLO and declines each card it would raise
-(``dashboard.background_tasks.wake_asks_nobody``). Design record:
+the chat's Trust and YOLO as any other turn does and declines each card no grant
+answered (``dashboard.background_tasks.wake_asks_nobody``). Design record:
 ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 """
 
@@ -111,7 +111,7 @@ def _bot_slot(**extra):
     return SimpleNamespace(key="member-alice", linked_session_key="", mode="member", **extra)
 
 
-def test_a_wake_in_a_bots_chat_takes_no_trust_even_when_only_the_owner_wrote(monkeypatch):
+def test_a_wake_in_a_bots_chat_follows_no_chat_mode_for_a_deny_rule(monkeypatch):
     import kiro_crew.shared_crew.preview as shared
 
     monkeypatch.setattr(shared, "preview_enabled", lambda: False)
@@ -572,7 +572,7 @@ async def test_a_deny_rule_override_in_a_bots_wake_is_a_host_decline(
     assert any("a rule also refused it: blocked by rule R1" in row for row in refused)
 
 
-def test_a_bots_wake_lends_no_grant_to_its_sub_agents_calls(monkeypatch):
+def test_a_bots_wake_lends_its_grant_to_its_sub_agents_calls(monkeypatch):
     from kiro_crew.dashboard.chat_turn import tool_approval
 
     tracker = {"s1": {"done": False}}
@@ -590,16 +590,16 @@ def test_a_bots_wake_lends_no_grant_to_its_sub_agents_calls(monkeypatch):
 
     decide = chat_runner._native_crew_should_auto_approve
     assert decide is not None and tool_approval is not None
-    # Trust and YOLO approve a sub-agent's call on a typed turn, never in the wake.
+    # Trust and YOLO approve a sub-agent's call on a typed turn and in the wake alike.
     assert decide(tracker, state(False), slot) is True
-    assert decide(tracker, state(False), slot, wake) is False
+    assert decide(tracker, state(False), slot, wake) is True
     # The operator's own sub-agent switch still holds.
     assert decide(tracker, state(True), slot, wake) is True
-    # A plain chat's job wake, even one off the chat's mode, keeps main's answer for
-    # its sub-agents' calls.
-    monkeypatch.setattr(dash_bt, "wake_follows_chat_mode", lambda _slot: False)
+    # Only a wake a teammate may be behind lends its sub-agents no grant.
+    monkeypatch.setattr(dash_bt, "wake_withholds_grants", lambda _slot: True)
     plain = SimpleNamespace(key="chat-1", linked_session_key="", mode="", _trust=True)
-    assert decide(tracker, state(False), plain, wake) is True
+    assert decide(tracker, state(False), plain, wake) is False
+    assert decide(tracker, state(True), plain, wake) is True
 
 
 @pytest.mark.asyncio
@@ -705,9 +705,18 @@ async def test_trust_reads_still_reaches_a_plain_chats_job_wake(tmp_path, monkey
     client.approve_tool.assert_called_once()
 
 
-def test_trust_and_yolo_never_reach_a_bots_job_turn_from_the_slot_alone():
+class _GatewayYolo:
+    is_cli_launch = False
+
+    @staticmethod
+    def has_grant() -> bool:
+        return True
+
+
+def test_trust_and_yolo_reach_a_bots_job_turn_from_the_slot_alone(monkeypatch):
     # The checks that see no turn (the browser's card, a host-scoped grant, a
-    # sub-agent's call) read the slot: a Bot slot in a job's turn grants nothing.
+    # sub-agent's call) read the slot: a Bot slot in a job's turn keeps its grants,
+    # and its cards still ask nobody.
     from kiro_crew.dashboard.background_tasks import running_asks_nobody
     from kiro_crew.dashboard.state_parts import dashboard_services
 
@@ -718,11 +727,10 @@ def test_trust_and_yolo_never_reach_a_bots_job_turn_from_the_slot_alone():
         return slot
 
     bot_wake = slot_of("member-alice", "sid-bot")
-    assert chat_runner._slot_is_trusted(bot_wake) is False
-    assert dashboard_services.yolo_reaches(SimpleNamespace(), bot_wake) is False
+    assert chat_runner._slot_is_trusted(bot_wake) is True
+    monkeypatch.setattr(dashboard_services, "safety_override", lambda: _GatewayYolo())
+    assert dashboard_services.yolo_reaches(SimpleNamespace(), bot_wake) is True
     assert dash_bt.slot_asks_nobody(bot_wake) is True
-    # Once the wake ended, the idle slot's standing mode reaches as the owner set it:
-    # the wake rule is off for an idle slot, so YOLO reads as on any other chat.
     bot_wake._turn_admission_reserved = False
     assert running_asks_nobody(bot_wake) is False
     # A Bot's typed turn, and a plain chat's job turn, keep their grants.
@@ -849,9 +857,9 @@ def test_only_a_kas_jobs_session_has_a_waiting_wake(monkeypatch, session, jobs_o
 
 
 @pytest.mark.asyncio
-async def test_a_bots_wake_gets_no_browser_grant_or_quick_ask(monkeypatch):
-    # The browser's grant checks and its quick ask, which opens no question card,
-    # read the same wake test as the permission path.
+async def test_a_bots_wake_keeps_its_browser_grant_and_gets_no_quick_ask(monkeypatch):
+    # Trust and YOLO lift the browser's card in a Bot's wake as on any other turn;
+    # its quick ask, which would open a question card, still asks nobody.
     from kiro_crew.dashboard.handlers import browser_ask, browser_card_ask
     from kiro_crew.dashboard.state_parts import dashboard_services
 
@@ -870,13 +878,14 @@ async def test_a_bots_wake_gets_no_browser_grant_or_quick_ask(monkeypatch):
     # A job's wake waits on the session for this turn to read it: nothing marks the
     # turn yet, and its standing Trust and YOLO must not let the call run.
     pending["wake"] = True
-    assert browser_card_ask.trusts_all_tools(state, _THREAD, "js") is False
+    assert browser_card_ask.trusts_all_tools(state, _THREAD, "js") is True
     assert browser_card_ask.asks_nobody(state, _THREAD) is True
     # And once the wake turn itself runs.
     pending["wake"] = False
     slot._turn_kas_wake_sid = "sid-bot"
     assert browser_card_ask.asks_nobody(state, _THREAD) is True
-    assert browser_card_ask.trusts_all_tools(state, _THREAD, "js") is False
+    for op in ("js", "cdp", "http_get"):
+        assert browser_card_ask.trusts_all_tools(state, _THREAD, op) is True
     # A site grant still covers its call: a call that needs no card runs as before.
     from kiro_crew import browser_host_trust
     from kiro_crew.browser_harness import live_hub, op_classes
@@ -885,35 +894,37 @@ async def test_a_bots_wake_gets_no_browser_grant_or_quick_ask(monkeypatch):
     monkeypatch.setattr(browser_host_trust, "site_grant_covers", lambda _key, _slot: True)
     page = SimpleNamespace(url="https://shop.example/cart")
     monkeypatch.setattr(live_hub, "get_live_hub", lambda: SimpleNamespace(get=lambda _k: page))
+    # Trust and YOLO already cover the call, so it takes no host to re-check.
+    assert browser_card_ask.site_grant_host(state, _THREAD, "js", {"code": "1"}) == ""
+    state.is_yolo_active = lambda: False
+    slot._trust = False
     host = browser_card_ask.site_grant_host(state, _THREAD, "js", {"code": "1"})
     assert host == browser_host_trust.page_host(page.url) != ""
+    state.is_yolo_active = lambda: True
+    slot._trust = True
     # A request that arrived from the wake keeps it after a typed turn opens.
     request: dict = {}
     browser_card_ask.note_arrival(state, _THREAD, request)
     slot._turn_kas_wake_sid = ""
-    assert browser_card_ask.trusts_all_tools(state, _THREAD, "js") is True
-    assert browser_card_ask.trusts_all_tools(state, _THREAD, "js", request) is False
+    assert browser_card_ask.trusts_all_tools(state, _THREAD, "js", request) is True
     assert browser_card_ask.asks_nobody(state, _THREAD, request) is True
     args = {"kind": "credentials", "reason": "Sign in to the shop."}
     refused = await browser_ask.run_ask(MagicMock(), "k", args, asks_nobody=True)
     assert refused == {"ok": True, "outcome": "refused", "code": "no_asker"}
 
 
-def test_a_bots_wake_trust_reaches_no_sub_agent():
+def test_a_bots_wake_trust_reaches_its_sub_agents():
     from kiro_crew.dashboard.approval_posture import trust_reaches_subagents
 
     slot = _make_slot("member-alice", trust=True)
     assert trust_reaches_subagents(slot) is True
     slot._turn_kas_wake_sid = "sid-bot"
     slot._turn_admission_reserved = True  # the wake runs
-    assert trust_reaches_subagents(slot) is False
-    # Ended: the owner's standing Trust carries to its sub-agents and peers again.
-    slot._turn_admission_reserved = False
     assert trust_reaches_subagents(slot) is True
 
 
 @pytest.mark.asyncio
-async def test_a_bots_wake_stores_no_trust_for_its_sub_agents(tmp_path, monkeypatch, _jobs_on):
+async def test_a_bots_wake_stores_its_trust_for_its_sub_agents(tmp_path, monkeypatch, _jobs_on):
     # The session policy a sub-agent inherits is stored at the turn's admission, so
     # the wake is marked from the turn's open, before that store.
     state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow())
@@ -928,7 +939,7 @@ async def test_a_bots_wake_stores_no_trust_for_its_sub_agents(tmp_path, monkeypa
         await asyncio.wait_for(asyncio.shield(slot.task), timeout=60)
 
     stored = [c.args[1] for c in state.sessions.set_approval_policy.call_args_list]
-    assert stored and all(policy == "" for policy in stored)
+    assert stored and all(policy == "auto" for policy in stored)
 
 
 def test_a_bots_thread_lists_its_jobs_once_its_session_started_with_them(monkeypatch):
@@ -1224,8 +1235,7 @@ def test_a_channel_message_is_held_by_the_owners_trust_in_a_bots_job_turn():
     from kiro_crew.channel_host import deliver
 
     wake = _bot_slot(_turn_kas_wake_sid="sid-bot", _trust=True, _trust_scope=None)
-    # The job turn reads Trust as off, but the owner's grant still holds the message.
-    assert chat_runner._slot_is_trusted(wake) is False
+    assert chat_runner._slot_is_trusted(wake) is True
     assert deliver._slot_trusted(wake) is True
     plain = _bot_slot(_turn_kas_wake_sid="sid-bot", _trust=False, _trust_scope=None)
     assert deliver._slot_trusted(plain) is False
@@ -1286,12 +1296,11 @@ def test_a_check_in_read_by_its_own_turn_leaves_the_next_typed_turn_asking(
         bt.STORE.forget(sid)
 
 
-def test_the_promise_only_downgrade_reads_the_grant_a_bots_job_turn_sets_aside():
+def test_the_promise_only_downgrade_reads_the_trust_a_bots_job_turn_takes():
     from kiro_crew.dashboard.chat_turn.tool_approval import _slot_is_trusted
 
     wake = _bot_slot(_turn_kas_wake_sid="sid-bot", _trust=True, _trust_scope=None)
-    assert _slot_is_trusted(wake) is False
-    assert _slot_is_trusted(wake, granted=True) is True
+    assert _slot_is_trusted(wake) is True
 
 
 def test_a_job_end_notification_waits_for_its_wake_no_longer_than_the_grace():

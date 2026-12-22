@@ -38,11 +38,10 @@ def trust_reaches_subagents(slot: Any) -> bool:
     """
     if not getattr(slot, "_trust", False):
         return False
-    # A Bot's job turn asks nobody, so its Trust reaches no sub-agent it starts either;
-    # an idle Bot's standing Trust carries as before.
-    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+    # A job's wake that takes no Trust on its own calls lends none to its sub-agents.
+    from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
 
-    return not running_asks_nobody(slot)
+    return not running_wake_takes_no_grant(slot)
 
 
 def session_trust_writes_auto(state: Any, session: str) -> bool:

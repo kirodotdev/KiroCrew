@@ -69,7 +69,7 @@ def chat_yolo_reaches(slot: Any, *, channel_origin: bool = False, held: bool = F
     delivery or a teammate's message). *held* is the stored-policy re-derive's read:
     it also counts a grant a ceiling install only masks (``chat_yolo.held``), so a
     re-derive inside the install writes no ``""`` (and no revocation) for it, and,
-    as ``yolo_reaches``, never a Bot's running turn that asks nobody.
+    as ``yolo_reaches``, never a job's wake that takes no grant.
     """
     from kiro_crew.dashboard import chat_yolo
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
@@ -79,11 +79,10 @@ def chat_yolo_reaches(slot: Any, *, channel_origin: bool = False, held: bool = F
         read = chat_yolo.held if held else chat_yolo.live
         if not read(effective_session_key(slot)):
             return False
-        if held:
-            from kiro_crew.dashboard.background_tasks import running_asks_nobody
+        from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
 
-            if running_asks_nobody(slot):
-                return False
+        if held and running_wake_takes_no_grant(slot):
+            return False
         if not slot_is_owners(slot) or _from_channel(slot, channel_origin):
             return False
         return not getattr(slot, "running", False) or turn_follows_chat_mode(slot)

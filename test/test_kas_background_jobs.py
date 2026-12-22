@@ -937,7 +937,7 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
     assert [k for k, _p in state.frames] == [dash_bt.WS_WAKE_STATE]
 
 
-def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
+def test_a_wake_in_a_shared_or_written_chat_follows_no_chat_mode_for_a_deny_rule(monkeypatch):
     import kiro_crew.shared_crew.preview as shared
 
     def chat(others_wrote: bool, foreign: bool) -> SimpleNamespace:
@@ -950,11 +950,11 @@ def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
 
     monkeypatch.setattr(shared, "preview_enabled", lambda: False)
     assert dash_bt.wake_follows_chat_mode(chat(False, False)) is True
-    # A third chat wrote here: the wake asks.
+    # A third chat wrote here: a deny-rule override on the wake asks.
     assert dash_bt.wake_follows_chat_mode(chat(True, True)) is False
-    # Only the chat's verified creator wrote here: the wake keeps the chat's Trust.
+    # Only the chat's verified creator wrote here: the wake follows the chat's mode.
     assert dash_bt.wake_follows_chat_mode(chat(True, False)) is True
-    # Under the Shared Crew preview a teammate can reach the chat: every wake asks.
+    # Under the Shared Crew preview a teammate can reach the chat: no wake follows it.
     monkeypatch.setattr(shared, "preview_enabled", lambda: True)
     assert dash_bt.wake_follows_chat_mode(chat(False, False)) is False
     assert dash_bt.wake_follows_chat_mode(chat(True, False)) is False

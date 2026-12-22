@@ -398,6 +398,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
+        slot._turn_job_wake = bool(_kas_wake_turn)
+        if turn._card_origin:
+            # A job this turn starts runs work a card or an untrusted sender asked for.
+            slot._wake_card_wrote = True
         note_turn_opener(
             slot,
             _crew_log_actor,
