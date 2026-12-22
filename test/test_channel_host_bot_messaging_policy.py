@@ -236,3 +236,18 @@ async def test_the_hosts_posting_recheck_writes_no_audit_record(
     assert written.rows == []
     assert _posting(bot_messaging.SERVER, builtin=True) is None
     assert len(written.rows) == 1
+
+
+def test_a_governance_error_refuses_a_built_in_post(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.platform import governance_profiles as gp
+
+    _install(ALLOW_SLACK)
+
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("profile store unreadable")
+
+    monkeypatch.setattr(gp, "resolve_active_scope", broken)
+    # Built in: an error must refuse, since an allowlist miss would not.
+    assert _posting(bot_messaging.SERVER, builtin=True) is not None
+    # A chat app's post keeps its fail-open degrade.
+    assert _posting("slack", builtin=False) is None

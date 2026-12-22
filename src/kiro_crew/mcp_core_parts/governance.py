@@ -306,6 +306,9 @@ def _vet_channel_governance(
             session_key=caller_session,
             app=_governance_app(),
             log_warning=False,
+            # Built in, an allowlist miss does not hold it, so an evaluation error
+            # must refuse rather than permit.
+            fail_closed=builtin,
         )
         if channels_refuses(decision, builtin=builtin):
             _audit_governance_deny(caller_session, f"{tool_name}:{transport}", "channels", decision)
@@ -336,7 +339,10 @@ def _vet_channel_governance(
             )
         except Exception:
             pass
-        return None
+        # A chat app's post degrades open, as before; a built-in one fails closed.
+        return (
+            f"messaging via transport {transport!r} blocked: governance error" if builtin else None
+        )
 
 
 def _audit_builtin_allow(session_key: str, tool_name: str, item: str, decision: object) -> bool:
