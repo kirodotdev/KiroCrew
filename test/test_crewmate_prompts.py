@@ -764,14 +764,16 @@ def test_the_knowledge_tools_carry_the_bots_exception() -> None:
     from kiro_crew.mcp_tools.catalog.knowledge import schemas
 
     search = next(s for s in schemas() if s["name"] == "local_knowledge_search")
-    assert "A bot or its worker also calls it before it redoes research" in search["description"]
+    assert "Bots also search before redoing research." in search["description"]
     base = (ROOT / "src" / "kiro_crew" / "config" / "prompt.md").read_text(encoding="utf-8")
     assert "a bot or its worker also searches before it redoes research" in base
     # Only a bot with a member id has a library of its own, and only its session
     # instructions say so; the text every agent reads must not promise one.
     add = next(s for s in schemas() if s["name"] == "knowledge_add_document")
+    assert "except for a bot with its own library" in add["description"]
+    assert "a bot's SOPs and retros are fine" in add["description"]
+    assert "your instructions give you a knowledge library of your own" in base
     for text in (add["description"], base):
-        assert "your instructions give you a knowledge library of your own" in text
         assert "bot also saves" not in text and "worker also saves" not in text
 
 

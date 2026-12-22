@@ -339,7 +339,7 @@ async def test_a_right_lost_during_the_upload_adds_nothing(monkeypatch, lost, co
             switch.auto_add_documents = False
         return read
 
-    monkeypatch.setattr(route_module, "read_bounded_json", read_then_lose)
+    monkeypatch.setattr(kh, "read_bounded_json", read_then_lose)
     async with TestClient(TestServer(app)) as client:
         resp = await client.post(
             "/api/knowledge/agent-document",
