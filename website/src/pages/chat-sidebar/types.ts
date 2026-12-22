@@ -1,6 +1,6 @@
 /** View types the sidebar's owners share. `Slot` is the sidebar's narrowed view of a
  *  chat slot; the wire type is `ChatSlot` in ../../types. */
-import type { CodeChannelInfo, CrewWorkFacts, SessionLink, SourceProviderId, WorkAggregate } from '../../types'
+import type { CodeChannelInfo, CrewChatApp, CrewWorkFacts, SessionLink, SourceProviderId, WorkAggregate } from '../../types'
 import type { PublicPrincipal, SessionAttribution } from '../../api/sharedCrew'
 
 export interface Slot {
@@ -160,6 +160,8 @@ export interface Slot {
   color_index?: number | null
   color_hex?: string | null
   memory_mode?: 'persistent' | 'incognito' | 'temporary'
+  /** The app that opened this chat on the Crew API (see ChatSlot.crew_chat_app). */
+  crew_chat_app?: CrewChatApp | null
   folder_id?: string
   pinned?: boolean
   /** The per-row mute (see ChatSlot.muted); drawn as a marker at rest. */

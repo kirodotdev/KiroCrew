@@ -308,7 +308,15 @@ def unexpected_imports(
 
 def _family_sources() -> list[str]:
     owners = Path(cp.__file__).resolve().with_name("slot_persistence")
-    paths = [Path(cp.__file__), *sorted(PARTS_DIR.glob("*.py")), *sorted(owners.glob("*.py"))]
+    # The codec's field readers: not an owner (the codec imports them), but they read
+    # the facade's restore helpers at call time, as an owner does.
+    readers = Path(cp.__file__).resolve().with_name("slot_metadata_readers.py")
+    paths = [
+        Path(cp.__file__),
+        *sorted(PARTS_DIR.glob("*.py")),
+        *sorted(owners.glob("*.py")),
+        readers,
+    ]
     return [path.read_text(encoding="utf-8") for path in paths]
 
 

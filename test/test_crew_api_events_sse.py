@@ -323,9 +323,11 @@ async def test_an_event_written_between_the_first_read_and_the_first_wait_is_sen
     read = events._read
     first = True
 
-    def _read_then_write(store: Any, cid: str, since: Any, limit: int, caller: Any) -> Any:
+    def _read_then_write(
+        store: Any, cid: str, since: Any, limit: int, caller: Any, state: Any
+    ) -> Any:
         nonlocal first
-        page = read(store, cid, since, limit, caller)
+        page = read(store, cid, since, limit, caller, state)
         if first:
             first = False
             # Written after the stream read its first page, before it waits.

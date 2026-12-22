@@ -68,6 +68,7 @@ from kiro_crew import _facade_mirror, session_mounts
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED  # noqa: F401
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED  # noqa: F401
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
+from kiro_crew.dashboard import crew_api_chat_conversations as work_chats
 from kiro_crew.dashboard import crew_api_chat_stream, crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard import crew_api_structured_output as structured
@@ -75,6 +76,7 @@ from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_handlers import (  # noqa: F401
     _retract_failed_newborn,
+    slot_is_live,
     stop_slot_turn,
     write_sse_or_abort,
 )
@@ -94,6 +96,7 @@ from kiro_crew.dashboard.crew_api_approvals import (
 )
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import (
+    CHAT_FIELD,
     CONVERSATIONS_KEY,
     OWNER,
     WORKSPACE_FIELD,
@@ -147,6 +150,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     is_conversation_id,
     is_response_id,
     request_bytes,
+    turn_task,
 )
 from kiro_crew.dashboard.crew_api_response_stream import (  # noqa: F401
     ASK,
@@ -172,11 +176,18 @@ from kiro_crew.dashboard.openai_compat import (  # noqa: F401
     _scrub_caller_fences,
     _TurnOutcome,
 )
+from kiro_crew.dashboard.slot_buffers import (
+    drain_stale_pending,
+    flush_restored_hold,
+    stream_reader,
+)
 from kiro_crew.dashboard.state import (  # noqa: F401
     MAX_LIVE_SLOTS,
     DashboardState,
+    append_and_surface,
     is_stop_event_row,
     parse_cls_meta,
+    row_mid,
 )
 from kiro_crew.dashboard.turn_dispatch import (  # noqa: F401
     TurnTimeoutError,
@@ -685,9 +696,15 @@ def _continued(
     conversations: ConversationStore,
     store: ResponseStore,
     caller: Caller,
-) -> str:
+) -> tuple[str, dict[str, Any] | None]:
     """The prompt of a turn that continues *conversation_id*: its earlier turns as
-    context, then the request's own input. Blocks: it reads the records.
+    context, then the request's own input; and the conversation's chat, ``None`` when
+    it is not one. Blocks: it reads the records.
+
+    A chat's turns run in its own session, which holds what came before: the prompt
+    is the request's own input (``crew_api_chat_conversations``). Which Bot a chat
+    runs is the live session's alone, checked in ``_run``: the record's ``model`` is
+    not compared, so an owner's Bot switch after an app turn is followed.
 
     Only the turns the conversation's own record lists are read, and each one's
     record must name this conversation, so no turn of another conversation is ever
@@ -695,13 +712,18 @@ def _continued(
     whose record is gone is a damaged or removed file: the turn is refused, never
     run with part of what came before.
     """
-    record = conversations.turn_started(conversation_id, caller, keep_turns=store.keep_with)
+    record = conversations.load(conversation_id, caller)
     if record is None:
         raise _no_conversation()
+    chat = record.get(CHAT_FIELD)
+    if chat is None:
+        record = conversations.turn_started(conversation_id, caller, keep_turns=store.keep_with)
+        if record is None:
+            raise _no_conversation()
     messages: list[dict[str, str]] = []
     if parsed.instructions:
         messages.append({"role": "system", "content": parsed.instructions})
-    for response_id in record["turns"]:
+    for response_id in [] if chat is not None else record["turns"]:
         kept = store.load(response_id)
         if kept is None:
             raise Refusal(
@@ -733,7 +755,7 @@ def _continued(
             "the conversation's turns and this input are too large together; "
             "start a new conversation",
         )
-    return prompt
+    return prompt, chat
 
 
 def _turn_ended_events(
@@ -794,8 +816,10 @@ class _TurnStream:
     def started(self) -> asyncio.Future[None]:
         return self._append(TURN_STARTED)
 
-    async def approvals_raised(self, state: Any, slot_key: str) -> None:
-        """Announce each approval waiting on the turn's session that it has not
+    async def approvals_raised(
+        self, state: Any, slot_key: str, asked: set[tuple[str, str]]
+    ) -> None:
+        """Announce each approval named by this turn's permission frames that it has not
         announced: ``approval.requested`` once its record is written, then
         ``approval.decided`` once its ending is written too.
 
@@ -814,6 +838,8 @@ class _TurnStream:
             await asyncio.shield(self._then(lost))
             return
         for record, future in raised:
+            if (record["request_id"], record["instance"]) not in asked:
+                continue
             if record["id"] in self._announced:
                 continue
             self._announced.add(record["id"])
@@ -924,6 +950,8 @@ async def _note_turn(
     response: dict[str, Any],
     kept: bool,
     caller: Caller,
+    *,
+    dispatched: bool,
 ) -> bool:
     """Tell the conversation its turn ended, and keep its turns as long as it is
     kept; whether the conversation's record now holds the turn.
@@ -937,7 +965,7 @@ async def _note_turn(
         record = conversations.turn_ended(
             conversation_id,
             caller,
-            model=response["model"],
+            model=response["model"] if dispatched else None,
             kept=response["id"] if kept else None,
             keep_turns=store.keep_with,
         )
@@ -1086,12 +1114,14 @@ async def _respond_parsed(
             workspace = await asyncio.to_thread(
                 _workspace_of, request, conversations, conversation_id, caller
             )
-            prompt = await asyncio.to_thread(
+            prompt, chat = await asyncio.to_thread(
                 _continued, parsed, conversation_id, conversations, store, caller
             )
         except OSError:
             raise _records_unreadable() from None
-        return await _run(request, parsed, prompt, items, conversation_id, caller, grant, workspace)
+        return await _run(
+            request, parsed, prompt, items, conversation_id, caller, grant, workspace, chat
+        )
     finally:
         # Every way out, a refusal, a failure and a cancelled handler included: a
         # conversation left taken would answer 409 until the gateway restarts.
@@ -1196,6 +1226,20 @@ def _workspace_of(
         raise Refusal(status, refused.code, refused.message) from None
 
 
+def _refuse_open_question(slot: Any) -> None:
+    """409 while a question card in the chat waits on the owner's answer.
+
+    The chat's next user row is that answer: ``slot.append`` retires every
+    nonblocking card on it, so an app's prompt row would retire the owner's card.
+    A blocking card or a tool approval is not retired by a row, and its turn still
+    runs, which ``slot_for_turn`` refuses already.
+    """
+    if any(not record.get("blocking") for record in slot._question_pending.values()):
+        raise Refusal(
+            409, "response_in_progress", "the chat waits on the owner's answer to a question"
+        )
+
+
 async def _run(
     request: web.Request,
     parsed: ParsedRequest,
@@ -1205,8 +1249,20 @@ async def _run(
     caller: Caller,
     grant: GrantTurn | None,
     workspace: session_mounts.SessionWorkspace | None = None,
+    chat: dict[str, Any] | None = None,
 ) -> web.StreamResponse:
     """Run the one turn of a request on a session of its own, and answer it.
+
+    A turn of a *chat* runs in the chat's session instead, which stays when the turn
+    ends (``crew_api_chat_conversations``). Which Bot the chat runs is the live
+    session's Bot and the Bot its execution record picks: once a turn ran in it, an
+    app's or the owner's, or the owner picked a Bot in it, a turn naming another
+    Bot is refused until the owner switches it. A prior owner turn fixes its Bot
+    even after History restores the transcript with a reset live turn counter. A
+    turn while a question card there waits on the owner's answer is refused too.
+    These checks run before the reservation; the retention of the conversation and
+    its responses is renewed only after the engine's check lets the turn in. A chat
+    the owner closes meanwhile is refused ``chat_closed`` and runs nothing.
 
     *grant* is what a local grant's turn runs under, ``None`` for the owner's. Its
     session belongs to the grant (``crew_api_app_turn.grant_of``) and runs in the
@@ -1221,46 +1277,96 @@ async def _run(
     state: DashboardState = request.app["state"]
     store: ResponseStore = request.app[STORE_KEY]
     conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
-    if state.live_slot_count() >= MAX_LIVE_SLOTS:
+    response_id = "resp_" + uuid.uuid4().hex
+    if chat is not None and grant is not None:
+        try:
+            slot, bound = await work_chats.turn_slot(state, chat, grant.claim)
+        except work_chats.ChatRefused as refused:
+            raise Refusal(refused.status, refused.code, refused.message) from None
+        # From here to the reservation below, no await. A Bot the owner picked
+        # fixes the chat's Bot as an earlier turn does: admission runs that pick.
+        if (bound and bound != parsed.model) or (
+            slot.agent != parsed.model
+            and (
+                slot._turns_started
+                or any(row.get("role") in ("user", "assistant") for row in slot.messages)
+            )
+        ):
+            raise Refusal(409, "chat_bot_fixed", "the chat runs the Bot its earlier turns ran")
+        if parsed.output_format is not None:
+            # shortcut: its one more turn (``_start_nudge``) is not followed as a turn
+            # of the chat's session, which the owner types in too; serve it once it is.
+            raise Refusal(
+                400,
+                "invalid_request",
+                "text.format json_schema is not served in a chat an app opened",
+            )
+        _refuse_open_question(slot)
+    elif chat is not None:
+        raise _no_conversation()
+    elif state.live_slot_count() >= MAX_LIVE_SLOTS:
         raise Refusal(
             429, "concurrency_limit", "too many sessions are live", extra={"limit": "turns"}
         )
-    response_id = "resp_" + uuid.uuid4().hex
-    slot_key = ("resp-" if grant is None else GRANT_SLOT_PREFIX) + response_id.removeprefix("resp_")
-    # Bound before the slot exists, so no process of this session can start without
-    # the conversation's working directory; unbound once the slot is gone (below).
-    bound_key = session_key_for(slot_key, "") if workspace is not None else ""
-    if workspace is not None:
-        session_mounts.bind(bound_key, workspace)
-    try:
-        if grant is None:
-            slot = state.get_or_create_slot(slot_key)
-        else:
-            slot = state.get_or_create_slot(
-                slot_key,
-                app=grant.claim,
-                memory_mode=session_memory_mode(grant.memory),
-            )
-    except BaseException:
-        if bound_key:
-            session_mounts.unbind(bound_key)
-        raise
-    if workspace is not None:
-        slot.project = workspace.workdir
-    # One request's session, removed when it returns: nobody views its card.
-    slot._dashboard_card_exempt = True
+    #: The request's own session while its conversation has a working directory: bound
+    #: before the slot exists, so no process of it starts without that directory.
+    bound_key = ""
+    if chat is None:
+        slot_key = ("resp-" if grant is None else GRANT_SLOT_PREFIX) + response_id.removeprefix(
+            "resp_"
+        )
+        bound_key = session_key_for(slot_key, "") if workspace is not None else ""
+        if workspace is not None:
+            session_mounts.bind(bound_key, workspace)
+        try:
+            if grant is None:
+                slot = state.get_or_create_slot(slot_key)
+            else:
+                slot = state.get_or_create_slot(
+                    slot_key,
+                    app=grant.claim,
+                    memory_mode=session_memory_mode(grant.memory),
+                )
+        except BaseException:
+            if bound_key:
+                session_mounts.unbind(bound_key)
+            raise
+        if workspace is not None:
+            slot.project = workspace.workdir
+        # One request's session, removed when it returns: nobody views its card.
+        slot._dashboard_card_exempt = True
+        slot.agent = parsed.model
     # The turn's live record is read by this request (``crew_api_response_feed``).
     crew_api_chat_stream.watch(state, slot.key)
-    slot.agent = parsed.model
     task: asyncio.Task[Any] | None = None
+    #: This turn in a chat's session, once its task holds it (``turn_task``).
+    turn: int | None = None
+    # A chat an app opened is a session the owner can type in too: held from here,
+    # with no await since its check, so no other turn starts in it before this one.
+    reserved = chat is not None
+    if reserved:
+        slot._turn_admission_reserved = True
+    stop_generation = slot._stop_generation
     started: str | None = None
     #: This turn's writes to its conversation's event stream, once it is announced.
     stream_of_turn: _TurnStream | None = None
     try:
         refusal = await _engine_refusal(request, state, slot)
         if refusal is not None:
-            _retract_failed_newborn(state, slot)
+            if chat is None:
+                _retract_failed_newborn(state, slot)
             raise refusal
+        if chat is not None and conversation_id is not None:
+            # Once the engine lets the turn in: a refused turn keeps the retention of
+            # the conversation and its responses as it was. An expired one refuses.
+            try:
+                renewed = await asyncio.to_thread(
+                    conversations.turn_started, conversation_id, caller, keep_turns=store.keep_with
+                )
+            except OSError:
+                raise _records_unreadable() from None
+            if renewed is None:
+                raise _no_conversation()
         await _audit(request, response_id, slot.key, parsed.model, grant)
         # A request too large to keep starts no conversation: the conversation would
         # not hold the turn, and a later turn would run without it.
@@ -1282,9 +1388,12 @@ async def _run(
                 )
             else:
                 conversation_id = started
-        # The gate, the audit write and the conversation's record can yield: the
-        # session may have been closed meanwhile.
-        if state._slots.get(slot.key) is not slot or slot.is_closing:
+        # The gate, the renewal, the audit write and the conversation's record can
+        # yield: the session may have been closed meanwhile. From here to the spawn,
+        # no await.
+        if not slot_is_live(state, slot):
+            if chat is not None:
+                raise Refusal(409, "chat_closed", "the owner closed the chat")
             raise Refusal(500, "internal_error", "the turn could not be run")
         # History lists this session once the request returns, and its answer can be
         # regenerated from there. A row that holds the earlier conversation is marked,
@@ -1312,24 +1421,53 @@ async def _run(
                 meta[CARRIED_USER_SEGMENT_META_KEY] = last_user
         else:
             meta = None
-        slot.append("user", prompt, "msg msg-u", meta=meta)
-        with slot.pending_consumer():
+        epoch: int | None = None
+        if chat is not None:
+            # A kept session: what earlier turns left pending is not this turn's, and
+            # this turn reads its own epoch.
+            epoch = drain_stale_pending(slot)
+        reader = slot.pending_consumer() if epoch is None else stream_reader(slot, epoch)
+        with reader:
             # The turn is charged to its caller: fair admission judges it inside
             # ``_run_chat``, and an unnamed person's turn would go to a shared budget.
-            with initiated_by(actor_budget(request)):
-                task = spawn_guarded_turn(
-                    state,
-                    slot,
-                    _run_chat(
+            if not reserved or slot._stop_generation == stop_generation:
+                # Stop during admission leaves no prompt or Bot change in the chat.
+                if chat is not None:
+                    # Again with no await before the append, which would retire it.
+                    _refuse_open_question(slot)
+                    flush_restored_hold(slot, logger=logger)
+                    # The flush broadcasts to the owner's tabs. Its note frames
+                    # must not enter the app's turn-scoped response stream.
+                    slot.drain()
+                slot.agent = parsed.model
+                if chat is not None:
+                    append_and_surface(
+                        state, slot, "user", prompt, "msg msg-u", meta=meta, broadcast_user=True
+                    )
+                else:
+                    slot.append("user", prompt, "msg msg-u", meta=meta, broadcast_user=False)
+                with initiated_by(actor_budget(request)):
+                    task = spawn_guarded_turn(
                         state,
                         slot,
-                        prompt,
-                        _directive_user_origin=grant is None,
-                        # The prompt is composed from the request's items, not typed.
-                        _message_is_typed=False,
-                    ),
-                )
-            slot.task = task
+                        _run_chat(
+                            state,
+                            slot,
+                            prompt,
+                            _directive_user_origin=grant is None,
+                            # The prompt is composed from the request's items, not typed.
+                            _message_is_typed=False,
+                        ),
+                    )
+                slot.task = task
+                if chat is not None:
+                    # Which turn this is in the chat's session (``turn_task``): read in the
+                    # step its task took the session, so it names this turn's own lineage.
+                    turn = slot._turn_lineage_generation()
+                if reserved:
+                    # The task holds the session from here; a reservation kept past its
+                    # end would stop the session's own queue from starting the next turn.
+                    slot._turn_admission_reserved = reserved = False
             with state.suspend_slots_push():
                 state.push_slots_update()
             answering = _Answering(
@@ -1347,7 +1485,13 @@ async def _run(
                     kept = await _record(store, response, items, stream, caller)
                 if conversation_id is not None:
                     noted = await _note_turn(
-                        conversations, store, conversation_id, response, kept, caller
+                        conversations,
+                        store,
+                        conversation_id,
+                        response,
+                        kept,
+                        caller,
+                        dispatched=task is not None,
                     )
                     if kept and not noted:
                         await _unkeep(store, response_id)
@@ -1360,7 +1504,7 @@ async def _run(
                             )
                         )
 
-            if items is not None:
+            if items is not None and task is not None:
                 # Readable as in_progress until its record is written.
                 store.live[response_id] = {
                     "response": answering.response("in_progress"),
@@ -1372,19 +1516,32 @@ async def _run(
                     "ended": asyncio.get_running_loop().create_future(),
                     "stream": None,
                 }
-                # Readable from here, so a retry that finds it running can be told it.
+                if turn is not None:
+                    # A chat's session runs other turns too (``entry_task``).
+                    store.live[response_id]["turn"] = turn
+            if items is not None:
+                # A retry names this response even when Stop prevented dispatch.
                 idempotency.note_result(request, response_id, stream=parsed.stream)
             if conversation_id is not None:
                 stream_of_turn = _TurnStream(conversations.events, conversation_id, response_id)
-                if items is not None:
+                if response_id in store.live:
                     store.live[response_id]["stream"] = stream_of_turn
                 await asyncio.shield(stream_of_turn.started())
             if parsed.stream:
                 return await _stream(
-                    request, state, slot, task, answering, _keep, stream_of_turn, result
+                    request,
+                    state,
+                    slot,
+                    task,
+                    answering,
+                    _keep,
+                    stream_of_turn,
+                    result,
+                    epoch,
+                    turn,
                 )
             final = await _answer_turn(
-                request, state, slot, task, answering, None, stream_of_turn, result
+                request, state, slot, task, answering, None, stream_of_turn, result, epoch, turn
             )
             # The record keeps the reply alone: the tool items are the live answer's.
             await _keep(dict(answering.kept), None)
@@ -1410,11 +1567,22 @@ async def _run(
                     response_id,
                     type(exc).__name__,
                 )
-        task = slot.task or task
+        if reserved:
+            # Refused before its task started: what the owner queued meanwhile runs now.
+            slot._turn_admission_reserved = False
+            state.push_slots_update()
+            _resume_queue(state, slot)
+        if chat is None:
+            # A request's own session: whatever task holds it is this request's.
+            task = slot.task or task
+        elif turn is not None:
+            # In a chat's session only this turn's tasks are its own, a recovery's
+            # included: the next turn there may already hold slot.task.
+            task = turn_task(slot, turn) or task
         if task is not None and not task.done():
             task.cancel()
         crew_api_chat_stream.unwatch(state, slot.key)
-        if state._slots.pop(slot.key, None) is not None:
+        if chat is None and state._slots.pop(slot.key, None) is not None:
             _sync_dashboard_slots(state)
         if bound_key:
             # Kept until the session's processes are gone, so the gateway's writes for
@@ -1422,6 +1590,15 @@ async def _run(
             released = asyncio.ensure_future(_release_workspace(state, bound_key, task))
             _RELEASING.add(released)
             released.add_done_callback(_RELEASING.discard)
+
+
+def _resume_queue(state: DashboardState, slot: Any) -> None:
+    """Start what was queued in a chat's session while a refused turn held it."""
+    from kiro_crew.dashboard.chat_runner import _drain_parked_queues
+
+    drain = asyncio.ensure_future(_drain_parked_queues(state, [slot.key]))
+    state._background_tasks.add(drain)
+    drain.add_done_callback(state._background_tasks.discard)
 
 
 async def _create_response(request: web.Request) -> web.StreamResponse:
@@ -1463,6 +1640,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _as_data,
         _client_gone,
         _settled,
+        _stop_evidence,
         _stop_took_effect,
     )
 

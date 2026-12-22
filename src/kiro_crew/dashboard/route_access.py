@@ -599,6 +599,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     # The two paged reads (crew_api_conversation_lists), behind the same two checks.
     # Contract test: test_crew_api_conversation_routes.py.
+    # Close the chat an app opened with crew.chat and keep the conversation
+    # (crew_api_chat_conversations): a verified app credential that holds chats:write.
+    # Contract test: test_crew_api_chat_conversations.py.
+    ("POST", "/v1/conversations/{conversation_id}/archive"): RouteAccess(
+        "crew_api.conversations.archive", PREVIEW
+    ),
     ("GET", "/v1/conversations"): RouteAccess("crew_api.conversations.list.resolve", PREVIEW),
     ("GET", "/v1/conversations/{conversation_id}/items"): RouteAccess(
         "crew_api.conversations.items.resolve", PREVIEW

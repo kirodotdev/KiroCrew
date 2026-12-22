@@ -99,6 +99,7 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     # Not a ``.read``, for the same reason as a response's.
     "/v1/conversations/{conversation_id}": "crew_api.conversations.resolve",
     "/v1/conversations/{conversation_id}/items": "crew_api.conversations.items.resolve",
+    "/v1/conversations/{conversation_id}/archive": "crew_api.conversations.archive",
     # Not a ``.read``, for the same reason as a conversation's.
     "/v1/crew/events": "crew_api.events.resolve",
     # Not a ``.read``: a turn's record is read to find its conversation, which
@@ -176,6 +177,7 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("POST", "/v1/conversations/{conversation_id}"),
         ("DELETE", "/v1/conversations/{conversation_id}"),
         ("GET", "/v1/conversations/{conversation_id}/items"),
+        ("POST", "/v1/conversations/{conversation_id}/archive"),
         ("GET", "/v1/crew/events"),
         ("GET", "/v1/crew/approvals"),
         ("GET", "/v1/crew/approvals/{approval_id}"),

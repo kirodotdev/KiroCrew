@@ -230,34 +230,54 @@ class Author(BaseModel):
     name: str | None = None
 
 
-class Crew(BaseModel):
-    latest_seq: int | None = None
+class ConversationChat(BaseModel):
     """
-    This conversation stream's latest seq (for resync).
-    """
-    model: str | None = None
-    status: str | None = None
-    """
-    Known values: idle, running, needs_approval. Open set: a later server may send others.
-    """
-    title: str | None = None
-    workdir: str | None = None
-    """
-    The turn's working directory as stored, present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed).
+    Only on a conversation an app created with crew.chat: the chat in the owner's dashboard (proposed amendment, 2026-12-15). title, folder and tags are what the app asked for. state is open while the chat is in the sidebar, archived after the app archived it, and closed after the owner closed it.
     """
 
-
-class ConversationWorkspace(BaseModel):
+    folder: str | None
+    state: str
     """
-    The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed).
+    Known values: open, archived, closed. Open set: a later server may send others.
+    """
+    tags: list[str]
+    title: str
+
+
+class ConversationChatRequest(BaseModel):
+    """
+    Opens the conversation as a chat in the owner's sidebar (proposed amendment, 2026-12-15). Needs chats:write and the installed_app_crew_api feature preview; with the preview off it is ignored.
     """
 
     model_config = ConfigDict(
         extra="forbid",
     )
-    workdir: Annotated[str, Field(max_length=1024)]
+    folder: Annotated[str | None, Field(max_length=100)] = None
     """
-    An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`).
+    A folder name, not a path: no slash, no backslash, no leading dot, no control character. The folder this grant made under that name, made when there is none.
+    """
+    tags: Annotated[list[str] | None, Field(max_length=100)] = None
+    """
+    At most 100 names of tags in the owner's tag list. The limit counts names as sent, before stripping whitespace and removing exact duplicate spellings. Over the limit, the whole request is refused with 422 invalid_request; the message names the limit and received count. Distinct spellings are kept.
+    """
+    title: Annotated[str | None, Field(max_length=80)] = None
+    """
+    Trimmed. Left out, the chat is named as any new chat is.
+    """
+
+
+class ConversationWorkspace(BaseModel):
+    """
+    What the conversation is made with, a working directory or a chat. workdir and chat are not asked for together (400 invalid_request).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    chat: ConversationChatRequest | None = None
+    workdir: Annotated[str | None, Field(max_length=1024)] = None
+    """
+    The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed). An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`).
     """
 
 
@@ -1730,6 +1750,24 @@ class CommentList(BaseModel):
     object: Literal["list"]
 
 
+class Crew(BaseModel):
+    chat: ConversationChat | None = None
+    latest_seq: int | None = None
+    """
+    This conversation stream's latest seq (for resync).
+    """
+    model: str | None = None
+    status: str | None = None
+    """
+    Known values: idle, running, needs_approval. Open set: a later server may send others.
+    """
+    title: str | None = None
+    workdir: str | None = None
+    """
+    The turn's working directory as stored, present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed).
+    """
+
+
 class Conversation(BaseModel):
     created_at: int
     """
@@ -1802,6 +1840,10 @@ class Error1(BaseModel):
                 "concurrency_limit",
                 "quota_exhausted",
                 "grant_paused",
+                "chat_archived",
+                "chat_closed",
+                "chat_bot_fixed",
+                "folder_limit_reached",
                 "notification_limited",
                 "tools_removed",
                 "tools_revoked_by_app",
@@ -2036,7 +2078,7 @@ class GrantRequest(BaseModel):
     """
     scope_notices: dict[str, str] | None = None
     """
-    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses (amendment, 2026-12-14, proposed), and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16, proposed); and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18).
+    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read, memory:read and chats:write when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses (amendment, 2026-12-14, proposed), and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16, proposed); and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The chats:write text says the app opens, files, tags and closes chats in the sidebar that show its name, that it reads everything said in them, what the owner types included, and that tool calls in them wait for the owner, except calls the owner lets this app run unattended (amendment, 2026-12-15, proposed).
     """
     status: str
     """

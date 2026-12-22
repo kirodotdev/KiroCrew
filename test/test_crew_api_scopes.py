@@ -7,6 +7,7 @@ and through token auth on every route: an app credential reaches no handler.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -245,6 +246,7 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("POST", "/v1/conversations/{conversation_id}"),
         ("DELETE", "/v1/conversations/{conversation_id}"),
         ("GET", "/v1/conversations/{conversation_id}/items"),
+        ("POST", "/v1/conversations/{conversation_id}/archive"),
         ("GET", "/v1/crew/approvals"),
         ("GET", "/v1/crew/approvals/{approval_id}"),
         ("GET", "/v1/crew/grant"),
@@ -541,3 +543,41 @@ def test_require_scope_refuses_with_the_contract_error(scopes, key, owner_only_t
     assert (error["type"], error["code"]) == ("permission_error", code)
     assert resp.headers["X-Request-Id"] == error["request_id"]
     assert "WWW-Authenticate" not in resp.headers
+
+
+def test_chats_write_consent_names_the_owners_unattended_exception() -> None:
+    from kiro_crew.dashboard.crew_api_work_chat_terms import NOTICE
+
+    catalog_path = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.manual.json"
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    copy = catalog["components"]["appstore"]["trustAppModal"]["crew_api_scope_chats_write"]
+    for text in (NOTICE, copy):
+        assert "Tool calls wait for your answer" in text
+        assert "except calls you let this app run unattended" in text
+
+
+# Each translation's sentence that dropped the exception, and a phrase its fixed sentence carries.
+_CHATS_WRITE_TRANSLATIONS = {
+    "bn": ("প্রতিটি টুল কল তবুও তোমার উত্তরের অপেক্ষা করে", "সেগুলো ছাড়া"),
+    "de": ("jeder Tool-Aufruf wartet weiter auf deine Antwort", "außer"),
+    "es": ("cada llamada a una herramienta sigue esperando tu respuesta", "salvo las que"),
+    "fr": ("chaque appel d'outil attend toujours ta réponse", "sauf ceux que"),
+    "hi": ("हर टूल कॉल फिर भी तुम्हारे जवाब का इंतज़ार करती है", "सिवाय उन कॉल के"),
+    "it": ("ogni chiamata a uno strumento attende comunque la tua risposta", "tranne quelle che"),
+    "ja": ("ツールの呼び出しはどれも引き続きあなたの答えを待ちます", "除きます"),
+    "ko": ("도구 호출은 여전히 모두 내 답을 기다립니다", "예외입니다"),
+    "pt": ("cada chamada de ferramenta continua aguardando sua resposta", "exceto as que"),
+    "ru": ("каждый вызов инструмента по-прежнему ждёт твоего ответа", "кроме тех"),
+    "tr": ("her araç çağrısı yine sizin yanıtınızı bekler", "dışında"),
+    "zh-CN": ("每次工具调用仍然等你答复", "除外"),
+}
+
+
+@pytest.mark.parametrize("locale", sorted(_CHATS_WRITE_TRANSLATIONS))
+def test_chats_write_consent_keeps_the_exception_in_every_translation(locale: str) -> None:
+    locales = Path(__file__).resolve().parents[1] / "website/src/i18n/locales"
+    catalog = json.loads((locales / f"{locale}.json").read_text(encoding="utf-8"))
+    copy = catalog["components"]["appstore"]["trustAppModal"]["crew_api_scope_chats_write"]
+    old, marker = _CHATS_WRITE_TRANSLATIONS[locale]
+    assert old not in copy
+    assert marker in copy

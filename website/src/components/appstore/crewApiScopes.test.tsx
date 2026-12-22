@@ -10,7 +10,7 @@ import { CrewApiScopeList, crewApiScopeLine } from './crewApiScopes'
 
 const INSTALLED_SCOPES = [
   'responses:write', 'conversations:read', 'instance:read', 'bots:chat', 'bots:read',
-  'artifacts:read', 'artifacts:write', 'github:run',
+  'artifacts:read', 'artifacts:write', 'chats:write', 'github:run',
 ]
 
 describe('Crew API scope lines', () => {

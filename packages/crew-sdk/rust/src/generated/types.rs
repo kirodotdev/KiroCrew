@@ -1860,6 +1860,166 @@ pub struct Conversation {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "Only on a conversation an app created with crew.chat: the chat in the owner's dashboard (proposed amendment, 2026-12-15). title, folder and tags are what the app asked for. state is open while the chat is in the sidebar, archived after the app archived it, and closed after the owner closed it."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ConversationChat {
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub folder: ::std::option::Option<::std::string::String>,
+    #[doc = "Known values: open, archived, closed. Open set: a later server may send others."]
+    pub state: ::std::string::String,
+    pub tags: ::std::vec::Vec<::std::string::String>,
+    pub title: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Opens the conversation as a chat in the owner's sidebar (proposed amendment, 2026-12-15). Needs chats:write and the installed_app_crew_api feature preview; with the preview off it is ignored."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationChatRequest {
+    #[doc = "A folder name, not a path: no slash, no backslash, no leading dot, no control character. The folder this grant made under that name, made when there is none."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub folder: ::std::option::Option<ConversationChatRequestFolder>,
+    #[doc = "At most 100 names of tags in the owner's tag list. The limit counts names as sent, before stripping whitespace and removing exact duplicate spellings. Over the limit, the whole request is refused with 422 invalid_request; the message names the limit and received count. Distinct spellings are kept."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tags: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "Trimmed. Left out, the chat is named as any new chat is."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub title: ::std::option::Option<ConversationChatRequestTitle>,
+}
+#[doc = "A folder name, not a path: no slash, no backslash, no leading dot, no control character. The folder this grant made under that name, made when there is none."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct ConversationChatRequestFolder(::std::string::String);
+impl ::std::ops::Deref for ConversationChatRequestFolder {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<ConversationChatRequestFolder> for ::std::string::String {
+    fn from(value: ConversationChatRequestFolder) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for ConversationChatRequestFolder {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 100usize {
+            return Err("longer than 100 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConversationChatRequestFolder {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for ConversationChatRequestFolder {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for ConversationChatRequestFolder {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ConversationChatRequestFolder {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "Trimmed. Left out, the chat is named as any new chat is."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct ConversationChatRequestTitle(::std::string::String);
+impl ::std::ops::Deref for ConversationChatRequestTitle {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<ConversationChatRequestTitle> for ::std::string::String {
+    fn from(value: ConversationChatRequestTitle) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for ConversationChatRequestTitle {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 80usize {
+            return Err("longer than 80 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConversationChatRequestTitle {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for ConversationChatRequestTitle {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for ConversationChatRequestTitle {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ConversationChatRequestTitle {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 #[doc = "`ConversationCrew`"]
 #[derive(
     :: serde :: Deserialize,
@@ -1872,6 +2032,12 @@ pub struct Conversation {
     PartialEq,
 )]
 pub struct ConversationCrew {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat: ::std::option::Option<ConversationChat>,
     #[doc = "This conversation stream's latest seq (for resync)."]
     #[serde(
         default,
@@ -2097,22 +2263,34 @@ impl ::std::str::FromStr for ConversationObject {
         }
     }
 }
-#[doc = "The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed)."]
+#[doc = "What the conversation is made with, a working directory or a chat. workdir and chat are not asked for together (400 invalid_request)."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,
     Clone,
     Debug,
+    Default,
     Eq,
     Hash,
     PartialEq,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ConversationWorkspace {
-    #[doc = "An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`)."]
-    pub workdir: ConversationWorkspaceWorkdir,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat: ::std::option::Option<ConversationChatRequest>,
+    #[doc = "The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed). An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`)."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workdir: ::std::option::Option<ConversationWorkspaceWorkdir>,
 }
-#[doc = "An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`)."]
+#[doc = "The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed). An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`)."]
 #[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
 #[serde(transparent)]
 pub struct ConversationWorkspaceWorkdir(::std::string::String);
@@ -4439,7 +4617,7 @@ pub struct GrantRequest {
     #[doc = "Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them, so the owner sees what titles show (amendment, 2026-12-06, proposed)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sample_titles: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
-    #[doc = "What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses (amendment, 2026-12-14, proposed), and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16, proposed); and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18)."]
+    #[doc = "What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read, memory:read and chats:write when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses (amendment, 2026-12-14, proposed), and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16, proposed); and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The chats:write text says the app opens, files, tags and closes chats in the sidebar that show its name, that it reads everything said in them, what the owner types included, and that tool calls in them wait for the owner, except calls the owner lets this app run unattended (amendment, 2026-12-15, proposed)."]
     #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
     pub scope_notices: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
     pub status: GrantRequestStatus,

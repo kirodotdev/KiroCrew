@@ -155,12 +155,22 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/members_app.py", "app_bot_list"),
                 # The Crew API's Bot list reports it the same way.
                 ("crew_api_bots.py", "_list_bots"),
+                # A Crew API conversation reports its chat as running while a send
+                # holds the reservation, the owner's included.
+                ("crew_api_conversations.py", "served"),
                 # A chat's items look up the running turn's opening row while a
                 # send holds the reservation, so the turn's own rows are left out.
                 ("crew_api_chat_items.py", "_turn_start"),
                 # A cron run opens no stream record in a tab running a turn of its
                 # own, reserved included.
                 ("crew_api_chat_stream.py", "open_run"),
+                # An app's turn and its close answer 409 while a send has reserved
+                # the chat, the owner's included: the reservation, not the turn.
+                ("crew_api_chat_conversations.py", "slot_for_turn"),
+                ("crew_api_chat_conversations.py", "close"),
+                # An app's chat open that fails retracts its newborn, which keeps a
+                # slot a turn has reserved meanwhile (``_retract_failed_newborn``).
+                ("crew_api_chat_conversations.py", "open_chat"),
                 ("chat_folders.py", "_switch_slot_mode"),
                 ("chat_api/slot_guards.py", "_switch_target_busy"),
                 ("chat_turn/session_reset.py", "_arm_pending_reset_retry"),

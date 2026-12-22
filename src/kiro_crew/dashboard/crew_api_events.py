@@ -10,7 +10,8 @@ What this route serves so far:
 * A caller reads the stream of a conversation it started and of no other: the
   owner's own, or the ones an app's grant opened. Another caller's conversation
   answers ``404 not_found`` before its events are read, as an id nobody was given
-  does, so no cursor, ``latest_seq`` or ``410`` of it is ever answered.
+  does, so no cursor, ``latest_seq`` or ``410`` of it is ever answered. A chat under
+  construction also reads as absent until its record and birth line commit.
 * An app credential needs ``conversations:read`` for a conversation stream, and
   ``chats:list`` or ``bots:wake`` for its own grant's instance stream
   (``403 insufficient_scope`` without the one it needs, whatever other scope let it
@@ -83,6 +84,7 @@ from kiro_crew.dashboard.crew_api_conversations import (
     audit,
     caller_of,
     missing,
+    public_record,
     refused,
     unavailable,
 )
@@ -161,20 +163,23 @@ def _read(
     since: int | None,
     limit: int,
     caller: Caller,
+    state: Any = None,
 ) -> dict[str, Any] | None:
     """The page of *caller*'s conversation, or ``None`` when it names none of theirs.
     The record and the stream are read under one lock, so a delete comes before both
     or after both. Blocks."""
     with RETENTION_LOCK:
-        if store.load(conversation_id, caller) is None:
+        if public_record(state, store.load(conversation_id, caller)) is None:
             return None
         return store.events.events_after(conversation_id, since, limit)
 
 
-def _conversation_stream(store: ConversationStore, conversation_id: str, caller: Caller) -> _Stream:
+def _conversation_stream(
+    store: ConversationStore, conversation_id: str, caller: Caller, state: Any = None
+) -> _Stream:
     def read(cid: str, since: int | None, limit: int) -> dict[str, Any] | None:
         # Looked up at each call: a test reads through it.
-        return _read(store, cid, since, limit, caller)
+        return _read(store, cid, since, limit, caller, state)
 
     return _Stream(store.events, conversation_id, read, f"conversation={conversation_id}")
 
@@ -493,7 +498,7 @@ async def _events(request: web.Request) -> web.StreamResponse:
         await audit(request, OPERATION, "conversation=invalid found=no")
         return missing(request)
     else:
-        stream = _conversation_stream(store, conversation_id, caller)
+        stream = _conversation_stream(store, conversation_id, caller, request.app.get("state"))
     # The waits and streams of one caller count against that caller's own ceiling.
     counter = store.events
     who = caller.grant or OWNER_COUNT

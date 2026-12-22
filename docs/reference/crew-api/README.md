@@ -26,6 +26,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/conversations/{conversation_id}`](public-conversations.md#get-v1conversationsconversation_id) | Read a conversation | Available now: owner and apps | preview |
 | [`POST /v1/conversations/{conversation_id}`](public-conversations.md#post-v1conversationsconversation_id) | Update conversation metadata | Available now: owner and apps | preview |
 | [`DELETE /v1/conversations/{conversation_id}`](public-conversations.md#delete-v1conversationsconversation_id) | Delete a conversation opened under this grant | Available now: owner and apps | preview |
+| [`POST /v1/conversations/{conversation_id}/archive`](public-conversations.md#post-v1conversationsconversation_idarchive) | Close the chat of a conversation this grant opened with crew.chat | Available now: owner and apps | preview |
 | [`GET /v1/conversations/{conversation_id}/items`](public-conversations.md#get-v1conversationsconversation_iditems) | Read history, paged | Available now: owner and apps | preview |
 | [`GET /v1/models`](public-models.md#get-v1models) | List the agents and Bots the caller can use | Available now: owner and apps | stable |
 | [`GET /v1/crew/capabilities`](public-crew.md#get-v1crewcapabilities) | Capability negotiation | Available now: owner and apps | preview |

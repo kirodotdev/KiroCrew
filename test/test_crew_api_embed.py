@@ -45,7 +45,7 @@ from kiro_crew.dashboard.routes import crew_api as crew_api_routes
 from kiro_crew.dashboard.routes import local_authorization as local_authorization_routes
 from kiro_crew.dashboard.token_auth_paths import is_embed_decision_request
 from kiro_crew.shared_crew.decisions import approval_decision_id, decisions_for
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 audit = _audit_fixture
 clear_nonces = _clear_nonces_fixture
@@ -652,6 +652,53 @@ async def test_the_owner_signs_the_frame_in_and_it_answers_its_conversations_app
         # The first answer wins.
         again, refused = await _decide(client, frame, approval_id, session["credential"], "deny")
         assert (again.status, refused["error"]["code"]) == (409, "approval_already_resolved")
+    finally:
+        await held.end()
+
+
+@pytest.mark.asyncio
+async def test_the_decision_keeps_the_chat_response_id_after_its_turn_ends(
+    client, frame, monkeypatch
+) -> None:
+    from test_crew_api_chat_conversations import WRITE, _as_grant, _open
+
+    from kiro_crew.dashboard import crew_api_chat_conversations as chats
+    from kiro_crew.dashboard import crew_api_embed_decision as decision
+    from kiro_crew.dashboard.crew_api_approvals import gateway_approval_index
+
+    monkeypatch.setattr(chats, "_preview_on", lambda: True)
+    response, opened = await _open(client, {"title": "Work"})
+    assert response.status == 200, opened
+    held = _Held(client)
+    mine, approval_id, future = await _waiting(
+        client,
+        held,
+        _as_grant(scopes=WRITE + " conversations:read"),
+        {"model": BOT, "input": "run a tool", "conversation": opened["id"]},
+    )
+    record = gateway_approval_index(client.state)._records[approval_id]
+    record["created_at"] = held.live[mine]["response"]["created_at"]
+    await async_wait_until(
+        lambda: approval_id in held.live[mine]["stream"]._announced,
+        describe=lambda: "the chat turn has not announced its approval",
+    )
+    answer = decision.answer
+
+    async def answer_then_end(*args, **kwargs):
+        result = await answer(*args, **kwargs)
+        await held.end()
+        assert mine not in held.live
+        return result
+
+    monkeypatch.setattr(decision, "answer", answer_then_end)
+    try:
+        credential = await _signed_in(client, frame, approval_id)
+        response, answered = await _decide(client, frame, approval_id, credential, "allow")
+        assert response.status == 200, answered
+        assert future.done() and future.result() == "approved"
+        assert answered["response"] == mine
+        assert answered["conversation"] == opened["id"]
+        _valid("Approval", answered)
     finally:
         await held.end()
 

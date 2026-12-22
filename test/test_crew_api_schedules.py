@@ -748,7 +748,8 @@ async def test_an_owner_run_maps_its_approval_slot_to_its_response(client) -> No
     assert response.status == 202, started
     await _settled(client, created["id"], headers=AS_OWNER)
     slot = client.turn.entered[0]["slot"]
-    assert _turn_of({"slot": slot.key, "origin": "native"}) == started["response"]
+    # A schedule run's session is its own: no chat turn map is read for it.
+    assert _turn_of({"slot": slot.key, "origin": "native"}, {}) == started["response"]
 
 
 @pytest.mark.asyncio
@@ -871,6 +872,49 @@ async def test_a_run_never_continues_a_conversation_made_with_crew(client) -> No
     await _call(client, "POST", _item(created["id"], run=True))
     await _settled(client, created["id"])
     assert client.turn.entered == []
+
+
+CHAT_REFUSED = "a chat an app opened cannot run on a schedule"
+
+
+def _give_chat(client, conversation_id: str) -> None:
+    """Mark *conversation_id*'s record as a chat an app opened."""
+    import json
+
+    from kiro_crew.dashboard import crew_api_chat_conversations as work_chats
+    from kiro_crew.dashboard.crew_api_conversations import CHAT_FIELD
+
+    store = client.state._crew_api_schedule_runs.conversations
+    path = store._path(conversation_id)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw[CHAT_FIELD] = work_chats.record_of(work_chats.ChatAsk("Work", "", ()), conversation_id)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_chat_an_app_opened_is_never_scheduled(client) -> None:
+    response, conversation = await _call(client, "POST", "/v1/conversations", {})
+    assert response.status == 200, conversation
+    _give_chat(client, conversation["id"])
+    response, body = await _create(client, {**ASK, "conversation": conversation["id"]})
+    _error(response, body, 400, "invalid_request", "conversation")
+    assert body["error"]["message"] == CHAT_REFUSED
+
+
+@pytest.mark.asyncio
+async def test_a_run_never_continues_a_chat_an_app_opened(client) -> None:
+    response, conversation = await _call(client, "POST", "/v1/conversations", {})
+    _, created = await _create(client, {**ASK, "conversation": conversation["id"]})
+    _give_chat(client, conversation["id"])
+    await _call(client, "POST", _item(created["id"], run=True))
+    await _settled(client, created["id"])
+    assert client.turn.entered == []
+    job = client.state.crons.get_job(created["id"].removeprefix("sch_"))
+    assert (job.last_status, job.last_error) == ("error", f"failed: {CHAT_REFUSED}")
+    # The run is kept as failed, so its id reads why.
+    response, kept = await _call(client, "GET", f"/v1/responses/{job.crew_api_response}")
+    assert response.status == 200, kept
+    assert (kept["status"], kept["error"]["message"]) == ("failed", CHAT_REFUSED)
 
 
 @pytest.mark.asyncio

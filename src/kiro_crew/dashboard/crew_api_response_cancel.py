@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any, Final
 
 from aiohttp import web
@@ -49,7 +50,11 @@ from kiro_crew.dashboard.chat_handlers import (
     stop_slot_turn,
 )
 from kiro_crew.dashboard.crew_api_app_turn import grant_of
-from kiro_crew.dashboard.crew_api_approvals import stop_turn_refusing_its_approvals
+from kiro_crew.dashboard.crew_api_approvals import (
+    _file_step,
+    gateway_approval_index,
+    stop_turn_refusing_its_approvals,
+)
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import caller_of, refused
 from kiro_crew.dashboard.crew_api_owner import owner_route
@@ -59,6 +64,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     STORE_KEY,
     ResponseStore,
     belongs_to,
+    entry_task,
 )
 from kiro_crew.dashboard.turn_dispatch import native_cancel_ack_timeout_secs
 
@@ -89,14 +95,11 @@ async def _cancel(request: web.Request) -> web.Response:
         running[STOP_ASKED] = True
         state = request.app["state"]
         slot = running["slot"]
-        stream = running["stream"]
-        await stop_turn_refusing_its_approvals(
+        await _stop_entry(
             state,
             request,
-            slot.key,
+            running,
             functools.partial(stop_slot_turn, state, slot, source="crew_api", escalate=False),
-            # The turn's conversation stream is told of each prompt in that same step.
-            refused=stream.ended_by_cancel if stream is not None else None,
         )
         # ``wait`` leaves the turn's own future alone when the time is up or this
         # request is cancelled.
@@ -108,6 +111,43 @@ async def _cancel(request: web.Request) -> web.Response:
     if built is None:
         return _missing(request)
     return web.json_response(built)
+
+
+async def _stop_entry(
+    state: Any,
+    request: web.Request | None,
+    entry: dict[str, Any],
+    stop: Callable[[], Awaitable[Any]],
+) -> None:
+    """Stop only the entry's turn, never a successor in its shared chat slot.
+
+    A turn in a chat's session is stopped while it holds that session (``entry_task``),
+    through its own recoveries; a later turn there, the owner's included, is left alone.
+    """
+    if "turn" in entry:
+        task = entry_task(entry)
+        if task is None or task.done():
+            return
+        # The first approval-index read can yield. Load before checking identity;
+        # the stop helper's cached load then cannot hand the slot to another turn.
+        loaded = await _file_step(gateway_approval_index(state).load, "read")
+        task = entry_task(entry)
+        if task is None or task.done():
+            return
+        if not loaded:
+            # Match the approval helper's unreadable-record path: only send Stop.
+            await stop()
+            return
+    # A request's own session and a wake's run no other turn: stopped whatever task
+    # holds them, a recovery's included.
+    stream = entry["stream"]
+    await stop_turn_refusing_its_approvals(
+        state,
+        request,
+        entry["slot"].key,
+        stop,
+        refused=stream.ended_by_cancel if stream is not None else None,
+    )
 
 
 async def _stop_grant_turn(state: Any, slot: Any) -> dict[str, Any]:
@@ -124,17 +164,40 @@ async def _stop_grant_turn(state: Any, slot: Any) -> dict[str, Any]:
     )
 
 
-def _running(state: Any, store: ResponseStore) -> list[dict[str, Any]]:
-    """Every running Crew API turn: those ``POST /v1/responses`` runs, and those a wake
-    runs (``crew_api_bot_wake``), each with its ``slot``, ``ended`` and ``stream``."""
-    from kiro_crew.dashboard.crew_api_bot_wake import running_entries
+def _running(state: Any, store: ResponseStore | None) -> list[dict[str, Any]]:
+    """Snapshot response turns, wake turns and current turns in grant-owned chats.
 
-    return [*store.live.values(), *running_entries(state)]
+    A chat successor replaces its stale response entry. Its lineage pins the sweep
+    to this turn, and an entry that already covers it keeps its stream callback.
+    """
+    from kiro_crew.dashboard.crew_api_bot_wake import running_entries
+    from kiro_crew.dashboard.crew_api_work_chat_terms import SLOT_PREFIX
+
+    entries = [*(store.live.values() if store is not None else ()), *running_entries(state)]
+    for slot in getattr(state, "_slots", {}).values():
+        if not slot.key.startswith(SLOT_PREFIX) or not grant_of(slot):
+            continue
+        task = slot.task
+        if task is None or task.done():
+            continue
+        if any(entry["slot"] is slot and entry_task(entry) is task for entry in entries):
+            continue
+        entries = [entry for entry in entries if entry["slot"] is not slot]
+        entries.append(
+            {
+                "slot": slot,
+                "turn": slot._turn_lineage_generation(),
+                "ended": task,
+                "stream": None,
+            }
+        )
+    return entries
 
 
 async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
     """Stop every running turn whose session belongs to local grant *grant_id*.
 
+    This includes later turns in chats the app opened, whoever typed the message.
     Each is stopped by :func:`_stop_grant_turn`, and a tool approval it waits on is
     refused in the step that starts the stop and cannot be allowed afterwards. A
     stop that raises is logged and the next turn is stopped all the same. The wait
@@ -153,15 +216,14 @@ async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
     # Every run is told to stop first and the turns stop next; only then is there a wait.
     stopped, ending = await cancel_runs_of_grant(state, grant_id)
     store: ResponseStore | None = request.app.get(STORE_KEY)
-    if store is not None:
-        stopped += await _stop_turns_of_grant(state, store, grant_id, request)
+    stopped += await _stop_turns_of_grant(state, store, grant_id, request)
     await settle(ending)
     return stopped
 
 
 async def _stop_turns_of_grant(
     state: Any,
-    store: ResponseStore,
+    store: ResponseStore | None,
     grant_id: str,
     request: web.Request | None = None,
     entries: list[dict[str, Any]] | None = None,
@@ -176,14 +238,9 @@ async def _stop_turns_of_grant(
         entry[STOP_ASKED] = True
     for entry in running:
         slot = entry["slot"]
-        stream = entry["stream"]
         try:
-            await stop_turn_refusing_its_approvals(
-                state,
-                request,
-                slot.key,
-                functools.partial(_stop_grant_turn, state, slot),
-                refused=stream.ended_by_cancel if stream is not None else None,
+            await _stop_entry(
+                state, request, entry, functools.partial(_stop_grant_turn, state, slot)
             )
         except Exception:  # noqa: BLE001 - one turn's failed stop must not skip the others
             logger.warning("could not stop a turn of a revoked local grant", exc_info=True)
@@ -213,6 +270,7 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     use the same gateway store without an HTTP request; their approval refusals are
     attributed to Unknown.
 
+    The turns include successors in grant-owned chats, with or without response entries.
     The turns stopped are those live when the sweep starts, before it reads the
     grants: every one of them that belongs to an ended grant is stopped, however
     slowly an earlier one acknowledges its cancel. A turn registered later is not in
@@ -228,7 +286,7 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     )
 
     store: ResponseStore | None = getattr(state, "_crew_api_response_store", None)
-    snapshot = [] if store is None else _running(state, store)
+    snapshot = _running(state, store)
     # A grant's running workflow runs end with it, as its turns do.
     running = ({grant_of(entry["slot"]) for entry in snapshot} | running_grants(state)) - {""}
     if not running:
@@ -258,8 +316,7 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
         count, futures = await cancel_runs_of_grant(state, grant_id)
         stopped += count
         ending |= futures
-        if store is not None:
-            stopped += await _stop_turns_of_grant(state, store, grant_id, request, snapshot)
+        stopped += await _stop_turns_of_grant(state, store, grant_id, request, snapshot)
     await settle(ending)
     return stopped
 

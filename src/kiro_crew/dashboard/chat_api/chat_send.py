@@ -1655,9 +1655,11 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # A hold a restart restored into this idle slot is owed to this turn.
         # Its rows reach an SSE reader through `_pending`, which the stale-frame
         # drain below empties, so drain first and keep the flush's own frames.
+        # That first drain is the stale-frame one too: a still-attached stream
+        # keeps its turn's unread tail and end, as below.
         _restored_frames: list[dict[str, Any]] = []
         if slot._deferred_notes:
-            slot.drain()
+            slot_buffers.drain_stale_pending(slot)
             slot_buffers.flush_restored_hold(slot, logger=logger)
             _restored_frames = slot.drain()
         _user_row = slot.append("user", message, "msg msg-u", meta=_user_row_meta)

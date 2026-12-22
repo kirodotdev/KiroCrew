@@ -60,10 +60,28 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     slot_transcript_key,
 )
+from kiro_crew.dashboard.crew_api_work_chat_terms import (
+    LABEL_ATTR,
+    LABEL_KEY,
+)
 from kiro_crew.dashboard.slot_buffers import (
     restore_deferred_note_hold,
     sanitize_restored_deferred_notes,
     turn_prompt_for_line,
+)
+from kiro_crew.dashboard.slot_metadata_readers import (  # re-exported
+    _read_agent_kind,
+    _read_app_agent_owner,
+    _read_backend,
+    _read_context_withheld,
+    _read_crew_chat_app,
+    _read_crew_mode_agent,
+    _read_executor,
+    _read_memory_store,
+    _read_project,
+    _read_reply_language,
+    _read_trigger_skills,
+    _read_workspace,
 )
 from kiro_crew.history import transcript_stem, transcript_stems
 from kiro_crew.memory_stores import named_store_or_empty
@@ -494,88 +512,6 @@ def _read_mode(r: _Read) -> None:
             return
     if mode:
         r.slot.mode = mode
-
-
-def _read_workspace(r: _Read) -> None:
-    if r.meta.get("workspace"):
-        r.slot.workspace = r.meta["workspace"]
-
-
-def _read_memory_store(r: _Read) -> None:
-    if r.meta.get("memory_store"):
-        r.slot.memory_store = str(r.meta["memory_store"])
-
-
-def _read_agent_kind(r: _Read) -> None:
-    # The namespace the agent was picked in survives with the pick: a
-    # template-picked slot must not come back lighting the same-name member row.
-    # Only the two known values are honoured.
-    if r.meta.get("agent_kind") in ("member", "template"):
-        r.slot.agent_kind = r.meta["agent_kind"]
-
-
-def _read_backend(r: _Read) -> None:
-    # The harness the session was created on. Restored as stored and published
-    # to the selection's in-memory pick table, so the first turn after a restart
-    # allocates on it. A value governance has since denied still reads back: the
-    # selection gate degrades it with the reason in the log.
-    value = r.meta.get("backend")
-    if isinstance(value, str) and value and len(value) <= 64:
-        from kiro_crew import members as members_mod  # members imports artifacts: see cp
-
-        r.slot.backend = value
-        members_mod.note_session_backend_pick(r.slot.key, value)
-
-
-def _read_trigger_skills(r: _Read) -> None:
-    # The worker's conductor-chosen trigger list. A malformed value reads as no
-    # list; the trigger path holds a well-formed one to the session's own scope.
-    # Lazy, as `_read_backend`'s import is: only a restore pays for it.
-    from kiro_crew.worker_trigger_skills import META_KEY, restored_trigger_skills
-
-    r.slot.trigger_skills = restored_trigger_skills(r.meta.get(META_KEY))
-
-
-def _read_context_withheld(r: _Read) -> None:
-    # The context groups the session's creator left out. A malformed value reads
-    # as none withheld. Lazy, as `_read_backend`'s import is.
-    from kiro_crew.session_context_scope import META_KEY, restored
-
-    r.slot.context_withheld = restored(r.meta.get(META_KEY))
-
-
-def _read_crew_mode_agent(r: _Read) -> None:
-    # The conductor the chat runs in Crew Mode: it marks the chat as Crew Mode until
-    # the migration moves it onto ``agent.crew_mode_agent`` (``crew_mode.runs_crew_mode``).
-    value = r.meta.get("crew_mode_agent")
-    if isinstance(value, str) and value:
-        r.slot.crew_mode_agent = value
-
-
-def _read_reply_language(r: _Read) -> None:
-    # The language the chat judged under Auto. Only a value the detector stores is
-    # taken: the line is agent-writable, and this value names the reply language.
-    from kiro_crew.reply_language import stored_code
-
-    r.slot.reply_language = stored_code(r.meta.get("reply_language"))
-
-
-def _read_app_agent_owner(r: _Read) -> None:
-    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
-
-    cp._restore_app_agent_owner(r.slot, r.meta)
-
-
-def _read_project(r: _Read) -> None:
-    from kiro_crew.dashboard.transcript_binding import seed_project_line
-
-    seed_project_line(r.state, r.slot, r.meta)
-
-
-def _read_executor(r: _Read) -> None:
-    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
-
-    cp._restore_executor(r.slot, r.meta)
 
 
 def _read_turn_in_flight(r: _Read) -> None:
@@ -1319,6 +1255,17 @@ FIELDS: tuple[Field, ...] = (
             "and so lands unbound"
         ),
     ),
+    # Which app opened a chat on the Crew API: the sidebar row and the chat header
+    # name it.
+    Field(
+        LABEL_KEY,
+        _ALL,
+        attr=LABEL_ATTR,
+        line=_truthy(lambda s: getattr(s, LABEL_ATTR, None)),
+        merge=_truthy(lambda s: getattr(s, LABEL_ATTR, None)),
+        read=_read_crew_chat_app,
+        why="RESUME takes the label only beside the record-verified app claim",
+    ),
     Field(
         "pinned",
         _ALL,
@@ -1688,6 +1635,7 @@ LINE_ORDER: tuple[str, ...] = (
     "attribution",
     "participants",
     "artifact",
+    LABEL_KEY,
     "pinned",
     "mutes_opened",
     "muted",
@@ -1727,6 +1675,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "source_links_off",
     "mode",
     "artifact",
+    LABEL_KEY,
     "reasoning_effort",
     "effort_overlay_clear",
     "color_index",

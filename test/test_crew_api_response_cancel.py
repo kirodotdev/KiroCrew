@@ -201,6 +201,45 @@ async def test_a_running_turn_is_stopped_and_answers_cancelled(client) -> None:
     _no_slot_left(client)
 
 
+@pytest.mark.parametrize("handed", ["before", "during"])
+@pytest.mark.asyncio
+async def test_cancel_stops_the_recovery_that_took_over_a_requests_own_session(
+    client, monkeypatch, handed
+) -> None:
+    # A request's own session runs no other turn: the task that holds it, here a
+    # recovery the turn handed itself to, is that turn's, and the cancel stops it.
+    running = await _running(client)
+    original = running.slot.task
+    recovery = asyncio.ensure_future(asyncio.Event().wait())
+    future, _approval_id = await _approval(client, running)
+    index = approvals.gateway_approval_index(client.state)
+    load = index.load
+
+    async def _load_then_handoff():
+        await load()
+        running.slot.task = recovery
+
+    if handed == "before":
+        running.slot.task = recovery
+    else:
+        monkeypatch.setattr(index, "load", _load_then_handoff)
+    monkeypatch.setattr(  # flake-ok: no wait is the case; the stop is checked, not its end
+        cancel, "native_cancel_ack_timeout_secs", lambda: 0
+    )
+    try:
+        await _cancelled(client, running.id)
+        assert running.stops == [None]
+        await await_until(asyncio.ensure_future(asyncio.wait({recovery})), what="the stop")
+        assert recovery.cancelled()
+        assert future.done()
+    finally:
+        running.slot.task = original
+        future.cancel()
+        recovery.cancel()
+        await asyncio.gather(recovery, return_exceptions=True)
+        await running.release()
+
+
 @pytest.mark.asyncio
 async def test_a_streamed_turn_is_stopped_and_its_stream_ends(client) -> None:
     running = await _running(client, _ask_stream)
@@ -573,11 +612,11 @@ async def test_an_approval_the_turn_had_not_announced_is_announced_by_the_cancel
     refused = asyncio.Event()
     reads: list[str] = []
 
-    async def _the_turn_comes_late(stream: Any, state: Any, slot_key: str) -> None:
+    async def _the_turn_comes_late(stream: Any, state: Any, slot_key: str, asked) -> None:
         # The turn's own read of its prompt, held until the cancel has refused it.
         reads.append(slot_key)
         await refused.wait()
-        await announce(stream, state, slot_key)
+        await announce(stream, state, slot_key, asked)
 
     async def _the_stop_is_reached() -> None:
         refused.set()

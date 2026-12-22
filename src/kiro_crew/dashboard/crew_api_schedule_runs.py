@@ -55,6 +55,7 @@ from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.crew_api_app_turn import GRANT_SLOT_PREFIX, session_memory_mode
 from kiro_crew.dashboard.crew_api_bots import _bot_identities
 from kiro_crew.dashboard.crew_api_conversations import (
+    CHAT_FIELD,
     OWNER,
     WORKSPACE_FIELD,
     Caller,
@@ -437,15 +438,19 @@ async def _turn(
         if conversation_id is not None:
             try:
                 record = await asyncio.to_thread(conversations.load, conversation_id, caller)
-                if record is not None and WORKSPACE_FIELD in record:
-                    # A run here binds no working directory, so it never continues
-                    # one that was made with crew.
+                if record is not None and (WORKSPACE_FIELD in record or CHAT_FIELD in record):
+                    # A run here binds no working directory and runs in a session of
+                    # its own, so it never continues one that was made with crew.
                     raise Refusal(
                         400,
                         "invalid_request",
-                        "a conversation made with crew cannot run on a schedule",
+                        (
+                            "a chat an app opened cannot run on a schedule"
+                            if CHAT_FIELD in record
+                            else "a conversation made with crew cannot run on a schedule"
+                        ),
                     )
-                prompt = await asyncio.to_thread(
+                prompt, _chat = await asyncio.to_thread(
                     _continued, parsed, conversation_id, conversations, store, caller
                 )
             except OSError:
@@ -563,7 +568,15 @@ async def _turn(
             # were in the run's context.
             kept = await _record(store, final, items, None, caller, scheduled=readable_run(job))
             if conversation_id is not None:
-                noted = await _note_turn(conversations, store, conversation_id, final, kept, caller)
+                noted = await _note_turn(
+                    conversations,
+                    store,
+                    conversation_id,
+                    final,
+                    kept,
+                    caller,
+                    dispatched=task is not None,
+                )
                 if kept and not noted:
                     await _unkeep(store, response_id)
                     kept = False

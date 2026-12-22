@@ -818,7 +818,54 @@ paths:
         '409':
           $ref: ./components.yaml#/components/responses/Conflict
         '422':
-          $ref: ./components.yaml#/components/responses/Unprocessable
+          description: >-
+            422: capability_unavailable, idempotency_key_reused, invalid_request.
+            More than 100 names in crew.chat.tags as sent is invalid_request, with message
+            "crew.chat.tags holds at most 100 names; got <count>". Nothing is created.
+            Carries X-Crew-Quota-* on delegated-credential requests.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                capability_unavailable:
+                  summary: The engine or deployment form cannot do this.
+                  value:
+                    error:
+                      type: capability_error
+                      code: capability_unavailable
+                      message: The engine or deployment form cannot do this.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                idempotency_key_reused:
+                  summary: The same Idempotency-Key was sent with a different body.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: idempotency_key_reused
+                      message: The same Idempotency-Key was sent with a different body.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                invalid_request:
+                  summary: Too many requested chat tag names.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: invalid_request
+                      message: "crew.chat.tags holds at most 100 names; got 101"
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -849,7 +896,14 @@ paths:
         renews retention again. This keeps them through a turn shorter than the 30-day retention period.
         After retention expires, reading it or naming it in a turn is 404 not_found,
         and so is reading a turn that ran in it: the stored responses of a conversation''s turns are kept exactly
-        as long as the conversation.
+        as long as the conversation. An open chat keeps its grant-to-chat binding only for archive and delete.
+        Reads, lists, items, metadata writes, events and turns still treat the expired conversation as absent;
+        History resume restores no app authority from it. Ordinary reads do not write the retained record.
+        The retention sweep and binding reads clear metadata, turn ids, model and conversation events.
+        Expired responses and their input items remain unreadable.
+        Archive or delete removes an expired binding after closing the slot. After an owner closes the
+        chat, the next gateway read or sweep removes its expired binding; a close still in flight or slot
+        construction retains the binding until it finishes.
         (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and
         a dashboard chat has no conv_ id.
         Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential''s grant keeps 1,000
@@ -859,7 +913,7 @@ paths:
         take the last place. A turn that starts a conversation is not refused by this limit, and the machine
         owner has no such limit.
         Workspace amendment, 2026-12-18, proposed. (1) `crew.workdir` is the working directory every turn of
-        the conversation runs in; `crew` holds no other field. The turn runs at this Kiro Crew''s own sandbox
+        the conversation runs in; `crew` holds no other field but `chat`. The turn runs at this Kiro Crew''s own sandbox
         tier: the working directory changes where it starts, not what it may reach. (2) The working directory
         must sit strictly inside a folder the caller''s grant gives: an installed App''s grant gives the App''s
         own work folder, `<workspace root>/apps/<App name>`, which the gateway makes outside the Kiro Crew data
@@ -886,7 +940,31 @@ paths:
         later App under that name gets no work folder while a marked folder is at that path. (7) The answer''s `crew` holds
         `workdir` as stored; a gateway that predates this amendment ignores the field, so a caller checks
         that it is there. A brief goes in as a file the app writes into the working directory, and a patch or
-        report comes out as a file the turn writes there.'
+        report comes out as a file the turn writes there.
+        Chat conversation amendments, 2026-12-15, proposed: (1) An app credential whose grant holds chats:write
+        may send crew.chat (title, folder, tags) while the installed_app_crew_api feature preview is on. The
+        conversation is then also one chat in the owner''s dashboard, listed in the sidebar from the moment it
+        is made and marked with the app''s name. With the preview off, crew.chat is ignored,
+        and the answer carries no crew.chat. Without chats:write it is 403 insufficient_scope; from the
+        machine owner it is 400 invalid_request. (2) Each turn of such a conversation runs in that chat, one at
+        a time. A turn while one runs, the owner''s own included, is 409 response_in_progress; nothing is
+        queued. A turn while a question card in the chat waits on the owner''s answer is 409
+        response_in_progress too, and leaves the card open. A turn that names another Bot than the chat runs now (its
+        last turn''s, or the one the owner picked or switched it to) is 409 chat_bot_fixed, and one after the owner closed the chat is 409 chat_closed. (3) POST /v1/conversations/{conversation_id}/archive
+        closes the chat and keeps the conversation; DELETE closes the chat before it removes the records, and
+        the owner''s History keeps the chat either way. (4) The folder is the one this grant made under that
+        name, made when there is none; the owner''s own folders are never used. A tag must be in the owner''s
+        tag list and allowed to an app by the owner''s tag rules, or the request is 400 invalid_request.
+        (5) The chat belongs to the grant: tool calls wait for the owner, except calls the owner lets this
+        app run unattended, whoever typed the message. The app reads everything said in it, what the owner types included. (6) Opening a chat
+        counts against the grant''s budget for new sessions, and past it is 429 rate_limited.
+        This amends amendment (2), 2026-11-26: "it is not shown in the dashboard" reads "it is not shown in
+        the dashboard unless an app created it with crew.chat". (7) crew.chat with crew.workdir is 400
+        invalid_request: a chat''s session outlives each turn, and a working directory binds one turn''s. (8) A turn in
+        such a conversation that asks for text.format json_schema is 400 invalid_request. (9) A conversation
+        an app opened with crew.chat cannot run on a schedule: POST /v1/crew/schedules that names one is 400
+        invalid_request (`param` conversation), and a run of a schedule that names one fails with the same
+        message, since a scheduled run runs in a session of its own and never in the chat.'
       requestBody:
         required: true
         content:
@@ -1030,6 +1108,7 @@ paths:
       description: 'Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) `crew.title` is
         null: a conversation is given no title. `crew.model` is the model its latest turn named, and is absent
         before the first turn ends. `crew.status` is running while a turn runs in the conversation and idle otherwise;
+        for a chat-backed conversation, this includes an owner turn in its live chat slot.
         needs_approval is not reported yet, and a turn that waits for an approval reads running. `crew.latest_seq`
         is absent. (2) A conversation whose retention is over, and an id that
         names none, are the same 404 not_found.'
@@ -1190,6 +1269,89 @@ paths:
         in it. Afterwards the conversation, each of those responses and their input items read 404 not_found,
         and a turn that names the conversation or one of those responses is 404 not_found. (2) A turn asked
         for in the conversation while the delete is in progress is 409 response_in_progress.'
+  /v1/conversations/{conversation_id}/archive:
+    post:
+      operationId: post_v1_conversations_conversation_id_archive
+      summary: Close the chat of a conversation this grant opened with crew.chat
+      tags:
+      - conversations
+      security:
+      - delegatedCredential:
+        - chats:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: conversation_id
+        in: path
+        required: true
+        description: conv_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success. The conversation, with crew.chat.state archived.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Conversation
+              example:
+                id: conv_01JBX8
+                object: conversation
+                created_at: 1764158400
+                metadata: {}
+                crew:
+                  title: null
+                  status: idle
+                  chat:
+                    title: Fix issue 123
+                    folder: Issue bot
+                    tags: []
+                    state: archived
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: chats:write
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/slot_lifecycle.py:482 (close_slot)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Proposed amendment, 2026-12-15 (chat conversations, (3)): closes the chat of a conversation
+        this grant created with crew.chat, as the close button of its tab does. The owner''s History keeps
+        the chat. The conversation stays readable with crew.chat.state archived, and a later turn in it is
+        409 chat_archived. 409 response_in_progress while a turn runs in the chat, the owner''s own included;
+        the chat is then left open. A conversation without crew.chat, and one of another grant, is 404
+        not_found. The machine owner is served too, and finds no chat here: only an app opens one with
+        crew.chat, and the owner closes chats in the dashboard. This operation takes no request body.
+        A retry with the same Idempotency-Key replays the first successful answer without closing a chat
+        the owner reopened from History.'
   /v1/conversations/{conversation_id}/items:
     get:
       operationId: get_v1_conversations_conversation_id_items
@@ -8144,6 +8306,9 @@ x-crew-scopes:
     chats and channel chats are never listed (unchecked by default)
   artifacts:read: Read this grant's artifacts and comments
   artifacts:write: Write this grant's artifacts and comments
+  chats:write: 'Open chats in the user''s sidebar with crew.chat, file them in this grant''s own folders, give them
+    the user''s tags and archive them. The app reads everything said in those chats, what the user types included;
+    every tool call in them waits for the user (proposed amendment, 2026-12-15)'
   notifications:send: Notify the user (dashboard bell only; 10 per hour per grant by default)
   schedules:manage: This grant's schedules (unchecked by default)
   workflows:run: Start saved workflows the user marked "allow third parties" (unchecked by default)

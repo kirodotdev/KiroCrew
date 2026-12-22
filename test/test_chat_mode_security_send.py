@@ -1031,7 +1031,7 @@ async def test_the_drain_marks_the_turn_end_before_a_successor_turn(state, monke
 
     pending = await _run_app_turn_and_successors(state, slot)
 
-    boundary = pending.index((TURN_END_WIRE_CLS, ""))
+    boundary = pending.index((TURN_END_WIRE_CLS, "end_turn"))
     assert any("reply to the app" in content for _, content in pending[:boundary])
     assert ("user", "the user's follow-up") in pending[boundary:]
     assert all("reply to the user" not in content for _, content in pending[:boundary])
@@ -1049,8 +1049,8 @@ async def test_an_empty_first_reply_is_retried_inside_the_apps_turn(state, monke
     pending = await _run_app_turn_and_successors(state, slot)
 
     # One where the app's turn ends, one where the user's follow-up ends the cycle.
-    assert pending.count((TURN_END_WIRE_CLS, "")) == 2
-    boundary = pending.index((TURN_END_WIRE_CLS, ""))
+    assert pending.count((TURN_END_WIRE_CLS, "end_turn")) == 2
+    boundary = pending.index((TURN_END_WIRE_CLS, "end_turn"))
     assert any("the real reply" in content for _, content in pending[:boundary])
     assert ("user", "the user's follow-up") in pending[boundary:]
 
@@ -1236,7 +1236,7 @@ async def test_a_held_app_recovery_cannot_extend_a_later_apps_stream(state, monk
 
     pending = await _run_app_turn_and_successors(state, slot)
 
-    boundary = pending.index((TURN_END_WIRE_CLS, ""))
+    boundary = pending.index((TURN_END_WIRE_CLS, "end_turn"))
     assert any("later app reply" in content for _, content in pending[:boundary])
     assert any("older recovered reply" in content for _, content in pending[boundary:])
     assert all("older recovered reply" not in content for _, content in pending[:boundary])

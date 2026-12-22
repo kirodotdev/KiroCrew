@@ -634,6 +634,7 @@ POST /oauth/token
 POST /v1/chat/completions
 POST /v1/conversations
 POST /v1/conversations/{conversation_id}
+POST /v1/conversations/{conversation_id}/archive
 POST /v1/crew/approvals/{approval_id}/decision
 POST /v1/crew/artifacts
 POST /v1/crew/artifacts/{artifact_id}/comments
