@@ -107,8 +107,7 @@ def _same_account(one: str, other: str) -> bool:
     """
     if not one or not other or one == other:
         return True
-    from kiro_crew.kiro_prerequisite_identity import _identity_components
-    from kiro_crew.kiro_prerequisite_spawn_identity import identity_stamp_mismatch
+    from kiro_crew.kiro_prerequisite import _identity_components, identity_stamp_mismatch
 
     if identity_stamp_mismatch(one, other):
         return False

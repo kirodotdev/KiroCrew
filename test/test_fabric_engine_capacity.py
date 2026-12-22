@@ -35,7 +35,7 @@ from kiro_crew.fabric_engine_capacity import (
     EngineCapacity,
     ThrottleKey,
 )
-from kiro_crew.kiro_prerequisite_identity import _combine_identity_fingerprints
+from kiro_crew.kiro_prerequisite import _combine_identity_fingerprints
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.subagent_manager.admission import fairness_fabric
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
