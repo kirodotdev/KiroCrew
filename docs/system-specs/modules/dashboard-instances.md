@@ -195,8 +195,12 @@ no Heartbeat pays again for an answer the log cannot take. A paused Bot starts n
 are checked again once the background session is had and just before the prompt goes out
 (`run_bg_oneliner`'s `confirm_session`), so a change while a session is being got sends
 nothing. The same step re-hashes the sources, so a prompt whose data a newer record
-replaced is not sent. The floor starts there, past those checks, so a prompt never sent
-holds back no later tick. The book's
+replaced is not sent. The same checks run once more in the
+`prompt_gate`, after the session's send permit is had, since another turn can hold it
+meanwhile. The floor starts there, at the send, so a prompt never sent holds back no
+later tick, and a rejected model's fallback is off (`retry_rejected_model=False`), so
+one floor sends at most one prompt. A summary `prompt` a credential or exfiltration
+redactor would change is refused at save, and the refusal does not repeat it. The book's
 read-modify-write holds a file lock beside it as well as a thread lock, since
 `kirocrew agent delete` writes it from another process. Inputs over `MAX_INPUT_CHARS`
 (8000 JSON characters) are never cut: the summary's record says they were not

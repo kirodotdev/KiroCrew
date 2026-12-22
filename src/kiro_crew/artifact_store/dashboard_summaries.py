@@ -12,7 +12,8 @@ The rules enforced here, every one a refusal in :func:`_refuse`'s shape:
 * at most :data:`MAX_SUMMARIES` entries, each ``name`` a ``custom`` record type that is
   unique and is not one of the refresh types;
 * ``from`` is 1 to :data:`MAX_FROM` distinct refresh types of the same package;
-* ``prompt`` is 1 to :data:`MAX_PROMPT_CHARS` characters.
+* ``prompt`` is 1 to :data:`MAX_PROMPT_CHARS` characters, none of which a credential or
+  exfiltration redactor would change.
 
 A package with no ``summaries`` (or an empty list) is stored without the key.
 """
@@ -82,5 +83,9 @@ def validate_summaries(raw: Any, refresh_types: frozenset[str]) -> list[dict[str
         prompt = entry.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
             raise _refuse(f"{path}.prompt", f"must be 1 to {MAX_PROMPT_CHARS} characters")
+        if refuses(prompt, redact_via_context):
+            # The prompt is stored with the page and sent to a model: a credential in it
+            # is refused, and the refusal does not repeat it.
+            raise _refuse(f"{path}.prompt", "holds a credential or a flagged URL")
         out[name] = {"name": name, "from": sorted(sources), "prompt": prompt.strip()}
     return [out[name] for name in sorted(out)]

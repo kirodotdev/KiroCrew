@@ -359,35 +359,53 @@ class _NotSent(RuntimeError):
     """The summary's prompt is not sent: the page, the switch or the pause changed."""
 
 
+def _still_wanted(slug: str, summary: dict[str, Any], slot: str, digest: str = "") -> None:
+    """Raise :class:`_NotSent` unless *summary* may go to the model right now: the Crew
+    Dashboard is on and the crew log records, the Bot is not paused, the page in force
+    has this definition, and no source has a newer record than the prompt's *digest*.
+    Blocking; the pause table must be loaded (:func:`_confirm_still_wanted` loads it)."""
+    from kiro_crew import crew_pause
+
+    if not _may_reach_model():
+        raise _NotSent("the Crew Dashboard is off or the crew log does not record")
+    if crew_pause.root_paused(slot):
+        raise _NotSent("the Bot is paused")
+    if slug and summary not in applied_summaries(slug):
+        raise _NotSent("the page in force has another definition")
+    if digest:
+        found = _inputs_of(summary, latest_records(slot))
+        if found is None or found[1] != digest:
+            raise _NotSent("a source has a newer record than the prompt")
+
+
 async def _confirm_still_wanted(
+    slug: str, summary: dict[str, Any], slot: str, digest: str = ""
+) -> None:
+    """``run_bg_oneliner``'s ``confirm_session``: :func:`_still_wanted`, once the session
+    is had, since getting one can take seconds in which any of its answers can change."""
+    from kiro_crew import crew_pause
+
+    await crew_pause.ensure_loaded()
+    await asyncio.to_thread(_still_wanted, slug, summary, slot, digest)
+
+
+def _send_gate(
     slug: str,
     summary: dict[str, Any],
     slot: str,
     names: frozenset[str] = frozenset(),
     digest: str = "",
 ) -> None:
-    """Raise :class:`_NotSent` unless *summary* may still go to the model right now, and
-    start its floor when it may.
+    """``run_bg_oneliner``'s ``prompt_gate``: :func:`_still_wanted` once more after the
+    session's send permit is had, then the attempt is booked.
 
-    ``run_bg_oneliner``'s ``confirm_session``: awaited once the session is had and just
-    before the prompt is sent, since getting a session can take seconds in which the
-    Crew Dashboard can be switched off, crew-log recording turned off, the Bot paused,
-    the page replaced, or a source given a newer record than the prompt's *digest*. The
-    attempt is booked only past those checks, so a prompt that is never sent holds back
-    no later tick, and the tick the newer record brought runs on its data at once.
+    Another turn can hold the permit for a while, and the Bot can be paused or its
+    data replaced meanwhile. Booked only here, at the send, so a prompt that is never
+    sent holds back no later tick, and the tick a newer record brought runs at once.
     """
-    if not await asyncio.to_thread(_may_reach_model):
-        raise _NotSent("the Crew Dashboard is off or the crew log does not record")
-    if await _paused(slot):
-        raise _NotSent("the Bot is paused")
-    if slug and summary not in await asyncio.to_thread(applied_summaries, slug):
-        raise _NotSent("the page in force has another definition")
-    if digest:
-        found = _inputs_of(summary, await asyncio.to_thread(latest_records, slot))
-        if found is None or found[1] != digest:
-            raise _NotSent("a source has a newer record than the prompt")
+    _still_wanted(slug, summary, slot, digest)
     if slug:
-        await asyncio.to_thread(_mark_attempt, slug, summary["name"], time.time(), names)
+        _mark_attempt(slug, summary["name"], time.time(), names)
 
 
 async def _summarize(
@@ -416,9 +434,11 @@ async def _summarize(
             timeout=TIMEOUT_S,
             crew_log_kind="summary",
             crew_log_session_key=slot,
-            confirm_session=lambda _session: _confirm_still_wanted(
-                slug, summary, slot, names, digest
-            ),
+            confirm_session=lambda _session: _confirm_still_wanted(slug, summary, slot, digest),
+            prompt_gate=lambda: _send_gate(slug, summary, slot, names, digest),
+            # One attempt per floor: a rejected model's fallback would be a second
+            # prompt inside it. The next tick past the floor tries again.
+            retry_rejected_model=False,
         )
     except _NotSent as exc:
         logger.info("page summary %r: not sent: %s", summary.get("name"), exc)

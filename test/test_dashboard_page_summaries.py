@@ -64,6 +64,13 @@ def test_a_bad_summary_is_refused(summary: dict[str, Any], says: str):
 # ── when a model runs ──
 
 
+async def _sent(slug, summary, slot, names, digest):
+    """What the real call does before the prompt goes out: the session's check, then
+    the send gate after the permit, which books the floor."""
+    await page_summaries._confirm_still_wanted(slug, summary, slot, digest)
+    page_summaries._send_gate(slug, summary, slot, names, digest)
+
+
 @pytest.fixture
 def wired(monkeypatch, tmp_path):
     """Bot ada's page has one summary over ``ci``; the model and the log are fakes."""
@@ -83,7 +90,7 @@ def wired(monkeypatch, tmp_path):
 
     async def summarize(_state, summary, inputs, slot, slug="", names=frozenset(), digest=""):
         # As the real call does: the pre-send check books the floor, then the prompt.
-        await page_summaries._confirm_still_wanted(slug, summary, slot, names, digest)
+        await _sent(slug, summary, slot, names, digest)
         world["calls"].append(inputs)
         return f"CI is {inputs['ci']['state']}."
 
@@ -152,7 +159,7 @@ def test_a_new_prompt_over_the_same_data_is_a_new_summary(wired, monkeypatch) ->
 def test_a_failed_attempt_waits_out_the_floor(wired, monkeypatch) -> None:
     async def fails(_state, summary, inputs, slot, slug, names, digest):
         # The prompt goes out (its pre-send check books the floor), then the call fails.
-        await page_summaries._confirm_still_wanted(slug, summary, slot, names, digest)
+        await _sent(slug, summary, slot, names, digest)
         wired["calls"].append(inputs)
         return ""
 
@@ -259,7 +266,7 @@ def test_a_result_for_a_definition_replaced_during_the_call_is_dropped(wired, mo
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: applied[0])
 
     async def summarize(_state, summary, inputs, slot, slug, names, digest):
-        await page_summaries._confirm_still_wanted(slug, summary, slot, names, digest)  # sent
+        await _sent(slug, summary, slot, names, digest)  # sent
         wired["calls"].append(inputs)
         applied[0] = [{**SUMMARY, "prompt": "Say it shorter."}]  # a new page lands meanwhile
         return "stale answer"
@@ -498,7 +505,7 @@ def test_a_prompt_refused_before_it_is_sent_books_no_floor(wired, monkeypatch) -
     async def refused(_state, summary, _inputs, slot, slug, names, digest):
         paused[0] = True  # the owner pauses while the session is had
         try:
-            await page_summaries._confirm_still_wanted(slug, summary, slot, names, digest)
+            await _sent(slug, summary, slot, names, digest)
         except page_summaries._NotSent:
             return ""
         raise AssertionError("the prompt went out for a paused Bot")
@@ -527,7 +534,7 @@ def test_a_newer_source_record_stops_the_prompt_and_runs_at_once(wired, monkeypa
     async def superseded(_state, summary, _inputs, slot, slug, names, digest):
         wired["latest"]["ci"] = {"data": {"state": "red"}}  # a refresh lands meanwhile
         try:
-            await page_summaries._confirm_still_wanted(slug, summary, slot, names, digest)
+            await _sent(slug, summary, slot, names, digest)
         except page_summaries._NotSent:
             return ""
         raise AssertionError("the prompt went out over superseded data")
@@ -548,4 +555,49 @@ def test_a_refused_summary_never_echoes_a_credential(where: str) -> None:
     summary = {**SUMMARY, "from": [secret]} if where == "from" else {**SUMMARY, secret: 1}
     with pytest.raises(ArtifactValidationError) as info:
         _canon([summary])
+    assert secret not in str(info.value)
+
+
+def test_a_pause_while_the_send_permit_is_awaited_sends_nothing_and_books_nothing(
+    monkeypatch, tmp_path
+) -> None:
+    """The session check passes, another turn holds the permit, the owner pauses: the
+    send gate refuses, and no floor is booked."""
+    from types import SimpleNamespace
+
+    from kiro_crew import crew_pause, llm_helpers, members
+    from kiro_crew.config import loader
+    from kiro_crew.crew_log import emit as crew_log_emit
+
+    cfg = SimpleNamespace(agent=SimpleNamespace(resolve_model=lambda _role: "auto"))
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
+    monkeypatch.setattr(page_summaries, "_book_path", lambda: tmp_path / page_summaries.BOOK_NAME)
+    monkeypatch.setattr(members, "crew_panel_enabled", lambda: True)
+    monkeypatch.setattr(crew_log_emit, "enabled", lambda: True)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY])
+    paused = [False]
+    monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: paused[0])
+    seen: dict[str, Any] = {}
+
+    async def model(_sessions, prompt, *, confirm_session=None, prompt_gate=None, **kw):
+        seen.update(kw)
+        await confirm_session(object())
+        paused[0] = True  # the owner pauses while the permit is awaited
+        prompt_gate()
+        seen["sent"] = prompt
+        return "answer"
+
+    monkeypatch.setattr(llm_helpers, "run_bg_oneliner", model)
+    text = asyncio.run(
+        page_summaries._summarize(None, SUMMARY, {"ci": {"state": "green"}}, "s1", "ada-bot")
+    )
+    assert text == "" and "sent" not in seen
+    assert seen["retry_rejected_model"] is False  # no second prompt inside the floor
+    assert "tried" not in (page_summaries._read_book().get("ada-bot") or {}).get("ci_summary", {})
+
+
+def test_a_prompt_holding_a_credential_is_refused_without_repeating_it() -> None:
+    secret = github_classic()
+    with pytest.raises(ArtifactValidationError) as info:
+        _canon([{**SUMMARY, "prompt": f"Say whether CI is healthy. Token: {secret}"}])
     assert secret not in str(info.value)
