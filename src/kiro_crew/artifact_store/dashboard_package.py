@@ -344,9 +344,13 @@ def _refuse_data_keys(obj: Mapping[str, Any], path: str) -> None:
 def _check_keys(obj: Mapping[str, Any], path: str, allowed: Sequence[str]) -> None:
     unknown = sorted(k for k in obj if k not in allowed)
     if unknown:
+        from kiro_crew.platform.context import redact_via_context
+
+        # Masked: the refusal goes back in the save's HTTP reply, and a caller's key
+        # may be a credential pasted in the wrong place.
         raise _refuse(
             path,
-            f"unknown key(s) {unknown}: allowed here are {sorted(allowed)}",
+            f"unknown key(s) {redact_via_context(str(unknown))}: allowed here are {sorted(allowed)}",
         )
 
 

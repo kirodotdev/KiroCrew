@@ -34,6 +34,8 @@ MAX_PROMPT_CHARS: Final = 400
 def validate_summaries(raw: Any, refresh_types: frozenset[str]) -> list[dict[str, Any]]:
     """The canonical ``summaries`` list (sorted by ``name``), or raise saying why not."""
     from kiro_crew.crew_log.projection_dashboard import custom_type_name_ok
+    from kiro_crew.platform.context import redact_via_context
+    from kiro_crew.security import refuses
 
     if not isinstance(raw, list):
         raise _refuse(SUMMARIES_KEY, f"must be a list, got {type(raw).__name__}")
@@ -51,9 +53,6 @@ def validate_summaries(raw: Any, refresh_types: frozenset[str]) -> list[dict[str
             )
         assert isinstance(name, str)  # custom_type_name_ok holds only for a str
         # A name is served as a record type: one the redactor would rewrite is refused.
-        from kiro_crew.platform.context import redact_via_context
-        from kiro_crew.security import refuses
-
         if refuses(name, redact_via_context):
             raise _refuse(
                 f"{path}.name", f"{redact_via_context(name)!r} is shaped like a credential"
@@ -73,9 +72,11 @@ def validate_summaries(raw: Any, refresh_types: frozenset[str]) -> list[dict[str
             raise _refuse(f"{path}.from", f"must list 1 to {MAX_FROM} distinct refresh types")
         unknown = sorted(str(s) for s in sources if s not in refresh_types)
         if unknown:
+            # Masked as the name is: the refusal is the save's HTTP reply.
             raise _refuse(
                 f"{path}.from",
-                f"{unknown} are not refresh types of this page: a summary reads what "
+                f"{redact_via_context(str(unknown))} are not refresh types of this page: "
+                "a summary reads what "
                 "the page's own refresh scripts write",
             )
         prompt = entry.get("prompt")

@@ -538,3 +538,14 @@ def test_a_newer_source_record_stops_the_prompt_and_runs_at_once(wired, monkeypa
     monkeypatch.setattr(page_summaries, "_summarize", wired["summarize"])
     assert _tick() == 1
     assert wired["calls"] == [{"ci": {"state": "red"}}]
+
+
+@pytest.mark.parametrize("where", ["from", "key"])
+def test_a_refused_summary_never_echoes_a_credential(where: str) -> None:
+    """The refusal is the save's HTTP reply: a credential pasted into ``from`` or used
+    as a key comes back masked."""
+    secret = github_classic()
+    summary = {**SUMMARY, "from": [secret]} if where == "from" else {**SUMMARY, secret: 1}
+    with pytest.raises(ArtifactValidationError) as info:
+        _canon([summary])
+    assert secret not in str(info.value)
