@@ -231,6 +231,12 @@ describe('code channel crew: workers fold under the conductor row', () => {
     expect(within(rowOf('cond title')!).getByTestId('code-channel-crew-toggle')).toHaveAccessibleName('Show 1 worker session')
   })
 
+  it('an expanded worker is a row of the list, so it keeps its drag', () => {
+    renderSidebar([conductorRow(), workerRow('w1')])
+    fireEvent.click(within(rowOf('cond title')!).getByTestId('code-channel-crew-toggle'))
+    expect(rowOf('w1 title')).toHaveAttribute('data-draggable', 'true')
+  })
+
   it('an ordinary parent keeps its children in the list, with no fold', () => {
     renderSidebar([slot('cond'), workerRow('w1')])
     expect(rowOf('w1 title')).not.toBeNull()

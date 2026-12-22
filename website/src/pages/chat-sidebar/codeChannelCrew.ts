@@ -8,9 +8,10 @@
  * display only -- every worker stays a session on the session page, in search
  * and in History, and a filter or search shows every row as it always did.
  *
- * Scoped to code-channel conductors (`slot.code_channel`); every other parent
- * keeps today's rows. Nothing here is specific to Slack beyond that test, so the
- * same fold could serve any conductor.
+ * Scoped to code-channel conductors (`slot.code_channel`) and conductor mode
+ * roots (`foldCodeChannelCrews`, whose crew members the person's list leaves
+ * out); every other parent keeps today's rows. Nothing here is specific to Slack
+ * beyond that test, so the same fold could serve any conductor.
  *
  * Two sources feed the line:
  *
@@ -122,6 +123,9 @@ export interface CodeChannelCrewView {
   /** Only while folded: how many hidden workers are interrupted, the count the
    *  interrupted marker names. 0 when none is, or while open. */
   interrupted: number
+  /** A conductor mode root's fold: the toggle draws no count, because that row
+   *  draws no session total (2026-11-02 decision). Its name and tooltip keep it. */
+  countHidden?: boolean
 }
 
 export type CrewAttention = 'needs_you' | 'interrupted' | 'unread'
@@ -266,6 +270,9 @@ export interface CrewFold {
   viewOf: (conductor: Slot) => CodeChannelCrewView | undefined
   /** A conductor's workers to draw under it, or null while it is folded. */
   openWorkersOf: (conductor: Slot) => Slot[] | null
+  /** Whether the conductor's workers are a conductor mode crew, which the person's
+   *  list leaves out, so their rows are drawn with `RowPlacement.outOfList`. */
+  workersOutOfList: (conductor: Slot) => boolean
 }
 
 /**
@@ -282,6 +289,14 @@ export interface CrewFold {
  * A code-channel conductor with a `work_aggregate` and no worker row here still
  * gets the aggregate's line (its workers may have closed: "3 of 3 done"), with
  * no fold to open.
+ *
+ * A conductor mode root drawn at the top of the body folds its crew members too,
+ * from *conductorModeCrews* (`crewModeSplit`'s members, by root key). They are in
+ * no container's rows, since the person's list leaves them out, so nothing leaves
+ * *fresh* or *stale*: the fold only offers them under their root. The root's own
+ * row already says what its crew needs ("N needs you", "N stalled", "N running",
+ * "Done"), so its fold carries no status line and no marker of its own, and its
+ * toggle draws no count (`countHidden`): that row draws no session total.
  */
 export function foldCodeChannelCrews(all: readonly Slot[], fresh: Slot[], stale: Slot[], opts: {
   narrowed: boolean
@@ -289,8 +304,9 @@ export function foldCodeChannelCrews(all: readonly Slot[], fresh: Slot[], stale:
   keepShown?: (s: Slot) => boolean
   expanded: ReadonlySet<string>
   signals: CrewSignals
+  conductorModeCrews?: ReadonlyMap<string, Slot[]>
 }): CrewFold {
-  const none: CrewFold = { fresh, stale, viewOf: () => undefined, openWorkersOf: () => null }
+  const none: CrewFold = { fresh, stale, viewOf: () => undefined, openWorkersOf: () => null, workersOutOfList: () => false }
   if (opts.narrowed) return none
   const shown = new Set(fresh.map(sessionRowIdentity))
   if (opts.alsoShown) shown.add(sessionRowIdentity(opts.alsoShown))
@@ -301,8 +317,9 @@ export function foldCodeChannelCrews(all: readonly Slot[], fresh: Slot[], stale:
     const folding = keep ? ws.filter(w => !keep(w)) : ws
     if (folding.length > 0) crews.set(id, folding)
   }
+  const modeCrews = conductorModeCrewsShown(opts.alsoShown ? [...fresh, opts.alsoShown] : fresh, opts.conductorModeCrews)
   const hasAggregate = all.some(s => isCrewConductor(s) && s.work_aggregate)
-  if (crews.size === 0 && !hasAggregate) return none
+  if (crews.size === 0 && modeCrews.size === 0 && !hasAggregate) return none
   const folded = new Set<Slot>()
   for (const ws of crews.values()) for (const w of ws) folded.add(w)
   return {
@@ -310,6 +327,8 @@ export function foldCodeChannelCrews(all: readonly Slot[], fresh: Slot[], stale:
     stale: folded.size ? stale.filter(r => !folded.has(r)) : stale,
     viewOf: conductor => {
       const id = sessionRowIdentity(conductor)
+      const members = modeCrews.get(id)
+      if (members) return { workers: members.length, expanded: opts.expanded.has(id), state: null, attention: null, interrupted: 0, countHidden: true }
       const workers = crews.get(id)
       if (!workers) {
         if (!isCrewConductor(conductor) || !shown.has(id)) return undefined
@@ -327,15 +346,30 @@ export function foldCodeChannelCrews(all: readonly Slot[], fresh: Slot[], stale:
     },
     openWorkersOf: conductor => {
       const id = sessionRowIdentity(conductor)
-      return opts.expanded.has(id) ? crews.get(id) ?? null : null
+      return opts.expanded.has(id) ? crews.get(id) ?? modeCrews.get(id) ?? null : null
     },
+    workersOutOfList: conductor => modeCrews.has(sessionRowIdentity(conductor)),
   }
+}
+
+/** The crew members of each local conductor mode root among *shown*, keyed by the
+ *  root's row identity. A root with no live crew member gets no entry, so no fold. */
+function conductorModeCrewsShown(shown: readonly Slot[], byRoot: ReadonlyMap<string, Slot[]> | undefined): Map<string, Slot[]> {
+  const crews = new Map<string, Slot[]>()
+  if (!byRoot || byRoot.size === 0) return crews
+  for (const s of shown) {
+    if (isPeerRow(s) || !crewModeRoot(s)) continue
+    const members = byRoot.get(s.key)
+    if (members && members.length > 0) crews.set(sessionRowIdentity(s), members)
+  }
+  return crews
 }
 
 export function sameCrewView(a: CodeChannelCrewView | null, b: CodeChannelCrewView | null): boolean {
   if (a === b) return true
   if (!a || !b) return false
   if (a.workers !== b.workers || a.expanded !== b.expanded || a.attention !== b.attention || a.interrupted !== b.interrupted) return false
+  if (!!a.countHidden !== !!b.countHidden) return false
   const x = a.state
   const y = b.state
   if (x === y) return true

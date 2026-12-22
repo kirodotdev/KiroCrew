@@ -204,6 +204,11 @@ export interface RowPlacement {
   /** A Slack code channel's conductor in the folder view, with its workers folded
    *  under it (`codeChannelCrew.ts`). Absent on every other row. */
   crew?: CodeChannelCrewView
+  /** A conductor mode crew member drawn under its root's open fold: a row the
+   *  person's list leaves out (`crewModeSplit`). It takes no drag, because every
+   *  drop handler looks its row up in that list, and conductor mode keeps crew
+   *  members out of the person's folders. */
+  outOfList?: boolean
 }
 
 /** The shell values every row shows the same way. The shell builds it once per change
@@ -302,6 +307,8 @@ export interface SessionRowView {
   folderConductor: boolean
   /** See `RowPlacement.crew`. */
   crew: CodeChannelCrewView | null
+  /** See `RowPlacement.outOfList`. */
+  outOfList: boolean
   // Active, the open-row reclick, the crew-parent mark and unread are not view
   // fields: the row reads them from the row-status store (./rowStatus), so a chat
   // switch repaints only the rows whose answer flips.
@@ -1148,6 +1155,7 @@ function rowView(slot: Slot, placement: RowPlacement, scene: RowScene, model: Vi
     conductor: placement.conductor ?? null,
     folderConductor: placement.folderConductor ?? false,
     crew: placement.crew ?? null,
+    outOfList: placement.outOfList ?? false,
     // A crew window covers the chat pane, so no composer is visible to stage a
     // reference into — withhold "Reference in chat" on every row, same reason as
     // the no-active-slot case.
@@ -1192,7 +1200,7 @@ export function opensElsewhereOf(slot: Slot): string | null {
 const VIEW_FIELDS: Record<keyof SessionRowView, true> = {
   slot: true, identity: true, localKey: true, peerId: true, peerName: true, scope: true, navScope: true,
   holdContainer: true, dividerNext: true, rowAnimEnabled: true, rowMotionHeld: true, conductor: true,
-  folderConductor: true, crew: true,
+  folderConductor: true, crew: true, outOfList: true,
   crewWindowCovers: true, isOut: true, isPinned: true, isRunning: true, heldUnread: true, recent: true,
   subagentCount: true, subagentApprovalCount: true, digitBadge: true, isRenaming: true, renamingHere: true,
   renameValue: true, revealFlash: true, pinnedOrderIndex: true, drawnOrderIndex: true, pinnedReorderEnabled: true,

@@ -162,6 +162,10 @@ export type FolderModalTarget = { mode: 'create'; parentId: string } | { mode: '
 export interface SidebarScope {
   // Its props
   localSlots: ChatSidebarProps['slots']
+  /** Each conductor mode root's crew members, by the root's key, in lane order:
+   *  the rows `localSlots` leaves out (`crewModeSplit`). Only the folder view's
+   *  crew fold reads them. */
+  crewModeMembers: ReadonlyMap<string, Slot[]>
   /** The open session while a session drag is in flight, else null: the chat-pane
    *  drop zone refuses a reference to the open chat itself. */
   dragOpenSlot: string | null

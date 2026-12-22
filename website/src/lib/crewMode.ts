@@ -347,24 +347,61 @@ export function crewApprovalDecidableHere(
  *  it on. A worker whose root is closed keeps its row: no panel lists it, and its
  *  own approval or question must still reach the person. `rootsOnly` keeps just
  *  the roots, for the session filter's Crew Mode chip. */
-export function crewModeView<T extends { key?: string; mode?: string; crew_root?: string; crew_mode_root?: boolean; mate_root?: string; bot_sessions_listed?: boolean; slack_list_hidden?: boolean; pending_approval?: boolean; needs_input?: boolean }>(
+export function crewModeView<T extends CrewModeViewRow>(
   rows: T[], rootsOnly = false, mateThreads?: ReadonlySet<string>, activeKey?: string | null,
 ): T[] {
-  // With `slack.show_in_session_list` off, a conversation that started in Slack
-  // leaves the list (the server's `slack_list_hidden` stamp), except the open
-  // session and one waiting on the person (`slackRowHidden`).
-  if (rows.some(r => r.slack_list_hidden)) rows = rows.filter(r => !slackRowHidden(r, activeKey))
-  if (rootsOnly) return rows.filter(r => crewModeRoot(r))
+  if (rootsOnly) return withoutSlackHidden(rows, activeKey).filter(r => crewModeRoot(r))
+  return crewModeSplit(rows, mateThreads, activeKey).listed
+}
+
+/** The fields `crewModeView` and `crewModeSplit` read. */
+type CrewModeViewRow = { key?: string; mode?: string; crew_root?: string; crew_mode_root?: boolean; mate_root?: string; bot_sessions_listed?: boolean; slack_list_hidden?: boolean; pending_approval?: boolean; needs_input?: boolean }
+
+/** `crewModeView`'s two halves: the rows the person's list keeps, and the crew
+ *  members it leaves out, keyed by their root's key, each in `rows` order. */
+export interface CrewModeSplit<T> {
+  listed: T[]
+  members: ReadonlyMap<string, T[]>
+}
+
+const NO_CREW_MEMBERS: ReadonlyMap<string, never[]> = new Map()
+
+/** The person's list (`crewModeView`) and, beside it, the crew members it leaves
+ *  out. The sidebar's folder view draws those members under their root while the
+ *  person has that root's fold open; every other reader takes `listed` alone. */
+export function crewModeSplit<T extends CrewModeViewRow>(
+  rows: T[], mateThreads?: ReadonlySet<string>, activeKey?: string | null,
+): CrewModeSplit<T> {
+  rows = withoutSlackHidden(rows, activeKey)
   // A mate's session leaves the list while its mate thread is live (the mate's
   // Sessions tab lists it), unless Show Bot sessions in Sessions is on, before the
   // Crew Mode return so that branch is unchanged. `mateThreads` is the full
   // store's (`mateThreadsHidingSessions`); without it, those among `rows`.
   const mates = mateThreads ?? mateThreadsHidingSessions(rows)
   if (mates.size) rows = rows.filter(r => { const mate = mateRootOf(r); return !mate || !mates.has(mate) })
-  if (!crewModeEnabled()) return rows
-  const listed = new Set<string>()
-  for (const r of rows) if (r.key) listed.add(r.key)
-  return rows.filter(r => !underListedRoot(r, key => listed.has(key)))
+  if (!crewModeEnabled()) return { listed: rows, members: NO_CREW_MEMBERS }
+  const listedKeys = new Set<string>()
+  for (const r of rows) if (r.key) listedKeys.add(r.key)
+  const listed: T[] = []
+  const members = new Map<string, T[]>()
+  for (const r of rows) {
+    if (!underListedRoot(r, key => listedKeys.has(key))) {
+      listed.push(r)
+      continue
+    }
+    const root = crewRootOf(r)
+    const crew = members.get(root)
+    if (crew) crew.push(r)
+    else members.set(root, [r])
+  }
+  return { listed, members }
+}
+
+/** With `slack.show_in_session_list` off, a conversation that started in Slack
+ *  leaves the list (the server's `slack_list_hidden` stamp), except the open
+ *  session and one waiting on the person (`slackRowHidden`). */
+function withoutSlackHidden<T extends CrewModeViewRow>(rows: T[], activeKey?: string | null): T[] {
+  return rows.some(r => r.slack_list_hidden) ? rows.filter(r => !slackRowHidden(r, activeKey)) : rows
 }
 
 /** Whether the person's lists leave `row` out for `slack.show_in_session_list`:
@@ -397,6 +434,27 @@ function underListedRoot(row: { crew_root?: string }, listed: (key: string) => b
  *  from. */
 export function openingHidesSessionList(row: { crew_root?: string } | null | undefined, rows: readonly { key: string }[]): boolean {
   return !!row && underListedRoot(row, key => rows.some(r => r.key === key))
+}
+
+/** Marks the box that holds an open fold's crew members, which the person's
+ *  list leaves out (`CodeChannelCrewWorkers`). Each member inside it is a row
+ *  box carrying `data-slot-key`, a real row or its windowed stub alike. */
+export const CREW_OUT_OF_LIST_ATTR = 'data-crew-out-of-list'
+
+/** Whether the sessions list draws the crew member `key` as a row right now: a
+ *  member row under its root's open fold, outside every shut folder. Read from
+ *  the page, so it is the fold's own render and every rule that hides one
+ *  counts: a dormant root, a typed filter or another lane draws no fold, and a
+ *  shut folder or parent keeps its body mounted but `inert` (`FolderBody`).
+ *  The sessions drawer asks once, when the open session changes, so that it
+ *  never steps the list aside for a worker picked from it. Values are compared,
+ *  never put into a selector, so no key can change the query. */
+export function sessionListDrawsCrewMember(key: string | null | undefined): boolean {
+  if (!key || typeof document === 'undefined') return false
+  for (const row of document.querySelectorAll(`[${CREW_OUT_OF_LIST_ATTR}] [data-slot-key]`)) {
+    if (row.getAttribute('data-slot-key') === key && !row.closest('[inert]')) return true
+  }
+  return false
 }
 
 /** The rows the page may open on its own (a first visit, or after the open chat

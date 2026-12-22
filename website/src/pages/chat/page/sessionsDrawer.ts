@@ -1,5 +1,5 @@
 import type { NavigateFunction, NavigationType, Location } from 'react-router-dom'
-import { openingHidesSessionList } from '../../../lib/crewMode'
+import { openingHidesSessionList, sessionListDrawsCrewMember } from '../../../lib/crewMode'
 import { useState, useRef, useCallback, useEffect, useMemo, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { useMotionValue, useTransform } from 'framer-motion'
 import { useStore } from 'react-redux'
@@ -663,15 +663,23 @@ export function useSessionsDrawer({
   // reopen the list the worker had hidden (and lose the pin to restore on leaving).
   const workerAutoHidden = useRef<boolean | null>(null)
   // Only a worker the person's list leaves out hides the list (`openingHidesSessionList`,
-  // inert while the list rule is): a worker picked from the list never closes it.
-  const viewingWorker = useAppSelector(state => openingHidesSessionList(activeSlot ? slotRowByKey(state.dashboard.slots, activeSlot) : undefined, state.dashboard.slots))
+  // inert while the list rule is): a worker picked from the list never closes it, and
+  // neither does one the folder view draws under its root's open fold
+  // (`sessionListDrawsCrewMember`, read off the page). Held as the worker's key, so
+  // the effect below reads the drawn rows again on every move between workers.
+  const viewingWorker = useAppSelector(state => (
+    activeSlot && openingHidesSessionList(slotRowByKey(state.dashboard.slots, activeSlot), state.dashboard.slots) ? activeSlot : null
+  ))
   useEffect(() => {
-    if (viewingWorker) {
+    if (viewingWorker !== null && !sessionListDrawsCrewMember(viewingWorker)) {
       // Entering a worker hides the list only on a desktop page with the preview
       // down; with the preview expanded the list is already its hide to restore.
       if (isMobile || embedded || previewExpanded) return
       if ((window.innerWidth || 0) >= CREW_WORKER_ROOMY_PX) return
-      if (workerAutoHidden.current === null) workerAutoHidden.current = sidebarPinnedRef.current
+      // A move from one such worker to the next keeps the hide the first one
+      // made, so a list the person reopened since then stays open.
+      if (workerAutoHidden.current !== null) return
+      workerAutoHidden.current = sidebarPinnedRef.current
       setSidebarPinned(false)
       return
     }

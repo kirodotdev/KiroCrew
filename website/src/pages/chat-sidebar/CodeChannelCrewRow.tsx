@@ -50,7 +50,7 @@ export function codeChannelCrewMark(st: CrewState, iconPx: number): { label: str
 /** The fold for a code channel's workers (folder view only): a chevron and
  *  their count, beside the channel's mark. Its events stop at the button, so a
  *  press never selects or drags the row. */
-export function CodeChannelCrewToggle({ workers, expanded, onToggle }: { workers: number; expanded: boolean; onToggle: () => void }) {
+export function CodeChannelCrewToggle({ workers, expanded, countHidden, onToggle }: { workers: number; expanded: boolean; countHidden?: boolean; onToggle: () => void }) {
   const label = i18nT(expanded ? 'pages.chatSidebar.code_channel_crew_hide' : 'pages.chatSidebar.code_channel_crew_show', { count: workers })
   return (
     <button
@@ -66,7 +66,7 @@ export function CodeChannelCrewToggle({ workers, expanded, onToggle }: { workers
       data-testid="code-channel-crew-toggle"
     >
       <DisclosureChevron open={expanded} size={10} />
-      <span aria-hidden="true">{workers}</span>
+      {!countHidden && <span aria-hidden="true">{workers}</span>}
     </button>
   )
 }
@@ -109,7 +109,7 @@ export function CodeChannelRowMarks({ info, crew, isUnread, iconPx, onToggle }: 
   return (
     <>
       {info && <CodeChannelBadge info={info} variant="row" />}
-      {crew && crew.workers > 0 && <CodeChannelCrewToggle workers={crew.workers} expanded={crew.expanded} onToggle={onToggle} />}
+      {crew && crew.workers > 0 && <CodeChannelCrewToggle workers={crew.workers} expanded={crew.expanded} countHidden={crew.countHidden} onToggle={onToggle} />}
       {crew?.attention && !(crew.attention === 'unread' && isUnread) && <CodeChannelCrewAttentionMark attention={crew.attention} interrupted={crew.interrupted} iconPx={iconPx} />}
     </>
   )

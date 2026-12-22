@@ -50,7 +50,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     searchRanked, setEditName, setEditScope, setEditingId, setFolderCleanupRoot, setFolderCloseAllRoot, setFolderCreateError, setFolderModal, setFolderOfflineNotice, sidebarRows,
     slotFilter, slotFolders, splitStale, staleExpanded, startsAutomaticSection, suppressMenuRestore, kindSections,
     toggleCollapse, toggleFolderFilter, toggleReveal, unreadSet, updateFolderMutation,
-    conductorExpanded, subagentApprovalCounts, searchScope } = shell
+    conductorExpanded, crewModeMembers, subagentApprovalCounts, searchScope } = shell
   /** The signals a folded crew's line reads: the same ones each worker's own row
    *  renders from, so the line and the rows it stands for agree. */
   /** Whether the person's menu on *folder* is its Delete-only menu: an empty
@@ -942,11 +942,13 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
      * Slack code channel crews: each code-channel conductor's direct workers in
      * this folder fold under its row (`codeChannelCrew.ts`). Display only: the
      * workers are still this folder's rows everywhere else (counts, unread
-     * roll-up, reveal), and a typed search shows every row as before.
+     * roll-up, reveal), and a typed search shows every row as before. A
+     * conductor mode root's crew members, which no folder lists, fold under it
+     * the same way.
      */
     const crewFold = foldCodeChannelCrews(allChildSlots, freshAll, staleAll, {
       narrowed: listNarrowed || slotFilter.trim() !== '', alsoShown: folderConductorSlot, expanded: conductorExpanded, signals: crewSignals,
-      keepShown: keepCrewWorkerShown,
+      keepShown: keepCrewWorkerShown, conductorModeCrews: crewModeMembers,
     })
     const freshChildSlotsRaw = crewFold.fresh
     const staleChildSlots = crewFold.stale
@@ -959,9 +961,10 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
       if (!open) return null
       const id = sessionRowIdentity(conductor)
       const { rows: workers, container: crewContainer } = heldLane(open, scopeName, `${container}:crew:${id}`)
+      const outOfList = crewFold.workersOutOfList(conductor)
       return (
-        <CodeChannelCrewWorkers key={`code-channel-crew-${id}`} conductorId={id}>
-          {workers.map((w, i) => renderSessionRow(w, depth + 2, workers[i + 1] ?? null, scopeName, scopeName, crewContainer))}
+        <CodeChannelCrewWorkers key={`code-channel-crew-${id}`} conductorId={id} outOfList={outOfList}>
+          {workers.map((w, i) => renderSessionRow(w, depth + 2, workers[i + 1] ?? null, scopeName, scopeName, crewContainer, undefined, undefined, undefined, outOfList))}
         </CodeChannelCrewWorkers>
       )
     }

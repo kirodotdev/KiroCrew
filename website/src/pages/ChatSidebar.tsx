@@ -27,7 +27,7 @@ import { computeRecentRank, clampTintCount } from '../utils/recencyTint'
 import { useDndSensors } from '../hooks/useDndSensors'
 import { useSessionPalette } from '../hooks/useSessionPalette'
 import { setCrewEnabled } from '../lib/crewEnabled'
-import { crewModeView, crewRootOf, slackRowHidden } from '../lib/crewMode'
+import { crewModeSplit, crewRootOf, slackRowHidden } from '../lib/crewMode'
 import { creatorParent } from '../lib/creatorParent'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { useSessionActions } from '../hooks/useSessionActions'
@@ -164,9 +164,11 @@ function ChatSidebarBody({
 }: ChatSidebarBodyProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // The person's list. A Crew Mode root's crew members are its side panel's to
-  // show (`crewModeView`): they never reach a lane, the Broadcast dialog or any
+  // show (`crewModeSplit`): they never reach a lane, the Broadcast dialog or any
   // other reader of this collection. The server keeps them in the slot frame
-  // (`?crew=all`), so the one filter is here, at the sidebar's door.
+  // (`?crew=all`), so the one filter is here, at the sidebar's door. The folder
+  // view alone draws them, under their root while its fold is open
+  // (`crewModeMembers` below).
   const crewMode = useCrewMode()
   // A live mate thread's sessions leave it too, unless its Bot shows them in this
   // list; the mate threads are read off the full store, which this prop no longer holds.
@@ -178,8 +180,9 @@ function ChatSidebarBody({
   const slackHiddenKeys = useMemo(() => new Set(slotsProp.filter(s => slackRowHidden(s, null)).map(s => s.key)), [slotsProp])
   const openSlackHidden = useRowStatusSelect(useCallback(
     (st: RowStatus) => (st.activeSlot && slackHiddenKeys.has(st.activeSlot) ? st.activeSlot : null), [slackHiddenKeys]))
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the read crewModeView makes
-  const localSlots = useMemo(() => crewModeView(slotsProp, false, mateThreads, openSlackHidden), [slotsProp, crewMode, mateThreads, openSlackHidden])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the read crewModeSplit makes
+  const crewSplit = useMemo(() => crewModeSplit(slotsProp, mateThreads, openSlackHidden), [slotsProp, crewMode, mateThreads, openSlackHidden])
+  const localSlots = crewSplit.listed
   const dispatch = useAppDispatch()
   const queryClient = useQueryClient()
   // Read-only store handle for point-in-time reads inside async callbacks (the
@@ -670,6 +673,14 @@ function ChatSidebarBody({
     rows: creatorFilterRows, activeRows: activeCreatorRows, counts: sidebarRows.creatorCounts, toggle: toggleCreator, clear: clearCreators,
   }), [creatorFilterRows, activeCreatorRows, sidebarRows.creatorCounts, toggleCreator, clearCreators])
   const { listNarrowed, pinnedExemptNarrowing, revealBlockingFilters, laneOrder, isRowFolderHidden, isRowStatusHidden } = sidebarRows
+  // Each conductor mode root's crew members, which no lane holds, in the lane's own
+  // order. The folder view draws them under their root while its fold is open.
+  const crewModeMembers = useMemo<ReadonlyMap<string, Slot[]>>(() => {
+    if (crewSplit.members.size === 0) return crewSplit.members
+    const sorted = new Map<string, Slot[]>()
+    for (const [root, crew] of crewSplit.members) sorted.set(root, [...crew].sort(laneOrder))
+    return sorted
+  }, [crewSplit.members, laneOrder])
   // "Group by kind" (the filter menu's view option). Off while a search ranks the
   // list: the ranking is the answer, and splitting it would bury the best match.
   const kindSections = useMemo<KindSections | null>(
@@ -1140,7 +1151,7 @@ function ChatSidebarBody({
     clearClosedSessionsWithConfirm, clearHiddenFilters, clearModelFilter, clearTagFilter, closeColumnPopover,
     closeRefused, collapseAllFolders, collapsedCrews, collapsedHistoryGroups, collapsedSpaces, collapsible, columnEditId,
     columnMatches, columnPopoverImeLatch, columnPopoverRef, columnsError, columnsFailed, columnsReady, commitRecentAmount, creatorFilter,
-    conductorExpanded, conductorMatching, conductorRows, conductorView, connected, gatewayConnecting, createChatInFolder,
+    conductorExpanded, conductorMatching, conductorRows, conductorView, connected, gatewayConnecting, createChatInFolder, crewModeMembers,
     createAppSessionMutation, createChatMutation, createEphemeralChatMutation, createFolderMutation, createRemoteChatMutation,
     creatingSlot, crewEnable, cycleLane, defaultAgent, deleteColumnWithConfirm,
     deleteFolderWithConfirm, deleteHistorySessionWithConfirm, derivedHintCol, disarmHold, dismissSortError, dismissUnfiledAboveFoldersError, dispatch,

@@ -126,6 +126,12 @@ export interface SessionActionsMenuProps {
    * as two different actions. "Bring back to main" stays: it has no other home.
    */
   omitPopout?: boolean
+  /**
+   * Leave out Pin and Move to folder. A conductor mode crew member drawn under
+   * its root's fold sits where its root sits (`outOfList`), so a pin or a
+   * folder given to it would change saved state that its row never shows.
+   */
+  omitPlacement?: boolean
 }
 
 /**
@@ -182,7 +188,7 @@ function useFailedUntilCopied(status: 'idle' | 'copied' | 'failed'): boolean {
  *   [close]          Close session
  */
 export default function SessionActionsMenu({
-  variant, slotKey, mode, onReveal, onRename, onAutoTitle, onOpenInNewTab, onDuplicate, onReferenceInChat, closeHint, closeLabel, closeNeutral = false, infoSlots, layoutSlot, onColorPicked, sidebarOnScreen = false, omitPopout = false,
+  variant, slotKey, mode, onReveal, onRename, onAutoTitle, onOpenInNewTab, onDuplicate, onReferenceInChat, closeHint, closeLabel, closeNeutral = false, infoSlots, layoutSlot, onColorPicked, sidebarOnScreen = false, omitPopout = false, omitPlacement = false,
 }: SessionActionsMenuProps) {
   const Item = variant === 'context' ? ContextMenuItem : DropdownMenuItem
   const Separator = variant === 'context' ? ContextMenuSeparator : DropdownMenuSeparator
@@ -299,14 +305,15 @@ export default function SessionActionsMenu({
   // dedupes against the sidebar's own ['chat-folders'] cache — no extra fetch.
   const { data: folders = [] } = useQuery<ChatFolder[]>({ queryKey: ['chat-folders'], queryFn: () => api.chatFolders() })
   const inMateFolder = isMateManaged(folders.find(f => f.id === currentFolderId), folders)
-  const movableFolders = folders.filter(f => !isMateManaged(f, folders))
+  // No folder to offer leaves out Move to folder and the notice under it.
+  const movableFolders = omitPlacement ? [] : folders.filter(f => !isMateManaged(f, folders))
 
   const groups = collapseGroups<React.ReactNode>([
     // Informational (header only) — generic slots injected by the caller.
     infoSlots ?? [],
     // Organizing: where the row sits in the sidebar and how it is found.
     [
-      <Item key="pin" {...offlineMenuRow(connected, i18nT('utils.offline.change_pin'), isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin'), () => togglePin(slotKey), connecting)} {...uiLocation('sessions.row-menu.pin')}>
+      !omitPlacement && <Item key="pin" {...offlineMenuRow(connected, i18nT('utils.offline.change_pin'), isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin'), () => togglePin(slotKey), connecting)} {...uiLocation('sessions.row-menu.pin')}>
         <Pin size={13} className="shrink-0 text-muted" /> {isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin')}
       </Item>,
       <Item key="read" onSelect={() => toggleRead(slotKey)}>

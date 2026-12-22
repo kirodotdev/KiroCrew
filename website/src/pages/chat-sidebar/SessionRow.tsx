@@ -520,7 +520,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // with a local one — to the WRONG session. Excluded by construction rather
     // than handled per drop target. A remote-EXECUTED local slot is not excluded:
     // its slot is right here, and reordering it is as meaningful as any other.
-    const dndRow = (scope === 'list' || scope === 'flat') && !foreignRow
+    // A crew member under its root's fold has no row in the list either (`outOfList`).
+    const dndRow = (scope === 'list' || scope === 'flat') && !foreignRow && !view.outOfList
     // Whether THIS row's native drag is in flight, so the unmount cleanup below
     // reports the drag's end only for the row that started it: every other row
     // unmounts freely under the windowing, and must not end a drag it never began.
@@ -1213,6 +1214,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       // A row menu opens from inside this panel, where the folder-order banner
       // (when there is one) sits over the tree -- the menu need not repeat it.
       sidebarOnScreen: true,
+      // A crew member under its root's fold sits where its root sits.
+      omitPlacement: view.outOfList,
       // On a card with sessions under it, the menu's Close says it reaches this
       // one session only, as visible text: a phone has no hover tooltip. On an
       // adopted remote-crew row the same slot carries the "Release locally" label.
@@ -1248,7 +1251,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             messages: s.messages,
           })
         : undefined,
-    }), [rowKey, mode, onRenameStart, onAutoTitle, scope, rowTitle, onOpenSlotInNewTab, closeReachHint, releaseLocally, closeReachLabel, onDropSessionRef, foreignRow, crewWindowCovers, isSidebarActiveSlot, s.memory_mode, s.messages])
+    }), [rowKey, mode, onRenameStart, onAutoTitle, scope, rowTitle, onOpenSlotInNewTab, view.outOfList, closeReachHint, releaseLocally, closeReachLabel, onDropSessionRef, foreignRow, crewWindowCovers, isSidebarActiveSlot, s.memory_mode, s.messages])
     const rowActions = useMemo(() => (void langGen, !renamingHere && !foreignRow ? (isMobile ? (
       // In flow, not absolute: the phone ⋮ is always drawn, so the content
       // column must end before it. Absolutely placed, the column ran to the
@@ -1343,7 +1346,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           {({ setNodeRef, listeners, isDragging }) => (
         <ContextMenuStableTrigger content={rowContextMenuContent} disabled={isDragging}>
         <div ref={dndRow ? setNodeRef : undefined} {...(dndRow ? listeners : {})}
-          data-draggable={(!isRenaming && !foreignRow).toString()}
+          data-draggable={(!isRenaming && !foreignRow && !view.outOfList).toString()}
           className={`session-row focus-ring-accent-inset group relative flex items-start ${ROW_BOX_CLS} text-sm transition-all select-none ${isActive ? !connected ? `session-active ${ROW_ACTIVE_CLS} cursor-not-allowed` : `session-active ${ROW_ACTIVE_CLS} cursor-pointer` : !connected ? 'text-muted opacity-50 cursor-not-allowed' : `${ROW_IDLE_CLS} cursor-pointer`} ${goalLoopStalled ? 'session-loop-stalled' : ''} ${rowColor ? 'session-colored' : ''} ${rowColor && colorMode === 'gradient' ? 'session-gradient' : ''} ${isCrewParent ? 'session-crew-parent' : ''} ${isDragging ? 'opacity-40' : ''} ${revealFlash ? `session-reveal-flash${revealFlash === 'fade' ? ' session-reveal-flash-fade' : ''}` : ''}${compactSessionCards ? ' @container/sessionrow' : ''}`}
           data-crew-root={crewRoot ? 'true' : undefined}
           data-crew-parent={isCrewParent ? 'true' : undefined}
@@ -1353,7 +1356,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             // opens elsewhere. Note the polarity: native HTML5 drag is enabled
             // precisely when dnd-kit is NOT, so gating `dndRow` alone would have
             // SWITCHED THIS ON rather than off.
-            (!dndRow && !isRenaming && !foreignRow) && (connected || isActive)
+            (!dndRow && !isRenaming && !foreignRow && !view.outOfList) && (connected || isActive)
           }
           title={
             // A peer-owned row OPENS THE SESSION, here, in the local pane: the

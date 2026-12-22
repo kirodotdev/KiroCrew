@@ -75,7 +75,7 @@ const SESSION_DRAG_GHOST_MODIFIERS = [offsetSessionDragGhost]
 
 /** The list lane renderers for one shell render. */
 export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
-  const { activeDrag, dragOpenSlot, allHiddenFolders, citedCreatorExists, conductorExpanded,
+  const { activeDrag, dragOpenSlot, allHiddenFolders, citedCreatorExists, conductorExpanded, crewModeMembers,
     conductorMatching, conductorRows, dndSensors, flatSlots, folderCreateError, folderCreateMountAbsent,
     folderDragWithheld, folderNameMatchIds, folderReorderable, folderSubtrees, folders,
     handleSidebarDragCancel, handleSidebarDragEnd, handleSidebarDragOver, handleSidebarDragStart,
@@ -120,11 +120,13 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
   const renderRootBucketRows = (): React.ReactNode => {
     const rootSplit = splitStale(ungroupedSlots)
     // Slack code channel crews among the ungrouped rows fold
-    // under their conductor, as they do inside a folder.
+    // under their conductor, as they do inside a folder, and so do conductor
+    // mode crews under their root.
     const rootFold = foldCodeChannelCrews(ungroupedSlots, rootSplit.fresh, rootSplit.stale, {
       narrowed: listNarrowed || slotFilter.trim() !== '', expanded: conductorExpanded,
       keepShown: keepCrewWorkerShown,
       signals: crewSignalsFrom({ isRunning: sidebarRows.isRunning, subagentApprovalCounts, unreadSet }),
+      conductorModeCrews: crewModeMembers,
     })
     const freshRootRaw = rootFold.fresh
     const staleRoot = rootFold.stale
@@ -151,8 +153,8 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
               {kindHeader && <KindSectionHeader kind={kindHeader} />}
               {renderSessionRow(s, 0, crewWorkers ? null : dividerNext, treeRootScope, treeRootScope, treeRootContainer, undefined, undefined, crew)}
               {crewWorkers && (
-                <CodeChannelCrewWorkers conductorId={sessionRowIdentity(s)}>
-                  {crewWorkers.map((w, j) => renderSessionRow(w, 1, crewWorkers[j + 1] ?? null, treeRootScope, treeRootScope, crewHold!.container))}
+                <CodeChannelCrewWorkers conductorId={sessionRowIdentity(s)} outOfList={rootFold.workersOutOfList(s)}>
+                  {crewWorkers.map((w, j) => renderSessionRow(w, 1, crewWorkers[j + 1] ?? null, treeRootScope, treeRootScope, crewHold!.container, undefined, undefined, undefined, rootFold.workersOutOfList(s)))}
                 </CodeChannelCrewWorkers>
               )}
             </Fragment>
