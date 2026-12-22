@@ -3882,6 +3882,8 @@ The owners, lowest layer first:
   than one an earlier frame carried. Its failure is logged, as a trailing
   flush's is, because the push that started it has returned. Off the serving loop,
   before any pass was timed, and on a loop that refuses a task, the pass runs inline.
+  One that ends inside a `suspend_slots_push` block sends nothing: the block's exit
+  sends the list, once the slot it sets up is whole or gone.
   A sliced pass also waits, before its first row and at each slice boundary, while a
   person's own turn waits on its first frame (`cpu_lane.person_frame_wait`). Each round
   first yields two loop turns (`slots_push._DISPATCH_HOPS`): a send pushes in its
