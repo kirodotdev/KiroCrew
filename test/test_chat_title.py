@@ -1355,3 +1355,7 @@ def test_validate_title_reply_never_cuts_through_a_grapheme_cluster(cluster):
     stem = "a" * (chat_title.TITLE_MAX_CHARS - 1)
     title = _validate_title_reply(stem + cluster + "b")
     assert title in (stem, stem + cluster)
+
+
+def test_validate_title_reply_returns_no_title_when_the_first_cluster_is_too_long():
+    assert _validate_title_reply("e" + "\u0301" * 100) == ""

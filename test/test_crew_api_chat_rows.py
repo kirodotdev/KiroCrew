@@ -383,3 +383,7 @@ def test_a_hydrated_chat_with_a_recorded_creation_time_keeps_it() -> None:
 def test_redacted_title_never_cuts_through_a_flag():
     stem = "a" * (rows_mod.TITLE_MAX_CHARS - 1)
     assert rows_mod.redacted_title(stem + "\U0001f1fa\U0001f1f8b") == stem
+
+
+def test_redacted_title_is_none_when_the_first_cluster_is_too_long():
+    assert rows_mod.redacted_title("e" + "\u0301" * 100) is None

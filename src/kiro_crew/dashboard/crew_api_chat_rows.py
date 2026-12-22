@@ -104,7 +104,7 @@ def redacted_title(value: object) -> str | None:
         return None
     value, _ = redact_exfiltration_urls(value)
     value, _ = redact_credentials(value)
-    return value[: _grapheme_boundary(value, TITLE_MAX_CHARS) or TITLE_MAX_CHARS] or None
+    return value[: _grapheme_boundary(value, TITLE_MAX_CHARS)] or None
 
 
 def unix_seconds(value: object) -> int | None:

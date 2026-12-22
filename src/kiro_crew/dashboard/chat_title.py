@@ -909,7 +909,9 @@ def _validate_title_reply(
         # title rather than persisting a sentence as the session name.
         logger.info("Title generation returned prose, discarding: %r", title[:120])
         return ""
-    return title[: _grapheme_boundary(title, TITLE_MAX_CHARS) or TITLE_MAX_CHARS]
+    # A first cluster longer than the limit gives 0: no title, so the caller
+    # uses its fallback rather than a cut inside the cluster.
+    return title[: _grapheme_boundary(title, TITLE_MAX_CHARS)]
 
 
 async def _generate_title_via_kiro(
