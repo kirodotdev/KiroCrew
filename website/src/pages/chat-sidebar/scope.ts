@@ -201,6 +201,8 @@ export interface SidebarScope {
   /** `slotFilter` holds a query: the browsing filters are paused and the dock draws
    *  their chips so (the one trim; see `ChatSidebar`). */
   slotSearchActive: boolean
+  /** The list may still be missing chats (`selectSlotListLoading`). */
+  slotListLoading: boolean
   setSlotFilter: SetState<string>
   /** "Search in this folder": the folder the session search keeps to (./searchScope). */
   searchScope: SearchScope

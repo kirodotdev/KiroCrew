@@ -109,9 +109,10 @@ describe('useWebSocket slotsPartial label', () => {
     const ws = mountOpened()
     expect(globalStore.getState().dashboard.unreadDrainHeld).toBe(true)
 
-    // Mid-restore: only A is back so far. The list renders; the badge stays.
-    act(() => { ws.simulateMessage({ type: 'slots', data: [rowA], slotsPartial: true }) })
-    expect(listed()).toEqual(['slot-a'])
+    // Mid-restore: only A is back so far. B stays listed, and the badge stays.
+    act(() => { ws.simulateMessage({ type: 'slots', data: [rowA], slotsPartial: true, slotsHoldChannels: true, slotsRestoring: [1, 2] }) })
+    expect(listed()).toEqual(['slot-a', 'slot-b'])
+    expect(globalStore.getState().dashboard.slotsRestoring).toEqual([1, 2])
     expect(unread()).toEqual(['slot-b'])
     expect(unreadSince('slot-b')).toBe(TS)
     expect(persisted()).toEqual(['slot-b'])

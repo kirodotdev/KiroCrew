@@ -29,6 +29,7 @@ import { PinnedSessionDivider, dateSegment } from './chrome'
 import type { LaneRows } from './laneRows'
 import type { FolderBlocks } from './folderBlocks'
 import type { SidebarScope } from './scope'
+import { SlotListSkeleton } from './SlotListLoading'
 import { noSessionsMatchText } from './searchScope'
 import { KindSectionHeader, sectionHeaders, sectionRankOf, sectionRows } from './kindSections'
 
@@ -84,7 +85,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
     renderCrewGroups, renderFolderBlock, renderFolderCreateError, renderHiddenReveal,
     renderOlderSessionsHint, renderSessionRow, renderStaleSection, reportDndActive, rootFolderIds,
     rootFolders, rowAnimEnabled, searchHeader, searchLaneActive, searchRanked, setLaneScrollEl, shownCrewGroups, shownCrewRowCount,
-    sidebarRows, slotFilter, slotFolders, sortKey, splitStale, staleExpanded, startsAutomaticSection,
+    sidebarRows, slotFilter, slotFolders, slotListLoading, sortKey, splitStale, staleExpanded, startsAutomaticSection,
     subagentApprovalCounts, unfiledAboveFolders, ungroupedSlots, unreadSet, visibleRootFolders, pinnedBandCaption, searchScope } = shell
   const noMatchText = noSessionsMatchText(searchScope)
   // True while actively dragging a session that currently lives in a folder.
@@ -366,8 +367,9 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                 )
               })
             })()}
-            {flatSlots.length === 0 && shownCrewRowCount === 0 && (
-              <div className="px-3 py-4 text-[12px] text-muted">{noMatchText}</div>
+            {flatSlots.length === 0 && shownCrewRowCount === 0 && (slotListLoading
+              ? <SlotListSkeleton />
+              : <div className="px-3 py-4 text-[12px] text-muted">{noMatchText}</div>
             )}
             {flatSlots.length > 0 && lineage != null && lineage.children.size === 0 && allHiddenFolders.length === 0 && (
               // Not an error state: the crew log may be off, or nothing has opened
@@ -483,8 +485,9 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                   )
                 })
               })()}
-              {flatSlots.length === 0 && shownCrewRowCount === 0 && (
-                <div className="px-3 py-4 text-[12px] text-muted">{searchLaneActive && folderNameMatchIds ? i18nT('pages.chatSidebar.no_sessions_match_folders') : noMatchText}</div>
+              {flatSlots.length === 0 && shownCrewRowCount === 0 && (slotListLoading
+                ? <SlotListSkeleton />
+                : <div className="px-3 py-4 text-[12px] text-muted">{searchLaneActive && folderNameMatchIds ? i18nT('pages.chatSidebar.no_sessions_match_folders') : noMatchText}</div>
               )}
               {/* Flat view has no containers to anchor to — every hide, top-level
                *  or nested, collapses into this one row at the bottom of the lane. */}
@@ -578,7 +581,8 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                         list, and a sentence claiming it matched is the same
                         contradiction with the roles reversed. It claims only that
                         a folder name matched; the marks say which row. */}
-                    {laneSlots.length === 0 && shownCrewRowCount === 0 && listNarrowed && (
+                    {laneSlots.length === 0 && shownCrewRowCount === 0 && slotListLoading && <SlotListSkeleton />}
+                    {laneSlots.length === 0 && shownCrewRowCount === 0 && listNarrowed && !slotListLoading && (
                       <div className="px-3 py-4 text-[12px] text-muted">{folderNameMatchIds ? i18nT('pages.chatSidebar.no_sessions_match_folders') : noMatchText}</div>
                     )}
                     {/* The space below the folders fills the remaining height. The

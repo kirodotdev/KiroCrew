@@ -69,6 +69,7 @@ const initialState: DashboardState = {
   ...(() => { const since = restoreUnreadSince(); return { unreadSlots: restoreUnreadBadges(since), unreadSince: since, unreadFrom: restoreUnreadFrom(since) } })(),
   unreadDrainHeld: true,
   slotsListPartial: false,
+  slotsRestoring: null,
   slotsHeldKeys: [],
   slotsHoldChannels: false,
   slotsLoaded: false,
@@ -495,6 +496,19 @@ const retainUnlistedMembers = (state: DashboardState, rows: ChatSlot[]): ChatSlo
   return kept ?? rows
 }
 
+/** The rows a list from a gateway that still restores sessions should be applied as: its own, then
+ *  the rows on screen it does not list. A page that stays open over a restart holds
+ *  sessions the gateway has not restored yet, and dropping them would empty the
+ *  sidebar and close the open chat. A chat closed meanwhile leaves through its own
+ *  hold or `removed` patch, and the first list after the restore drops whatever is gone. */
+const retainUnrestored = (state: DashboardState, rows: ChatSlot[]): ChatSlot[] => {
+  if (!listRestoring(state)) return rows
+  const listed = new Set(rows.map(s => s.key))
+  const kept = (state.slots ?? []).filter(s =>
+    !listed.has(s.key) && !state.closingSlots?.[s.key] && !state.durablyRemoved?.[s.key])
+  return kept.length ? [...rows, ...kept] : rows
+}
+
 /** A `fetchSlots` request settled. Its reply was serialized after every add
  *  stamped at or below its mark, so for those keys it is the answer
  *  `retainUnlistedMembers` waited for: their entries end, and the reply's own
@@ -907,6 +921,7 @@ const dashboardSlice = createSlice({
       state.slotsLoaded = false
       state.unreadDrainHeld = true
       state.slotsListPartial = false
+      state.slotsRestoring = null
       state.slotsHeldKeys = []
       state.slotsHoldChannels = false
       relayUnreadIfHolding(state, hadUnreadRelayHold)
@@ -920,6 +935,14 @@ const dashboardSlice = createSlice({
       if (state.slotsListPartial === action.payload) return
       state.slotsListPartial = action.payload
       _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
+    },
+    /** The restore count on a `slots` frame. Written only on a real change, since
+     *  this runs for every frame. */
+    sseSlotsRestoring(state, action: PayloadAction<[number, number] | null>) {
+      const next = action.payload
+      const held = state.slotsRestoring ?? null
+      if (next?.[0] === held?.[0] && next?.[1] === held?.[1]) return
+      state.slotsRestoring = next
     },
     sseSlotListHolds(
       state,
@@ -959,7 +982,7 @@ const dashboardSlice = createSlice({
       // the sidebar until restoration finishes, and marking it loaded would
       // claim a snapshot arrived when none has.
       if (action.payload.length === 0 && !state.slotsLoaded) return
-      const rows = retainUnlistedMembers(state, action.payload)
+      const rows = retainUnlistedMembers(state, retainUnrestored(state, action.payload))
       applySlots(state, rows)
       state.slotsGeneration = (state.slotsGeneration ?? 0) + 1
       state.slotsLoaded = true
@@ -1653,6 +1676,7 @@ const dashboardSlice = createSlice({
         // unread drain still runs — that is this path's documented job, and a
         // badge self-heals — but eviction is withheld once the stream is live.
         const fresh = !state.slotsLoaded
+        const applied = retainUnrestored(state, rows)
         // `awaitCloseOutcome` pairs every fetch already in flight at the 404, so
         // an unfiltered reply was requested afterwards and serialized after the
         // pop. Membership there is a live restored or recreated key, not a
@@ -1662,7 +1686,7 @@ const dashboardSlice = createSlice({
           const hold = state.closingSlots[key]
           if (hold.awaitingOutcome && replyKeys.has(key)) delete state.closingSlots[key]
         }
-        applySlots(state, rows)
+        applySlots(state, applied)
         state.slotsGeneration = (state.slotsGeneration ?? 0) + 1
         state.slotsLoaded = true
         // A complete frame that arrived while this request was in flight is the
@@ -1784,7 +1808,7 @@ const dashboardSlice = createSlice({
   },
 })
 
-export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armInFlightCloseHold, extendInFlightCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotUnreadFrom, markSlotRead, remoteSlotRead, setUpdateProgress,
+export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotsRestoring, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armInFlightCloseHold, extendInFlightCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotUnreadFrom, markSlotRead, remoteSlotRead, setUpdateProgress,
   setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
 
 export { slotSurfaceKey, slotIsRemoteBound } from './slotIdentity'
@@ -1876,6 +1900,34 @@ export const selectSlotListPending = (state: { dashboard: DashboardState }): boo
   const d = state.dashboard
   return !d.slotsLoaded && (d.slotsGeneration ?? 0) === 0 && !d.slotsFetchFailed
 }
+
+/**
+ * True while a restarted gateway is still looking for sessions. `slotsListPartial`
+ * alone lasts longer: a chat that could not be read keeps it on for up to ten minutes
+ * so its unread dot is not dropped, and nothing more is on its way then. The channel
+ * hold is on from the start and ends with the last pass that adds sessions.
+ */
+const listRestoring = (d: DashboardState): boolean => d.slotsListPartial && d.slotsHoldChannels
+export const selectSlotListRestoring = (state: { dashboard: DashboardState }): boolean =>
+  listRestoring(state.dashboard)
+
+/**
+ * True while the session list on screen may still be missing chats: the first list
+ * has not landed, or the gateway says it is still restoring sessions. An empty list
+ * then reads as loading, never as "No sessions".
+ */
+export const selectSlotListLoading = (state: { dashboard: DashboardState }): boolean =>
+  state.dashboard.connected && (selectSlotListRestoring(state) || selectSlotListPending(state))
+
+/** True while the gateway is going through the open tabs it had: a tab the list leaves
+ *  out may still be on its way. Ends before `selectSlotListRestoring` does. */
+export const selectOpenTabsRestoring = (state: { dashboard: DashboardState }): boolean =>
+  state.dashboard.slotsListPartial && !!state.dashboard.slotsRestoring
+
+/** True once a list has landed and the gateway no longer restores sessions, so a chat
+ *  the list leaves out does not exist. */
+export const selectSlotListComplete = (state: { dashboard: DashboardState }): boolean =>
+  state.dashboard.slotsLoaded && !selectSlotListRestoring(state)
 
 export default dashboardSlice.reducer
 

@@ -18,6 +18,8 @@
  */
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useAppSelector } from '../../store'
+import { selectSlotListRestoring } from '../../store/dashboardSlice'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
 import { api } from '../../api/client'
@@ -124,6 +126,7 @@ export function useMateSessionWorkers(root: string, liveSlots: readonly ChatSlot
 export default function MateSessionsList({ root, mateName, liveSlots, slotsLoaded, empty, onOpen, onWatch, notice, header }: MateSessionsListProps) {
   const { t } = useTranslation()
   const { listed, workers } = useMateSessionWorkers(root, liveSlots)
+  const listRestoring = useAppSelector(selectSlotListRestoring)
   const groups = useMemo(() => groupCrewWorkers(workers), [workers])
   const [finishedOpen, setFinishedOpen] = useState(false)
   const failed = listed.isError && !crewRouteNotServed(listed.error)
@@ -133,7 +136,7 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
   const wakesOmitted = listed.data?.wakes_omitted ?? 0
 
   // No root (the thread slot is still resolving) reads nothing, so it is never pending.
-  if (root && workers.length === 0 && (!slotsLoaded || listed.isPending) && !failed && !crewRouteNotServed(listed.error)) {
+  if (root && workers.length === 0 && (!slotsLoaded || listRestoring || listed.isPending) && !failed && !crewRouteNotServed(listed.error)) {
     return (
       <>
         {header}

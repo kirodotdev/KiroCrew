@@ -4,7 +4,7 @@
 import { useMemo, useRef } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
-import { sseSlots, sseSlotsPartial, sseSlotListHolds, sseYolo, setChannelTrusted, sseSlotPatch, fetchSlots, readUnlistedMembers, omitsUnlistedMember, type SlotPatchFrame } from '../../store/dashboardSlice'
+import { sseSlots, sseSlotsPartial, sseSlotsRestoring, sseSlotListHolds, sseYolo, setChannelTrusted, sseSlotPatch, fetchSlots, readUnlistedMembers, omitsUnlistedMember, type SlotPatchFrame } from '../../store/dashboardSlice'
 import { reconcileSubagentQueuedFromSlots, refreshSlot, warmSlotCache, wireTurnIdentity } from '../../store/chatSlice'
 import type { ChatSlot, ChatFolder } from '../../types'
 import type { FrameData } from './frames'
@@ -73,6 +73,13 @@ export function applySlotsDiff(held: ServerSlotList, frame: SlotsDiffFrame): Cha
 /** What a row says about its transcript: the row count and the last line. */
 function rowActivity(row: ChatSlot): string {
   return [row.messages ?? '', row.last_message ?? ''].join('\u0000')
+}
+
+/** The `[done, total]` a restoring gateway puts on its list, or null. */
+function restoringCount(raw: unknown): [number, number] | null {
+  if (!Array.isArray(raw)) return null
+  const [done, total] = raw as unknown[]
+  return typeof done === 'number' && typeof total === 'number' && total > 0 ? [done, total] : null
 }
 
 /** Tell AppHost apps (`useAppEvents('slots')`) the session list changed.
@@ -195,6 +202,7 @@ export function useSlotListSync(
         holdChannels: msg.slotsHoldChannels === true,
       })))
       dispatch(autoBatched(sseSlotsPartial(msg.slotsPartial === true)))
+      dispatch(autoBatched(sseSlotsRestoring(restoringCount(msg.slotsRestoring))))
       // An identical repeat carries identical values for every arm below, but
       // only while no other writer (fetchSlots) has since replaced the list.
       // Current history replies carry turn identity and cannot restore busy

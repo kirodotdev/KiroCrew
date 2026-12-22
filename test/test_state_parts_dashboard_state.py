@@ -556,6 +556,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, slot_key: 'str', questions: 'list[dict]', *, native: 'bool' = " "False) -> 'int'",
     ),
+    "publish_restored_slots": ("function", False, False, "(self) -> 'bool'"),
     "push_artifact_update": (
         "function",
         False,

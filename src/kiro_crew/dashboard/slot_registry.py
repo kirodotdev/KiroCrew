@@ -1515,9 +1515,9 @@ class SlotRegistry:
         slot_index_from_key: Callable[[str], int | None],
         logger_provider: Callable[[], logging.Logger],
     ) -> None:
-        """Advance the mint counter past every parseable current slot key."""
+        """Advance the mint counter past every current slot key and every tab still owed."""
         max_index = owner._slot_counter
-        for name in owner._slots:
+        for name in (*owner._slots, *getattr(owner, "restoring_open_slot_keys", ())):
             index = slot_index_from_key(name)
             if index is not None and index > max_index:
                 max_index = index

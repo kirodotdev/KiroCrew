@@ -189,6 +189,9 @@ export interface DashboardState extends CloseWatchState {
    *  `unreadDrainHeld`, false until the gateway says so: it is what the unread
    *  counts read to leave out sessions a restoring gateway has not listed yet. */
   slotsListPartial: boolean
+  /** `[done, total]` open tabs the restoring gateway has gone through, as its last
+   *  partial `slots` frame said; null when it named no count. */
+  slotsRestoring: [number, number] | null
   /** Known omitted keys that remain unsafe to drain after the global hold clears. */
   slotsHeldKeys: string[]
   /** Hold every channel-origin key when the gateway could not list channel sessions. */

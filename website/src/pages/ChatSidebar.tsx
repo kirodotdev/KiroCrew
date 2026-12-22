@@ -4,7 +4,7 @@ import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useCrewMode, usePreviewFlag } from '../hooks/usePreviewFlag'
-import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions } from '../store/dashboardSlice'
+import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions, selectSlotListComplete, selectSlotListLoading } from '../store/dashboardSlice'
 import { selectCloseNotice } from '../store/dashboard/closeWatch'
 import { PREVIEW_FOLDER_CONDUCTOR } from '../utils/previewFlags'
 import { useStore } from 'react-redux'
@@ -39,6 +39,7 @@ import { useChatSetting } from '../hooks/useChatSetting'
 import ResizeHandle from '../components/ResizeHandle'
 import { ListDock } from '../components/ListDock'
 import { LIST_SHELL_CLS } from '../components/listShell'
+import { SlotListLoadingLine } from './chat-sidebar/SlotListLoading'
 import MoveUndoBar from '../components/MoveUndoBar'
 import TagManagerList from '../components/TagManagerList'
 import type { ChatFolder, ChatSlot } from '../types'
@@ -540,7 +541,10 @@ function ChatSidebarBody({
   // content, so the column count re-measures it.
   const [attachStripEdges, stripEdges, remeasureStripEdges] = useScrollEdges<HTMLDivElement>()
   useEffect(() => { remeasureStripEdges() }, [orderedColumns.length, remeasureStripEdges])
-  usePinnedOrderAuthority({ orderState: pinnedOrderState, slotsLoaded, tagColumnsSettled, boardProjection: orderedColumns.length > 0 })
+  const slotListLoading = useAppSelector(selectSlotListLoading)
+  // A half-restored list would rank only the pins that are back.
+  const slotListComplete = useAppSelector(selectSlotListComplete)
+  usePinnedOrderAuthority({ orderState: pinnedOrderState, slotsLoaded: slotListComplete, tagColumnsSettled, boardProjection: orderedColumns.length > 0 })
   const {
     columnEditId, setColumnEditId, popoverPos, columnPopoverRef, columnPopoverImeLatch, closeColumnPopover,
   } = useColumnPopover()
@@ -1171,7 +1175,7 @@ function ChatSidebarBody({
     setNewChatError, setNewChatMenuOpen, setPinnedOrderError, setPrStatusRefreshError, setRecentAmountDraft, setRemoteCrewError, setRenameError,
     setSeedError, setSlotFilter, setSortKey: pickSort, setStaleCollapseMs, setStaleExpanded, setToggleSaveFailed,
     manualOrderError, setManualOrderError,
-    showAllFolders, shownCrewGroups, shownCrewRowCount, shownCrewRows, sidebarRows, slotFilter, slotFolders, slotSearchActive,
+    showAllFolders, shownCrewGroups, shownCrewRowCount, shownCrewRows, sidebarRows, slotFilter, slotFolders, slotListLoading, slotSearchActive,
     sortError, sortKey, staleCollapseMs, staleExpanded, startsAutomaticSection, staticRows, stripEdges,
     subagentApprovalCounts, suppressMenuRestore, tagById, tagColumnsEnabled, tagFilterRows, tagsData,
     tagsQueryFailed, tintAgents, toggleCollapse, toggleColumnCollapse, toggleCrewCollapsed, toggleFilter,
@@ -1311,6 +1315,7 @@ function ChatSidebarBody({
         <RowOrderPulse pass={laneRows.orderPass} />
       </LayoutGroup>
       </ListDock>
+      <SlotListLoadingLine />
 
       {/* Drag-move confirmation + undo. Deliberately a SIBLING of the lanes and
           a sibling ABOVE the separator, so it never covers the row that just

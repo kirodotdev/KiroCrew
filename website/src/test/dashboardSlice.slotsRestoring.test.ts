@@ -1,0 +1,88 @@
+/** A list the gateway labels partial while it restores chats after a start. */
+import { describe, it, expect, vi } from 'vitest'
+import reducer, {
+  addSlotOptimistic, fetchSlots, selectOpenTabsRestoring, selectSlotListComplete, selectSlotListLoading,
+  sseConnected, sseSlotListHolds, sseSlotPatch, sseSlots, sseSlotsPartial, sseSlotsRestoring,
+} from '../store/dashboardSlice'
+import type { ChatSlot } from '../types'
+
+vi.mock('../api/client', () => ({ api: { chatSlots: vi.fn(), chatMode: vi.fn() } }))
+
+const row = (key: string): ChatSlot => ({ key, title: key, messages: 1, running: false })
+const [a, b, c] = ['chat-1', 'chat-2', 'chat-3'].map(row)
+const initial = reducer(undefined, { type: '@@INIT' })
+type State = typeof initial
+const run = (state: State, ...actions: Parameters<typeof reducer>[1][]): State => actions.reduce(reducer, state)
+const keys = (state: State) => state.slots.map(s => s.key)
+/** What a list from a gateway that still restores sessions sets first. */
+const restoring = [sseSlotListHolds({ heldKeys: [], holdChannels: true }), sseSlotsPartial(true)]
+/** A page that showed three chats before its gateway restarted. */
+const reconnected = () => run(initial, sseSlotsPartial(false), sseSlots([a, b, c]), sseConnected())
+
+describe('a partial slot list', () => {
+  it('keeps the rows on screen that are not restored yet, until a complete list', () => {
+    let state = run(reconnected(), ...restoring, sseSlots([b]))
+    expect(keys(state).sort()).toEqual(['chat-1', 'chat-2', 'chat-3'])
+    state = run(state, sseSlotsPartial(false), sseSlots([a, b]))
+    expect(keys(state)).toEqual(['chat-1', 'chat-2'])
+  })
+
+  it('keeps them for a GET reply too', () => {
+    const state = run(reconnected(), ...restoring, fetchSlots.fulfilled([b], 'r1'))
+    expect(keys(state).sort()).toEqual(['chat-1', 'chat-2', 'chat-3'])
+  })
+
+  it('does not bring back a chat closed meanwhile', () => {
+    const state = run(reconnected(), ...restoring, sseSlots([b]),
+      sseSlotPatch({ slots: [], removed: ['chat-3'] }), sseSlots([b]))
+    expect(keys(state).sort()).toEqual(['chat-1', 'chat-2'])
+  })
+
+  it('takes the restored row over the kept one', () => {
+    const state = run(reconnected(), ...restoring, sseSlots([{ ...a, title: 'renamed' }]))
+    expect(state.slots.find(s => s.key === 'chat-1')?.title).toBe('renamed')
+    expect(keys(state)).toHaveLength(3)
+  })
+
+  it('keeps a chat made while the restore runs', () => {
+    const state = run(initial, sseConnected(), ...restoring, sseSlots([a]), addSlotOptimistic(b), sseSlots([a]))
+    expect(keys(state).sort()).toEqual(['chat-1', 'chat-2'])
+  })
+})
+
+describe('the loading selectors', () => {
+  const read = (state: State) => ({
+    loading: selectSlotListLoading({ dashboard: state }),
+    restoring: selectOpenTabsRestoring({ dashboard: state }),
+    complete: selectSlotListComplete({ dashboard: state }),
+  })
+
+  it('load from the connect until the complete list', () => {
+    let state = run(initial, sseConnected())
+    expect(read(state)).toEqual({ loading: true, restoring: false, complete: false })
+    state = run(state, ...restoring, sseSlotsRestoring([1, 3]), sseSlots([a]))
+    expect(read(state)).toEqual({ loading: true, restoring: true, complete: false })
+    state = run(state, sseSlotsRestoring(null), sseSlots([a, b, c]))
+    expect(read(state)).toEqual({ loading: true, restoring: false, complete: false })
+    state = run(state, sseSlotsPartial(false), sseSlots([a, b, c]))
+    expect(read(state)).toEqual({ loading: false, restoring: false, complete: true })
+  })
+
+  it('end with the restore when one chat could not be read', () => {
+    const state = run(reconnected(), ...restoring, sseSlotsRestoring([2, 3]), sseSlots([a, b]),
+      sseSlotListHolds({ heldKeys: ['chat-3'], holdChannels: false }), sseSlotsPartial(true), sseSlotsRestoring(null), sseSlots([a, b]))
+    expect(state.slotsListPartial).toBe(true)
+    expect(read(state)).toEqual({ loading: false, restoring: false, complete: true })
+    expect(keys(state)).toEqual(['chat-1', 'chat-2'])
+  })
+
+  it('a reconnect forgets the last count', () => {
+    const state = run(initial, sseConnected(), ...restoring, sseSlotsRestoring([1, 3]), sseConnected())
+    expect(state.slotsRestoring).toBeNull()
+  })
+
+  it('an unchanged count writes nothing', () => {
+    const state = run(initial, sseSlotsRestoring([1, 3]))
+    expect(reducer(state, sseSlotsRestoring([1, 3]))).toBe(state)
+  })
+})

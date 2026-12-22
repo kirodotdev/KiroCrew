@@ -50,7 +50,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     searchRanked, setEditName, setEditScope, setEditingId, setFolderCleanupRoot, setFolderCloseAllRoot, setFolderCreateError, setFolderModal, setFolderOfflineNotice, sidebarRows,
     slotFilter, slotFolders, splitStale, staleExpanded, startsAutomaticSection, suppressMenuRestore, kindSections,
     toggleCollapse, toggleFolderFilter, toggleReveal, unreadSet, updateFolderMutation,
-    conductorExpanded, subagentApprovalCounts, searchScope } = shell
+    conductorExpanded, subagentApprovalCounts, searchScope, slotListLoading } = shell
   /** The signals a folded crew's line reads: the same ones each worker's own row
    *  renders from, so the line and the rows it stands for agree. */
   /** Whether the person's menu on *folder* is its Delete-only menu: an empty
@@ -809,8 +809,9 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
         )}
         {/* The count is the row's last item, so it lands in one column on every
           *  row: after the cluster where that sits inline (an empty row, a touch
-          *  screen) and on a Bot's row, whose cluster holds only the menu. */}
-        <span className="text-[11px] text-muted tabular-nums shrink-0">{count}</span>
+          *  screen) and on a Bot's row, whose cluster holds only the menu. Blank while
+          *  chats are still loading: a "0" would say the folder is empty. */}
+        <span className="text-[11px] text-muted tabular-nums shrink-0">{!slotListLoading && count}</span>
         {/* During a session drag, replace an expanded parent's normal presentation
           *  with one explicit destination and extend its hit area 8px into the
           *  first child row. Keeping the overlay INSIDE the sticky header makes

@@ -20,6 +20,8 @@ they did before the exit, so there is nothing to act on.
   just before a crash does not come back.
 * :func:`arm` runs at boot before the restore: it takes the previous process's record
   and only then lets this process write.
+* :func:`restore_chat` runs for each chat as the restore rebuilds it, so a chat that
+  the session list already shows holds its mode before a person writes in it.
 * :func:`restore_or_report` runs after the restore. A kept chat gets its mode back
   (Approve for me goes back into the keys and its idle session is started again, so
   the engine switch is set when it next starts)
@@ -90,6 +92,8 @@ _PICKS_ATTR = "_chat_trust_picks"
 _ALL_SESSIONS = "*"
 #: Set once this boot's restore has run (:func:`restore_or_report`).
 _RESTORED_ATTR = "_chat_trust_restored"
+#: The entries :func:`restore_chat` gave back while the restore still ran.
+_EARLY_ATTR = "_chat_trust_restored_early"
 #: The report task this boot's restore started (:func:`report_task`).
 _REPORT_ATTR = "_chat_trust_report"
 
@@ -909,7 +913,6 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     its posture through the same walk a pick runs.
     """
     from kiro_crew.approval_mode_policy import session_mode_permitted
-    from kiro_crew.dashboard.chat_handlers import _apply_inherited_postures
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     if getattr(slot, "_app", "") or effective_session_key(slot) != entry.session:
@@ -959,13 +962,22 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
         _undo_restore(state, slot, sharing, entry, policy_written=True)
         return False
     _audit(f"mode_change:{entry.mode}", "enabled", f"{entry.key}, kept_after_restart")
+    return True
+
+
+def _hand_to_workers(state: Any, entry: HeldMode) -> None:
+    """Hand *entry*'s mode to its chat's inheriting workers, while the chat holds it."""
+    from kiro_crew.dashboard.chat_handlers import _apply_inherited_postures
+
+    slot = state.get_slot(entry.key)
+    if slot is None or entry.mode in _QUIET_MODES or _held_mode(slot) != entry.mode:
+        return
     try:
         _apply_inherited_postures(
             state, slot, may_raise=True, audit_caller=lambda _c: "dashboard:kept_after_restart"
         )
     except Exception:
         logger.warning("Could not hand a kept mode to the workers of %s", entry.key, exc_info=True)
-    return True
 
 
 def _restore_wake_mark(slot: Any, entry: HeldMode) -> None:
@@ -1017,6 +1029,23 @@ def _notify_lost(state: Any, mode: str, chats: list[tuple[HeldMode, Any]]) -> No
         meta={"slot": first.key, "approval_mode": mode},
         i18n=copy,
     )
+
+
+async def restore_chat(state: Any, held: tuple[HeldMode, ...], key: str) -> None:
+    """Give the chat *key* its kept mode back as soon as the restore rebuilt it.
+
+    A chat that lost its mode is left to :func:`restore_or_report`, which tries once
+    more and reports it. Workers take their creator's mode there too: which of them
+    share a session is known only once every chat is back. Never raises.
+    """
+    slot = state.get_slot(key)
+    if slot is None:
+        return
+    early: set[HeldMode] = getattr(state, _EARLY_ATTR, None) or set()
+    setattr(state, _EARLY_ATTR, early)
+    for entry in held:
+        if entry.key == key and entry.keep and await _keep(state, slot, entry):
+            early.add(entry)
 
 
 async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
@@ -1112,25 +1141,35 @@ def _drop_approve_for_me(state: Any, entry: HeldMode) -> None:
     approve_for_me_keys(state).discard(entry.session)
 
 
+async def _keep(state: Any, slot: Any, entry: HeldMode) -> bool:
+    """Give *slot* back the mode *entry* keeps for it. Returns success; never raises."""
+    kept = False
+    try:
+        kept = _restore_kept(state, slot, entry)
+        if kept and entry.mode == "approve_for_me":
+            await _restart_for_approve_for_me(state, slot, entry)
+        return kept
+    except Exception:
+        logger.warning("Could not keep the approval mode of chat %s", entry.key, exc_info=True)
+        if kept:
+            # Only the key this restore put back: one a newer pick added stays.
+            _drop_approve_for_me(state, entry)
+        return False
+
+
 async def _restore(state: Any, held: tuple[HeldMode, ...]) -> list[tuple[HeldMode, Any]]:
     """Give each kept chat its mode back. Returns the recorded chats owed a report."""
     lost: list[tuple[HeldMode, Any]] = []
+    early: set[HeldMode] = getattr(state, _EARLY_ATTR, None) or set()
     for entry in held:
         slot = state.get_slot(entry.key)
         if slot is None:
             continue
-        kept = False
-        try:
-            kept = entry.keep and _restore_kept(state, slot, entry)
-            if kept:
-                if entry.mode == "approve_for_me":
-                    await _restart_for_approve_for_me(state, slot, entry)
-                continue
-        except Exception:
-            logger.warning("Could not keep the approval mode of chat %s", entry.key, exc_info=True)
-            if kept:
-                # Only the key this restore put back: one a newer pick added stays.
-                _drop_approve_for_me(state, entry)
+        # An early one was given back as the chat was rebuilt. What the chat holds now is
+        # that mode or a newer pick, and neither is a loss to report.
+        if entry in early or (entry.keep and await _keep(state, slot, entry)):
+            _hand_to_workers(state, entry)
+            continue
         if entry.mode in _QUIET_MODES:
             continue
         if _owed(state, slot, entry.mode):

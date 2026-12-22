@@ -31,7 +31,7 @@ import { useEscapeLayerAfterHandlers } from '../../hooks/useEscapeLayerAfterHand
 import { escapeStoppedSpeech } from '../../utils/speechStopKey'
 import { api } from '../../api/client'
 import { useAppDispatch, useAppSelector } from '../../store'
-import { addSlotOptimistic, updateSlot } from '../../store/dashboardSlice'
+import { addSlotOptimistic, selectSlotListRestoring, updateSlot } from '../../store/dashboardSlice'
 import { slotRowByKey } from '../../store/slotIndex'
 import { CREW_GROUP_LABEL_KEY, CREW_GROUP_TONE, WAKE_APP_UNKNOWN, WAKE_RESULT_KEY, crewRouteNotServed, crewWorkerGroupOfRow, isWakeKey, wakeResultTone } from '../../lib/crewWorkers'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
@@ -80,6 +80,7 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   const { t } = useTranslation()
   // Read only while a link waits; the list and the open session share this answer.
   const { listed, workers } = useMateSessionWorkers(linkKey ? root : '', liveSlots)
+  const listRestoring = useAppSelector(selectSlotListRestoring)
   const listedLink = !!linkKey && workers.some(w => w.key === linkKey)
   // A key the list does not name is asked of its own recap route: the list leaves
   // out closed sessions past its page and its read can fail, while the recap
@@ -88,7 +89,7 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   const recap = useQuery({
     queryKey: mateRecapQueryKey(root, linkKey || ''),
     queryFn: () => api.crewWorkerRecap(root, linkKey || ''),
-    enabled: !!linkKey && !listedLink && slotsLoaded && !listed.isPending && !listed.isFetching,
+    enabled: !!linkKey && !listedLink && slotsLoaded && !listRestoring && !listed.isPending && !listed.isFetching,
     staleTime: 0,
     refetchInterval: q => (recapGone(q.state.error) ? false : MATE_SESSIONS_POLL_MS),
   })
@@ -222,6 +223,7 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
   // root stamp and the project): a just-reopened session is listed first as an
   // optimistic row with no project, and a shell opened then would start in the
   // wrong directory.
+  const listRestoring = useAppSelector(selectSlotListRestoring)
   const framed = slotsLoaded ? liveSlots.find(s => s.key === sessionKey) : undefined
   const cwdRef = useRef<string | undefined>(framed?.project || undefined)
   cwdRef.current = framed?.project || undefined
@@ -280,7 +282,7 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
           onFocus={() => setPaneFocused(true)} />
       </RunInTerminalScope.Provider>
     )
-  } else if (!slotsLoaded) {
+  } else if (!slotsLoaded || listRestoring) {
     body = <p className="m-0 p-4 text-[13px] text-muted">{t('pages.membersPage.recap_loading')}</p>
   } else {
     body = (

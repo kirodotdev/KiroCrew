@@ -30,12 +30,14 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
     would otherwise block here long enough to trip the 25s watchdog and crash-loop the
     gateway before it finished starting.
 
-    Both restores run inside suspend_slots_push() so the per-slot broadcasts
-    coalesce into one at the end: get_or_create_slot() pushes the whole slot list
-    on every call, which makes bulk restore O(N²) in serialization work for
-    intermediate states no client renders. Reseeding happens inside the block too
-    — it must complete before the single broadcast so clients never see slots
-    under a counter that could still re-mint a colliding index.
+    Both restores run inside suspend_slots_push() so the per-slot broadcasts do not
+    each go out: get_or_create_slot() pushes the whole slot list on every call, which
+    makes bulk restore O(N²) in serialization work. Inside the block the list is sent
+    in batches instead (``publish_restored_slots``, paced by ``restore_batches``), so
+    a slow restore shows its chats as they come back. Each batch moves the mint
+    counter first, past the tabs still owed too, so clients never see slots under a
+    counter that could still re-mint a colliding index. A chat takes its kept approval
+    mode back before the batch that shows it (``chat_trust_restart.restore_chat``).
 
     Slot lists are labelled partial while this runs (see
     ``DashboardState.begin_slot_list_rebuild``). The channel conversations belong
@@ -92,15 +94,23 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # Session restores spawn a kiro-cli process per restored tab — the last
         # large group of the startup battery, so it too gets a cautious-boot window.
         await cautious_boot.pause_before("session restore")
+        from kiro_crew.dashboard.restore_batches import restored_slots_publisher
         from kiro_crew.shared_crew.host_hooks import mark_sessions_restored
+
+        publish = restored_slots_publisher(state)
+
+        async def _on_restored(key: str) -> None:
+            await chat_trust_restart.restore_chat(state, held_modes, key)
+            publish()
 
         try:
             with state.suspend_slots_push():
-                await chat.restore_open_slots_async(state)
+                await chat.restore_open_slots_async(state, on_restored=_on_restored)
                 restored = await chat.restore_recent_sessions_async(
                     state,
                     cfg.dashboard.restore_window_minutes if cfg.dashboard.restore_sessions else 0,
                     folders_only=not cfg.dashboard.restore_sessions,
+                    on_restored=_on_restored,
                 )
                 if restored:
                     logger.info("Restored %d session(s)", restored)

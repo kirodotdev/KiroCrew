@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.state import SlotOrigin
@@ -694,7 +694,9 @@ def restore_open_slots(state: DashboardState) -> int:
     return restored
 
 
-async def restore_open_slots_async(state: DashboardState) -> int:
+async def restore_open_slots_async(
+    state: DashboardState, on_restored: "Callable[[str], Awaitable[None]] | None" = None
+) -> int:
     """:func:`restore_open_slots`, with the disk reads off the loop.
 
     A blocked loop cannot pet the ``LoopStallWatchdog`` (``_loop_heartbeat`` is a
@@ -710,6 +712,8 @@ async def restore_open_slots_async(state: DashboardState) -> int:
 
     ``restoring_open_slots`` is held throughout so the 5s periodic flush cannot
     snapshot a half-restored slot set over open_slots.json.
+
+    *on_restored* is awaited with the key of each tab that has its slot, on the loop.
     """
     restored = 0
     state.restoring_open_slots = True
@@ -782,6 +786,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
             )
             for reached, raw in _restore_queue(state, keys):
                 key = _sanitize_open_slot_key(raw)
+                state.restore_progress = (reached, len(keys))
                 if key is None or key in state._slots:
                     continue
                 # Same budget as the inline driver, with the pin read off the loop.
@@ -858,6 +863,9 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                 # A sidebar row recovers its claims when its window loads.
                 if _recovered_slot is not None and not _recovered_slot.window_pending:
                     await _recover_mcp_app_claims_async(_recovered_slot)
+                if on_restored is not None and _recovered_slot is not None:
+                    state.restore_progress = (reached + 1, len(keys))
+                    await on_restored(key)
                 # sleep(0) yields to the ready queue without adding wall-clock delay.
                 # Reached on EVERY outcome, including a failing tab (see the
                 # generator's note) — and still needed with the reads offloaded,
@@ -894,6 +902,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
         # Always clear, even if a rehydrate raises — a stuck flag would silently
         # disable open-tab persistence for the rest of the process's life.
         state.restoring_open_slots = False
+        state.restore_progress = None
         # ``_slots`` is the authoritative open-tab set only once this restore has
         # ENUMERATED the whole seed and the seed was knowable in the first place.
         # Both halves are necessary and neither implies the other: a cancellation
@@ -994,7 +1003,11 @@ def restore_recent_sessions(
 
 
 async def restore_recent_sessions_async(
-    state: DashboardState, window_minutes: int = 30, *, folders_only: bool = False
+    state: DashboardState,
+    window_minutes: int = 30,
+    *,
+    folders_only: bool = False,
+    on_restored: "Callable[[str], Awaitable[None]] | None" = None,
 ) -> int:
     """:func:`restore_recent_sessions`, with the disk reads off the loop.
 
@@ -1115,6 +1128,8 @@ async def restore_recent_sessions_async(
             _recovered_slot = state._slots.get(slot_name)
             if _recovered_slot is not None and not _recovered_slot.window_pending:
                 await _recover_mcp_app_claims_async(_recovered_slot)
+            if on_restored is not None and _recovered_slot is not None:
+                await on_restored(slot_name)
             await asyncio.sleep(0)
         _sync_dashboard_slots(state)
         # Committed BEFORE returning; see _commit_tab_id_backfills.
