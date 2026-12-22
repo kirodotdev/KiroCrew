@@ -462,7 +462,7 @@ def _standalone_claude_imports(holder: Path, text: str) -> Iterator[Path]:
         block = []
 
 
-def claude_user_memory_files(project: str | None) -> frozenset[Path]:
+def claude_user_memory_files(project: str | None, *, launched: bool = False) -> frozenset[Path]:
     """Resolved files Claude Code is certain to load whole from the user's config directory.
 
     ``CLAUDE.md`` and each ``rules/**/*.md`` there, links followed, and the files those
@@ -470,15 +470,21 @@ def claude_user_memory_files(project: str | None) -> frozenset[Path]:
     the environment can keep Claude Code from any of them. Read from disk on every call.
     A file left out here is only sent twice; one wrongly listed would reach the chat never,
     so every doubt leaves the file out.
+
+    *launched* leaves the environment out of the answer: a running process keeps the one
+    it was launched with, which its session answers for (``LLMProvider.user_memory_loaded``).
     """
     from kiro_crew.agent_sdk.claude_user_memory import (
         a_source_withholds_user_memory,
         claude_config_dir,
+        next_launch_loads_user_memory,
     )
 
     try:
         base = claude_config_dir()
         if base is None or a_source_withholds_user_memory(project):
+            return frozenset()
+        if not launched and not next_launch_loads_user_memory():
             return frozenset()
         found: set[Path] = set()
         imports: list[Path] = []
@@ -500,10 +506,10 @@ def claude_user_memory_files(project: str | None) -> frozenset[Path]:
 
 
 def claude_user_memory_stamps(project: str | None) -> dict[str, Path]:
-    """:func:`claude_user_memory_files`, each under a stamp of its path, size and
-    modification time, so a file that changes gets a new stamp."""
+    """:func:`claude_user_memory_files` for a session's own process, each under a stamp of
+    its path, size and modification time, so a file that changes gets a new stamp."""
     stamps: dict[str, Path] = {}
-    for path in claude_user_memory_files(project):
+    for path in claude_user_memory_files(project, launched=True):
         try:
             state = path.stat()
         except OSError:

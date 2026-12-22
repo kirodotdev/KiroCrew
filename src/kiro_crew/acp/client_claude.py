@@ -158,6 +158,10 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # load: all with the user tier in, else none (_claude_session_meta).
         self._claude_user_memory_on_disk: frozenset[str] = frozenset()
         self._claude_user_memory_loaded: frozenset[str] = frozenset()
+        # Whether the environment the process was launched with lets it load them,
+        # recorded at spawn: ``agent.env`` may have changed since. False until then,
+        # so an unread answer keeps Crew's own copy.
+        self._claude_process_loads_user_memory = False
         # Whether that envelope left the held local source out, so Crew carries
         # CLAUDE.local.md; None until an envelope is built (_claude_session_meta).
         self._claude_local_memory_held: bool | None = None

@@ -27,7 +27,8 @@ from pinned_staging_helpers import _symlink_or_skip
 
 from kiro_crew import platform_compat
 from kiro_crew import steering_plan as plan
-from kiro_crew.acp import claude_settings_sources, client
+from kiro_crew.acp import agent_env, claude_settings_sources, client
+from kiro_crew.acp.harness import claude as claude_harness
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, PROVIDER_LABEL_CODEX
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP, PROVIDER_CLAUDE_CODE
@@ -78,6 +79,10 @@ def _no_host_claude_settings(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setattr(
         claude_settings_sources, "_WINDOWS_POLICY_KEY", r"SOFTWARE\KiroCrewTest"
     )
+    _floor_monkeypatch.setattr(claude_settings_sources, "_account_name", lambda: "me")
+    _floor_monkeypatch.setattr(
+        claude_harness, "_resolve_claude_code_executable", lambda: "/opt/claude"
+    )
 
 
 @pytest.fixture
@@ -111,16 +116,29 @@ def _linked_rule(home: Path, body: str = BODY) -> Path:
     return steering
 
 
+def _launch_env() -> dict[str, str]:
+    return {**os.environ, **agent_env.agent_env_overlay()}
+
+
+def _start_conversation(provider: AcpProvider) -> None:
+    """What every ``session/new`` of a client does: read the files, build the envelope."""
+    asyncio.run(provider._client._prepare_claude_held_asks())
+    provider._client._claude_session_meta()
+
+
 def _provider(project: Path, envelope: str = "default") -> AcpProvider:
-    """A real Claude Code provider: ``"default"`` built an envelope with no
-    ``settingSources``, ``"excluded"`` one with ``["user"]``, ``"none"`` built none yet."""
+    """A real Claude Code provider with a process launched in the current environment:
+    ``"default"`` built an envelope with no ``settingSources``, ``"excluded"`` one with
+    ``["user"]``, ``"none"`` built none yet."""
     provider = AcpProvider(acp_backend=ACP_BACKEND_CLAUDE, work_dir=str(project), model="auto")
     if envelope == "excluded":
         provider._client._claude_local_settings_excluded = True
         provider._client._claude_inline_settings = {}
+    launch = claude_harness.ClaudeLaunch()
+    launch._session = provider._client
+    launch.apply_spawn_env(_launch_env())
     if envelope != "none":
-        asyncio.run(provider._client._prepare_claude_held_asks())
-        provider._client._claude_session_meta()
+        _start_conversation(provider)
     return provider
 
 
@@ -348,6 +366,54 @@ def test_a_no_memory_variable_keeps_crews_copy_when_it_has_a_value(
     assert (steering.resolve() in plan.claude_user_memory_files(None)) is loaded
 
 
+@pytest.mark.parametrize("fresh", [True, False], ids=["session-start", "after-compaction"])
+@pytest.mark.parametrize(
+    ("launched", "now", "copies"),
+    [({NO_MEMORY_ENV: "1"}, {}, 1), ({BARE_ENV: "1"}, {}, 1), ({}, {NO_MEMORY_ENV: "1"}, 0)],
+    ids=["turned-off-then-removed", "bare-then-removed", "turned-off-later"],
+)
+def test_a_reused_process_answers_for_the_environment_it_was_launched_with(
+    home, tmp_path, monkeypatch, launched, now, copies, fresh
+):
+    """A pooled worker takes its next task on the same process, whatever ``agent.env``
+    says by then."""
+    _linked_rule(home)
+    monkeypatch.setattr(agent_env, "agent_env_overlay", lambda: dict(launched))
+    provider = _provider(tmp_path / "project")
+    monkeypatch.setattr(agent_env, "agent_env_overlay", lambda: dict(now))
+    _start_conversation(provider)
+    assert _turn(tmp_path, provider, fresh=fresh).count(RULE) == copies
+
+
+@pytest.mark.parametrize(
+    ("launched", "loads"),
+    [
+        (None, False),
+        ({}, True),
+        ({NO_MEMORY_ENV: "1"}, False),
+        ({"CLAUDE_CONFIG_DIR": "/x"}, False),
+    ],
+    ids=["not-recorded", "loads", "turned-off", "another-config-dir"],
+)
+def test_a_session_on_a_shared_process_answers_for_that_process(home, tmp_path, launched, loads):
+    _linked_rule(home)
+    harness = claude_harness.ClaudeHarness()
+    project = tmp_path / "project"
+
+    async def run():
+        state = await shared._prepared_for_envelope(harness, project)
+        try:
+            # A process may start, or start again, after the session was prepared.
+            if launched is not None:
+                harness.apply_spawn_env({**_launch_env(), **launched})
+            harness.session_meta(state, [])
+            return state.user_memory_loaded
+        finally:
+            await harness.end_session(state)
+
+    assert bool(asyncio.run(run())) is loads
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -378,7 +444,7 @@ _POLICIES = {
 
 
 @pytest.mark.parametrize(("policy", "withheld"), list(_POLICIES.values()), ids=list(_POLICIES))
-@pytest.mark.parametrize("folder", ["preferences", "preferences/someone"])
+@pytest.mark.parametrize("folder", ["preferences", "preferences/me"])
 def test_a_macos_policy_that_can_exclude_a_rule_keeps_crews_copy(
     home, tmp_path, monkeypatch, folder, policy, withheld
 ):
@@ -390,6 +456,21 @@ def test_a_macos_policy_that_can_exclude_a_rule_keeps_crews_copy(
     plist.parent.mkdir(parents=True)
     plist.write_bytes(b"<plist" if policy is None else plistlib.dumps(policy))
     assert (steering not in plan.claude_user_memory_files(None)) is withheld
+
+
+@pytest.mark.parametrize(("account", "loaded"), [("me", True), ("", False)])
+def test_a_macos_policy_of_another_account_does_not_count(
+    home, tmp_path, monkeypatch, account, loaded
+):
+    """Only an account with no name keeps Crew's copy: its own policy cannot be found."""
+    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(claude_settings_sources, "_account_name", lambda: account)
+    steering = _linked_rule(home).resolve()
+    plist = tmp_path / "preferences/someone/com.anthropic.claudecode.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(plistlib.dumps({"claudeMdExcludes": ["**/team.md"]}))
+    assert (steering in plan.claude_user_memory_files(None)) is loaded
 
 
 @pytest.mark.parametrize(("policy", "withheld"), list(_POLICIES.values()), ids=list(_POLICIES))

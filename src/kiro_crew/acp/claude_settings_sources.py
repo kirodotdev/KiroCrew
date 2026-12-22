@@ -26,7 +26,7 @@ from __future__ import annotations
 import os
 import plistlib
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -439,16 +439,50 @@ def _withholds_user_memory(path: Path, *, follow_links: bool = True) -> bool:
         return True
 
 
+def environment_loads_user_memory(env: Mapping[str, str]) -> bool:
+    """Whether a Claude Code process launched with *env* loads the user memory files Crew
+    reads: *env* sets none of :data:`_NO_MEMORY_ENV` and names the gateway's own home and
+    config directory, the one :func:`claude_config_dir` answers."""
+    return not any(env.get(name) for name in _NO_MEMORY_ENV) and all(
+        env.get(name) == os.environ.get(name)
+        for name in ("CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE")
+    )
+
+
+def next_launch_loads_user_memory() -> bool:
+    """:func:`environment_loads_user_memory` for a process launched now, with today's
+    ``agent.env``. A running one keeps the environment it was launched with."""
+    from kiro_crew.acp.agent_env import agent_env_overlay
+
+    return environment_loads_user_memory({**os.environ, **agent_env_overlay()})
+
+
+def _account_name() -> str:
+    """The login name of the account this process runs as, ``""`` when it has none."""
+    uid = platform_compat.effective_uid()
+    if uid is None:
+        return ""
+    import pwd  # Unix-only
+
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return ""
+
+
 def _device_policy_withholds_user_memory() -> bool:
     """:func:`_settings_withhold_user_memory` for a policy the device's management delivers.
 
-    On macOS the preferences for the device and for each user of it, on Windows the
-    ``Settings`` value under both hives. An existing one that cannot be read counts.
+    On macOS the preferences for the device and for this account, on Windows the
+    ``Settings`` value under both hives. An existing one that cannot be read counts, and
+    so does an account with no name, whose preferences cannot be found.
     """
     if platform_compat.IS_MACOS:
-        folder = _MACOS_MANAGED_PREFERENCES
-        plists = [folder / _MACOS_POLICY_PLIST, *folder.glob(f"*/{_MACOS_POLICY_PLIST}")]
-        return any(_withholds_user_memory(path) for path in plists)
+        account = _account_name()
+        return not account or any(
+            _withholds_user_memory(folder / _MACOS_POLICY_PLIST)
+            for folder in (_MACOS_MANAGED_PREFERENCES, _MACOS_MANAGED_PREFERENCES / account)
+        )
     if not platform_compat.IS_WINDOWS:
         return False
     # Typed ``Any``: mypy runs with ``--platform linux``, where ``winreg`` has no attributes.
@@ -471,22 +505,16 @@ def _device_policy_withholds_user_memory() -> bool:
 def a_source_withholds_user_memory(project: str | None) -> bool:
     """Whether a session in *project* may not get all of the user's own memory files.
 
-    True when the environment the child gets (the gateway's, or ``agent.env``) sets one of
-    :data:`_NO_MEMORY_ENV`, or a settings file does what
-    :func:`_withholds_user_memory` looks for: the files :func:`_a_source_decides` reads,
-    the server-managed copy in the config directory, and the ``settings.local.json`` of a
-    folder above, which Claude Code reads at the repository's root (it reads no
-    ``settings.json`` there), and the device's own policy
-    (:func:`_device_policy_withholds_user_memory`).
+    True when a settings file does what :func:`_withholds_user_memory` looks for: the
+    files :func:`_a_source_decides` reads, the server-managed copy in the config
+    directory, and the ``settings.local.json`` of a folder above, which Claude Code reads
+    at the repository's root (it reads no ``settings.json`` there); or the device's own
+    policy does (:func:`_device_policy_withholds_user_memory`). The environment is the
+    process's, not the session's: :func:`environment_loads_user_memory`.
 
     shortcut: under WSL the Windows side's policy, which an administrator can extend to
     WSL, is not read; read it when a report shows one that excludes a rule.
     """
-    from kiro_crew.acp.agent_env import agent_env_overlay
-
-    overlay = agent_env_overlay()
-    if any(os.environ.get(name) or overlay.get(name) for name in _NO_MEMORY_ENV):
-        return True
     if _device_policy_withholds_user_memory():
         return True
     config_dir = claude_config_dir()

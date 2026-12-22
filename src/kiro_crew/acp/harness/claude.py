@@ -32,6 +32,7 @@ from kiro_crew.acp.claude_settings_sources import (
     a_source_decides_prompt_cache_ttl,
     a_source_decides_thinking,
     a_source_keeps_commands_in_its_sandbox,
+    environment_loads_user_memory,
 )
 from kiro_crew.acp.harness import pi_node
 from kiro_crew.acp.harness._common import MembershipHarness
@@ -510,6 +511,7 @@ class ClaudeProcessSession(ProcessSession, Protocol):
     _claude_adapter_argv: tuple[str, ...]
     _claude_adapter_disk_version: str
     _claude_keeps_commands_in_own_sandbox: bool
+    _claude_process_loads_user_memory: bool
 
     async def _seed_session_settings(self) -> None:
         """Seed the session's own settings file, best-effort."""
@@ -674,12 +676,14 @@ class ClaudeLaunch(ProcessAdapter):
         Also sets the launch's environment defaults (:func:`_apply_claude_env_defaults`),
         and records on the session whether a settings file keeps its commands in
         Claude Code's own sandbox (:func:`_settings_keep_commands_in_own_sandbox`):
-        Crew's sandbox wrap is already decided when this runs.
+        Crew's sandbox wrap is already decided when this runs. Whether this environment
+        lets Claude Code load the user's memory files is recorded beside it.
         """
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=self._serves_chat)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
         _point_at_claude_code(env, self._pinned_claude_code)
         if self._session is not None:
+            self._session._claude_process_loads_user_memory = environment_loads_user_memory(env)
             self._session._claude_keeps_commands_in_own_sandbox = (
                 _settings_keep_commands_in_own_sandbox(
                     self._session, self._work_dir, env.get("CLAUDE_CONFIG_DIR")
@@ -965,6 +969,9 @@ class ClaudeHarness(MembershipHarness):
     #: The ``CLAUDE_CONFIG_DIR`` the process is launched with, recorded by
     #: :meth:`apply_spawn_env` for the settings read in :meth:`adopt_session_spec`.
     _child_config_dir: str | None = None
+    #: Whether the process's environment lets its sessions load the user's memory files,
+    #: recorded by :meth:`apply_spawn_env` and handed to each in :meth:`session_meta`.
+    _process_loads_user_memory: bool = False
 
     #: What an ended session's raw SDK state keeps for the next session of the
     #: same id (``raw_sdk_tasks.forget_tasks``): a reload after an MCP change ends
@@ -1024,6 +1031,7 @@ class ClaudeHarness(MembershipHarness):
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=True)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
         self._child_config_dir = env.get("CLAUDE_CONFIG_DIR")
+        self._process_loads_user_memory = environment_loads_user_memory(env)
         _point_at_claude_code(env)
 
     @property
@@ -1183,6 +1191,7 @@ class ClaudeHarness(MembershipHarness):
                 if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"]
             )
         state._claude_held_asks = tuple(dict.fromkeys(held_asks))
+        state._claude_process_loads_user_memory = self._process_loads_user_memory
         meta = state._harness_session_meta(mcp_servers)
         identity = state.session_identity_env(stub_token)
         if identity:

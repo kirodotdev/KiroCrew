@@ -25,8 +25,8 @@ Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``,
-``_claude_keeps_commands_in_own_sandbox``, ``_claude_project_settings_hold``,
-``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
+``_claude_keeps_commands_in_own_sandbox``, ``_claude_process_loads_user_memory``,
+``_claude_project_settings_hold``, ``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
 ``_claude_whole_settings_in_flag``, ``_claude_write_asks``, ``_governance_app``,
 ``_include_memory``, ``_model``,
 ``_permission_mode``, ``_session_agent_spec``, ``_session_key``, ``_session_mcp_cache``,
@@ -1599,8 +1599,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     self._claude_shipped_hold = shipped_hold
     # The SDK loads the project's CLAUDE.md files only with the ``project`` source.
     self._claude_project_memory_loaded = "project" in options.get("settingSources", ("project",))
-    # And the user's own CLAUDE.md and rules only with the ``user`` source.
-    if "user" in options.get("settingSources", ("user",)):
+    # And the user's own CLAUDE.md and rules only with the ``user`` source, in a process
+    # whose environment does not turn them off.
+    if "user" in options.get("settingSources", ("user",)) and getattr(
+        self, "_claude_process_loads_user_memory", False
+    ):
         self._claude_user_memory_loaded = getattr(self, "_claude_user_memory_on_disk", frozenset())
     # From this session's own hold (a later Turn on does not reach it); by-hold: always out.
     self._claude_local_memory_held = (
