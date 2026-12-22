@@ -180,7 +180,7 @@ for (const theme of ['light', 'dark']) {
       await row.waitFor({ timeout: 30000 })
       await page.getByRole('switch', { name: 'Apply to open chats' }).click()
       // On: the switch itself is the result, so wait for it to settle on.
-      const shown = text ? page.getByText(text, { exact: false }).first() : page.locator('[role="switch"][aria-checked="true"]:not([aria-busy="true"])')
+      const shown = text ? page.getByText(text, { exact: false }).first() : page.getByRole('switch', { name: 'Apply to open chats', checked: true })
       await shown.waitFor({ timeout: 15000 })
       await page.mouse.move(5, 5)
       await page.waitForTimeout(400)
