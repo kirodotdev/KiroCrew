@@ -12,6 +12,7 @@ bfloat16, except as float32 on a CPU without native bf16 that has the memory.
 import argparse
 import io
 import os
+import platform
 import socket
 import socketserver
 import sys
@@ -226,9 +227,17 @@ def _cpu_lacks_native_bf16() -> bool:
     torch computes bfloat16 there by conversion, and float32 gives the same
     answers several times faster; torch's own mkldnn bf16 probe still says yes,
     so the flags decide. Read as ``embeddings_native._linux_x86_64_cpu_flags``
-    reads them, which this environment cannot import. No x86 flags line
-    (aarch64, macOS, Windows) answers False.
+    reads them, which this environment cannot import. Windows has no flags line,
+    so there torch's cpuinfo probes read avx512_bf16 and AMX tile support on an
+    x86 CPU. No x86 flags line (aarch64, macOS) answers False.
     """
+    if sys.platform == "win32":
+        try:
+            return platform.machine() == "AMD64" and not (
+                torch.cpu._is_avx512_bf16_supported() or torch.cpu._is_amx_tile_supported()
+            )
+        except Exception:
+            return False
     try:
         with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
             cpus = [
@@ -248,8 +257,17 @@ def _float32_fits() -> bool:
     ``memory.max`` and ``memory.high`` from this process's cgroup up to the root
     at least one, so a limit that fits bfloat16 never kills or throttles a float32
     load. A level without the file has no memory controller, so no limit there.
-    Anything else unread (cgroup v1, a hidden file, Windows) answers False.
+    Windows has neither ``os.sysconf`` nor cgroups, and the runtime puts no memory
+    limit on this server there, so only physical memory decides. Anything else
+    unread (cgroup v1, a hidden file) answers False.
     """
+    if sys.platform == "win32":
+        try:
+            import psutil
+
+            return psutil.virtual_memory().total >= FLOAT32_RAM_FACTOR * FLOAT32_PEAK_BYTES
+        except Exception:
+            return False
     try:
         if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") < (
             FLOAT32_RAM_FACTOR * FLOAT32_PEAK_BYTES
