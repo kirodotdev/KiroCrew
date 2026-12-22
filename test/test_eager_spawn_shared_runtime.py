@@ -297,8 +297,10 @@ async def test_a_pre_warm_joins_only_an_engine_of_its_own_harness(monkeypatch, p
     """Its slot's own pick, else what the gateway runs the chat on. A start that founds a
     process holds a permit."""
     from kiro_crew import worker_mcp_selection
+    from kiro_crew.config import live
     from kiro_crew.start_priority import StartPriority
 
+    monkeypatch.setattr(live, "snapshot", lambda: SimpleNamespace())
     monkeypatch.setattr(worker_mcp_selection, "runs_on", lambda _cfg, _key: ACP_BACKEND_KAS)
     table = _fresh_table()
     monkeypatch.setattr(chat_eager_spawn_fabric, "table", lambda: table)
