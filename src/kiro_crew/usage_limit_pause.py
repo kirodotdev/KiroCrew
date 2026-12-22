@@ -78,6 +78,9 @@ _account: tuple[str | None, ...] | None = None
 #: that account was left and no reading named the next.
 _hold_account = ""
 _LEFT: Final[str] = "left"
+_TAG_SALT: Final[bytes] = b"kiro-crew usage hold account"
+#: Near two milliseconds, once for each usage reading (the count of an API key's digest).
+_TAG_ROUNDS: Final[int] = 10_000
 #: Whether the newest reading that carried windows had none spent.
 _windows_open = False
 _refresher: Callable[[], Awaitable[object]] | None = None
@@ -181,7 +184,12 @@ def _account_tag(account: tuple[str | None, ...]) -> str:
         API_KEY_IDENTITY_PREFIX if part and part.startswith(API_KEY_IDENTITY_PREFIX) else part or ""
         for part in account
     ]
-    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:16]
+    # A key derivation, not a bare hash: the salt is fixed so a restart gets the same tag,
+    # and the rounds are what makes guessing an account from the store expensive.
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", "\0".join(parts).encode("utf-8", "replace"), _TAG_SALT, _TAG_ROUNDS
+    )
+    return digest.hex()[:16]
 
 
 def hold_account() -> str:

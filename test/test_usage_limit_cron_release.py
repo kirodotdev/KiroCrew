@@ -92,12 +92,12 @@ async def _run(svc: CronService, *limits: AcpError) -> CronJob:
     return job
 
 
-async def _held(base: Path, *limits: AcpError) -> CronService:
-    """A service whose one job met *limits* while account ``a`` had its weekly window spent."""
+async def _held(base: Path, *limits: AcpError, user: str | None = "a") -> CronService:
+    """A service whose one job met *limits* while account *user* had its weekly window spent."""
     svc = CronService(base_dir=base)
     svc._load()
     await svc.add_job_async(name="watcher", message="m", every_secs=300)
-    _publish("a", weekly=100.0)
+    _publish(user, weekly=100.0)
     await _run(svc, *limits)
     assert _waits(base) is not None
     return svc
@@ -149,6 +149,18 @@ async def test_a_reading_that_names_no_account_is_no_change_of_account(tmp_path:
     # A move to another account is still seen across a reading that named none.
     _publish(None, weekly=100.0)
     _publish("b", weekly=100.0)
+    assert _waits(tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_a_hold_that_names_no_account_ends_only_without_a_spent_window(
+    tmp_path: Path,
+) -> None:
+    await _held(tmp_path, _kiro_402(), user=None)
+    assert _stored(tmp_path).usage_hold_account == ""
+    _publish("b", weekly=100.0)
+    assert _waits(tmp_path) == 6.0
+    _publish("b", weekly=5.0)
     assert _waits(tmp_path) is None
 
 
