@@ -15213,7 +15213,9 @@ per-key read still refuses them. `bind_transcript` propagates cached source floo
 newly linked keys without IO, including a link landing during admission. Every start
 still reads the target and its live slots' own/adopted transcript records off-loop;
 restore also persists a stricter source on the target. Companion and sub-agent starts
-inherit the parent floor; `subagent:` cache entries remain memory-only.
+inherit the parent floor; `subagent:` cache entries remain memory-only, and a parent
+process below its chat's floor is replaced by the companion at shared-session selection
+or the post-start recheck.
 
 `open` refuses retryably during a delete window. Its pending reservation covers the
 write; the identity check and mint then run without yielding.
@@ -15224,7 +15226,8 @@ still save a stricter record. Status reads the warmed or refreshed cache without
 The provider factory applies `session_tier` after the harness floor. A looser live
 session is recycled at its next claim, and a key with a floor bypasses the warm pool.
 Only history-route slot teardown retires durable floors: it checks live slot/session
-ownership and pending opens on the loop, then unlinks off-loop under the writer lock.
+ownership and pending opens on the loop, then unlinks off-loop and drops the cached
+floor under the same writer lock only when unlink succeeds.
 The delete windows, including linked-key aliases, stay open until unlink finishes,
 even on cancellation; an unlink failure is logged and does not fail the delete.
 A slot published after the transcript is deleted is a new chat.
@@ -15235,7 +15238,8 @@ entry from disk, so an unfloored reopen after retirement uses the gateway tier.
 `status` reports `sandbox_floor` (the request, or `""`) and `sandbox_level` (the running
 process's own launch record). `sandbox_level` is `""` before launch, after exit, for a
 missing capability, or for unmeasured confinement such as harness delegation. A Crew
-wrap reports its recorded tier; an unwrapped launch recorded as `off` reports `"off"`.
+wrap reports its normalized tier (`auto` is `standard`) only when the readings before
+and after the wrap agree, otherwise `""`; an unwrapped launch recorded as `off` reports `"off"`.
 Shared chats report their runtime's tier. Status performs no IO, probes or config reads,
 and changing config cannot relabel a running process. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and

@@ -74,6 +74,7 @@ async def test_channel_adoption_restores_the_transcripts_floor(tmp_path, monkeyp
     meta = await asyncio.to_thread(state.conversation_log.get_metadata, key)
     slot = surface_channel_session(state, {"key": key}, meta, [], session_key=key if bound else "")
     target = key if bound else "dashboard:slack_1785370133.085471"
+    assert slot is not None
     assert effective_session_key(slot) == target
     assert await started_tier(target) == "strict"
     assert chat_sandbox_floor.read_floor(target) == "strict"
@@ -208,6 +209,82 @@ async def test_a_companion_process_starts_at_its_parent_chats_floor(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize(
+    "tier,floor,retiring,companion",
+    [
+        ("auto", "strict", False, True),
+        ("strict", "strict", False, False),
+        ("auto", "standard", False, False),
+        ("auto", "", False, False),
+        ("auto", "", True, True),
+    ],
+)
+async def test_shared_start_rechecks_the_parent_floor(
+    monkeypatch, late, tier, floor, retiring, companion
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from kiro_crew import subagent_backend_guards as guards
+    from kiro_crew.subagent import SubagentInfo
+    from kiro_crew.subagent_manager.turn_session import _start_session
+
+    parent_key, child_key = "dashboard:shared-parent", "subagent:a1b2c3d4"
+    manager = _sub_agents(monkeypatch)
+    sessions = manager._sessions
+    sessions._pool_cwd = ""
+    sessions._cfg.agent.sandbox = "strict"  # a config-only raise does not change placement
+    sessions.is_retiring.return_value = False
+    own = SimpleNamespace(sandbox_mode=tier, acp_backend="", create_session=AsyncMock())
+    other = SimpleNamespace(sandbox_mode="strict", acp_backend="", create_session=AsyncMock())
+    sessions.get_subagent_runtime = AsyncMock(return_value=other)
+    monkeypatch.setattr(manager, "_get_parent_runtime", lambda key: own)
+
+    async def publish_floor(*args, **kwargs):
+        await asyncio.to_thread(chat_sandbox_floor.save_floor, parent_key, floor)
+        sessions.is_retiring.return_value = retiring
+
+    providers: list[SimpleNamespace] = []
+
+    async def bind(info, key, runtime, handle):
+        if providers:
+            providers[0].shutdown.assert_awaited_once()
+        provider = SimpleNamespace(_runtime=runtime, shutdown=AsyncMock())
+        providers.append(provider)
+        return provider
+
+    bound = AsyncMock(side_effect=bind)
+    monkeypatch.setattr(manager, "_bind_shared_handle", bound)
+    monkeypatch.setattr(guards, "check_start", AsyncMock())
+    monkeypatch.setattr(guards, "planned_host_backend", lambda *args: "")
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.kas_default_model.serve_kiro_cli_default_model", AsyncMock()
+    )
+    if late:
+        own.create_session.side_effect = publish_floor
+    else:
+        await publish_floor()
+    info = SubagentInfo(id="a1b2c3d4", task="t", parent_session_key=parent_key)
+    client, *_ = await _start_session(
+        manager._run_events,
+        info,
+        child_key,
+        "",
+        parent_policy="",
+        extra_kwargs={},
+        use_session_sharing=True,
+    )
+    assert client._runtime is (other if companion else own)
+    assert sessions.get_subagent_runtime.await_count == int(companion)
+    assert own.create_session.await_count == int(late or not companion)
+    if late and companion:
+        assert bound.await_count == 2
+    else:
+        providers[0].shutdown.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_sub_agent_of_a_closed_chat_inherits_its_saved_floor(tmp_path, monkeypatch):
     from kiro_crew.subagent import SubagentInfo
 
@@ -226,8 +303,9 @@ def _sub_agents(monkeypatch):
 
     from kiro_crew.subagent import SubagentManager
 
-    manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock(), max_concurrent=4)
-    manager._sessions.session_keys.return_value = set()
+    sessions = MagicMock()
+    manager = SubagentManager(sessions=sessions, ctx_builder=MagicMock(), max_concurrent=4)
+    sessions.session_keys.return_value = set()
     for name in ("_fire_event", "_on_done", "_teardown_run_session"):
         monkeypatch.setattr(manager, name, AsyncMock())
     for name in ("_write_tombstone", "_record_cost"):

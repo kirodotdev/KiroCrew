@@ -254,6 +254,14 @@ def session_tier(mode: str, session_key: str | None) -> str:
     return str(_clamp_sandbox_mode_to_floor(mode, floor))
 
 
+def below_floor(runtime: Any, session_key: str | None) -> bool:
+    """Whether *runtime*'s process was spawned looser than the session's floor."""
+    from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
+
+    floor = floor_for(session_key)
+    return bool(floor) and sandbox_tier_tightened(runtime.sandbox_mode, floor)
+
+
 def slot_floor(slot: Any) -> str:
     """The known floor of the slot and its current session and transcript, without IO."""
     return strictest(*(floor_for(key) for key in _slot_keys(slot)))
@@ -278,6 +286,7 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
         with _WRITE_LOCK:
             try:
                 floor_path(key).unlink(missing_ok=True)
+                _FLOORS.pop(key, None)
             except OSError:
                 logger.warning("Cannot retire sandbox floor %r", key, exc_info=True)
 

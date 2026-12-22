@@ -41,7 +41,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
-from kiro_crew.chat_sandbox_floor import inherit_floor, restore_saved_floor
+from kiro_crew.chat_sandbox_floor import below_floor, inherit_floor, restore_saved_floor
 
 if TYPE_CHECKING:
     from ..subagent import SubagentInfo
@@ -705,12 +705,15 @@ async def _start_session(
         if use_session_sharing:
             # The parent can be marked to restart on the current sign-in while this start
             # waits, and its next turn then replaces it: a session opened on the planned
-            # process is ended and opened again while the parent is marked or moved off it.
+            # process is ended and opened again while the parent is marked or moved off it,
+            # or its chat's sandbox floor was raised above that process.
             retiring = getattr(self._manager._sessions, "is_retiring", None)
             if planned_own is not None and getattr(client, "_runtime", None) is planned_own:
                 if (
-                    callable(retiring) and retiring(info.parent_session_key) is True
-                ) or self._manager._get_parent_runtime(info.parent_session_key) is not planned_own:
+                    (callable(retiring) and retiring(info.parent_session_key) is True)
+                    or below_floor(planned_own, info.parent_session_key)
+                    or self._manager._get_parent_runtime(info.parent_session_key) is not planned_own
+                ):
                     await client.shutdown()
                     client = await self._manager._create_shared_session(info, session_key, agent)
             # A shared session's batch is built during its session/new; a

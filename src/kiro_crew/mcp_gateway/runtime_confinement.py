@@ -47,7 +47,7 @@ def applied_sandbox_level(runtime: Any) -> str:
     process = getattr(runtime, "_process", None)
     if process is None or process.returncode is not None or getattr(runtime, "_dead", False):
         return ""
-    tier = getattr(runtime, "_spawn_sandbox_tier", "")
+    tier = getattr(runtime, "_applied_sandbox_tier", "")
     if tier == "off" or (
         getattr(runtime, "_sandbox_wrapped_by_crew", False) is True
         and tier in ("standard", "cc", "strict")

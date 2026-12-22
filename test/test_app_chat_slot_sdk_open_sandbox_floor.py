@@ -7,6 +7,7 @@ import hashlib
 import json
 import threading
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from chat_test_helpers import _make_state
@@ -151,8 +152,8 @@ async def test_open_is_durable_before_birth_and_raise_only(tmp_path, monkeypatch
     assert await sdk.open(state, KEY, sandbox="standard") == (slot, False)
     assert chat_sandbox_floor.floor_for(SESSION) == "strict"
     assert json.loads(_path().read_text())["floor"] == "strict"
-    assert sdk.status(state, KEY)["sandbox_floor"] == "strict"
-    assert sdk.status(state, KEY)["sandbox_level"] == ""
+    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == "strict"
+    assert (sdk.status(state, KEY) or {})["sandbox_level"] == ""
 
 
 @pytest.mark.asyncio
@@ -219,12 +220,43 @@ async def test_delete_then_reopen_without_a_floor_starts_at_the_gateway(
     await asyncio.to_thread(state.conversation_log.update_metadata, SESSION, {"app": APP})
     assert await delete_chat(state, delete_key)
     assert not _path().exists()
+    assert chat_sandbox_floor.floor_for(SESSION) == ""
+    state.get_or_create_slot(name=KEY, app=APP)
+    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == ""
     await sdk.open(state, KEY)
-    assert sdk.status(state, KEY)["sandbox_floor"] == ""
+    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == ""
     assert await started_tier(SESSION) == "auto"
     state._slots.clear()
     monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
     assert await started_tier(SESSION) == "auto"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder", ["failed-unlink", "runtime", "slot", "opening"])
+async def test_retirement_preserves_a_floor_when_it_cannot_unlink(tmp_path, monkeypatch, holder):
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    state = _state(tmp_path, monkeypatch)
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, "strict")
+    if holder == "failed-unlink":
+        unlink = Path.unlink
+
+        def refused(path, *args, **kwargs):
+            if path == _path():
+                raise PermissionError("floor is busy")
+            return unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", refused)
+    elif holder == "runtime":
+        state.sessions.session_keys.return_value = {SESSION}
+    elif holder == "slot":
+        state.get_or_create_slot(name=KEY, app=APP)
+    held = chat_sandbox_floor.opening(state, [SESSION]) if holder == "opening" else nullcontext()
+    with held:
+        await chat_sandbox_floor.retire_floors(state, [SESSION])
+    assert _path().exists()
+    assert chat_sandbox_floor.floor_for(SESSION) == "strict"
 
 
 @pytest.mark.asyncio
@@ -268,13 +300,14 @@ def test_status_reports_only_the_live_process_record(
 
     state = _state(tmp_path, monkeypatch)
     state.get_or_create_slot(name=KEY, app=APP)
-    host = object.__new__(AcpClient if host_kind in {"client", "provider"} else AcpRuntime)
+    host: Any = object.__new__(AcpClient if host_kind in {"client", "provider"} else AcpRuntime)
     host._process = SimpleNamespace(returncode=None) if alive else None
     host._dead = not alive
     host._sandbox_wrapped_by_crew = wrapped
-    host._spawn_sandbox_tier = tier
+    host._spawn_sandbox_tier = "strict"
+    host._applied_sandbox_tier = tier
     host._sandbox_mode = "auto"
-    provider = host
+    provider: Any = host
     if host_kind == "shared":
         provider = object.__new__(AcpSessionProvider)
         provider._runtime = host
@@ -288,12 +321,13 @@ def test_status_reports_only_the_live_process_record(
 
     monkeypatch.setattr(sandbox, "detect_backend", no_io)
     monkeypatch.setattr(sandbox, "configured_sandbox_mode", no_io)
-    assert ChatSlotSDK(APP).status(state, KEY)["sandbox_level"] == expected
+    assert (ChatSlotSDK(APP).status(state, KEY) or {})["sandbox_level"] == expected
     host._sandbox_mode = "off"
-    assert ChatSlotSDK(APP).status(state, KEY)["sandbox_level"] == expected
+    assert (ChatSlotSDK(APP).status(state, KEY) or {})["sandbox_level"] == expected
     if alive:
+        assert host._process is not None
         host._process.returncode = 0
-        assert ChatSlotSDK(APP).status(state, KEY)["sandbox_level"] == ""
+        assert (ChatSlotSDK(APP).status(state, KEY) or {})["sandbox_level"] == ""
 
 
 @pytest.mark.asyncio
@@ -380,7 +414,7 @@ async def test_absent_record_replaces_stale_cache_on_open(tmp_path, monkeypatch)
     state._slots.clear()
     _path().unlink()
     slot, _ = await sdk.open(state, KEY)
-    assert sdk.status(state, KEY)["sandbox_floor"] == ""
+    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == ""
     assert await started_tier(SESSION) == "auto"
     state._slots.clear()
     monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
@@ -404,6 +438,7 @@ async def test_boot_restore_warms_status_before_any_start(tmp_path, monkeypatch,
     else:
         assert await persistence.restore_open_slots_async(restored) == 1
     status = ChatSlotSDK(APP).status(restored, KEY)
+    assert status is not None
     assert (status["sandbox_floor"], status["sandbox_level"]) == ("strict", "")
 
 
@@ -485,10 +520,18 @@ async def test_retirement_holds_alias_windows_and_never_blocks_the_loop(tmp_path
 
 
 @pytest.mark.parametrize(
-    "wrapped,tier,expected",
-    [(True, "strict", "strict"), (False, "strict", ""), (False, "off", "off")],
+    "wrapped,before,after,expected",
+    [
+        (True, "strict", "strict", "strict"),
+        (False, "strict", "strict", ""),
+        (False, "off", "off", "off"),
+        (True, "auto", "auto", "standard"),
+        (True, "auto", "standard", "standard"),
+        (True, "standard", "strict", ""),
+        (True, "strict", "standard", ""),
+    ],
 )
-def test_status_reads_the_real_launch_tail(tmp_path, monkeypatch, wrapped, tier, expected):
+def test_status_reads_the_real_launch_tail(tmp_path, monkeypatch, wrapped, before, after, expected):
     import dataclasses
 
     from test_acp_launch_goldens import (
@@ -509,7 +552,7 @@ def test_status_reads_the_real_launch_tail(tmp_path, monkeypatch, wrapped, tier,
     state = _state(tmp_path, monkeypatch)
     state.get_or_create_slot(name=KEY, app=APP)
     _launch_env(monkeypatch)
-    host = Host(tmp_path)
+    host: Any = Host(tmp_path)
     state.sessions.get_provider.return_value = host
     tools = _launch_tools(
         _Recording(), scratch=_Scratch(tmp_path / "scratch"), delegate=not wrapped
@@ -518,13 +561,19 @@ def test_status_reads_the_real_launch_tail(tmp_path, monkeypatch, wrapped, tier,
     async def wrap(argv, **kwargs):
         return (["sandbox", *argv] if wrapped else list(argv)), None
 
-    tools = dataclasses.replace(tools, wrap_argv_async=wrap)
-    assert ChatSlotSDK(APP).status(state, KEY)["sandbox_level"] == ""
-    launched = _run_launch(host, _request(sandbox_mode=tier), tools)
+    tiers = iter((before, after))
+    tools = dataclasses.replace(
+        tools, wrap_argv_async=wrap, effective_sandbox_tier=lambda mode: next(tiers)
+    )
+    assert (ChatSlotSDK(APP).status(state, KEY) or {})["sandbox_level"] == ""
+    launched = _run_launch(host, _request(sandbox_mode=before), tools)
+    from kiro_crew.mcp_gateway.runtime_confinement import stricter_tier
+
+    assert host._spawn_sandbox_tier == stricter_tier(before, after)
     host._process = launched.process
     host._process.returncode = None
-    assert ChatSlotSDK(APP).status(state, KEY)["sandbox_level"] == expected
+    assert (ChatSlotSDK(APP).status(state, KEY) or {})["sandbox_level"] == expected
     host._sandbox_mode = "standard"
-    assert ChatSlotSDK(APP).status(state, KEY)["sandbox_level"] == expected
+    assert (ChatSlotSDK(APP).status(state, KEY) or {})["sandbox_level"] == expected
     host._process.returncode = 0
-    assert ChatSlotSDK(APP).status(state, KEY)["sandbox_level"] == ""
+    assert (ChatSlotSDK(APP).status(state, KEY) or {})["sandbox_level"] == ""

@@ -50,8 +50,11 @@ error chains and tracebacks still name the path callers import it from.
 | `acp/harness/kas_spec_projection.py` | the spec a KAS session is handed (`resolve_projected_spec`, `mate_worker_projection`), the skill scope that spec gives it (`_skill_scope`) and the broker stubs it withdraws (`withdrawn_worker_stubs`, `muted_stubs`); `acp/harness/kas.py` binds each by import, and callers import them from there |
 
 The read-only `sandbox_level` on client, runtime and provider reads the launch's
-`_sandbox_wrapped_by_crew` and `_spawn_sandbox_tier` through
-`mcp_gateway.runtime_confinement.applied_sandbox_level`. It reports a Crew-wrapped
+`_sandbox_wrapped_by_crew` and `_applied_sandbox_tier` through
+`mcp_gateway.runtime_confinement.applied_sandbox_level`. The status record normalizes
+`auto` to `standard` and is empty when the pre/post-wrap tier readings differ;
+`_spawn_sandbox_tier` keeps their conservative maximum for confinement admission.
+It reports a Crew-wrapped
 live process's tier, or `off` for an off launch. No process, an exited process or
 unmeasured harness delegation reports `""`; current config never supplies the answer.
 

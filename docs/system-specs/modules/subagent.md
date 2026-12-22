@@ -6449,7 +6449,8 @@ Decision + lifecycle:
   `_get_parent_runtime()` (falling back to `SessionManager.get_subagent_runtime()`
   — a companion runtime), calls `runtime.create_session()`, and wraps the handle
   in `AcpSessionProvider`. A parent marked to restart on the current sign-in
-  (`is_retiring`) hosts no new session: `_create_shared_session()` checks before
+  (`is_retiring`), or whose process is below its chat's sandbox floor, hosts no new
+  session: `_create_shared_session()` checks before
   `create_session()`, and `turn_session._start_session` checks again once the session
   comes back, answered at once or adopted late (`_await_late_start`). A session it
   finds on the parent runtime the start was planned on, while the parent is marked or
