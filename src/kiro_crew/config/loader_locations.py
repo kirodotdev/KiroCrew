@@ -75,7 +75,7 @@ def _resolve_workspace_root(root: Path, *, create: bool = True) -> Path:
         root = _default_workspace_base() / _WORKSPACE_DIR_NAME
     if create:
         try:
-            root.mkdir(parents=True, exist_ok=True)
+            _create_workspace_root(root)
         except (FileExistsError, NotADirectoryError) as exc:
             blocker = _first_non_directory_on_path(root)
             if blocker is None:
@@ -84,6 +84,49 @@ def _resolve_workspace_root(root: Path, *, create: bool = True) -> Path:
                 errno.ENOTDIR, _workspace_blocker_message(root, blocker), str(blocker)
             ) from exc
     return Path(os.path.realpath(str(root)))
+
+
+def _create_workspace_root(root: Path) -> None:
+    """Make sure *root* exists; on Windows a new root outside the profile gets its own list.
+
+    Outside the profile a new folder inherits whatever its parent grants (a secondary
+    NTFS drive gives ``Authenticated Users: Modify``), and the session folders and the
+    outbox made in the root inherit from it. So there the root itself is made by
+    :func:`platform_compat.mkdir_with_user_entry`: on Python 3.12.4 and later its own
+    protected list (SYSTEM, Administrators, its owner and, when a list naming this user
+    can be built, this user) is set in the create call, so no list is written by path
+    afterwards. A FAT or exFAT drive keeps no access list, so a root there is open as
+    before. A root that already exists is left as it is; a root under the profile,
+    the folders above the root and every POSIX root are made as before.
+    """
+    if platform_compat.IS_POSIX:
+        root.mkdir(parents=True, exist_ok=True)
+        return
+    if "\x00" in str(root):  # the Windows create call would stop at the NUL; os.mkdir refuses it
+        raise OSError(errno.EINVAL, "embedded null character in path", str(root))
+    if root.is_dir():  # an existing root keeps its access list
+        return
+    if _is_under_profile(root):
+        root.mkdir(parents=True, exist_ok=True)
+        return
+    # Windows folds ``..`` out of a path before it creates anything; the parent is taken the same way.
+    Path(os.path.normpath(root)).parent.mkdir(parents=True, exist_ok=True)
+    try:
+        platform_compat.mkdir_with_user_entry(root)
+    except OSError:
+        if not root.is_dir():  # as ``Path.mkdir(exist_ok=True)``: the caller names a blocker
+            raise
+
+
+def _is_under_profile(path: Path) -> bool:
+    try:
+        home = os.path.normcase(os.path.realpath(Path.home()))
+    except RuntimeError:  # no profile variable to read: nothing is under it
+        return False
+    try:
+        return os.path.commonpath([home, os.path.normcase(os.path.realpath(path))]) == home
+    except ValueError:  # on another drive
+        return False
 
 
 def _first_non_directory_on_path(root: Path) -> Path | None:
