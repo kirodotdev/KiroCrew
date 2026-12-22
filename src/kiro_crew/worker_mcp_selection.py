@@ -997,6 +997,24 @@ def narrowed_batch_with(
     return out
 
 
+def _serves_remote_workspace(session_key: str, server: str) -> bool:
+    """Whether *server* is how *session_key* reaches the remote workspace it runs in now.
+
+    The start adds these to the session after its selection is applied and takes the local
+    file and shell tools away (``runtime_remote_workspace._remote_session_servers``), so no
+    starter can name them and without them the session can do nothing.
+    """
+    from kiro_crew.session_environment import (
+        CONNECTED_MCP_SERVER_PREFIX,
+        WORKSPACE_SERVER_NAME,
+        remote_workspace_for,
+    )
+
+    if server != WORKSPACE_SERVER_NAME and not server.startswith(CONNECTED_MCP_SERVER_PREFIX):
+        return False
+    return remote_workspace_for(session_key) is not None
+
+
 def gate_refusal(session_key: str, server: str) -> str | None:
     """Why the gate refuses a call to *server* on *session_key*, or ``None``. Blocking.
 
@@ -1005,9 +1023,10 @@ def gate_refusal(session_key: str, server: str) -> str | None:
     selection (:func:`may_carry_selection`), a person's own chat among them, has none
     when its record cannot be read, so nothing is refused; one that may carry one then
     has an unknown selection, so every call naming a server is refused, Kiro Crew's own
-    included.
+    included. A remote session's own workspace servers are never refused here
+    (:func:`_serves_remote_workspace`).
     """
-    if not server:
+    if not server or _serves_remote_workspace(session_key, server):
         return None
     try:
         selection, bare = session_scope(session_key)
