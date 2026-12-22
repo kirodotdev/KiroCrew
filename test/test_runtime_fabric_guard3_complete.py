@@ -18,6 +18,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -318,7 +319,7 @@ def test_a_guard_stopped_by_sigterm_mid_run_keeps_its_main_line_and_no_copy(tmp_
         TMPDIR=str(temp),  # where the guard's private checkout is made
     )
     argv = [sys.executable, str(tmp_path / "driver.py"), str(REPO / "scripts"), str(repo), main]
-    with out.open("w", encoding="utf-8") as sink:
+    with out.open("w", encoding="utf-8") as sink, unblocked_signals():
         # Its own group: the reap below also ends a pytest child the guard left running.
         proc = subprocess.Popen(
             argv, cwd=repo, env=env, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True

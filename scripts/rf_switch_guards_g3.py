@@ -428,7 +428,7 @@ def write_artifact(out: Path, root: Path, record: dict[str, object]) -> Path:
 
     head = {
         "head": git("rev-parse", "HEAD"),
-        "head_dirty": bool(git("status", "--porcelain", "-uno")),
+        "head_dirty": bool(git("status", "--porcelain", "-z", "-uno")),
     }
     out.mkdir(parents=True, exist_ok=True)
     path = out / "run.json"
