@@ -162,6 +162,16 @@ def _openclaw_context(
     return tuple(config_paths), tuple(workspace_paths)
 
 
+def _is_openclaw_agent_id(agent_id: object) -> bool:
+    """An agent id that names one ``workspace-<id>/`` folder under the state root."""
+    return (
+        isinstance(agent_id, str)
+        and bool(agent_id)
+        and "/" not in agent_id
+        and "\\" not in agent_id
+    )
+
+
 def _openclaw_agent_entries(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     agents = config.get("agents")
     if not isinstance(agents, dict):
@@ -172,11 +182,30 @@ def _openclaw_agent_entries(config: dict[str, Any]) -> dict[str, dict[str, Any]]
     return {
         agent_id: entry
         for agent_id, entry in entries.items()
-        if isinstance(agent_id, str)
-        and agent_id
-        and "/" not in agent_id
-        and "\\" not in agent_id
-        and isinstance(entry, dict)
+        if _is_openclaw_agent_id(agent_id) and isinstance(entry, dict)
+    }
+
+
+def _openclaw_listed_agent_ids(config: dict[str, Any]) -> set[str]:
+    """Ids of the ``agents.list`` entries that name no workspace of their own.
+
+    Such an agent keeps its content in ``workspace-<id>/`` under the state root,
+    as an ``agents.entries`` agent with no workspace does. An entry that names a
+    workspace is read there (``_openclaw_workspace_values``) and adds no
+    ``workspace-<id>/`` probe of its own.
+    """
+    agents = config.get("agents")
+    if not isinstance(agents, dict):
+        return set()
+    listed = agents.get("list")
+    if not isinstance(listed, list):
+        return set()
+    return {
+        agent["id"]
+        for agent in listed
+        if isinstance(agent, dict)
+        and not isinstance(agent.get("workspace"), str)
+        and _is_openclaw_agent_id(agent.get("id"))
     }
 
 
@@ -247,7 +276,15 @@ def _openclaw_agent_dirs(scan: _Scan) -> list[Path]:
     return agent_dirs
 
 
-def _openclaw_workspace_source(scan: _Scan, raw_path: str | Path) -> Path | None:
+def _openclaw_workspace_source(
+    scan: _Scan, raw_path: str | Path, *, inside_root_only: bool = False
+) -> Path | None:
+    """The resolved workspace folder to scan, or None when it is not read.
+
+    With ``inside_root_only`` a folder that resolves outside the state root is
+    skipped like an absent default. It is checked on the same resolved path this
+    returns, so a link retargeted after the check cannot swap in another folder.
+    """
     raw_value = str(raw_path)
     path = _expand_root(raw_value, scan.user_home)
     if not path.is_absolute():
@@ -265,6 +302,8 @@ def _openclaw_workspace_source(scan: _Scan, raw_path: str | Path) -> Path | None
     except (OSError, RuntimeError):
         source_root = scan.root.resolve()
     if resolved != source_root and source_root not in resolved.parents:
+        if inside_root_only:
+            return None
         canonical = _workspace_item(scan, str(resolved))
         if canonical is None:
             return None
@@ -311,17 +350,24 @@ def _scan_openclaw(scan: _Scan) -> None:
             workspace_roots.add(resolved)
     agent_ids = {"main"}
     agent_ids.update(agent_dir.name for agent_dir in agent_dirs)
+    listed_ids: set[str] = set()
     for config in configs:
         agent_ids.update(_openclaw_agent_entries(config))
+        listed_ids.update(_openclaw_listed_agent_ids(config))
         for configured_workspace in _openclaw_workspace_values(config):
             resolved = _openclaw_workspace_source(scan, configured_workspace)
             if resolved is not None:
                 workspace_roots.add(resolved)
-    for agent_id in agent_ids:
+    listed_only = listed_ids - agent_ids
+    for agent_id in sorted(agent_ids | listed_only):
         default_workspace = root / f"workspace-{agent_id}"
         if not os.path.lexists(default_workspace):
             continue
-        resolved = _openclaw_workspace_source(scan, default_workspace)
+        # An agent named only in agents.list, which earlier scans never read, has
+        # its default read only inside the state root.
+        resolved = _openclaw_workspace_source(
+            scan, default_workspace, inside_root_only=agent_id in listed_only
+        )
         if resolved is not None:
             workspace_roots.add(resolved)
     _add_mcp_configs(scan, configs)
