@@ -746,7 +746,10 @@ class AgentBudget(ThrottleLine):
         own_engine = own_engine if priority != PRIORITY_PERSON and slots == 1 else False
         if priority == PRIORITY_PERSON:  # also on a key background work holds
             self._person_keys.add(key)
-        if self._claim_again(key):
+        counted = key in self._held and self._held[key].counts
+        if self._claim_again(key, priority):
+            if counted and not self._held[key].counts:
+                self._wake()  # one agent turn fewer under the learned cap
             return
         if priority == PRIORITY_PERSON_CHILD:
             self._person_children.add(key)
@@ -958,12 +961,16 @@ class AgentBudget(ThrottleLine):
             return limit
         return min(limit, max(self._lean_limit, limit // 2, MIN_SLOTS, weight))
 
-    def _claim_again(self, key: str) -> bool:
-        # Another claim on a held key: its slot keeps the weight it was granted.
+    def _claim_again(self, key: str, priority: int = PRIORITY_BACKGROUND) -> bool:
+        # Another claim on a held key: its slot keeps the weight it was granted. A
+        # person's or a conductor's makes the turn theirs, which no throttle counts.
         held = self._held.get(key)
         if held is None:
             return False
         held.claims += 1
+        if held.agent and not _is_agent(priority):
+            self._count(held, -1)
+            held.agent = False
         return True
 
     def _may_overdraw(self) -> bool:
@@ -1128,7 +1135,7 @@ class AgentBudget(ThrottleLine):
                 continue
             if waiter.key in self._held:
                 self._waiters.pop(index)
-                self._held[waiter.key].claims += 1
+                self._claim_again(waiter.key, waiter.priority)
                 waiter.future.set_result(None)
                 continue
             parent = waiter.parent
