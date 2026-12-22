@@ -195,7 +195,9 @@ async def test_on_an_incumbent_still_shutting_down_is_neither_adopted_nor_replac
 @pytest.fixture
 def daemon_process(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The process under pid 4242: what it is, when it started, what a signal does to it."""
-    proc = SimpleNamespace(is_daemon=True, start="t1", answers="t1", alive=True, dies=True, signals=[])
+    proc = SimpleNamespace(
+        is_daemon=True, start="t1", answers="t1", alive=True, dies=True, signals=[]
+    )
 
     def kill(pid: int, start: str, sig: int) -> bool:
         proc.signals.append((pid, start))
@@ -242,9 +244,7 @@ def test_the_stop_signals_no_process_but_that_one(
     assert daemon_process.signals == []
 
 
-def test_a_daemon_that_outlives_its_stop_is_draining(
-    tmp_path, monkeypatch, daemon_process
-) -> None:
+def test_a_daemon_that_outlives_its_stop_is_draining(tmp_path, monkeypatch, daemon_process) -> None:
     daemon_process.dies = False
     monkeypatch.setattr(daemon_control, "TOTAL_SHUTDOWN_BUDGET_SECS", 0.0)
     pong = _old_pong(start_time="t1")

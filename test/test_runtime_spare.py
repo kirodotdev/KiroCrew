@@ -125,7 +125,7 @@ async def test_a_shutdown_cut_at_the_spares_has_recorded_its_sessions(monkeypatc
     to die: the session map and the session-end records are written before it."""
     from compaction_stop_declined_helpers import _setup
 
-    from kiro_crew.session_lifecycle_parts import fleet
+    from kiro_crew import session_lifecycle
 
     mgr, key, *_ = await _setup()
     order: list[str] = []
