@@ -3725,7 +3725,13 @@ recorded handshake replayed. A server stays from its first such request
 long as before; `session` is the launcher's one mode, and a `--mode shared` an engine
 started before the upgrade still declares runs as `session`. A server that exits on its own ends the
 launcher with its status, so KAS sees the same failure; only a stop the launcher
-chose is hidden. On Windows a stop ends the server's tree with `taskkill /T /F`,
+chose is hidden.
+Its own request that the server is never sent, or a list it asked again that stays
+unanswered for one recheck window, does not keep the server running. It keeps at most
+`MAX_LISTS` (32) list answers, 1 MiB each and 2 MiB together, in memory and in its file
+(the bounds of `mcp_gateway.per_chat_record`); an answer past them, a later page of a long
+catalog say, is relayed and not kept (`test_kas_mcp_lazy_owed_and_bounds.py`).
+On Windows a stop ends the server's tree with `taskkill /T /F`,
 started by the full path the launch module passes as `--taskkill`
 (`platform_compat.trusted_system_bin("taskkill")`), because the launcher imports
 nothing of the package and `CreateProcess` looks a bare name up in the current

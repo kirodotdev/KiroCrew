@@ -148,7 +148,19 @@ _STOP_GRACE_SECS = 2.0
 #: Bytes queued for one server's stdin (the line being written counts) past which a
 #: line is refused, as with stdin gone; one longer line is still taken alone.
 _WRITE_QUEUE_CAP = 8 << 20
+#: What a launcher keeps of its server's list answers, in memory and in its file: how
+#: many (KAS asks four lists; paging adds one per page), a key's length, and the JSON
+#: bytes of one answer and of all of them. The values of
+#: ``mcp_gateway.per_chat_record``, which this file cannot import (a test pins them).
+#: An answer past one of them is relayed and not kept, so it is never asked again.
+MAX_LISTS = 32
+MAX_LIST_KEY_BYTES = 4 << 10
+MAX_ANSWER_BYTES, MAX_RECORD_BYTES = 1 << 20, 2 << 20
 _SHIM_ID_PREFIX = "kirocrew-lazy-"
+#: What an answer owed to this launcher's own list request is for, before the list key.
+_REFRESH = "\0refresh\0"
+#: How long a server still running when this launcher ends gets after SIGTERM.
+_END_GRACE_SECS = 1.0
 _JSONRPC_INTERNAL_ERROR = -32603
 #: The ``list_changed`` notification that announces a new answer to a list method.
 _CHANGED_NOTE = {m: note for note, methods in _LIST_CHANGED.items() for m in methods}
@@ -216,6 +228,26 @@ def with_list(data: dict[str, Any], list_key: str, result: Any) -> bool:
         return False
     lists[list_key] = result
     return True
+
+
+def _json_size(value: Any) -> int:
+    return len(json.dumps(value, separators=(",", ":")))
+
+
+def within_bounds(lists: dict[str, Any], list_key: str, result: Any) -> bool:
+    """Whether *lists* may hold *result* under *list_key* (:data:`MAX_LISTS` and the rest).
+
+    A new key is refused when the table is full and nothing is dropped for it: the first
+    page of each list, which every session asks for, is there before any later page.
+    """
+    others = {k: v for k, v in lists.items() if k != list_key}
+    size = len(list_key) + _json_size(result)
+    return (
+        len(others) < MAX_LISTS
+        and len(list_key) <= MAX_LIST_KEY_BYTES
+        and size <= MAX_ANSWER_BYTES
+        and size + sum(len(k) + _json_size(v) for k, v in others.items()) <= MAX_RECORD_BYTES
+    )
 
 
 class _AskSocket:
@@ -583,6 +615,10 @@ class LazyServer:
         self.asker = asker or _AskSocket(None, None)
         #: Asks waiting for the answers to the lists they had asked again.
         self.ask_waiters: list[threading.Event] = []
+        #: When the oldest list refresh still unanswered was asked (monotonic).
+        self.refresh_asked_at = 0.0
+        #: How many of this launcher's own requests the server was never sent.
+        self.unsent = 0
         #: How often a running server is asked its lists again (``--recheck``): a
         #: server that changes its own tools without ``list_changed`` would
         #: otherwise keep the old list for every session KAS serves through it.
@@ -683,10 +719,7 @@ class LazyServer:
             self.asker.open(self.answer_ask)
             self._replay_listen(backend)
             return backend
-        replay = dict(self.init_request)
-        replay["id"] = self._shim_id()
-        self.owed[_key(replay["id"])] = "\0replay"
-        backend.write(json.dumps(replay).encode("utf-8"))
+        self._ask_server(backend, self.init_request, "\0replay")
         return backend if self._await_ready(backend) else None
 
     def _after_handshake(self, backend: _Backend) -> None:
@@ -698,17 +731,14 @@ class LazyServer:
         if self.initialized_seen:
             backend.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}')
         if self.log_level is not None:
-            level_id = self._shim_id()
-            self.owed[_key(level_id)] = "\0quiet"
-            backend.write(
-                json.dumps(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": level_id,
-                        "method": "logging/setLevel",
-                        "params": {"level": self.log_level},
-                    }
-                ).encode("utf-8")
+            self._ask_server(
+                backend,
+                {
+                    "jsonrpc": "2.0",
+                    "method": "logging/setLevel",
+                    "params": {"level": self.log_level},
+                },
+                "\0quiet",
             )
         self._replay_listen(backend)
         # Every list served from memory is asked again too, the server may have
@@ -732,17 +762,52 @@ class LazyServer:
         *meta* is the ``_meta`` of the stateless request the server was started
         for: that protocol needs its envelope on every request.
         """
+        waiting = {p for p in self.owed.values() if p.startswith(_REFRESH)}
+        if not waiting:
+            self.refresh_asked_at = time.monotonic()
         for list_key in list_keys:
+            if _REFRESH + list_key in waiting:
+                continue  # asked and not answered yet: one request per list is enough
             method, _, params = list_key.partition("\0")
-            ask_id = self._shim_id()
-            self.owed[_key(ask_id)] = "\0refresh\0" + list_key
-            request: dict[str, Any] = {"jsonrpc": "2.0", "id": ask_id, "method": method}
+            request: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
             body = json.loads(params) if params != "null" else None
             if isinstance(meta, dict):
                 body = {**(body if isinstance(body, dict) else {}), "_meta": meta}
             if body is not None:
                 request["params"] = body
-            backend.write(json.dumps(request).encode("utf-8"))
+            self._ask_server(backend, request, _REFRESH + list_key)
+
+    def _ask_server(self, backend: _Backend, request: dict[str, Any], purpose: str) -> None:
+        """Send this launcher's own *request*, its answer owed for *purpose*. Holds the lock.
+
+        One the server is never sent is owed nothing: left in :attr:`owed`, it would keep
+        the server from ever going idle and every ask of its lists waiting.
+        """
+        ask_id = self._shim_id()
+        self.owed[_key(ask_id)] = purpose
+
+        def unsent() -> None:
+            with self.lock:
+                if self.owed.pop(_key(ask_id), None) is None:
+                    return
+                if purpose == "\0replay":
+                    backend.mark_ready(False)
+                self.unsent += 1
+                self._wake_asks()
+
+        line = json.dumps({**request, "id": ask_id}).encode("utf-8")
+        if not backend.write(line, unsent):
+            unsent()
+
+    def _keep_list(self, list_key: str, result: Any) -> None:
+        """Keep a list answer, here and in the file, or drop the old one when the new one
+        is past the bounds: the next request for it goes to the server. Holds the lock."""
+        if self.lists.get(list_key) != result:
+            if within_bounds(self.lists, list_key, result):
+                self.lists[list_key] = result
+            else:
+                self.lists.pop(list_key, None)
+        self._record(list_key, result)
 
     def _record(self, list_key: str | None, result: Any) -> None:
         """Keep the handshake (``None``) or a list answer in the file. Holds the lock."""
@@ -752,8 +817,14 @@ class LazyServer:
             self.disk, same = with_handshake(self.disk, self.init_key, result)
             if same:
                 return
-        elif not with_list(self.disk, list_key, result):
-            return
+        else:
+            lists = self.disk.setdefault("lists", {})
+            if _same_json(lists.get(list_key), result):
+                return
+            if within_bounds(lists, list_key, result):
+                lists[list_key] = result
+            elif lists.pop(list_key, None) is None:
+                return
         self.cache.save(self.disk)
 
     def _replay_listen(self, backend: _Backend) -> None:
@@ -816,8 +887,8 @@ class LazyServer:
                     return
                 if purpose == "\0quiet":
                     return
-                if purpose and purpose.startswith("\0refresh\0"):
-                    self._refreshed(purpose[len("\0refresh\0") :], msg)
+                if purpose and purpose.startswith(_REFRESH):
+                    self._refreshed(purpose[len(_REFRESH) :], msg)
                     self._wake_asks()
                     return
                 if purpose == "\0init":
@@ -825,8 +896,7 @@ class LazyServer:
                         self._record(None, msg["result"])
                     self._mark_ready(backend, "result" in msg)
                 elif purpose and "result" in msg:
-                    self.lists[purpose] = msg["result"]
-                    self._record(purpose, msg["result"])
+                    self._keep_list(purpose, msg["result"])
                 elif not purpose and _names_unknown_tool(msg):
                     # The session called a tool the server does not have: its list
                     # is stale, so it is asked again and a change announced.
@@ -846,10 +916,10 @@ class LazyServer:
             return
         result = msg["result"]
         self.lists_checked_at = time.monotonic()
-        self._record(list_key, result)
-        if self.lists.get(list_key) == result:
+        same = self.lists.get(list_key) == result
+        self._keep_list(list_key, result)
+        if same:
             return
-        self.lists[list_key] = result
         note = _CHANGED_NOTE.get(list_key.split("\0", 1)[0])
         if note:
             self.send({"jsonrpc": "2.0", "method": note})
@@ -863,7 +933,7 @@ class LazyServer:
 
     def _wake_asks(self) -> None:
         """Answer the asks once no list asked again is still owed. Holds the lock."""
-        if any(p.startswith("\0refresh\0") for p in self.owed.values()):
+        if any(p.startswith(_REFRESH) for p in self.owed.values()):
             return
         waiters, self.ask_waiters = self.ask_waiters, []
         for done in waiters:
@@ -882,9 +952,14 @@ class LazyServer:
             if running is None or not running.ready_ok or not self.lists:
                 return False
             self.ask_waiters.append(done)
+            unsent = self.unsent
             self._recheck_lists(running)
             self._wake_asks()
-        return done.wait(_ASK_ANSWER_SECS) and self.exit_code is None
+        answered = done.wait(_ASK_ANSWER_SECS)
+        with self.lock:
+            if done in self.ask_waiters:
+                self.ask_waiters.remove(done)
+        return answered and self.exit_code is None and self.unsent == unsent
 
     # -- input from KAS -------------------------------------------------------
     def from_client(self, line: bytes) -> None:
@@ -950,7 +1025,8 @@ class LazyServer:
                 os._exit(127)
             self.backend = backend
             self.owed[_key(req_id)] = "\0init"
-            backend.write(line)
+            if not backend.write(line, lambda: self._unwritten(req_id)):
+                self._unwritten(req_id)
             return
         starting = self.backend is not None and not self.backend.ready.is_set()
         if (self.backend is None or starting) and method == "ping":
@@ -997,11 +1073,22 @@ class LazyServer:
     def _unwritten(self, req_id: Any) -> None:
         """The session's request never reached the server: it gets its error answer."""
         with self.lock:
-            if self.owed.pop(_key(req_id), None) is None:
+            purpose = self.owed.pop(_key(req_id), None)
+            if purpose is None:
                 return
+            if purpose == "\0init" and self.backend is not None:
+                # No request waits for the answer to a handshake that was not sent.
+                self.backend.mark_ready(False)
         self._error(req_id, "the MCP server is not accepting requests")
 
     # -- stopping -------------------------------------------------------------
+    def _answer_due(self, now: float) -> bool:
+        """Whether an answer the server owes keeps it running. A list this launcher asked
+        again counts for one recheck window: a server that never answers it still idles."""
+        if now - self.refresh_asked_at < self.recheck_secs:
+            return bool(self.owed)
+        return any(not p.startswith(_REFRESH) for p in self.owed.values())
+
     def idle_stop_due(self, now: float) -> bool:
         backend = self.backend
         return (
@@ -1009,7 +1096,7 @@ class LazyServer:
             and not self.pinned
             and backend.ready.is_set()
             and backend.ready_ok
-            and not self.owed
+            and not self._answer_due(now)
             and not self.asked
             and now - self.last_activity >= self.idle_secs
         )
@@ -1034,6 +1121,7 @@ class LazyServer:
                 backend = self.backend
                 assert backend is not None
                 self.backend = None
+                self.owed.clear()  # at most list refreshes this process never answered
                 self._no_server()
                 backend.stopping = True
             # Outside the lock: a request arriving meanwhile starts a new process.

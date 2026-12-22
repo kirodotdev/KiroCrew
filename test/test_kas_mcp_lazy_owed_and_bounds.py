@@ -1,0 +1,187 @@
+"""What the lazy launcher owes and keeps stays bounded, and a stop takes the whole tree.
+
+A list the launcher asks again but cannot send is owed nothing (an owed answer keeps the
+server from going idle and a session start's ask waiting), the list answers it keeps are
+capped in count and bytes, and on Windows a stop ends what a server that exited at once
+left running.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import io
+import json
+import os
+import struct
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from kiro_crew import kas_mcp_lazy as lazy
+from kiro_crew.mcp_gateway import per_chat_record
+from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
+
+_TOOLS = lazy.list_key("tools/list", {})
+
+
+class _Backend:
+    """A running server whose writes are refused, or taken and failed later."""
+
+    def __init__(self, takes: bool) -> None:
+        self.takes = takes
+        self.failed: list[Any] = []
+        self.ready = SimpleNamespace(is_set=lambda: True)
+        self.ready_ok = True
+        self.replayed_listen = False
+        self.marked: list[bool] = []
+
+    def write(self, line: bytes, on_fail: Any = None) -> bool:
+        if self.takes:
+            self.failed.append(on_fail)
+        return self.takes
+
+    def mark_ready(self, ok: bool) -> None:
+        self.marked.append(ok)
+
+    def stop(self) -> None:
+        pass
+
+
+def _server(backend: Any, cache: Any = None) -> tuple[lazy.LazyServer, io.BytesIO]:
+    out = io.BytesIO()
+    server = lazy.LazyServer(["srv"], 0.0, out, cache=cache)
+    server.backend = backend
+    return server, out
+
+
+# -- owed --
+
+
+def test_a_refresh_the_server_queue_refuses_leaves_nothing_owed():
+    server, _out = _server(_Backend(takes=False))
+    server.lists = {_TOOLS: {"tools": []}, lazy.list_key("prompts/list", {}): {}}
+    assert server.answer_ask() is False  # at once: no answer is coming
+    assert server.owed == {} and server.ask_waiters == []
+    assert server.idle_stop_due(float("inf"))
+
+
+def test_a_refresh_the_writer_fails_later_leaves_nothing_owed():
+    backend = _Backend(takes=True)
+    server, _out = _server(backend)
+    server.lists = {_TOOLS: {"tools": []}}
+    with server.lock:
+        server._recheck_lists(backend)
+    assert len(server.owed) == 1 and not server.idle_stop_due(server.refresh_asked_at)
+    (failed,) = backend.failed
+    failed()
+    assert server.owed == {} and server.idle_stop_due(server.refresh_asked_at)
+
+
+def test_a_replayed_handshake_that_is_not_sent_is_not_waited_for():
+    backend = _Backend(takes=False)
+    server, _out = _server(backend)
+    server._ask_server(backend, {"jsonrpc": "2.0", "method": "initialize"}, "\0replay")
+    assert server.owed == {} and backend.marked == [False]
+
+
+def test_a_handshake_that_is_not_sent_gets_an_error_answer():
+    backend = _Backend(takes=False)
+    server, out = _server(backend)
+    server.from_client(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}')
+    assert json.loads(out.getvalue())["error"]["message"].endswith("not accepting requests")
+    assert server.owed == {} and backend.marked == [False]
+
+
+# -- the lists it keeps --
+
+
+def _answer(server: lazy.LazyServer, params: Any, result: Any) -> None:
+    """The server answers one of the client's ``tools/list`` requests with *result*."""
+    server.owed["7"] = lazy.list_key("tools/list", params)
+    msg = {"jsonrpc": "2.0", "id": 7, "result": result}
+    server._from_server(server.backend, json.dumps(msg).encode())
+
+
+def test_the_bounds_are_the_ones_gatewayd_keeps_its_record_within():
+    for name in ("MAX_LISTS", "MAX_LIST_KEY_BYTES", "MAX_ANSWER_BYTES", "MAX_RECORD_BYTES"):
+        assert getattr(lazy, name) == getattr(per_chat_record, name), name
+
+
+def test_paging_through_a_catalog_keeps_the_first_pages_and_relays_every_one(tmp_path):
+    cache = lazy._DiskCache(str(tmp_path), "k")
+    server, out = _server(_Backend(takes=True), cache)
+    pages = lazy.MAX_LISTS * 3
+    _answer(server, {}, {"tools": [], "nextCursor": "0"})
+    for page in range(1, pages):
+        _answer(server, {"cursor": str(page)}, {"tools": [{"name": f"t{page}"}]})
+    assert len(out.getvalue().splitlines()) == pages
+    assert len(server.lists) == lazy.MAX_LISTS and _TOOLS in server.lists
+    kept = json.loads((tmp_path / "k.json").read_text())["lists"]
+    assert len(kept) == lazy.MAX_LISTS and _TOOLS in kept
+    # Only what is kept is asked again.
+    server._recheck_lists(server.backend)
+    assert len(server.owed) == lazy.MAX_LISTS
+
+
+@pytest.mark.parametrize(
+    "params, size",
+    [({}, lazy.MAX_ANSWER_BYTES), ({"cursor": "c" * lazy.MAX_LIST_KEY_BYTES}, 1)],
+    ids=["answer", "key"],
+)
+def test_one_answer_or_key_past_its_cap_is_relayed_and_not_kept(tmp_path, params, size):
+    server, out = _server(_Backend(takes=True), lazy._DiskCache(str(tmp_path), "k"))
+    _answer(server, params, {"tools": "x" * size})
+    assert len(out.getvalue()) > size
+    assert server.lists == {} and not (tmp_path / "k.json").exists()
+
+
+def test_the_kept_answers_stay_under_the_byte_cap_together():
+    server, _out = _server(_Backend(takes=True))
+    for page in range(5):
+        _answer(server, {"cursor": page}, {"tools": "x" * (lazy.MAX_ANSWER_BYTES // 2)})
+    assert len(server.lists) == 3
+    assert lazy._json_size(server.lists) <= lazy.MAX_RECORD_BYTES
+
+
+def test_a_kept_answer_that_grows_past_its_cap_is_dropped_and_announced(tmp_path):
+    server, out = _server(_Backend(takes=True), lazy._DiskCache(str(tmp_path), "k"))
+    _answer(server, {}, {"tools": []})
+    grown = {"tools": "x" * lazy.MAX_ANSWER_BYTES}
+    server._refreshed(_TOOLS, {"result": grown})
+    assert server.lists == {}  # the next request for it goes to the server
+    assert json.loads((tmp_path / "k.json").read_text())["lists"] == {}
+    assert json.loads(out.getvalue().splitlines()[-1])["method"].endswith("tools/list_changed")
+
+
+# -- a list the server never answers --
+
+
+def test_a_list_still_unanswered_is_not_asked_a_second_time():
+    backend = _Backend(takes=True)
+    server, _out = _server(backend)
+    server.lists = {_TOOLS: {"tools": []}, lazy.list_key("prompts/list", {}): {}}
+    for _ in range(5):
+        server._recheck_lists(backend)
+    assert len(backend.failed) == len(server.owed) == 2
+
+
+def test_a_server_that_never_answers_a_refresh_still_goes_idle():
+    backend = _Backend(takes=True)
+    server, _out = _server(backend)
+    server.lists = {_TOOLS: {"tools": []}}
+    server._recheck_lists(backend)
+    asked = server.refresh_asked_at
+    assert not server.idle_stop_due(asked + server.recheck_secs / 2)
+    server._recheck_lists(backend)  # the periodic one does not restart the window
+    assert server.idle_stop_due(asked + server.recheck_secs)
+    server.owed["7"] = ""  # the session's own request keeps it, however old
+    assert not server.idle_stop_due(asked + server.recheck_secs)
+
+
+def test_an_ask_that_times_out_leaves_no_waiter(monkeypatch):
+    monkeypatch.setattr(lazy, "_ASK_ANSWER_SECS", 0.0)
+    server, _out = _server(_Backend(takes=True))
+    server.lists = {_TOOLS: {"tools": []}}
+    assert server.answer_ask() is False
+    assert server.ask_waiters == []
