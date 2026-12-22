@@ -2946,8 +2946,9 @@ is dropped, so one bad value cannot make the response invalid JSON. MCP
 events subscriptions have no store (the channel host computes them at boot) and
 are not listed. An unreadable store's section names the file to fix (`store_fix`, the store
 path's file name), or asks to let Kiro Crew read it when the read was refused
-(`access_denied`; a refused lookup names the path it could not reach), and keeps
-the raw error in a hint; an Open link whose decoded
+(`access_denied`; a refused lookup names the path it could not reach), and shows
+the store's own error on the line under it, the notice's message, so it is
+visible and the agent hand-off carries it; an Open link whose decoded
 text redaction would change is dropped for every row (`_safe_link`), since it is
 built from the stored identifier the row shows redacted; a failed
 read of the route shows one `ErrorNotice`; both offer **Ask the agent**. An

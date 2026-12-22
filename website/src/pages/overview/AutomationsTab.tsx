@@ -25,7 +25,6 @@ import { api, type AutomationRow, type AutomationStore, type AutomationsResponse
 import { Badge } from '../../components/ui'
 import { Tabs, TabsContent, TabsCount, TabsList, TabsTrigger } from '../../components/ui/tabs'
 import ErrorNotice from '../../components/ErrorNotice'
-import InfoTip from '../../components/InfoTip'
 import { fmtDateTimeNumeric, fmtNumber, fmtRelative } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 
@@ -237,16 +236,17 @@ function TriggerSection({ section, store, rows }: { section: SectionDef; store: 
         <Badge variant="muted">{fmtNumber(rows.length)}</Badge>
       </h3>
       {store?.state === 'unreadable' ? (
-        // The inline notice has no actions slot: the raw error sits in a hint beside it.
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          <ErrorNotice
-            variant="inline"
-            message={storeFix(store)}
-            testId={`automations-${section.id}-unreadable`}
-            askAgent
-          />
-          {store.error && <InfoTip text={store.error} />}
-        </div>
+        // The fix leads; the store's own error is the message on the line under
+        // it, so it is visible, read by screen readers and handed to the agent.
+        <ErrorNotice
+          className="mt-2"
+          variant="inline"
+          title={store.error ? storeFix(store) : undefined}
+          message={store.error || storeFix(store)}
+          messagePlacement="below"
+          testId={`automations-${section.id}-unreadable`}
+          askAgent
+        />
       ) : rows.length === 0 ? (
         <p className="mt-1 text-[13px] text-muted">{i18nT('pages.automationsPage.none')}</p>
       ) : (
