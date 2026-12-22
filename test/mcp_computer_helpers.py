@@ -3,7 +3,9 @@
 ``home`` points ``KIROCREW_HOME`` at a tmp dir so the keystone lands there,
 ``keystone`` is its path and ``_enable`` writes it ON, and ``fake_backend`` installs
 the shipped fake backend with clean shared singletons. ``_dispatch`` and ``_get_state``
-run one tool through the gateway dispatcher as an attended session. The fixtures are
+run one tool through the gateway dispatcher as an attended session, and
+``_switch_screenshot_channel`` gives the two reads of the screenshot channel in one
+``computer_get_state`` call their own answers. The fixtures are
 declared ``@pytest.fixture(name=...)`` and imported under their ``*_fixture`` function
 names, so a test's parameter does not shadow the import.
 """
@@ -17,10 +19,16 @@ from typing import Any
 import pytest
 
 from kiro_crew.computer_use import backend as cu_backend
+from kiro_crew.computer_use import gate
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools as cu_tools
-from kiro_crew.computer_use.types import STATE_FILE_NAME, TOOL_GET_STATE
+from kiro_crew.computer_use.types import (
+    ALL_OBSERVATION_CHANNELS,
+    OBS_SCREENSHOT,
+    STATE_FILE_NAME,
+    TOOL_GET_STATE,
+)
 from kiro_crew.testing.fake_computer_use import FAKE_FILES_APP, FakeComputerUseBackend
 
 # A session key that looks attended. The gate refuses unattended surfaces
@@ -79,3 +87,29 @@ def _dispatch(tool: str, **args: Any) -> str:
 def _get_state(app: str = FAKE_FILES_APP.name) -> str:
     """Prime the snapshot index (every action tool requires it first)."""
     return _dispatch(TOOL_GET_STATE, app=app)
+
+
+def _switch_screenshot_channel(
+    monkeypatch: pytest.MonkeyPatch, backend: FakeComputerUseBackend, *, before: bool, after: bool
+) -> None:
+    """Whether the screenshot channel is open: *before* until the next walk, then *after*.
+
+    ``tools._observe`` asks ``gate.permitted_observation_channels`` before the walk and
+    its capture, and the observation ceiling asks again with the capture in hand. This
+    gives those two reads their own answers for the next ``computer_get_state`` call.
+    """
+    channels = frozenset(ALL_OBSERVATION_CHANNELS)
+    is_open = [before]
+    walk = backend.snapshot
+
+    def walk_then_switch(*args: Any, **kwargs: Any) -> Any:
+        result = walk(*args, **kwargs)
+        is_open[0] = after
+        return result
+
+    monkeypatch.setattr(backend, "snapshot", walk_then_switch)
+    monkeypatch.setattr(
+        gate,
+        "permitted_observation_channels",
+        lambda **_who: channels if is_open[0] else channels - {OBS_SCREENSHOT},
+    )
