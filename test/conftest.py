@@ -512,6 +512,7 @@ from conftest_resets_data_home_saving import _data_home_saving  # noqa: E402,F40
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_decision_model_failures,
     _forget_decision_model_offers,
+    _forget_local_decision_prompt_costs,
     _fresh_decision_provider_error_warnings,
     _fresh_spawn_guard_locks,
     _fresh_telegram_approval_nonces,
