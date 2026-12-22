@@ -191,6 +191,7 @@ export function HoldToTalkBar({ manualHeight, setHoldTarget, touchPtt, disabled,
   voiceSettling: boolean
   holdBarLabel: string
 }) {
+  const paneOnline = usePaneOnline()
   return (
     <div className={`flex px-2.5 pt-2 pb-0.5 ${manualHeight !== null ? 'flex-1 min-h-0' : ''}`}>
       <Btn
@@ -219,6 +220,7 @@ export function HoldToTalkBar({ manualHeight, setHoldTarget, touchPtt, disabled,
         }`}
         disabled={disabled || micBlocked || optimizing || voiceSettling}
         aria-label={holdBarLabel}
+        {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.use_voice')))}
       >
         <Mic size={15} className="shrink-0" />
         {holdBarLabel}
@@ -292,7 +294,9 @@ export function MicButton({ voiceHoldMode, voiceRecording, micIsModeSwitch, tran
       aria-label={micLabel}
       aria-keyshortcuts={micKeyShortcuts}
       title={micLabel}
-      {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.use_voice')))}
+      /* Offline, only STARTING a capture is refused: the mode switch hands the
+         keyboard back, which needs no gateway. */
+      {...(paneOnline || micIsModeSwitch ? {} : offlineProps(false, i18nT('utils.offline.use_voice')))}
       {...uiLocation('composer.voice')}
     >
       {!micIsModeSwitch && transcribeInFlight ? <Loader2 size={18} className="animate-spin" /> : !micIsModeSwitch && micHeldElsewhere ? <MicOff size={18} /> : voiceHoldMode ? <><Keyboard size={18} /><span className="leading-none">{i18nT('components.chatInput.type_label')}</span></> : <Mic size={18} />}

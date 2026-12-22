@@ -9,11 +9,11 @@ import { offlineProps } from '../utils/offline'
  * chips, an elicitation) while an embedded pane is offline: the card stays
  * readable, and the shell's capture guard (OfflineWatcher) refuses every press
  * inside it, so a press made offline can never be replayed later. One line under it says when it comes
- * back. A top-level page renders its children as they are, and reads no store,
+ * back (`hint`: only while the card still offers an answer). A top-level page renders its children as they are, and reads no store,
  * so a card rendered on its own still works.
  */
-export function OfflineInert({ children }: { children: ReactNode }) {
-  return readsOffline() ? <Lockable>{children}</Lockable> : <>{children}</>
+export function OfflineInert({ children, hint = true }: { children: ReactNode; hint?: boolean }) {
+  return readsOffline() ? <Lockable hint={hint}>{children}</Lockable> : <>{children}</>
 }
 
 /**
@@ -32,7 +32,7 @@ export function OfflineHold({ on, children }: { on: boolean; children: ReactNode
 
 // One wrapper for both states, so going offline never remounts the card and
 // loses what was typed into it; online it is `display: contents`.
-function Lockable({ children }: { children: ReactNode }) {
+function Lockable({ children, hint }: { children: ReactNode; hint: boolean }) {
   const offline = useOfflineNow()
   return (
     <div data-offline-inert={offline ? '' : undefined} className={offline ? undefined : 'contents'}>
@@ -44,7 +44,7 @@ function Lockable({ children }: { children: ReactNode }) {
       >
         {children}
       </div>
-      {offline && (
+      {offline && hint && (
         <p className="mt-1.5 flex items-center gap-1.5 text-[12px] text-muted">
           <CloudOff aria-hidden="true" size={12} strokeWidth={2} />
           {i18nT('components.offlineReading.answer_when_back')}

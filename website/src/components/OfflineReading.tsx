@@ -19,6 +19,15 @@ function useEnter() {
     : { initial: { opacity: 0, y: 6, scale: 0.98 }, animate: { opacity: 1, y: 0, scale: 1 }, exit: { opacity: 0, y: 4, scale: 0.98 }, transition: SPRING }
 }
 
+/** A key that would change a held text field. Moving, selecting and copying
+ *  (Ctrl/Cmd+C or A) stay native; cut, paste, undo and typing are refused. */
+const FIELD_NAV_KEYS = new Set(['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Shift', 'Control', 'Meta', 'Alt'])
+function editsField(e: KeyboardEvent): boolean {
+  if (FIELD_NAV_KEYS.has(e.key)) return false
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === 'c' || e.key.toLowerCase() === 'a')) return false
+  return true
+}
+
 /**
  * Feeds the offline clock and, when the socket is back, asks again for every
  * read that failed while the link was down and never loaded, so their stale errors do not
@@ -52,7 +61,7 @@ export function OfflineWatcher() {
         const typing = el.tagName === 'INPUT'
         // A menu trigger also opens on the arrow keys.
         const opens = e.key === 'Enter' || e.key === ' ' || (el.hasAttribute('aria-haspopup') && (e.key === 'ArrowDown' || e.key === 'ArrowUp'))
-        if (typing ? (e.key === 'Tab' || e.key === 'Escape') : !opens) return
+        if (typing ? !editsField(e) : !opens) return
       }
       e.preventDefault()
       e.stopPropagation()

@@ -861,6 +861,8 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
           aria-label={i18nT('components.followUpBar.scroll_suggestions_left')}
           title={i18nT('components.followUpBar.scroll_left')}
           onMouseDown={(e) => e.preventDefault()}
+          // Scrolling the loaded row needs no gateway, offline included.
+          data-offline-local=""
           onClick={() => scrollByDir(-1)}
           className={`${arrowClass} left-0.5`}
         >
@@ -885,6 +887,7 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
           aria-label={i18nT('components.followUpBar.scroll_suggestions_right')}
           title={i18nT('components.followUpBar.scroll_right')}
           onMouseDown={(e) => e.preventDefault()}
+          data-offline-local=""
           onClick={() => scrollByDir(1)}
           className={`${arrowClass} right-0.5`}
         >

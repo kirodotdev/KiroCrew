@@ -1,13 +1,18 @@
 /**
  * Surfaces already open when an embedded pane goes offline: the Edit & Resend
  * editor's Send reads as unavailable, and an elicitation that is already
- * resolved is not held as if it still waited for an answer.
+ * resolved is not held as if it still waited for an answer. Local actions in a
+ * held card (copying, the hold-to-talk switch back to typing) keep working.
  */
 import { describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import UserMessage from '../pages/chat/UserMessage'
 import ElicitationCard from '../pages/chat/ElicitationCard'
+import ApprovalCard from '../components/ApprovalCard'
+import { OfflineWatcher } from '../components/OfflineReading'
+import { OfflineInert } from '../components/OfflineInert'
+import { MicButton, HoldToTalkBar } from '../components/chat-input/VoiceControls'
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import type { ChatMessage } from '../types'
 
@@ -36,5 +41,37 @@ describe('surfaces open when the pane goes offline', () => {
     const { store } = renderWithProviders(<><ElicitationCard message={card()} slot="s1" /><ElicitationCard message={card('accept')} slot="s1" /></>)
     act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
     expect(screen.getAllByText('Answer when back online')).toHaveLength(1)
+  })
+
+  it('drops the answer line from an approval once it is decided', async () => {
+    const { store } = renderWithProviders(<><ApprovalCard title="ls" toolInput="" showButtons onApprove={() => Promise.resolve()} /><ApprovalCard title="pwd" toolInput="" showButtons onApprove={() => Promise.resolve()} /></>)
+    act(() => { store.dispatch(sseConnected()) })
+    await act(async () => { fireEvent.click(screen.getAllByText('Approve')[0]) })
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(screen.getByText('Approved')).toBeTruthy()
+    expect(screen.getAllByText('Answer when back online')).toHaveLength(1)
+  })
+
+  it('lets Copy through in a held field and refuses typing', () => {
+    const { store } = renderWithProviders(<><OfflineWatcher /><OfflineInert><input aria-label="answer" defaultValue="Zurich" /></OfflineInert></>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    const field = screen.getByLabelText('answer')
+    const copy = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true })
+    const type = new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true })
+    field.dispatchEvent(copy); field.dispatchEvent(type)
+    expect(copy.defaultPrevented).toBe(false)
+    expect(type.defaultPrevented).toBe(true)
+  })
+
+  it('keeps the hold-to-talk switch back to typing local and marks the hold bar offline', () => {
+    const touchPtt = { bar: 'idle', phase: 'idle' } as never
+    const { store } = renderWithProviders(<>
+      <MicButton voiceHoldMode voiceRecording={false} micIsModeSwitch transcribeInFlight={false} micHeldElsewhere={false} micBlocked={false}
+        toggleVoiceMode={vi.fn()} onVoiceToggle={vi.fn()} onVoicePrewarm={undefined} disabled={false} optimizing={false} micLabel="Type" />
+      <HoldToTalkBar manualHeight={null} setHoldTarget={vi.fn()} touchPtt={touchPtt} disabled={false} micBlocked={false} optimizing={false} voiceSettling={false} holdBarLabel="Hold to talk" />
+    </>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    expect(screen.getByLabelText('Type').hasAttribute('data-offline')).toBe(false)
+    expect(screen.getByLabelText('Hold to talk').hasAttribute('data-offline')).toBe(true)
   })
 })
