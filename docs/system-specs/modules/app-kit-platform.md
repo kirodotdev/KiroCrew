@@ -613,6 +613,8 @@ of correcting it in a second write that a due-scan can beat. The rationale per
 field, the fields still deliberately omitted, and the tests pinning each one are
 in `learn-cron-dashboard.md` under "App SDK create allowlist".
 
+An app-owned agent cron may ask its loaded backend whether the queue is empty through `backend.hooks.on_cron_check_idle`. The hook uses the event dispatcher’s ownership, admission and timeout checks. Only an explicit boolean true skips the run. See the [manifest reference](../../app-kit/manifest-reference.md).
+
 ## ChatEmbed approvals
 
 `ChatEmbed`'s Approve, Reject and Trust (and a group's "Approve all") decide

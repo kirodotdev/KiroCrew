@@ -361,6 +361,13 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         if await _awaits_host_sign_in(job):
             return None
 
+        from kiro_crew.apps.hooks_integration import app_cron_is_idle
+
+        if await app_cron_is_idle(job.created_by, job.id, job.name):
+            job.idle_run = True
+            job.run_skipped = True
+            return None
+
         # ── First-run tab pre-create ──
         # The result injection at the end is the only other creator of the
         # job's dashboard tab, so a new job's first run would have none:

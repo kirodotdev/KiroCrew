@@ -182,6 +182,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         job.run_ending_written = False
         # Before the jitter wait, so a run stopped in it files no earlier output.
         job.run_output = ""
+        job.active_sequence_agent = None
         # Likewise the failure marker: a run stopped in its jitter wait counted
         # no failure, so the merge must not judge the last run's against the limit.
         job.failure_recorded = False

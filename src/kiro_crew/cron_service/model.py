@@ -249,18 +249,20 @@ class CronJob:
     # every run.
     quiet_run: bool = False
     # Runtime-only (never serialized): set by the gateway when THIS run was a
-    # script's Skip(), so its history row is marked idle and the Logs tab can
+    # script's Skip() or an app's confirmed idle queue, so the Logs tab can
     # hide it. Reset at the start of every run.
     idle_run: bool = False
     # Runtime-only (never serialized): set by the gateway when THIS run was
-    # skipped before anything ran (its Bot is paused), so the run leaves the
+    # skipped before anything ran (a paused Bot or an empty queue), leaving the
     # previous run's outcome and the failure count as they were. Reset at the
     # start of every run.
     run_skipped: bool = False
-    # Runtime-only (never serialized): the end of what THIS script run printed,
+    # Runtime-only (never serialized): this script's output or the sequence's per-agent results,
     # already redacted, so its history row's trace shows it whatever the run's
     # outcome. Reset at the start of every run.
     run_output: str = ""
+    # The sequence turn whose exit is still owed to this run’s trace.
+    active_sequence_agent: str | None = None
     # Runtime-only (never serialized): the redacted title of the tool call whose
     # approval THIS run is waiting on, set by the gateway's cron approver
     # (``fields.approval_wait_marker``) while the prompt is open, so a deadline
@@ -537,6 +539,19 @@ class CronJob:
     # keyed HMAC under an epoch kept beside the grant epochs, verifies.
     deny_rule_allows: list[str] = field(default_factory=list)
     deny_rule_allows_pin: str = ""
+
+    def sequence_trace(self, status: str, reply: str = "") -> str:
+        """Snapshot the completed steps and the current step's terminal outcome."""
+        if self.active_sequence_agent is None:
+            return self.run_output
+        from kiro_crew.cron_history import sequence_step_output
+
+        entry = sequence_step_output(self.active_sequence_agent, status, reply)
+        return "\n".join(filter(None, (self.run_output, entry)))
+
+    def finish_sequence_step(self, status: str, reply: str = "") -> None:
+        self.run_output = self.sequence_trace(status, reply)
+        self.active_sequence_agent = None
 
     def set_run_result(self, value: str) -> None:
         """Record a result produced by the CURRENT run.

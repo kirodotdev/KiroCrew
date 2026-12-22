@@ -585,3 +585,24 @@ async def test_a_failed_read_is_retried_on_the_next_tick(
     monkeypatch.setattr(watch, "_read", tab.read)
     watch.ensure_watch(state, "tunes-1")
     await async_wait_until(lambda: len(env.sent) == 1, describe=lambda: f"{env.sent}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [True, False, None, "yes"])
+async def test_cron_idle_requires_an_explicit_true_from_the_owner(
+    answer, delivery: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = {"backend": {"hooks": {"on_cron_check_idle": "backend.h:check"}}}
+    monkeypatch.setattr(hooks_integration, "_loaded_hook_manifests", {"tunes": manifest})
+    monkeypatch.setattr(hooks_integration, "get_app", lambda _: {**HOOKED, "manifest": manifest})
+
+    async def check(ctx, event):
+        assert event == {"name": "sync", "id": "job"}
+        return answer
+
+    delivery.hook = check
+    check_idle = hooks_integration.app_cron_is_idle
+    assert not await check_idle("app:someone-else", "job", "sync")
+    assert await check_idle("app:tunes", "job", "sync") is (answer is True)
+    delivery.denied = "disabled"
+    assert not await check_idle("app:tunes", "job", "sync")

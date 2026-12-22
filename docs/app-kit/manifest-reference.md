@@ -2046,6 +2046,7 @@ root (validated against `HooksConfig._HOOK_PATH_RE`).
 | `backend.hooks.on_shutdown` | string | `module.path:callable` invoked when the app is disabled/torn down |
 | `backend.hooks.on_browser_media_ended` | string | `module.path:callable` called with `(ctx, event)` when media ends in the browser tab of one of the app's own slots; needs approved `permissions.browserSites`. Event shape: [API reference, Browser Media](api-reference.md#browser-media) |
 | `backend.hooks.on_session_title_ready` | string | `module.path:callable` called with `(ctx, event)` once with the first automatic title of a session one of the app's `contributes.sessionCreateItems` rows created; needs the approved `session_title_ready` entry of `permissions.events`. Event shape: [API reference, Session Title Ready](api-reference.md#session-title-ready) |
+| `backend.hooks.on_cron_check_idle` | string | Called before an app-owned agent job dispatches. Receives `(ctx, event)` with the job’s `id` and `name`. Return `True` to record an idle run and skip every agent. On an error or timeout, the gateway continues with agent dispatch. Existing jobs pick up the hook when the app loads. |
 
 **The `routes` callable** receives the app context and returns a list of routes.
 Each route is any object with three attributes, so the app declares its own
