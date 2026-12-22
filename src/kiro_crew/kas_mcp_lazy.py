@@ -136,6 +136,7 @@ def _names_unknown_tool(msg: dict[str, Any]) -> bool:
     return False
 
 
+_CANCELLED = "notifications/cancelled"
 _LISTEN = "subscriptions/listen"
 _LISTEN_ACK = "notifications/subscriptions/acknowledged"
 #: The idle time and the requests that pin nothing of a ``session`` server, also the
@@ -183,6 +184,12 @@ try:
     import fcntl
 except ImportError:  # Windows: starts are not taken in turns there.
     fcntl = None  # type: ignore[assignment]
+
+
+def _cancelled_id(msg: dict[str, Any]) -> str:
+    """The key of the request a ``notifications/cancelled`` names."""
+    params = msg.get("params")
+    return _key(params.get("requestId") if isinstance(params, dict) else None)
 
 
 def _is_reply(line: bytes) -> bool:
@@ -837,6 +844,7 @@ class LazyServer:
             backend.mark_ready(True)
             self.asker.open(self.answer_ask)
             self._replay_listen(backend)
+            self.recheck_due = True
             return backend
         self._ask_server(backend, self.init_request, "\0replay")
         return backend if self._await_ready(backend) else None
@@ -1043,6 +1051,8 @@ class LazyServer:
                 self.last_activity = time.monotonic()
             elif method is not None and has_id:
                 self.asked.add(_key(msg.get("id")))
+            elif method == _CANCELLED:
+                self.asked.discard(_cancelled_id(msg))  # the client owes no answer now
             elif method in _LIST_CHANGED:
                 stale = _LIST_CHANGED[method]
                 for list_key in [k for k in self.lists if k.split("\0", 1)[0] in stale]:
@@ -1118,6 +1128,12 @@ class LazyServer:
             if method is None:
                 self._client_answer(msg, line)
             elif "id" not in msg:
+                if method == _CANCELLED:
+                    # The server owes no answer now, and most send none. A handshake
+                    # (its purpose starts with NUL) is not the client's to cancel.
+                    request = _cancelled_id(msg)
+                    if not self.owed.get(request, "\0").startswith("\0"):
+                        del self.owed[request]
                 self._client_notification(method, line)
             else:
                 self._client_request(msg, method, line)

@@ -3734,6 +3734,7 @@ status is passed on as one the OS takes (a Windows crash's unsigned DWORD as sig
 The client's requests and notifications are taken in order on a thread of their own, and
 its replies on the stdin reader, so a server that asks something while its handshake is
 replayed gets its answer (`LazyServer._relay_lines`).
+A request either side cancels is owed no answer, so it does not keep the server running.
 A `subscriptions/listen` no server takes is answered with an error and not kept.
 Its own request that the server is never sent, or a list it asked again that stays
 unanswered for one recheck window, does not keep the server running. It keeps at most

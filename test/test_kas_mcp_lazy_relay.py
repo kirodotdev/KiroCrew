@@ -787,3 +787,60 @@ def test_an_error_on_the_relay_thread_ends_the_launcher(relay: _Relay, monkeypat
     with pytest.raises(SystemExit):
         relay.lazy._relay_lines(lines)
     assert relay.exits == [1]
+
+
+@pytest.mark.parametrize("restart", ["list", "call"])
+def test_a_client_with_no_handshake_gets_a_changed_list_after_a_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, restart: str
+) -> None:
+    """The restarted server is asked the list with the request's own envelope."""
+    made = _Relay(monkeypatch, tmp_path, recheck=0.0)
+    meta = {"clientInfo": {"name": "k"}}
+    try:
+        made.send(_request(1, "tools/list", {"_meta": meta}))
+        made.answer(1)
+        made.idle_stop()
+        made.tools = ["count", "late"]
+        if restart == "list":
+            made.send(_request(2, "tools/list", {"_meta": meta}))
+        else:
+            made.send(_request(2, "tools/call", {"name": "count", "_meta": meta}))
+        made.answer(2)
+        wait_until(lambda: made.out.notes("notifications/tools/list_changed"))
+        asked = [m for m in made.server().received if m.get("method") == "tools/list"]
+        assert [m["params"] for m in asked] == [{"_meta": meta}]
+        made.idle_stop() if restart == "list" else None
+        made.send(_request(3, "tools/list", {"_meta": meta}))
+        assert [t["name"] for t in made.answer(3)["result"]["tools"]] == ["count", "late"]
+    finally:
+        made.close()
+
+
+def test_a_request_the_server_cancels_does_not_keep_it_running(relay: _Relay) -> None:
+    relay.open()
+    server = relay.server()
+    server.reply(_request("s1", "roots/list"))
+    wait_until(lambda: relay.lazy.asked == {'"s1"'}, describe=lambda: relay.lazy.asked)
+    server.reply(
+        {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "s1"}}
+    )
+    wait_until(lambda: not relay.lazy.asked, describe=lambda: relay.lazy.asked)
+    relay.idle_stop()
+
+
+def test_a_request_the_client_cancels_does_not_keep_the_server_running(relay: _Relay) -> None:
+    relay.silent = {"resources/list"}
+    relay.open()
+    relay.send(_request(2, "resources/list"))
+    assert relay.lazy.owed
+    relay.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}})
+    assert not relay.lazy.owed
+    relay.idle_stop()
+
+
+def test_a_cancel_that_names_the_handshake_leaves_it_owed(relay: _Relay) -> None:
+    relay.silent = {"initialize"}
+    relay.send(_INIT)
+    for params in ({"requestId": 1}, {"requestId": "other"}, None):
+        relay.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params})
+    assert list(relay.lazy.owed.values()) == ["\0init"]
