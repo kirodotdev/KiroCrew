@@ -11,10 +11,11 @@ The value reaches the agent's shell through ``_meta.kiro.shellEnvironment`` on
 ``session/new`` and ``session/load``, which the Kiro engine applies to each command of
 that session and of its native sub-agents. ``TMPDIR`` stays the process's.
 
-A ``spawn_run`` sub-agent and a workflow step use the folder of the chat that started
-them, whichever process they run on, and the sessions of one Task Runner run (planner,
-steps, reviewer, lesson) use the run's (:func:`follow_parent`). The name is a digest of
-the chat's or run's key, so a chat resumed on its recorded directory finds its files again.
+A ``spawn_run`` sub-agent, on either kind of process, and a workflow step on its chat's
+process use the folder of the chat that started them, and the sessions of one Task Runner
+run (planner, steps, reviewer, lesson) use the run's (:func:`follow_parent`). The name is a
+digest of the chat's or run's key, so a chat resumed on its recorded directory finds its
+files again.
 A session with no key (the ``_bg`` runtime's one-liners, the knowledge pool's workers, a
 sign-in mint) stays on the process's directory, which they share as before.
 
