@@ -1770,9 +1770,15 @@ def _projected_spawn_spec(self: AcpRuntime) -> dict[str, Any] | None:
         resolve_projected_spec,
     )
 
+    from kiro_crew.required_harness import session_pick
+
+    founder = getattr(self, "_founder_session_key", "")
     try:
         spec, prompt_dir = resolve_projected_spec(
-            kiro_agents_dir(), self._agent, getattr(self, "_work_dir", None)
+            kiro_agents_dir(),
+            self._agent,
+            getattr(self, "_work_dir", None),
+            app_loader=session_pick(founder) is None,
         )
     except Exception:
         logger.warning(
@@ -1781,7 +1787,6 @@ def _projected_spawn_spec(self: AcpRuntime) -> dict[str, Any] | None:
             exc_info=True,
         )
         return None
-    founder = getattr(self, "_founder_session_key", "")
     if (
         self._agent != MATE_WORKER_AGENT
         or not founder

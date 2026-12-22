@@ -318,3 +318,55 @@ class TestTheRealProviderPairReleasesItsMark:
         assert rh.session_pick(KEY) is successor
         asyncio.run(new.shutdown())
         assert rh.session_pick(KEY) is None
+
+
+def _own_by_app(monkeypatch, agents_dir: Path) -> None:
+    from kiro_crew.acp import kas_app_loader
+
+    monkeypatch.setattr(
+        kas_app_loader,
+        "registered_by_app",
+        lambda agent, source: agent == AGENT and source == agents_dir / f"{AGENT}.json",
+    )
+
+
+@pytest.mark.parametrize("bound", [False, True], ids=["by-name", "bound-file"])
+def test_with_the_fabric_on_an_app_s_required_run_starts_on_its_file_s_tools(
+    agents_dir, monkeypatch, runtime_fabric_on, bound
+):
+    """The fabric gives an app's agent the loader, which the bounded-spec rule refuses:
+    a required run keeps its file's tools, and every other run of the agent the loader."""
+    from kiro_crew.apps import agent_launch
+
+    _own_by_app(monkeypatch, agents_dir)
+    if bound:
+        monkeypatch.setattr(agent_launch, "read_bound_app_spec", lambda *_a, **_kw: dict(BOUNDED))
+
+    required = _entry(_extras(_harness()))
+    other = _entry(_extras(_harness(), required=False))
+
+    assert "tool_search" not in json.dumps(required["tools"])
+    assert "tool_search" in json.dumps(other["tools"])
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_the_spawn_s_read_agrees_with_the_session_about_the_loader(
+    agents_dir, monkeypatch, runtime_fabric_on, required
+):
+    """``initialize`` turns deferral on for a spec that has the loader; a required run's
+    session has none, so nothing could load what it deferred."""
+    from kiro_crew.acp import runtime_spawn_launch as launch
+
+    _own_by_app(monkeypatch, agents_dir)
+    monkeypatch.setattr(launch, "kiro_agents_dir", lambda: agents_dir)
+    monkeypatch.setattr(launch, "ensure_agent_materialized", lambda _agent: None)
+    runtime = SimpleNamespace(
+        _derived_spec_snapshot=None, _agent=AGENT, _work_dir=None, _founder_session_key=KEY
+    )
+    if required:
+        rh.note_session_pick(KEY, PICK)
+    try:
+        spec = launch._projected_spawn_spec(runtime)
+    finally:
+        rh.forget_session_pick(KEY)
+    assert ("tool_search" in spec["tools"]) is not required
