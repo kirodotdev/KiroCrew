@@ -661,16 +661,20 @@ who can chat on the Crew can read it.
 A setup script that writes the key into `.env` must survive a `.env` that is empty
 or missing. `grep -v` exits 1 when it prints no line, so under `set -e`, or in a
 chain joined by `&&`, a script that filters the old line out stops there and never
-writes the key. End the `grep` with `|| true`:
+writes the key. Accept exit 1, but stop on exit 2, which means `grep` could not read
+the file. The snippet below also stops on an empty or cancelled prompt, and writes
+the key only into a file `mktemp` creates readable by you alone:
 
 ```bash
 ENV="${KIROCREW_HOME:-$HOME/.kiro/crew}/.env"
-touch "$ENV"
-read -rs -p 'Crew API key (kck_...): ' KEY; echo
-{ grep -Ev '^(export[[:space:]]+)?KIRO_API_KEY=' "$ENV" || true
-  printf 'KIRO_API_KEY=%s\n' "$KEY"; } > "$ENV.new" \
-  && chmod 600 "$ENV.new" && mv "$ENV.new" "$ENV"
-unset KEY
+touch "$ENV"; NEW=
+read -rs -p 'Crew API key (kck_...): ' KEY && echo && [ -n "$KEY" ] \
+  && NEW=$(mktemp "$ENV.XXXXXX") \
+  && { grep -Ev '^(export[[:space:]]+)?KIRO_API_KEY=' "$ENV"; [ $? -le 1 ]; } > "$NEW" \
+  && printf 'KIRO_API_KEY=%s\n' "$KEY" >> "$NEW" \
+  && mv "$NEW" "$ENV" \
+  || { echo '.env not changed' >&2; [ -z "$NEW" ] || rm -f "$NEW"; }
+unset KEY NEW
 grep -c '^KIRO_API_KEY=' "$ENV"   # prints 1
 kirocrew restart
 ```
