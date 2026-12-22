@@ -1181,7 +1181,7 @@
       "yolo_approves_everything": "YOLO approves everything with no card, including deny rules you turned on.",
       "normal_line": "Asks before making changes.",
       "reads_line": "Also searches memory and past chats.",
-      "approve_for_me_line": "Model decides. Asks when unsure.",
+      "approve_for_me_line": "Approves routine actions. Asks when unsure.",
       "trust_line": "Asks only for risky actions.",
       "yolo_line": "Approves everything, deny rules included.",
       "how_approvals_work_link": "View mode details",

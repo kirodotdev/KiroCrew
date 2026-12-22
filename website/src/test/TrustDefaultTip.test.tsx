@@ -120,7 +120,7 @@ describe('trust default tip on the picker', () => {
   it('shows to the owner after three chats and its button opens the Default Approval Mode setting', async () => {
     await switchThreeChats()
     expect(await screen.findByText(TITLE)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Open setting' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Change default mode' }))
     expect(screen.getByTestId('where').textContent).toBe('/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode')
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
     expect(trustDefaultTipDue()).toBe(false)

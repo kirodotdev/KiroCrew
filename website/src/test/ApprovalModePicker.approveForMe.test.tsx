@@ -52,7 +52,7 @@ describe('ApprovalModePicker: Approve for me', () => {
     const rows = modeRows()
     const at = (name: string) => rows.findIndex(r => r.querySelector('.font-medium')?.textContent === name)
     const row = rows[at('Approve for me')]
-    expect(row).toHaveTextContent('Approve for meModel decides. Asks when unsure.')
+    expect(row).toHaveTextContent('Approve for meApproves routine actions. Asks when unsure.')
     expect(at('Approve for me')).toBeGreaterThan(at('Reads'))
     expect(at('Approve for me')).toBeLessThan(at('Trust'))
     // Its badge keeps the warn colour, on the icon centred against both lines.
