@@ -42,8 +42,8 @@ vi.mock('../api/client', () => ({
 import { DefaultApprovalModeSetting } from '../pages/settings/DefaultApprovalModeSetting'
 
 let lastQc: QueryClient
-function renderSetting(disabled: string[] = [], yoloScope = 'off') {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
+function renderSetting(disabled: string[] = [], yoloScope = 'off', client?: QueryClient) {
+  const qc = client ?? new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
   lastQc = qc
   const store = createTestStore({ dashboard: { status: { disabled_approval_modes: disabled, yolo_scope: yoloScope } } as never })
   return render(<Provider store={store}><MemoryRouter><QueryClientProvider client={qc}><DefaultApprovalModeSetting /></QueryClientProvider></MemoryRouter></Provider>)
@@ -153,6 +153,15 @@ describe('DefaultApprovalModeSetting', () => {
     act(() => { focusManager.setFocused(false); focusManager.setFocused(true) })
     await waitFor(() => expect(el.value).toBe('trust_reads'))
     focusManager.setFocused(undefined)
+  })
+
+  it('reads the default again when the row opens, so a save made while it was closed shows', async () => {
+    const view = renderSetting()
+    expect((await select()).value).toBe('normal')
+    view.unmount()
+    server.mode = 'trust'
+    renderSetting([], 'off', lastQc)
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
   })
 
   it('offers no press while YOLO holds the whole gateway, and says why', async () => {
