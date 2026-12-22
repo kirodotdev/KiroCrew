@@ -24,11 +24,12 @@ const REMOTE_BIN_CANDIDATES = [
 // quotes is safe. User-supplied binPath is double-quoted for injection safety
 // and uses $HOME expansion instead — see buildRemoteTokenCommand().
 function buildCandidateTokenCommand(candidates, { port, remotePath } = {}) {
-  const pathStr = remotePath || DEFAULT_REMOTE_PATH;
+  // `$HOME/`, not `~/`: an older sh may not expand a tilde inside an `export` argument.
+  const pathStr = (remotePath || DEFAULT_REMOTE_PATH).replace(/~\//g, "$HOME/");
   const portExport = port ? ` KIROCREW_PORT=${port}` : "";
   const expanded = candidates.join(" ");
   return [
-    `export PATH=${pathStr}${portExport};`,
+    `export PATH="${pathStr}"${portExport};`,
     `for b in ${expanded}; do`,
     '  if [ -x "$b" ]; then',
     '    exec "$b" token;',
@@ -74,17 +75,22 @@ function buildRemoteTokenCommand(binPath, options = {}) {
 // for the host. Without it this ssh binds the dashboard port whenever that port
 // is free, the dashboard's sockets then ride it, ssh waits for them after the
 // remote command exits, and the kill timer ends it with every connection on it.
+// The remote command goes last as `sh -c '<command>'`, as in the mint: sshd
+// runs it through the remote user's login shell, and fish refuses the POSIX sh
+// it is written in. A `'` or `\` goes in double quotes, because fish
+// reads `\'` and `\\` as escapes even inside single quotes.
 const SSH_EXIT_MARGIN_S = 2;
 
 function buildRemoteTokenSshArgs(remoteHost, remoteCommand, { timeoutMs }) {
   const connectTimeoutS = Math.max(1, Math.round(timeoutMs / 1000) - SSH_EXIT_MARGIN_S);
+  const quoted = remoteCommand.replace(/'/g, `'"'"'`).replace(/\\/g, `'"\\\\"'`);
   return [
     "-n",
     "-o", "BatchMode=yes",
     "-o", `ConnectTimeout=${connectTimeoutS}`,
     "-o", "ClearAllForwardings=yes",
     remoteHost,
-    remoteCommand,
+    `sh -c '${quoted}'`,
   ];
 }
 

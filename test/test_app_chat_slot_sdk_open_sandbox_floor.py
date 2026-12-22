@@ -1,4 +1,4 @@
-"""App Kit seam 104: a chat's floor is durable and lasts only for that chat."""
+"""App Kit seam 105: a chat's floor is durable and lasts only for that chat."""
 
 from __future__ import annotations
 

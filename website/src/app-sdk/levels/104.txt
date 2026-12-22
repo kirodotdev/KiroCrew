@@ -1,2 +1,2 @@
-#55519
-The chat slots' open takes sandbox, a floor raising every session of the chat to a stricter tier than the gateway's, never a looser one; status reads sandbox_floor and sandbox_level back.
+#56788
+The reply of ctx.members.run also carries response_id and usage: an app records what its own Bot's turn cost and ties it to the turn's audit row.

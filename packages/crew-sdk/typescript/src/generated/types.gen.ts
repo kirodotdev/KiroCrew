@@ -1813,6 +1813,48 @@ export type OwnerBotGoals = {
     } | null;
 };
 
+/**
+ * The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
+ */
+export type OwnerBotRegister = {
+    approval_mode?: string;
+    description?: string;
+    display_name?: string;
+    /**
+     * The agent the Bot boots from. Required when the Bot is created.
+     */
+    kiro_agent?: string;
+    model?: string;
+    reasoning_effort?: string;
+    session_color?: string;
+    source?: string;
+    triggers?: string;
+    workspace?: string;
+};
+
+export type OwnerBotRegistered = {
+    /**
+     * true when this call made the Bot.
+     */
+    created: boolean;
+    /**
+     * The new Bot's immutable identity. Only on a create.
+     */
+    member_id?: string;
+    /**
+     * The Bot's config name.
+     */
+    name: string;
+    /**
+     * The Bot's slug, the path value of its other Owner routes.
+     */
+    slug: string;
+    /**
+     * The create's warnings, as POST /api/agents answers them. Only on a create, when there are any.
+     */
+    warnings?: Array<string>;
+};
+
 export type OwnerBotRemoved = {
     ok: boolean;
 };
@@ -5880,6 +5922,70 @@ export type UpdateOwnerBotResponses = {
 };
 
 export type UpdateOwnerBotResponse = UpdateOwnerBotResponses[keyof UpdateOwnerBotResponses];
+
+export type CreateOwnerBotData = {
+    body: OwnerBotRegister;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's name. A Bot whose config name or slug is this value is the one registered; a new one is created under this name, which must be a Bot id (1-64 letters, digits, '-' or '_').
+         */
+        slug: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}';
+};
+
+export type CreateOwnerBotErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateOwnerBotError = CreateOwnerBotErrors[keyof CreateOwnerBotErrors];
+
+export type CreateOwnerBotResponses = {
+    /**
+     * The Bot was already there; nothing was written
+     */
+    200: OwnerBotRegistered;
+    /**
+     * Created
+     */
+    201: OwnerBotRegistered;
+};
+
+export type CreateOwnerBotResponse = CreateOwnerBotResponses[keyof CreateOwnerBotResponses];
 
 export type CreateOwnerBotAvatarData = {
     body: OwnerBotAvatarUpload;

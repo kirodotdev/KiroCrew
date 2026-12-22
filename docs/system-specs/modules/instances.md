@@ -1374,7 +1374,11 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
 6. **Diagnose** a flaky instance (runs the ladder), or **Disconnect** it, from
    its row's details. A row shows one main action for its state; **Diagnose**,
    **Edit settings**, **Remove** and the rest sit behind the row's chevron, so
-   everything past the main action is one click deep.
+   everything past the main action is one click deep. A Diagnose verdict
+   taken while the crew was not connected goes away on its own once that same
+   crew shows Connected, auto-connect included, so it never sits beside a
+   healthy row. A verdict taken while the crew was connected stays until it
+   is dismissed or replaced.
 
 ### The Remote Crew page
 
@@ -1756,7 +1760,10 @@ status is the whole result and they own no forward, so their multiplexing is lef
 alone. They do pin `ClearAllForwardings=yes`: an inherited `LocalForward` would
 let a one-shot ssh bind that port while it is free, keep running after its
 command for the connections riding it, and drop them all when its timeout kills
-it.
+it. Each sends its remote command as `sh -c '<command>'`: sshd runs the command
+through the remote user's login shell, and these commands are POSIX `sh`, which a
+fish login shell refuses (#56596). A `'` or `\` in the command goes in double
+quotes, because fish reads `\'` and `\\` as escapes even inside single quotes.
 
 **An inherited `ProxyCommand` runs under the ssh child's `PATH`.** A
 GUI-launched desktop-app gateway has launchd's minimal `PATH`, and the proxies in

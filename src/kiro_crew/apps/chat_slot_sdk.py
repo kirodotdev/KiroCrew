@@ -396,7 +396,7 @@ class ChatSlotSDK:
         (``chat_slot_status.slot_status``). Seam level 52 adds the model's pick
         generation and whether the runtime wrote it, the backend's verdict on the model,
         and whether a retry carrying a turn's consumption callbacks is queued, never the
-        entry or a callback. Seam level 104 adds ``sandbox_floor``, the floor :meth:`open`
+        entry or a callback. Seam level 105 adds ``sandbox_floor``, the floor :meth:`open`
         stamped (``""`` for none), and ``sandbox_level``, the tier a new launch would
         be confined at: ``"off"`` when unconfined, ``""`` when not known yet or refused
         (``chat_sandbox_floor.slot_sandbox_status``). Answers without blocking.
@@ -508,7 +508,7 @@ class ChatSlotSDK:
         can only be tightened afterwards, never loosened, so the app's pick cannot
         reopen what the Gateway has already closed.
 
-        *sandbox* (seam level 104) is the chat's sandbox floor: ``"auto"``,
+        *sandbox* (seam level 105) is the chat's sandbox floor: ``"auto"``,
         ``"standard"``, ``"cc"``, ``"strict"`` or ``"off"``. Every session of the chat
         then requests the stricter of the gateway's tier and the floor, for the chat's
         whole life (``chat_sandbox_floor``). A name the gateway does not know, or one

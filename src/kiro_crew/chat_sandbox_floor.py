@@ -1,6 +1,6 @@
 """A chat's sandbox floor: an app opens its chat at a stricter tier than the gateway's.
 
-``ChatSlotSDK.open(sandbox=...)`` (seam level 104) stamps a floor on a chat. Every session
+``ChatSlotSDK.open(sandbox=...)`` (seam level 105) stamps a floor on a chat. Every session
 the chat's key starts requests the stricter of the tier the gateway would start it at
 (``agent.sandbox``, raised by ``agent.harness_sandbox``) and the floor, so a floor only ever
 tightens. The order is governance's own ``sandbox`` scale (``off < standard < cc < strict``,
@@ -298,7 +298,7 @@ def restore_slot_floor(slot: Any, meta: Mapping[str, Any]) -> None:
 
 
 def slot_sandbox_status(state: Any, slot: Any, session_key: str) -> dict[str, str]:
-    """The chat's requested floor and the confinement a new launch would apply (level 104).
+    """The chat's requested floor and the confinement a new launch would apply (level 105).
 
     The requested tier is the strictest of the live session's spawn tier, the gateway
     setting and the floor. ``sandbox.cached_applied_sandbox_state`` reads the last known
