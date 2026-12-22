@@ -29,6 +29,8 @@ from kiro_crew.agent_budget import (
 )
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.fabric_engine_capacity import ANYONE, ThrottleKey
+from kiro_crew.subagent_manager.admission.start_backend import spawn_backend
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
 
@@ -260,7 +262,7 @@ async def test_a_borrowers_top_up_is_not_held_by_the_learned_cap(cap, others):
     assert budget._held["subagent:g"].lender == "parent"
     learned = LearnedCap()
     learned.cap, learned._throttle_at = cap, budget._clock()  # a fresh throttle set it
-    budget._learned = learned
+    budget.capacity.throttle(ANYONE).learned = learned
     flip = asyncio.ensure_future(budget.weigh_whole("subagent:g", _no_pause, WAIT))
     for _ in range(3):
         await asyncio.sleep(0)
@@ -387,6 +389,7 @@ async def test_a_run_asks_its_lean_answer_off_the_loop_and_claims_with_it(monkey
         "priority": PRIORITY_CHILD,
         "lean": True,
         "own_engine": False,
+        "throttle": ThrottleKey(backend=info.start_backend(spawn_backend) or ""),
     }
 
 
@@ -451,12 +454,12 @@ async def test_a_flip_counts_no_ended_turn_on_the_learned_cap():
     budget, _ = _budget()
     learned = MagicMock()
     learned.cap = None
-    budget._learned = learned
+    budget.capacity.throttle(ANYONE).learned = learned
     await finished(budget.acquire("subagent:h", priority=PRIORITY_CHILD, lean=True), "lean")
-    agents = budget._agents
+    agents = budget.agent_in_flight
     await finished(budget.weigh_whole("subagent:h", _no_pause, WAIT), "whole")
     learned.note_ended.assert_not_called()
-    assert budget._agents == agents and budget.in_use == 1.0
+    assert budget.agent_in_flight == agents and budget.in_use == 1.0
 
 
 @pytest.mark.asyncio

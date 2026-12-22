@@ -183,6 +183,7 @@ async def test_a_reset_of_a_try_acquire_holders_permit_ends_its_count():
     manager = SimpleNamespace(
         cancel_idle_compaction=lambda _k: None,
         _acquire_after_identity_check=identity,
+        get_provider=lambda _k: None,
         _allocation_boundary=lambda: SimpleNamespace(try_acquire=taken),
     )
 

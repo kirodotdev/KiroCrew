@@ -16,6 +16,7 @@ from conftest_guards import per_test_guard
 _MEMOS = (
     ("kiro_crew.acp.chat_runtime_sharing_fabric", "_LAST_KAS_READY"),
     ("kiro_crew.apps.declared_agents_fabric", "_DECLARED_MEMO"),
+    ("kiro_crew.cron_wake_fabric", "_RUN_OF"),
     ("kiro_crew.ledger_wake_fabric", "_RATE_MEMO"),
     ("kiro_crew.turn_class", "_CACHE"),
 )

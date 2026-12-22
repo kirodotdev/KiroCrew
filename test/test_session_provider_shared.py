@@ -260,3 +260,6 @@ def test_an_unconfirmed_close_frees_no_room_on_the_shared_process(
     fresh = KasRuntime(pid=9721)
     joiner = asyncio.run(table.acquire(a_key(), "dashboard:chat-3-1", spawner(fresh), cap=10))
     assert (joiner.runtime is fresh) is closed
+    # The session itself goes back to the process that may still hold it.
+    back = asyncio.run(table.acquire(a_key(), "dashboard:chat-1-1", spawner(fresh), cap=10))
+    assert back.runtime is rt
