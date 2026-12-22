@@ -409,8 +409,9 @@ Notable terminal (non-retryable) classes:
   `AcpError.kiro_usage_limit` and asks for a usage refresh
   (`usage_limit_pause.request_usage_refresh`), which the dashboard's usage poll
   takes, and the refreshed reading's bars show which window is spent and when it
-  resets. A cron run, a sub-agent, a TaskRunner step and a workflow agent call do
-  not wait for that poll: before deciding between waiting and failing they await
+  resets. A cron run, a sub-agent, a TaskRunner step, a workflow agent call and a
+  consolidation pass do not wait for that poll: before deciding between waiting
+  and failing they await
   `usage_limit_pause.resolve_reset`, one bounded read through the dashboard's own
   refresh (`dashboard/usage_limit_refresh.py`, bound by the first usage poll and
   gated like it: a signed-out kiro-cli is never read), so a spent window's reset

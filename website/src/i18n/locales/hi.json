@@ -2283,7 +2283,7 @@
       "copy_user_id": "यूज़र ID कॉपी करो",
       "user_id_copied": "कॉपी हो गया",
       "user_id_copy_failed": "कॉपी नहीं हो सका",
-      "usage_window_not_started": "आपके अगले अनुरोध से शुरू होगा"
+      "usage_window_not_started": "तुम्हारे अगले अनुरोध से शुरू होगा"
     },
     "agentDropdownList": {
       "active_in_this_session": "इस सत्र में सक्रिय",
@@ -16329,7 +16329,7 @@
       "deny_offer_allow_job": "इस जॉब के लिए {{rule}} को हमेशा अनुमति दो",
       "host_sign_in_waits": "साइन-इन का इंतज़ार",
       "host_sign_in_dont_wait": "साइन-इन का कभी इंतज़ार मत करो",
-      "usage_limit_wait": "आपकी उपयोग सीमा का इंतज़ार, {{time}} के बाद चलेगा"
+      "usage_limit_wait": "तुम्हारी उपयोग सीमा का इंतज़ार, {{time}} के बाद चलेगा"
     },
     "servicesTab": {
       "channels": "चैट प्लेटफ़ॉर्म",

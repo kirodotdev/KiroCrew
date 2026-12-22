@@ -1762,10 +1762,10 @@ async def test_a_cancel_during_the_usage_read_settles_the_row(tmp_path):
         admission = RunnerAdmission(store, lane=RunnerLane(2, mode="aimd"))
         fn = admitted_agent_fn(agent_fn, admission, run_id="ul1", session_key="parent")
         task = asyncio.ensure_future(fn("x", {}))
-        await asyncio.wait_for(reading.wait(), 10.0)
+        await await_until(reading)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 10.0)
+            await await_until(task)
         await settle_store_writes(store)
         state = await asyncio.to_thread(store.state_of, workflow_task_id("ul1", 1))
         assert state == m.CANCELLED, f"a cancel during the usage read settled as {state!r}"

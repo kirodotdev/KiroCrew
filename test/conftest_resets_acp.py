@@ -416,7 +416,8 @@ def _reset_usage_limit_pause():
     """No usage-limit hold, notice, windows or refresh request: ``usage_limit_pause``
     keeps them for the process, and a test that met a Kiro limit would hold the
     background passes, mute the cron bell, or lend its windows' reset to the tests
-    after it on the worker."""
+    after it on the worker. ``reset_state`` clears ``_hold_until``, ``_noticed_reset``,
+    ``_windows``, ``_refresh_requested``, ``_limit_met_at`` and ``_refresher``."""
 
     def clear():
         module = sys.modules.get("kiro_crew.usage_limit_pause")

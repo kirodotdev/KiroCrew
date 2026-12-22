@@ -29,8 +29,8 @@ keeps the plain stop: :func:`limit_reset_at` answers ``None``. A usage bar at
 The hold, the notice and the windows are this process's memory. shortcut: a
 gateway restart forgets them, so the first request after a restart meets the
 limit once more and records it again; persist them if that one request ever
-matters. A cron run, a sub-agent, a TaskRunner step and a workflow agent call
-read usage once before they decide (:func:`resolve_reset`, through the dashboard's
+matters. A cron run, a sub-agent, a TaskRunner step, a workflow agent call and a
+consolidation pass read usage once before they decide (:func:`resolve_reset`, through the dashboard's
 own refresh); shortcut: a refresh already running when the 402 lands is not
 waited for, and a process with no dashboard reads none, so that request keeps the
 plain stop; the chat turn ends either way and its bars update on the next poll. The hold is not per backend either: a limit on one harness
@@ -185,10 +185,10 @@ async def resolve_reset(exc: BaseException, timeout: float = _RESOLVE_SECS) -> N
     """Read usage once, now, for a Kiro 402 whose reset is not known yet.
 
     The 402 names no reset, so before a caller decides between waiting and failing
-    (a cron run, a sub-agent, a TaskRunner step, a workflow agent call) the reading
-    that names the spent window is fetched here, bounded by *timeout*; the reading
-    notes its windows (:func:`note_usage_windows`) and :func:`limit_reset_at` then
-    answers. No refresher (no dashboard in this process), any other error, or a
+    (a cron run, a sub-agent, a TaskRunner step, a workflow agent call, a
+    consolidation pass) the reading that names the spent window is fetched here,
+    bounded by *timeout*; the reading notes its windows (:func:`note_usage_windows`)
+    and :func:`limit_reset_at` then answers. No refresher (no dashboard in this process), any other error, or a
     reset already known returns at once. A slow refresh goes on after *timeout* and
     the caller keeps today's stop. Never raises.
     """
@@ -229,8 +229,9 @@ def hold_in_force(now: float | None = None) -> bool:
     return hold_until(now) is not None
 
 
-def record_hold(exc: BaseException) -> None:
-    """Hold background passes until the reset *exc* names, when it is known."""
+async def record_hold(exc: BaseException) -> None:
+    """Hold background passes until *exc*'s reset, read first when a Kiro 402 names none."""
+    await resolve_reset(exc)
     reset_at = limit_reset_at(exc)
     if reset_at is not None:
         note_hold(reset_at)

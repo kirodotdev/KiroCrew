@@ -2375,7 +2375,7 @@
       "copy_user_id": "Копировать ID пользователя",
       "user_id_copied": "Скопировано",
       "user_id_copy_failed": "Не удалось скопировать",
-      "usage_window_not_started": "Начнётся с вашего следующего запроса"
+      "usage_window_not_started": "Начнётся со следующего запроса"
     },
     "agentDropdownList": {
       "active_in_this_session": "Активен в этой сессии",

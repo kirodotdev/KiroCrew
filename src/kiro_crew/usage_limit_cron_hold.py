@@ -23,10 +23,9 @@ import logging
 from datetime import datetime
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from kiro_crew.cron_service.execution import USAGE_LIMIT_HELD_KIND
 
-#: ``CronJob.last_error_kind`` of a run that met a spent usage limit and held its job.
-USAGE_LIMIT_HELD_KIND = "usage_limit_held"
+logger = logging.getLogger(__name__)
 
 
 def _when(reset_at: float) -> str:
