@@ -855,7 +855,7 @@ def _throttle_retry_base_delay(exc: BaseException, attempt: int) -> float:
     attempts, and the curve's power of two overflows a float past attempt 1024.
     """
     delay = throttle_retry_delay(min(attempt, TRANSIENT_RETRIES))
-    if getattr(exc, "user_rate_limit", False) is True:
+    if request_limit_gate.paces(exc):
         delay = request_limit_gate.retry_delay(delay)
     return delay
 
@@ -878,7 +878,7 @@ def _keeps_pending_row(exc: BaseException, in_recovery_window: bool) -> bool:
     """
     if in_recovery_window:
         return True
-    return getattr(exc, "user_rate_limit", False) is True and request_limit_gate.active()
+    return request_limit_gate.paces(exc)
 
 
 async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:

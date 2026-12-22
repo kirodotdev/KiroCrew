@@ -79,10 +79,20 @@ def test_the_live_frame_reports_one_throttle(gate):
     assert gate.throttles_total == 1 and gate.cool_remaining() > 0
 
 
-def test_another_harness_reporting_the_frame_does_not_cool_kiro(gate):
-    """The frame still reads as the per-user limit, but only a gated backend feeds the gate."""
-    err = _raised(_LIVE_FRAME, backend="claude")
+@pytest.mark.parametrize("backend", ["kas", ""])
+def test_a_kiro_backend_s_per_user_throttle_is_paced(gate, backend):
+    err = _raised(_LIVE_FRAME, backend=backend)
+    assert err.user_rate_limit_gated is True and rlg.paces(err)
+    assert gate.throttles_total == 1
+
+
+@pytest.mark.parametrize("backend", ["claude", "codex"])
+def test_another_harness_reporting_the_frame_does_not_cool_kiro(gate, backend):
+    """The frame still reads as the per-user limit, as on main, but only a gated
+    backend feeds the gate and gets its pacing, so that chat keeps its own ladder."""
+    err = _raised(_LIVE_FRAME, backend=backend)
     assert err.user_rate_limit is True and err.throttle is True
+    assert err.user_rate_limit_gated is False and not rlg.paces(err)
     assert gate.throttles_total == 0 and gate.cool_remaining() == 0
 
 
@@ -108,6 +118,16 @@ def test_a_per_user_throttle_parks_on_one_scope_until_the_gate_opens(gate, monke
     assert signal is not None
     assert signal.dependency_scope == acp_provider.SCOPE_USER_RATE == "provider:kiro-user"
     assert signal.retry_at == pytest.approx(gate.cool_until_wall())
+
+
+def test_another_backend_s_per_user_throttle_keeps_its_own_scope(gate, monkeypatch):
+    from kiro_crew.taskq.adapters import acp_provider
+
+    monkeypatch.setattr(rlg, "gate_enabled", lambda: True)
+    err = _raised(_LIVE_FRAME, backend="claude")
+    err.model = "claude-opus-5.5"
+    signal = acp_provider.classify(err, "")
+    assert signal is not None and signal.dependency_scope == "provider:claude-opus-5.5"
 
 
 def test_with_the_gate_off_a_per_user_throttle_keeps_the_scope_main_gives_it(gate, monkeypatch):
@@ -528,6 +548,7 @@ def test_a_tool_server_reads_the_gateway_status_once(monkeypatch, answers):
 
 class _UserRate(Exception):
     user_rate_limit = True
+    user_rate_limit_gated = True
 
 
 def test_the_ladder_delay_waits_out_the_cool_down_at_any_attempt(gate):

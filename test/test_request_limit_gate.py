@@ -394,6 +394,7 @@ async def test_without_an_installed_gate_nothing_is_held_or_recorded():
 
 class _Throttle(Exception):
     user_rate_limit = True
+    user_rate_limit_gated = True
 
 
 @pytest.mark.asyncio

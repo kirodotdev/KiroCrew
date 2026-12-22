@@ -5844,9 +5844,12 @@ The rules below apply while it is on.
   `send_message_stream` has no callers and is not gated. Only the Kiro backends (`kas` and the kiro-cli harness, runtime id `""`)
   are counted or held.
 - **Report.** `_raise_acp_error` calls `pace_user_rate_limit`, which reports each
-  per-user throttle frame a Kiro backend sent to the gate. The same frame from
-  another harness still reads as the per-user limit (`AcpError.user_rate_limit`)
-  but is not reported, so it cools no Kiro session. With the switch off, the gate records the
+  per-user throttle frame a Kiro backend sent to the gate, and `_raise_acp_error`
+  marks that error `AcpError.user_rate_limit_gated`. The same frame from another
+  harness still reads as the per-user limit (`AcpError.user_rate_limit`), as on
+  main, but is not reported and is not paced (`request_limit_gate.paces` and the
+  taskq `provider:kiro-user` scope need the gated mark), so it cools no Kiro session
+  and its chat keeps its own ladder. With the switch off, the gate records the
   throttle for the status snapshot and logs it at debug level, with no cool-down
   warning.
 - **Cool-down.** A throttle outside an open cool-down opens one for the process: 30 s,

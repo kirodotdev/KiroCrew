@@ -60,10 +60,10 @@ SCOPE_USER_RATE = "provider:kiro-user"
 def scope_for(exc: BaseException, hint: str) -> str:
     """The per-user limit's one scope while the gate is active; else the caller's hint;
     else the rejected model."""
-    if getattr(exc, "user_rate_limit", False) is True:
-        from kiro_crew.agent_sdk.request_limit import active
+    if getattr(exc, "user_rate_limit_gated", False) is True:
+        from kiro_crew.agent_sdk.request_limit import paces
 
-        if active():
+        if paces(exc):
             return SCOPE_USER_RATE
     if hint:
         return hint

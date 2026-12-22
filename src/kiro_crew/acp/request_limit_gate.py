@@ -666,10 +666,11 @@ def cool_until_wall() -> float | None:
 def paces(exc: BaseException) -> bool:
     """Whether the gate paces the re-sends of a turn that *exc* ended.
 
-    True for Kiro's per-user limit while the gate is active. Such a turn has one
-    budget, :func:`wait_secs`, and the chat ladder's attempt count does not apply.
+    True for Kiro's per-user limit on a gated backend while the gate is active. Such
+    a turn has one budget, :func:`wait_secs`, and the chat ladder's attempt count does
+    not apply. The same frame from another backend keeps that backend's ladder.
     """
-    return getattr(exc, "user_rate_limit", False) is True and active()
+    return getattr(exc, "user_rate_limit_gated", False) is True and active()
 
 
 def recovery_left(ladder_started_at: float, *, now: float | None = None) -> float:
