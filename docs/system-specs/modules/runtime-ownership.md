@@ -398,7 +398,16 @@ NO goes on as main. On YES or an unreadable answer:
   its prompts from any other engine, so nothing is loaded elsewhere:
   `close_after_unconfirmed_close` closes the engine to joins and records the session, the
   turn is refused with the change still pending, as main refuses one it could not
-  compose, and the next placement goes back to the same engine.
+  compose. A later turn asks for the close again. A new start (a restart whose own close
+  went unanswered too) goes back to the same engine although `session_engine_native`
+  refuses a shared one: `resolve_chat_share` passes that one refusal when the lease table
+  sends the start to an engine that may still hold the session
+  (`FabricRuntimeOwnership.resident_engines`, `goes_back`), and the placement reads both
+  again before it confirms. The engine's own servers are held back there from before the
+  load is projected (`engine_native_leave.hold_back`, the mark above), so the session's
+  `engine_native` fact is NO for its sub-agents. Once a close is answered, the next start
+  opens an engine of its own. An engine that ended, is full or has another pool key takes
+  nobody back, and the refusal stands.
 
 Pinned by `test_engine_native_leave.py`.
 

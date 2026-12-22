@@ -41,6 +41,11 @@ class Tri(enum.Enum):
 #: Why a session gave up a shared engine mid-placement (``acp.engine_native_leave``).
 ENGINE_NATIVE_LEAVE: Final = "engine_native_leave"
 
+#: :func:`join_refusal`'s code for an engine that starts MCP servers itself. The one refusal
+#: a session goes past, and only back to the engine that may still hold it
+#: (``providers.chat_share_fabric``), with those servers held back.
+SESSION_ENGINE_NATIVE: Final = "session_engine_native"
+
 HttpScope = Literal["all", "control_plane", "none"]
 
 

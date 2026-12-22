@@ -23,6 +23,7 @@ import pytest
 from acp_runtime_helpers import _fast_no_report_ceiling  # noqa: F401
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
+from chat_runtime_sharing_helpers import _PlacementProvider
 from test_chat_session_not_found_recovery import _NOT_FOUND, _client, _drain, _state, _wire
 from test_kas_mcp_reinject_unchanged_set import _SID, _session
 
@@ -37,8 +38,9 @@ from kiro_crew.acp.kas_settings_mcp import excluded_whole, finish_settings_mcp
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
-from kiro_crew.fabric_session_verdict import facts_at_placement, join_refusal
+from kiro_crew.fabric_session_verdict import Tri, facts_at_placement, join_refusal
 from kiro_crew.llm_helpers import acp_error_is_session_not_found
+from kiro_crew.providers import chat_share, chat_share_fabric
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 fabric = pytest.mark.usefixtures("runtime_fabric_on")
@@ -238,24 +240,171 @@ async def test_an_unanswered_close_refuses_the_turn_and_loads_nowhere(shared, ag
         await shared.provider.apply_pending_mcp_reinjection()
 
 
+class _Starts:
+    """``start(agent=)``: the chat's real start, admission and placement, with the harness
+    and the config read stubbed; ``during`` runs between the two."""
+
+    def __init__(self, shared: _Shared, monkeypatch: pytest.MonkeyPatch) -> None:
+        config = SimpleNamespace(
+            dashboard=SimpleNamespace(feature_previews={"chat_runtime_sharing": True}),
+            agent=SimpleNamespace(
+                chat_runtime_sharing_max_sessions=64, chat_runtime_sharing_harnesses={}
+            ),
+        )
+
+        async def native_never(*_args: Any) -> bool:
+            return False
+
+        async def holds(self: Any) -> tuple[Any, ...]:
+            era, tier, ssh = self._raw_era, self._sandbox_tier, self._forward_ssh
+            return self._spec_generation, era, tier, ssh, self._kas_telemetry
+
+        monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: config)
+        monkeypatch.setattr(chat_share, "kas_chat_sharing_ready", lambda pin="", floor=(): True)
+        monkeypatch.setattr(chat_share, "member_scope_of", lambda key: ("", ""))
+        monkeypatch.setattr(chat_share_fabric, "_refuses_native_subagents", native_never)
+        monkeypatch.setattr(chat_share_fabric.ChatSharePlacement, "_read_confirmation", holds)
+        monkeypatch.setattr("kiro_crew.agent.require_fork_governance", lambda *_a: None)
+        self.shared = shared
+        self.engines = [shared.runtime]
+        self.work_dir = "/w"
+        self.during: Any = None
+
+    async def spawn(self) -> Any:
+        if ro.table()._entries:
+            pid = UNALLOCATABLE_PID + 1 + len(self.engines)
+            self.engines.append(SimpleNamespace(pid=pid, is_alive=lambda: True))
+            self.engines[-1]._harness = SimpleNamespace()
+            self.engines[-1].work_scratch_dir = None
+            self.engines[-1].kill = AsyncMock()
+        return self.engines[-1]
+
+    async def start(self, key: str = KEY) -> tuple[Any, Any, Any]:
+        """The provider, its placement and its engine; no placement is an engine of its own."""
+        provider = _PlacementProvider(backend=ACP_BACKEND_KAS)
+        provider.owning_app = ""
+        provider._owning_session_key = lambda: key
+        share = await chat_share_fabric.resolve_chat_share(
+            provider,
+            work_dir=self.work_dir,
+            agent="mine" if key == KEY else "neighbour",
+            sandbox_mode="auto",
+            extra_env={},
+            mcp_gateway_overlay=None,
+            mcp_gateway_socket=None,
+            configured_model="",
+            launch_agent="",
+            remote_workspace=False,
+        )
+        if self.during is not None:
+            self.during()
+        return provider, share, None if share is None else await share.place(self.spawn)
+
+    async def leave_unanswered(self) -> None:
+        """Both chats start on one engine, the agent opts in, and neither the turn's close
+        nor the reset's is answered."""
+        for key in (OTHER, KEY):
+            _, share, engine = await self.start(key)
+            assert engine is self.shared.runtime
+            ro.table().mark_started(share.lease)
+        provider = self.shared.provider
+        provider._runtime_lease, provider._shared_runtime = share.lease, True
+        self.write("mine", True, tools=["read"])
+        self.shared.answers_close = False
+        with pytest.raises(AcpError):
+            await self.shared.turn()
+        provider._handle.is_turn_active = False
+        provider._handle.destroy = AsyncMock()
+        await provider.shutdown()
+
+
+@pytest.fixture
+def starts(shared, agents, monkeypatch):
+    agents("neighbour", False, tools=["read"])
+    got = _Starts(shared, monkeypatch)
+    got.write = agents
+    return got
+
+
 @fabric
 @pytest.mark.asyncio
-async def test_the_next_placement_after_an_unanswered_close_is_the_same_engine(shared, agents):
-    await shared.place()
-    agents("mine", True, tools=["read"])
-    shared.answers_close = False
-    with pytest.raises(AcpError):
-        await shared.turn()
-    shared.provider._handle.is_turn_active = False
-    # The reset's own close is not answered either: the engine may still hold the session.
-    shared.provider._handle.destroy = AsyncMock()
-    await shared.provider.shutdown()
+async def test_the_next_start_after_an_unanswered_close_is_the_same_engine_held_back(
+    shared, starts
+):
+    """KAS refuses this session's prompts from any other engine, though the agent file
+    now refuses a shared one; the servers that rule is about are held back there."""
+    await starts.leave_unanswered()
 
-    async def spawn() -> Any:
-        raise AssertionError("KAS refuses this session's prompts from another engine")
+    provider, share, engine = await starts.start()
 
-    back = await ro.table().acquire("k", KEY, spawn, cap=64)
-    assert back.runtime.pid == shared.runtime.pid
+    assert engine is shared.runtime and share.joined
+    assert engine.pid == shared.runtime.pid and starts.engines == [shared.runtime]
+    assert shared.deferred
+    # The engine starts none for this chat, so its sub-agents ride there as before.
+    assert provider._session_facts.engine_native is Tri.NO
+    assert provider._join_refusal == ""
+
+
+@fabric
+@pytest.mark.asyncio
+async def test_a_start_once_the_close_is_answered_has_its_own_engine(shared, starts):
+    await starts.leave_unanswered()
+    _, share, _ = await starts.start()
+    # It goes again, and this time the engine answers.
+    shared.answers_close = True
+    with shared.runtime.keep_record_on_teardown(_SID):
+        assert await shared.runtime.evict_session(_SID)
+    await ro.table().release(share.lease)
+
+    provider, share, _ = await starts.start()
+
+    assert share is None
+    assert provider._join_refusal == "session_engine_native"
+
+
+@fabric
+@pytest.mark.asyncio
+async def test_a_close_answered_during_the_placement_sends_the_chat_to_its_own_engine(
+    shared, starts
+):
+    await starts.leave_unanswered()
+    starts.during = shared.runtime._unconfirmed_teardowns.clear
+
+    _, share, engine = await starts.start()
+
+    assert engine is not shared.runtime and not share.joined
+    assert not shared.deferred
+
+
+@fabric
+@pytest.mark.parametrize("why", ["another key", "dead"])
+@pytest.mark.asyncio
+async def test_an_engine_that_cannot_take_it_back_leaves_the_refusal_standing(
+    shared, starts, monkeypatch, why
+):
+    await starts.leave_unanswered()
+    if why == "dead":
+        monkeypatch.setattr(shared.runtime, "is_alive", lambda: False)
+    else:
+        monkeypatch.setattr(chat_share_fabric, "project_seal_of", lambda _folder: ("sealed",))
+
+    provider, share, _ = await starts.start()
+
+    assert share is None and provider._join_refusal == "session_engine_native"
+
+
+@fabric
+@pytest.mark.asyncio
+async def test_a_return_with_the_agent_opted_out_again_holds_nothing_back(shared, starts):
+    await starts.leave_unanswered()
+    _, share, _ = await starts.start()
+    assert shared.deferred
+    await ro.table().release(share.lease)
+    starts.write("mine", False, tools=["read"])
+
+    _, share, engine = await starts.start()
+
+    assert engine is shared.runtime and not shared.deferred
 
 
 # ── Live work: applied in place, the engine's own servers held back ──────────────

@@ -578,6 +578,25 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             if session_key and _pid_of(entry.runtime) == pid and self._alive(entry):
                 entry.unconfirmed[session_key] = session_id
 
+    def resident_engines(self, session_key: str) -> list[OwnedRuntime]:
+        """The live runtimes that may still hold *session_key*'s session, after a close they
+        did not answer."""
+        held = [e for e in self._entries if e.holds_unconfirmed(session_key)]
+        return [e.runtime for e in held if self._alive(e)]
+
+    def goes_back(self, key: Hashable, session_key: str, cap: int) -> bool:
+        """Whether :meth:`_pick` sends this start back to one of them now."""
+        return any(self._takes_back(e, key, session_key, cap) for e in self._entries)
+
+    def _takes_back(self, entry: _Entry, key: Hashable, session_key: str, cap: int) -> bool:
+        return (
+            entry.key == key
+            and entry.holds_unconfirmed(session_key)
+            and len(entry.leases) < cap
+            and session_key not in entry.leases.values()
+            and self._alive(entry)
+        )
+
     def _wake_place_waiters(self) -> None:
         waiters, self._place_waiters = self._place_waiters, []
         for waiter in waiters:
@@ -792,13 +811,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         for entry in self._entries:
             # Still resident there, so KAS refuses its prompt from any other engine: back
             # to it whatever closed it, its burst, its age or its class.
-            if (
-                entry.key == key
-                and entry.holds_unconfirmed(session_key)
-                and len(entry.leases) < cap
-                and session_key not in entry.leases.values()
-                and self._alive(entry)
-            ):
+            if self._takes_back(entry, key, session_key, cap):
                 return entry
         now = _now()
         sticky = self._last_for_session.get(session_key)

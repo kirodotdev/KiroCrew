@@ -20,6 +20,10 @@ fact is read again, before anything is closed:
 A close the engine does not answer leaves the session possibly resident, and KAS refuses
 a prompt for a session another engine holds. The turn is then refused with the change
 still pending, as main refuses one it could not apply, and nothing is loaded elsewhere.
+A start that finds such a close still unanswered goes back to that engine although the
+fact now refuses a shared one, with the engine's servers held back
+(``providers.chat_share_fabric``, :func:`hold_back`); once a close is answered, the next
+start opens an engine of its own.
 """
 
 from __future__ import annotations
@@ -38,8 +42,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.acp.session_provider")
 
 #: The harness attribute naming the session keys whose engine-started servers are held
-#: back. The harness object is one engine's, so the mark ends with the engine and no
-#: later placement meets it.
+#: back. The harness object is one engine's, so the mark ends with the engine; a placement
+#: on the same engine again sets it anew (:func:`hold_back`).
 _DEFERRED_ATTR = "_engine_native_deferred"
 
 
@@ -74,6 +78,13 @@ def deferred(harness: Any, session_key: str) -> bool:
 def _defer(harness: Any, session_key: str, on: bool) -> None:
     held = harness.__dict__.setdefault(_DEFERRED_ATTR, set())
     held.add(session_key) if on else held.discard(session_key)
+
+
+def hold_back(runtime: Any, session_key: str, on: bool) -> None:
+    """Set at a placement on *runtime*, before the session is projected: whether the engine's
+    own servers are held back for *session_key* there."""
+    if on or deferred(getattr(runtime, "_harness", None), session_key):
+        _defer(runtime._harness, session_key, on)
 
 
 async def _must_stay(session_key: str) -> bool:
@@ -157,4 +168,4 @@ async def _leave(self: AcpSessionProvider, old: Any, key: str) -> None:
     )
 
 
-__all__ = ["EngineNativeLeave", "deferred", "settle_engine_native"]
+__all__ = ["EngineNativeLeave", "deferred", "hold_back", "settle_engine_native"]
