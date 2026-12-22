@@ -58,6 +58,13 @@ async def test_a_non_owner_dashboard_session_is_refused(wired, monkeypatch) -> N
     assert resp.status == 403
 
 
+@pytest.mark.asyncio
+async def test_an_app_token_is_refused_even_with_a_grant_for_the_path(wired, monkeypatch) -> None:
+    _preview(monkeypatch, True)
+    resp = await automations.api_automations(_req("GET", "/api/automations", app_token="some-app"))
+    assert resp.status == 403
+
+
 def test_the_route_is_labelled_as_a_read() -> None:
     label = ROUTES[("GET", "/api/automations")]
     assert label.action == "automations.read"

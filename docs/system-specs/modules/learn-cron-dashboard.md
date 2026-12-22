@@ -2897,7 +2897,8 @@ tab button, and neither calls the route below. The Schedule page is the same
 either way (`SchedulePage.automationsPreview.test.tsx`).
 
 The tab reads `GET /api/automations` (`dashboard/handlers/automations.py`,
-owner-only, 404 `preview_off` while the preview is off), which answers
+owner-only through `require_owner_dashboard_request`, so an app token is refused
+even with a grant for the path; 404 `preview_off` while the preview is off), which answers
 `automations_inventory.collect`: one read of each trigger store, off the event
 loop, with no lock and no write, so no store's bytes or mtime change. Each store
 reports `ok`, `missing` or `unreadable` (with the error; a store whose location

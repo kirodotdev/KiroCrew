@@ -111,11 +111,13 @@ def _snapshot(live: dict[str, Any]) -> dict:
 
 async def api_automations(request: web.Request) -> web.Response:
     """GET /api/automations -- the rows, each store's state, and their total."""
-    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
     from kiro_crew.edition_locks import preview_on
     from kiro_crew.sel import sel
 
-    denied = await require_owner_for_dashboard_caller(request, "automations.read")
+    # The strict owner gate: an app token, even one granted this path, is not
+    # the owner, and the inventory names every person's and app's triggers.
+    denied = await require_owner_dashboard_request(request, "automations.read")
     if denied is not None:
         return denied
     if not await asyncio.to_thread(preview_on, PREVIEW):
