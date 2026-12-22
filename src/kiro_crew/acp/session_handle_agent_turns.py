@@ -37,7 +37,7 @@ import contextlib
 import logging
 import weakref
 from collections.abc import AsyncGenerator, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.client import _effective_prompt_timeout_async
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _starts_agent_turn
@@ -84,8 +84,9 @@ class AgentTurnQueue(asyncio.Queue):  # type: ignore[type-arg]
         #: Only a permission request opens a turn (``ACP_BACKENDS_REQUEST_STARTED_TURNS``).
         self.requests_only = requests_only
         #: What a cancelled turn left queued (``note_left``): the next drain answers it,
-        #: and no turn starts at it. Weak: a frame that left the queue is not kept here.
-        self.left_by_cancelled_turn: tuple[weakref.ref[JsonRpcMessage], ...] = ()
+        #: and no turn starts at it. Held as weak references (``note_left``), so a
+        #: frame that left the queue is not kept here.
+        self.left_by_cancelled_turn: tuple[JsonRpcMessage, ...] = ()
 
     def opens_turn_on(self, msg: JsonRpcMessage) -> bool:
         """Whether *msg* is a frame that can open a turn on this queue at all."""
@@ -129,7 +130,8 @@ class AgentTurnQueue(asyncio.Queue):  # type: ignore[type-arg]
     def oldest(self) -> JsonRpcMessage | None:
         """The longest-waiting frame after the last one a cancelled turn left, or None."""
         waiting = getattr(self, "_queue", None) or ()
-        left = [f for ref in self.left_by_cancelled_turn if (f := ref()) is not None]
+        refs: Any = self.left_by_cancelled_turn
+        left = [f for ref in refs if (f := ref()) is not None]
         if not left:
             self.left_by_cancelled_turn = ()
             return waiting[0] if waiting else None
@@ -138,9 +140,9 @@ class AgentTurnQueue(asyncio.Queue):  # type: ignore[type-arg]
 
     def note_left(self, frames: list[JsonRpcMessage]) -> None:
         """Record *frames*, read while a cancelled turn waited for its answer, as its own."""
-        self.left_by_cancelled_turn = tuple(
-            weakref.ref(frame) for frame in frames if frame is not None  # None: the death sentinel
-        )
+        # None: the sentinel a dead runtime queued, which no weak reference takes.
+        refs: Any = tuple(weakref.ref(frame) for frame in frames if frame is not None)
+        self.left_by_cancelled_turn = refs
 
     def put_nowait(self, item: JsonRpcMessage | None) -> None:
         super().put_nowait(item)

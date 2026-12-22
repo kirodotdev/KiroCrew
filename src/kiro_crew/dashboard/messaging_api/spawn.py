@@ -1426,8 +1426,8 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     fabric = runtime_fabric_on()
     mcp_done: Any = None
     mcp_keys: dict[str, Any] = {}
-    mcp_unknown: web.Response | None = None
     if fabric:
+        mcp_unknown: web.Response | None = None
         # ``mcp_servers``: servers the run reported missing, fenced by this parent's
         # own set, written after the busy and gone checks and undone if the dispatch
         # fails.
