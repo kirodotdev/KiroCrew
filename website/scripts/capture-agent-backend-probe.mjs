@@ -47,7 +47,8 @@ const CLAUDE_INSTALL = 'npm i -g @agentclientprotocol/claude-agent-acp'
  * from that harness's own `AgentAuthDeclaration` in `agent_sdk/host_auth.py`.
  *
  * The panel no longer names a harness. It renders `sign_in_remedy` VERBATIM when
- * `signs_in_separately` is true, and says nothing otherwise — so these strings are
+ * `signs_in_separately` is true (translated only where `serverCopy.ts` holds its
+ * exact English), and says nothing otherwise — so these strings are
  * copied from the declarations rather than paraphrased. A scene carrying reworded
  * prose would be a screenshot of a sentence the server never emits, which is the
  * one thing a fixture harness must not do once the wording is server-owned.

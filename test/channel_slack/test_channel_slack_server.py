@@ -142,6 +142,9 @@ def test_a_bot_author_is_heard_only_when_listed_by_id(tmp_path: Path) -> None:
         post = {"type": "message", "channel": "C1", "ts": "2.0", "user": "alice", "text": "hi"}
         assert (message_update({**post, **mark}, "UBOT") or ("", {}))[1]["is_bot"] is True
         assert (message_update(post, "UBOT") or ("", {}))[1]["is_bot"] is False
+    # Slackbot's own post (a reminder) carries no app mark, and is no person's.
+    reminder = {"type": "message", "channel": "C1", "ts": "3.0", "user": "USLACKBOT", "text": "x"}
+    assert (message_update(reminder, "UBOT") or ("", {}))[1]["is_bot"] is True
     bot_post = _update(1, "B9")
     bot_post["message"]["is_bot"] = True
     everyone = _inbox(tmp_path, {"momo": ["*"]})
@@ -302,7 +305,8 @@ def test_a_listed_senders_backfilled_message_is_live_and_a_journal_row_is_not(
     # so Slack returns it again: its key is known and it is not taken.
     feed.gaps[("D1", "")] = "50.0"
     # Sent while no socket was open: the sender's message, a reply in its thread, a
-    # post an app made under the sender's id, and one from a sender heard through "*".
+    # post an app made under the sender's id, and one from a sender heard through "*"
+    # (a direct message, where "*" gives no grant).
     history = [
         said("100.0"),
         said("200.0", thread_ts="200.0", reply_count=1),
@@ -349,11 +353,11 @@ def test_a_listed_senders_backfilled_message_is_live_and_a_journal_row_is_not(
         assert await host._take({**page, "vouched": lambda: True})
 
     anyio.run(poll_and_take)
-    # The host's own rule is unchanged: a person's plain message from a listed id.
+    # The host's own rule: a plain message from a listed id, whoever posted under it.
     assert handed_on == [
         ("100.0", False),
         ("200.0", True),
-        ("400.0", False),
+        ("400.0", True),
         ("500.0", False),
         ("300.0", True),
     ]

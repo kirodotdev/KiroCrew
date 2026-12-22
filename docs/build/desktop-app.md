@@ -652,8 +652,11 @@ same way). Key details:
 - **Windows `Scripts\` launchers are relocatable** — pip's `Scripts\<name>.exe`
   launchers embed the build machine's absolute `python.exe` in their `#!` line,
   and `Scripts\` is on every agent's `PATH`. Both Windows bundle writers run
-  `packaging/relocate_windows_scripts.py`, which replaces each one with
-  `Scripts\<name>.cmd` running `<name>-script.py` under `%~dp0..\python.exe`
+  `packaging/relocate_windows_scripts.py`, which writes each one's script out as
+  `<name>-script.py` and rewrites `<name>.exe` with the same stub, a `#!` naming
+  `<launcher_dir>\..\python.exe`, and a bootstrap that runs that script with
+  the caller's arguments as a list. It writes no `.cmd`, which cmd.exe would
+  parse, splitting an argument at `&` and expanding `%NAME%` in it
   (`Scripts\kirocrew.cmd` is the `bin\` shim's copy). Native executables such as
   `uv.exe` stay as they are; a frozen launcher with no script payload fails the
   build. `test/test_build_desktop_windows_launcher.py` pins both writers.
@@ -2220,16 +2223,23 @@ container defers to its image.
 Settings → About shows one automatic-update switch, **Update overnight**
 (`overnight_update`), in the desktop app's window and in a browser. Where the
 app's own updater owns the install, the app reads the same key (and downloads
-nothing by itself until it has read it from the gateway it runs, or for two
-minutes after start when that gateway does not answer:
+nothing by itself until it has read it from the gateway on this computer that its
+main window shows, started by the app or not, or for two minutes after start when
+that gateway does not answer:
 `overnight.createPreferenceGate`; with nothing read and nothing cached it is
 off, the key's default), so the row is
 drawn in the app's update section and is never held by the gateway's
 `update_auto_effect`; a gateway the app attaches to rather than bundles shows the
 gateway's row, under the same rule, `website/src/utils/updateSwitches.ts`. A
-local gateway the app did not start is never read back, so the value set in the
-window is the app's own (`overnight.savePreference`); a remote crew's switch
-never reaches the app. Where
+local gateway the app did not start is read with the session the main window
+signed in with (the local secret goes only to the app's own gateway), over that
+session's network stack, since the gateway pins a session to the loopback address
+it signed in from (`gateway-arm.js` `cookieFetchImpl`), and a save
+reads the switch back (`overnight.savePreference`); only while the gateway does
+not answer, or answers without the switch (an older gateway), is the value set
+in a window kept, and only from a window showing the main window's gateway. The
+switch of a remote crew (one recorded for its port) never reaches the app, and
+the overnight restart runs only for the gateway the app runs. Where
 `config.local.json` sets `overnight_update`, the switch says so (the note appears
 once a save, a refusal or a check reports the pin) and stays usable, since a
 click is how a removed override is noticed. The app's install-on-quit is owned by

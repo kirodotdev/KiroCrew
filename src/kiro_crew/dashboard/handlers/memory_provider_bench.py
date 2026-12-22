@@ -234,7 +234,9 @@ def _llm(request: web.Request, model: str) -> Any:
     sessions = request.app["state"].sessions
 
     async def call(prompt: str) -> str:
-        return await _call_on_own_session(sessions, prompt, model)
+        # Billed as the bench's own helper call. The owner starts a run, but its many
+        # calls are the bench's, not a person's turns.
+        return await _call_on_own_session(sessions, prompt, model, surface="bg:memory_bench")
 
     return call
 

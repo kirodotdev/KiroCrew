@@ -2,10 +2,12 @@
 
 Every start and stop condition, the pause reasons, the duty cap, the frame-rate ceiling
 (across streams too), the idle step-down, the early tick at a dispatch's end within both,
-the skip while a dispatch runs, one frame in flight, the late-ack step-down, the
-unchanged-frame skip and the panel that arrives to it, the slow call that stalls a stream
-until a model capture returns an image, and ``busy`` for a second session. Nothing here starts a thread or sleeps: the clock is a value the test
-moves.
+the skip while a dispatch runs and the turn it keeps, one frame in flight, the late-ack
+step-down, the unchanged-frame skip and the panel that arrives to it, the slow call that
+stalls a stream until a model capture returns an image, ``busy`` past the stream cap, and
+several streams taking turns under the one duty budget, each with its own rate, pause,
+rung, ack and skip, and one that joins two others and ticks within the shared gap.
+Nothing here starts a thread or sleeps: the clock is a value the test moves.
 """
 
 from __future__ import annotations
@@ -325,30 +327,40 @@ class TestStartAndStop:
             h.watch()
         assert not h.source.idle()
 
-    def test_a_second_session_is_told_busy(self, h):
+    def test_a_second_session_streams_beside_the_first(self, h):
         h.drive("chat-1")
         h.watch("chat-1")
         h.drive("chat-2")
         h.watch("chat-2")
         tick = h.tick()
         assert tick.session_key == "chat-1"
-        assert h.sink.last_state("chat-2") == (ls.STATE_ENDED, ls.REASON_BUSY)
+        assert h.sink.last_state("chat-2") == (ls.STATE_LIVE, "")
+        assert [r["stream"] for event, r in h.sink.audits if event == "start"] == ["s1", "s2"]
+
+    def test_a_session_past_the_cap_is_told_busy_once(self, h):
+        keys = [f"chat-{n}" for n in range(1, ls.MAX_LIVE_STREAMS + 2)]
+        for key in keys:
+            h.drive(key)
+            h.watch(key)
+        h.tick()
+        last = keys[-1]
+        assert h.sink.last_state(last) == (ls.STATE_ENDED, ls.REASON_BUSY)
+        assert all(h.sink.last_state(key) == (ls.STATE_LIVE, "") for key in keys[:-1])
         # Told once, not on every step.
         h.source.step()
-        assert sum(1 for s in h.sink.states if s[0] == "chat-2") == 1
+        assert sum(1 for s in h.sink.states if s[0] == last) == 1
 
-    def test_the_second_session_starts_once_the_first_stops(self, h):
-        h.drive("chat-1")
-        h.watch("chat-1")
-        h.drive("chat-2")
-        h.watch("chat-2")
+    def test_the_session_past_the_cap_starts_once_a_stream_stops(self, h):
+        keys = [f"chat-{n}" for n in range(1, ls.MAX_LIVE_STREAMS + 2)]
+        for key in keys:
+            h.drive(key)
+            h.watch(key)
         h.frame(h.tick())
         h.source.set_visible("chat-1", False)
         # Its first tick keeps the rate the last tick of the gateway set.
         assert _wait(h.source.step()) == pytest.approx(0.2)
-        h.clock.advance(0.2)
-        tick = h.tick()
-        assert (tick.session_key, tick.stream) == ("chat-2", "s2")
+        assert h.sink.last_state(keys[-1]) == (ls.STATE_LIVE, "")
+        assert len(h.source._streams) == ls.MAX_LIVE_STREAMS
 
     def test_a_tick_is_governed_by_the_key_the_dispatch_named(self, h):
         h.registry.set_key_fold(lambda key: key.removeprefix("dashboard:"))
@@ -449,8 +461,8 @@ class TestRate:
         # 1 / max_fps after the last one began, and no sooner.
         assert _wait(h.source.step()) == pytest.approx(0.15)
 
-    @pytest.mark.parametrize(("max_fps", "elapsed", "wait"), [(1, 0.05, 0.75), (5, 0.3, 0.95)])
-    def test_a_new_stream_keeps_both_limits_from_the_last_tick(self, h, max_fps, elapsed, wait):
+    @pytest.mark.parametrize(("max_fps", "elapsed", "wait"), [(1, 0.1, 0.15), (5, 0.3, 0.95)])
+    def test_a_new_stream_keeps_the_duty_gap_from_the_last_tick(self, h, max_fps, elapsed, wait):
         h.facts.max_fps = max_fps
         h.drive()
         h.watch()
@@ -460,7 +472,12 @@ class TestRate:
         h.watch()
         assert _wait(h.source.step()) == pytest.approx(wait)
         h.clock.advance(wait)
-        assert h.tick().stream == "s2"
+        # Its own frame-rate ceiling counts from this first tick on.
+        tick = h.tick()
+        assert tick.stream == "s2"
+        h.frame(tick, JPEG_B, elapsed=0.01)
+        h.acked()
+        assert _wait(h.source.step()) == pytest.approx(1 / max_fps)
 
     def test_a_tick_that_ends_after_its_stream_still_spaces_the_next(self, h):
         h.drive()
@@ -591,6 +608,41 @@ class TestPauseAndStall:
         h.clock.advance(0.8)
         assert isinstance(h.source.step(), ls.Tick)
 
+    def test_a_yielded_tick_sends_nothing_and_says_the_picture_waits(self, h):
+        h.drive()
+        h.watch()
+        h.frame(h.tick())
+        h.acked()
+        h.clock.advance(1.0)
+        h.source.tick_done(h.tick(), ls.LiveFrame(yielded=True), 0.001)
+        assert len(h.sink.frames) == 1
+        # Another chat's model call holds the connection: the card stops saying live.
+        assert h.sink.last_state("chat-1") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        assert ls.TICK_YIELDED not in ls.LIVE_REASONS
+        # A second yield keeps the wait; the next frame ends it.
+        h.clock.advance(1.0)
+        h.source.tick_done(h.tick(), ls.LiveFrame(yielded=True), 0.001)
+        assert h.sink.last_state("chat-1") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        h.clock.advance(1.0)
+        h.frame(h.tick(), JPEG_B)
+        assert len(h.sink.frames) == 2
+        assert h.sink.last_state("chat-1") == (ls.STATE_LIVE, "")
+        assert h.sink.states.count(("chat-1", "s1", ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)) == 1
+
+    def test_a_yield_while_its_own_chat_calls_says_nothing(self, h):
+        h.drive()
+        h.watch()
+        h.frame(h.tick())
+        h.acked()
+        h.clock.advance(1.0)
+        tick = h.tick()
+        # Its own chat's call started after the tick went out: that call holds the
+        # connection, not another chat's.
+        h.registry.dispatch_started("chat-1")
+        h.source.tick_done(tick, ls.LiveFrame(yielded=True), 0.001)
+        assert h.sink.last_state("chat-1") == (ls.STATE_LIVE, "")
+        assert all(s[3] != ls.REASON_ANOTHER_WINDOW for s in h.sink.states)
+
     def test_a_reason_outside_the_closed_set_is_never_sent(self, h):
         h.drive()
         h.watch()
@@ -636,13 +688,475 @@ class TestPauseAndStall:
         h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY - 2.0)
         assert isinstance(h.source.step(), ls.Tick)
 
-    def test_a_held_tick_answers_a_new_watcher_stalled(self, h):
+    def test_a_held_tick_answers_only_its_own_chat_stalled(self, h):
         h.drive("chat-1")
         h.watch("chat-1")
         h.tick()
         h.clock.advance(ls.LIVE_SLOW_CALL_SECS + 0.1)
+        # Another chat's new watcher: the slow window is not its own.
         h.watch("chat-2")
-        assert h.sink.last_state("chat-2") == (ls.STATE_ENDED, ls.REASON_STALLED)
+        assert ("chat-2", "", ls.STATE_ENDED, ls.REASON_STALLED) not in h.sink.states
+        h.source.set_visible("chat-1", True, "tab-b")
+        assert h.sink.states[-1] == ("chat-1", "s1", ls.STATE_ENDED, ls.REASON_STALLED)
+
+
+def _jpeg(n: int) -> bytes:
+    return b"\xff\xd8\xff" + str(n).encode() * 8
+
+
+class TestManyStreams:
+    @staticmethod
+    def _stream(h: Harness, *keys: str) -> None:
+        for key in keys:
+            h.drive(key)
+            h.watch(key)
+
+    def test_the_cap_leaves_a_dispatch_worker_for_a_model_call(self):
+        from kiro_crew.computer_use import capture_bound, dispatch_pool
+
+        assert ls.MAX_LIVE_STREAMS == dispatch_pool.MAX_DISPATCH_WORKERS - 1
+        assert capture_bound.MAX_CAPTURE_WORKERS == dispatch_pool.MAX_DISPATCH_WORKERS
+
+    def test_two_sessions_take_turns_each_on_its_own_stream(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        first = h.tick()
+        h.frame(first, JPEG_A)
+        h.acked()
+        h.clock.advance(0.2)
+        second = h.tick()
+        h.frame(second, JPEG_B)
+        h.acked()
+        assert (first.session_key, first.stream) == ("chat-1", "s1")
+        assert (second.session_key, second.stream) == ("chat-2", "s2")
+        assert [(f.session_key, f.stream) for f in h.sink.frames] == [
+            ("chat-1", "s1"),
+            ("chat-2", "s2"),
+        ]
+        h.clock.advance(0.2)
+        assert h.tick().session_key == "chat-1"
+
+    def test_the_streams_share_one_duty_budget_in_turn(self, h):
+        keys = [f"chat-{n}" for n in range(1, ls.MAX_LIVE_STREAMS + 1)]
+        self._stream(h, *keys)
+        counts = dict.fromkeys(keys, 0)
+        ticks: list[tuple[float, float]] = []
+        refresh = h.clock.now
+        end = h.clock.now + 60
+        for n in range(10_000):
+            if h.clock.now >= end:
+                break
+            if h.clock.now >= refresh:
+                # Keep every session driving and watched; only the share is measured.
+                self._stream(h, *keys)
+                refresh += 5
+            step = h.source.step()
+            if isinstance(step, ls.Wait):
+                assert step.seconds > 0
+                h.clock.advance(step.seconds)
+                continue
+            started, elapsed = h.clock.now, 0.1
+            h.clock.advance(elapsed)
+            h.frame(step, _jpeg(n), elapsed=elapsed, fp=f"f{n}")
+            h.acked()
+            ticks.append((started, elapsed))
+            counts[step.session_key] += 1
+            assert max(counts.values()) - min(counts.values()) <= 1, counts
+        # Every tick began at least elapsed / duty after the one before, whichever stream.
+        for (start, elapsed), (after, _e) in zip(ticks, ticks[1:]):
+            assert after - start >= elapsed / ls.LIVE_TARGET_DUTY - 1e-9
+        held = sum(elapsed for _s, elapsed in ticks[:-1])
+        assert held / (ticks[-1][0] - ticks[0][0]) <= ls.LIVE_TARGET_DUTY + 1e-9
+        # And the budget is spent: about 0.4 s a tick, shared, for 60 s.
+        assert len(ticks) >= 140
+
+    #: One tick's walk and capture in the joiner tests, and the duty gap it leaves.
+    TICK = 0.04
+    GAP = TICK / ls.LIVE_TARGET_DUTY
+
+    def _play(self, h: Harness, until: float) -> list[tuple[float, str]]:
+        """Run the hub's loop to *until*; each tick's start and session, every frame new."""
+        ticks: list[tuple[float, str]] = []
+        while h.clock.now < until - 1e-9:
+            step = h.source.step()
+            if isinstance(step, ls.Wait):
+                h.clock.now = min(h.clock.now + step.seconds, until)
+                continue
+            ticks.append((h.clock.now, step.session_key))
+            h.clock.advance(self.TICK)
+            mark = f"{h.clock.now:.4f}"
+            h.frame(step, b"\xff\xd8\xff" + mark.encode(), elapsed=self.TICK, fp=mark)
+            h.acked()
+        return ticks
+
+    def _two_staggered(self, h: Harness) -> list[tuple[float, str]]:
+        """Two streams at 2 fps, the second 250 ms after the first, for three seconds."""
+        h.facts.max_fps = 2
+        t0 = h.clock.now
+        self._stream(h, "chat-1")
+        ticks = self._play(h, t0 + 0.25)
+        self._stream(h, "chat-2")
+        ticks += self._play(h, t0 + 3)
+        # In turn, and always one of them inside the interval a stream's own ceiling leaves.
+        turns = [key for _at, key in ticks[-4:]]
+        assert turns in (["chat-1", "chat-2"] * 2, ["chat-2", "chat-1"] * 2)
+        assert max(b[0] - a[0] for a, b in zip(ticks[-4:], ticks[-3:])) < 0.5
+        return ticks
+
+    @pytest.mark.parametrize("offset", [0.0, 0.1, 0.2])
+    def test_a_stream_that_joins_two_staggered_ones_ticks_within_the_duty_gap(self, h, offset):
+        ticks = self._two_staggered(h)
+        ticks += self._play(h, h.clock.now + offset)
+        joined = h.clock.now
+        self._stream(h, "chat-3")
+        ticks += self._play(h, joined + 5)
+        first = next((at for at, key in ticks if key == "chat-3"), None)
+        assert first is not None, "the third stream never ticked"
+        # The bound: the gap the last tick leaves, whatever the other two do.
+        assert first - joined <= self.GAP + 1e-9
+        # Every tick keeps the shared gap, so the budget is the same for three as for two.
+        starts = [at for at, _key in ticks]
+        assert min(b - a for a, b in zip(starts, starts[1:])) >= self.GAP - 1e-9
+        # And each stream, the joiner included, keeps its own ceiling and its share.
+        for key in ("chat-1", "chat-2", "chat-3"):
+            own = [at for at, mine in ticks if mine == key and at >= first]
+            assert min(b - a for a, b in zip(own, own[1:])) >= 0.5 - 1e-9
+            assert len(own) >= 9, (key, own)
+
+    def test_a_joiner_whose_call_runs_when_its_first_turn_comes_keeps_the_turn(self, h):
+        self._two_staggered(h)
+        h.registry.dispatch_started("chat-3")
+        h.registry.target_published("chat-3", APP, BUDGET, had_image=True)
+        h.watch("chat-3")
+        started = h.clock.now
+        # The slot at 0.25 s belongs to the stream that has never ticked.
+        ticks = self._play(h, started + 0.6)
+        h.registry.dispatch_ended("chat-3")
+        assert ticks == []
+        at, key = self._play(h, started + 0.7)[0]
+        assert (at, key) == (pytest.approx(started + 0.6), "chat-3")
+
+    def test_a_stream_that_waited_past_the_cap_ticks_within_the_gap_of_its_start(self, h):
+        self._two_staggered(h)
+        self._stream(h, "chat-3", "chat-4")
+        self._play(h, h.clock.now + 1)
+        assert h.sink.last_state("chat-4") == (ls.STATE_ENDED, ls.REASON_BUSY)
+        h.source.set_visible("chat-3", False)
+        started = h.clock.now
+        ticks = self._play(h, started + 2)
+        assert next(at for at, key in ticks if key == "chat-4") - started <= self.GAP + 1e-9
+
+    def test_a_dispatch_holds_only_its_own_sessions_ticks(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        h.registry.dispatch_started("chat-1")
+        seen = []
+        for n in range(20):
+            step = h.source.step()
+            if isinstance(step, ls.Wait):
+                h.clock.advance(step.seconds)
+                continue
+            seen.append(step.session_key)
+            h.frame(step, _jpeg(n), fp=f"f{n}")
+            h.acked()
+        assert seen and set(seen) == {"chat-2"}
+        h.registry.dispatch_ended("chat-1")
+        h.clock.advance(1.0)
+        assert h.tick().session_key == "chat-1"
+
+    def test_a_stream_whose_calls_run_when_the_slot_opens_still_gets_its_turns(self, h):
+        # Two chats each call a tool once a second: chat-1 from 0.02 to 0.45 s, chat-2
+        # from 0.25 to 0.90 s. A tick takes 0.2 s, so the next one may start 0.8 s later:
+        # at the end of chat-1's call, while chat-2's call runs. Unless chat-2 keeps its
+        # turn, chat-1 takes every tick and chat-2 none (the Linux two-chat row).
+        self._stream(h, "chat-1", "chat-2")
+        t0 = h.clock.now
+        calls = {"chat-1": (0.02, 0.45), "chat-2": (0.25, 0.90)}
+        edges = sorted(
+            (t0 + second + at, key, began)
+            for second in range(31)
+            for key, (start, end) in calls.items()
+            for at, began in ((start, True), (end, False))
+        )
+        counts = {"chat-1": 0, "chat-2": 0}
+        n = 0
+        while h.clock.now < t0 + 30:
+            while edges and edges[0][0] <= h.clock.now:
+                _at, key, began = edges.pop(0)
+                if began:
+                    h.registry.dispatch_started(key)
+                else:
+                    h.registry.dispatch_ended(key)
+            for key in counts:
+                h.watch(key)
+            step = h.source.step()
+            if isinstance(step, ls.Wait):
+                # The hub thread wakes at the wait's end or at the next dispatch edge.
+                h.clock.now = min(h.clock.now + step.seconds, edges[0][0])
+                continue
+            assert h.registry.view(step.session_key).in_flight == 0
+            n += 1
+            h.clock.advance(0.2)
+            h.frame(step, _jpeg(n), elapsed=0.2, fp=f"f{n}")
+            h.acked()
+            counts[step.session_key] += 1
+        assert sum(counts.values()) >= 30
+        assert min(counts.values()) >= 0.4 * sum(counts.values()), counts
+
+    def test_a_kept_turn_waits_for_a_dispatch_at_most_a_second(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        # chat-1's call never ends, and chat-1 has the older turn.
+        h.registry.dispatch_started("chat-1")
+        starts: list[float] = []
+        for _ in range(200):
+            if len(starts) == 4:
+                break
+            step = h.source.step()
+            if isinstance(step, ls.Wait):
+                h.clock.advance(step.seconds)
+                continue
+            assert step.session_key == "chat-2"
+            starts.append(h.clock.now)
+            h.frame(step, _jpeg(len(starts)), fp=f"f{len(starts)}")
+            h.acked()
+        # Each tick waits the duty gap of the last (0.05 s / 0.25) and the kept turn.
+        gaps = [after - before for before, after in zip(starts, starts[1:])]
+        assert gaps == pytest.approx([0.2 + ls.LIVE_TURN_HOLD_SECS] * 3)
+
+    def test_the_oldest_turn_of_the_streams_a_dispatch_holds_is_kept(self, h):
+        keys = ("chat-1", "chat-2", "chat-3")
+        self._stream(h, *keys)
+        order: "list[str]" = []
+        while len(order) < 3:
+            step = h.source.step()
+            if isinstance(step, ls.Wait):
+                h.clock.advance(step.seconds)
+                continue
+            order.append(step.session_key)
+            h.frame(step, _jpeg(len(order)), fp=f"f{len(order)}")
+            h.acked()
+        assert order == list(keys)
+        # chat-1 ticked longest ago and chat-3 last; both now run a call, chat-2 none.
+        h.registry.dispatch_started("chat-1")
+        h.registry.dispatch_started("chat-3")
+        h.clock.advance(1.0)
+        assert _wait(h.source.step()) == pytest.approx(ls.LIVE_TURN_HOLD_SECS)
+        h.registry.dispatch_ended("chat-1")
+        assert h.tick().session_key == "chat-1"
+
+    def test_no_second_tick_starts_before_the_first_is_done(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        first = h.tick()
+        h.clock.advance(0.5)
+        # chat-2 is due by both limits, but chat-1's tick is still out.
+        assert isinstance(h.source.step(), ls.Wait)
+        h.frame(first, elapsed=0.5)
+        # Out for 0.5 s: the duty cap leaves 2 s from its start.
+        h.clock.advance(1.5)
+        assert h.tick().session_key == "chat-2"
+
+    def test_a_pause_holds_only_its_own_stream(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        h.source.tick_done(h.tick(), ls.held(ls.REASON_SECURE_FIELD), 0.05)
+        h.clock.advance(0.2)
+        tick = h.tick()
+        assert tick.session_key == "chat-2"
+        h.frame(tick)
+        assert h.sink.last_state("chat-1") == (ls.STATE_PAUSED, ls.REASON_SECURE_FIELD)
+        assert h.sink.last_state("chat-2") == (ls.STATE_LIVE, "")
+        assert [f.session_key for f in h.sink.frames] == ["chat-2"]
+
+    def test_a_late_ack_steps_down_only_its_own_stream(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        h.frame(h.tick())
+        h.clock.advance(0.2)
+        # A frame in flight on chat-1 leaves chat-2 its turn.
+        tick = h.tick()
+        assert tick.session_key == "chat-2"
+        h.frame(tick, JPEG_B)
+        out = h.sink.frames[-1]
+        assert h.source.ack("chat-1", out.stream, out.seq) is False
+        h.acked()
+        h.clock.advance(ls.LIVE_ACK_TIMEOUT_SECS)
+        first = h.tick()
+        h.frame(first, JPEG_C, fp="f2")
+        h.acked()
+        h.clock.advance(0.2)
+        second = h.tick()
+        rungs = {t.session_key: t.request.image_max_px for t in (first, second)}
+        assert rungs == {"chat-1": ls.LIVE_RUNGS[1].max_px, "chat-2": ls.LIVE_RUNGS[0].max_px}
+
+    def test_each_stream_skips_only_its_own_unchanged_frame(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        h.frame(h.tick(), JPEG_A)
+        h.acked()
+        h.clock.advance(0.2)
+        # The same bytes as chat-1's frame are new to chat-2's stream.
+        h.frame(h.tick(), JPEG_A)
+        h.acked()
+        h.source.set_visible("chat-2", True, client="tab-2")
+        h.clock.advance(0.2)
+        h.frame(h.tick(), JPEG_A)
+        h.clock.advance(0.2)
+        # Unchanged too, but a panel joined chat-2 and holds no frame of it.
+        h.frame(h.tick(), JPEG_A)
+        assert [f.session_key for f in h.sink.frames] == ["chat-1", "chat-2", "chat-2"]
+
+    def test_closing_one_panel_ends_only_its_stream(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        h.frame(h.tick())
+        h.acked()
+        h.source.set_visible("chat-1", False)
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_WATCHED)
+        assert h.sink.last_state("chat-2") == (ls.STATE_LIVE, "")
+        assert [(e, r["stream"]) for e, r in h.sink.audits] == [
+            ("start", "s1"),
+            ("start", "s2"),
+            ("stop", "s1"),
+        ]
+        h.clock.advance(0.2)
+        assert h.tick().session_key == "chat-2"
+        assert not h.source.idle()
+
+    def test_close_ends_every_stream_and_frees_the_tick_it_handed_out(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        h.tick()
+        h.source.close()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_WATCHED)
+        assert h.sink.last_state("chat-2") == (ls.STATE_ENDED, ls.REASON_NOT_WATCHED)
+        assert sorted(r["stream"] for e, r in h.sink.audits if e == "stop") == ["s1", "s2"]
+        # The tick close() found out is never done; it holds no stream that starts after.
+        h.clock.advance(1.0)
+        assert h.tick().stream == "s3"
+
+    def test_a_stalled_window_holds_the_thread_and_ends_only_its_stream(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        tick = h.tick()
+        slow = ls.LIVE_SLOW_CALL_SECS + 0.5
+        h.clock.advance(slow)
+        # chat-2's beat while chat-1's window holds the one thread: its own window is
+        # not the slow one, so it is told its picture waits for that one.
+        told = len(h.sink.states)
+        h.watch("chat-2")
+        assert ("chat-2", "s2", ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW) in h.sink.states[told:]
+        assert isinstance(h.source.step(), ls.Wait)
+        h.frame(tick, elapsed=slow)
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_STALLED)
+        assert h.sink.last_state("chat-2") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY - slow)
+        tick = h.tick()
+        assert (tick.session_key, tick.stream) == ("chat-2", "s2")
+        h.frame(tick)
+        assert h.sink.last_state("chat-2") == (ls.STATE_LIVE, "")
+        assert [f.session_key for f in h.sink.frames] == ["chat-2"]
+        assert all(s[0] != "chat-2" or s[3] != ls.REASON_STALLED for s in h.sink.states)
+
+    def test_a_tick_one_stream_holds_pauses_the_others_until_their_own_next_tick(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        h.frame(h.tick())
+        h.clock.advance(0.2)
+        h.frame(h.tick())
+        assert h.sink.last_state("chat-1") == (ls.STATE_LIVE, "")
+        assert h.sink.last_state("chat-2") == (ls.STATE_LIVE, "")
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        held = h.tick()
+        assert held.session_key == "chat-1"
+        # Inside the bound a beat says nothing new.
+        told = len(h.sink.states)
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS - 0.1)
+        h.watch("chat-2")
+        assert h.sink.states[told:] == []
+        h.clock.advance(0.2)
+        # chat-2's panel beats while chat-1's tick is held: its picture waits for that
+        # window, so it says paused; chat-1's own panel is told its tick is held.
+        h.watch("chat-2")
+        assert h.sink.states[-2:] == [
+            ("chat-1", held.stream, ls.STATE_ENDED, ls.REASON_STALLED),
+            ("chat-2", "s2", ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW),
+        ]
+        # A panel that joins chat-2 meanwhile hears the same.
+        h.source.set_visible("chat-2", True, "tab-b")
+        assert h.sink.states[-1] == ("chat-2", "s2", ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        # chat-1's tick returns, but chat-2's picture does not change before its own next
+        # tick, which the shared gap holds: it still waits.
+        told = len(h.sink.states)
+        h.frame(held, elapsed=ls.LIVE_SLOW_CALL_SECS + 0.1)
+        assert h.sink.states[told:] == []
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_STALLED)
+        assert h.sink.last_state("chat-2") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        h.drive("chat-2")
+        h.clock.advance(1.0)
+        assert isinstance(h.source.step(), ls.Wait)
+        h.watch("chat-2")
+        mine = lambda: [s for s in h.sink.states[told:] if s[0] == "chat-2"]  # noqa: E731
+        assert mine() == []
+        # Its own next tick brings its next frame, and live again with it, on its stream.
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY - 1.0 - 1.6 + 0.01)
+        tick = h.tick()
+        assert (tick.session_key, tick.stream) == ("chat-2", "s2")
+        h.frame(tick, JPEG_B)
+        assert mine() == [("chat-2", "s2", ls.STATE_LIVE, "")]
+        assert (h.sink.frames[-1].session_key, h.sink.frames[-1].jpeg) == ("chat-2", JPEG_B)
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_STALLED)
+
+    def test_a_stream_paused_for_its_own_window_gets_that_reason_back(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        h.frame(h.tick())
+        h.clock.advance(0.2)
+        h.source.tick_done(h.tick(), ls.held(ls.REASON_SECURE_FIELD), 0.05)
+        assert h.sink.last_state("chat-2") == (ls.STATE_PAUSED, ls.REASON_SECURE_FIELD)
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        held = h.tick()
+        assert held.session_key == "chat-1"
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS + 0.1)
+        h.source.held_check()
+        assert h.sink.last_state("chat-2") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        h.frame(held)
+        assert h.sink.last_state("chat-2") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        # Its own next tick finds the field still on screen.
+        h.drive("chat-2")
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        tick = h.tick()
+        assert tick.session_key == "chat-2"
+        h.source.tick_done(tick, ls.held(ls.REASON_SECURE_FIELD), 0.05)
+        assert h.sink.last_state("chat-2") == (ls.STATE_PAUSED, ls.REASON_SECURE_FIELD)
+
+    def test_a_yielded_tick_leaves_the_other_streams_turn(self, h):
+        self._stream(h, "chat-1", "chat-2")
+        h.source.tick_done(h.tick(), ls.LiveFrame(yielded=True), 0.01)
+        h.clock.advance(0.2)
+        assert h.tick().session_key == "chat-2"
+        assert h.sink.last_state("chat-1") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        assert h.sink.last_state("chat-2") == (ls.STATE_LIVE, "")
+
+    def test_a_tick_that_returns_past_the_bound_before_the_check_tells_the_others(self, h):
+        # The Linux tick ends at its deadline, the slow-call bound, so it can return
+        # before the hub's held check runs: the check then finds no tick out.
+        self._stream(h, "chat-1", "chat-2", "chat-3")
+        h.frame(h.tick())
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        held = h.tick()
+        assert held.session_key == "chat-2"
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS + 0.003)
+        told = len(h.sink.states)
+        h.source.tick_done(
+            held, ls.held(ls.REASON_WINDOW_UNAVAILABLE), ls.LIVE_SLOW_CALL_SECS + 0.003
+        )
+        assert sorted(h.sink.states[told:]) == [
+            ("chat-1", "s1", ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW),
+            ("chat-2", "s2", ls.STATE_ENDED, ls.REASON_STALLED),
+            ("chat-3", "s3", ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW),
+        ]
+        h.clock.advance(0.1)
+        h.source.held_check()
+        assert len(h.sink.states) == told + 3
+        # Each reads live again on its own next tick that returns a frame, after the gap.
+        h.drive("chat-1")
+        h.drive("chat-3")
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        tick = h.tick()
+        assert tick.session_key == "chat-3"
+        h.frame(tick, JPEG_B)
+        assert h.sink.last_state("chat-3") == (ls.STATE_LIVE, "")
+        assert h.sink.last_state("chat-1") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
 
 
 class TestNeverRaises:
@@ -694,7 +1208,8 @@ class TestHelpers:
 
     def test_the_reason_sets_split_the_closed_set(self):
         assert ls.PAUSE_REASONS.isdisjoint(ls.END_REASONS)
-        assert ls.LIVE_REASONS == ls.PAUSE_REASONS | ls.END_REASONS
+        assert ls.WAIT_REASONS.isdisjoint(ls.PAUSE_REASONS | ls.END_REASONS)
+        assert ls.LIVE_REASONS == ls.PAUSE_REASONS | ls.END_REASONS | ls.WAIT_REASONS
 
     def test_a_window_that_does_not_answer_pauses_the_stream(self):
         assert ls.REASON_NOT_RESPONDING in ls.PAUSE_REASONS
@@ -786,6 +1301,119 @@ class TestAHeldTick:
         h.clock.advance(ls.LIVE_SLOW_CALL_SECS + 0.1)
         h.watch()
         assert h.sink.states[-1] == ("chat-1", "s1", ls.STATE_ENDED, ls.REASON_STALLED)
+
+    def test_the_held_check_tells_every_watching_panel_without_waiting_for_a_beat(self, h):
+        for key in ("chat-1", "chat-2", "chat-3"):
+            h.drive(key)
+            h.watch(key)
+        h.frame(h.tick())
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        held = h.tick()
+        assert held.session_key == "chat-2"
+        told = len(h.sink.states)
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS)
+        h.source.held_check()
+        assert h.sink.states[told:] == []
+        h.clock.advance(0.1)
+        h.source.held_check()
+        h.source.held_check()
+        assert sorted(h.sink.states[told:]) == [
+            ("chat-1", "s1", ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW),
+            ("chat-2", "s2", ls.STATE_ENDED, ls.REASON_STALLED),
+            ("chat-3", "s3", ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW),
+        ]
+        h.frame(held, elapsed=0.05)
+        assert h.sink.last_state("chat-1") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        assert h.sink.last_state("chat-3") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        assert h.sink.last_state("chat-2") == (ls.STATE_ENDED, ls.REASON_STALLED)
+        # With no tick out, the check says nothing.
+        told = len(h.sink.states)
+        h.source.held_check()
+        assert h.sink.states[told:] == []
+        # Each waiting stream reads live again on its own next tick, one at a time.
+        h.drive("chat-1")
+        h.drive("chat-3")
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        tick = h.tick()
+        assert tick.session_key == "chat-3"
+        h.frame(tick)
+        assert h.sink.last_state("chat-3") == (ls.STATE_LIVE, "")
+        assert h.sink.last_state("chat-1") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        h.clock.advance(1.0)
+        assert h.tick().session_key == "chat-1"
+
+    def test_a_frame_that_names_the_wait_reason_reads_as_the_window_unavailable(self, h):
+        h.drive()
+        h.watch()
+        h.source.tick_done(h.tick(), ls.held(ls.REASON_ANOTHER_WINDOW), 0.05)
+        assert h.sink.last_state("chat-1") == (ls.STATE_PAUSED, ls.REASON_WINDOW_UNAVAILABLE)
+
+    @pytest.mark.parametrize(
+        ("outcome", "told"),
+        [
+            ("unchanged", (ls.STATE_LIVE, "")),
+            ("held", (ls.STATE_PAUSED, ls.REASON_SECURE_FIELD)),
+            ("slow", (ls.STATE_ENDED, ls.REASON_STALLED)),
+        ],
+    )
+    def test_a_waiting_streams_own_tick_ends_the_wait_with_no_new_frame(self, h, outcome, told):
+        for key in ("chat-1", "chat-2"):
+            h.drive(key)
+            h.watch(key)
+        h.frame(h.tick())
+        h.acked()
+        h.clock.advance(0.2)
+        h.frame(h.tick())
+        h.acked()
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        held = h.tick()
+        assert held.session_key == "chat-1"
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS + 0.1)
+        h.source.held_check()
+        h.frame(held, elapsed=ls.LIVE_SLOW_CALL_SECS + 0.1)
+        assert h.sink.last_state("chat-2") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        h.drive("chat-2")
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        tick = h.tick()
+        assert tick.session_key == "chat-2"
+        sent = len(h.sink.frames)
+        if outcome == "unchanged":
+            h.frame(tick, JPEG_A)
+        elif outcome == "held":
+            h.source.tick_done(tick, ls.held(ls.REASON_SECURE_FIELD), 0.05)
+        else:
+            h.clock.advance(ls.LIVE_SLOW_CALL_SECS + 0.1)
+            h.frame(tick, JPEG_B, elapsed=ls.LIVE_SLOW_CALL_SECS + 0.1)
+        # No frame came, and the card still leaves the wait: never stuck in it.
+        assert len(h.sink.frames) == sent
+        assert h.sink.last_state("chat-2") == told
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_STALLED)
+
+    def test_a_waiting_streams_own_tick_that_yields_keeps_the_wait_until_a_frame(self, h):
+        for key in ("chat-1", "chat-2"):
+            h.drive(key)
+            h.watch(key)
+        h.frame(h.tick())
+        h.acked()
+        h.clock.advance(0.2)
+        h.frame(h.tick())
+        h.acked()
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        held = h.tick()
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS + 0.1)
+        h.source.held_check()
+        h.frame(held, elapsed=ls.LIVE_SLOW_CALL_SECS + 0.1)
+        h.drive("chat-2")
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        tick = h.tick()
+        assert tick.session_key == "chat-2"
+        h.source.tick_done(tick, ls.LiveFrame(yielded=True), 0.01)
+        # No frame came: the picture is the one from before the wait, so it still waits.
+        assert h.sink.last_state("chat-2") == (ls.STATE_PAUSED, ls.REASON_ANOTHER_WINDOW)
+        h.clock.advance(1.0)
+        h.frame(h.tick(), JPEG_B)
+        assert h.sink.last_state("chat-2") == (ls.STATE_LIVE, "")
+        assert h.sink.frames[-1].jpeg == JPEG_B
 
     def test_a_tick_held_past_the_bound_stalls_even_when_the_call_itself_was_quick(self, h):
         h.drive()

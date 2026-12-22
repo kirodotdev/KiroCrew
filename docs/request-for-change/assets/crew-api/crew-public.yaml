@@ -4812,7 +4812,8 @@ paths:
         whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement
         it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches
         the same knowledge library the dashboard searches, archived items left out, and answers at most limit
-        rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title,
+        rows, best first. The machine owner searches every source; a delegated credential searches the Global
+        sources only, never a source the owner gave to one bot. A query that matches nothing is 200 with an empty results. (3) A row carries title,
         snippet (at most 200 characters), score and source_id, each text passed through the gateway''s
         credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that
         is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10,
@@ -5740,6 +5741,56 @@ paths:
         '200':
           description: Whether the server runs, the event log's head, and each Bot channel session's last delivery
             and error
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+  /v1/crew/bot-messaging/bots/{bot}/home:
+    put:
+      operationId: put_v1_crew_bot_messaging_bots_bot_home
+      summary: Open a Bot's home channel, the chat its Bot page shows
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: bot
+        in: path
+        required: true
+        description: The Bot's member slug
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The Bot's home channel, made on first open, with the caller among its people
           headers:
             X-Request-Id:
               $ref: ./components.yaml#/components/headers/X-Request-Id

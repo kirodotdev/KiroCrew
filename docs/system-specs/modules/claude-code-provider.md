@@ -105,7 +105,8 @@ Both operator-facing surfaces read that one verdict:
 - `kirocrew doctor` prints Claude Code's row — present, absent with the missing
   components named, or uncheckable. When a configured role selects `claude`
   (`crewmate_harness.configured_harness_choices`: `agent.acp_backend`,
-  `agent.member_acp_backend`, a Bot's pin or an enabled failover member), a missing
+  `agent.member_acp_backend`, the harness a Bot runs on, or the knowledge extraction
+  pool's pick where it runs; an enabled failover member is optional), a missing
   component is a ❌ row and an issue (doctor exits 1), because every session on
   that role fails to spawn.
   Otherwise it is an optional backend and never a hard failure; kiro-cli is the
@@ -301,10 +302,15 @@ gets none, as with the scheduler rules. In the flag (an adapter below 0.114.0, o
 after a stdin refusal, below) both copies ride the command line: the SDK passes
 `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows caps,
 with the rest of the line, at 32,767 characters. Settings past
-`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without Crew's copy of these rules, with a
-warning, so the spawn does not fail with `E2BIG`. The budget counts the bytes the frame
-sends: a lone surrogate, such as a held project server name Kiro Crew cannot pass on,
-counts as the U+FFFD written in its place, so measuring it never stops a start before the
+`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` (120,000 bytes, 12,000 on Windows) go without
+Crew's copy of these rules, with a warning, so the spawn does not fail with `E2BIG`.
+The 11,071 bytes left under Linux's limit with 4 KiB pages
+(`_CLAUDE_SETTINGS_ARG_LIMIT`) are for what the adapter merges into that argument
+itself (`CLAUDE_MODEL_CONFIG` from its environment) and the keys the envelope adds
+after a measure; macOS caps only the whole command line, at 1 MiB. The budget counts
+the bytes the frame sends: a lone surrogate, such as a held project server name Kiro
+Crew cannot pass on, counts as the U+FFFD written in its place, so measuring it never
+stops a start before the
 bad-name refusal or the whole-file hold decides it. On Windows the rule set is larger
 than that budget, so there, in the flag, only a seed Crew governs carries them. Another open Crew
 session's seed that the exclusion leaves out, recorded in this data home, carries the
@@ -411,19 +417,43 @@ start costs a launcher user about 1.7 seconds on the session's first start (the 
 probe at 0.115.0: 5.7 s behind `adds-settings` against 4.0 s with none, median of five).
 claude-agent-acp starts Claude Code for `session/load` through the same
 `createSession` as `session/new` (its v1 agent), so a resumed chat's load is
-refused the same way and falls through to a `session/new` that is refused too; the
-resume id and the fork request that attempt consumed are put back, so the second attempt
-loads the chat's own session (two refused Claude Code spawns for a resume). If that second
-attempt is the refused one (its first failed for another reason), `ensure_ready` starts
-once more. From then on that session sends `settingsDelivery: "argv"`,
-so the SDK passes `settings` in the CLI's `--settings` flag as every release did
+refused the same way. A launcher can add its own `--settings` to `--resume` starts only
+(#55328) and accept a `session/new`, so the shared start's fallback from a failed load
+would open a fresh session in place of the chat. When the load's settings fit the argv
+budget whole (`_claude_sent_settings_fit_argv`, recorded with the envelope), the Claude
+client's `_wait_for_response` raises the refusal past that fallback
+(`client_claude_mode_seams._classify_load_refusal`), and `_initialize_session` sets
+`_claude_whole_settings_in_flag`, kept for the client's life, in place of
+`_claude_settings_in_flag`. That session's envelopes are still built for stdin, so
+nothing is cut from them: from then on one that fits the budget whole names
+`settingsDelivery: "argv"` (`_claude_session_meta`), and one past it goes over stdin with
+every ask, as before the refusal (behind a launcher that refuses every start, that start
+is refused once more and the session then takes `_claude_settings_in_flag`). Claude Code
+is then handed Crew's `--settings` beside the launcher's own on a resume, as behind a
+launcher that adds it to every start (below). A start that names the flag and is still
+refused for stdin settings counts as one past the budget: its request's project hold
+(`hold_session_params`) can add a server after the envelope is measured, and the adapter
+sends settings that no longer fit over stdin. Behind a launcher that refuses every start
+the session then takes `_claude_settings_in_flag`; behind a resume-only one the fallback
+opens a fresh session. A refused load past the budget keeps the
+fallback, since the flag could carry its settings only by cutting Crew's own ask rules:
+its `session/new` goes over stdin with every rule. Behind a launcher that refuses every start
+that `session/new` is refused too and the session takes `_claude_settings_in_flag`;
+behind one that refuses `--resume` starts only it opens a fresh session and the chat is
+not loaded. On Windows Crew's credential-path rules alone are past the budget (above), so
+a session that carries them always keeps the fallback. On a refusal the resume id and the
+fork request that attempt consumed are put back, so the second attempt loads the chat's
+own session. If that second attempt is the refused one (its first failed for another
+reason), `ensure_ready` starts once more. From then on a session with
+`_claude_settings_in_flag` sends `settingsDelivery: "argv"`, so the SDK passes
+`settings` in the CLI's `--settings` flag as every release did
 before, within the budget. The adapter spreads the client's options over its own
 choice (its `cliDelivery` function, which both its v1 and v2 agents read). On an
 adapter below 0.114.0, or one whose version is not known, every envelope names the
 flag as before: 0.113.0 puts settings in the flag for a CLI that
 `CLAUDE_CODE_EXECUTABLE` names whatever the client asks, and the SDK that 0.107.x
 ships has no stdin delivery. A Claude Code older than 2.1.326 cannot take MCP servers
-over stdin either, which the flag does not change; its second start fails the same way
+over stdin either, which the flag does not change; its later starts fail the same way
 and the adapter's message names the update. claude-agent-acp's own
 `claude auth status --json` probe still passes the session's settings in `--settings`
 (`auth-status-reporter.js`); a failure there only leaves the reported sign-in stale.
@@ -2280,6 +2310,55 @@ Frames: `test/fixtures/acp_frames/claude/raw-sdk-workflow.jsonl`,
 `raw-sdk-background-shell.jsonl` and the live `raw-sdk-tasks-live.jsonl`. Contract
 tests: `test/test_claude_raw_sdk_tasks.py` and
 `test/test_claude_raw_sdk_tasks_lifecycle.py`.
+
+### A Workflow agent's tool calls
+
+Claude Code asks permission for a Workflow agent's tool call through the adapter's
+`canUseTool`, and claude-agent-acp (0.115.0) then sends the call on the root session with
+no `parentToolUseId` and never sends its result. Left there, the row would run until the
+turn ends, a held steer would wait as long, and the stale-turn gate would stay off.
+
+`acp/workflow_agent_calls.py` reads the result where Claude Code writes it, the agent's
+transcript `projects/<project>/<sid>/subagents/workflows/<run>/agent-<id>.jsonl`. Both
+turn loops (`client_turn._prompt_loop`, `session_handle_dispatch._dispatch_events`) read
+their frames through its `next_frame`. While the session has a Workflow run and a call
+with no result, it looks at the transcripts every `POLL_SECS`, off the event loop, and
+returns each result found as the `tool_call_update` the adapter does not send, so the
+row, the open call, its timers, the hooks and the audit row settle as for any result.
+Calls are matched by exact id and only calls a turn showed are looked for, so the
+parent's own call, whose result is in the parent's transcript, is never settled there.
+The frame is stamped as a child's (`workflow-agent:<id>`), so a session directive in the
+result is refused (`_late_child_mark`).
+
+A result can be written before the loop reads its call's frame. Where its row is (path,
+start, length, never its text) goes into an index of the `MAX_UNMATCHED` rows whose
+transcripts were written last, and the look after the call opens reads it from there. A
+response that arrives while a call is open ends the turn, so it goes back to the front of
+the client's buffer or the handle's queue, the transcripts are looked at once more, and
+what that look found is returned before it. A look that fails or is cancelled leaves the
+response there to be read.
+
+The transcripts are listed and opened by `acp/claude_background_calls.py`
+(`newest_transcripts`, `open_transcript`), so both readers follow no symlink and have the
+same listing and walk bounds. This reader asks for Workflow agents' transcripts only
+(`workflow_agents=True`): the walk starts at `subagents/workflows` and the listing counts
+only `<run>/agent-*.jsonl`, so no number of ordinary subagents' transcripts hides one. The
+working directory is resolved in the same worker thread.
+
+Bounds: `MAX_OPEN_CALLS` calls a session, the `MAX_FILES` newest Workflow transcripts a
+look (of a walk that stops after the directory that takes it past 16,384 entries), and
+`MAX_LOOK_BYTES` read in one look over all of them. A look reads the newest transcript
+first, each on from its saved position, and the next look goes on where it stopped:
+unread rows are never refused for their age, and old transcripts keep no new result
+waiting, the look before the answer included. A result in a transcript past `MAX_FILES`,
+or in one row longer than `MAX_LOOK_BYTES`, is not found, and its call keeps its row as
+sent. Read positions are kept for those `MAX_FILES` transcripts only. An id is watched
+and matched up to `MAX_CALL_ID_BYTES` of UTF-8. A call dropped at `MAX_OPEN_CALLS`, or
+refused for a longer id, is counted and logged, and its row gets an `in_progress` update
+saying its result is no longer tracked: its outcome is unknown, and the update has no
+child stamp because the call can be the parent's own. A call still open at the turn's end
+is looked for again in the next turn. Tests:
+`test/test_claude_workflow_agent_calls.py`.
 
 ### Images Claude reads
 
