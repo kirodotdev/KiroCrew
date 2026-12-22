@@ -271,7 +271,10 @@ class TestDashboardImportIsLeaf:
         (no-new-work-on-gateway-boot-path clause 5 — gate the import, not just
         the handler). A cold import of a low fan-out entry (``chat_folders``)
         must also succeed: the eager handlers/__init__ re-export this test pins
-        against once closed a boot-order cycle through session_control."""
+        against once closed a boot-order cycle through session_control. The
+        low-battery note and its battery reader are off by default, so the
+        heartbeat imports them only once the setting is on; the ``/api/system``
+        collector imports the reader on its first collection, after boot."""
         result = _probe(
             "import json, sys\n"
             "import kiro_crew.dashboard.server\n"
@@ -282,6 +285,8 @@ class TestDashboardImportIsLeaf:
             "    'service': 'kiro_crew.memory_graph_service' in sys.modules,\n"
             "    'layout': 'kiro_crew.memory_graph_layout' in sys.modules,\n"
             "    'numpy': 'numpy' in sys.modules,\n"
+            "    'battery_note': 'kiro_crew.dashboard.low_battery_notice' in sys.modules,\n"
+            "    'battery_reader': 'kiro_crew.platform_compat_battery' in sys.modules,\n"
             "}))\n"
         )
         assert result["mcp_apps"] is False, "mcp_apps must load on first request, not at boot"
@@ -290,6 +295,8 @@ class TestDashboardImportIsLeaf:
         assert result["service"] is False
         assert result["layout"] is False
         assert result["numpy"] is False
+        assert result["battery_note"] is False, "the low-battery note must load only once it is on"
+        assert result["battery_reader"] is False
 
     def test_importing_origin_pulls_no_handler_tree(self) -> None:
         result = _probe(
