@@ -182,15 +182,17 @@ def _interactive_approval(
             return _by_host(True)
 
         def _by_person(approved: bool) -> bool:
-            if approved and _kinds and _mode_slot is not None:
-                session_approvals.remember(_mode_slot, _kinds)
             by = ""
-            if approved and _mode_answers:
+            if approved and _person_only.get("yolo_answers"):
+                by = take_mode_answer(self.dashboard_state, approval_id)
+            elif approved and _mode_answers:
                 # Drawn while no mode answered it, so a mode turned on since did, not a
                 # person: the sweep of every waiting card says which, and a YOLO is live.
                 by = take_mode_answer(self.dashboard_state, approval_id)
                 if not by and (safety_override().is_active() or _chat_yolo()):
                     by = ANSWERED_BY_YOLO
+            if approved and not by and _kinds and _mode_slot is not None:
+                session_approvals.remember(_mode_slot, _kinds)
             person_ask.answered_by_mode(event, by)
             return approved
 
@@ -226,15 +228,14 @@ def _interactive_approval(
         # the parent session (a sub-agent of the Bot's worker). Of the shortcuts below
         # only YOLO approves it; else the person's prompt at the end can.
         from kiro_crew import mate_held_rules, person_ask
-        from kiro_crew.dashboard import session_approvals
+        from kiro_crew.dashboard import answering_mode, session_approvals
         from kiro_crew.dashboard.approval_posture import take_mode_answer
-        from kiro_crew.dashboard.deny_override import RUN_TAKES_MODE, root_chat
+        from kiro_crew.dashboard.deny_override import RUN_TAKES_MODE
         from kiro_crew.dashboard.grant_answers import (
             ANSWERED_BY_TRUST,
             ANSWERED_BY_YOLO,
             on_trust,
         )
-        from kiro_crew.dashboard.workflow_step_mode import step_launch
         from kiro_crew.messaging import owner_grants
         from kiro_crew.subagent_backend_guards import BackendGuardHold
 
@@ -260,6 +261,7 @@ def _interactive_approval(
             from kiro_crew.dashboard.handlers.files import _subagent_parent_session_key
 
             _root_key = _subagent_parent_session_key(self.dashboard_state, _root_key)
+        from kiro_crew.security import soft_confirm as _soft_confirm
         from kiro_crew.security.soft_confirm import person_drives
 
         _unattended = is_background or (source == "subagent" and not person_drives(_root_key))
@@ -273,7 +275,7 @@ def _interactive_approval(
         # Whether a mode, or an earlier yes in the chat, may answer what it answers in the
         # owner's own sessions: not for an app's turn, nor for a sub-agent whose
         # spawn tree started from a turn outside the chat's mode or from an app
-        # (``deny_override.run_takes_mode``). Such a call keeps those asks, and takes the
+        # (``answering_mode.run_takes_mode``). Such a call keeps those asks, and takes the
         # gateway's YOLO and the slot's Trust as an ordinary request alone.
         # Nor for a run a non-owner's channel turn reached, which takes neither of those
         # two either (``messaging.owner_grants``).
@@ -283,13 +285,10 @@ def _interactive_approval(
         )
         # The chat whose person answers for this call: its own YOLO reaches its
         # sub-agents, and its session keeps what the person said yes to.
-        _mode_slot = _launch = None
+        _mode_slot = None
         if _follows and self.dashboard_state is not None:
             if source == "subagent":
-                # Under a workflow's step: the chat that started the workflow run.
-                _launch = step_launch(_root_key, self.dashboard_state)
-                _mode_root = _root_key if _launch is None else _launch.session_key
-                _mode_slot = root_chat(_mode_root, self.dashboard_state)[1]
+                _mode_slot = answering_mode.of_session(self.dashboard_state, _root_key).chat
             elif _root_key.startswith("dashboard:"):
                 _mode_slot = (self.dashboard_state._slots or {}).get(dashboard_slot_key(_root_key))
         from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
@@ -300,23 +299,15 @@ def _interactive_approval(
         _yolo_live = self._approval_mode == "yolo" or (
             not _withheld and (safety_override().is_active() or _channel_yolo or _chat_yolo())
         )
-        if _yolo_live and _follows:
-            _held_limits = mate_held_rules.past_yolo(_held_limits)
-        elif _mode_slot is not None:
-            _held_limits = [
-                limit
-                for limit in _held_limits
-                if isinstance(limit, BackendGuardHold)
-                or not session_approvals.covers(_mode_slot, session_approvals.limit_kind(limit))
-            ]
+        _held_limits = answering_mode.Answer(
+            ANSWERED_BY_YOLO if _yolo_live and _follows else "", _mode_slot
+        ).limits_left(_held_limits)
         _held_call = bool(_held_limits)
         _allowed = session_approvals.cloud_services(_mode_slot)
         _person_term = await person_ask.needs_person(
             event, soft_confirm=not (_unattended or _yolo_live), allowed=_allowed
         )
         if _unattended:
-            from kiro_crew.security import soft_confirm as _soft_confirm
-
             await _soft_confirm.audit_unattended(
                 event, session_key=parent_session_key, agent=source, surface=source or "background"
             )
@@ -325,7 +316,7 @@ def _interactive_approval(
         # mode (an app turn's ``auto``, ``--approval yolo``, the YOLO override, the parent
         # chat's Trust), and their waiting card is not person-only, so a Trust or YOLO switch
         # answers it (``person_ask.held_past_trust``).
-        _mode_answers = (
+        _mode_answers: bool = (
             not _held_call
             and bool(_person_term)
             and not person_ask.term_past_mode(_person_term, "trust" if _follows else "")
@@ -345,8 +336,6 @@ def _interactive_approval(
             and on_trust(_mode_slot)
             and _slot_is_trusted(_mode_slot)
         ):
-            from kiro_crew.security import soft_confirm as _soft_confirm
-
             _services: tuple[str, ...] = ()
             if _person_term == _soft_confirm.TERM:
                 _services = await _soft_confirm.held_services(event, _allowed)
@@ -366,6 +355,14 @@ def _interactive_approval(
         _guard_held = guard_hold_in(mate_held_rules.current_held()) is not None
         if _guard_held:
             _person_only.setdefault("person_only", True)
+        # Turning YOLO on answers a card a live YOLO would not have drawn.
+        elif (
+            _follows
+            and _person_only.get("person_only")
+            and _person_term in ("", _soft_confirm.TERM)
+            and not mate_held_rules.past_yolo(_held_limits)
+        ):
+            _person_only["yolo_answers"] = True
         # What an app's expiring grant (``_trust_scope``) may answer: an ordinary call or a
         # plan handoff, for a request its own context or a verified identity vouches for.
         _vouched = _child_grant_eligible
@@ -389,7 +386,7 @@ def _interactive_approval(
         # request's record and leave it waiting with no card. The backend is still
         # answered through the event's own id. A spawn id already names one agent,
         # and the spawn card and ``slot_resolver`` read its form, so it is kept.
-        approval_id = (
+        approval_id: str = (
             request_id
             if request_id.startswith("spawn:")
             else f"{request_id}-{uuid.uuid4().hex[:12]}"
@@ -469,10 +466,10 @@ def _interactive_approval(
             if self.dashboard_state and approval_slot
             else None
         )
-        if _launch is not None:
-            _ps = _mode_slot
-        elif _withheld:
+        if _withheld:
             _ps = None  # a slot's Trust is the owner's grant too
+        elif source == "subagent" and _mode_slot is not None:
+            _ps = _mode_slot  # the chat it follows, through a workflow's step too
         _ps_trusted = bool(_ps) and _slot_is_trusted(_ps)
         _ps_answers = _ps_trusted and (_mode_eligible if on_trust(_ps) else _scope_answers)
 
@@ -623,9 +620,7 @@ def _interactive_approval(
 
             _safe_title = redact(event.title)
 
-            _parent_slot_key = None if _withheld else approval_slot or None
-            if _launch is not None:
-                _parent_slot_key = getattr(_ps, "key", None)
+            _parent_slot_key = None if _withheld else approval_slot or getattr(_ps, "key", None)
 
             if _parent_slot_key:
                 _ps_via_scope = _ps_trusted and _auto_approve_reason(_ps, False) == "trust_scope"

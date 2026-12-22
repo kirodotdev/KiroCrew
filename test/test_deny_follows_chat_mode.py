@@ -344,9 +344,12 @@ class TestASpawnedChildFollowsItsRootChatsYolo:
 
     @staticmethod
     def _waivers(reason=f"{DENY_REASON_PREFIX}{_CHMOD_777}", tier="deny-rules", root=""):
-        from kiro_crew.dashboard.deny_override import spawned_child_yolo_waivers
+        from kiro_crew.dashboard.answering_mode import of_session
+        from kiro_crew.dashboard.deny_override import unlocked_deny_key
 
-        return spawned_child_yolo_waivers(root or "dashboard:chat-1", tier, reason)
+        key = unlocked_deny_key(tier, reason)
+        passed = of_session(None, root or "dashboard:chat-1").passes(key)
+        return frozenset({key}) if passed else frozenset()
 
     def test_a_live_yolo_passes_an_unlocked_rule(self, monkeypatch):
         self._state(monkeypatch, _make_slot(), yolo=True)

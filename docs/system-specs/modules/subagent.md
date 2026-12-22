@@ -2613,8 +2613,8 @@ ladder decides it in strict priority order and answers it on the wire:
 5. **Deny by default** — none of the above matched → reject
 
 **The mode the run follows.** Beside that ladder, `Policy.mode`
-(`deny_override.run_mode`) reads on each request the mode of what the run's spawn
-tree started from. `deny_override.run_takes_mode` says whether any may answer: under a
+(`answering_mode.of_run`) reads on each request the mode of what the run's spawn
+tree started from. `answering_mode.run_takes_mode` says whether any may answer: under a
 dashboard chat only for a run that follows the chat's mode
 (`SubagentInfo._deny_follows_chat_mode`, read once when the run is admitted), and never
 for a run an app started itself. A run under a scheduled job follows the job, whoever made

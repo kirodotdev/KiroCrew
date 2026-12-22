@@ -158,7 +158,7 @@ async def _step_refusal(
         event, why = identity if identity is not None else _identity_now(self, params, plan=plan)
         if event is None:
             return f"identity: {why}", False, None
-    waivers = await _yolo_waivers(self, owner[0])
+    waivers = await _mode_waivers(self, owner[0])
     mode = _answering_mode(self, owner[0])
     try:
         reason = await asyncio.to_thread(self._input_screen, event, params, **waivers)
@@ -300,25 +300,24 @@ async def _audit_person_answer(
 
 
 async def _command_refusal(self: KasWorkflowRouter, workflow_id: str, command: str) -> str | None:
-    """Why the operator's deny rules refuse *command*, past those the chat's YOLO passes.
+    """Why the operator's deny rules refuse *command*, past those the chat's mode passes.
 
     A screen that cannot run refuses.
     """
     try:
-        waivers = await _yolo_waivers(self, workflow_id)
+        waivers = await _mode_waivers(self, workflow_id)
         return await asyncio.to_thread(self._screen, command, **waivers)
     except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
         logger.warning("workflow step screen failed; rejecting", exc_info=True)
         return "the deny-rule screen could not run"
 
 
-async def _yolo_waivers(self: KasWorkflowRouter, workflow_id: str) -> dict[str, frozenset[str]]:
-    """``{"waived": ...}``, the deny rules a live YOLO on the owning chat passes, else ``{}``."""
-    if _answering_mode(self, workflow_id) != "yolo":
-        return {}
-    from kiro_crew.dashboard.deny_override import yolo_waiver_keys
+async def _mode_waivers(self: KasWorkflowRouter, workflow_id: str) -> dict[str, frozenset[str]]:
+    """``{"waived": ...}``, the deny rules the owning chat's mode passes with no card
+    (``answering_mode.Answer.waivers``), else ``{}``."""
+    from kiro_crew.dashboard.answering_mode import Answer
 
-    keys = await asyncio.to_thread(yolo_waiver_keys)
+    keys = await asyncio.to_thread(Answer(_answering_mode(self, workflow_id)).waivers)
     return {"waived": keys} if keys else {}
 
 
@@ -326,8 +325,8 @@ def _answering_mode(self: KasWorkflowRouter, workflow_id: str) -> str:
     """The owning chat's mode as it answers what holds *workflow_id*'s steps now:
     ``"yolo"``, ``"trust"`` or ``""``.
 
-    It answers a first AWS use and a held Bot limit, and YOLO passes the deny rules
-    too. An app's chat answers none of them, and nor does any chat for a run channel
+    It answers a first AWS use and a held Bot limit, and passes the deny rules whose stop
+    is below it. An app's chat answers none of them, and nor does any chat for a run channel
     content started (:func:`_from_channel`), as on the turn that reads that run's end.
     """
     slot_key = self.slot_of(workflow_id) or ""

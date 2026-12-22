@@ -3,18 +3,18 @@
 A step (``workflows.agent_exec``, ``workflows.agent_pool``) runs with automatic approval
 and nobody to ask, so a call that policy leaves to a person is refused. A run that a
 chat's turn started follows that chat, by the rule its sub-agents follow
-(``deny_override.spawned_child_follows_chat_mode``, ``deny_override.run_mode``):
+(``deny_override.spawned_child_follows_chat_mode``, ``answering_mode``):
 
 * the chat's YOLO, its own or the whole gateway's, passes every unlocked deny rule but
   one held for a person, and answers a first use of an AWS account and role and a held
   Bot limit;
-* its Trust answers the first AWS use, and passes a denied command or a held limit of a
-  kind the owner already allowed in that chat (``session_approvals``). Any other is
-  refused, and the run's result says so.
+* its Trust answers the first AWS use, and passes a denied command whose rule asks only
+  below Trust, and a denied command or a held limit of a kind the owner already allowed in
+  that chat (``session_approvals``). Any other is refused, and the run's result says so.
 
 A run that a card's, an app's, a channel's or a teammate's turn started follows nothing.
-A run no chat started (a cron job's, the Workflows page's) is answered by the gateway's
-YOLO alone (``llm_helpers_parts.tool_approval``).
+A run no chat started is answered as the session that started it: a scheduled job's run,
+or the gateway's YOLO alone for one from the Workflows page.
 
 Whether a run follows is read once, when it starts, and kept in memory with it
 (:class:`RunLaunches`), so a run started again after a gateway restart follows nothing.
@@ -24,6 +24,8 @@ The mode is read on each call. Spec: ``docs/system-specs/modules/workflows.md``.
 from __future__ import annotations
 
 import functools
+import weakref
+from collections import deque
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -35,7 +37,8 @@ _T = TypeVar("_T")
 LAUNCH_OPT = "_launch"
 #: The key the dashboard's own pages send; it names no chat.
 _DASHBOARD_PAGE_KEY = "dashboard:ui"
-#: Runs whose launch is kept for a rerun or a run their steps start; the oldest goes first.
+#: Ended runs whose launch is kept for a rerun; the oldest goes first. A run going on keeps
+#: its own, however many start after it.
 _MAX_LAUNCHES = 256
 
 
@@ -46,8 +49,8 @@ class RunLaunch:
     state: Any
     #: The starting session, or the session a sub-agent's spawn tree started from.
     session_key: str
-    #: The name ``deny_override.run_mode`` reads a sub-agent's own flag by.
-    _deny_follows_chat_mode: bool = False
+    #: Whether the chat's turn that started the run follows the chat's mode.
+    follows: bool = False
 
     @property
     def from_chat(self) -> bool:
@@ -57,44 +60,15 @@ class RunLaunch:
         return self.session_key.startswith(("dashboard:", "subagent:", *STEP_SESSION_PREFIXES))
 
     @property
-    def from_channel(self) -> bool:
-        """Whether a messaging channel's conversation started the run: no mode answers it."""
+    def lender(self) -> str | None:
+        """The session whose mode answers the run's steps (``answering_mode.of_session``),
+        or ``None``: a messaging channel's conversation lends none, nor does a chat whose
+        turn did not follow its mode when it started the run."""
         from kiro_crew.messaging.link import is_channel_session_key
 
-        return is_channel_session_key(self.session_key)
-
-    def mode(self) -> str:
-        """The followed chat's mode now: ``"yolo"``, ``"trust"`` or ``""``. A memory read."""
-        from kiro_crew.dashboard.deny_override import run_mode
-
-        if not self._deny_follows_chat_mode:
-            return ""
-        return run_mode(self.session_key, self, inherits_auto=False, state=self.state)
-
-    def waivers(self) -> frozenset[str]:
-        """The deny-rule keys the owner allowed in the chat's session, by kind or by rule.
-
-        Never one held for a person, and none YOLO itself leaves to a card
-        (``deny_override.yolo_waiver_keys``). Blocking: it reads config and the keystone.
-        """
-        from kiro_crew.dashboard.deny_override import root_chat, yolo_waiver_keys
-        from kiro_crew.dashboard.session_approvals import covers, deny_kind, kinds_of
-
-        slot = root_chat(self.session_key, self.state)[1]
-        allowed = frozenset(getattr(slot, "_deny_waivers", None) or ())
-        if not allowed and not kinds_of(slot):
-            return frozenset()
-        return frozenset(
-            key for key in yolo_waiver_keys() if key in allowed or covers(slot, deny_kind(key))
-        )
-
-    def limits_left(self, held: list[str]) -> list[str]:
-        """The held Bot limits *held* without those the owner allowed in the chat's session."""
-        from kiro_crew.dashboard.deny_override import root_chat
-        from kiro_crew.dashboard.session_approvals import covers, limit_kind
-
-        slot = root_chat(self.session_key, self.state)[1]
-        return [limit for limit in held if not covers(slot, limit_kind(limit))]
+        if is_channel_session_key(self.session_key) or (self.from_chat and not self.follows):
+            return None
+        return self.session_key
 
 
 #: The launch of the run whose step's turn is streaming in this context.
@@ -126,7 +100,10 @@ class RunLaunches:
 
     def __init__(self, state: Any) -> None:
         self._state = state
-        self._by_run: dict[str, RunLaunch] = {}
+        #: Weak: a run's calls hold its launch (:meth:`bind`) while it goes on, and
+        #: ``_recent`` holds the last ones' after that.
+        self._by_run: weakref.WeakValueDictionary[str, RunLaunch] = weakref.WeakValueDictionary()
+        self._recent: deque[RunLaunch] = deque(maxlen=_MAX_LAUNCHES)
 
     def read(self, session_key: str, *, rerun_of: str = "") -> RunLaunch:
         """The launch of a run *session_key* starts now, before the start awaits anything:
@@ -167,8 +144,7 @@ class RunLaunches:
     ) -> Callable[[str, dict], Any]:
         """*agent_fn* with *launch* on each of run *run_id*'s calls (:func:`under_launch`)."""
         self._by_run[run_id] = launch
-        while len(self._by_run) > _MAX_LAUNCHES:
-            self._by_run.pop(next(iter(self._by_run)))
+        self._recent.append(launch)
 
         async def _call(prompt: str, opts: dict) -> Any:
             return await agent_fn(prompt, {**opts, LAUNCH_OPT: launch})

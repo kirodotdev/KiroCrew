@@ -828,10 +828,10 @@ class SubagentInfo:
     _approval_lineage: tuple[tuple[str, int], ...] | None = None
     # The same pairs for the parent's stored ``"auto"`` alone, kept where a grant of the
     # spawn's or the operator's own empties the lineage above: that grant is not a Trust,
-    # and the parent's still is one (``deny_override.run_mode``). ``()`` with none.
+    # and the parent's still is one (``answering_mode.of_run``). ``()`` with none.
     _parent_auto_lineage: tuple[tuple[str, int], ...] = ()
     # Whether this run follows the mode of the chat its spawn tree started from
-    # (``deny_override.run_takes_mode``), read once when the run is admitted
+    # (``answering_mode.run_takes_mode``), read once when the run is admitted
     # (``SubagentManager._take_spawn_follows``) and ended by a steer from anyone else
     # (``deny_override.stop_following_chat_mode``). Never persisted, so a run a restart
     # resumes reads False. None on a record no admission made.

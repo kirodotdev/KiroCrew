@@ -53,6 +53,7 @@ from typing import Any
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.source_providers.adf import _md_inline_code
 from kiro_crew.security import deny_scope
 from kiro_crew.security.denied_rules import _rule_id_for_pattern
@@ -679,7 +680,7 @@ SPAWN_DASHBOARD_STATE: contextvars.ContextVar[Any] = contextvars.ContextVar(
 
 
 #: Whether the sub-agent run whose request the current task asks about takes what a mode
-#: answers (:func:`run_takes_mode`), set around each ask (:func:`asking_for_run`): the
+#: answers (``answering_mode.run_takes_mode``), set around each ask (:func:`asking_for_run`): the
 #: gateway's approver is handed the run's parent session, never the run.
 RUN_TAKES_MODE: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "run_takes_mode", default=False
@@ -704,19 +705,8 @@ def spawn_mode(state: Any, follows: bool) -> contextlib.AbstractContextManager[N
 
 def asking_for_run(info: Any) -> contextlib.AbstractContextManager[None]:
     """Within it, an approver answers for the sub-agent run *info* (:data:`RUN_TAKES_MODE`)."""
-    return _reset_after(RUN_TAKES_MODE.set(run_takes_mode(mode_root(info), info)))
-
-
-def mode_root(info: Any, state: Any = None) -> str:
-    """The session whose mode the sub-agent run *info* follows: the one its spawn tree
-    started from, and for a tree a workflow's step started, the one that started the
-    workflow run (``workflow_step_mode``). The step's own key where that run is unknown or a
-    channel's: neither lends its steps a mode."""
-    from kiro_crew.dashboard.workflow_step_mode import step_launch
-
-    root = getattr(info, "root_session_key", "") or getattr(info, "parent_session_key", "") or ""
-    launch = step_launch(root, state)
-    return root if launch is None or launch.from_channel else launch.session_key
+    takes = answering_mode.run_takes_mode(info, answering_mode.followed_session(info))
+    return _reset_after(RUN_TAKES_MODE.set(takes))
 
 
 def live_dashboard_state(state: Any = None) -> Any:
@@ -760,7 +750,7 @@ def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool
 
         # A workflow's step: as the step itself does.
         launch = step_launch(parent_session_key, state)
-        return launch is not None and launch._deny_follows_chat_mode
+        return launch is not None and launch.follows
     from kiro_crew.dashboard import card_send
     from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
 
@@ -790,179 +780,8 @@ def asking_turn_follows(request: Any, state: Any) -> bool:
     )
 
 
-def run_takes_mode(root_session_key: str, info: Any) -> bool:
-    """Whether what a mode answers, or an earlier yes in the chat, may reach the run *info*.
-
-    Under a chat, only a run whose spawn tree started from a turn that follows the chat's
-    mode (``info._deny_follows_chat_mode``): never one a card's, an app's, a channel's or a
-    teammate's turn started. Never a run an app started itself; one under a scheduled job
-    follows the job, whoever made it. Nor one a non-owner's channel turn reached
-    (``messaging.owner_grants``), nor one under a workflow run whose starter lends no mode
-    (:func:`mode_root`).
-    """
-    from kiro_crew.apps.app_workflows import is_step_session_key
-    from kiro_crew.messaging import owner_grants
-
-    if getattr(info, "app", "") or owner_grants.withheld_of(info):
-        return False
-    if is_step_session_key(root_session_key):
-        return False
-    if not root_session_key.startswith("dashboard:"):
-        return True
-    return getattr(info, "_deny_follows_chat_mode", False) is True
-
-
-def chat_mode_now(state: Any, slot: Any) -> str:
-    """The mode *slot*'s chat is on, as its sub-agents follow it: ``"yolo"``, ``"trust"`` or
-    ``""``. An app's expiring grant is no Trust (``grant_answers.on_trust``)."""
-    if state.is_yolo_active() and state.yolo_reaches(slot):
-        return "yolo"
-    # circular import: both reach the chat runner, which imports this.
-    from kiro_crew.dashboard.chat_runner import _slot_is_trusted
-    from kiro_crew.dashboard.grant_answers import on_trust
-
-    return "trust" if on_trust(slot) and _slot_is_trusted(slot, granted=True) else ""
-
-
-def root_chat(root_session_key: str, state: Any = None) -> tuple[Any, Any]:
-    """``(state, slot)`` of the chat a spawn tree started from, or ``(None, None)``.
-
-    The slot must be a person's chat (:func:`slot_takes_chat_mode`) that no teammate
-    may steer (:func:`others_may_steer`).
-    """
-    if not root_session_key.startswith("dashboard:"):
-        return None, None
-    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
-
-    state = live_dashboard_state(state)
-    get_slot = getattr(state, "get_slot", None)
-    slot = get_slot(dashboard_slot_key(root_session_key)) if callable(get_slot) else None
-    if state is None or slot is None or not slot_takes_chat_mode(slot) or others_may_steer(slot):
-        return None, None
-    return state, slot
-
-
-def yolo_passes(key: str | None) -> bool:
-    """Whether a live YOLO passes the unlocked deny rule *key* with no card.
-
-    Every one but a rule held for a person and a rule an organisation's policy keeps
-    at the YOLO stop. Blocking: it reads config and the keystone.
-    """
-    if key is None or not deny_override_enabled():
-        return False
-    return not deny_scope.applies_in(deny_scope.rule_stop(key), deny_scope.STOP_YOLO)
-
-
-def yolo_waiver_keys() -> frozenset[str]:
-    """The refusal key of every rule that is on and that a live YOLO passes
-    (:func:`yolo_passes`), for a surface that names its waivers before the gate judges.
-
-    Each rule under its id and its pattern: the gate names either. Without a self-guard
-    rule, a governance pin or a companion overlay pattern. Blocking; empty when anything
-    cannot be read.
-    """
-    from kiro_crew.hooks import effective_denied_regexes_from_config
-
-    try:
-        patterns = set(effective_denied_regexes_from_config())
-        keys = patterns | {rid for p in patterns if (rid := _rule_id_for_pattern(p))}
-        stop_of = deny_scope.rule_stops_now()
-        return request_waivers(
-            frozenset(
-                key
-                for key in keys
-                if not deny_key_is_self_guard(key)
-                and not deny_scope.applies_in(stop_of(key), deny_scope.STOP_YOLO)
-            )
-        )
-    except Exception:
-        logger.warning("deny rules unreadable; YOLO passes none", exc_info=True)
-        return frozenset()
-
-
-def spawned_child_yolo_waivers(
-    root_session_key: str,
-    tier: str,
-    reason: str,
-    state: Any = None,
-    answered: set[str] | None = None,
-) -> frozenset[str]:
-    """The deny-rule key a live YOLO, or an earlier yes, waives for a spawned sub-agent's
-    refusal, or none.
-
-    A ``spawn_run`` / ``spawn_sub_agents`` child follows the mode of the chat its
-    spawn tree started from (*root_session_key*, :func:`root_chat`): with a live YOLO
-    that reaches that chat an unlocked deny rule (:func:`unlocked_deny_key`) is passed
-    (:func:`yolo_passes`), and so is one of a kind the owner already said yes to in the
-    chat (``session_approvals``). Otherwise the chat shows its override card
-    (``child_deny_override``). *answered*, when given, gets which of the two did
-    (``"yolo"``, ``"session"``). Blocking: it reads config, governance pins and the
-    keystone.
-    """
-    state, slot = root_chat(root_session_key, state)
-    if slot is None:
-        return frozenset()
-    from kiro_crew.dashboard import grant_answers, session_approvals
-
-    key = unlocked_deny_key(tier, reason)
-    if key is None:
-        return frozenset()
-    if chat_mode_now(state, slot) == grant_answers.ANSWERED_BY_YOLO and yolo_passes(key):
-        by = grant_answers.ANSWERED_BY_YOLO
-    elif session_approvals.covers(slot, session_approvals.deny_kind(key)) and (
-        deny_override_enabled()
-    ):
-        by = grant_answers.ANSWERED_BY_SESSION
-    else:
-        return frozenset()
-    if answered is not None:
-        answered.add(by)
-    return frozenset({key})
-
-
-def run_mode(root_session_key: str, info: Any, *, inherits_auto: bool, state: Any = None) -> str:
-    """The approval mode a spawned run answers under now: ``"yolo"``, ``"trust"`` or ``""``.
-
-    ``""`` for a run no mode may answer for (:func:`run_takes_mode`). Under a chat, that
-    chat's (:func:`root_chat`). Under a cron or a channel conversation, a live gateway
-    YOLO, else ``"trust"`` while the run still holds the ``"auto"`` its parent session
-    stored (*inherits_auto*). A memory read; never raises.
-    """
-    from kiro_crew.safety_override import safety_override
-
-    try:
-        if not run_takes_mode(root_session_key, info):
-            return ""
-        if root_session_key.startswith("dashboard:"):
-            state, slot = root_chat(root_session_key, state)
-            return chat_mode_now(state, slot) if slot is not None else ""
-        # ``gateway --approval yolo``'s grant is not a channel conversation's.
-        launch = safety_override().is_cli_launch is True
-        if safety_override().is_active() and (root_session_key.startswith("cron:") or not launch):
-            return "yolo"
-        return "trust" if inherits_auto else ""
-    except Exception:
-        logger.debug("Could not read a spawned run's mode", exc_info=True)
-        return ""
-
-
-def unattended_yolo_waivers(root_session_key: str, tier: str, reason: str) -> frozenset[str]:
-    """The deny-rule key a live gateway YOLO waives for a run no chat shows a card for.
-
-    A cron run or a sub-agent under one has nobody to answer a card, so the gateway's
-    YOLO passes what it passes in a chat (:func:`yolo_passes`); with no YOLO the refusal
-    stands. Never a run under a messaging channel. Blocking.
-    """
-    from kiro_crew.safety_override import safety_override
-
-    if not root_session_key.startswith("cron:") or not safety_override().is_active():
-        return frozenset()
-    key = unlocked_deny_key(tier, reason)
-    return frozenset({key}) if key is not None and yolo_passes(key) else frozenset()
-
-
 async def spawned_child_deny_pass(
-    root_session_key: str,
+    root_session_key: str | None,
     info: Any,
     ask: Any,
     refusal: Any,
@@ -972,12 +791,11 @@ async def spawned_child_deny_pass(
 ) -> frozenset[str]:
     """``tool_permission.Policy.deny_pass`` for the spawned sub-agent run *info*.
 
-    :func:`spawned_child_yolo_waivers`, off the event loop; else the chat's
-    override card (``child_deny_override.spawned_child_override``). A run under a cron
-    has no such card: only a live gateway YOLO passes its refusal
-    (:func:`unattended_yolo_waivers`). None for a run no mode may answer for
-    (:func:`run_takes_mode`), when the child's client cannot carry the waiver to its
-    transport floor, or for a call that is not one an override may reach
+    What answers for the run (``answering_mode.of_run``) passes the rule, or the chat
+    behind it shows its override card (``child_deny_override.spawned_child_override``). A
+    run with no chat behind it, such as one under a scheduled job, has no such card. None
+    for a run no mode may answer for, when the child's client cannot carry the waiver to
+    its transport floor, or for a call that is not one an override may reach
     (:func:`call_may_override`).
 
     A command can break several rules, each asked of this in turn. A person's yes to one
@@ -992,31 +810,23 @@ async def spawned_child_deny_pass(
     meta = getattr(refusal, "meta", None) or {}
     tier = str(meta.get("rule_id", "") or "")
     reason = getattr(refusal, "reason", "") or ""
-    if not run_takes_mode(root_session_key, info):
+    answer = answering_mode.of_run(state, info, root_session_key)
+    key = await asyncio.to_thread(unlocked_deny_key, tier, reason)
+    if key is None:
         return frozenset()
-    if root_session_key.startswith("cron:"):
-        waived = await asyncio.to_thread(unattended_yolo_waivers, root_session_key, tier, reason)
-        if waived:
-            ask.deny_answered_by.add("yolo")
-        return waived
-    if ask.deny_kinds:
-        from kiro_crew.dashboard.session_approvals import deny_kind
-
-        key = await asyncio.to_thread(unlocked_deny_key, tier, reason)
-        if key and deny_kind(key) in ask.deny_kinds:
-            return frozenset({key})
-    waived = await asyncio.to_thread(
-        spawned_child_yolo_waivers, root_session_key, tier, reason, state, ask.deny_answered_by
-    )
-    if waived:
-        return waived
+    if ask.deny_kinds and session_approvals.deny_kind(key) in ask.deny_kinds:
+        return frozenset({key})
+    passed_by = await asyncio.to_thread(answer.passes, key)
+    if passed_by:
+        ask.deny_answered_by.add(passed_by)
+        return frozenset({key})
+    if answer.chat is None or root_session_key is None:
+        return frozenset()  # nobody to show the card to
     from kiro_crew.dashboard.child_deny_override import spawned_child_override
 
     keep_earlier = ask.deny_commit
-    if keep_earlier is not None:
-        live, slot = root_chat(root_session_key, state)
-        if slot is None or not chat_mode_now(live, slot) or not keep_earlier():
-            return frozenset()
+    if keep_earlier is not None and not (answer.mode and keep_earlier()):
+        return frozenset()
     # Normal or Trust (or a YOLO that does not reach the chat): the chat's override card.
     keys = await spawned_child_override(
         root_session_key, ask, tier, reason, watch=watch, state=state
@@ -1128,7 +938,7 @@ def request_waivers(keys: frozenset[str]) -> frozenset[str]:
     """*keys* without every key a governance pin or the companion overlay holds.
 
     For a cron run's allowed rules (``cron_deny_allow``) and the rules YOLO passes on a
-    surface with no card (:func:`yolo_waiver_keys`), read per request as the
+    surface with no card (``answering_mode.Answer.waivers``), read per request as the
     hook gate reads them, so a pin that lands mid-run holds on the next call, and
     so does ``agent.deny_override``. A read that fails waives nothing.
     """

@@ -544,7 +544,8 @@ async def finish_writes_before_exit(state: Any, wait_secs: float | None, occasio
 #: serves: which job asked, the task run, the card marks, and the request's own id,
 #: instance and time. The tool, its input, its purpose and the session are left out:
 #: the approval row already carries them (``tool``, ``arguments``, ``reason``,
-#: ``conversation``). ``person_only`` is left out too: only a trust grant's sweep reads it.
+#: ``conversation``). ``person_only`` and ``yolo_answers`` are left out too: only a trust
+#: grant's sweep reads them.
 BACKGROUND_REQUEST_FIELDS = (
     "id",
     "instance",

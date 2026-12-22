@@ -7189,6 +7189,13 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub deny_override_family: ::std::option::Option<::std::string::String>,
+    #[doc = "Set when an allow covers this one call only."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub deny_override_once_only: ::std::option::Option<::std::string::String>,
     #[doc = "The rule's reason."]
     #[serde(
         default,
@@ -7203,6 +7210,13 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub deny_override_rule: ::std::option::Option<::std::string::String>,
+    #[doc = "Set when an allow covers the rule's kind for the rest of the chat's session."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub deny_override_session_only: ::std::option::Option<::std::string::String>,
     #[doc = "The id the job gave the request. It can recur; instance names this request."]
     pub id: ::std::string::String,
     pub instance: ::std::string::String,
@@ -7220,6 +7234,13 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub run_task_id: ::std::option::Option<::std::string::String>,
+    #[doc = "Set when an allow covers this kind of call for the rest of the chat's session. Names the cloud service, or 1 when the kind has no short name."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub session_allow: ::std::option::Option<::std::string::String>,
     #[doc = "Names the high-risk row the call matched, set when a person must confirm it."]
     #[serde(
         default,

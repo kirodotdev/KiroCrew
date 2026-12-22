@@ -1781,24 +1781,24 @@ never spawns `kiro-cli` in tests. Two production adapters:
   **Whose approval mode answers a step** (`dashboard/workflow_step_mode.py`). A step
   has nobody to ask, so what `AUTO_APPROVE` leaves to a person is refused unless a mode
   answers it. A run that a chat's turn started follows that chat, by the rule its
-  sub-agents follow (`deny_override.spawned_child_follows_chat_mode` and `run_mode`;
+  sub-agents follow (`deny_override.spawned_child_follows_chat_mode`, `dashboard/answering_mode.py`;
   [security](security.md), "What Trust and YOLO ask"):
 
   | Call | The chat on Trust | The chat on YOLO, its own or the gateway's |
   |---|---|---|
   | First use of an AWS account and role; the browser's `js`, `cdp`, `http_get` and `upload` (`browser_card_ask.trusts_all_tools`) | passes | passes |
-  | A command an unlocked deny rule refuses; a held Bot limit | passes only for a kind the owner allowed in that chat (`session_approvals`), else refused | passes |
+  | A command an unlocked deny rule refuses; a held Bot limit | passes for a rule that asks only below Trust, and for a kind the owner allowed in that chat (`session_approvals`), else refused | passes |
   | A rule held for a person (`deny_scope.held_for_a_person`), or one a policy keeps at the YOLO stop | refused | refused |
 
   In any other mode all of these are refused. A mode's confirm of an AWS identity covers the
   step's own session. A run that a card's, an app's, a channel's or a teammate's turn
   started follows nothing, the gateway's YOLO included. A sub-agent's run follows as the
   sub-agent does, a run that another run's step starts follows as that run does, and so
-  does a sub-agent a step spawns (`deny_override.mode_root`), whose denied command shows
+  does a sub-agent a step spawns (`answering_mode.followed_session`), whose denied command shows
   its card in the chat under Trust. A
-  run no chat started (a cron job's, or one from a dashboard page) takes the gateway's
-  YOLO alone, and a channel conversation's takes none
-  (`llm_helpers_parts.tool_approval._answering_mode`). Whether a run follows is read once,
+  run no chat started is answered as the session that started it: a scheduled job's run,
+  or for one from a dashboard page the gateway's YOLO alone; and a channel conversation's takes none
+  (`RunLaunch.lender`, `answering_mode.of_session`, `llm_helpers_parts.tool_approval._answer_for`). Whether a run follows is read once,
   when the start request arrives (`launch_on_arrival`, on each route that starts a run) or
   `WorkflowService` is asked to start it, before either awaits anything, and
   `RunLaunches` keeps it in memory; the mode is read on each call. The owner's rerun

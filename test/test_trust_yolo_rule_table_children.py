@@ -56,7 +56,7 @@ from test_trust_yolo_rule_table import (
 from kiro_crew import mate_held_rules
 from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
 from kiro_crew.aws_vend import access
-from kiro_crew.dashboard import cron_deny_allow
+from kiro_crew.dashboard import chat_handlers, cron_deny_allow
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_META_KEY,
     DENY_OVERRIDE_ONCE,
@@ -138,8 +138,9 @@ class Run:
     #: The deny-rule keys the last call's approval carried to the transport.
     waived: frozenset[str] = frozenset()
 
-    async def call(self, event: LLMEvent, answer: str = "rejected") -> Settled:
-        """Settle *event*; each card it shows is recorded and answered with *answer*."""
+    async def call(self, event: LLMEvent, answer: str | None = "rejected") -> Settled:
+        """Settle *event*; each card it shows is recorded and answered with *answer*
+        (``None`` leaves it waiting)."""
         ask = Ask(event, _Wire(self.log), f"subagent:{self.info.id}")
         task = asyncio.ensure_future(settle(ask, self.policy))
         pending = self.state._pending_approvals
@@ -152,6 +153,8 @@ class Run:
             for approval in pending.keys() - answered:
                 answered.add(approval)
                 self.cards.append(dict(pending[approval]))
+                if answer is None:
+                    continue
                 if not ApprovalCoordinator.resolve_state_override(self.state, approval, answer):
                     self.state.resolve_state_approval(approval, answer == "approved")
         settled = await await_until(task, what="the call being settled")
@@ -475,6 +478,54 @@ async def test_a_denied_command_under_a_cron_job_passes_under_yolo_only(run_unde
     settled = await run.call(shell(1, CHMOD, **_ROUTED))
     assert settled.approved is (mode == "yolo")
     assert run.cards == []
+
+
+#: The rule ``CHMOD`` breaks, set by the owner to ask in Normal only.
+_BELOW_TRUST = {"local-destructive-chmod-777": "normal"}
+
+
+@pytest.mark.parametrize("in_step", [False, True], ids=["sub_agent", "sub_agent_of_a_step"])
+@pytest.mark.asyncio
+async def test_trust_passes_a_rule_a_sub_agents_chat_asks_about_only_below_trust(
+    run_under, monkeypatch, in_step
+):
+    keystone_with_builtins_on(monkeypatch, scope=dict(_BELOW_TRUST))
+    run = run_under(CHAT, "trust", in_step=in_step)
+    settled = await run.call(shell(1, CHMOD, **_ROUTED))
+    assert settled.approved and run.cards == []
+    assert run.waived == {CHMOD_KEY}
+
+
+@pytest.mark.parametrize("steps", [(), ("kirocrew", "kirocrew-lite")], ids=["single", "sequence"])
+@pytest.mark.asyncio
+async def test_a_job_on_trust_passes_a_rule_that_asks_only_below_trust(fire, monkeypatch, steps):
+    keystone_with_builtins_on(monkeypatch, scope=dict(_BELOW_TRUST))
+    run = await fire("trust", _cron_shell(1, CHMOD), steps=steps)
+    assert CHMOD_KEY in run.provider.approved["req-1"]
+    assert run.provider.rejected == []
+
+
+@pytest.mark.asyncio
+async def test_turning_yolo_on_answers_a_sub_agents_waiting_trust_card(run_under):
+    """A dangerous cloud command's card: YOLO would have drawn none, and its answer is no
+    person's yes, so the chat keeps nothing from it."""
+    run = run_under(CHAT, "trust", gate=lambda _event: ToolHookResult.allow())
+    asked = asyncio.ensure_future(run.call(shell(1, EC2_ONE, **_ROUTED), answer=None))
+    pending = run.state._pending_approvals
+    await async_wait_until(lambda: bool(pending), describe=lambda: "no card was drawn")
+    await chat_handlers.apply_approval_mode(
+        run.state,
+        mode="yolo",
+        slot=None,
+        slot_key=None,
+        request_app="",
+        cron_creator="",
+        audit_caller=lambda caller: caller,
+        owner_set=True,
+    )
+    settled = await await_until(asked, what="the call being settled")
+    assert settled.approved
+    assert kinds_of(run.slot) == frozenset()
 
 
 @both_modes

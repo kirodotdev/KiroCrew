@@ -66,9 +66,12 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.browser_harness import ops as harness_ops
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.answering_mode import Answer
 
 logger = logging.getLogger(__name__)
 
@@ -639,27 +642,16 @@ def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None)
 
     Read as the permission path decides, in every kind of session, so the card lifts
     exactly where the session's other tool calls run unasked: a person's chat
-    (``tool_approval._slot_is_trusted``, ``yolo_reaches``), a sub-agent under one
-    (``deny_override.run_mode``), a cron run or a sub-agent under it (the job's mode,
-    or the gateway's YOLO), whoever made the job, and a workflow's step (the mode of the
-    chat that started the workflow run, ``workflow_step_mode``). Never in a Dashboard
-    card's turn, on an app's slot or for a run either started, which keep the card.
+    (``tool_approval._slot_is_trusted``, ``yolo_reaches``), and a sub-agent, a scheduled
+    job's run and a workflow's step (``answering_mode``). Never in a Dashboard card's
+    turn, on an app's slot or for a run either started, which keep the card.
     """
+    from kiro_crew.apps.app_workflows import is_step_session_key
+
     if op not in OPS:
         return False
-    if session_key.startswith("subagent:"):
-        return _run_trusts(state, session_key)
-    if session_key.startswith("cron:"):
-        from kiro_crew.cron_service import run_mode
-
-        return _gateway_yolo(state) or run_mode.trusts(session_key)
-    from kiro_crew.dashboard.workflow_step_mode import step_launch
-
-    launch = step_launch(session_key, state)
-    if launch is not None:
-        if launch.from_chat:
-            return bool(launch.mode())
-        return not launch.from_channel and _gateway_yolo(state)
+    if session_key.startswith(("subagent:", "cron:")) or is_step_session_key(session_key):
+        return bool(_unattended_answer(state, session_key).mode)
     slot = _person_slot(state, session_key)
     if slot is None or _arrived_taking_no_grant(request):
         return False
@@ -673,24 +665,19 @@ def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None)
     return trusted and not _card_turn(session_key, slot, request)
 
 
-def _gateway_yolo(state: Any) -> bool:
-    """Whether a live gateway YOLO reaches a run no chat stands behind."""
-    return bool(state.is_yolo_active() and state.yolo_reaches(None))
+def _unattended_answer(state: Any, session_key: str) -> Answer:
+    """What answers for a session with no window of its own: a sub-agent run, a scheduled
+    job's run or a workflow's step (``answering_mode``)."""
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.dashboard.deny_override import live_run_on
 
-
-def _run_trusts(state: Any, session_key: str) -> bool:
-    """Whether Trust or YOLO answers for the sub-agent run on *session_key*."""
-    from kiro_crew.dashboard.deny_override import live_run_on, mode_root, run_mode
-
-    run = live_run_on(state, session_key)
+    run = live_run_on(state, session_key) if session_key.startswith("subagent:") else None
     if run is None:
-        return _gateway_yolo(state)
-    root = mode_root(run, state)
-    inherits = False
-    if not root.startswith("dashboard:"):
-        sessions = getattr(state, "sessions", None)
-        inherits = sessions is not None and sessions.get_approval_policy(root) == "auto"
-    return bool(run_mode(root, run, inherits_auto=inherits, state=state))
+        return answering_mode.of_session(state, session_key)
+    root = answering_mode.followed_session(run, state)
+    sessions = getattr(state, "sessions", None)
+    auto = bool(root) and sessions is not None and sessions.get_approval_policy(root) == "auto"
+    return answering_mode.of_run(state, run, root, auto=auto)
 
 
 def site_grant_host(

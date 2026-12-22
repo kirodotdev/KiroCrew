@@ -516,6 +516,7 @@ async def request_approval(
     task_index: int | None = None,
     on_host_decision: Callable[[str], object] | None = None,
     person_only: bool = False,
+    yolo_answers: bool = False,
     aws_first_use: str = "",
     soft_confirm: str = "",
     soft_confirm_why: str = "",
@@ -528,7 +529,7 @@ async def request_approval(
     A task runner gate passes ``run_task_id`` and ``task_index``; the
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
-    see ``ApprovalCoordinator.request``, which also reads *person_only*,
+    see ``ApprovalCoordinator.request``, which also reads *person_only*, *yolo_answers*,
     *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *session_allow*, *deny_override*
     and *requester*.
     """
@@ -547,6 +548,7 @@ async def request_approval(
         task_index=task_index,
         on_host_decision=on_host_decision,
         person_only=person_only,
+        yolo_answers=yolo_answers,
         aws_first_use=aws_first_use,
         soft_confirm=soft_confirm,
         soft_confirm_why=soft_confirm_why,

@@ -1039,6 +1039,7 @@ class RunEventCoordinator(ManagerComponent):
         The facade's deny reasons are imported inside the body on purpose. This
         method does NOT end in ``_impl``, so it keeps this module's own globals.
         """
+        from kiro_crew.dashboard import answering_mode
         from kiro_crew.dashboard.child_deny_override import (
             auto_rests_on_chat_yolo,
             spawned_child_chat_yolo,
@@ -1047,10 +1048,6 @@ class RunEventCoordinator(ManagerComponent):
         from kiro_crew.dashboard.deny_override import (
             SPAWN_DASHBOARD_STATE,
             asking_for_run,
-            mode_root,
-            root_chat,
-            run_mode,
-            run_takes_mode,
             spawned_child_deny_pass,
         )
         from kiro_crew.dashboard.session_approvals import kinds_of
@@ -1068,7 +1065,8 @@ class RunEventCoordinator(ManagerComponent):
         parent_revoked = owner_grants.revoked_unless_owner(info, parent_revoked)
         # Copied from the spawn's context; a queued member's was carried.
         _state = SPAWN_DASHBOARD_STATE.get() or getattr(manager, "spawn_dashboard_state", None)
-        _root = mode_root(info, _state)
+        _followed = answering_mode.followed_session(info, _state)
+        _root = _followed or ""
         # The parent's stored "auto", also where a grant of the spawn's or the operator's
         # own stands beside it: that grant is no Trust, the parent's is.
         _inherited = info._approval_lineage or info._parent_auto_lineage
@@ -1078,15 +1076,10 @@ class RunEventCoordinator(ManagerComponent):
             else parent_trust_revoked(manager._sessions, _inherited)
         )
 
-        def _mode() -> str:
+        def _answer() -> answering_mode.Answer:
             revoked = _inherited_revoked is not None and _inherited_revoked()
             inherits = parent_policy == "auto" and bool(_inherited) and not revoked
-            return run_mode(_root, info, inherits_auto=inherits, state=_state)
-
-        def _session_kinds() -> frozenset[str]:
-            if not run_takes_mode(_root, info):
-                return frozenset()
-            return kinds_of(root_chat(_root, _state)[1])
+            return answering_mode.of_run(_state, info, _followed, auto=inherits)
 
         rows = SubagentRows(info.id)
         prompt = _ApprovalPrompt(self, info)
@@ -1123,7 +1116,7 @@ class RunEventCoordinator(ManagerComponent):
         # The live YOLO of the chat the spawn tree started from, read per request.
         _chat_yolo = functools.partial(
             spawned_child_chat_yolo,
-            _root,
+            _followed,
             info,
             state=_state,
         )
@@ -1208,14 +1201,14 @@ class RunEventCoordinator(ManagerComponent):
             # irreversible cloud command for that chat's person, as the chat itself
             # does; one under a cron or another unattended root runs it as before.
             soft_confirm=soft_confirm_person_drives(_root),
-            mode=_mode,
-            session_kinds=_session_kinds,
+            mode=lambda: _answer().mode,
+            session_kinds=lambda: kinds_of(_answer().chat),
             chat_yolo=_chat_yolo,
             # Under a live YOLO of the chat the spawn tree started from, an unlocked
             # deny rule is passed once (``tool_permission._deny_rule_pass``).
             deny_pass=functools.partial(
                 spawned_child_deny_pass,
-                _root,
+                _followed,
                 info,
                 # Its override card's wait is a person's prompt like any other.
                 watch=prompt,
@@ -1225,7 +1218,7 @@ class RunEventCoordinator(ManagerComponent):
             # judgement on, as the chat's own calls are.
             session_waivers=functools.partial(
                 spawned_child_session_waivers,
-                _root,
+                _followed,
                 info,
                 state=_state,
             ),

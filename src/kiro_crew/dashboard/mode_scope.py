@@ -1196,12 +1196,12 @@ def sweep_subagent_approvals(
     A chat's own YOLO reaches its sub-agents, so turning it on answers the cards
     they already wait on in the gateway's coordinator, as turning YOLO on for the
     whole gateway answers every background card. Not an override card (answered
-    by :func:`sweep_yolo_override_cards`), not a card only a person may answer
-    (``person_only``), and nothing but a sub-agent's card of this chat whose
+    by :func:`sweep_yolo_override_cards`), not a card only a person may answer under YOLO
+    too (``approval_posture.mode_answers_card``), and nothing but a sub-agent's card of this chat whose
     running turn the chat's YOLO reaches (``effective_mode.chat_yolo_reaches``:
     never a teammate's, an app's or a card's turn).
     """
-    from kiro_crew.dashboard.approval_posture import note_mode_answer
+    from kiro_crew.dashboard.approval_posture import mode_answers_card, note_mode_answer
     from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
     from kiro_crew.dashboard.interaction_coordinator import is_override_record
     from kiro_crew.sel import sel
@@ -1214,9 +1214,9 @@ def sweep_subagent_approvals(
     for aid in list(state._approval_futures):
         fut = state._approval_futures.get(aid)
         record = state._pending_approvals.get(aid) or {}
-        if fut is None or fut.done() or is_override_record(record) or record.get("person_only"):
+        if fut is None or fut.done() or is_override_record(record):
             continue
-        if record.get("source") != "subagent":
+        if record.get("source") != "subagent" or not mode_answers_card(record, "yolo"):
             continue
         owner = state._slots.get(str(record.get("slot") or ""))
         if owner is None or _session_of(owner) != session or not chat_yolo_reaches(owner):

@@ -1488,6 +1488,10 @@ export type OwnerApproval = {
          */
         deny_override_family?: string;
         /**
+         * Set when an allow covers this one call only.
+         */
+        deny_override_once_only?: string;
+        /**
          * The rule's reason.
          */
         deny_override_reason?: string;
@@ -1495,6 +1499,10 @@ export type OwnerApproval = {
          * Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
          */
         deny_override_rule?: string;
+        /**
+         * Set when an allow covers the rule's kind for the rest of the chat's session.
+         */
+        deny_override_session_only?: string;
         /**
          * The id the job gave the request. It can recur; instance names this request.
          */
@@ -1508,6 +1516,10 @@ export type OwnerApproval = {
          * The task run a task gate belongs to.
          */
         run_task_id?: string;
+        /**
+         * Set when an allow covers this kind of call for the rest of the chat's session. Names the cloud service, or 1 when the kind has no short name.
+         */
+        session_allow?: string;
         /**
          * Names the high-risk row the call matched, set when a person must confirm it.
          */

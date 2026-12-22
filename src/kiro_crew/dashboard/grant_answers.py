@@ -47,7 +47,7 @@ import json
 from typing import Any
 
 from kiro_crew.aws_vend import hold as aws_hold
-from kiro_crew.dashboard import session_approvals
+from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.deny_override import (
     call_is_agents_own,
     slot_is_apps,
@@ -63,13 +63,11 @@ from kiro_crew.security.deny_scope import (  # noqa: F401  re-exported names
 )
 
 #: The grant answering an ask: a live YOLO that reaches the chat.
-ANSWERED_BY_YOLO = "yolo"
+ANSWERED_BY_YOLO = answering_mode.YOLO
 #: The grant answering an ask: the chat's own "Trust all tools".
-ANSWERED_BY_TRUST = "trust"
-
-
+ANSWERED_BY_TRUST = answering_mode.TRUST
 #: The answer an override card gets from an earlier yes in the session.
-ANSWERED_BY_SESSION = "session"
+ANSWERED_BY_SESSION = answering_mode.SESSION
 
 
 def turn_grant(state: Any, slot: Any, turn: Any) -> str:
@@ -78,15 +76,17 @@ def turn_grant(state: Any, slot: Any, turn: Any) -> str:
     ``""`` on a card's, an app's or an untrusted sender's turn (``_card_origin``) and on
     a job's wake such a turn may stand behind (``background_tasks.wake_takes_no_grant``).
     """
-    # circular import: both reach the chat runner, which imports this.
-    from kiro_crew.dashboard import background_tasks, chat_runner
+    from kiro_crew.dashboard import background_tasks
 
     if getattr(turn, "_card_origin", False) or background_tasks.wake_takes_no_grant(turn, slot):
         return ""
+    return _mode_of(state, slot, turn)
+
+
+def _mode_of(state: Any, slot: Any, turn: Any) -> str:
+    """The mode *slot*'s chat is on, as its running *turn* reads it."""
     channel_origin = getattr(turn, "_directive_channel_origin", False) is True
-    if state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=channel_origin):
-        return ANSWERED_BY_YOLO
-    return ANSWERED_BY_TRUST if on_trust(slot) and chat_runner._slot_is_trusted(slot) else ""
+    return answering_mode.chat_mode(state, slot, channel_origin=channel_origin)
 
 
 def on_trust(slot: Any) -> bool:
@@ -135,10 +135,7 @@ def grant_answering(state: Any, slot: Any, turn: Any, *, per_request: bool = Tru
         return ""
     if per_request and getattr(turn, "_no_auto_approve", False):
         return ""
-    channel_origin = getattr(turn, "_directive_channel_origin", False) is True
-    if state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=channel_origin):
-        return ANSWERED_BY_YOLO
-    return ANSWERED_BY_TRUST if on_trust(slot) else ""
+    return _mode_of(state, slot, turn)
 
 
 #: The grant answering an ask: the chat's own "Approve for me" (a deny rule whose

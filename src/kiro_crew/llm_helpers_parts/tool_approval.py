@@ -85,6 +85,7 @@ from kiro_crew.security.readonly_bash import (  # noqa: F401 - the facade serves
 from kiro_crew.tool_gate_busy import hook_gate_busy
 
 if TYPE_CHECKING:
+    from kiro_crew.dashboard.answering_mode import Answer
     from kiro_crew.dashboard.workflow_step_mode import RunLaunch
     from kiro_crew.hooks import HookManager
 
@@ -715,41 +716,29 @@ class _ReadsAwareGate:
         return self._hooks.on_tool_call(title, **kwargs)
 
 
-def _gateway_yolo_reaches(policy: ToolApprovalPolicy, session_key: str, app: str) -> bool:
-    """Whether a live gateway YOLO answers for a run of *policy* under *session_key*.
+def _answer_for(
+    policy: ToolApprovalPolicy, session_key: str, app: str, launch: RunLaunch | None
+) -> Answer:
+    """What answers for a run of *policy* under *session_key* now (``answering_mode``).
 
-    A cron run takes it, whoever made the job, and so does the step of a workflow run no
-    chat started. Never an app's own turn, a messaging channel's or a heartbeat's (each has
-    its own rules), nor a turn whose policy approves nothing.
+    A workflow step's run (*launch*) answers as the session that started its run lends it.
+    Never an app's own turn (a job an app made is a job), a messaging channel's or a
+    heartbeat's, which have their own rules, nor a turn whose policy approves nothing.
     """
+    from kiro_crew.dashboard import answering_mode
     from kiro_crew.messaging.link import is_channel_session_key
-    from kiro_crew.safety_override import safety_override
     from kiro_crew.session_parts.policy import HEARTBEAT_KEY
 
-    if app and not session_key.startswith("cron:"):
-        return False
     if policy not in (ToolApprovalPolicy.AUTO_APPROVE, ToolApprovalPolicy.HOOK_BASED):
-        return False
-    if session_key == HEARTBEAT_KEY or is_channel_session_key(session_key):
-        return False
-    return safety_override().is_active()
-
-
-def _answering_mode(
-    policy: ToolApprovalPolicy, session_key: str, app: str, launch: RunLaunch | None
-) -> str:
-    """The approval mode that answers for a run of *policy* now: ``"yolo"``, ``"trust"`` or ``""``.
-
-    A workflow step's run (*launch*) that a chat started answers under that chat's mode
-    alone, and any other step as the session that started its run would. Every other run
-    takes the gateway's YOLO alone (:func:`_gateway_yolo_reaches`).
-    """
-    if launch is not None:
-        if launch.from_chat:
-            approves = not app and policy == ToolApprovalPolicy.AUTO_APPROVE
-            return launch.mode() if approves else ""
-        session_key = launch.session_key
-    return "yolo" if _gateway_yolo_reaches(policy, session_key, app) else ""
+        return answering_mode.NOTHING
+    asked = session_key if launch is None else launch.lender
+    if asked is None or asked == HEARTBEAT_KEY or is_channel_session_key(asked):
+        return answering_mode.NOTHING
+    if app and not asked.startswith("cron:"):
+        return answering_mode.NOTHING
+    if launch is None and not asked.startswith("cron:"):
+        asked = ""  # no chat's own turn runs here, so a chat's key lends none of its Trust
+    return answering_mode.of_session(None if launch is None else launch.state, asked)
 
 
 async def _resolve_permission(
@@ -836,7 +825,6 @@ async def _resolve_permission(
         client_accepts_deny_waivers,
         request_is_agents_own,
         request_waivers,
-        yolo_waiver_keys,
     )
     from kiro_crew.dashboard.workflow_step_mode import current_launch
     from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
@@ -848,16 +836,12 @@ async def _resolve_permission(
         if deny_waivers and request_is_agents_own(event)
         else frozenset()
     )
-    # A live YOLO reaches a run nobody watches as it reaches a chat, a sub-agent's call
+    # A mode reaches a run nobody watches as it reaches a chat, a sub-agent's call
     # included: no deny rule it passes there refuses here, where no card could ask. A
-    # workflow step under its chat's Trust passes what the owner already allowed there.
-    _launch = current_launch()
-    _mode = _answering_mode(policy, session_key, app or app_run[0], _launch)
-    if _mode and call_may_override(event) and client_accepts_deny_waivers(provider):
-        if _mode == "yolo":
-            _waived |= await asyncio.to_thread(yolo_waiver_keys)
-        elif _launch is not None:
-            _waived |= await asyncio.to_thread(_launch.waivers)
+    # workflow step under its chat's Trust also passes what the owner already allowed there.
+    _answer = _answer_for(policy, session_key, app or app_run[0], current_launch())
+    if _answer.mode and call_may_override(event) and client_accepts_deny_waivers(provider):
+        _waived |= await asyncio.to_thread(_answer.waivers)
     _waiver_kwargs: dict[str, Any] = {"deny_waivers": _waived} if _waived else {}
 
     def _log(outcome: str, **extra):
@@ -1228,13 +1212,10 @@ async def _resolve_permission(
     # surfaces nobody drives (cron, task runner, headless runs), so their grants
     # answer it as before and it leaves an audit row, whichever rung approves it.
     _person_held = await person_ask.held_phrases(event)
-    if _mode:
-        if _mode == "yolo":
-            _bot_held = mate_held_rules.past_yolo(_bot_held)
-        elif _launch is not None:
-            _bot_held = _launch.limits_left(_bot_held)
+    if _answer.mode:
+        _bot_held = _answer.limits_left(_bot_held)
         _person_held = person_ask.held_past_trust(_person_held)
-        person_ask.answered_by_mode(event, _mode)
+        person_ask.answered_by_mode(event, _answer.mode)
     await soft_confirm.audit_unattended(
         event,
         session_key=session_key,

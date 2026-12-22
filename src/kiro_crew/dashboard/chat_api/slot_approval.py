@@ -819,7 +819,7 @@ async def apply_approval_mode(
         # background work. Only ``yolo`` and an all-slots ``trust`` sweep them.
         if not scoped:
             # Imported here: this body runs on the handlers module's globals.
-            from kiro_crew.dashboard.approval_posture import note_mode_answer
+            from kiro_crew.dashboard.approval_posture import mode_answers_card, note_mode_answer
             from kiro_crew.dashboard.child_deny_override import sweep_yolo_override_cards
             from kiro_crew.dashboard.interaction_coordinator import is_override_record
 
@@ -836,7 +836,7 @@ async def apply_approval_mode(
                 _record = state._pending_approvals.get(aid) or {}
                 if is_override_record(_record):
                     continue
-                if _record.get("person_only"):
+                if not mode_answers_card(_record, mode):
                     # A call only a person may approve (``person_ask``): a trust
                     # grant is not a person's answer to it.
                     continue

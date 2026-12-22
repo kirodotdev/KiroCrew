@@ -66,14 +66,28 @@ def session_trust_writes_auto(state: Any, session: str) -> bool:
     )
 
 
+def mode_answers_card(record: dict[str, Any], mode: str) -> bool:
+    """Whether turning *mode* on answers the coordinator's waiting card *record*.
+
+    Every card but one only a person may answer (``person_only``), and YOLO also one of
+    those a live YOLO would have drawn no card for (``yolo_answers``): a dangerous cloud
+    command's and a held Bot limit's. Never read for an override card, which has its own
+    sweep (``child_deny_override.sweep_yolo_override_cards``).
+    """
+    if not record.get("person_only"):
+        return True
+    return mode == "yolo" and record.get("yolo_answers") is True
+
+
 def note_mode_answer(state: Any, approval_id: str, mode: str) -> None:
     """Record that turning *mode* on, not a person, answers the card *approval_id*.
 
-    Only for a first-use AWS card, the one whose record names who said yes; call it before
+    Only for a card whose answer says who gave it: a first-use AWS card, and one a
+    person's yes would cover a kind for the session on (``yolo_answers``). Call it before
     the card is resolved. In memory, and gone once :func:`take_mode_answer` reads it.
     """
     record = state._pending_approvals.get(approval_id) or {}
-    if record.get("aws_first_use"):
+    if record.get("aws_first_use") or record.get("yolo_answers"):
         state.__dict__.setdefault("_mode_answers", {})[approval_id] = mode
 
 

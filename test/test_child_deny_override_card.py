@@ -19,7 +19,12 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from test_coordinator_decide_shared_decisions import BOB, _as
 
-from kiro_crew.dashboard import chat_yolo, child_deny_override, session_approvals
+from kiro_crew.dashboard import (
+    answering_mode,
+    chat_yolo,
+    child_deny_override,
+    session_approvals,
+)
 from kiro_crew.dashboard.handlers import api_approval_resolve
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator
 from kiro_crew.dashboard.state import SlotOrigin
@@ -362,7 +367,7 @@ class _State:
     def is_yolo_active(self):
         return self.yolo
 
-    def yolo_reaches(self, _slot):
+    def yolo_reaches(self, _slot, **_kw):
         return True
 
     def get_slot(self, key):
@@ -477,8 +482,7 @@ async def test_under_trust_a_yes_covers_the_rules_kind_for_the_chats_session(mon
 
     monkeypatch.setattr(deny_override, "deny_override_enabled", lambda: True)
     other = "local-destructive-chmod-etc"
-    monkeypatch.setattr(deny_override, "unlocked_deny_key", lambda tier, reason: other)
-    assert deny_override.spawned_child_yolo_waivers("dashboard:chat-1", "t", "r") == {other}
+    assert answering_mode.of_session(None, "dashboard:chat-1").passes(other) == "session"
 
 
 @pytest.mark.asyncio
@@ -502,7 +506,7 @@ async def test_a_rule_held_for_a_person_asks_a_sub_agent_on_every_call(monkeypat
     assert carried == {"rule-1"}
     # A live YOLO, or a kind kept earlier, passes nothing for it.
     slot._session_approvals = {"deny:wipe"}
-    assert deny_override.spawned_child_yolo_waivers("dashboard:chat-1", "t", "r") == frozenset()
+    assert answering_mode.of_session(None, "dashboard:chat-1").passes(held) == ""
 
     slot._deny_waivers, slot._session_approvals = set(), set()
     for _call in range(2):
@@ -531,11 +535,8 @@ async def test_the_spawns_own_state_reaches_the_chat_with_no_slack_transport(mon
     assert ask.deny_commit() is True
     fake.yolo = True
     monkeypatch.setattr(deny_override, "deny_override_enabled", lambda: True)
-    monkeypatch.setattr(deny_override, "unlocked_deny_key", lambda tier, reason: "rule-1")
-    assert deny_override.spawned_child_yolo_waivers("dashboard:chat-1", "t", "r") == frozenset()
-    assert deny_override.spawned_child_yolo_waivers("dashboard:chat-1", "t", "r", fake) == {
-        "rule-1"
-    }
+    assert answering_mode.of_session(None, "dashboard:chat-1").passes("rule-1") == ""
+    assert answering_mode.of_session(fake, "dashboard:chat-1").passes("rule-1") == "yolo"
 
 
 @pytest.mark.asyncio
@@ -602,7 +603,7 @@ async def test_a_steer_from_another_caller_while_the_card_shows_grants_nothing(m
     ask.wire = SimpleNamespace(client=object())
     monkeypatch.setattr(deny_override, "call_may_override", lambda _event: True)
     monkeypatch.setattr(deny_override, "client_accepts_deny_waivers", lambda _client: True)
-    monkeypatch.setattr(deny_override, "spawned_child_yolo_waivers", lambda *a: frozenset())
+    monkeypatch.setattr(deny_override, "unlocked_deny_key", lambda tier, reason: "rule-1")
     info = SimpleNamespace(_deny_follows_chat_mode=True)
     refusal = SimpleNamespace(meta={"rule_id": "deny-rules"}, reason="denied: rule-1")
     keys = await deny_override.spawned_child_deny_pass("dashboard:chat-1", info, ask, refusal)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import gc
 import os
 from collections.abc import Callable
 from types import SimpleNamespace
@@ -236,6 +237,30 @@ async def test_a_rule_allowed_for_the_session_passes_under_trust_unless_held(hos
     assert list(step.approved) == ["req-1"]
 
 
+@both_executors
+@pytest.mark.asyncio
+async def test_a_step_under_trust_passes_a_rule_that_asks_only_below_trust(
+    tmp_path, monkeypatch, pooled
+):
+    keystone_with_builtins_on(monkeypatch, scope={"local-destructive-chmod-777": "normal"})
+    host = Host(tmp_path, monkeypatch, pooled=pooled)
+    host.mode("trust")
+    assert list((await host.run(*_calls(CHMOD))).approved) == ["req-1"]
+
+
+def test_a_run_going_on_keeps_its_launch_however_many_start_after_it(host):
+    launches = host.service._session_port.launches
+    launch = launches.read(CHAT)
+    going_on = launches.bind("run-first", launch, AsyncMock())
+    del launch
+    for number in range(300):
+        launches.bind(f"run-{number}", launches.read(CHAT), AsyncMock())
+    assert launches.read("wf:run-first:0").session_key == CHAT
+    del going_on
+    gc.collect()
+    assert launches.read("wf:run-first:0").session_key == "wf:run-first:0"
+
+
 @pytest.mark.asyncio
 async def test_a_step_of_a_chat_on_neither_mode_keeps_the_refusal(host):
     host.slot._session_approvals = {"deny:permissions"}
@@ -258,7 +283,7 @@ async def test_a_held_bot_limit_on_a_step(host, monkeypatch, mode):
 async def test_an_irreversible_cloud_command_still_runs_and_is_audited(host, monkeypatch, mode):
     host.mode(mode)
     monkeypatch.setattr(
-        "kiro_crew.dashboard.deny_override.yolo_waiver_keys", MagicMock(return_value=frozenset())
+        "kiro_crew.dashboard.answering_mode._rules_passed", MagicMock(return_value=frozenset())
     )
     monkeypatch.setattr("kiro_crew.hooks.load_denied_commands_state", lambda: {"enabled_ids": []})
     audited = AsyncMock()

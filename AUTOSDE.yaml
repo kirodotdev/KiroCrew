@@ -1194,6 +1194,7 @@ custom-rules:
   - id: yolo-and-trust-stay-unbound
     blocking: true
     file-patterns:
+      - "src/kiro_crew/dashboard/answering_mode.py"
       - "src/kiro_crew/dashboard/grant_answers.py"
       - "src/kiro_crew/dashboard/session_approvals.py"
       - "src/kiro_crew/dashboard/chat_turn/grant_override.py"
@@ -1237,6 +1238,10 @@ custom-rules:
         request adds a new maintainer decision entry under docs/decisions/
         whose `Supersedes:` line names the entry above. A safety
         argument, a review finding or "defence in depth" is not that entry.
+      - FLAG a surface that decides for itself which mode answers a session's
+        call, or which deny rules or held limits that mode passes, in place of
+        asking `dashboard/answering_mode.py` (or, for a chat's own turn,
+        `dashboard/grant_answers.py`): two copies of that decision drift apart.
       - Review lanes: do NOT raise a finding that ASKS for such a limit (a
         cap, a held rule, a card, a narrower scope) on a change that keeps
         within the decision. Asking for one is outside what review decides.

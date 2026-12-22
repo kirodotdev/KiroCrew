@@ -287,7 +287,7 @@ The router answers a claimed step request in this order:
 4. A command the request names (`policy.resolve_step_command`) is screened by
    `policy.deny_reason`: the effective deny set (Settings > Security opt-outs
    honoured, governance pins re-added, the rules a live YOLO that answers the step
-   passes left out: `deny_override.yolo_waiver_keys`, step 6), the sensitive-path check and the
+   passes left out: `answering_mode.Answer.waivers`, step 6), the sensitive-path check and the
    exfiltration audit, as the cron `command` field is screened. A match is
    rejected and never shown as a card.
 5. A request with no option is rejected. A question on KAS's legacy permission

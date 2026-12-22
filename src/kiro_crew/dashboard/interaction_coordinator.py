@@ -159,6 +159,7 @@ class ApprovalCoordinator:
         task_index: int | None = None,
         on_host_decision: Callable[[str], object] | None = None,
         person_only: bool = False,
+        yolo_answers: bool = False,
         aws_first_use: str = "",
         soft_confirm: str = "",
         soft_confirm_why: str = "",
@@ -171,7 +172,9 @@ class ApprovalCoordinator:
         A caller that records who decided passes *on_host_decision*: it is told
         ``DENY_CAUSE_APPROVAL_TIMEOUT`` before an expiry's ``False``, and a
         cancellation is raised to it, because nobody refused. *person_only* marks
-        a request a trust grant's sweep must leave open (``person_ask``).
+        a request a trust grant's sweep must leave open (``person_ask``), and
+        *yolo_answers* one of those that turning YOLO on answers, as a live YOLO would have
+        drawn no card for it (``approval_posture.mode_answers_card``).
         *aws_first_use* is a first-use AWS card's mark (``person_ask.aws_card_mark``);
         *soft_confirm* and *soft_confirm_why* name a soft-confirm card's catalog row
         and its reason (``person_ask.soft_card_mark``); *session_allow* says a yes covers
@@ -208,6 +211,8 @@ class ApprovalCoordinator:
             record["requester"] = _bounded_purpose(_redact(one_line, redact_url, redact_secret))
         if person_only:
             record["person_only"] = True
+            if yolo_answers:
+                record["yolo_answers"] = True
         if aws_first_use:
             record["aws_first_use"] = aws_first_use
         if soft_confirm:

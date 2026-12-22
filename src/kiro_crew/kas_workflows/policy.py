@@ -172,7 +172,7 @@ def step_input_denial(
     identity event (:mod:`kiro_crew.kas_workflows.step_identity`), with the
     request's own inputs added (:func:`_screen_event`). The router runs it at
     admission and again before the mode sweep's or a person's allow. *waived* are the
-    deny rules the chat's YOLO passes (``deny_override.yolo_waiver_keys``).
+    deny rules the chat's mode passes (``answering_mode.Answer.waivers``).
 
     Fails closed: inputs that cannot be rendered, or a screen that raises, refuse.
     Blocking: call it off the loop.

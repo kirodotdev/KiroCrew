@@ -937,6 +937,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A grant's Allow once on an override offer: the rule key in its SEL row,
         # redacted as the permission card's own row redacts it.
         "dashboard/chat_turn/grant_override.py",
+        # A host refusal's notice and an override offer's card fields: the title, reason
+        # and rule text redacted before the runner appends the row that shows them.
+        "dashboard/chat_turn/host_refusals.py",
+        "dashboard/chat_turn/override_card.py",
         "dashboard/chat_turn/mcp_oauth_notice.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/model_fallback.py",
