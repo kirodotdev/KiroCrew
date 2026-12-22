@@ -573,6 +573,17 @@ async def test_a_hand_out_a_mode_confirmed_names_that_mode(fake_aws, audit, mode
     assert second.endswith(" confirmed_in=s2")
 
 
+def test_a_mode_confirming_again_drops_no_other_sessions_confirm(monkeypatch):
+    """Only a new identity and session pair takes the place of the oldest, once full."""
+    monkeypatch.setattr(state, "_MAX_CONFIRMS", 2)
+    state.confirm(KEY, "s1", "trust")
+    state.confirm(KEY, "s2", "trust")
+    state.confirm(KEY, "s2", "trust")
+    assert [state.confirmed_in(KEY, session) for session in ("s1", "s2")] == ["s1", "s2"]
+    state.confirm(KEY, "s3", "trust")
+    assert [state.confirmed_in(KEY, s) for s in ("s1", "s2", "s3")] == ["", "s2", "s3"]
+
+
 @pytest.mark.asyncio
 async def test_a_yes_in_one_chat_serves_another_chats_process(fake_aws, audit):
     """A chat nobody was asked in is handed the identity, and its record names the yes."""

@@ -57,7 +57,7 @@ function ApprovalRow({ approval, panel }: { approval: Approval; panel: DesktopAg
                 {i18nT('desktopAgent.panel.deny')}
               </Btn>
               {denyRule ? (
-                <DenyOverrideDropdown disabled={locked} className={approvalBtnClass} family={approval.approvalDenyFamily} only={approval.approvalDenyOnly} onAction={decide} />
+                <DenyOverrideDropdown disabled={locked} className={approvalBtnClass} family={approval.approvalDenyFamily} only={approval.approvalDenyOnly} covers={approval.approvalDenySession} onAction={decide} />
               ) : (
                 <Btn primary onClick={() => decide('approved')} disabled={locked} className="py-0.5" data-testid="desktop-agent-allow">
                   {sessionAllowLabel(approval.approvalSessionAllow) || i18nT('desktopAgent.panel.allow')}
@@ -65,7 +65,7 @@ function ApprovalRow({ approval, panel }: { approval: Approval; panel: DesktopAg
               )}
             </div>
           </div>
-          {denyRule && <DenyOverrideWarning rule={denyRule} family={approval.approvalDenyFamily} detail={approval.approvalDenyDetail} command={approval.approvalDenyCommand} />}
+          {denyRule && <DenyOverrideWarning rule={denyRule} family={approval.approvalDenyFamily} detail={approval.approvalDenyDetail} command={approval.approvalDenyCommand} irreversible={approval.approvalDenyIrreversible} />}
         </div>
       )}
       {/* No hand-off: the request field's unsent words (`panel.text`); the hand-off

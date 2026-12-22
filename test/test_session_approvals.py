@@ -14,7 +14,8 @@ _LIMIT = "its rule to ask before a build"
     ("kinds", "value"),
     [
         (("deny:permissions",), "1"),
-        (("deny-rule:u2",), "1"),
+        (("deny-rule:u2",), "rule"),
+        ((*held_kinds(["aws ec2"]), "deny-rule:u2"), "rule\naws ec2"),
         (held_kinds((), [_LIMIT]), f"1\n{_LIMIT}"),
         (held_kinds(["aws ec2", "aws s3"]), "aws ec2, aws s3"),
         (held_kinds(["aws ec2"], [_LIMIT]), f"aws ec2\n{_LIMIT}"),

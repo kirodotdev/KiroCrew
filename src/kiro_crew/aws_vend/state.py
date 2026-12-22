@@ -397,7 +397,7 @@ def confirm(key: IdentityKey, session_key: str, by: str = "") -> str:
     with _lock:
         earlier = _confirms.get(key, "")
         if by and not earlier:
-            if len(_mode_confirms) >= _MAX_CONFIRMS:
+            if (key, session_key) not in _mode_confirms and len(_mode_confirms) >= _MAX_CONFIRMS:
                 _mode_confirms.pop(next(iter(_mode_confirms)))
             _mode_confirms[(key, session_key)] = by
         elif not earlier:

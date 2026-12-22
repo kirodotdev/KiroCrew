@@ -4,7 +4,7 @@ import DenyOverrideDropdown, { type DenyOverrideOnly } from './DenyOverrideDropd
 
 const one = (only: DenyOverrideOnly, extra: Record<string, unknown> = {}) => {
   const onAction = vi.fn()
-  render(<DenyOverrideDropdown only={only} family="permissions" className="kept" onAction={onAction} {...extra} />)
+  render(<DenyOverrideDropdown only={only} family="permissions" covers="1" className="kept" onAction={onAction} {...extra} />)
   return onAction
 }
 
@@ -24,6 +24,11 @@ describe('DenyOverrideDropdown', () => {
     expect(onAction).toHaveBeenCalledExactlyOnceWith(action)
   })
 
+  it('names this one rule when the yes covers no more, whatever its family', () => {
+    one('session', { covers: 'rule\naws ec2' })
+    expect(screen.getByRole('button')).toHaveAccessibleName('Allow what this rule blocks for this session, plus aws ec2')
+  })
+
   it.each(['session', 'once'] as const)('sends nothing while disabled (%s)', (only) => {
     const onAction = one(only, { disabled: true })
     fireEvent.click(screen.getByRole('button'))
@@ -31,7 +36,7 @@ describe('DenyOverrideDropdown', () => {
   })
 
   it('opens a menu of both answers when the server takes either', () => {
-    render(<DenyOverrideDropdown onAction={vi.fn()} />)
+    render(<DenyOverrideDropdown covers="" onAction={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Choose how to allow' })).toHaveAttribute('aria-haspopup', 'menu')
     expect(screen.queryByTestId('deny-override-once')).toBeNull()
     expect(screen.queryByTestId('deny-override-session')).toBeNull()

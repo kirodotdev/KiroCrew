@@ -58,11 +58,16 @@ export function denyOverrideSessionLabel(family: string | undefined): string {
   }
 }
 
-/** The one allow a card offers under Trust: it names the kind of command a yes covers for
- *  the rest of the session, which is the rule's whole family, or this one rule when no
- *  family covers it (`session_approvals.deny_kind`). Literal keys, so the catalog checks
- *  see every one. */
-export function denyOverrideKindLabel(family: string | undefined): string {
+/** The one allow a card offers under Trust: it names every scope a yes covers for the
+ *  rest of the session, which *covers* lists (`session_approvals.card_value`). The first
+ *  is the rule's whole family, or this one rule when no family covers it or the list
+ *  opens with `rule`. */
+export function denyOverrideSessionScope(family: string | undefined, covers: string): string {
+  return withEveryScope(denyOverrideKindLabel(covers.split('\n', 1)[0] === 'rule' ? undefined : family), covers)
+}
+
+/** The first scope's words. Literal keys, so the catalog checks see every one. */
+function denyOverrideKindLabel(family: string | undefined): string {
   switch (family) {
     case 'cloud': return i18nT('components.denyOverride.kind.cloud')
     case 'permissions': return i18nT('components.denyOverride.kind.permissions')
@@ -85,7 +90,7 @@ export function denyOverrideKindLabel(family: string | undefined): string {
  *  all. Placed under the buttons so the menu, which opens upward, never covers
  *  it while the person chooses. *irreversible* is the reason the command cannot be
  *  undone, which leads the lines as it does on a soft-confirm card. */
-export function DenyOverrideWarning({ rule, family, detail, command, irreversible }: { rule: string; family?: string; detail?: string; command?: string; irreversible?: string }) {
+export function DenyOverrideWarning({ rule, family, detail, command, irreversible }: { rule: string; family?: string; detail?: string; command?: string; irreversible: string }) {
   return (
     <OverrideScrollBox role="alert" data-testid="deny-override-warning" className="px-3.5 pb-2.5 -mt-1 text-[12px] text-text select-text">
       {irreversible && <HighRiskLine why={irreversible} session />}
@@ -127,9 +132,9 @@ interface DenyOverrideDropdownProps {
   /** Set when the server takes one answer only: under Trust a yes covers this kind
    *  of command for the session, and a rule held for a person covers one call. */
   only?: DenyOverrideOnly
-  /** Every scope the session answer covers, when it is the *only* one
-   *  (`withEveryScope`): the button names each. */
-  covers?: string
+  /** Every scope the session answer covers, when it is the *only* one: the button names
+   *  each (`denyOverrideSessionScope`). Required, so no surface leaves a scope unsaid. */
+  covers: string
   onAction: (action: DenyOverrideAction) => void
   /** The refused call as the card shows it: its command and the rest of its
    *  input. Either row runs it. The command is also in the warning under the
@@ -156,7 +161,7 @@ interface DenyOverrideDropdownProps {
  * Allow once is first because it is the narrower grant. A card the server takes one
  * answer for (*only*) has nothing to choose, so it is a plain button.
  */
-export default function DenyOverrideDropdown({ disabled, className, family, only, covers = '', onAction, pendingCall, modal }: DenyOverrideDropdownProps) {
+export default function DenyOverrideDropdown({ disabled, className, family, only, covers, onAction, pendingCall, modal }: DenyOverrideDropdownProps) {
   const [open, setOpen] = useState(false)
   // The refused command alone is in the warning under the buttons, which this
   // menu never covers; anything more, or a call with no command, is printed here.
@@ -165,7 +170,7 @@ export default function DenyOverrideDropdown({ disabled, className, family, only
   if (only) return (
     <Btn type="button" disabled={disabled} className={`text-left ${className ?? ''}`} data-testid={`deny-override-${only}`} onClick={() => onAction(only === 'once' ? 'deny_override_once' : 'deny_override_session')}>
       <ShieldAlert size={12} className="shrink-0 text-warn" />
-      {only === 'once' ? i18nT('components.chatInput.allow_once') : withEveryScope(denyOverrideKindLabel(family), covers)}
+      {only === 'once' ? i18nT('components.chatInput.allow_once') : denyOverrideSessionScope(family, covers)}
     </Btn>
   )
 

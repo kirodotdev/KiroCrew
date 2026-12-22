@@ -7217,7 +7217,7 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub deny_override_rule: ::std::option::Option<::std::string::String>,
-    #[doc = "Set when an allow covers the rule's kind for the rest of the chat's session. 1, then each other scope it covers, one a line."]
+    #[doc = "Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the rule's family or rule for this one rule, then each other scope it covers, one a line."]
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",

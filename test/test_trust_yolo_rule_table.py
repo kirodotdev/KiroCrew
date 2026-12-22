@@ -530,6 +530,25 @@ async def test_a_denied_command_asks_once_a_family_under_trust_only(chat_of, kin
 
 
 @pytest.mark.asyncio
+async def test_a_rule_a_policy_holds_offers_a_yes_to_that_rule_alone(chat_of, monkeypatch):
+    """The card says so, and the next rule of its family asks for itself."""
+    from kiro_crew.security import deny_scope
+
+    monkeypatch.setattr(
+        deny_scope,
+        "policy_min_stop",
+        lambda rule: "yolo" if rule == "local-destructive-chmod-777" else "normal",
+    )
+    chat = chat_of(OWNER_CHAT, "trust")
+    await chat.turn(shell(1, CHMOD), shell(2, CHMOD_ETC), answers={"req-1": DENY_OVERRIDE_SESSION})
+    assert {request: card[SESSION_ONLY_META_KEY] for request, card in chat.cards.items()} == {
+        "req-1": "rule",
+        "req-2": "1",
+    }
+    assert kinds_of(chat.slot) == {"deny-rule:local-destructive-chmod-777"}
+
+
+@pytest.mark.asyncio
 async def test_a_stale_cards_allow_once_covers_that_one_call(chat_of):
     chat = chat_of(OWNER_CHAT, "trust")
     await chat.turn(shell(1, CHMOD), shell(2, CHMOD_ETC), answers={"req-1": DENY_OVERRIDE_ONCE})

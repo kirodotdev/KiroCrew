@@ -1026,10 +1026,11 @@ describe('desktop agent panel: approvals', () => {
   })
 
   it.each([
-    ['session', 'Allow file permission changes for this session', 'deny_override_session'],
-    ['once', 'Allow once', 'deny_override_once'],
-  ])('an override card with one answer (%s) is one button, with no menu', async (only, label, action) => {
-    fx.approval = { ...PENDING, approvalDenyRule: 'chmod', approvalDenyFamily: 'permissions', approvalDenyCommand: 'chmod 777 x', approvalDenyOnly: only }
+    ['session', '1', 'Allow file permission changes for this session', 'deny_override_session'],
+    ['session', '1\naws ec2', 'Allow file permission changes for this session, plus aws ec2', 'deny_override_session'],
+    ['once', '', 'Allow once', 'deny_override_once'],
+  ])('an override card with one answer (%s, %j) is one button that names every scope, with no menu', async (only, covers, label, action) => {
+    fx.approval = { ...PENDING, approvalDenyRule: 'chmod', approvalDenyFamily: 'permissions', approvalDenyCommand: 'chmod 777 x', approvalDenyOnly: only, approvalDenySession: covers }
     mount(state('running'))
     await screen.findByTestId('desktop-agent-approval')
     expect(screen.queryByTestId('deny-override-trigger')).toBeNull()

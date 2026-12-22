@@ -1504,7 +1504,7 @@ export type OwnerApproval = {
          */
         deny_override_rule?: string;
         /**
-         * Set when an allow covers the rule's kind for the rest of the chat's session. 1, then each other scope it covers, one a line.
+         * Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the rule's family or rule for this one rule, then each other scope it covers, one a line.
          */
         deny_override_session_only?: string;
         /**

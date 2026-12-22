@@ -33,6 +33,9 @@ CARD_META_KEY = "session_allow"
 SESSION_ONLY_META_KEY = "deny_override_session_only"
 #: The override card's field saying a yes covers this one call only, in every mode.
 ONCE_ONLY_META_KEY = "deny_override_once_only"
+#: What a card's session field opens with when a yes covers the one deny rule the card
+#: names, not that rule's family (:func:`deny_kind`).
+RULE_ALONE = "rule"
 #: How much of a held Bot limit's text a button names.
 _LIMIT_TEXT_CAP = 80
 
@@ -76,13 +79,16 @@ def card_value(kinds: Iterable[str]) -> str:
 
     The first line is what the button's own words name: the cloud services (``aws ec2,
     aws rds``), or ``"1"`` when there is none or the card names a deny rule's family
-    itself. Each further line is a scope those words leave out, so no yes is remembered
-    for a scope its button did not name.
+    itself, or :data:`RULE_ALONE` for a yes to that one rule. Each further line is a
+    scope those words leave out, so a button names what is remembered, no more and no
+    less.
     """
     kinds = tuple(kinds)
     services = ", ".join(_named(kinds, "cloud"))
     lines = [services, *(limit_text(limit) for limit in _named(kinds, "limit"))]
-    if not services or any(kind.startswith("deny") for kind in kinds):
+    if _named(kinds, "deny-rule"):
+        lines.insert(0, RULE_ALONE)
+    elif not services or _named(kinds, "deny"):
         lines.insert(0, "1")
     return "\n".join(filter(None, lines))
 
@@ -94,7 +100,9 @@ def _named(kinds: Iterable[str], sort: str) -> list[str]:
 def scope_line(value: str) -> str:
     """What a copy of a card on another surface says when a yes there covers *value*
     (:func:`card_value`) for the session, else ``""``."""
-    scopes = [line for line in value.split("\n") if line != "1"] or ["this kind of call"]
+    scopes = [line for line in value.split("\n") if line not in ("1", RULE_ALONE)] or [
+        "this kind of call"
+    ]
     return f"Approving covers {', '.join(scopes)} for this session" if value else ""
 
 
