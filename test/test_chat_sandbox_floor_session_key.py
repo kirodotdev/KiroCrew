@@ -1125,9 +1125,12 @@ async def test_try_acquire_refuses_only_a_chat_floor_raise(monkeypatch, floor):
     try:
         provider, _, _ = await manager.get_or_create(key)
         manager.release(key)
+        assert manager.is_retiring(key) is False
         manager._cfg.agent.sandbox = "strict"
         if floor:
             await asyncio.to_thread(chat_sandbox_floor.save_floor, key, floor)
+        assert manager.is_retiring(key) is bool(floor)
+        assert manager.is_retiring("dashboard:other") is False
         acquired = await manager.try_acquire(key)
         assert acquired is (not bool(floor))
         assert manager.get_provider(key) is provider
@@ -1137,6 +1140,7 @@ async def test_try_acquire_refuses_only_a_chat_floor_raise(monkeypatch, floor):
         if acquired:
             manager.release(key)
         replacement, _, _ = await manager.get_or_create(key)
+        assert manager.is_retiring(key) is False
         assert replacement is not provider
         assert replacement.sandbox_mode == "strict"
         manager.release(key)

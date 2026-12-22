@@ -201,11 +201,11 @@ async def try_acquire(self: SessionManager, key: str) -> bool:
 
 
 def is_retiring(self: SessionManager, key: str) -> bool:
-    """Return whether ``try_acquire`` refuses the exact-key session for a Kiro account change.
+    """Whether an account change or chat sandbox floor makes the exact-key session retire.
 
-    Such a session stays registered until the next real turn's claim retires it,
-    so ``has_session`` still answers True for it; a refused caller asks this
-    first, so it does not tell the user a reply is still running.
+    ``try_acquire`` refuses it, but it stays registered until the next real turn's
+    claim retires it, so ``has_session`` still answers True; a refused caller asks
+    this first, so it does not tell the user a reply is still running.
     """
     return self._allocation_boundary().is_retiring(key)
 

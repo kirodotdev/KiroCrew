@@ -1595,11 +1595,11 @@ session. It does not evict one: the sweep also flags an idle parent it spared fo
 running sub-agents, and an eviction would shut the provider down under them. The next
 real turn's claim retires it. Until then the session stays registered, so `has_session`
 answers True for a session no reply holds. `is_retiring` (the same exact-key lookup as
-`try_acquire`, no alias folding) tells a refused caller which case it has: the ten
-channel `/compact` handlers answer a flagged session with
+`try_acquire`, no alias folding) identifies either an account-flagged session or a
+process below its chat sandbox floor: the ten channel `/compact` handlers answer it with
 `messaging.commands.COMPACT_ACCOUNT_CHANGED_TEXT` (`COMPACT_ACCOUNT_CHANGED_REPLY_ZH`
-on WeCom, Feishu and Weixin), which says the Kiro account changed and the next message
-restarts the conversation, not that a reply is still running, and the Discord,
+on WeCom, Feishu and Weixin), which says an account or sandbox-level change requires
+a message before compaction, not that a reply is still running, and the Discord,
 Telegram and Webex model pickers treat it as the retired session they already handle.
 So a task-runner step, a workflow agent, a channel turn or `/compact`, a heartbeat or
 Slack-thread auto-nudge cycle, a sub-agent completion and an agent cron run (`_acquire_with_model_fallback`
@@ -1608,10 +1608,10 @@ acquire path added later cannot leave the check out. A warm workflow worker
 (`workflows/agent_pool.py`) acquires once and keeps its lease until its last task, so
 it never acquires again: before each reused task it runs the check alone
 (`run_identity_check`, the same rules as before an acquire) and takes its hard reset
-when the check flagged its session (`is_retiring`), so its next task starts on the
-current account. A dashboard channel member (`channel.py` `run_channel_agent`) keeps
+when the check flagged its session or its process is below its chat sandbox floor
+(`is_retiring`), so its next task starts on the current account at the required tier. A dashboard channel member (`channel.py` `run_channel_agent`) keeps
 its lease from spawn to death the same way: it runs the check before each inbox
-message and replaces a flagged session through `_reset_busy_session`. An acquire the same task makes
+message and replaces a flagged or below-floor session through `_reset_busy_session`. An acquire the same task makes
 inside an acquire (a won-race retry, a task session's fallback to a dedicated one)
 does not check again; a task started meanwhile checks its own, because the marker
 (`_ACQUIRING_TASK`) holds a weak reference to the task, not a flag. No check runs

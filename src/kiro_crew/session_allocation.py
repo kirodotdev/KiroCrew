@@ -787,7 +787,7 @@ class SessionAllocationService:
             setter(provider, claim)
 
     async def try_acquire(self, key: str) -> bool:
-        """Acquire only an exact-key idle session; alias folding is intentional absent.
+        """Acquire only an exact-key idle session; alias folding is intentionally absent.
 
         A session the Kiro account check flagged (``retire_on_identity_change``) is
         refused, not taken, so the caller never runs on the wrong account's
@@ -812,14 +812,15 @@ class SessionAllocationService:
         return True
 
     def is_retiring(self, key: str) -> bool:
-        """Whether the exact-key session is one ``try_acquire`` refuses for the account check.
+        """Whether an account change or chat sandbox floor requires this session to restart.
 
-        The same lookup as ``try_acquire``, no alias folding: a caller refused by
-        ``try_acquire`` asks this to tell a session waiting to restart on the
-        current Kiro account from one a running reply holds.
+        The same exact-key lookup as ``try_acquire``, no alias folding: a refused
+        caller asks this to distinguish a restart from a running reply.
         """
         session = self._sessions.get(key)
-        return session is not None and session.retire_on_identity_change
+        return session is not None and (
+            session.retire_on_identity_change or below_floor(session.provider, key)
+        )
 
     def capability_runtime_view(self, member: str, saved_revision: str) -> dict[str, Any]:
         """Read capability adoption from this boundary's registry on the event loop."""

@@ -1424,6 +1424,28 @@ class TestCompactCommand:
         sessions.release.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_below_floor_session_sends_restart_text(self, slack):
+        from sandbox_floor_helpers import session_manager
+
+        from kiro_crew import chat_sandbox_floor
+
+        manager = session_manager()
+        key = "slack:1785370133.085471"
+        try:
+            provider, _, _ = await manager.get_or_create(key)
+            manager.release(key)
+            await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
+            await h._handle_compact_command(slack, manager, "C1", "t1", "msg1", key)
+            assert _texts(slack) == mc.COMPACT_ACCOUNT_CHANGED_TEXT
+            assert manager.get_provider(key) is provider
+            assert isinstance(provider.compact, MagicMock)
+            provider.compact.assert_not_called()
+            assert isinstance(provider.shutdown, AsyncMock)
+            provider.shutdown.assert_not_awaited()
+        finally:
+            await manager.close_all()
+
+    @pytest.mark.asyncio
     async def test_acquired_but_no_provider(self, slack, sessions):
         sessions.try_acquire = AsyncMock(return_value=True)
         sessions.get_provider = MagicMock(return_value=None)
