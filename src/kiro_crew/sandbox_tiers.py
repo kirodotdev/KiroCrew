@@ -1100,8 +1100,8 @@ def _pod_host_crew_secret_targets(
 #: and ``mcp_grant`` stats them there, so bind-masking it empty would discard every
 #: grant the pod mints. Nothing host-derived lives here -- the seeder creates
 #: ``.aws/sso/cache`` and copies nothing into it (see
-#: ``pod.runtime._seed_pod_os_home``), and sign-in comes from the runtime's own data
-#: store, so the carve-out exposes only pod-minted material. That is what answers
+#: ``pod.runtime._seed_pod_os_home``), so the carve-out exposes only pod-minted
+#: material. That is what answers
 #: the security review that blocked the earlier shape, in which the corridor also
 #: exposed COPIED HOST bearer tokens.
 _POD_OS_HOME_GRANT_STORE_LEAVES: frozenset[str] = frozenset({".aws"})
@@ -1127,13 +1127,10 @@ def _pod_os_home_targets(dirs: tuple[str, ...]) -> list[str]:
 
     Sibling of :func:`_relocated_crew_targets`, for the other root that moves.
     ``acp.client._apply_pod_home_remap`` gives a pod's kiro-cli child a pod-owned
-    ``HOME`` (``KIROCREW_OS_HOME``) so its OAuth grants die with the pod, and
-    ``pod.runtime._seed_pod_os_home`` mirrors the runtime's identity store into it
-    (no host SSO cache contents are copied). Those are credentials, and every entry
-    in the tier lists is ``$HOME``-relative joined
+    ``HOME`` (``KIROCREW_OS_HOME``) so its OAuth grants die with the pod. Those are
+    credentials, and every entry in the tier lists is ``$HOME``-relative joined
     against ``Path.home()`` -- the GATEWAY's home -- so none of them named the
-    remapped tree and the seeded token sat in an UNMASKED location that the child's
-    own ``$HOME`` resolves to.
+    remapped tree, which the child's own ``$HOME`` resolves to.
 
     **Why this lives here rather than in the two ACP transports.** Both of them
     build their sandbox BEFORE applying the remap, so feeding the paths in through
@@ -1174,27 +1171,17 @@ def _pod_os_home_targets(dirs: tuple[str, ...]) -> list[str]:
     exposed the real credential homes by the standard tier for exactly this sign-in
     reason. The tree is created by the pod and reclaimed by ``pod down``.
 
-    **A SECOND tree carries the same residual, and it is host-derived rather than
-    pod-minted: the staged identity store.** ``_seed_pod_os_home`` snapshots the
-    runtime identity store (``.local/share/{kiro-cli,amazon-q}`` and the platform
-    siblings, from ``identity_stores.store_mappings``) into the pod home, because
-    that is where the harness resolves its access token and a pod with no copy boots
-    signed-out. Those rows are absent from every masking tier ON PURPOSE --
-    ``test_the_agent_runtime_auth_stores_stay_visible`` pins them out, because the
-    harness is itself spawned inside this sandbox -- so this function emits nothing
-    for them and an agent shell descendant can read the staged bearer token.
-
-    That is NOT closed here, and the reason is structural rather than an oversight:
-    a bind-mask acts on a MOUNT NAMESPACE, and the harness and the tool subprocesses
-    it spawns share one. Hiding the store from the agent's shell hides it from
-    kiro-cli in the same act, which is the auth break the tier exclusion exists to
-    avoid. Crew owns no seam between the two audiences -- it wraps the harness, and
-    the harness spawns its own tools inside that wrapper. The layer that DOES
-    separate them is the tool gate: ``security.is_sensitive_path`` refuses every
-    staged store path (``identity_stores.fenced_home_dirs`` is spliced into
-    ``_SENSITIVE_HOME_DIRS`` and re-anchored under ``KIROCREW_OS_HOME``), so a
-    tool call naming the path is denied and only a raw ``open()`` inside a spawned
-    shell reaches it.
+    **No identity store is staged into the pod home.** An earlier release copied
+    the host's kiro-cli identity store (``.local/share/{kiro-cli,amazon-q}`` and the
+    platform siblings) into it for a kiro-cli child to sign in, and those rows are
+    absent from every masking tier ON PURPOSE --
+    ``test_the_agent_runtime_auth_stores_stay_visible`` pins them out -- so this
+    function emits nothing for them. No chat runs kiro-cli, so no boot makes that
+    copy, and ``pod.runtime_home._remove_staged_sign_in_copies`` deletes one an
+    existing pod home still holds. The tool gate still fences those paths
+    under the pod root: ``security.is_sensitive_path`` refuses them
+    (``identity_stores.fenced_home_dirs`` is spliced into ``_SENSITIVE_HOME_DIRS``
+    and re-anchored under ``KIROCREW_OS_HOME``).
 
     **The command matcher is not a second opinion on this, for ANY path.**
     ``is_sensitive_bash_command`` carries a size ceiling, an IMDS check and an
@@ -1207,10 +1194,8 @@ def _pod_os_home_targets(dirs: tuple[str, ...]) -> list[str]:
     The re-anchoring rule itself is :func:`kiro_crew.sandbox_plan.pod_home_targets`,
     which the plan applies to every spawn; this reads the pod environment for it.
 
-    Pinned in both directions by
-    ``test_pod_runtime_auth_store.py::TestTheStagedStoresResidualIsPinned``; closing
-    the staged store's shell leg needs a pod-scoped sign-in that never places a host
-    bearer in the pod tree, which is a design change rather than a mask entry.
+    The tool-gate fence is pinned by
+    ``test_pod_runtime_auth_store.py::TestThePodOsHomeIdentityStoreFence``.
 
     The file-credential leg stays closed: ``.aws/config`` and ``.aws/credentials``
     are re-anchored EXPLICITLY, so the profile files whose pass-through
