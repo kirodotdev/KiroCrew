@@ -1148,6 +1148,10 @@ async def _send(request: web.Request) -> web.Response:
         handback = await work_ledger_routes.read_send_handback(
             _read_session_key(request), _target(body)
         )
+        # The seed exception needs the bind step's commit, read from the store.
+        creator_seed = dispatch_seed and await work_ledger_routes.binds_worker(
+            _read_session_key(request), _target(body)
+        )
         # A crewmate's conductor messaging a worker of its own that was archived
         # (the idle sweep, a closed tab) revives it first, under revive's fence.
         target = await sc.revive_own_archived_worker(
@@ -1163,9 +1167,9 @@ async def _send(request: web.Request) -> web.Response:
             message=message,
             steer=steer,
             caller_fenced=_carried_fence(request),
-            # Only work_dispatch's seed (``dispatch_seed``); a plain session_send
-            # cannot seed a private child (``authorize_target``).
-            allow_creator_seed=dispatch_seed,
+            # Only work_dispatch's seed (``dispatch_seed``) to a child bound on the
+            # caller's board; a plain session_send cannot seed a private child.
+            allow_creator_seed=creator_seed,
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)

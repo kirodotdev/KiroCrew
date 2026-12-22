@@ -1249,7 +1249,9 @@ async def create_session(
     # create the real call then refuses, and the MCP path walk would leave the
     # folders it made for that create empty.
     if dry_run:
-        return {"dry_run": True}
+        # The mode echoes back so a client can tell this gateway applies it: an
+        # older one ignores the field and would start the child on the caller's.
+        return {"dry_run": True, **({"memory_mode": memory_mode} if memory_mode else {})}
 
     # The agent rides in the constructor rather than being assigned afterwards, for
     # the same reason: it decides which workspace actually EXECUTES the turn, so it

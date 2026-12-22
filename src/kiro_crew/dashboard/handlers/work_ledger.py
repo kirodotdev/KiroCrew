@@ -141,6 +141,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _handback_decision,
         _read_waiting_item,
         _report_identity,
+        binds_worker,
         logger,
         read_send_handback,
         stamp_send_handback,

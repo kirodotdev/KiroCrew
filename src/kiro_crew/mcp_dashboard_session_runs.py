@@ -390,6 +390,21 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
             # Inherited from the caller: it files the child, and the route keeps
             # the child's project the caller's instead of the folder's.
             payload["folder_inherited"] = True
+    if payload.get("memory_mode"):
+        # An older gateway ignores the field and would deliver the first message,
+        # or take the dispatch seed, on the caller's memory: ask it to echo first.
+        try:
+            probe = ctx.client.post(
+                "/api/session-control/create",
+                {**payload, "dry_run": True},
+                session_key=ctx.caller_key,
+            )
+        except DashboardError as refused:
+            return _Created(None, "", made_note, f"Error: {_refused(refused, made_note)}", refused)
+        if (probe or {}).get("memory_mode") != payload["memory_mode"]:
+            return _Created(
+                None, "", made_note, f"Error: {_MEMORY_MODE_UNSUPPORTED}{made_note}", None
+            )
     try:
         created = _post_once(ctx, "/api/session-control/create", payload)
     except DashboardError as refused:
@@ -407,10 +422,38 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         return _Created(None, "", made_note, f"Error: {_refused(refused, made_note)}", refused)
     if created.resent_unprotected:
         made_note += f" Warning: {possible_double('a second session may have been opened')}; check session_status."
+    if payload.get("memory_mode") and created.resp.get("memory_mode") != payload["memory_mode"]:
+        return _Created(
+            None, "", made_note, _undo_unconfirmed_mode(ctx, created.resp, made_note), None
+        )
     if fld_id and str(created.resp.get("folder_id") or "") != fld_id:
         # The route filed it elsewhere (a Bot's home) or nowhere: name no folder.
         folder_label = ""
     return _Created(created.resp, folder_label, made_note, "", None)
+
+
+_MEMORY_MODE_UNSUPPORTED = (
+    "could not create a session: this gateway did not confirm memory_mode, so the "
+    "session would not be temporary; nothing was created (update Kiro Crew)"
+)
+
+
+def _undo_unconfirmed_mode(ctx: ToolContext, resp: dict[str, Any], made_note: str) -> str:
+    """Close a session whose create reply did not confirm the asked memory mode."""
+    target = str(resp.get("target") or "")
+    closed = "no session key came back to close"
+    if target:
+        try:
+            ctx.client.post(
+                "/api/session-control/close", {"target": target}, session_key=ctx.caller_key
+            )
+            closed = f"session `{target}` was closed"
+        except DashboardError as refused:
+            closed = f"closing session `{target}` failed: {refused.error}"
+    return redact(
+        "Error: could not create a session: the gateway did not confirm memory_mode, "
+        f"so the session was not temporary; {closed}.{made_note}"
+    )
 
 
 def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -1693,10 +1736,21 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     except DashboardError as refused:
         outcome, code = _dispatch_outcome(refused)
         tail = ["The item is bound and the session exists; nothing was cleaned up.", *created_notes]
-        if outcome == "outcome_unknown":
+        if outcome == "outcome_unknown" and args.get("memory_mode"):
+            tail.append(
+                "A private worker cannot be read: check the board and the sidebar "
+                "before dispatching again."
+            )
+        elif outcome == "outcome_unknown":
             tail.append(
                 "Check the session with session_read_message before resending: a blind "
                 "resend can seed it twice."
+            )
+        elif args.get("memory_mode"):
+            # A private worker takes no session_send: undo and dispatch again.
+            tail.append(
+                "Close the session with session_close and the item as abandoned, then "
+                "dispatch again once the refusal is resolved."
             )
         else:
             tail.append("Seed it with session_send once the refusal is resolved.")

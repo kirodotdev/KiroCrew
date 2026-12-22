@@ -150,6 +150,25 @@ async def read_send_handback(caller_key: str, target_key: str) -> SendHandback |
     return SendHandback(conductor_key, worker_key, item_id, _report_identity(item))
 
 
+async def binds_worker(caller_key: str, target_key: str) -> bool:
+    """Whether *target_key* is bound to an item on *caller_key*'s own board.
+
+    The store's binding, never the request's word: ``work_dispatch``'s seed to a
+    private child passes ``authorize_target`` only once its bind step committed.
+    Fails closed: an unreadable binding admits nothing.
+    """
+    conductor_key = session_ledger.ledger_key(caller_key)
+    worker_key = session_ledger.ledger_key(target_key)
+    if not conductor_key or not worker_key:
+        return False
+    try:
+        binding = await asyncio.to_thread(work_ledger.read_binding, worker_key)
+    except Exception:  # noqa: BLE001 - an unreadable binding admits no seed
+        logger.debug("dispatch seed binding read failed for %s", worker_key, exc_info=True)
+        return False
+    return binding is not None and binding[0] == conductor_key
+
+
 def _handback_decision(message: str) -> str | None:
     """The sent *message* as a ``decision``: redacted first, like every ledger write.
 

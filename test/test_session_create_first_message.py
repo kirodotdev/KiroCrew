@@ -222,7 +222,12 @@ class _Client:
 
     def post(self, path, payload, **_kw):
         self.posts.append(payload)
-        return self.resp if not payload.get("dry_run") else {"ok": True}
+        if not payload.get("dry_run"):
+            return self.resp
+        return {
+            "dry_run": True,
+            **({"memory_mode": payload["memory_mode"]} if payload.get("memory_mode") else {}),
+        }
 
 
 @pytest.mark.parametrize(
@@ -606,6 +611,52 @@ def test_the_tool_forwards_memory_mode_and_names_what_it_costs():
     assert "temporary memory mode" in out
 
 
+class _OlderGateway(_Client):
+    """A gateway from before memory_mode: it ignores the field, so nothing echoes it."""
+
+    def post(self, path, payload, **_kw):
+        self.posts.append(payload)
+        if payload.get("dry_run"):
+            return {"dry_run": True}
+        return self.resp
+
+
+def test_an_older_gateway_gets_no_temporary_create_with_a_message():
+    client = _OlderGateway({"target": "chat-7", "title": "w"})
+    ctx = SimpleNamespace(client=client, caller_key="chat-1")
+
+    out = mcp_dashboard_session_runs._run_session_create(
+        {"title": "w", "agent": "kirocrew-worker", "memory_mode": "temporary", "message": "hi"}, ctx
+    )
+
+    assert out.startswith("Error:") and "did not confirm memory_mode" in out
+    assert all(post.get("dry_run") for post in client.posts)
+
+
+def test_a_create_reply_without_the_mode_closes_the_session():
+    client = _Client({"target": "chat-7", "title": "w"})
+    ctx = SimpleNamespace(client=client, caller_key="chat-1")
+
+    out = mcp_dashboard_session_runs._run_session_create(
+        {"title": "w", "agent": "kirocrew-worker", "memory_mode": "temporary"}, ctx
+    )
+
+    assert out.startswith("Error:") and "session `chat-7` was closed" in out
+    assert client.posts[-1] == {"target": "chat-7"}
+
+
+def test_a_dispatch_seed_needs_a_binding_on_the_callers_board(monkeypatch):
+    from kiro_crew import work_ledger
+    from kiro_crew.dashboard.handlers import work_ledger_handback
+
+    bindings = {"chat-7": ("chat-1", "it_1"), "chat-8": ("chat-9", "it_2")}
+    monkeypatch.setattr(work_ledger, "read_binding", lambda key, **_k: bindings.get(key))
+
+    assert asyncio.run(work_ledger_handback.binds_worker("chat-1", "chat-7"))
+    assert not asyncio.run(work_ledger_handback.binds_worker("chat-1", "chat-8"))
+    assert not asyncio.run(work_ledger_handback.binds_worker("chat-1", "chat-6"))
+
+
 def _paused_delivery(monkeypatch):
     """A delivery that is accepted and queued: no message, no turn."""
     from kiro_crew.dashboard import session_deliver
@@ -663,9 +714,22 @@ def test_a_plain_send_cannot_seed_a_private_child(tmp_path, monkeypatch):
         "/api/session-control/send",
         {"target": child.key, "message": "seed", "dispatch_seed": True},
     )
+    # Not bound on the creator's board yet: the dispatch marker alone admits nothing.
+    resp = asyncio.run(handlers_sc.api_session_control_send(request))
+    assert resp.status == 403
+    assert json.loads(resp.body.decode())["code"] == "ephemeral_target"
+    assert accepted == []
+
+    bound: list[str] = []
+
+    async def _binds(_caller, target):
+        bound.append(target)
+        return True
+
+    monkeypatch.setattr(handlers_sc.work_ledger_routes, "binds_worker", _binds)
     resp = asyncio.run(handlers_sc.api_session_control_send(request))
     assert resp.status == 200, resp.body
-    assert accepted == [child.key]
+    assert accepted == [child.key] and bound == [child.key]
 
 
 def test_the_work_dispatch_seed_is_marked_as_the_dispatch_seed():
