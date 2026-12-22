@@ -946,16 +946,12 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
             # checked: other loaders' rows share this file and are not ours to drop.
             # A walked row keeps the root's own spelling, which the resolved
             # admitted roots miss when the skills dir is reached through a link.
-            from kiro_crew import skills as sk  # circular import: the facade imports this module
-
             roots = (
                 *loader._snapshot_admitted_roots(),
                 str(loader._dir),
                 *(str(path) for path in loader._extra_paths),
             )
-            index.prune_missing_metadata(
-                lambda path: os.path.basename(path) == "SKILL.md" and sk._within_any(path, roots)
-            )
+            index.prune_missing_metadata(functools.partial(_prune_probe_path, roots))
     except Exception:  # noqa: BLE001 — a failed walk must not kill the worker
         logger.warning("skill catalog: background walk failed", exc_info=True)
     finally:
@@ -969,6 +965,22 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
             entry[0].set()
         if index_to_close is not None:
             index_to_close.close()
+
+
+def _prune_probe_path(roots: tuple[str, ...], path: str) -> str | None:
+    """The path the metadata prune may stat for a stored row, or ``None`` to keep it.
+
+    The row must name a ``SKILL.md`` under *roots* (lexical, no syscall). It then
+    goes through ``validate_file_path``, the screen discovery uses, which refuses a
+    Windows UNC share or a link whose target leads to one before anything resolves
+    it, and the canonical path it returns is the one probed. A refused path keeps
+    its row.
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    if os.path.basename(path) != "SKILL.md" or not sk._within_any(path, roots):
+        return None
+    return sk.validate_file_path(path)
 
 
 def _land_invalidation_drop(loader: SkillsLoader, generation: int) -> None:

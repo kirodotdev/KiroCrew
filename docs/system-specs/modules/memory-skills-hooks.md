@@ -9451,9 +9451,15 @@ Metadata rows are keyed by path and a listing only adds them, so after a catalog
 build has published, `SkillSearchIndex.prune_missing_metadata` drops the rows (and
 their `skill_meta_term` rows) whose `SKILL.md` is missing. It checks only
 paths under the building loader's own roots or an app provider's skill roots, and
-leaves every other row alone, because loaders with other roots share the file. The
-stats run outside the index lock, and the delete names the fingerprint read with the
-row, so a row a listing rewrote in between keeps its new value.
+leaves every other row alone, because loaders with other roots share the file. Each
+such path goes through `validate_file_path` first, which refuses a Windows UNC share
+or a link to one before anything resolves it; a refused path keeps its row, and only
+the canonical path it returns is stat'ed. A row is deleted only when that stat says
+the file does not exist; a permission or I/O error keeps it. Rows are read 500 at a
+time by rowid, and SQL skips a path or fingerprint that is not text of at most 4,096
+characters. The stats run outside the index lock, and the delete names the
+fingerprint read with the row, so a row a listing rewrote in between keeps its new
+value.
 Metadata also stores a digest of the complete global skill file. Ranked search
 uses that digest to collapse byte-identical mirrors without reopening their bodies;
 paginated listing and exact-key reads retain every key. Schema changes rebuild this

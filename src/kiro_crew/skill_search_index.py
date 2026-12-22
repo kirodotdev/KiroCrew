@@ -107,6 +107,28 @@ _MAX_INDEXED_BODY_BYTES = 1_000_000
 _MAX_CATALOG_ROWS = 100_000
 _MAX_CATALOG_FIELD_CHARS = 4_096
 
+#: Metadata rows one prune pass reads per lock hold; with the field ceiling above,
+#: this bounds what a pass holds however many rows the agent-writable table carries.
+_PRUNE_BATCH_ROWS = 500
+
+
+def _confirmed_absent(path: str | None) -> bool:
+    """True only when a stat of *path* reports no such file.
+
+    ``None`` (a path its screen refused) and every error other than absence,
+    such as a permission or I/O failure, answer False, so the row is kept.
+    """
+    if path is None:
+        return False
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
 #: Lone surrogates cannot be encoded, so an increment that lands in that block
 #: skips past it to the first scalar value above.
 _SURROGATE_START = 0xD800
@@ -504,8 +526,8 @@ class SkillSearchIndex:
                 logger.debug("skill-search-index: metadata persistence unavailable", exc_info=True)
                 return False
 
-    def prune_missing_metadata(self, admits: Callable[[str], bool]) -> int:
-        """Delete admitted metadata rows whose skill file is gone; return how many went.
+    def prune_missing_metadata(self, screen: Callable[[str], str | None]) -> int:
+        """Delete screened metadata rows whose skill file is gone; return how many went.
 
         ``skill_metadata`` is a path-keyed parse cache and :meth:`store_metadata`
         adds to it, so without this a deleted or archived skill's row, and its
@@ -513,38 +535,69 @@ class SkillSearchIndex:
         published. A row is pruned when its file is missing, never because this
         walk did not list it: one index file is shared by loaders with different
         roots and project scopes, and one scope's walk must not evict another's
-        rows. Only a row whose path *admits* (lexically, with no syscall) is
-        stat'ed or deleted; every other row is left alone, since agents can write
-        this file and a row is only a claim.
+        rows.
 
-        The stats run outside the lock, so a listing is not held up behind them.
+        Agents can write this file, so a row is only a claim. *screen* maps a
+        row's path to the path that may be probed, or ``None`` to leave the row
+        alone; only that returned path is stat'ed. A row is deleted only when the
+        stat reports the file absent (``FileNotFoundError`` or
+        ``NotADirectoryError``). Any other error keeps it, so a skill behind a
+        permission or I/O failure stays cached.
+
+        Rows are read in batches of :data:`_PRUNE_BATCH_ROWS` by rowid, and a row
+        whose path or fingerprint is not text of at most
+        :data:`_MAX_CATALOG_FIELD_CHARS` characters is skipped in SQL, so neither
+        the row count nor a field width decides how much one pass holds. The
+        stats run outside the lock, so a listing is not held up behind them.
         The delete therefore names the fingerprint read with the row, and a row a
         listing rewrote in between keeps its new value.
         """
-        with self._lock:
-            db = self._db()
-            if db is None:
-                return 0
-            try:
-                rows = db.execute("SELECT path, fingerprint FROM skill_metadata").fetchall()
-            except sqlite3.Error:
-                return 0
-            finally:
-                _rollback_quietly(db)
-        gone = [
-            (path, fingerprint)
-            for path, fingerprint in rows
-            if isinstance(path, str) and admits(path) and not os.path.isfile(path)
-        ]
-        if not gone:
-            return 0
+        pruned = 0
+        after = 0
+        while True:
+            with self._lock:
+                db = self._db()
+                if db is None:
+                    return pruned
+                try:
+                    batch = db.execute(
+                        "SELECT rowid, path, fingerprint FROM skill_metadata WHERE rowid > ? "
+                        "AND typeof(path) = 'text' AND length(path) <= ? "
+                        "AND typeof(fingerprint) = 'text' AND length(fingerprint) <= ? "
+                        "ORDER BY rowid LIMIT ?",
+                        (
+                            after,
+                            _MAX_CATALOG_FIELD_CHARS,
+                            _MAX_CATALOG_FIELD_CHARS,
+                            _PRUNE_BATCH_ROWS,
+                        ),
+                    ).fetchall()
+                except sqlite3.Error:
+                    return pruned
+                finally:
+                    _rollback_quietly(db)
+            if not batch:
+                return pruned
+            after = batch[-1][0]
+            gone = [
+                (path, fingerprint)
+                for _, path, fingerprint in batch
+                if _confirmed_absent(screen(path))
+            ]
+            if gone:
+                pruned += self._delete_metadata_rows(gone)
+            if len(batch) < _PRUNE_BATCH_ROWS:
+                return pruned
+
+    def _delete_metadata_rows(self, rows: Sequence[tuple[str, str]]) -> int:
+        """Delete each ``(path, fingerprint)`` row still holding that fingerprint."""
         with self._lock:
             db = self._db()
             if db is None:
                 return 0
             try:
                 pruned = 0
-                for path, fingerprint in gone:
+                for path, fingerprint in rows:
                     cursor = db.execute(
                         "DELETE FROM skill_metadata WHERE path = ? AND fingerprint IS ?",
                         (path, fingerprint),
