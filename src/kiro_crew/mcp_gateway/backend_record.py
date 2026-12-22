@@ -393,7 +393,8 @@ async def reap(path: Path, *, reason: str) -> int:
 
             if await asyncio.to_thread(session_scope_reap._systemctl_stop, unit):
                 stopped += 1
-            else:
+            elif await asyncio.to_thread(session_scope_reap._scope_active_enter_us, unit):
+                # Known to systemd still, so live; a scope that emptied is unknown to it.
                 failed.append(unit)
     if failed:
         if not await asyncio.to_thread(_keep_units, path, failed):

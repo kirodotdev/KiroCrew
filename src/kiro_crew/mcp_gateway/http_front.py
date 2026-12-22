@@ -710,8 +710,8 @@ class _VirtualSession:
                     msg = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(msg, dict):
-                    continue
+                if not isinstance(msg, dict) or not ("method" in msg or "id" in msg):
+                    continue  # the daemon's own control frame (a keepalive), no MCP message
                 if "method" not in msg and "id" in msg:
                     waiter = self.waiters.pop(_id_key(msg.get("id")), None)
                     if waiter is not None and not waiter.done():

@@ -244,7 +244,7 @@ async def test_a_subscription_two_sessions_hold_ends_with_the_last_of_them(serve
 async def test_a_refused_subscription_is_not_kept_and_their_number_is_bounded(servers, monkeypatch):
     copy = _copy(servers)
     chat = _session(copy)
-    monkeypatch.setattr(http_per_chat, "_MAX_SUBSCRIPTIONS", 2)
+    monkeypatch.setattr(http_per_chat, "_RESOURCE_SUBSCRIPTIONS_MAX_PER_STUB", 2)
     for n in range(4):
         await chat.request(_resource("subscribe", f"page://{n}"))
     assert list(copy._subscribers) == ["page://0", "page://1"]
@@ -258,6 +258,49 @@ async def test_a_refused_subscription_is_not_kept_and_their_number_is_bounded(se
     monkeypatch.setattr(servers[0], "request", refuse)
     await chat.request(_resource("subscribe", "page://9"))
     assert list(copy._subscribers) == ["page://0"]
+    # A refused unsubscribe leaves the last holder subscribed, as the server does.
+    await chat.request(_resource("unsubscribe", "page://0"))
+    assert list(copy._subscribers) == ["page://0"]
+
+
+async def test_a_call_whose_client_hung_up_is_still_the_sessions_to_stop(servers):
+    server = servers[0]
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    chat.stub_session_token = "stub-chat"
+    hung = [_call(chat, n, "hold") for n in (1, 2)]
+    await async_wait_until(lambda: len(server.calls()) == 2)
+    for call in hung:
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    first, second = (m["id"] for m in server.calls())
+    # The first answers late: it reaches no session and is no longer the chat's.
+    server.events.put_nowait({"jsonrpc": "2.0", "id": first, "result": {}})
+    await async_wait_until(lambda: first not in chat.outstanding)
+    assert await http_per_chat.abort_session_calls("stub-chat", set()) == 1
+    assert [c["params"]["requestId"] for c in server.calls("notifications/cancelled")] == [second]
+    assert not chat.outstanding and not copy._left
+    assert agent.events.empty() and chat.events.empty()
+
+
+async def test_a_question_for_an_ended_call_reaches_no_other_session(servers):
+    server = servers[0]
+    copy = _copy(servers)
+    gone, chat = _session(copy), _session(copy)
+    call = _call(gone, 1, "hold")
+    await async_wait_until(lambda: len(server.calls()) == 1)
+    gone.close()
+    await async_wait_until(lambda: len(server.calls("ping")) == 1)
+    server.events.put_nowait({"jsonrpc": "2.0", "id": server.calls("ping")[0]["id"], "result": {}})
+    await async_wait_until(lambda: not copy.orphaned)
+    params = {"_meta": {"relatedRequestId": server.calls()[0]["id"]}}
+    ask = {"jsonrpc": "2.0", "id": "late", "method": "elicitation/create", "params": params}
+    server.events.put_nowait(ask)
+    await async_wait_until(lambda: any(m.get("id") == "late" for m in server.sent))
+    assert chat.events.empty() and "error" in server.sent[-1]
+    server.release.set()
+    await await_until(call, what="the closed session's call")
 
 
 async def test_a_hard_stop_cancels_the_stopped_sessions_calls_and_no_others(servers):

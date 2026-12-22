@@ -107,6 +107,7 @@ async def test_a_record_that_cannot_be_rewritten_is_not_dropped(
 
     monkeypatch.setattr(per_chat_copy, "stop_scope", _stop)
     monkeypatch.setattr(session_scope_reap, "_systemctl_stop", lambda unit: False)
+    monkeypatch.setattr(session_scope_reap, "_scope_active_enter_us", lambda unit: 1)
     monkeypatch.setattr(backend_record, "runtime_fabric_on", lambda: fabric)
     record = tmp_path / "gw.sock.backends.reaping.1.1"
     record.write_text(f"999999999 s1 {UNIT_A}\n", encoding="utf-8")
@@ -118,6 +119,21 @@ async def test_a_record_that_cannot_be_rewritten_is_not_dropped(
     (kept,) = tmp_path.iterdir()
     assert kept != record
     assert backend_record.parse_units(kept.read_text(encoding="utf-8")) == [UNIT_A]
+
+
+@pytest.mark.asyncio
+async def test_off_a_scope_systemd_no_longer_knows_is_not_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import session_scope_reap
+
+    monkeypatch.setattr(session_scope_reap, "_systemctl_stop", lambda unit: False)
+    monkeypatch.setattr(session_scope_reap, "_scope_active_enter_us", lambda unit: None)
+    monkeypatch.setattr(backend_record, "runtime_fabric_on", lambda: False)
+    record = tmp_path / "gw.sock.backends.reaping.1.1"
+    record.write_text(f"999999999 s1 {UNIT_A}\n", encoding="utf-8")
+    await backend_record.reap(record, reason="test")
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.asyncio
