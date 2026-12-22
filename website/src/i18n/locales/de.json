@@ -10455,6 +10455,7 @@
         "expand": "Anweisung anzeigen",
         "hide_nudge_instructions": "Anstoß-Anweisungen ausblenden",
         "loop": "Schleife anzeigen",
+        "resource_update": "Ressourcen-Update",
         "show_nudge_instructions": "Anstoß-Anweisungen anzeigen",
         "view_loop_title": "Status und Steuerung dieser Auto-Anstoß-Schleife öffnen"
       },

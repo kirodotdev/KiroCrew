@@ -5,6 +5,7 @@ import type { ChatMessage } from '../../types'
 import { i18nT } from '../../i18n/t'
 import { useRowDisclosure } from './rowDisclosure'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+import { isResourceSteerNudge } from './groupDisplayItems'
 /** Matches the `[auto-nudge cycle N]` prefix the gateway prepends to nudge turns. */
 const NUDGE_TAG_RE = /^\[auto-nudge cycle (\d+)\]\n?/
 
@@ -39,8 +40,13 @@ export function parseNudgeMessage(
   return { cycle, body }
 }
 
-/** The row's one-line label for a nudge turn. */
-function nudgeLabel(cycle: number | null): string {
+/**
+ * The row's one-line label for a nudge turn. A steered MCP resource wake rides
+ * the automation steer path with a placeholder cycle 0 but belongs to no loop,
+ * so it is labelled as a resource update and never with a cycle number.
+ */
+function nudgeLabel(message: ChatMessage, cycle: number | null): string {
+  if (isResourceSteerNudge(message)) return i18nT('pages.chat.nudgeCard.resource_update')
   return cycle !== null
     ? i18nT('pages.chat.nudgeCard.auto_nudge_cycle', { count: cycle })
     : i18nT('pages.chat.nudgeCard.auto_nudge')
@@ -83,8 +89,9 @@ export default memo(function NudgeCard({
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [expanded, setExpanded] = useRowDisclosure(disclosureKey, false)
-  const { cycle, body } = parseNudgeMessage(message)
-  const label = nudgeLabel(cycle)
+  const { cycle: parsedCycle, body } = parseNudgeMessage(message)
+  const cycle = isResourceSteerNudge(message) ? null : parsedCycle
+  const label = nudgeLabel(message, cycle)
   const toggleWord = expanded
     ? i18nT('pages.chat.nudgeCard.collapse')
     : i18nT('pages.chat.nudgeCard.expand')

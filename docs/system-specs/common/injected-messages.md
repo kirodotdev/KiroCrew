@@ -139,7 +139,23 @@ Instruction: <the instruction the session wrote>
   only part that instructs.
 - Delivered through `session_deliver.deliver` with the `resource` origin: an
   `inject` row with `injectKind: "resource"` and the server in `resourceServer`,
-  or a queued `resource_wake` entry behind a running turn. The turn runs with
+  or a queued `resource_wake` entry behind a running turn. A subscription made
+  with `steer: true` has its wake steered into a running turn as an automation
+  wake is (a steered `nudge` row whose `loop_id` is `resource:<subscription>` and
+  whose turn charges no loop cycle); a steer that cannot land is queued as an
+  unflagged wake is while the turn still runs, and is owed to the next window
+  once the turn has ended; one a person discarded during the steer (a Force
+  Stop, or a cancelled requeued card) is refunded and neither queued nor owed.
+  A steered wake ends the running turn's chat mode as
+  a foreign steer does, and one the turn ends without taking is requeued as a
+  `resource_wake` entry with its subscription id; its steered row is marked
+  `superseded` when that entry drains (its successor is the `inject` row with
+  `injectKind: "resource"`, which the client pairs with it) or is dropped after
+  an unsubscribe (no `supersededBy`). The client draws a resource steer row
+  only while it is `written` or `consumed`, or `superseded` with a successor
+  in view: a `requeued` row (shown meanwhile by its queue card, or left by a
+  Force Stop or containment drop), a `retracted` one (a cancelled card) and a
+  dropped one stand for nothing that runs, so they are hidden. The turn runs with
   actor `resource` as a synthetic payload, so it is never mirrored to a linked
   channel as the person's words.
 

@@ -10657,6 +10657,7 @@
         "expand": "Mostra istruzione",
         "hide_nudge_instructions": "Nascondi le istruzioni del sollecito",
         "loop": "Vedi ciclo",
+        "resource_update": "Aggiornamento risorsa",
         "show_nudge_instructions": "Mostra le istruzioni del sollecito",
         "view_loop_title": "Apri stato e controlli di questo ciclo di sollecito automatico"
       },

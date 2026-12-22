@@ -10253,6 +10253,7 @@
         "expand": "指示を表示",
         "hide_nudge_instructions": "ナッジの指示を非表示",
         "loop": "ループを表示",
+        "resource_update": "リソース更新",
         "show_nudge_instructions": "ナッジの指示を表示",
         "view_loop_title": "この自動ナッジループの状態と操作を開く"
       },

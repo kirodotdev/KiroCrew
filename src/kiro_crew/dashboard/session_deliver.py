@@ -2,8 +2,9 @@
 
 The sender names WHO it is (:class:`Origin`); this module decides HOW the text
 lands. An idle slot gets the origin's row and a turn; a running slot gets the
-origin's running-path delivery (a steer for an automation wake, the queue for a
-cron notification or an app message). An automation sender that brings its own
+origin's running-path delivery (a steer for an automation wake or a resource
+wake whose subscription asked for ``steer``, the queue for a cron notification,
+an app message or any other resource wake). An automation sender that brings its own
 turn starter has it run on an idle slot and declined on a running one. The row's
 role and meta come from the origin alone (:func:`origin_row`), so the same
 sender never draws as two different rows depending on whether the slot happened
@@ -21,7 +22,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
 
@@ -50,6 +51,9 @@ DELIVERED_STEERED = "steered"
 DELIVERED_REQUEUED = "requeued"
 NOT_DELIVERED = "unavailable"
 QUEUE_FULL = "queue_full"
+#: A resource wake's steer a person discarded mid-RPC (a Force Stop, or a cancelled
+#: requeued card): nothing holds it, and it is neither queued nor owed again.
+DISCARDED = "discarded"
 
 
 @dataclass(frozen=True)
@@ -60,7 +64,8 @@ class Origin:
     is the ``meta.nudge`` (``{"cycle", "loop_id"}``) an automation wake's row
     carries, plus, for a steered wake, the loop's config generation under
     :data:`WAKE_GENERATION`, which no row carries; ``subscription`` is the
-    resource subscription a ``resource`` wake is for. Build one with
+    resource subscription a ``resource`` wake is for, and ``steer`` on such a wake
+    steers it into a running turn instead of queueing it. Build one with
     :func:`cron`, :func:`app`, :func:`resource` or :func:`automation`.
     """
 
@@ -101,6 +106,9 @@ class Origin:
     #: chat's own approval mode. A queue entry carries no such mark, so its drain
     #: runs it as any peer's.
     owner: bool = False
+    #: A resource wake's ``instruction_revision`` at render time, recorded on its
+    #: queued entry for ``queued_wake``; None records nothing.
+    instruction_rev: Optional[str] = None
 
 
 def cron(label: str) -> Origin:
@@ -152,14 +160,35 @@ def app(label: str) -> Origin:
     return Origin(ORIGIN_APP, label=label)
 
 
-def resource(server: str, subscription_id: str) -> Origin:
-    return Origin(ORIGIN_RESOURCE, label=server, subscription=subscription_id)
+def resource(
+    server: str,
+    subscription_id: str,
+    *,
+    steer: bool = False,
+    instruction_rev: Optional[str] = None,
+) -> Origin:
+    """A resource subscription's wake; *steer* steers it into a running turn.
+
+    *instruction_rev* is the revision of the instruction it was rendered under.
+    """
+    return Origin(
+        ORIGIN_RESOURCE,
+        label=server,
+        subscription=subscription_id,
+        steer=steer,
+        instruction_rev=instruction_rev,
+    )
 
 
 #: The key a steered wake's ``nudge`` holds its loop's config generation under. The
 #: steer keeps it so the turn that carries the wake can charge that loop's cycle
 #: (``steer_queue``); the steer's row and a requeued entry's meta drop it.
 WAKE_GENERATION = "generation"
+
+#: The nudge-meta key a steered resource wake holds its row identity under
+#: (``resource_inject_row``'s meta), so a requeue of the unconsumed steer queues it
+#: as the resource wake it is (``steer_queue``). No row carries it.
+RESOURCE_STEER_IDENTITY = "resource"
 
 
 def automation(cycle: int, loop_id: str, *, generation: int | None = None) -> Origin:
@@ -229,7 +258,9 @@ async def deliver(
     automation wake is steered into the turn (its row is the same nudge row,
     written by ``steer_into_running_turn``), and a cron, app or resource message is queued
     behind it with a ``queued`` card, so an injection never starts a second
-    turn.
+    turn. A resource wake whose origin carries ``steer`` is steered as an
+    automation wake is; a steer that cannot land is queued while the turn runs,
+    and answers :data:`NOT_DELIVERED` once it has ended.
 
     An automation wake that brings *start_turn* starts its own turn: an idle slot
     returns ``await start_turn()`` as is (the starter's own answer, not a
@@ -330,6 +361,8 @@ async def _deliver_running(
     evict_oldest: bool = False,
 ) -> str:
     """The running-slot half of :func:`deliver`."""
+    if origin.kind == ORIGIN_RESOURCE and origin.steer:
+        return await _steer_resource_wake(state, slot, text, origin, admission, evict_oldest)
     if origin.kind == ORIGIN_AUTOMATION:
         from kiro_crew.dashboard.chat_delivery import (
             STEER_REQUEUED,
@@ -351,6 +384,69 @@ async def _deliver_running(
             return DELIVERED_REQUEUED
         return NOT_DELIVERED
     return _queue_entry(state, slot, text, origin, admission, evict_oldest)
+
+
+async def _steer_resource_wake(
+    state: "DashboardState",
+    slot: "_ChatSlot",
+    text: str,
+    origin: Origin,
+    admission: dict | None,
+    evict_oldest: bool,
+) -> str:
+    """Steer a resource wake into the running turn as an automation wake.
+
+    Its nudge meta names no loop's config generation (:data:`WAKE_GENERATION`),
+    so the turn that takes it charges no loop cycle, and its ``loop_id`` matches
+    no loop, so its chip offers no loop controls. A steer that does not land on a
+    slot still running is queued as a wake without ``steer`` is, so a client that
+    refuses busy steers still gets the wake after the turn; on a slot whose turn
+    ended meanwhile it answers :data:`NOT_DELIVERED`, and the sender keeps the wake
+    owed for its next window. One the turn ends without taking is requeued as a
+    resource wake (:data:`RESOURCE_STEER_IDENTITY`). One a person discarded during
+    the RPC answers :data:`DISCARDED` and is not queued.
+    """
+    from kiro_crew.dashboard.chat_delivery import (
+        STEER_DISCARDED,
+        STEER_REQUEUED,
+        STEER_STEERED,
+        steer_into_running_turn,
+    )
+    from kiro_crew.dashboard.chat_utils_injected_rows import (
+        RESOURCE_INSTRUCTION_META_KEY,
+        resource_inject_row,
+    )
+
+    identity = resource_inject_row(origin.label, origin.subscription)[2]
+    identity.pop("injectKind")
+    # The instruction revision rides the steer's identity so a requeue writes the
+    # same record as a direct queue would (``_queue_entry``).
+    if origin.instruction_rev is not None:
+        identity[RESOURCE_INSTRUCTION_META_KEY] = origin.instruction_rev
+    outcome = await steer_into_running_turn(
+        state,
+        slot,
+        text,
+        user_origin=False,
+        admission=admission,
+        nudge_meta={
+            "cycle": 0,
+            "loop_id": f"resource:{origin.subscription}",
+            RESOURCE_STEER_IDENTITY: identity,
+        },
+        # External text, as the queued wake's `resource` actor is: it ends the
+        # turn's chat mode the way a foreign steer does.
+        loop_wake=False,
+    )
+    if outcome == STEER_STEERED:
+        return DELIVERED_STEERED
+    if outcome == STEER_REQUEUED:
+        return DELIVERED_REQUEUED
+    if outcome == STEER_DISCARDED:
+        return DISCARDED
+    if slot.running:
+        return _queue_entry(state, slot, text, origin, admission, evict_oldest)
+    return NOT_DELIVERED
 
 
 def _queue_entry(
@@ -428,6 +524,7 @@ def _queue_entry(
         return DELIVERED_QUEUED
     if origin.kind == ORIGIN_RESOURCE:
         from kiro_crew.dashboard.chat_utils_injected_rows import (
+            RESOURCE_INSTRUCTION_META_KEY,
             RESOURCE_WAKE_KIND,
             resource_inject_row,
         )
@@ -437,8 +534,12 @@ def _queue_entry(
             return QUEUE_FULL
         # As an app message: the identity rides the entry meta beside the
         # containment stamp, so the drain can build the row and re-check the stamp.
+        # The instruction revision is recorded so ``queued_wake`` can tell an
+        # entry from before a same-id resubscribe with a new instruction.
         identity = resource_inject_row(origin.label, origin.subscription)[2]
         identity.pop("injectKind")
+        if origin.instruction_rev is not None:
+            identity[RESOURCE_INSTRUCTION_META_KEY] = origin.instruction_rev
         qid = slot.queue_append(
             text, kind=RESOURCE_WAKE_KIND, meta={**identity, **(admission or {})}
         )

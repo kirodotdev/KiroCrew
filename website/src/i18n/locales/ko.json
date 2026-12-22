@@ -10253,6 +10253,7 @@
         "expand": "지시 펼치기",
         "hide_nudge_instructions": "넛지 지시 숨기기",
         "loop": "루프 보기",
+        "resource_update": "리소스 업데이트",
         "show_nudge_instructions": "넛지 지시 표시",
         "view_loop_title": "이 자동 넛지 루프의 상태와 제어 열기"
       },

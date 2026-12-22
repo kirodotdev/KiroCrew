@@ -40,7 +40,7 @@ RESOURCE_DAY = "2026-10-29"
 
 def _resource_service(session_key: str, current_id: str | None, pause: str = "") -> MagicMock:
     subscription = SimpleNamespace(
-        id=current_id, instruction="current instruction", wake_day="", wakes=0
+        id=current_id, instruction="current instruction", wake_day="", wakes=0, steer=False
     )
     record = SimpleNamespace(
         server="srv",
@@ -383,6 +383,73 @@ class TestRunning:
         pushed = [c.args[1] for c in state.broadcast_ws.call_args_list if c.args[0] == "queue_push"]
         assert [p["queue_id"] for p in pushed] == [slot._queue[0]["id"]]
         assert pushed[0]["meta"]["kind"] == RESOURCE_WAKE_KIND
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("steer", "steer_outcome", "expected", "queued"),
+        [
+            (True, "steered", sd.DELIVERED_STEERED, 0),
+            (True, "requeued", sd.DELIVERED_REQUEUED, 0),
+            (True, "unavailable", sd.DELIVERED_QUEUED, 1),
+            (False, "steered", sd.DELIVERED_QUEUED, 1),
+        ],
+    )
+    async def test_a_running_slot_steers_a_resource_wake_only_when_it_asks(
+        self, state, steer, steer_outcome, expected, queued
+    ):
+        slot = _running_slot(state)
+        admission = session_control.containment_meta(state, slot)
+        mock = AsyncMock(return_value=steer_outcome)
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", mock):
+            out = await sd.deliver(
+                state,
+                slot,
+                RESOURCE_TEXT,
+                sd.resource("srv", RESOURCE_ID, steer=steer),
+                admission=admission,
+            )
+        assert out == expected
+        assert len(slot._queue) == queued
+        if steer:
+            assert mock.await_args.kwargs == {
+                "user_origin": False,
+                "admission": admission,
+                "nudge_meta": {
+                    "cycle": 0,
+                    "loop_id": f"resource:{RESOURCE_ID}",
+                    sd.RESOURCE_STEER_IDENTITY: {
+                        "resourceServer": "srv",
+                        "resourceSubscription": RESOURCE_ID,
+                    },
+                },
+                "loop_wake": False,
+            }
+        else:
+            mock.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("turn_ended", [False, True])
+    async def test_a_steered_resource_wake_a_stop_refused_queues_while_the_turn_runs(
+        self, state, turn_ended
+    ):
+        """A Stop during the steer queues the wake; a turn that ended leaves it owed."""
+        slot = _running_slot(state)
+
+        async def _stopped(*_a, **_kw):
+            slot._stop_generation = int(getattr(slot, "_stop_generation", 0) or 0) + 1
+            if turn_ended:
+                slot.task = None
+            return "unavailable"
+
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", _stopped):
+            out = await sd.deliver(
+                state, slot, RESOURCE_TEXT, sd.resource("srv", RESOURCE_ID, steer=True)
+            )
+        if turn_ended:
+            assert out == sd.NOT_DELIVERED and slot._queue == []
+        else:
+            assert out == sd.DELIVERED_QUEUED
+            assert [e["kind"] for e in slot._queue] == [RESOURCE_WAKE_KIND]
 
     def test_a_queued_resource_wake_cannot_be_edited_into_the_persons_words(self, state):
         slot = _running_slot(state)

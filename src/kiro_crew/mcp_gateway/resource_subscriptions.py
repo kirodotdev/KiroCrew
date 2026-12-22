@@ -613,13 +613,20 @@ class ResourceSubscriptionService:
     # -- writes --------------------------------------------------------------
 
     async def subscribe(
-        self, session_key: str, server: str, uri: str, *, instruction: str = ""
+        self,
+        session_key: str,
+        server: str,
+        uri: str,
+        *,
+        instruction: str = "",
+        steer: bool | None = None,
     ) -> dict[str, Any]:
         """Subscribe *session_key* to *uri* on *server*; the server's answer.
 
         *instruction* is what the subscription's wakes carry (§4.9.2). The same
         (session, server, URI) again keeps its id and wake count and replaces
-        the instruction (§4.9.3).
+        the instruction (§4.9.3). *steer* None keeps that subscription's saved
+        choice, and a new subscription starts with it off.
 
         Raises :class:`SubscribeRefused` with the reason when a cap, the switch,
         the store or the gateway rules the subscribe out before it reaches the
@@ -828,6 +835,9 @@ class ResourceSubscriptionService:
                                 wakes=kept.wakes if kept is not None else 0,
                                 budget_reported_day=(
                                     kept.budget_reported_day if kept is not None else ""
+                                ),
+                                steer=(
+                                    steer if steer is not None else kept is not None and kept.steer
                                 ),
                             )
                             budget.allowance("the durable subscribe commit")

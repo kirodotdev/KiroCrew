@@ -55,6 +55,10 @@ def resource_subscribe(name: str, args: dict[str, Any]) -> str:
     if err:
         return err
     payload = {k: args.get(k) for k in ("server", "uri", "instruction")}
+    # Forward a present key as given, null included, so the route refuses a
+    # non-boolean; only an omitted key keeps a resubscribe's saved choice.
+    if "steer" in args:
+        payload["steer"] = args["steer"]
     d = mcp_core._post(
         "/api/resource-subscriptions", payload, session_key=sk, timeout=_SUBSCRIBE_TIMEOUT_S
     )

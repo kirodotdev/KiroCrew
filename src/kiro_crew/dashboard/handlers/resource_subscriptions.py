@@ -159,6 +159,8 @@ def _row(record: "HolderRecord", uri: str) -> dict[str, Any]:
         "state": state,
         "reason": reason,
         "wakes_today": wakes,
+        # Listed only when set, so a subscription without it reads as before.
+        **({"steer": True} if meta is not None and meta.steer else {}),
     }
 
 
@@ -307,6 +309,11 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
             "invalid_instruction",
             f"instruction must be at most {INSTRUCTION_MAX_CHARS} characters",
         )
+    # Only an omitted key keeps a resubscribe's saved choice (a new subscription is
+    # off); an explicit null is not a choice and is refused like any non-boolean.
+    steer = body["steer"] if "steer" in body else None
+    if "steer" in body and not isinstance(steer, bool):
+        return _invalid(sk, operation, "invalid_steer", "steer must be true or false")
     service = _service()
     if service is None or not _switch_on():
         return _unavailable(sk, operation)
@@ -329,7 +336,7 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
     from kiro_crew.mcp_gateway.resource_subscriptions import SubscribeRefused
 
     try:
-        reply = await service.subscribe(sk, server, uri, instruction=instruction)
+        reply = await service.subscribe(sk, server, uri, instruction=instruction, steer=steer)
     except SubscribeRefused as exc:
         _audit(sk, operation, "denied", f"server={server} refused={exc.code}")
         return _refused(exc.code, str(exc))
