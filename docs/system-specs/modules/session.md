@@ -8222,7 +8222,12 @@ free memory buys (`subagent._available_memory_gb`, cgroup-clamped, less
 `RESERVE_MB`, over `SESSION_COST_MB`, the measured cost of one more active session
 on KAS), fixed when read and re-read every 30 s. Free memory already excludes
 what running sessions use, so their slots are added back rather than counted
-twice. It never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
+twice. At or below main's danger line (`resource_status.resolve_memory_lines`'s critical
+figure, asked through `fabric_engine_capacity.EngineCapacity.below_line`) agent work has
+no floor: a claim that is neither a person's nor a conductor's own is not granted past
+the slots held at the reading, until it has waited `LOW_HOLD_SECS` (1,200 s, the lease
+table's own bound), after which it meets the ordinary limit. Above the line, and for a
+person or a conductor always, it never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
 rises past `machine_slots`, what the whole machine buys at the same price
 (physical memory, or the container's cgroup limit when lower, less `RESERVE_MB`),
 so a slot held whose session has not yet taken its memory, and so is read again as

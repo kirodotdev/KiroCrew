@@ -20,6 +20,7 @@ from kiro_crew.agent_budget import (
     PRIORITY_PERSON_CHILD,
     AgentBudget,
 )
+from kiro_crew.fabric_engine_capacity import ANYONE
 from kiro_crew.testing.wait import async_wait_until, finished
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
@@ -147,11 +148,11 @@ async def test_an_off_cap_waiter_keeps_its_place():
             pass
 
     sleeper = asyncio.create_task(retry_sleep())
-    await async_wait_until(lambda: len(budget._resumers) == 2)
+    await async_wait_until(lambda: len(budget.capacity.throttle(ANYONE).resumers) == 2)
     budget.note_in_tool("subagent:p", False, restart=True)
     mine = budget.takes_return("subagent:p")
     assert first is not None and mine is not None
-    assert [k for k, _ in budget._resumers] == ["subagent:p", "o", "w-0"]
+    assert [k for k, _ in budget.capacity.throttle(ANYONE).resumers] == ["subagent:p", "o", "w-0"]
     _free_one(budget)
     assert mine.done() and not sleeper.done() and not first.done()
     budget.release("subagent:p")

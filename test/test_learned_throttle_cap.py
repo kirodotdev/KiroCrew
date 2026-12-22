@@ -25,6 +25,7 @@ from kiro_crew.agent_budget import (
     PRIORITY_PERSON,
     AgentBudget,
 )
+from kiro_crew.fabric_engine_capacity import ANYONE
 from kiro_crew.learned_throttle_cap import LearnedCap, throttle_teaches_cap
 from kiro_crew.taskq import dependency
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -185,7 +186,9 @@ async def test_a_turn_asleep_before_its_retry_is_off_the_cap_and_waits_on_waking
     late = asyncio.create_task(budget.acquire("w-late", priority=PRIORITY_BACKGROUND))
     await async_wait_until(lambda: budget.state()["waiting"] == 1)
     woke.set()
-    await async_wait_until(lambda: len(budget._resumers) == 1)  # back, waiting for the cap
+    await async_wait_until(
+        lambda: len(budget.capacity.throttle(ANYONE).resumers) == 1
+    )  # back, waiting for the cap
     for i in (1, 2, 3):
         budget.release(f"w-{i}")
     await finished(task, "task")
@@ -395,9 +398,11 @@ async def test_a_turn_waiting_on_the_cap_after_its_retry_wakes_when_the_cap_lift
 
     task = asyncio.create_task(sleeper())
     await finished(entered.wait(), "entered.wait()")
-    await async_wait_until(lambda: len(budget._resumers) == 1)
+    await async_wait_until(lambda: len(budget.capacity.throttle(ANYONE).resumers) == 1)
     clock.now += DEFAULT_IDLE_RECOVERY_SECS + 1
-    budget._learned._pressed_at = clock.now - DEFAULT_IDLE_RECOVERY_SECS - 1
+    budget.capacity.throttle(ANYONE).learned._pressed_at = (
+        clock.now - DEFAULT_IDLE_RECOVERY_SECS - 1
+    )
     await finished(
         budget.acquire("other", priority=PRIORITY_BACKGROUND),
         'budget.acquire("other", priority=PRIORITY_BACKGROUND)',
@@ -473,7 +478,7 @@ async def _parked(budget: AgentBudget, clock: _Clock) -> asyncio.Task:
             pass
 
     task = asyncio.create_task(sleeper())
-    await async_wait_until(lambda: len(budget._resumers) == 1)
+    await async_wait_until(lambda: len(budget.capacity.throttle(ANYONE).resumers) == 1)
     return task
 
 
@@ -484,8 +489,8 @@ async def test_an_admitted_turn_parked_on_the_cap_does_not_hold_off_the_lift():
     task = await _parked(budget, clock)
     clock.now += DEFAULT_IDLE_RECOVERY_SECS + 1
     budget._wake()  # walks the parked turn: still full, so it waits
-    assert len(budget._resumers) == 1
-    assert budget._learned.maybe_lift(clock.now)
+    assert len(budget.capacity.throttle(ANYONE).resumers) == 1
+    assert budget.capacity.throttle(ANYONE).learned.maybe_lift(clock.now)
     budget._wake()
     await finished(task, "task")
 
@@ -500,7 +505,7 @@ async def test_a_new_turn_waiting_on_the_cap_still_holds_off_the_lift():
     await async_wait_until(lambda: budget.state()["waiting"] == 1)
     clock.now += DEFAULT_IDLE_RECOVERY_SECS + 1
     budget._wake()
-    assert not budget._learned.maybe_lift(clock.now)
+    assert not budget.capacity.throttle(ANYONE).learned.maybe_lift(clock.now)
     assert budget.learned_cap == 2 and not late.done()
     late.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -515,7 +520,7 @@ async def test_the_recheck_lets_a_parked_turn_through_once_the_lift_is_due():
     task = await _parked(budget, clock)
     loop = asyncio.get_running_loop()
     budget._recheck(loop)  # not due yet: the turn stays parked
-    assert len(budget._resumers) == 1 and budget.learned_cap == 2
+    assert len(budget.capacity.throttle(ANYONE).resumers) == 1 and budget.learned_cap == 2
     clock.now += DEFAULT_IDLE_RECOVERY_SECS + 1
     budget._recheck(loop)
     assert budget.learned_cap is None
@@ -536,7 +541,7 @@ async def test_the_recheck_runs_only_while_a_turn_is_parked():
             pass
 
     task = asyncio.create_task(sleeper())
-    await async_wait_until(lambda: len(budget._resumers) == 1)
+    await async_wait_until(lambda: len(budget.capacity.throttle(ANYONE).resumers) == 1)
     handle = budget._recheck_handle
     assert handle is not None
     for i in (1, 2, 3):

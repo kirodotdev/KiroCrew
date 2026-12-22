@@ -22,6 +22,7 @@ from kiro_crew.agent_budget import (
     PRIORITY_PERSON,
     AgentBudget,
 )
+from kiro_crew.fabric_engine_capacity import ANYONE
 from kiro_crew.testing.wait import async_wait_until, finished
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
@@ -288,7 +289,10 @@ async def test_a_random_sequence_keeps_the_count_equal_to_the_turns_that_count()
         key = rng.choice(keys)
         op = rng.randrange(8)
         cap = budget.learned_cap
-        admits = cap is None or (budget.agent_in_flight < max(1, cap - 1) and not budget._resumers)
+        admits = cap is None or (
+            budget.agent_in_flight < max(1, cap - 1)
+            and not budget.capacity.throttle(ANYONE).resumers
+        )
         if op == 0 and key not in held and key not in queued and admits:
             await finished(budget.acquire(key, priority=PRIORITY_CHILD), "acquire")
             held.add(key)
@@ -317,7 +321,8 @@ async def test_a_random_sequence_keeps_the_count_equal_to_the_turns_that_count()
             # Waking: past a full cap it waits in line until the count falls.
             waking = asyncio.ensure_future(sleeping.pop(key).__aexit__(None, None, None))
             await async_wait_until(
-                lambda: waking.done() or any(k == key for k, _ in budget._resumers)
+                lambda: waking.done()
+                or any(k == key for k, _ in budget.capacity.throttle(ANYONE).resumers)
             )
             if not waking.done():
                 sleeping[key] = waking
@@ -326,7 +331,7 @@ async def test_a_random_sequence_keeps_the_count_equal_to_the_turns_that_count()
         _check(budget)
         seen["parked"] += budget.parked > 0
         seen["both"] += any(h.parked and h.retrying for h in budget._held.values())
-        seen["waited"] += bool(budget._resumers)
+        seen["waited"] += bool(budget.capacity.throttle(ANYONE).resumers)
         budget._wake()  # what the line's recheck does while work waits
         await asyncio.sleep(0)
         for k in [k for k, t in queued.items() if t.done()]:
@@ -339,7 +344,7 @@ async def test_a_random_sequence_keeps_the_count_equal_to_the_turns_that_count()
         ]:
             sleeping.pop(k).result()
     assert all(seen.values()), seen  # every state, and their overlap, was reached
-    budget._learned = None  # no cap: every sleeper and waiter goes at once
+    budget.capacity.throttle(ANYONE).learned = None  # no cap: every sleeper and waiter goes at once
     budget._wake()
     for k, t in queued.items():
         await finished(t, "queued")

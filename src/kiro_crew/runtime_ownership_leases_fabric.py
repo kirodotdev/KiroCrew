@@ -792,7 +792,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         start is never held and is still charged. While the room is short, a key and class
         with no live or launching engine founds one (so held starts have an engine to join),
         but at most one such floor founding host-wide per budget reading; the rest look
-        again at the next. No reading, or the budget off, holds nothing and records nothing;
+        again at the next. Below main's danger line there is no such founding
+        (``AgentBudget.floor_lost``) until the start is *overdue*. No reading, or the budget off, holds nothing and records nothing;
         a registration lease, keyed by its running runtime, founds nothing.
         """
         if isinstance(key, OwnedRuntime):
@@ -801,7 +802,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         short = room is not None and room < ENGINE_FOUND_MB
         if short and not person:
             # Keys grow with agents, workspaces, models and unique-key starts.
-            if self._engines(key, person) or (self._floor_at == budget.reading_at and not overdue):
+            spent = self._floor_at == budget.reading_at or budget.floor_lost
+            if self._engines(key, person) or (spent and not overdue):
                 return False, None, room
             self._floor_at = budget.reading_at
         kind = ("person" if person else "bound" if overdue else "floor") if short else "priced"
