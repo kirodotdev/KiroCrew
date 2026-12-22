@@ -108,7 +108,7 @@ describe('BotChannelsSection', () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue({
       ...SAVED, slack_transport: 'socket' as const, connections: [{
-        ...SAVED.connections[0], restart_needed: true, has_bot_token: false, has_app_token: false,
+        ...SAVED.connections[0], restart_needed: true, has_bot_token: false, has_app_token: false, needs_tokens: true,
       }],
     })
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
@@ -125,6 +125,19 @@ describe('BotChannelsSection', () => {
       }],
     })
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    expect(await screen.findByTestId('bot-channels-restart')).toBeTruthy()
+  })
+
+  it('over the relay a token-less connection waits for a restart as usual', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED, slack_transport: 'relay' as const, connections: [{
+        ...SAVED.connections[0], restart_needed: true, has_bot_token: false, has_app_token: false, needs_tokens: true,
+      }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const row = await screen.findByTestId('bot-channel-slack')
+    expect(row.textContent).toContain(i18nT('pages.membersPage.bot_channels_status_restart'))
     expect(await screen.findByTestId('bot-channels-restart')).toBeTruthy()
   })
 
@@ -459,7 +472,7 @@ describe('BotChannelsSection', () => {
   it('on socket mode says a token-less connection needs tokens and asks for both', async () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     const bare = { ...SAVED, slack_transport: 'socket' as const, connections: [{
-      ...SAVED.connections[0], restart_needed: false, has_bot_token: false, has_app_token: false,
+      ...SAVED.connections[0], restart_needed: false, has_bot_token: false, has_app_token: false, needs_tokens: true,
       allow_conversations: ['C0MOMO'],
     }] }
     vi.mocked(api.botChannels).mockResolvedValue(bare)

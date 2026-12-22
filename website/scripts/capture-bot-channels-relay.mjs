@@ -30,7 +30,7 @@ const BARE = {
   connections: [{
     server: 'slack-momo', channel_type: 'slack', managed: true, valid: true,
     allow_senders: [OWNER], allow_conversations: ['C0MOMO'], restart_needed: true,
-    has_bot_token: false, has_app_token: false,
+    has_bot_token: false, has_app_token: false, needs_tokens: true,
   }],
 }
 

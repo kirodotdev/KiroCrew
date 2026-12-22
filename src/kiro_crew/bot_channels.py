@@ -52,7 +52,7 @@ from kiro_crew.channel_host.settings import (
     parse_server,
     valid_name,
 )
-from kiro_crew.channel_host.slack_relay import relay_carries
+from kiro_crew.channel_host.slack_relay import lacks_own_app, relay_carries
 
 #: ``managed_by`` on an entry this module wrote. An entry without it is a hand-written
 #: one: it is shown as such and never edited or removed from the Bots page.
@@ -433,6 +433,9 @@ def connections_for(
             }
             for field in ct.secrets if ct else ():
                 row[f"has_{field.id}"] = str(env.get(field.env, "")).startswith("secret://")
+            # The host's own test for an entry it skips on Socket Mode (boot.py): a
+            # Bots-page entry with neither both tokens nor a credentials file.
+            row["needs_tokens"] = managed and spec is not None and lacks_own_app(spec)
             out.append(row)
     return out
 

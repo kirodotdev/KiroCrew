@@ -211,6 +211,7 @@ class TestCatalog:
                 "restart_needed": True,
                 "has_bot_token": True,
                 "has_app_token": True,
+                "needs_tokens": False,
             }
         ]
 
@@ -237,6 +238,18 @@ class TestCatalog:
             servers, MOMO, MOMO, tmp_path, {}, frozenset({"slack-momo"})
         )[0]
         assert row["denied"] is True and row["restart_needed"] is False
+
+    def test_needs_tokens_follows_the_hosts_socket_mode_skip(self, tmp_path):
+        # A Bots-page entry with no token and no credentials file is the one the host
+        # skips on Socket Mode; tokens or a file mean it starts.
+        bare = _relay_entry()
+        row = bot_channels.connections_for({"slack-momo": bare}, MOMO, MOMO, tmp_path, {})[0]
+        assert row["needs_tokens"] is True
+        with_file = {**bare, "env": {**bare["env"], "SLACK_ENV_FILE": "/owner/slack.env"}}
+        row = bot_channels.connections_for({"slack-momo": with_file}, MOMO, MOMO, tmp_path, {})[0]
+        assert row["needs_tokens"] is False
+        row = bot_channels.connections_for({"slack-momo": _entry()}, MOMO, MOMO, tmp_path, {})[0]
+        assert row["needs_tokens"] is False
 
     def test_restart_needed_while_no_key_file_exists(self, tmp_path):
         entry = _entry()

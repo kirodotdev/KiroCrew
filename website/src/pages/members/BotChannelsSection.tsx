@@ -63,9 +63,7 @@ const hasToken = (c: BotChannelConnection, id: string) =>
  * page wrote: a hand-written one may load its tokens from a file instead.
  */
 const needsTokens = (c: BotChannelConnection, slackRelay: boolean) =>
-  c.managed &&
-  !(slackRelay && c.channel_type === 'slack') &&
-  (CHANNEL_FORMS[c.channel_type]?.tokens.some((f) => !hasToken(c, f.id)) ?? false)
+  c.needs_tokens === true && !(slackRelay && c.channel_type === 'slack')
 
 const waitsForRestart = (c: BotChannelConnection, slackRelay: boolean) =>
   c.valid && c.restart_needed && !needsTokens(c, slackRelay)
@@ -391,7 +389,8 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
   const submit = () => save.mutate({
     member,
     create: creating,
-    tokens: Object.fromEntries(Object.entries(tokens).filter(([, v]) => v.trim())),
+    // Only the fields the form shows: over the relay none, even if typed before a switch.
+    tokens: Object.fromEntries(tokenForms.map((f) => [f.id, tokens[f.id] ?? '']).filter(([, v]) => v.trim())),
     allow_senders: senderIds(senders),
     ...(ownerSent ? { owner_id: ownerId.trim() } : {}),
     // An edit that leaves the set of ids unchanged sends no list, so the stored
