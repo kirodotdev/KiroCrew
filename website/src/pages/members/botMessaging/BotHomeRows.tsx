@@ -51,7 +51,7 @@ export function asChatRows(msgs: readonly Msg[], bot: string): ChatMessage[] {
  *  a line after its post). Null when it did, or when no person asked.
  *  shortcut: matched by time, not by turn id (a turn's posts carry none); a
  *  progress post in the same turn counts as the answer, which the Working
- *  transcript switch still reaches. Pair by turn once posts name theirs.
+ *  transcript switch still reaches. Pair by turn once posts name theirs (#57059).
  *  *at*: the reply's time (ms). */
 export function chatOnlyReply(chat: readonly ChatMessage[], home: readonly Msg[], bot: string): { ts: string; mid?: string; at: number } | null {
   for (let i = chat.length - 1; i >= 0; i--) {

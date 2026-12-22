@@ -277,11 +277,16 @@ export function WorkingTranscriptOpener({ bot, inBar }: { bot: string; inBar: bo
  *  ChatPane) into view and focus the first control in them. Whether one was there. */
 function focusAnswerCards(): boolean {
   const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-answer-cards]'))
-  const control = cards.map(c => c.querySelector<HTMLElement>('button:not([disabled]), input, [role="radio"], [role="option"]')).find(Boolean)
+  // A card's own control: not a notice's (a restored question notice's Dismiss
+  // sits in the same column) and not one still held by its fade-in (`inert`).
+  const control = cards
+    .flatMap(c => Array.from(c.querySelectorAll<HTMLElement>('button:not([disabled]), input, [role="radio"], [role="option"]')))
+    .find(el => !el.closest('[role="alert"], [role="status"], [inert], [data-settling]'))
   if (!control) return false
   control.scrollIntoView?.({ block: 'nearest' })
   control.focus()
-  return true
+  // Done only once focus is there; otherwise the next frame tries again.
+  return document.activeElement === control
 }
 
 /** The read-only working transcript's footer, in the composer's place: one line

@@ -171,6 +171,25 @@ describe('Bot home stream', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Allow once' })))
   })
 
+  it('skips a notice\'s Dismiss and a card still fading in, and lands on the card once it settles', async () => {
+    const view = render(
+      <>
+        <div data-answer-cards="question"><div role="status"><button type="button">Dismiss</button></div></div>
+        <div data-answer-cards="approval"><div data-testid="motion" data-settling=""><button type="button">Allow once</button></div></div>
+        <TranscriptReadOnlyBar />
+      </>,
+      { wrapper: wrap },
+    )
+    await act(async () => { botMessagingView.answerInTranscript('momo') })
+    // Held by its fade: not focused, and the jump keeps trying.
+    await act(async () => { await new Promise(r => requestAnimationFrame(() => r(null))) })
+    expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Allow once' }))
+    // Settled: the next frame lands on it.
+    act(() => { view.getByTestId('motion').removeAttribute('data-settling') })
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Allow once' })))
+  })
+
   it('marks nothing read while something covers the page', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([{ ...ROOT, unread: false }, { ...LATER, unread: true }])
     const { rerender } = render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} covered />, { wrapper: wrap })

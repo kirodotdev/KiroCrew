@@ -68,6 +68,9 @@ const insideControls = [
   ['[data-testid="error-card-limit-continue"]', 'button'],
 ].map(parts => parts.join(' '))
 
+// shortcut: writers are held by selector, one by one; the browser card's
+// Hand back / Close live and the blocked-link card's Allow / Undo are not yet.
+// One read-only context the writing components read replaces this (#57058).
 const WRITE_CONTROL = [
   ...CARD_CONTROLS,
   ...ERROR_CONTROLS,
@@ -141,10 +144,9 @@ export function ReadOnlyApprovalCard({ slotKey, approvalMode }: { slotKey: strin
           <ApprovalReceipt key="approval-receipt" kind={approvalNoticeKind} slot={approvalReceiptSlot} request={approvalReceiptKey}>{approvalNotice}</ApprovalReceipt>
         )}
       </AnimatePresence>
-      {/* No hand-off: the decision is answered here, and leaving the page loses nothing. */}
       <ErrorNotice
         variant="inline"
-        askAgent={false}
+        askAgent
         className="my-1"
         testId="approval-decision-error"
         message={typeof approvalNotice === 'string' && approvalNoticeKind === 'error' ? approvalNotice : null}
@@ -153,8 +155,7 @@ export function ReadOnlyApprovalCard({ slotKey, approvalMode }: { slotKey: strin
       {approvalNotice && (approvalNoticeKind === 'status' || approvalNoticeKind === 'settled') && (
         <div role="status" className="my-1 text-[13px] text-muted" data-testid="approval-decision-status">{approvalNotice}</div>
       )}
-      {/* No hand-off: as above. */}
-      <ErrorNotice variant="inline" askAgent={false} className="my-1" testId="spawn-liveness-error" message={spawn.spawnLivenessError || null} onDismiss={spawn.dismissSpawnLivenessError} />
+      <ErrorNotice variant="inline" askAgent className="my-1" testId="spawn-liveness-error" message={spawn.spawnLivenessError || null} onDismiss={spawn.dismissSpawnLivenessError} />
     </>
   )
 }

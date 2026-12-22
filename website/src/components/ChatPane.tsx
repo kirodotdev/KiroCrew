@@ -1663,15 +1663,12 @@ export default function ChatPane({
                 </div>
               )}
             </div>
-            {/* No hand-off: the text shown is this chat's unsent draft. */}
-            <ErrorNotice
-              variant="inline"
-              askAgent={false}
-              className="mx-4 mb-2"
-              messageClassName="whitespace-pre-wrap select-text"
+            {/* The chat's unsent draft, not a failure: shown plain, to copy. */}
+            <StatusNotice
+              tone="info"
+              className="mx-4 mb-2 select-text"
               testId="chat-pane-read-only-kept-answer"
-              title={input.trim() && hiddenDraft !== input ? i18nT('components.chatPane.read_only_kept_answer') : undefined}
-              message={input.trim() && hiddenDraft !== input ? input : null}
+              message={input.trim() && hiddenDraft !== input ? `${i18nT('components.chatPane.read_only_kept_answer')}\n${input}` : null}
               onDismiss={() => setHiddenDraft(input)}
             />
             {readOnlyFooter}

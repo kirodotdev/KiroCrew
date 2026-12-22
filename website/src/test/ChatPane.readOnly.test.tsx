@@ -299,6 +299,9 @@ describe('ChatPane readOnly, cards that post', () => {
     fireEvent.click(submit!)
     const kept = await view.findByTestId('chat-pane-read-only-kept-answer')
     expect(kept).toHaveTextContent('Teal')
+    // An unsent draft, not a failure: announced politely, never as an alert.
+    expect(kept.closest('[role="alert"]')).toBeNull()
+    expect(kept).toHaveAttribute('role', 'status')
     expect(writes).not.toContain('sendChat')
     // Back to messages unmounts the pane; the answer is still there on return.
     view.unmount()
