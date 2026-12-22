@@ -52,6 +52,7 @@ from kiro_crew.acp.types import (
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
     EVENT_TOOL_RESULT,
+    MAX_STEERING_TEXT_CHARS,
     METHOD_CANCEL,
     METHOD_SESSION_STEERING,
     STOP_REASON_CANCEL_UNACKED,
@@ -974,6 +975,47 @@ def test_only_the_message_a_later_try_takes_stops_waiting(monkeypatch, caplog) -
     ws.forget_refused(client)
     ws.note_refused(client, STEER_ORIGIN_USER, "d")
     ws.note_taken(client, "d")
+    assert state.asked_at is None
+
+
+@pytest.mark.asyncio
+async def test_nothing_of_a_message_refused_for_its_size_is_kept() -> None:
+    client, reader, _sent = _steering_client()
+    turn = await _user_turn(client)
+    text = "secret " * MAX_STEERING_TEXT_CHARS
+    assert await client.steer(text) is False
+    state = _calls(client).steer
+    assert state.asked_at is not None and "secret" not in repr(state)
+    ws.note_taken(client, text.strip())
+    assert state.asked_at is None and not state.refused
+    _feed(reader, _HUMAN_END, _PROMPT_END)
+    await await_until(turn, what="the user turn")
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.parametrize("prompted", [True, False], ids=["prompted", "agent-started"])
+def test_a_refused_message_past_the_bound_holds_no_later_turn(clock, caplog, prompted) -> None:
+    caplog.set_level("WARNING", logger=ws.logger.name)
+    client, _reader, _sent = _steering_client()
+    state = _calls(client).steer
+    texts = [f"message {n}" for n in range(ws.MAX_REFUSED + 1)]
+    for text in texts[:-1]:
+        ws.note_refused(client, STEER_ORIGIN_USER, text)
+    assert not _said(caplog)
+    ws.note_refused(client, STEER_ORIGIN_USER, texts[-1])
+    [said] = _said(caplog)
+    assert f"over {ws.MAX_REFUSED} refused messages wait" in said and "message 3" not in said
+    for text in texts:
+        ws.note_taken(client, text)
+    # A new try does not clear the one past the bound; the turn's end and its time do.
+    assert state.asked_at is not None and state.refused == {hash("")}
+    ws.end_turn(client)
+    if not prompted:
+        clock.advance(ws.ASK_CARRY_SECS + 1)
+    ws.start_dispatch(state, prompted=prompted)
+    assert state.asked_at is None and not state.refused and not ws.may_end(client, state)
+    ws.note_refused(client, STEER_ORIGIN_USER, "next")
+    ws.note_taken(client, "next")
     assert state.asked_at is None
 
 
