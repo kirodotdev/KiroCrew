@@ -15260,8 +15260,8 @@ those tools from its agent. The SDK has no call that removes an established floo
 the chat removes it. An app open that loses its key to a person's new chat during the
 floor write can leave its stricter floor on that chat, even though the open is refused.
 
-`status` reports `sandbox_floor` (the request, or `""`) and `sandbox_level` (the running
-process's own wrap report). `sandbox_level` is `""` before launch, after exit, for a
+`status` reports `sandbox_level`, the running process's own wrap report.
+`sandbox_level` is `""` before launch, after exit, for a
 missing capability, or when the wrap reports no tier, including harness delegation,
 nested passthrough, no backend and native Windows credential-mask launches. A Crew
 wrap reports the normalized tier it builds (`auto` is `standard`); an explicit off
@@ -15269,8 +15269,8 @@ exit reports `"off"`. The launch records that output without inferring it from c
 Shared chats report their runtime's tier. The floor is a request, never stricter than
 `agent.sandbox=strict` itself: with no sandbox backend and unsandboxed exec allowed, or
 inside a looser outer sandbox, the chat still runs, below its floor, and `sandbox_level`
-is `""`. An app that needs the tier refuses unless `sandbox_level` names it; `sandbox_floor`
-is no proof of it. Status performs no IO, probes or config reads,
+is `""`. An app that needs the tier refuses unless `sandbox_level` names it; opening
+at a tier is only a request. Status performs no IO, probes or config reads,
 and changing config cannot relabel a running process. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the

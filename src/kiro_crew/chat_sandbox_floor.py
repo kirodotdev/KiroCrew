@@ -345,12 +345,9 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
     await run_to_completion(retire())
 
 
-def slot_sandbox_status(state: Any, slot: Any, session_key: str) -> dict[str, str]:
-    """The requested floor and the live process's launch record, with no IO."""
+def slot_sandbox_status(state: Any, session_key: str) -> dict[str, str]:
+    """The live process's launch record, with no IO."""
     sessions = getattr(state, "sessions", None)
     provider = sessions.get_provider(session_key) if sessions else None
     level = getattr(provider, "sandbox_level", "")
-    return {
-        "sandbox_floor": strictest(slot_floor(slot), floor_for(session_key)),
-        "sandbox_level": level if isinstance(level, str) else "",
-    }
+    return {"sandbox_level": level if isinstance(level, str) else ""}

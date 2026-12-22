@@ -152,7 +152,7 @@ async def test_open_is_durable_before_birth_and_raise_only(tmp_path, monkeypatch
     assert await sdk.open(state, KEY, sandbox="standard") == (slot, False)
     assert chat_sandbox_floor.floor_for(SESSION) == "strict"
     assert json.loads(_path().read_text())["floor"] == "strict"
-    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == "strict"
+    assert chat_sandbox_floor.slot_floor(slot) == "strict"
     assert (sdk.status(state, KEY) or {})["sandbox_level"] == ""
 
 
@@ -194,7 +194,7 @@ async def test_cancelled_open_finishes_floor_and_slot(tmp_path, monkeypatch, exi
     assert live is not None and (not existing or live is slot)
     assert list(state._slots) == [KEY]
     assert chat_sandbox_floor.read_floor(SESSION) == "strict"
-    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == "strict"
+    assert chat_sandbox_floor.slot_floor(live) == "strict"
     assert not chat_sandbox_floor._OPENING
 
 
@@ -291,7 +291,7 @@ async def test_linked_open_stages_every_record_before_publishing(tmp_path, monke
     await sdk.open(state, KEY, sandbox="strict")
     assert [chat_sandbox_floor.read_floor(key) for key in (SESSION, linked)] == ["strict"] * 2
     assert [chat_sandbox_floor.floor_for(key) for key in (SESSION, linked)] == ["strict"] * 2
-    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == "strict"
+    assert chat_sandbox_floor.slot_floor(slot) == "strict"
     assert set(paths[0].parent.iterdir()) == set(paths)
 
 
@@ -327,7 +327,7 @@ async def test_linked_open_keeps_stricter_records_after_a_publish_failure(tmp_pa
         "strict",
         "standard",
     ]
-    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == "strict"
+    assert chat_sandbox_floor.slot_floor(state.get_slot(KEY)) == "strict"
     assert set(_path().parent.iterdir()) == {_path(), _path(linked)}
     slot = state.get_slot(KEY)
     assert await sdk.archive(state, slot)
@@ -404,9 +404,9 @@ async def test_delete_then_reopen_without_a_floor_starts_at_the_gateway(
     assert not _path().exists()
     assert chat_sandbox_floor.floor_for(SESSION) == ""
     state.get_or_create_slot(name=KEY, app=APP)
-    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == ""
+    assert chat_sandbox_floor.slot_floor(state.get_slot(KEY)) == ""
     await sdk.open(state, KEY)
-    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == ""
+    assert chat_sandbox_floor.slot_floor(state.get_slot(KEY)) == ""
     assert await started_tier(SESSION) == "auto"
     state._slots.clear()
     monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
@@ -505,6 +505,7 @@ def test_status_reports_only_the_live_process_record(
 
     monkeypatch.setattr(sandbox, "detect_backend", no_io)
     monkeypatch.setattr(sandbox, "configured_sandbox_mode", no_io)
+    assert "sandbox_floor" not in (ChatSlotSDK(APP).status(state, KEY) or {})
     assert (ChatSlotSDK(APP).status(state, KEY) or {})["sandbox_level"] == expected
     host._sandbox_mode = "off"
     assert (ChatSlotSDK(APP).status(state, KEY) or {})["sandbox_level"] == expected
@@ -617,7 +618,7 @@ async def test_absent_record_replaces_stale_cache_on_open(tmp_path, monkeypatch)
     state._slots.clear()
     _path().unlink()
     slot, _ = await sdk.open(state, KEY)
-    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == ""
+    assert chat_sandbox_floor.slot_floor(slot) == ""
     assert await started_tier(SESSION) == "auto"
     state._slots.clear()
     monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
@@ -642,7 +643,8 @@ async def test_boot_restore_warms_status_before_any_start(tmp_path, monkeypatch,
         assert await persistence.restore_open_slots_async(restored) == 1
     status = ChatSlotSDK(APP).status(restored, KEY)
     assert status is not None
-    assert (status["sandbox_floor"], status["sandbox_level"]) == ("strict", "")
+    assert chat_sandbox_floor.slot_floor(restored.get_slot(KEY)) == "strict"
+    assert status["sandbox_level"] == ""
 
 
 @pytest.mark.asyncio

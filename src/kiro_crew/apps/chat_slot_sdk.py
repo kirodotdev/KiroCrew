@@ -385,8 +385,7 @@ class ChatSlotSDK:
         (``chat_slot_status.slot_status``). Seam level 52 adds the model's pick
         generation and whether the runtime wrote it, the backend's verdict on the model,
         and whether a retry carrying a turn's consumption callbacks is queued, never the
-        entry or a callback. Seam level 105 adds ``sandbox_floor``, the floor :meth:`open`
-        requested (``""`` for none), and ``sandbox_level``, the live process's
+        entry or a callback. Seam level 105 adds ``sandbox_level``, the live process's
         wrap-reported tier: ``"off"`` for an off exit, ``""`` when not running or the
         wrap reports no tier (including a native Windows credential-mask launch).
         See ``chat_sandbox_floor.slot_sandbox_status``. Answers without blocking.
@@ -397,7 +396,7 @@ class ChatSlotSDK:
         status = _host("kiro_crew.apps.chat_slot_status", "slot_status")(slot)
         session_key = _host("kiro_crew.dashboard.chat_utils_slots", "effective_session_key")(slot)
         status.update(
-            _host("kiro_crew.chat_sandbox_floor", "slot_sandbox_status")(state, slot, session_key)
+            _host("kiro_crew.chat_sandbox_floor", "slot_sandbox_status")(state, session_key)
         )
         return status
 
@@ -512,7 +511,7 @@ class ChatSlotSDK:
         or a failed write, raises :class:`OSError`. ``""`` or ``None`` adds no floor.
         Where the host cannot apply the tier and may run unsandboxed, the chat still
         runs and :meth:`status` answers ``sandbox_level`` ``""``: an app that needs the
-        tier checks that field, never ``sandbox_floor``.
+        tier checks that field: opening at a tier is only a request.
         """
         self.check_key(key)
         for name, value in (
