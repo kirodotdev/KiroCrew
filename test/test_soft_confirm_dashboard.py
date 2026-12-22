@@ -85,8 +85,9 @@ async def test_trust_leaves_an_irreversible_command_to_the_card(tmp_path, mode):
     assert len(cards) == 1
     meta = json.loads(cards[0]["cls"])
     assert meta.get("soft_confirm") == "aws-s3-rm-rb"
-    # One yes covers every dangerous command of that CLI and service for the session.
-    assert meta.get("session_allow") == "aws s3"
+    # Under Trust one yes covers every dangerous command of that CLI and service for the
+    # session. A scoped grant is an app's and no Trust, so its card's yes runs this one.
+    assert meta.get("session_allow") == ("aws s3" if mode == "trust" else None)
     assert "trust_grantable" not in meta
 
 
