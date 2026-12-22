@@ -1844,7 +1844,10 @@ invalid_request`, `param` `schedule.cron`. Two fields belong
 to these jobs alone. `crew_api_conversation` is the `conv_` id each run continues (`""`: a new
 conversation each run); only the create sets it. `crew_api_response` is the `resp_` id of the
 last run that was kept; only the run path writes it, and `apply_run_record` copies it with
-the run's other results. Both are written to the record only when set.
+the run's other results, never over a newer outcome (`crew_api_run_at`). A run that Cancel run
+or the reaper stops is filed by them, so it writes its own outcome
+(`CronService.record_crew_api_stop_async`) unless a later run already wrote one. Both are
+written to the record only when set.
 
 ### App-manifest cron re-sync (`app_manifest_digest`)
 
