@@ -106,6 +106,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/permissions.py). It posts a
     # card and stores nothing; only the owner's press in Slack stores a role or a line.
     ("POST", "/api/slack/permissions"): RouteAccess("slack.permissions.ask", UNSTABLE),
+    # Strict internal paths: the knowledge tools' gateway legs, called with the
+    # internal secret (handlers/knowledge_agent_context.py). ``agent-scope`` names
+    # the calling bot from its attested session; ``agent-remove-source`` removes a
+    # source that is that bot's alone.
+    ("GET", "/api/knowledge/agent-scope"): RouteAccess("knowledge.agent_scope.read", UNSTABLE),
+    ("POST", "/api/knowledge/agent-remove-source"): RouteAccess(
+        "knowledge.agent_source.remove", UNSTABLE
+    ),
     # Strict internal path: the ``propose_hook`` tool's gateway leg, called with the
     # internal secret for an attested session; it raises a card and writes nothing
     # (handlers/request_hook.py).
@@ -158,6 +166,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):
     # a Bot's chat app connections, behind the channel_servers preview.
     ("GET", "/api/members/{slug}/channels"): RouteAccess("members.channels.read", UNSTABLE),
+    ("POST", "/api/members/{slug}/channels/restart"): RouteAccess(
+        "members.channels.write", UNSTABLE
+    ),
     ("PUT", "/api/members/{slug}/channels/{kind}"): RouteAccess("members.channels.write", UNSTABLE),
     ("DELETE", "/api/members/{slug}/channels/{kind}"): RouteAccess(
         "members.channels.write", UNSTABLE

@@ -186,6 +186,7 @@ GET /api/guide/agent/actions
 GET /api/guide/agent/language
 GET /api/guide/agent/status
 GET /api/hooks/agent/status
+GET /api/knowledge/agent-scope
 GET /api/knowledge/embedding/status
 GET /api/knowledge/entities
 GET /api/knowledge/entities/by-name/{name}/items
@@ -490,6 +491,7 @@ POST /api/hooks/agent
 POST /api/instances/{id}/crew-turn
 POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document
+POST /api/knowledge/agent-remove-source
 POST /api/knowledge/import
 POST /api/knowledge/ingest
 POST /api/knowledge/pick-folder
@@ -520,6 +522,7 @@ POST /api/member/self/memory/list
 POST /api/member/self/notes
 POST /api/member/self/propose
 POST /api/member/self/update
+POST /api/members/{slug}/channels/restart
 POST /api/members/{slug}/dashboard/page-offer
 POST /api/members/{slug}/dashboard/template
 POST /api/members/{slug}/goals/items/{goal_id}/restore

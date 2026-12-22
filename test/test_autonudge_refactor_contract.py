@@ -841,9 +841,9 @@ class TestModuleSeamsReachTheCodeThatReadsThem:
         calls: list[tuple[str, str]] = []
         real_replace, real_fsync = autonudge.replace_with_retry, autonudge.fsync_dir
 
-        def _replace(src, dst):
+        def _replace(src, dst, **kwargs):
             calls.append(("replace", Path(dst).name))
-            real_replace(src, dst)
+            real_replace(src, dst, **kwargs)
 
         def _fsync(directory):
             calls.append(("fsync_dir", Path(directory).name))

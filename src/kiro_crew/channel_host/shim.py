@@ -167,6 +167,9 @@ class EventsShim:
         #: The names this connection polls with the ``events/poll`` method; the
         #: rest use the ``events_poll`` tool (see :meth:`_method_names`).
         self._methods: frozenset[str] = frozenset()
+        #: Held while a page is delivered and its cursor saved. Whoever replaces
+        #: this shim cancels it under this lock, so never between the two.
+        self.taking = asyncio.Lock()
 
     def _remember(self, event_id: str) -> None:
         self._seen[event_id] = None
@@ -431,7 +434,9 @@ class EventsShim:
                                 client, self.event_name, self.cursor, self.timeout_ms
                             )
                         newest = next(reversed(self._seen), None)
-                        if not await self._take(out):
+                        async with self.taking:
+                            taken = await self._take(out)
+                        if not taken:
                             # A held message is tried again on a growing wait, so a
                             # long hold (a closed session, a live YOLO grant) costs
                             # little; a Stop press past it is answered

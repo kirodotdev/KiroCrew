@@ -24,7 +24,10 @@ def _fresh_workflow_steps(_floor_monkeypatch):
     ``step_transcripts._table`` holds every live call's transcript a test's run
     streamed, keyed by run and call id, and ``_let_go`` the keys of those the table
     let go, so one left by one test would answer a later test's read of the same
-    ids. Each module is only reset when it is loaded, so the floor imports nothing.
+    ids. ``workflow_start_ask._PARKED`` holds the starts waiting on an approval
+    prompt, each with a task bound to the loop of the test that parked it, so one
+    left by one test would answer a later test's collect of the same id. Each module
+    is only reset when it is loaded, so the floor imports nothing.
     """
     shared_nodes = sys.modules.get("kiro_crew.workflows.shared_nodes")
     if shared_nodes is not None:
@@ -35,3 +38,6 @@ def _fresh_workflow_steps(_floor_monkeypatch):
     if step_transcripts is not None:
         _floor_monkeypatch.setattr(step_transcripts, "_table", type(step_transcripts._table)())
         _floor_monkeypatch.setattr(step_transcripts, "_let_go", type(step_transcripts._let_go)())
+    start_ask = sys.modules.get("kiro_crew.dashboard.handlers.workflow_start_ask")
+    if start_ask is not None:
+        _floor_monkeypatch.setattr(start_ask, "_PARKED", {})

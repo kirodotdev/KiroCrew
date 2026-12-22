@@ -36,6 +36,7 @@ from kiro_crew.dashboard.crew_api_response_stream import ASK, CALL, RESULT, Even
 from kiro_crew.dashboard.openai_compat import _redact, _TurnOutcome
 from kiro_crew.dashboard.state import DashboardState, is_stop_event_row, parse_cls_meta
 from kiro_crew.dashboard.turn_dispatch import TurnTimeoutError, native_cancel_ack_timeout_secs
+from kiro_crew.llm_helpers import crew_api_usage
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.crew_api_responses import ParsedRequest, _TurnStream
@@ -108,6 +109,9 @@ class _Answering:
     conversation: str | None = None
     #: Whether the turn is an app credential's: it sees calls as an app does.
     app: bool = False
+    #: The session the turn runs in, made for this response alone, so what the engine
+    #: billed it is this response's usage; ``None`` when no turn ran.
+    slot: Any = field(default=None, repr=False)
     #: The first message item's id; the others are made from it
     #: (``crew_api_response_stream.item_id``).
     item_id: str = field(default_factory=lambda: "msg_" + uuid.uuid4().hex)
@@ -166,10 +170,12 @@ class _Answering:
             "error": None if error is None else {"code": "server_error", "message": error},
             "incomplete_details": None if incomplete is None else {"reason": incomplete},
             "metadata": self.parsed.metadata,
-            # Token counts are not known at this layer: null, never a made-up zero.
+            # What the engine billed the turn, once it ended: null when it reported nothing.
             "usage": None,
             "crew": crew,
         }
+        if self.slot is not None and status != "in_progress":
+            response["usage"] = crew_api_usage(self.slot._billed_usage)
         if self.conversation is not None:
             response["conversation"] = {"id": self.conversation}
         return response

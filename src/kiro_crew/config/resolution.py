@@ -10,6 +10,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import logging
+import typing
 from collections.abc import Callable
 from dataclasses import fields, is_dataclass
 from pathlib import Path
@@ -569,11 +570,12 @@ def drop_extra_section_keys(document: dict, extra_keys: dict) -> None:
 #: Unmodelled keys whose readers merge config.local.json over config.json, so the
 #: overlay's value is the one in effect and ``to_dict(live=True)`` reports it. Every
 #: other unmodelled key's reader takes config.json alone (``connections``,
-#: ``channel_presets``, ``dashboard.export_include_layer_b``), so it is reported as
-#: config.json's copy. ``None`` is a whole section; a set, keys of a modelled one.
+#: ``dashboard.export_include_layer_b``), so it is reported as config.json's copy.
+#: ``None`` is a whole section (or a top-level list); a set, keys of a modelled one.
 OVERLAY_READ_UNMODELLED_KEYS: dict[str, frozenset[str] | None] = {
     "voice_reply": None,  # slack/handler_runtime/voice.py::load_voice_reply_config
     "sel": None,  # sel_rotation.py::_read_operator_keep
+    "channel_presets": None,  # dashboard/handlers_channel.py::_load_presets
     # dashboard/state_parts/dashboard_services.py::effective_max_background_turns
     "dashboard": frozenset({"max_background_turns"}),
 }
@@ -597,6 +599,62 @@ def overlay_read_view(data: dict, base_shadow: dict) -> dict | None:
             part.update((k, merged[k]) for k in keys if k in merged)
         view[section] = part
     return view
+
+
+#: A legacy top-level section name the loader still reads, mapped to its current
+#: name: ``build_config`` takes the legacy section from the merged document when
+#: that document has no section under the current name.
+_LEGACY_SECTION_ALIASES: dict[str, str] = {"wechat": "wecom"}
+
+
+def overlay_keys_not_in_effect(
+    overlay: dict, config_cls: type, base: dict | None = None
+) -> set[tuple[str, ...]]:
+    """The unmodelled key paths of *overlay* whose value no reader takes.
+
+    The readers of :data:`OVERLAY_READ_UNMODELLED_KEYS` merge the overlay over
+    config.json. The paths returned are the other unmodelled keys: a top-level key
+    outside the modelled sections, and a key the capture lists directly inside a
+    modelled section or a named record. Such a key is kept in the file and not in
+    effect; its reader, where it has one, takes config.json alone. Each path names
+    the key itself, as segments, and stands for everything under it. A key deeper
+    inside a modelled field's own object is not judged here.
+
+    The capture is run against the model's shape, not a loaded config:
+    *config_cls* built with its defaults gives each section, and each record the
+    overlay names stands in by its map's record type. Whether the loader builds
+    that record is not asked (it skips an empty ``apps`` or ``templates`` name and
+    drops an unsafe ``agents`` row), so a modelled field of a record it does not
+    build is not listed.
+
+    A legacy section alias (:data:`_LEGACY_SECTION_ALIASES`) is in effect, and not
+    listed, when neither *overlay* nor *base* (config.json) holds its current name.
+    """
+    shape = config_cls()
+    hints = typing.get_type_hints(config_cls)
+    record_maps = [(name, name) for name in _RECORD_MAP_SECTIONS] + list(
+        _NESTED_RECORD_MAPS.items()
+    )
+    for dotted, attr in record_maps:
+        records = _walk(overlay, dotted)
+        if isinstance(records, dict):
+            setattr(shape, attr, dict.fromkeys(records, typing.get_args(hints[attr])[1]))
+    present = set(overlay) | set(base or ())
+    paths: set[tuple[str, ...]] = {
+        (top,)
+        for top in overlay
+        if top not in _KNOWN_CONFIG_SECTIONS
+        and top not in OVERLAY_READ_UNMODELLED_KEYS
+        and not (top in _LEGACY_SECTION_ALIASES and _LEGACY_SECTION_ALIASES[top] not in present)
+    }
+    for section, unknown in _collect_extra_section_keys(overlay, shape).items():
+        head = tuple(section.split("."))
+        if _is_record_map(section):
+            paths.update(head + (name, key) for name, keys in unknown.items() for key in keys)
+        else:
+            merged = OVERLAY_READ_UNMODELLED_KEYS.get(section) or frozenset()
+            paths.update(head + (key,) for key in unknown if key not in merged)
+    return paths
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:

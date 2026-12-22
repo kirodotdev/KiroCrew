@@ -34,7 +34,7 @@ from kiro_crew.discord.transport_dispatch_origin import _CHANNEL, _CHAT_TYPE_THR
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.identity import channel_inbound_permitted
 from kiro_crew.messaging.link import CHAT_TYPE_DIRECT, parse_session_key
-from kiro_crew.messaging.spawn_approval_delivery import unpressed_wait_answer
+from kiro_crew.messaging.spawn_approval_delivery import prompt_heading, unpressed_wait_answer
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
@@ -145,7 +145,8 @@ async def deliver_spawn_approval(
             ],
         }
     ]
-    # ``description`` is the gate's own ``spawn_run(<task-preview>)`` string.
+    # ``description`` is the gate's own ``spawn_run(<task-preview>)`` string, or a
+    # workflow start's ``workflow_run(...)`` (``prompt_heading`` names which).
     # The upstream credential pass scans the literal text, so a secret split by
     # zero-width format characters survives it and Discord reassembles it on
     # display: clear the preview in display form over both outbound redactors,
@@ -174,7 +175,7 @@ async def deliver_spawn_approval(
     try:
         posted = await client.send_message(
             channel_id,
-            f"🔐 Approve sub-agent spawn?\n```\n{detail}\n```",
+            f"🔐 {prompt_heading(description)}\n```\n{detail}\n```",
             components=components,
         )
     except Exception:

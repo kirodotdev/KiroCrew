@@ -81,6 +81,10 @@ def __init__(
     # NOTE: test_heartbeat_prompt_deliver.py creates instances via __new__
     # (bypassing __init__). Update that fixture if new attributes are added.
     self._cfg = cfg
+    # Before any cron runs: the script and command cron pool is built at this size.
+    from kiro_crew.executors import size_cron_pool_for_gateway
+
+    size_cron_pool_for_gateway(cfg.cron.max_workers)
     self._no_dashboard = no_dashboard
     self._headless = headless
     self._no_crons = no_crons
