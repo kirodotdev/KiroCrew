@@ -1255,9 +1255,7 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
 
     call = asyncio.ensure_future(_answer(session, msg))
     if msg.get("method") == "initialize":
-        call.add_done_callback(
-            lambda c: c.cancelled() or http_front_carry.note_handshake(grant, session, c.result())
-        )
+        call.add_done_callback(functools.partial(http_front_carry.note_answered, grant, session))
     plain = _ANSWER_AS_JSON_SECS
     if msg.get("method") == "tools/call":
         plain = min(plain, _CALL_AS_JSON_SECS)

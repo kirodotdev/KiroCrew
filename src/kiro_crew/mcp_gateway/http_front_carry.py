@@ -15,6 +15,7 @@ not resumed. Its engine is told the id is unknown and opens the server again.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import itertools
 import json
@@ -47,6 +48,12 @@ def note_handshake(grant: Any, session: Any, reply: Any) -> None:
     if isinstance(reply, dict) and isinstance(reply.get("result"), dict):
         session.told = [digest(reply["result"]), False]
         changed(grant)
+
+
+def note_answered(grant: Any, session: Any, call: "asyncio.Future[Any]") -> None:
+    """:func:`note_handshake` for *call*, the ``initialize`` just answered."""
+    if not call.cancelled() and call.exception() is None:
+        note_handshake(grant, session, call.result())
 
 
 def note_request(grant: Any, session: Any, msg: dict[str, Any]) -> None:
