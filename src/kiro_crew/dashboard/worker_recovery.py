@@ -297,15 +297,28 @@ def open_item(session_key: str, *, strict: bool = False) -> tuple[str, str, Any]
     item = work_ledger.read_work_item(conductor_key, item_id, strict=strict)
     if item is None or item.is_terminal or item.reason is not None:
         return None
-    if _accepting(item) or _asks(item):
+    if _accepting(item) or asks(conductor_key, item):
         return None
     return conductor_key, item_id, item
 
 
-def _asks(item: Any) -> bool:
-    """Whether *item* holds a ``question`` its conductor has not answered: a resume would
-    run without the answer, and its trace would replace the question."""
-    return bool(item.status == "question" and not work_ledger._worker_owns_next_move(item))
+def asks(conductor_key: str, item: Any) -> bool:
+    """Whether *item* holds a ``question`` nobody has answered: a resume would run
+    without the answer, and its trace would replace the question. The Board's own rule
+    (``answered_since_report``, ``ask_stands``) over the item's events, so a person's
+    answer typed into the worker counts and the order settles one second. A tail that
+    cannot be read leaves the item's stamps to decide. BLOCKING."""
+    if item.status != "question":
+        return False
+    from kiro_crew.dashboard.handlers import work_ledger_board as board
+
+    try:
+        tail = board._tail_events(conductor_key, item.item_id, board._MAX_EVENT_TAIL)
+        events = [event.to_dict() for event in tail]
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.debug("worker recovery: no events for %s", item.item_id, exc_info=True)
+        events = []
+    return board.ask_stands(item, events) or not board.answered_since_report(item, events)
 
 
 def _accepting(item: Any) -> bool:
@@ -1453,7 +1466,7 @@ def _orphan(worker: str, live: set[str]) -> tuple[str, str] | None:
         or item.is_terminal
         or item.status == "blocked"
         or _accepting(item)
-        or _asks(item)
+        or asks(binding[0], item)
         or item.reason is not None
         or item.worker_instance_id
         or _worker_key(item.worker_session_key or "") != _worker_key(worker)

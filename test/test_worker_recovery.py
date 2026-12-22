@@ -1270,7 +1270,28 @@ def test_an_unanswered_question_is_not_resumed_over(monkeypatch) -> None:
     assert wr._start_reason(WORKER) == "" and rec.due == {} and filed == []
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert (item.status, item.summary, rung) == ("question", "a or b?", ["chat_stopped_error"])
+    asyncio.run(rec.on_dead_turn(turn, "start_failed", "no process", None))
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert (item.status, item.summary, len(rung)) == ("question", "a or b?", 2)
     wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="b")
+    assert wr._start_reason(WORKER) == "restart"
+
+
+@pytest.mark.parametrize("answer_first", (True, False))
+def test_a_question_is_answered_by_what_follows_it(monkeypatch, answer_first) -> None:
+    """In one second the order decides, and a person's answer typed into the worker
+    counts: after it a gateway start resumes the interrupted worker."""
+    from kiro_crew import work_ledger_writes as writes
+
+    item_id = _bound_item()
+    monkeypatch.setattr(writes, "_now_iso", lambda: "2026-01-01T00:00:00+00:00")
+    if answer_first:
+        wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="b")
+        wl.apply_worker_report(CONDUCTOR, item_id, status="question", summary="and c?")
+        assert wr._start_reason(WORKER) == ""
+        return
+    wl.apply_worker_report(CONDUCTOR, item_id, status="question", summary="a or b?")
+    writes.apply_person_steer(CONDUCTOR, item_id, "take b")
     assert wr._start_reason(WORKER) == "restart"
 
 
