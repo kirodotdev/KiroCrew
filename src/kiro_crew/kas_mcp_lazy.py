@@ -41,7 +41,8 @@ still name, are accepted and change nothing (:data:`_VALUED_OPTIONS`).
 
 Starts are taken in turns: at most :data:`START_CAP` servers of one engine process
 (this launcher's parent) are between their start and their handshake answer at
-once, counted with lock files under ``DIR/starts`` (POSIX only). An engine
+once, each for :data:`_TURN_SECS` at most, counted with lock files under
+``DIR/starts`` (POSIX only). An engine
 process that starts every server of 99 sessions at once otherwise ran out of
 process ids (``spawn ... EAGAIN``).
 
@@ -167,6 +168,11 @@ _CHANGED_NOTE = {m: note for note, methods in _LIST_CHANGED.items() for m in met
 #: The longest a start waits for a turn before it goes ahead without one.
 _SLOT_WAIT_SECS = 60.0
 _SLOT_POLL_SECS = 0.1
+#: How long one start holds its turn with no handshake answer. A server that never gives
+#: one (a bridge waiting for a sign-in) must not hold back the others: the engine waits
+#: about as long for a server to connect as a start may wait for its turn.
+_TURN_SECS = 5.0
+_TURN_LOCK = threading.Lock()
 #: How many servers of one engine process may be starting at once.
 START_CAP = 4
 
@@ -567,8 +573,14 @@ class _Backend:
         self.ready_ok = False
 
     def release_slot(self) -> None:
-        slot, self.slot = self.slot, None
+        with _TURN_LOCK:  # the answer and :meth:`end_turn` may both give it back
+            slot, self.slot = self.slot, None
         _release(slot)
+
+    def end_turn(self) -> None:
+        """Give the start turn back after :data:`_TURN_SECS`, answered or not."""
+        self.ready.wait(_TURN_SECS)
+        self.release_slot()
 
     def mark_ready(self, ok: bool) -> None:
         if ok:
@@ -778,6 +790,8 @@ class LazyServer:
             self.argv, slot if taken else self.slots.acquire(), taskkill=self.taskkill
         )
         self.running.append(backend)
+        if backend.slot is not None:
+            threading.Thread(target=backend.end_turn, daemon=True).start()
         threading.Thread(target=self._pump, args=(backend,), daemon=True).start()
         return backend
 

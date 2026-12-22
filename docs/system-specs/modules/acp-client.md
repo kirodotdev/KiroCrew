@@ -3836,8 +3836,9 @@ parent declared `--gen 0`, and it stays with that copy when the lists change lat
 until the owner itself is declared again. A key its owner never declared, or a child
 whose owner has not declared since a restart, gets the current generation. Starts are taken in turns: at most `START_CAP` (4) servers of
 one engine process are between start and handshake answer, counted with `flock`
-files under `cache/mcp-lazy/starts/<engine pid>.<n>` (POSIX only; a turn not
-granted in 60 s is skipped), since an engine starting every server of 99 sessions
+files under `cache/mcp-lazy/starts/<engine pid>.<n>` (POSIX only). A start holds its
+turn for `_TURN_SECS` (5 s) at most, so servers that never answer their handshake do not
+hold the others back, and a turn not granted in 60 s is skipped. They are taken since an engine starting every server of 99 sessions
 at once ran out of process ids. An `npx` or `uvx` server starts through its
 launcher, as KAS starts it: each picks the package against settings and registry
 state only it reads (npm's project tree, prefix, config and registry checks; uv's
