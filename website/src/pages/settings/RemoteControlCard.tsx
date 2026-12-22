@@ -141,8 +141,8 @@ export function RemoteControlCard() {
             </p>
           )}
           {/* The relay's id for this endpoint: a relay admin maps a Slack channel to it. */}
-          {/* Hidden on a failed read: the cached id may belong to a connection now gone. */}
-          {shown && !data.locked && data.running && data.endpoint_id && !readFailed && (
+          {/* Hidden on any failed read, a 403 included: the cached id may be stale. */}
+          {shown && !data.locked && data.running && data.endpoint_id && !loadError && (
             <p className="m-0 text-[13px]" data-testid="remote-control-endpoint-id">
               {i18nT('pages.settings.remoteControlCard.endpoint_id')}{' '}
               {/* Wraps the id inside the card on a narrow screen; the button keeps its size. */}

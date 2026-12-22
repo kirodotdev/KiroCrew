@@ -308,6 +308,17 @@ describe('RemoteControlCard', () => {
     expect(screen.queryByTestId('remote-control-endpoint-id')).toBeNull()
     unmount()
 
+    // So does a refused refresh (an expired session), which shows no error notice.
+    get.mockResolvedValue(state({ requested: true, running: true, endpoint_id: id }))
+    const refused = renderWithProviders(<RemoteControlCard />)
+    await screen.findByTestId('remote-control-endpoint-id')
+    get.mockRejectedValue(new ApiError(403, 'owner only'))
+    await act(async () => {
+      await refused.queryClient.refetchQueries({ queryKey: ['remote-control'] })
+    })
+    await waitFor(() => expect(screen.queryByTestId('remote-control-endpoint-id')).toBeNull())
+    refused.unmount()
+
     // A stale id on a card that is not connected stays hidden.
     get.mockResolvedValue(state({ requested: true, running: false, endpoint_id: id }))
     renderWithProviders(<RemoteControlCard />)
