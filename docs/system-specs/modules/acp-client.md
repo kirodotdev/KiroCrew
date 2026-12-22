@@ -3812,7 +3812,8 @@ path (at `mcp-lazy` and at `<key>.json`) and opens a FIFO without blocking. The 
 above are followed, so a `<data home>/cache` replaced by a link lets the read reach a
 regular file of the same shape, `mcp-lazy/<key>.json`, elsewhere, and only its 16-hex
 hash reaches the declaration. Only a regular file with one link and at most
-`RECORD_READ_MAX_BYTES` (256 KiB; a real record is about 5 KB) is read, and anything
+`RECORD_READ_MAX_BYTES` (3 MiB: the 2 MiB of lists a launcher keeps and room for the
+handshake; a real record is about 5 KB) is read, and anything
 else, `MemoryError` and `RecursionError` included, gives generation `"0"`. The list
 ask lists `live/` through the same pin, at most `LIVE_SCAN_MAX` (65,536) entries or
 none, `lstat`s only the first `2 * _TRIES` names with the key's prefix and asks the
