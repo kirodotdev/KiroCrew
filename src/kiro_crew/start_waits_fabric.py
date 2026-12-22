@@ -88,7 +88,7 @@ class StartWaits:
         self.changed: Callable[[], None] | None = None
 
     def __bool__(self) -> bool:
-        """Whether any start waits: a row's key is asked for only then."""
+        """Whether any start waits: the rows' keys are asked for only then."""
         return bool(self._notes)
 
     @contextlib.contextmanager

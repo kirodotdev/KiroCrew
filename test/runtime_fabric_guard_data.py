@@ -777,7 +777,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.state_parts.slot_directory", "live_slot_cap"),
         ("kiro_crew.dashboard.state_parts.slot_directory", "max_slots_per_creator"),
         ("kiro_crew.dashboard.state_parts.slots_diff", "send_slot_diffs"),
-        ("kiro_crew.dashboard.state_parts.slots_frame", "_build_rows"),
+        ("kiro_crew.dashboard.state_parts.slots_frame", "_finish_rows"),
         ("kiro_crew.dashboard.state_parts.slots_patch", "push_slot_patch"),
         ("kiro_crew.dashboard.state_parts.slots_patch", "push_subagent_patch"),
         ("kiro_crew.dashboard.state_parts.slots_push", "_do_slots_broadcast"),

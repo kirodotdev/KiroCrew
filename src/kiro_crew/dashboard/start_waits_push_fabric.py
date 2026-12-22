@@ -8,7 +8,7 @@ for, and a session that closes wakes the ledger starts parked for a free session
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard import work_dispatch_batch
 
@@ -21,6 +21,20 @@ def bind(state: DashboardState) -> None:
     from kiro_crew.agent_budget import AGENT_BUDGET
 
     AGENT_BUDGET.waits.changed = lambda: state.push_slots_update()
+
+
+def put_on_rows(state: DashboardState, rows: list[dict[str, Any]]) -> None:
+    """Put the open waits on *rows*, whole rows or a sub-agent patch's. One pass a frame."""
+    from kiro_crew.agent_budget import AGENT_BUDGET
+
+    waits = AGENT_BUDGET.waits
+    if not waits:
+        return
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    for row in rows:
+        if (slot := state._slots.get(row["key"])) is not None:
+            waits.put_on_row(row, effective_session_key(slot))
 
 
 def slot_closing() -> None:

@@ -1233,11 +1233,6 @@ def _build_rows(
             )
             if d["subagents_queued"] and s.key in queued_reason_by_slot:
                 d["subagents_queued_reason"] = queued_reason_by_slot[s.key]
-            if runtime_fabric_on():
-                from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
-
-                if AGENT_BUDGET.waits:
-                    AGENT_BUDGET.waits.put_on_row(d, effective_session_key(s))
             if stamp_slack is not None:
                 stamp_slack(s, d)
             out.append(d)
@@ -1257,6 +1252,10 @@ def _finish_rows(
     dashboard_user: bool,
 ) -> list:
     """The whole-list steps after every row is built: parents, stamps, badges."""
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import start_waits_push_fabric  # noqa: PLC0415 -- on only
+
+        start_waits_push_fabric.put_on_rows(self, out)
     # The slot-key/session-key correspondence the lineage join needs, read the same
     # way ``/api/sessions/memory`` reads it for the Sessions table. Handed over
     # UNCALLED: resolving it is pure dict work over the live registry, but it belongs

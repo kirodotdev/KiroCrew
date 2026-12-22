@@ -192,18 +192,15 @@ def note_restated(self: DashboardState, keys: Iterable[str]) -> None:
 
 
 def note_subagent_rows(self: DashboardState, rows: list[dict[str, Any]]) -> None:
-    """A sub-agent patch's counts: those waiting in the agent budget's line added, and copied
-    onto a running sliced pass's rows."""
-    from kiro_crew.agent_budget import AGENT_BUDGET
-    from kiro_crew.dashboard.chat_utils import effective_session_key
+    """A sub-agent patch's counts, copied onto a running sliced pass's rows; the patch itself
+    also counts those waiting in the agent budget's line, as that pass does at its end."""
+    from kiro_crew.dashboard import start_waits_push_fabric
 
-    for row in rows:
-        if (slot := self._slots.get(row["key"])) is not None:
-            AGENT_BUDGET.waits.put_on_row(row, effective_session_key(slot))
     if self._slots_pass_subagents is not None:
         self._slots_pass_subagents.update(
             (row["key"], {k: v for k, v in row.items() if k != "key"}) for row in rows
         )
+    start_waits_push_fabric.put_on_rows(self, rows)
 
 
 # The most of the gateway loop one slot-list pass may take, averaged over its window.
