@@ -46,6 +46,7 @@ from kiro_crew.acp import (
     pi_steer_turn,
     plan_checklist,
     raw_sdk_tasks,
+    workflow_agent_calls,
 )
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
@@ -499,7 +500,12 @@ async def _prompt_loop(
                 await asyncio.sleep(0)
                 _last_yield = time.monotonic()
 
-            msg = await self._read_message(timeout=min(remaining, _READ_TIMEOUT))
+            msg = await workflow_agent_calls.next_frame(
+                self,
+                lambda wait: self._read_message(timeout=wait),
+                min(remaining, _READ_TIMEOUT),
+                none_is_silence=True,
+            )
             if msg is None:
                 consecutive_empty += 1
                 if consecutive_empty >= _MAX_CONSECUTIVE_EMPTY and not self._is_process_alive():

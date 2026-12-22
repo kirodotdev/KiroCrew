@@ -3570,32 +3570,14 @@
       "hide_resolved_count_other": "Ocultar {{count}} resueltos"
     },
     "computerUseLiveView": {
-      "close": "Cerrar",
-      "close_live_desktop_view": "Cerrar la vista del escritorio en vivo",
-      "desktop": "Escritorio",
-      "desktop_app": "Escritorio — {{name}}",
-      "desktop_live": "Escritorio — en directo",
-      "drag_to_resize": "Arrastra para cambiar el tamaño",
-      "enlarge": "Ampliar",
-      "enlarge_live_desktop_view": "Ampliar la vista del escritorio en directo",
+      "agents_window": "Ventana del agente",
+      "ended": "Finalizado",
       "live_desktop_view": "Vista del escritorio en vivo",
-      "minimize_live_desktop_view_to_corner": "Minimizar la vista del escritorio en vivo a la esquina",
-      "minimize_to_corner": "Minimizar a la esquina",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "Todavía no hay fotogramas del escritorio. Los fotogramas aparecen cuando el agente lee una ventana de una app — y nunca para una ventana con un campo de contraseña.",
+      "no_picture_yet": "Todavía no hay imagen.",
+      "password_windows_never_shown": "Las ventanas con un campo de contraseña nunca se muestran.",
       "read_only": "Solo lectura",
-      "read_only_relayed_from_the_agent_s_own_screensho": "Solo lectura — transmitido desde las capturas de pantalla del propio agente",
-      "resize_live_desktop_view_bottom": "Redimensionar la vista del escritorio en vivo (abajo)",
-      "resize_live_desktop_view_bottom_left": "Redimensionar la vista del escritorio en vivo (abajo a la izquierda)",
-      "resize_live_desktop_view_bottom_right": "Redimensionar la vista del escritorio en vivo (abajo a la derecha)",
-      "resize_live_desktop_view_left": "Redimensionar la vista del escritorio en vivo (izquierda)",
-      "resize_live_desktop_view_right": "Redimensionar la vista del escritorio en vivo (derecha)",
-      "resize_live_desktop_view_top": "Redimensionar la vista del escritorio en vivo (arriba)",
-      "resize_live_desktop_view_top_left": "Redimensionar la vista del escritorio en vivo (arriba a la izquierda)",
-      "resize_live_desktop_view_top_right": "Redimensionar la vista del escritorio en vivo (arriba a la derecha)",
-      "show_live_desktop_view": "Mostrar la vista del escritorio en vivo",
-      "shrink": "Reducir",
-      "shrink_live_desktop_view": "Reducir la vista del escritorio en directo",
-      "updated": "actualizado"
+      "updated": "actualizado",
+      "view_full_screen": "Ver en pantalla completa"
     },
     "contentRenderer": {
       "changes_update_svg_preview_as_you_type": "Los cambios actualizan la vista previa mientras escribes.",
@@ -8873,7 +8855,9 @@
     },
     "computerUseLive": {
       "live": "En vivo · solo lectura",
-      "last_screenshot": "Última captura",
+      "live_view_off": "La vista en vivo está desactivada",
+      "not_updating": "Sin actualizar",
+      "turn_on_in_settings": "Activar en Ajustes",
       "reason_secure_field": "Pausa: contraseña",
       "reason_walk_incomplete": "Pausa: ventana muy grande",
       "reason_window_unavailable": "Pausa: ventana inaccesible",
@@ -8887,10 +8871,11 @@
       "reason_not_driving": "Detenido: agente inactivo",
       "reason_consent_pending": "Esperando captura inicial",
       "reason_stalled": "Detenido: captura lenta",
-      "reason_busy": "Detenido: otro chat en vivo",
+      "reason_busy": "Empieza cuando termine la vista en vivo de otro chat.",
       "reason_disabled": "Detenido: sin Computer Use",
       "reason_live_off": "Detenido: sin vista en vivo",
       "reason_unsupported": "No disponible aquí",
+      "reason_another_window": "Pausa: esperando la ventana de otro chat",
       "reason_other": "En pausa"
     },
     "yoloMigrationNotice": {
@@ -12174,6 +12159,10 @@
         "move_all_waiting": "Una tarea que espera tu aprobación aún no puede pasar a segundo plano.",
         "move_all_failed": "No se pudieron mover las tareas en curso a segundo plano.",
         "panel_keys_tip": "X detiene la tarea resaltada. Mayús+X detiene todas las tareas en segundo plano en curso de este chat, también las que aún no aparecen, y el turno del agente para una tarea en segundo plano."
+      },
+      "cronForkHint": {
+        "fork": "Continuar en un chat nuevo",
+        "hint": "El chat de esta tarea programada tiene permisos limitados. Un chat nuevo usa tus permisos habituales."
       }
     },
     "chatPage": {
@@ -12997,6 +12986,7 @@
       "muted": "Silenciada: sin sonido, aviso ni insignia",
       "process_released": "En reposo: despierta con el próximo mensaje",
       "chat_with_folder": "Chat con {{folder}}",
+      "open_bot_of_folder": "Abrir {{name}}",
       "conductor_tag": "conductor",
       "models": "Filtrar por modelo",
       "model_default_label": "Sin modelo elegido (predeterminado del agente)",
@@ -14694,6 +14684,16 @@
         "extraction_effort_label": "Esfuerzo de extracción",
         "effort_hint": "Por defecto se usa effort High hasta que elijas un nivel.",
         "effort_model_unknown_hint": "El modelo se elige en tiempo de ejecución, así que el effort solo se aplica cuando el modelo resuelto lo admite. Por defecto se usa effort High."
+      },
+      "audience": {
+        "all_sources": "Todas las fuentes",
+        "global": "Global (todos los Bots)",
+        "global_only": "Solo global",
+        "show_documents_for": "Bot",
+        "bots_failed": "No se pudieron cargar los Bots.",
+        "for_bot": "Solo para el Bot {{name}}",
+        "removed_bot": "un Bot eliminado",
+        "add_for": "Disponible para"
       }
     },
     "localStorageDebug": {
@@ -20390,6 +20390,8 @@
       },
       "remoteControlCard": {
         "title": "Control remoto",
+        "endpoint_id": "ID de endpoint",
+        "copy_endpoint_id": "Copiar ID de endpoint",
         "on": "El control remoto está activado. Tu cuenta de Kiro puede acceder a {{productName}} desde tus otros dispositivos.",
         "not_connected": "Control remoto está activado pero no conectado. Si lo configuraste desde el último inicio de {{productName}}, reinicia {{productName}}. Si el mosaico Túnel en Resumen muestra un error, ese error indica el motivo. Si Control remoto usa el inicio de sesión de Kiro de este Crew, necesita un inicio de sesión SSO de empresa vigente. Inicia sesión con el SSO de tu empresa en Ajustes → Cuenta de Kiro.",
         "connecting": "El control remoto está activado y conectándose. No hace falta reiniciar.",
@@ -23051,6 +23053,8 @@
     "copy_reason_bot_deleted": "{{target}} se eliminó. Para deshacer esto, crea un bot con su memoria.",
     "copy_reason_restored": "Detenida: la memoria de {{store}} se restauró desde una copia de seguridad. Copia de nuevo para continuar.",
     "copy_reason_repeated_error": "Detenida: falló 3 veces seguidas. Copia de nuevo para continuar.",
+    "knowledge_docs_failed": "No se pudieron leer las fuentes de Knowledge de este Bot.",
+    "knowledge_docs": "Conocimiento de este Bot: {{formatted}}",
     "undecodable_files_title": "Fuera de la memoria: no es UTF-8 válido",
     "undecodable_files_fix": "Guarda cada archivo de la carpeta de memoria como texto UTF-8: {{files}}",
     "undecodable_files_more": "+{{more}} más"

@@ -3814,32 +3814,14 @@
       "unknown": "Bilinmiyor"
     },
     "computerUseLiveView": {
-      "close": "Kapat",
-      "close_live_desktop_view": "Canlı masaüstü görünümünü kapat",
-      "desktop": "Masaüstü",
-      "desktop_app": "Masaüstü — {{name}}",
-      "desktop_live": "Masaüstü — canlı",
-      "drag_to_resize": "Yeniden boyutlandırmak için sürükleyin",
-      "enlarge": "Büyüt",
-      "enlarge_live_desktop_view": "Canlı masaüstü görünümünü büyüt",
+      "agents_window": "Ajanın penceresi",
+      "ended": "Bitti",
       "live_desktop_view": "Canlı masaüstü görünümü",
-      "minimize_live_desktop_view_to_corner": "Canlı masaüstü görünümünü köşeye küçült",
-      "minimize_to_corner": "Köşeye küçült",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "Henüz masaüstü karesi yok. Kareler, ajan bir uygulama penceresini okuduğunda görünür — parola alanı içeren bir pencere için ise hiçbir zaman görünmez.",
+      "no_picture_yet": "Henüz görüntü yok.",
+      "password_windows_never_shown": "Parola alanı içeren pencereler asla gösterilmez.",
       "read_only": "Salt okunur",
-      "read_only_relayed_from_the_agent_s_own_screensho": "Salt okunur — ajanın kendi ekran görüntülerinden aktarılır",
-      "resize_live_desktop_view_bottom": "Canlı masaüstü görünümünü yeniden boyutlandır (alt)",
-      "resize_live_desktop_view_bottom_left": "Canlı masaüstü görünümünü yeniden boyutlandır (sol alt)",
-      "resize_live_desktop_view_bottom_right": "Canlı masaüstü görünümünü yeniden boyutlandır (sağ alt)",
-      "resize_live_desktop_view_left": "Canlı masaüstü görünümünü yeniden boyutlandır (sol)",
-      "resize_live_desktop_view_right": "Canlı masaüstü görünümünü yeniden boyutlandır (sağ)",
-      "resize_live_desktop_view_top": "Canlı masaüstü görünümünü yeniden boyutlandır (üst)",
-      "resize_live_desktop_view_top_left": "Canlı masaüstü görünümünü yeniden boyutlandır (sol üst)",
-      "resize_live_desktop_view_top_right": "Canlı masaüstü görünümünü yeniden boyutlandır (sağ üst)",
-      "show_live_desktop_view": "Canlı masaüstü görünümünü göster",
-      "shrink": "Küçült",
-      "shrink_live_desktop_view": "Canlı masaüstü görünümünü küçült",
-      "updated": "güncellendi"
+      "updated": "güncellendi",
+      "view_full_screen": "Tam ekranda görüntüle"
     },
     "concurrencyCutChip": {
       "exec_lowered": "<0>Düşürülmüş sınır:</0> <1>şerit başına aynı anda en fazla {{cap}} ajan, önceki sınır {{configured}}</1>",
@@ -7832,7 +7814,9 @@
     },
     "computerUseLive": {
       "live": "Canlı · salt okunur",
-      "last_screenshot": "Son ekran görüntüsü",
+      "live_view_off": "Canlı görünüm kapalı",
+      "not_updating": "Güncellenmiyor",
+      "turn_on_in_settings": "Ayarlar'da aç",
       "reason_secure_field": "Duraklatıldı: parola alanı",
       "reason_walk_incomplete": "Duraklatıldı: çok büyük",
       "reason_window_unavailable": "Duraklatıldı: pencere yok",
@@ -7846,10 +7830,11 @@
       "reason_not_driving": "Durduruldu: ajan boşta",
       "reason_consent_pending": "İlk görüntü bekleniyor",
       "reason_stalled": "Durduruldu: çok yavaş",
-      "reason_busy": "Durduruldu: başka sohbette",
+      "reason_busy": "Başka bir sohbetin canlı görünümü bitince başlar.",
       "reason_disabled": "Bilgisayar Kullanımı kapalı",
       "reason_live_off": "Canlı görünüm kapalı",
       "reason_unsupported": "Burada kullanılamıyor",
+      "reason_another_window": "Duraklatıldı: başka bir sohbetin penceresi bekleniyor",
       "reason_other": "Duraklatıldı"
     },
     "startupModules": {
@@ -9474,6 +9459,8 @@
     "topics": "Konular",
     "updated_on": "{{date}} tarihinde güncellendi",
     "weaker_hidden": "Gizlenen zayıf eşleşmeler: {{count}}",
+    "knowledge_docs_failed": "Bu Bot'un Knowledge kaynakları okunamadı.",
+    "knowledge_docs": "Bu botun bilgisi: {{formatted}}",
     "undecodable_files_title": "Belleğe alınmadı: geçerli UTF-8 değil",
     "undecodable_files_fix": "Bellek klasöründeki her dosyayı UTF-8 metin olarak kaydedin: {{files}}",
     "undecodable_files_more": "+{{more}} tane daha"
@@ -12669,6 +12656,10 @@
         "move_all_waiting": "Onayınızı bekleyen bir görev henüz arka plana taşınamaz.",
         "move_all_failed": "Çalışan görevler arka plana taşınamadı.",
         "panel_keys_tip": "X, çerçeveli görevi durdurur. Shift+X, bu sohbette çalışan tüm arka plan görevlerini (henüz listelenmeyenler dahil) ve ajanın bir arka plan görevi için turunu durdurur."
+      },
+      "cronForkHint": {
+        "fork": "Yeni sohbette devam et",
+        "hint": "Bu zamanlanmış görevin sohbetinin izinleri sınırlıdır. Yeni bir sohbet olağan izinlerinizi kullanır."
       }
     },
     "chatPage": {
@@ -12986,6 +12977,7 @@
       "bulk_switch_switched_other": "{{count}} oturum değiştirildi: {{names}}",
       "cancel": "İptal",
       "chat_with_folder": "{{folder}} ile sohbet et",
+      "open_bot_of_folder": "Aç: {{name}}",
       "checking": "Denetleniyor…",
       "checking_remote_instances": "Uzak ekipler denetleniyor…",
       "checks_failed": "Denetimler başarısız",
@@ -15138,6 +15130,16 @@
         "word_count_approx_other": "~{{n}} sözcük",
         "word_count_one": "{{n}} sözcük",
         "word_count_other": "{{n}} sözcük"
+      },
+      "audience": {
+        "all_sources": "Tüm kaynaklar",
+        "global": "Genel (tüm Bot'lar)",
+        "global_only": "Yalnızca genel",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot'lar yüklenemedi.",
+        "for_bot": "Yalnızca Bot {{name}} için",
+        "removed_bot": "kaldırılmış bir bot",
+        "add_for": "Kimin için"
       }
     },
     "layoutEditorHarness": {
@@ -19999,6 +20001,8 @@
         "whats_new_in": "{{version}} sürümündeki yenilikler"
       },
       "remoteControlCard": {
+        "copy_endpoint_id": "Uç nokta kimliğini kopyala",
+        "endpoint_id": "Uç nokta kimliği",
         "cannot_host_yet": "Uzaktan Kontrol, uzaktan erişime izin veren bir şirket SSO oturumunun açılmasını bekliyor (Ayarlar → Kiro hesabı). O zamana kadar bu ekibe hiçbir şey ulaşamaz.",
         "connecting": "Uzaktan Kontrol açık ve bağlanıyor. Yeniden başlatma gerekmez.",
         "load_failed": "Uzaktan Kontrol ayarı okunamadı",

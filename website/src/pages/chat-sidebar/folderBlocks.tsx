@@ -23,8 +23,8 @@ import { collectFolderSubtreeIds, countWithSubfolders, folderNameText } from '..
 import type { ChatFolder } from '../../types'
 import { i18nT } from '../../i18n/t'
 import { PrivateChatRow } from './PrivateChatRow'
-import { MateFolderFace, isMateManaged } from './MateFolderFace'
-import { isEmptyBotSubfolder } from '../../utils/mateFolders'
+import { MateFolderFace, MateFolderOpenItem, isMateManaged } from './MateFolderFace'
+import { isEmptyBotSubfolder, mateHomeOf } from '../../utils/mateFolders'
 import { ParentFolderDropTarget, SortableSubfolderBlock } from './dnd/targets'
 import type { Slot } from './types'
 import { detectFolderConductor } from './folderConductor'
@@ -263,8 +263,13 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
         ? i18nT('pages.chatSidebar.holds_pinned_folder', { name: folder.name, pinned: pinnedDescendantOf.get(folder.id)?.name ?? '' })
         : null
     // A Bot's folder is managed for the person; an empty sub-folder offers
-    // only its delete, which the server allows from the person's browser.
-    if (isMateManaged(folder, folders)) {
+    // only its delete, which the server allows from the person's browser, and
+    // any other one only the way to its Bot.
+    const mateHome = mateHomeOf(folder, folders)
+    if (mateHome && !botSubfolderDeletable(folder)) {
+      return <MateFolderOpenItem home={mateHome} ctx={ctx} testId={tid('open-bot')} />
+    }
+    if (mateHome) {
       return (
         <>
           <Item className="text-danger focus:text-danger" data-testid={tid('delete')} {...offlineMenuRow(connected, i18nT('utils.offline.delete_folders'), i18nT('pages.chatSidebar.delete_folder'), () => { deleteFolderWithConfirm(folder) }, gatewayConnecting)}><X size={13} /> {i18nT('pages.chatSidebar.delete_folder')}</Item>
@@ -449,9 +454,9 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     const focusListFolderRow = () => {
       document.querySelector<HTMLElement>(`[data-folder-row="${folder.id}"]`)?.focus({ preventScroll: true })
     }
-    // A mate's folder is managed for the person: open and collapse only.
+    // A mate's folder is managed for the person: open and collapse, and a menu
+    // that holds only the way to its Bot or, on an empty sub-folder, its delete.
     const mateManaged = isMateManaged(folder, folders)
-    const botDeletable = mateManaged && botSubfolderDeletable(folder)
     const draggable = !!dragHandleProps && editingId !== folder.id && !mateManaged
     // Valid "Move folder to" destinations: everything outside this folder's
     // own subtree (cycle guard). One O(1) lookup, computed once per row.
@@ -476,7 +481,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
       // browser's own edit menu (cut/paste). A drag opts out too, so a touch
       // hold that lifted the header does not also open the menu 700 ms in.
       <ContextMenu key={`folder-header-${folder.id}`}>
-        <ContextMenuTrigger asChild disabled={dragging || (mateManaged && !botDeletable) || (editingId === folder.id && editScope === 'list')}>
+        <ContextMenuTrigger asChild disabled={dragging || (editingId === folder.id && editScope === 'list')}>
       <div
         // The reveal target for this folder (command palette Folders tab), and the
         // only marker that identifies a folder ROW. Deliberately not the existing
@@ -559,7 +564,6 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
           <>
             <FolderGlyph color={folder.color} icon={folder.icon} size={14} open={!collapsed} />
             <Input ref={folderEditInputRef} aria-label={i18nT('pages.chatSidebar.folder_name_label')} className="flex-1 py-0.5 text-[13px] min-w-0" value={editName} onChange={e => setEditName(e.target.value)} onClick={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()} {...ime.bindEnter<HTMLInputElement>({ onEnter: () => { if (renameCommit(folder.id, editName)) requestAnimationFrame(focusListFolderRow) }, onEscape: () => { folderCancelEscapeRef.current = true; folderEditInputRef.current?.blur(); setEditingId(null); requestAnimationFrame(focusListFolderRow) }, onBlur: () => { if (folderCancelEscapeRef.current) { folderCancelEscapeRef.current = false; return } renameCommit(folder.id, editName) } })} />
-            <span className="text-[11px] text-muted tabular-nums shrink-0">{count}</span>
           </>
         ) : (
           <>
@@ -667,7 +671,6 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
                   aria-label={i18nT('pages.chatSidebar.agent_finished_your_turn')}
                   title={i18nT('pages.chatSidebar.agent_finished_your_turn')} />
               )}
-              <span className="text-[11px] text-muted tabular-nums shrink-0">{count}</span>
             </HeaderShell>
             {folder.default_agent && <span className="text-[10px] text-accent bg-accent/10 px-1.5 py-0.5 rounded-full shrink-0 truncate max-w-[60px]" title={i18nT('pages.chatSidebar.default_agent', { name: folder.default_agent })}>{folder.default_agent}</span>}
           </>
@@ -680,7 +683,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
           *  is what an empty folder usually wants), and an empty folder holds no
           *  sessions, so it resolves no conductor and the third control below is
           *  never emitted on it. */}
-        {(!mateManaged || botDeletable) && !(editingId === folder.id && editScope === 'list') && (
+        {!(editingId === folder.id && editScope === 'list') && (
         <div className={`transition-all flex items-center gap-0.5 rounded-md group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 has-[[data-state=open]]:opacity-100${emptyRow ? ' shrink-0 -my-1' : ' absolute top-1/2 -translate-y-1/2 right-1.5 p-1 bg-card border border-border shadow-sm opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:translate-y-0 [@media(hover:none)]:shrink-0 [@media(hover:none)]:-my-1 [@media(hover:none)]:p-0 [@media(hover:none)]:bg-transparent [@media(hover:none)]:border-transparent [@media(hover:none)]:shadow-none'}`}>
           {/* ⋯ menu first, then the primary "new chat" action.  Sibling
            *  <button>s of the collapse toggle (valid ARIA — no nesting). */}
@@ -747,7 +750,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
            *  no width at rest; on a touch device, where the cluster is static and
            *  inline and width is scarcest, the label is dropped and the menu
            *  item remains the named path. */}
-          {folderRowConductor && (
+          {folderRowConductor && !mateManaged && (
             <button type="button" data-testid={`folder-conductor-chat-row-${folder.id}`}
               className="group/conductor-chat relative cursor-pointer p-[4px] rounded text-accent hover:text-accent hover:bg-bg-hover transition-all bg-transparent border-none"
               title={i18nT('pages.chatSidebar.chat_with_folder', { folder: folderNameText(folder) })}
@@ -804,6 +807,10 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
           )}
         </div>
         )}
+        {/* The count is the row's last item, so it lands in one column on every
+          *  row: after the cluster where that sits inline (an empty row, a touch
+          *  screen) and on a Bot's row, whose cluster holds only the menu. */}
+        <span className="text-[11px] text-muted tabular-nums shrink-0">{count}</span>
         {/* During a session drag, replace an expanded parent's normal presentation
           *  with one explicit destination and extend its hit area 8px into the
           *  first child row. Keeping the overlay INSIDE the sticky header makes

@@ -23,7 +23,7 @@ from voice_reply_helpers import _mock_subprocess
 
 from kiro_crew import platform_compat, voice_reply_polly_text
 from kiro_crew.platform_compat_runtime import _UTF8_PROCESS_ENV
-from kiro_crew.sandbox import without_python_env
+from kiro_crew.sandbox import scrub_agent_denied_env, without_python_env
 from kiro_crew.testing.wait import await_until, default_timeout
 from kiro_crew.voice_reply import _synthesize_polly, text_to_ssml
 from kiro_crew.voice_reply_polly_text import polly_text_args
@@ -189,7 +189,8 @@ class TestSynthesizePollyBatchLauncher:
         os.unlink(result)
         assert seen["content"] == ssml
         assert seen["env"]["PYTHONUTF8"] == "1"
-        assert seen["env"] == without_python_env(), "this change adds or removes no variable"
+        expected = scrub_agent_denied_env(without_python_env())
+        assert seen["env"] == expected, "this change adds or removes no variable"
         assert not os.path.exists(seen["text_path"])
 
     @pytest.mark.asyncio
