@@ -40,7 +40,7 @@ sympy==1.14.0
 tokenizers==0.23.2
 torch==2.14.1
 tqdm==4.70.1
-transformers==5.18.0
+transformers==5.25.0
 typer==0.27.2
 typing-extensions==4.16.0
 typing-inspection==0.4.4
