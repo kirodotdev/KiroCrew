@@ -7943,7 +7943,11 @@ sharing the file by its path with `@` as the way in. The per-upload diagnostic
 (sha256 of the received bytes against a chunked read-back of the stored file)
 runs on a worker thread, so a file near the ceiling never stalls the event loop;
 the stored file is registered for cleanup before that await, so a request
-cancelled during it leaves nothing in `uploads/`. `POST /api/knowledge/ingest` enforces the smaller of that ceiling and
+cancelled during it leaves nothing in `uploads/`. On Windows the worker thread can
+still hold the file open then, so the cleanup deletes through
+`remove_with_retry` (about three seconds); a file held past that stays, with a
+warning in the log, and the audit record and the request's own outcome still
+follow. `POST /api/knowledge/ingest` enforces the smaller of that ceiling and
 `knowledge.max_ingest_file_mb` (0 disables the second bound), because ingestion
 refuses a staged file over `knowledge.max_ingest_file_mb`; it streams to a staged
 file, so there the ceiling bounds disk rather than memory. `GET
