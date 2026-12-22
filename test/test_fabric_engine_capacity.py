@@ -227,20 +227,20 @@ async def test_no_background_engine_is_founded_below_the_line(
     await finished(person, "a person's start is never held")
     assert made == ["chat"]
 
-    # Memory is back: room for one engine more (4,608 - 2,048 - the person's 512 = 2,048 MB
-    # is four of them). Each founding is charged once, and still once after the next reading.
+    # Memory is back: room for one engine more (4,608 - 2,048 - the person's 384 = 2,176 MB
+    # is five of them). Each founding is charged once, and still once after the next reading.
     host.read(4.5 * GB)
-    assert host.budget.founding_room_mb() == 2048
+    assert host.budget.founding_room_mb() == 2560 - rof.ENGINE_COST_MB == 2176
     ro.table()._wake_place_waiters()
     await finished(asyncio.gather(*held), "the held starts")
     assert sorted(made) == ["chat", "normal", "prewarm", "resume"]
-    assert host.budget.founding_room_mb() == 2048 - 3 * rof.ENGINE_FOUND_MB
+    assert host.budget.founding_room_mb() == 2176 - 3 * rof.ENGINE_COST_MB
     host.read(4.5 * GB)  # none of the four is resident yet: still charged, once each
-    assert host.budget.founding_room_mb() == 2560 - 4 * rof.ENGINE_FOUND_MB
+    assert host.budget.founding_room_mb() == 2560 - 4 * rof.ENGINE_COST_MB
     host.now += agent_budget.WARM_SECS  # resident now, so the reading holds them
-    host.read(4.5 * GB - 4 * rof.ENGINE_FOUND_MB)
+    host.read(4.5 * GB - 4 * rof.ENGINE_COST_MB)
     assert host.budget.in_use == 0
-    assert host.budget.floor_lost  # 2,560 MB left: below the line again
+    assert host.budget.floor_lost  # 3,072 MB left: below the line again
 
 
 @pytest.mark.asyncio
@@ -251,7 +251,7 @@ async def test_above_the_line_a_full_host_still_founds_a_floor_engine_a_reading(
     made: list[str] = []
     tasks = [_start(made, key, key) for key in ("one", "two", "three")]
     await _settle()
-    # The floor's four slots are one engine's price; the next is the reading's one floor
+    # The floor's four slots hold one engine; the next is the reading's one floor
     # founding, and the third key looks again at the next reading.
     assert made == ["one", "two"]
     host.read(8 * GB)

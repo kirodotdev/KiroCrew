@@ -153,7 +153,7 @@ async def test_with_no_engine_to_open_it_joins_the_least_busy(table, start, room
     second.run(5)
     third.run(5)
     if why == "memory":
-        room.room = rof.ENGINE_FOUND_MB - 1
+        room.room = rof.ENGINE_COST_MB - 1
     else:
         monkeypatch.setattr(
             rof, "engine_ceiling" if why == "ceiling" else "burst_processes", lambda: 3

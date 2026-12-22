@@ -67,10 +67,16 @@ def run_held(
     child, from before its session exists to its last turn. A dedicated session's own
     claim on the same key adds nothing; its release at teardown ends the slot. A person's
     own sub-agent waits ahead of other children: the class its spawn latched
-    (``info.person_child``), never read again here."""
+    (``info.person_child``), never read again here; any other waits behind those, ahead of
+    background work, while its parent holds a slot."""
     import asyncio
 
-    from kiro_crew.agent_budget import PRIORITY_CHILD, PRIORITY_PERSON_CHILD, hold, main_price
+    from kiro_crew.agent_budget import (
+        PRIORITY_PERSON_CHILD,
+        PRIORITY_RUNNING_CHILD,
+        hold,
+        main_price,
+    )
     from kiro_crew.fabric_engine_capacity import ThrottleKey
     from kiro_crew.worker_mcp_selection import subagent_can_be_lean
 
@@ -82,7 +88,7 @@ def run_held(
     return hold(
         session_key,
         parent=parent_key,
-        priority=PRIORITY_PERSON_CHILD if info.person_child else PRIORITY_CHILD,
+        priority=PRIORITY_PERSON_CHILD if info.person_child else PRIORITY_RUNNING_CHILD,
         lean=lean,
         own_engine=main_price(info.start_backend(spawn_backend)),
         bound=manager._subagent_queue_max_wait_secs,

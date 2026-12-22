@@ -470,8 +470,13 @@ gives the same figure from config alone. In the agent budget's line a run waits
 as its parent's child; one a person's own turn spawned (depth 1,
 `SubagentInfo.person_child`, latched at the spawn's first entry from the class of
 the turn holding the parent's permit, written by the field's default inside the
-admission call, and carried by every re-entry) waits ahead of every other child and of aged background work
-([session.md](session.md), *Agent budget*). A count sized from the
+admission call, and carried by every re-entry) waits ahead of every other child, and any other
+whose parent holds a slot waits next, both ahead of aged background work
+([session.md](session.md), *Agent budget*). `agent.subagent_queue_max_wait_secs` bounds that line as
+main bounds its own: main never ends a start that waits for a slot, so only the time a run waits for
+memory (the host at or below main's danger line), or for a rate limit while there is room for it,
+counts (`start_waits_fabric.bounded`), and the failure its parent reads names that cause
+(`QUEUED_WAIT_EXPIRED_TEXT`, `RATE_LIMIT_WAIT_EXPIRED_TEXT`). A count sized from the
 same memory on top of the floor -- and an adaptive execution cap that started
 at 4 and halved on loop lag or low memory -- is what throttled a second chat's
 subagents behind the first chat's wave while memory was still free. The ceiling
