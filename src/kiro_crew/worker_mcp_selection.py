@@ -254,6 +254,19 @@ def lookup_names(key: str, names: list[str]) -> dict[str, Any]:
     return out
 
 
+def mcp_config_unread() -> bool:
+    """Whether an MCP config file this gateway reads its servers from exists but cannot be
+    used. Discovery skips such a file with a log line, so its servers read as absent.
+    Blocking."""
+    from kiro_crew.apps.mcp_inventory_sdk import _scope_server_maps
+
+    try:
+        _scope_server_maps()
+    except Exception:  # noqa: BLE001 - any file it cannot use may hold a server
+        return True
+    return False
+
+
 def left_out(valid: Iterable[str], chosen: tuple[str, ...]) -> tuple[list[str], int]:
     """:func:`shown_names` of the names *valid* holds that *chosen* leaves out, sorted."""
     return shown_names(sorted(n for n in set(valid) if n not in chosen))

@@ -486,6 +486,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.hook_runtime.tool_identity", "ToolCall.path_base_dir"),
         ("kiro_crew.hooks", "_tier_spec_parent_limits"),
         ("kiro_crew.mate_capability_catalog", "_lookup_names"),
+        ("kiro_crew.mate_capability_catalog", "lookup"),
         ("kiro_crew.mcp_tools.browser", "_card_wait"),
         ("kiro_crew.mcp_tools.control", "_await_ask_outcome"),
         ("kiro_crew.mcp_tools.control", "task_run"),
