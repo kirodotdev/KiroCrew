@@ -3164,7 +3164,7 @@ start. `_turn_admit` (`dashboard/chat_turn/turn_admission.py`) therefore calls
 `wait_for_declared_mcp(APP_CHAT_MCP_WAIT_SECS)` (10 s) after the claim, inside
 the block that releases the session if the turn is cancelled. A turn on a live
 session of the chat does not wait. A sub-agent spawn whose session opened on a
-shared process waits `SHARED_RUNTIME_MCP_WAIT_SECS` (35 s) instead, only with
+shared process waits `SHARED_RUNTIME_MCP_WAIT_SECS` (120 s) instead, only with
 the runtime fabric on (`unattended_mcp_wait`); off, it waits main's 30 s like
 every other run. Both transports implement
 it (`AcpSessionHandle.wait_for_declared_mcp`, and `AcpClient` through
