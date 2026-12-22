@@ -1,8 +1,9 @@
 """How much charge the host's system battery holds.
 
 Not one of the owners ``kiro_crew.platform_compat`` is split into: import and patch
-it here. Only the low-battery note's module imports it, and the heartbeat loads that
-module once the note is on, so a gateway with the note off never loads it. It reads
+it here. The low-battery note's module imports it, and the heartbeat loads that
+module once the note is on; the ``/api/system`` collector imports it on its first
+collection. So the gateway's boot never loads it. It reads
 the same supplies as ``power_source`` (``platform_compat_metrics``): that answers
 whether the host runs on battery, this answers how full the battery is.
 """
