@@ -417,19 +417,43 @@ start costs a launcher user about 1.7 seconds on the session's first start (the 
 probe at 0.115.0: 5.7 s behind `adds-settings` against 4.0 s with none, median of five).
 claude-agent-acp starts Claude Code for `session/load` through the same
 `createSession` as `session/new` (its v1 agent), so a resumed chat's load is
-refused the same way and falls through to a `session/new` that is refused too; the
-resume id and the fork request that attempt consumed are put back, so the second attempt
-loads the chat's own session (two refused Claude Code spawns for a resume). If that second
-attempt is the refused one (its first failed for another reason), `ensure_ready` starts
-once more. From then on that session sends `settingsDelivery: "argv"`,
-so the SDK passes `settings` in the CLI's `--settings` flag as every release did
+refused the same way. A launcher can add its own `--settings` to `--resume` starts only
+(#55328) and accept a `session/new`, so the shared start's fallback from a failed load
+would open a fresh session in place of the chat. When the load's settings fit the argv
+budget whole (`_claude_sent_settings_fit_argv`, recorded with the envelope), the Claude
+client's `_wait_for_response` raises the refusal past that fallback
+(`client_claude_mode_seams._classify_load_refusal`), and `_initialize_session` sets
+`_claude_whole_settings_in_flag`, kept for the client's life, in place of
+`_claude_settings_in_flag`. That session's envelopes are still built for stdin, so
+nothing is cut from them: from then on one that fits the budget whole names
+`settingsDelivery: "argv"` (`_claude_session_meta`), and one past it goes over stdin with
+every ask, as before the refusal (behind a launcher that refuses every start, that start
+is refused once more and the session then takes `_claude_settings_in_flag`). Claude Code
+is then handed Crew's `--settings` beside the launcher's own on a resume, as behind a
+launcher that adds it to every start (below). A start that names the flag and is still
+refused for stdin settings counts as one past the budget: its request's project hold
+(`hold_session_params`) can add a server after the envelope is measured, and the adapter
+sends settings that no longer fit over stdin. Behind a launcher that refuses every start
+the session then takes `_claude_settings_in_flag`; behind a resume-only one the fallback
+opens a fresh session. A refused load past the budget keeps the
+fallback, since the flag could carry its settings only by cutting Crew's own ask rules:
+its `session/new` goes over stdin with every rule. Behind a launcher that refuses every start
+that `session/new` is refused too and the session takes `_claude_settings_in_flag`;
+behind one that refuses `--resume` starts only it opens a fresh session and the chat is
+not loaded. On Windows Crew's credential-path rules alone are past the budget (above), so
+a session that carries them always keeps the fallback. On a refusal the resume id and the
+fork request that attempt consumed are put back, so the second attempt loads the chat's
+own session. If that second attempt is the refused one (its first failed for another
+reason), `ensure_ready` starts once more. From then on a session with
+`_claude_settings_in_flag` sends `settingsDelivery: "argv"`, so the SDK passes
+`settings` in the CLI's `--settings` flag as every release did
 before, within the budget. The adapter spreads the client's options over its own
 choice (its `cliDelivery` function, which both its v1 and v2 agents read). On an
 adapter below 0.114.0, or one whose version is not known, every envelope names the
 flag as before: 0.113.0 puts settings in the flag for a CLI that
 `CLAUDE_CODE_EXECUTABLE` names whatever the client asks, and the SDK that 0.107.x
 ships has no stdin delivery. A Claude Code older than 2.1.326 cannot take MCP servers
-over stdin either, which the flag does not change; its second start fails the same way
+over stdin either, which the flag does not change; its later starts fail the same way
 and the adapter's message names the update. claude-agent-acp's own
 `claude auth status --json` probe still passes the session's settings in `--settings`
 (`auth-status-reporter.js`); a failure there only leaves the reported sign-in stale.
