@@ -11,7 +11,8 @@ import pytest
 from kiro_crew.acp import child_spawn_record, fabric_runtime_session_setup, runtime_session_setup
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKENDS_KNOWN
 from kiro_crew.config.integration_sections import MANAGED_STUB_LEADER
-from kiro_crew.mcp_gateway import http_front, http_session, per_chat_copy
+from kiro_crew.mcp_gateway import http_front, http_front_probes, http_session, per_chat_copy
+from kiro_crew.mcp_gateway.pool import PoolKey
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -113,6 +114,43 @@ def test_without_every_condition_the_server_keeps_its_stub(front, case: str) -> 
         assert answer["served"] == [MANAGED_STUB_LEADER]
     elif case != "not owner":
         assert answer["served"] == []
+
+
+def _broken(register: dict[str, Any]) -> bool:
+    raise RuntimeError("the ledger cannot be read")
+
+
+@pytest.mark.parametrize("probe", [None, _broken], ids=["no probe", "probe failed"])
+def test_a_server_whose_retreat_cannot_be_told_is_served_per_chat(
+    front, monkeypatch: pytest.MonkeyPatch, probe: Any
+) -> None:
+    """Unknown is not "no": the server is kept apart even with its shared backend up."""
+    monkeypatch.setitem(http_front._STATE, "retreated", probe)
+    monkeypatch.setitem(http_front._STATE, "backend_up", lambda register: True)
+    assert http_front._retreated({"server_name": "fetch"}) is None
+    answer = http_front.apply_grant(_frame({"fetch": ["--poolable"]}), ME, ME, _prepared())
+    assert answer["served"] == ["fetch"] and answer["per_chat"] == ["fetch"]
+
+
+def test_the_retreat_probe_answers_yes_or_no_when_it_can_tell(front) -> None:
+    assert http_front._retreated({"server_name": "browser"}) is True
+    assert http_front._retreated({"server_name": "fetch"}) is False
+
+
+@pytest.mark.parametrize("regrant", [False, True], ids=["first grant", "re-grant"])
+def test_a_launch_no_per_chat_key_can_be_built_from_spares_the_rest_of_the_grant(
+    front, monkeypatch: pytest.MonkeyPatch, regrant: bool
+) -> None:
+    """A register no pool key can be built from fails the retreat question and the key
+    alike: that server keeps its stub (404 on a re-grant), the control plane is served."""
+    monkeypatch.setattr(http_front, "_per_chat_keys", http_front_probes._per_chat_keys)
+    monkeypatch.setitem(http_front._STATE, "retreated", PoolKey.from_register)
+    frame = _frame({"browser": ["--poolable"], MANAGED_STUB_LEADER: ["--poolable"]})
+    if regrant:
+        frame.update(regrant=True, per_chat_names=["browser"])
+    answer = http_front.apply_grant(frame, ME, ME, _prepared())
+    assert answer["served"] == [MANAGED_STUB_LEADER]
+    assert answer.get("per_chat", []) == []
 
 
 def test_a_regrant_serves_a_per_chat_server_per_chat_again_or_not_at_all(front) -> None:
