@@ -21,6 +21,7 @@ rules pass, which held Bot limits still ask.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -62,22 +63,22 @@ class Answer:
         """The refusal key of every rule that is on and that :meth:`passes`, for a surface
         that names its waivers before the gate judges. Blocking.
 
-        Under Trust that is also a rule the owner allowed in the chat by name
-        (``_deny_waivers``). Never a rule held for a person, nor one a policy keeps at the
-        YOLO stop.
+        With a mode on that is also a rule the owner allowed in the chat, by its kind or by
+        name (``_deny_waivers``), whatever its stop. Never a rule held for a person.
         """
         if not self.mode or not self.passes_rules:
             return frozenset()
-        keys = _rules_passed(self.mode)
         by_name = frozenset(getattr(self.chat, "_deny_waivers", None) or ())
-        if self.mode != TRUST or not (by_name or session_approvals.kinds_of(self.chat)):
-            return keys
-        return keys | {
-            key
-            for key in _rules_passed(YOLO)
-            if key in by_name
-            or session_approvals.covers(self.chat, session_approvals.deny_kind(key))
-        }
+        kinds = session_approvals.kinds_of(self.chat)
+
+        def _passed(key: str, stop: str) -> bool:
+            if not deny_scope.applies_in(stop, self.mode):
+                return True
+            # No kind: a rule held for a person, whose yes covers one call.
+            kind = session_approvals.deny_kind(key) if by_name or kinds else ""
+            return bool(kind) and (key in by_name or kind in kinds)
+
+        return _rules_on(_passed)
 
     def limits_left(self, held: list[str]) -> list[str]:
         """The held Bot limits *held* that still ask: none under YOLO but a sub-agent
@@ -99,8 +100,8 @@ class Answer:
 NOTHING = Answer()
 
 
-def _rules_passed(mode: str) -> frozenset[str]:
-    """The refusal key of every rule that is on and whose stop is below *mode*.
+def _rules_on(passes: Callable[[str, str], bool]) -> frozenset[str]:
+    """The refusal key of every rule that is on and that ``passes(key, its stop)``.
 
     Each rule under its id and its pattern: the gate names either. Without a self-guard
     rule, a governance pin or a companion overlay pattern. Blocking; empty when anything
@@ -117,13 +118,11 @@ def _rules_passed(mode: str) -> frozenset[str]:
         stop_of = deny_scope.rule_stops_now()
         return request_waivers(
             frozenset(
-                key
-                for key in keys
-                if not deny_key_is_self_guard(key) and not deny_scope.applies_in(stop_of(key), mode)
+                key for key in keys if not deny_key_is_self_guard(key) and passes(key, stop_of(key))
             )
         )
     except Exception:
-        logger.warning("deny rules unreadable; %s passes none", mode, exc_info=True)
+        logger.warning("deny rules unreadable; no mode passes one", exc_info=True)
         return frozenset()
 
 

@@ -158,11 +158,13 @@ describe('ChatInput security-rule override card', () => {
   })
 
   it.each([
-    ['cloud', 'Allow cloud resource changes for this session'],
-    ['permissions', 'Allow file permission changes for this session'],
-    ['', 'Allow what this rule blocks for this session'],
-  ])('under Trust offers one button that names the kind a yes covers (%s), with no menu', async (family, name) => {
-    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ deny_override_session_only: '1', deny_override_family: family })) })
+    ['cloud', '1', 'Allow cloud resource changes for this session'],
+    ['permissions', '1', 'Allow file permission changes for this session'],
+    ['', '1', 'Allow what this rule blocks for this session'],
+    ['cloud', '1\naws ec2', 'Allow cloud resource changes for this session (also allows aws ec2)'],
+    ['', '1\naws ec2\ngit push', 'Allow what this rule blocks for this session (also allows aws ec2, git push)'],
+  ])('under Trust offers one button that names every scope a yes covers (%s, %j), with no menu', async (family, covers, name) => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ deny_override_session_only: covers, deny_override_family: family })) })
     expect(screen.queryByTestId('deny-override-trigger')).toBeNull()
     expect(screen.queryByTestId('deny-override-once')).toBeNull()
     expect(screen.getByRole('button', { name: 'Reject' })).toBeInTheDocument()

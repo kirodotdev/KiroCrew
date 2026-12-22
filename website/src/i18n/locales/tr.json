@@ -3328,6 +3328,7 @@
       "allow_once": "Bir kez izin ver",
       "allow_session": "Bu oturum için izin ver",
       "allow_command_session": "Bu oturum için tüm {{command}} komutlarına izin ver",
+      "allow_session_also": "{{allow}} ({{scopes}} için de izin verir)",
       "alt_action_hint_queues": "{{chord}} bunun yerine bu mesajı kuyruğa alır",
       "alt_action_hint_steers": "{{chord}} bunun yerine bu mesajla yönlendirir",
       "appSpotLabel": "{{app}} denetimleri",

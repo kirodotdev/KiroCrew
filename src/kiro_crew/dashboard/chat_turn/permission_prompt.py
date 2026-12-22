@@ -101,8 +101,8 @@ if TYPE_CHECKING:
         _keep_session_answer,
         _note_deny_kind,
         _note_override_used,
+        _note_session_scope,
         _override_waivers,
-        _session_card_fields,
         _session_card_lead,
     )
     from kiro_crew.dashboard.chat_turn.recipient import slack_approval_withheld
@@ -436,8 +436,7 @@ async def _on_permission_prompt(
     from kiro_crew import person_ask
     from kiro_crew.dashboard.session_approvals import cloud_services, deny_kind
 
-    # How long a yes lasts, where the mode in force decides it.
-    perm_meta.update(_session_card_fields(turn, _override_offer))
+    _note_session_scope(turn, perm_meta, _override_offer)
     # A person's yes to a first-use AWS card is theirs, whatever mode the turn read.
     person_ask.answered_by_mode(event, "")
     if getattr(turn, "_web_ask", ""):
@@ -1217,7 +1216,7 @@ async def _on_permission_prompt(
             # The command also breaks a rule that needs its own yes: under a mode this one
             # is kept, and that rule's card is drawn with the ones passed waived for the call.
             if not _swept_by_mode:
-                _keep_session_answer(turn, _override_offer)
+                await _keep_session_answer(turn, event, _override_offer)
             turn._deny_override = _next_offer
             turn._session_kinds = ()
             _note_deny_kind(turn, _next_offer.key)
@@ -1236,7 +1235,7 @@ async def _on_permission_prompt(
         # Kept on the slot only now, after an override's second judgement allowed the
         # call it was granted for (the owner's ruling); a later hook or transport
         # refusal of this call does not take the scope back.
-        _keep_session_answer(turn, _override_offer)
+        await _keep_session_answer(turn, event, _override_offer)
     if outcome == "approved":
         try:
             validated_tool = _validate_tool_name(

@@ -24,15 +24,17 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from kiro_crew.security import deny_scope
+from kiro_crew.security import deny_scope, redact_credentials, redact_exfiltration_urls
 
-#: The approval card's field saying one yes covers its kind for the session. Its value
-#: names the kind (``aws ec2``), or is ``"1"`` when it has no short name.
+#: The approval card's field saying one yes covers its kinds for the session, each named
+#: in the value (:func:`card_value`).
 CARD_META_KEY = "session_allow"
 #: The same on a deny-rule override card: it offers the session answer alone.
 SESSION_ONLY_META_KEY = "deny_override_session_only"
 #: The override card's field saying a yes covers this one call only, in every mode.
 ONCE_ONLY_META_KEY = "deny_override_once_only"
+#: How much of a held Bot limit's text a button names.
+_LIMIT_TEXT_CAP = 80
 
 
 def deny_kind(key: str) -> str:
@@ -64,6 +66,39 @@ def limit_kind(limit: str) -> str:
     return f"limit:{limit}"
 
 
+def held_kinds(services: Iterable[str], limits: Iterable[str] = ()) -> tuple[str, ...]:
+    """The kinds a yes to one held call covers: each cloud service, then each Bot limit."""
+    return (*map(cloud_kind, services), *map(limit_kind, limits))
+
+
+def card_value(kinds: Iterable[str]) -> str:
+    """The card field's value for a yes that covers *kinds*: every scope, one a line.
+
+    The first line is what the button's own words name: the cloud services (``aws ec2,
+    aws rds``), or ``"1"`` when the card names the kind itself (a deny rule's family, a
+    Bot limit's notice). Each further line is a scope those words leave out, so no yes is
+    remembered for a scope its button did not name. A limit's text comes from the Bot's
+    old settings, so it is redacted and cut short.
+    """
+    kinds = tuple(kinds)
+    services = ", ".join(_named(kinds, "cloud"))
+    limits = [_shown(limit) for limit in _named(kinds, "limit")]
+    if any(kind.startswith("deny") for kind in kinds):
+        return "\n".join(["1", *filter(None, [services]), *limits])
+    return "\n".join([services, *limits]) if services else "1"
+
+
+def _named(kinds: Iterable[str], sort: str) -> list[str]:
+    return [name for kind in kinds for s, _, name in [kind.partition(":")] if s == sort]
+
+
+def _shown(limit: str) -> str:
+    text, _ = redact_exfiltration_urls(limit)
+    text, _ = redact_credentials(text)
+    text = " ".join(text.split())
+    return text if len(text) <= _LIMIT_TEXT_CAP else text[: _LIMIT_TEXT_CAP - 1] + "…"
+
+
 def kinds_of(slot: Any) -> frozenset[str]:
     """Every kind a person said yes to in *slot*'s session."""
     kinds = getattr(slot, "_session_approvals", None)
@@ -72,7 +107,7 @@ def kinds_of(slot: Any) -> frozenset[str]:
 
 def cloud_services(slot: Any) -> frozenset[str]:
     """The cloud services whose dangerous commands *slot*'s session allows."""
-    return frozenset(k.partition(":")[2] for k in kinds_of(slot) if k.startswith("cloud:"))
+    return frozenset(_named(kinds_of(slot), "cloud"))
 
 
 def covers(slot: Any, kind: str) -> bool:

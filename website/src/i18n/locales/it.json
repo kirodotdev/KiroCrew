@@ -3099,6 +3099,7 @@
       "allow_once": "Consenti una volta",
       "allow_session": "Consenti in questa sessione",
       "allow_command_session": "Consenti tutti i comandi {{command}} in questa sessione",
+      "allow_session_also": "{{allow}} (consente anche {{scopes}})",
       "approve": "Approva",
       "approve_all": "Approva tutto",
       "approve_sub_agent": "Approva il sotto-agente: {{name}}",

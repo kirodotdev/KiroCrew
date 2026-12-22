@@ -941,6 +941,8 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # and rule text redacted before the runner appends the row that shows them.
         "dashboard/chat_turn/host_refusals.py",
         "dashboard/chat_turn/override_card.py",
+        # A held Bot limit's text, as an approval card's allow button names it.
+        "dashboard/session_approvals.py",
         "dashboard/chat_turn/mcp_oauth_notice.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/model_fallback.py",

@@ -350,6 +350,15 @@ async def test_a_sub_agents_denied_command_asks_once_a_family_under_trust_only(r
     assert kinds_of(run.slot) == {"deny:permissions"}
 
 
+@pytest.mark.asyncio
+async def test_a_sub_agents_cloud_command_a_deny_rule_also_refuses_names_both(run_under):
+    run = run_under(CHAT, "trust")
+    settled = await run.call(shell(1, EC2_ONE, **_ROUTED), DENY_OVERRIDE_SESSION)
+    assert settled.approved
+    assert [card[SESSION_ONLY_META_KEY] for card in run.cards] == ["1\naws ec2"]
+    assert kinds_of(run.slot) == {"deny:cloud", "cloud:aws ec2"}
+
+
 @pytest.mark.parametrize("root", [CHAT, CRON])
 @pytest.mark.asyncio
 async def test_yolo_passes_every_rule_a_sub_agents_command_breaks(run_under, root):

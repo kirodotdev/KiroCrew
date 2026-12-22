@@ -2981,6 +2981,7 @@
       "allow_once": "한 번만 허용",
       "allow_session": "이 세션에서 허용",
       "allow_command_session": "이 세션에서 모든 {{command}} 명령 허용",
+      "allow_session_also": "{{allow}} ({{scopes}}도 허용)",
       "approve": "승인",
       "approve_all": "모두 승인",
       "approve_sub_agent": "하위 에이전트 승인: {{name}}",

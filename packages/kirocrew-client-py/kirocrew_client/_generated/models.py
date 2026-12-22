@@ -800,7 +800,7 @@ class BackgroundRequest(BaseModel):
     """
     deny_override_session_only: str | None = None
     """
-    Set when an allow covers the rule's kind for the rest of the chat's session.
+    Set when an allow covers the rule's kind for the rest of the chat's session. 1, then each other scope it covers, one a line.
     """
     id: str
     """
@@ -817,7 +817,7 @@ class BackgroundRequest(BaseModel):
     """
     session_allow: str | None = None
     """
-    Set when an allow covers this kind of call for the rest of the chat's session. Names the cloud service, or 1 when the kind has no short name.
+    Set when an allow covers this kind of call for the rest of the chat's session. Names each scope it covers, one a line; the first is the cloud services, or 1 when the kind has no short name.
     """
     soft_confirm: str | None = None
     """

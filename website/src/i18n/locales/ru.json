@@ -3158,6 +3158,7 @@
       "allow_once": "Разрешить один раз",
       "allow_session": "Разрешить в этом сеансе",
       "allow_command_session": "Разрешить все команды {{command}} в этом сеансе",
+      "allow_session_also": "{{allow}} (также разрешает {{scopes}})",
       "approve": "Одобрить",
       "approve_all": "Разрешить все",
       "approve_sub_agent": "Одобрить субагента: {{name}}",

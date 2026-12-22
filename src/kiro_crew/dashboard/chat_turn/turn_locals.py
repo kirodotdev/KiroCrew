@@ -212,11 +212,11 @@ class _ChatTurn:
     # dangerous cloud command or an organisation's web ``ask``; set with ``_web_ask``.
     _no_auto_approve: "bool"
     # The mode answering this request's turn (``grant_answers.turn_grant``), and the
-    # kinds a person's yes to its card covers for the session with the name the card
-    # gives them (``override_card``); all three set with ``_web_ask``.
+    # kinds a person's yes to its card covers for the session with the cloud commands
+    # that made it ask (``override_card``); all three set with ``_web_ask``.
     _grant: "str"
     _session_kinds: "tuple[str, ...]"
-    _session_label: "str"
+    _session_hits: "tuple[Any, ...]"
     # A held Bot limit covers this request (``mate_held_rules``); set with ``_web_ask``.
     _bot_limit_held: "bool"
     _dir_consumed_out: "dict[str, str]"

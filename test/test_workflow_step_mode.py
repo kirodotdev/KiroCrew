@@ -36,7 +36,7 @@ from kiro_crew.dashboard.handlers import workflows as workflow_routes
 from kiro_crew.dashboard.workflow_session_port import WorkflowSessionPort
 from kiro_crew.dashboard.workflow_step_mode import current_launch, launch_on_arrival
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
-from kiro_crew.security import soft_confirm
+from kiro_crew.security import deny_scope, soft_confirm
 from kiro_crew.subagent import SubagentInfo
 from kiro_crew.testing.wait import async_wait_until
 from kiro_crew.workflows.registry import ACTIVE_STATUSES
@@ -228,6 +228,27 @@ async def test_a_step_under_trust_passes_only_what_the_owner_allowed_in_the_chat
     assert step.rejected == ["req-3", "req-4"]
 
 
+@pytest.mark.parametrize("mode", ["trust", "yolo"])
+@pytest.mark.asyncio
+async def test_a_step_passes_a_rule_the_policy_holds_once_the_owner_allowed_it(
+    host, monkeypatch, mode
+):
+    """A policy's YOLO stop leaves the rule to the owner's own yes, in the chat and its
+    steps alike; a rule it pins stays refused."""
+    rule = "local-destructive-chmod-777"
+    monkeypatch.setattr(
+        deny_scope, "policy_min_stop", lambda key: "yolo" if key == rule else "normal"
+    )
+    host.mode(mode)
+    assert (await host.run(*_calls(CHMOD))).approved == {}
+    host.slot._session_approvals = {f"deny-rule:{rule}"}
+    assert list((await host.run(*_calls(CHMOD))).approved) == ["req-1"]
+    monkeypatch.setattr(
+        "kiro_crew.security.pinned_builtin_command_ids_for_snapshot", lambda: {rule}
+    )
+    assert (await host.run(*_calls(CHMOD))).approved == {}
+
+
 @pytest.mark.asyncio
 async def test_a_rule_allowed_for_the_session_passes_under_trust_unless_held(host):
     """The override card's own Allow for this session, given before the chat went on Trust."""
@@ -283,7 +304,7 @@ async def test_a_held_bot_limit_on_a_step(host, monkeypatch, mode):
 async def test_an_irreversible_cloud_command_still_runs_and_is_audited(host, monkeypatch, mode):
     host.mode(mode)
     monkeypatch.setattr(
-        "kiro_crew.dashboard.answering_mode._rules_passed", MagicMock(return_value=frozenset())
+        "kiro_crew.dashboard.answering_mode._rules_on", MagicMock(return_value=frozenset())
     )
     monkeypatch.setattr("kiro_crew.hooks.load_denied_commands_state", lambda: {"enabled_ids": []})
     audited = AsyncMock()

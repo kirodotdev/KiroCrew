@@ -186,7 +186,7 @@ async def test_yolo_passes_a_deny_rule_only_on_a_step_of_a_run_the_dashboard_sta
 ):
     """The chat's own turn that reads such a run's end gets no override answer either."""
     monkeypatch.setattr(
-        "kiro_crew.dashboard.answering_mode._rules_passed", lambda _mode: frozenset({"chmod-777"})
+        "kiro_crew.dashboard.answering_mode._rules_on", lambda _passes: frozenset({"chmod-777"})
     )
 
     def _screen(command, waived=frozenset()):

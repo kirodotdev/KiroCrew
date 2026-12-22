@@ -1,2 +1,2 @@
-+34
-One Trust and YOLO rule for every kind of session. deny_scope.py: `bounded` keeps a rule held for a person at the YOLO stop, whatever the file says, and caps every other rule at Trust (+15). soft_confirm.py: every held operation of a command, not only the first, and the CLI and service it belongs to, so one yes under Trust covers `aws ec2` for the session (+19). No deny pattern, floor or catalog row changes.
++44
+One Trust and YOLO rule for every kind of session. deny_scope.py: `bounded` keeps a rule held for a person at the YOLO stop, whatever the file says, and caps every other rule at Trust (+15). soft_confirm.py: every held operation of a command, not only the first, and the CLI and service it belongs to, so one yes under Trust covers `aws ec2` for the session, and the operations a card was drawn for, so a yes that saved an Always allow covers the one call (+29). No deny pattern, floor or catalog row changes.

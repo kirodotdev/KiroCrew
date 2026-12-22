@@ -444,11 +444,53 @@ async def test_a_yes_to_a_cloud_command_lasts_for_the_chats_later_turns(chat_of)
 
 @pytest.mark.asyncio
 async def test_a_cloud_command_a_deny_rule_also_refuses_asks_one_question(chat_of):
-    """One card, whose yes covers the rule's family and the cloud service alike."""
+    """One card, whose yes covers the rule's family and the cloud service alike, and which
+    names both: a yes is remembered for no scope its button left out."""
     chat = chat_of(OWNER_CHAT, "trust")
     await chat.turn(shell(1, EC2_ONE), shell(2, EC2_TWO), answers={"req-1": DENY_OVERRIDE_SESSION})
     assert list(chat.cards) == ["req-1"]
+    assert chat.cards["req-1"][SESSION_ONLY_META_KEY] == "1\naws ec2"
     assert chat.approved == ["req-1", "req-2"]
+    assert kinds_of(chat.slot) == {"deny:cloud", "cloud:aws ec2"}
+
+
+@pytest.mark.parametrize(
+    ("command", "saved"),
+    [(EC2_ONE, "exact"), (EC2_ONE, "root"), (EC2_ONE, "rule"), (f"{EC2_ONE} && {EC2_TWO}", "root")],
+    ids=["exact", "root", "rule", "one_of_two_commands"],
+)
+@pytest.mark.asyncio
+async def test_a_yes_that_saved_an_always_allow_covers_that_one_call(
+    chat_of, monkeypatch, command, saved
+):
+    """What the owner saved is their standing answer: the service itself still asks."""
+    from kiro_crew import hooks
+
+    chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
+    keystone = hooks.load_denied_commands_state()
+    row = soft_confirm.matching_hits(EC2_ONE)[0].row.id
+    words = "aws ec2 terminate-instances" if saved == "root" else EC2_ONE
+    settings = (
+        {soft_confirm.OFF_IDS_KEY: [row]}
+        if saved == "rule"
+        else {soft_confirm.ALLOWS_KEY: [soft_confirm.allow_for(saved, row, words)]}
+    )
+    # Always allow writes Settings while the card waits, then approves the call.
+    monkeypatch.setattr(
+        hooks,
+        "load_denied_commands_state",
+        lambda: {**keystone, **(settings if chat.drawn else {})},
+    )
+
+    await chat.turn(shell(1, command), shell(2, EC2_TWO), answers={"req-1": "approved"})
+
+    assert kinds_of(chat.slot) == frozenset()
+    if saved == "rule":
+        # The whole row is off, and it covers the second command too.
+        assert chat.approved == ["req-1", "req-2"]
+        return
+    assert chat.approved == ["req-1"]
+    assert chat.cards["req-2"][CARD_META_KEY] == "aws ec2"
 
 
 # ── Row 3: a command an unlocked deny rule refuses ──
@@ -608,8 +650,20 @@ async def test_a_held_bot_limit_asks_once_a_limit_under_trust_only(
         "req-1": "1",
         "req-3": "1",
     }
+    # Its yes is the session's one answer: no other standing grant shares the card.
+    assert not any(field.endswith("_grantable") for card in chat.drawn for field in card)
     assert chat.approved == ["req-1", "req-2"]
     assert kinds_of(chat.slot) == {f"limit:{_LIMIT_A}"}
+
+
+@pytest.mark.asyncio
+async def test_a_cloud_command_a_bot_limit_also_holds_names_both(chat_of, monkeypatch):
+    _hold_limits(monkeypatch)
+    chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
+    await chat.turn(shell(1, EC2_ONE), shell(2, EC2_TWO), answers={"req-1": "approved"})
+    assert list(chat.cards) == ["req-1"]
+    assert chat.cards["req-1"][CARD_META_KEY] == f"aws ec2\n{_LIMIT_A}"
+    assert kinds_of(chat.slot) == {"cloud:aws ec2", f"limit:{_LIMIT_A}"}
 
 
 # ── Row 5: a rule held for a person ──

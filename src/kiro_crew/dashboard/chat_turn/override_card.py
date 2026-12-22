@@ -21,18 +21,19 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
-#: Card fields an override card never carries: each offers a standing grant, and
-#: no grant but the override itself may come from this card.
-_OVERRIDE_WITHHELD_FIELDS = (
+#: Card fields that offer a standing grant.
+_STANDING_GRANT_FIELDS = (
     "trust_grantable",
     "trust_command_grantable",
     "trust_command_key",
     "trust_base_grantable",
     "base_command",
-    "is_read_only",
     "always_allow_tool_grantable",
     "always_allow_tool_ref",
 )
+#: Card fields an override card never carries: no grant but the override itself may
+#: come from this card.
+_OVERRIDE_WITHHELD_FIELDS = (*_STANDING_GRANT_FIELDS, "is_read_only")
 
 
 def _deny_override_card_meta(perm_meta: dict[str, str], offer: DenyOverrideOffer) -> None:
@@ -81,16 +82,16 @@ async def _note_held_kinds(turn: _ChatTurn, event: Any, held: list[str], term: s
     """Set the kinds a person's yes to *event* covers for the session (``turn._session_kinds``).
 
     Only under Trust, for the held Bot limits *held* and, when *term* is the soft-confirm
-    term, each cloud service the command runs a dangerous operation of, which
-    ``turn._session_label`` then names. None for a call an organisation's web ``ask``
-    holds, on a turn that does not follow the chat's mode, or on one a shared Slack user
-    opened, whose own yes answers one call.
+    term, each cloud service the command runs a dangerous operation of
+    (``turn._session_hits``). None for a call an organisation's web ``ask`` holds, on a
+    turn that does not follow the chat's mode, or on one a shared Slack user opened,
+    whose own yes answers one call.
     """
     # Imported here, as below: this body runs on the chat runner module's globals.
     from kiro_crew.dashboard import session_approvals
     from kiro_crew.security import soft_confirm
 
-    turn._session_kinds, turn._session_label = (), ""
+    turn._session_kinds, turn._session_hits = (), ()
     from kiro_crew.dashboard.grant_answers import takes_answers
 
     if turn._grant != "trust" or not takes_answers(turn.slot, turn):
@@ -101,13 +102,11 @@ async def _note_held_kinds(turn: _ChatTurn, event: Any, held: list[str], term: s
 
     if turn_requester(turn.slot):
         return
-    kinds = [session_approvals.limit_kind(limit) for limit in held]
     if term:
         allowed = session_approvals.cloud_services(turn.slot)
-        services = await soft_confirm.held_services(event, allowed)
-        turn._session_label = ", ".join(services)
-        kinds += [session_approvals.cloud_kind(service) for service in services]
-    turn._session_kinds = tuple(kinds)
+        turn._session_hits = await soft_confirm.held_now(event, allowed)
+    services = soft_confirm.services_of(turn._session_hits)
+    turn._session_kinds = session_approvals.held_kinds(services, held)
 
 
 def _note_deny_kind(turn: _ChatTurn, key: str) -> None:
@@ -119,39 +118,58 @@ def _note_deny_kind(turn: _ChatTurn, key: str) -> None:
     turn._session_kinds = (*turn._session_kinds, kind) if kind else ()
 
 
-def _session_card_fields(turn: _ChatTurn, offer: DenyOverrideOffer | None) -> dict[str, str]:
-    """The card fields saying how long a yes lasts: the session, or this one call for a
-    rule held for a person while a mode is on; ``{}`` when the card's own actions say it."""
+def _note_session_scope(
+    turn: _ChatTurn, perm_meta: dict[str, str], offer: DenyOverrideOffer | None
+) -> None:
+    """Say on the card *perm_meta* how long a yes lasts, where the mode in force decides it:
+    the session, or this one call for a rule held for a person.
+
+    A card whose yes covers the session offers no other standing grant: no mode or
+    pattern answers what made it ask, and that grant's yes would be kept as this one.
+    """
     from kiro_crew.dashboard import session_approvals
 
     if offer is not None and turn._grant and held_for_a_person(offer.key):
-        return {session_approvals.ONCE_ONLY_META_KEY: "1"}
-    if not turn._session_kinds:
-        return {}
-    if offer is not None:
-        return {session_approvals.SESSION_ONLY_META_KEY: "1"}
-    return {session_approvals.CARD_META_KEY: turn._session_label or "1"}
+        perm_meta[session_approvals.ONCE_ONLY_META_KEY] = "1"
+    elif turn._session_kinds:
+        only = offer is not None
+        field = session_approvals.SESSION_ONLY_META_KEY if only else session_approvals.CARD_META_KEY
+        perm_meta[field] = session_approvals.card_value(turn._session_kinds)
+        for grant in _STANDING_GRANT_FIELDS:
+            perm_meta.pop(grant, None)
 
 
 def _session_card_lead(turn: _ChatTurn) -> str:
     """What a copy of the card on another surface says before the title when a yes covers
     more than this call, else ``""``."""
+    from kiro_crew.dashboard import session_approvals
+
     if not turn._session_kinds:
         return ""
-    return f"Approving covers {turn._session_label or 'this kind of call'} for this session: "
+    named, *also = session_approvals.card_value(turn._session_kinds).split("\n")
+    scopes = ", ".join(["this kind of call" if named == "1" else named, *also])
+    return f"Approving covers {scopes} for this session: "
 
 
-def _keep_session_answer(turn: _ChatTurn, offer: DenyOverrideOffer | None) -> None:
-    """Remember a person's yes for the kinds the card said it covers.
+async def _keep_session_answer(
+    turn: _ChatTurn, event: Any, offer: DenyOverrideOffer | None
+) -> None:
+    """Remember a person's yes to *event* for the kinds the card said it covers.
 
-    An override card's yes must be its session one; a stale client's Allow once is kept
-    as the one call it said. A rule held for a person is never kept while a mode is on.
+    A yes that came with a saved Always allow covers this one call: what the owner saved,
+    an exact command for one, is the rest of their answer. An override card's yes must be
+    its session one; a stale client's Allow once is kept as the one call it said. A rule
+    held for a person is never kept while a mode is on.
     """
     from kiro_crew.dashboard import session_approvals
+    from kiro_crew.security import soft_confirm
 
     slot = turn.slot
     if offer is None:
-        session_approvals.remember(slot, turn._session_kinds)
+        hits = turn._session_hits
+        allowed = session_approvals.cloud_services(slot)
+        if not hits or await soft_confirm.held_now(event, allowed) == hits:
+            session_approvals.remember(slot, turn._session_kinds)
         return
     if offer.scope != "session":
         return

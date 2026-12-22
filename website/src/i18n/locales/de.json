@@ -3040,6 +3040,7 @@
       "allow_once": "Einmal erlauben",
       "allow_session": "In dieser Sitzung erlauben",
       "allow_command_session": "Alle {{command}}-Befehle in dieser Sitzung erlauben",
+      "allow_session_also": "{{allow}} (erlaubt auch {{scopes}})",
       "approve": "Genehmigen",
       "approve_all": "Alle genehmigen",
       "approve_sub_agent": "Subagent genehmigen: {{name}}",

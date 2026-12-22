@@ -127,10 +127,13 @@ describe('ChatInput approval flow', () => {
     await waitFor(() => expect(screen.queryByTestId('approval-actions-row')).toBeNull())
   })
 
-  it('names the service a yes covers for the session, and leaves no "Allowed once" receipt', async () => {
-    renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ session_allow: 'aws ec2' }) })
+  it.each([
+    ['aws ec2', 'Allow all aws ec2 commands for this session'],
+    ['aws ec2\ngit push', 'Allow all aws ec2 commands for this session (also allows git push)'],
+  ])('names every scope a yes covers for the session (%j), and leaves no "Allowed once" receipt', async (covers, name) => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ session_allow: covers }) })
     const allow = screen.getByTestId('soft-confirm-allow-once')
-    expect(allow).toHaveTextContent('Allow all aws ec2 commands for this session')
+    expect(allow.textContent).toBe(name)
     expect(screen.getByTestId('soft-confirm-warning')).not.toHaveTextContent('Allow once')
     fireEvent.click(allow)
     await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ id: 'ap-123' }), 'approve', expect.stringMatching(/^r_/)))

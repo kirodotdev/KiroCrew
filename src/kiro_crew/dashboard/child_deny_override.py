@@ -144,7 +144,7 @@ async def _kinds_covered(slot: Any, event: Any, key: str) -> tuple[str, ...]:
     if not kind:
         return ()
     services = await soft_confirm.held_services(event, session_approvals.cloud_services(slot))
-    return (kind, *(session_approvals.cloud_kind(service) for service in services))
+    return (kind, *session_approvals.held_kinds(services))
 
 
 async def spawned_child_override(
@@ -176,7 +176,7 @@ async def spawned_child_override(
     stop = await asyncio.to_thread(deny_scope.rule_stop, key)
     mode = answering_mode.of_session(state, root_session_key).mode
     kinds = await _kinds_covered(slot, ask.event, key) if mode == "trust" else ()
-    scope, by = await _ask_owner(state, slot, ask, key, reason, watch, stop, mode=mode)
+    scope, by = await _ask_owner(state, slot, ask, key, reason, watch, stop, mode=mode, kinds=kinds)
     if scope == "session" and mode and deny_scope.held_for_a_person(key):
         # A rule held for a person is never kept while a mode is on.
         scope = "once"
@@ -312,12 +312,13 @@ async def _ask_owner(
     stop: str,
     *,
     mode: str = "",
+    kinds: tuple[str, ...] = (),
 ) -> tuple[str, str]:
     """Show the override card in *slot*; ``(scope, answered by)``, or ``("", "")``.
 
     With the chat on a *mode* a yes to a rule held for a person covers this one call, and
-    under Trust a yes to any other covers its kind for the session, as on the chat's own
-    card (``chat_turn.override_card._session_card_fields``).
+    under Trust a yes to any other covers *kinds* for the session, each named as on the
+    chat's own card (``chat_turn.override_card._note_session_scope``).
     """
     # Through the chat runner, the one importer of its owners (it serves their
     # names at run time); imported here for the cycle.
@@ -336,8 +337,8 @@ async def _ask_owner(
         card["deny_override_command"] = command
     if mode and deny_scope.held_for_a_person(key):
         card[session_approvals.ONCE_ONLY_META_KEY] = "1"
-    elif mode == "trust":
-        card[session_approvals.SESSION_ONLY_META_KEY] = "1"
+    elif kinds:
+        card[session_approvals.SESSION_ONLY_META_KEY] = session_approvals.card_value(kinds)
     # The rule's scope stop, read by :func:`yolo_would_pass`.
     card[DENY_OVERRIDE_STOP_KEY] = stop
     # The exact refusal key: the coordinator keeps it with the card's future in memory

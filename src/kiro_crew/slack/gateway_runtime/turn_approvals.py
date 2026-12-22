@@ -329,7 +329,7 @@ def _interactive_approval(
         }
         # Under the chat's Trust a yes to a held limit or a dangerous cloud command
         # covers its kind for the chat's session, as on the chat's own card.
-        _kinds: list[str] = []
+        _kinds: tuple[str, ...] = ()
         if (
             _mode_slot is not None
             and not is_background
@@ -340,14 +340,11 @@ def _interactive_approval(
             if _person_term == _soft_confirm.TERM:
                 _services = await _soft_confirm.held_services(event, _allowed)
             if _person_term in ("", _soft_confirm.TERM):
-                _kinds = [session_approvals.cloud_kind(service) for service in _services]
-                _kinds += [
-                    session_approvals.limit_kind(limit)
-                    for limit in _held_limits
-                    if not isinstance(limit, BackendGuardHold)
-                ]
+                _limits = [li for li in _held_limits if not isinstance(li, BackendGuardHold)]
+                _kinds = session_approvals.held_kinds(_services, _limits)
             if _kinds:
-                _person_only.update(person_only=True, session_allow=", ".join(_services) or "1")
+                _covers = session_approvals.card_value(_kinds)
+                _person_only.update(person_only=True, session_allow=_covers)
         from kiro_crew.subagent_backend_guards import guard_hold_in
 
         # A start held for a backend guard: a bulk Trust or YOLO change is not a

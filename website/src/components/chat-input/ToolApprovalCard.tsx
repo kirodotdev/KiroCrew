@@ -228,7 +228,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason,
     approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
     approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyOnly, approvalSessionAllow,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
     approvalToolCallId, approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
   } = approval
@@ -433,7 +433,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
       <div ref={approvalActionsRef} data-approval-actions data-testid="approval-actions-row" className="flex gap-1.5 flex-wrap items-center justify-end px-3.5 pb-2.5 select-none shrink-0">
         {approvalDenyRule ? (
           // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
-          <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || cramped} className={approvalBtnClass} family={approvalDenyFamily} only={approvalDenyOnly} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
+          <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || cramped} className={approvalBtnClass} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
         ) : null}
         {/* Keyed per card row: a typed reason never reaches another card. */}
         <RejectDropdown

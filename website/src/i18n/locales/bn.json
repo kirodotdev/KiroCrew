@@ -3040,6 +3040,7 @@
       "allow_once": "একবারের জন্য অনুমতি দিন",
       "allow_session": "এই সেশনের জন্য অনুমতি দাও",
       "allow_command_session": "এই সেশনের জন্য সব {{command}} কমান্ডের অনুমতি দাও",
+      "allow_session_also": "{{allow}} ({{scopes}}-এরও অনুমতি দেয়)",
       "approve": "মঞ্জুর করো",
       "approve_all": "সব অনুমোদন",
       "approve_sub_agent": "সাব-এজেন্ট অনুমোদন করো: {{name}}",

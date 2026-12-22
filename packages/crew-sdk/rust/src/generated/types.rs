@@ -7210,7 +7210,7 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub deny_override_rule: ::std::option::Option<::std::string::String>,
-    #[doc = "Set when an allow covers the rule's kind for the rest of the chat's session."]
+    #[doc = "Set when an allow covers the rule's kind for the rest of the chat's session. 1, then each other scope it covers, one a line."]
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -7234,7 +7234,7 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub run_task_id: ::std::option::Option<::std::string::String>,
-    #[doc = "Set when an allow covers this kind of call for the rest of the chat's session. Names the cloud service, or 1 when the kind has no short name."]
+    #[doc = "Set when an allow covers this kind of call for the rest of the chat's session. Names each scope it covers, one a line; the first is the cloud services, or 1 when the kind has no short name."]
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",

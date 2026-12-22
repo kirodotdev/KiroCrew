@@ -323,8 +323,10 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
    *  the person reads what an allow would run. */
   const approvalDenyCommand = typeof approvalMeta?.deny_override_command === 'string' ? approvalMeta.deny_override_command : ''
   /** The one answer the server takes for this override: its kind for the rest of the
-   *  session (Trust), or this one call (a rule held for a person). Empty offers both. */
-  const approvalDenyOnly: DenyOverrideOnly | undefined = approvalMeta?.deny_override_session_only === '1' ? 'session'
+   *  session, with every scope that covers (Trust, `withEveryScope`), or this one call (a
+   *  rule held for a person). Empty offers both. */
+  const approvalDenySession = typeof approvalMeta?.deny_override_session_only === 'string' ? approvalMeta.deny_override_session_only : ''
+  const approvalDenyOnly: DenyOverrideOnly | undefined = approvalDenySession ? 'session'
     : approvalMeta?.deny_override_once_only === '1' ? 'once' : undefined
   /** What a yes on this card covers for the rest of the session (see `allowLabel`). */
   const approvalSessionAllow = typeof approvalMeta?.session_allow === 'string' ? approvalMeta.session_allow : ''
@@ -692,7 +694,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason, approvalMid, approvalKey,
     approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
     approvalBrowserTrustClass, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyOnly, approvalSessionAllow,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction,
     approvalActionsRef, approvalSpawnReason,
