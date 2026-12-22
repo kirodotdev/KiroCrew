@@ -36,8 +36,10 @@ enter it (kiro-agent ``credential-storage-manager.ts`` ``connectionHash``, check
 c321b1e), and a ``kiro-path-tokens`` entry shares it. From KAS 0.66.135 a browser
 sign-in made with a stored client secret (``_kiro/mcp/oauth/setClientSecret``)
 appends ``|secret:<sha256 of the secret>``, which this check does not mirror: a
-change that sends a secret must key the lookup on it too. An engine upgrade that re-keys this makes the
-check miss; ``test_mcp_grant_kas.py`` pins a recorded hash so that change has to
+change that sends a secret must key the lookup on it too. So a chat message never
+takes a server whose entry names a ``clientId`` for a kept-apart sign-in
+(``session_handle_mcp._take_asked_sign_ins``). An engine upgrade that re-keys this
+makes the check miss; ``test_mcp_grant_kas.py`` pins a recorded hash so that change has to
 be made on purpose.
 """
 
