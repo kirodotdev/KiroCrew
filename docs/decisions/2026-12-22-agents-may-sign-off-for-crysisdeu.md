@@ -23,4 +23,5 @@ labelled agent sign-off that links this entry.
 
 ## Evidence
 
-- EVIDENCE_LINK -- the owner grants agent sign-off for @CrysisDeu.
+- https://github.com/kirodotdev/KiroCrew/pull/57042#issuecomment-7944369044 --
+  the owner grants agent sign-off for @CrysisDeu.
