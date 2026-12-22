@@ -7,7 +7,9 @@ starts spreads over (``runtime_ownership.spread_processes``, ``cpus // 4``): the
 next burst whose compatibility key matches joins them at once instead of starting
 every engine again. It is killed after
 :data:`SPARE_IDLE_SECS` with nobody on it, so cold idle still reaches no agent
-process, and at gateway shutdown (:func:`kill_spares`). A process closed to joins,
+process, at gateway shutdown (:func:`kill_spares`), and as soon as the host's free memory
+is at or below main's danger line (:func:`_look_at_memory`), below which no engine becomes a
+spare either: a spare is memory nobody uses. A process closed to joins,
 dead, not placed by sharing, or not KAS is never kept, nor on Windows one whose key
 names its folder (:func:`_holds_folder`).
 """
@@ -27,6 +29,9 @@ logger = logging.getLogger("kiro_crew.runtime_ownership")
 
 #: How long the spare waits for a chat before it is killed.
 SPARE_IDLE_SECS: Final = 600.0
+
+#: How often the host's memory is looked at while a spare is kept.
+PRESSURE_CHECK_SECS: Final = 5.0
 
 #: Set by :func:`kill_spares`: a gateway shutting down keeps no new spare.
 _state = {"closing": False}
@@ -72,6 +77,7 @@ def keep(table: RuntimeOwnership, entry: _Entry) -> bool:
         or _holds_folder(entry)
         or not table._alive(entry)
         or len(_spares(table)) >= _spare_limit()
+        or _memory_short()
     ):
         return False
     try:
@@ -84,7 +90,32 @@ def keep(table: RuntimeOwnership, entry: _Entry) -> bool:
         getattr(entry.runtime, "pid", None),
         int(SPARE_IDLE_SECS),
     )
+    if table.spare_watch is None:
+        table.spare_watch = loop.call_later(PRESSURE_CHECK_SECS, _look_at_memory, table)
     return True
+
+
+def _memory_short() -> bool:
+    """Whether the host is at or below main's danger line now, by the budget's own reading
+    (``resource_status.resolve_memory_lines``; never on macOS, which takes none). A few
+    ``/proc`` files, read on the loop as the budget reads them."""
+    from kiro_crew.agent_budget import AGENT_BUDGET
+
+    return AGENT_BUDGET.capacity.below_line(fresh=True)
+
+
+def _look_at_memory(table: RuntimeOwnership) -> None:
+    """End every spare when the host is short of memory; else look again while one is kept."""
+    table.spare_watch = None
+    spares = _spares(table)
+    if not spares:
+        return
+    if not _memory_short():
+        loop = asyncio.get_running_loop()
+        table.spare_watch = loop.call_later(PRESSURE_CHECK_SECS, _look_at_memory, table)
+        return
+    for entry in spares:
+        _end(table, entry, "host memory short")
 
 
 def spares_on_pid(table: RuntimeOwnership, pid: object) -> int:
@@ -108,16 +139,23 @@ def _take(table: RuntimeOwnership, entry: _Entry) -> Any | None:
 
 
 def _expire(table: RuntimeOwnership, entry: _Entry) -> None:
-    entry.spare_timer = None
+    _end(table, entry, "warm spare idle")
+
+
+def _end(table: RuntimeOwnership, entry: _Entry, reason: str) -> None:
     runtime = _take(table, entry)
     if runtime is not None:
-        task = asyncio.ensure_future(_kill(runtime, "warm spare idle"))
+        task = asyncio.ensure_future(_kill(runtime, reason))
         table._spare_kills.add(task)
         task.add_done_callback(table._spare_kills.discard)
 
 
 async def _kill(runtime: Any, reason: str) -> None:
-    logger.info("runtime_ownership outcome=spare_killed pid=%s", getattr(runtime, "pid", None))
+    logger.info(
+        "runtime_ownership outcome=spare_killed pid=%s reason=%s",
+        getattr(runtime, "pid", None),
+        reason,
+    )
     try:
         await runtime.kill(expected=True, reason=reason)
     except Exception:  # noqa: BLE001 - a spare that will not die is reaped as an orphan

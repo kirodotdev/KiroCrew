@@ -159,7 +159,12 @@ not KAS never is, and on Windows neither is one whose key names its folder
 directory, so a spare would lock the folder of a chat already closed. It is
 killed after `runtime_spare.SPARE_IDLE_SECS` (600 s) with nobody on it, so cold idle
 still reaches no agent process, and `close_all` kills it and keeps no new one
-(`runtime_spare.kill_spares`). Only a close keeps a spare. A reset whose session is
+(`runtime_spare.kill_spares`). A spare is memory nobody uses, so while the host is at or
+below main's danger line (`resource_status.resolve_memory_lines`, as
+`fabric_engine_capacity.EngineCapacity.below_line` reads it; never on macOS, which takes no
+reading) none is kept, and those kept end at once: with a spare in the table the reading is
+taken every `PRESSURE_CHECK_SECS` (5 s, `_look_at_memory`). Above the line they stay their
+600 s. Only a close keeps a spare. A reset whose session is
 the last holder of its engine wants a fresh process (an RSS recycle, the circuit
 breaker, a slot Reload, an idle-sweep hibernation), so it closes the engine to joins
 before its shutdown (`close_to_joins`, when `lease_keys_on_pid` is exactly its own

@@ -290,6 +290,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         self._place_waiters: list[asyncio.Future[None]] = []
         #: Kills of expired warm spares in flight (``runtime_spare``).
         self._spare_kills: set[asyncio.Task[None]] = set()
+        #: The next look at the host's memory while a spare is kept (``runtime_spare``).
+        self.spare_watch: asyncio.TimerHandle | None = None
         #: Session key -> the reap of the dead-but-alive runtime it was on
         #: (:meth:`_reap_dead`), which its next placement waits for.
         self._reaping: dict[str, asyncio.Task[None]] = {}

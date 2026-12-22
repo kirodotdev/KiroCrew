@@ -378,3 +378,47 @@ async def test_rf_row_52_with_no_reading_a_busy_engine_still_opens_another(
     first = await start("a")
     first.runtime._turn_active_sessions = {f"s{i}" for i in range(rof.BUSY_TURNS)}
     assert (await start("b")).runtime is not first.runtime
+
+
+# -- row 60: warm spares below main's critical line --
+
+
+@pytest.mark.asyncio
+async def test_rf_row_60_a_host_short_of_memory_ends_every_spare(table, start, monkeypatch):
+    monkeypatch.setattr(runtime_spare, "PRESSURE_CHECK_SECS", 0.0)
+    monkeypatch.setattr(rof, "spread_processes", lambda: 4)
+    looks: list[bool] = []
+    short = False
+
+    def memory_short() -> bool:
+        looks.append(short)
+        return short
+
+    monkeypatch.setattr(runtime_spare, "_memory_short", memory_short)
+    spares = [await start(i, key=f"k{i}") for i in range(2)]
+    busy = await start("busy", key="k9")
+    for spare in spares:
+        assert await table.release(spare.lease, keep_spare=True) is None
+    while len(looks) < 5:  # two for the keeps, then the watch's own
+        await asyncio.sleep(0)
+    assert [s.runtime.killed for s in spares] == [[], []], "above the line they stay"
+    short = True
+    for spare in spares:
+        await finished(spare.runtime.ended.wait(), "the spare ended")
+        assert spare.runtime.killed == ["host memory short"]
+    assert busy.runtime.is_alive(), "only an engine nobody is on goes"
+    assert table.spare_watch is None
+    # Nor is a new one kept.
+    assert await table.release(busy.lease, keep_spare=True) is busy.runtime
+
+
+@fabric
+@pytest.mark.parametrize("free_mb, short", [(1024.0, True), (4096.0, False)])
+def test_rf_row_60_the_line_is_mains_critical_line(monkeypatch, free_mb, short):
+    from kiro_crew import platform_compat
+    from kiro_crew.fabric_engine_capacity import EngineCapacity
+
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+    capacity = EngineCapacity(lambda: free_mb, lambda: 2048.0)
+    monkeypatch.setattr(agent_budget.AGENT_BUDGET, "capacity", capacity)
+    assert _MEMORY_SHORT() is short
