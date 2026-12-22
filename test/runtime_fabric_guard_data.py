@@ -372,6 +372,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.subagent_manager.turn_session", "sleep_before_retry"),
         ("kiro_crew.subagent_manager.turn_session", "start_kwargs"),
         ("kiro_crew.subagent_manager.turn_session", "teach_throttle"),
+        ("kiro_crew.subagent_parts.admission_surface", "_spawn_after_memory_read"),
         ("kiro_crew.subagent_parts.admission_surface", "prepare_spawn"),
         ("kiro_crew.subagent_parts.admission_surface", "spawn"),
         ("kiro_crew.subagent_parts.config_surface", "_sizing_fields"),

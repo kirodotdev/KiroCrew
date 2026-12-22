@@ -48,6 +48,17 @@ def clock(monkeypatch) -> ManualClock:
     return clock
 
 
+def _on_a_thread(read):
+    """*read*, failing when the loop's own thread runs it."""
+    loop_thread = threading.get_ident()
+
+    def checked():
+        assert threading.get_ident() != loop_thread, "the host was read on the loop"
+        return read()
+
+    return checked
+
+
 async def _landed(budget: AgentBudget) -> None:
     assert budget._refreshing is not None
     await await_until(budget._refreshing, what="the reading")
@@ -130,7 +141,7 @@ async def test_a_status_read_never_reads_the_host_on_the_loop(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_spawn_gate_never_answers_from_a_missing_or_old_reading(clock):
+async def test_the_spawn_gate_never_answers_from_a_missing_or_old_reading(clock, monkeypatch):
     """The gate lifts main's memory floor on this answer, so an unknown host must not."""
     from kiro_crew.fabric_engine_capacity import EngineCapacity
 
@@ -139,13 +150,18 @@ async def test_the_spawn_gate_never_answers_from_a_missing_or_old_reading(clock)
     budget = AgentBudget(
         read_free=lambda: 0, read_machine=lambda: 100, capacity=capacity, read_off_loop=True
     )
-    assert budget.below_danger_line() is True
-    available[0] = 3.0
-    clock.advance(STALE_SECS + 1)
-    assert budget.below_danger_line() is False
-    available[0] = 1.0
-    clock.advance(STALE_SECS + 1)
-    assert budget.below_danger_line() is True
+    monkeypatch.setattr(budget, "_measure", _on_a_thread(budget._measure))
+    for now_mb, low in ((3.0, False), (1.0, True), (3.0, False)):
+        available[0] = now_mb
+        assert budget.below_danger_line() is True  # unknown until the reading lands
+        await budget.fresh_reading()
+        assert budget.below_danger_line() is low
+        clock.advance(STALE_SECS + 1)
+
+
+def test_off_a_loop_the_danger_line_is_read_on_the_spot():
+    budget = _Host().budget()
+    assert budget.below_danger_line() is False and budget._limit == 10
 
 
 @pytest.mark.asyncio

@@ -443,8 +443,9 @@ on a KAS gateway, a sub-agent sharing a Kiro CLI parent's process keeps the spaw
 (`fairness_fabric.floor_lifted_for`) and the pressure hold (`fairness_fabric.pressure_for`), and
 the pick passes over it while held without re-entering the gate. No start's floor is lifted
 while the host is at or below main's danger line (`AgentBudget.below_danger_line`,
-which reads the host on the spot when the last reading is missing or over 60 s old; Linux and
-Windows): a KAS start waits on the spawn floor there, as on main. A shared row refilled from the
+which on the event loop answers "below" while the last reading is missing or over 60 s old: the
+gate then stops for a reading on a worker, as on main, and `_spawn_after_memory_read` waits for
+the budget's too before the gate is asked again; Linux and Windows): a KAS start waits on the spawn floor there, as on main. A shared row refilled from the
 store carries no kept backend: its first pick reads its own, and the gate's re-entry keeps its
 parent's. With the runtime fabric on, the manager also watches
 `agent.acp_backend`, `agent.chat_runtime_sharing_harnesses` and `dashboard.feature_previews`

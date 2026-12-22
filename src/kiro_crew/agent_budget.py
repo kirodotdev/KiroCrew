@@ -534,7 +534,7 @@ class AgentBudget(ThrottleLine):
 
         On an event loop the gateway's budget answers from the last reading and has
         the next one taken on a thread (:meth:`_refresh`); with none yet it sets no
-        limit, and a claim waits for the first (:meth:`_reading_for_a_claim`).
+        limit, and a claim waits for the first (:meth:`fresh_reading`).
         """
         now = time.monotonic()
         if self._limit is None or now - self._limit_at > LIMIT_TTL_SECS:
@@ -570,8 +570,8 @@ class AgentBudget(ThrottleLine):
     def _reading_is_old(self) -> bool:
         return self._limit is None or time.monotonic() - self._limit_at > STALE_SECS
 
-    async def _reading_for_a_claim(self) -> None:
-        """Wait for a reading young enough to grant on. While work comes in, each reading
+    async def fresh_reading(self) -> None:
+        """Wait for a reading young enough to grant on, taken on a thread. While work comes in, each reading
         is asked for as the last one ages, so only the first claim, or the first after an
         idle time, waits; claims that wait together go on in the order they came."""
         if not self._reading_is_old():
@@ -620,9 +620,13 @@ class AgentBudget(ThrottleLine):
 
     def below_danger_line(self) -> bool:
         """:attr:`floor_lost` for the spawn gate, which lifts main's memory floor on it.
-        Where main's gate reads the host itself, a missing or old reading is taken on the
-        spot: an unknown host never lifts the floor."""
+        An unknown host never lifts it: on a loop a missing or old reading answers True, so
+        main's gate takes its own path, which stops there for a reading on a thread, and
+        the re-entry has a new one here too (:meth:`fresh_reading`). Off a loop it is read
+        here."""
         if self._reading_is_old():
+            if self._read_off_loop and asyncio._get_running_loop() is not None:
+                return True
             self._apply(self._measure())
         self.limit()
         return self.floor_lost
@@ -729,7 +733,7 @@ class AgentBudget(ThrottleLine):
         key = canonical_key(key)
         if not self.enabled or not key:
             return
-        await self._reading_for_a_claim()
+        await self.fresh_reading()
         # Lean prices one slot: a person's claim and a reserve of more weigh whole slots.
         lean = lean and priority != PRIORITY_PERSON and slots == 1
         own_engine = own_engine if priority != PRIORITY_PERSON and slots == 1 else False
