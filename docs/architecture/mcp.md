@@ -2892,6 +2892,22 @@ kernel peer check alone, which cannot name the session on a runtime hosting
 several sessions or over TCP, and every policy read is refused
 `identity_unattested`.
 
+With the Runtime Fabric on, an engine hosts several sessions, so an inherited
+loader or interpreter key must not cost the token. For a Kiro Crew server name the
+fallback drops every inherited `LD_*`, `DYLD_*` and `PYTHON*` key before the same
+vetting, as the pooled resolver does (`stub_fallback_fabric.pooled_launch_env`). The
+pinned UTF-8 values stay, a key the server's config declares stays and still costs
+the token, and the token never enters an env that holds an inherited one. Some
+installs start only with such a key, for example a shared `libpython` found through
+`LD_LIBRARY_PATH`. So when a key other than `PYTHONUNBUFFERED` was dropped, the stub
+first runs the vetted command with `--help`, without the token, for at most 10 s
+(`startable_env`). `--help` imports the whole CLI, which holds what the servers
+import, and writes nothing. If it fails, the server starts with its inherited env
+and no token, as with the switch off, and a warning names the keys. If it is still
+running at 10 s, the host is slow, and the clean start goes ahead. A session left
+without the token stays so until its servers start again: nothing restarts a direct
+server when the daemon comes up.
+
 `REGISTERED_CAPABILITIES` carries `spawn_queue`. A stub that saw it
 sends `{"type": "ensure_backend", "wait_budget_secs": N}` and the daemon queues
 the spawn for `min(N, spawn_queue_wait_secs)` LESS

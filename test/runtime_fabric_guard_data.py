@@ -422,6 +422,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.manager_http_regrant", "replay_bindings_when_ready"),
         ("kiro_crew.mcp_gateway.manager_http_regrant", "spawn_args"),
         ("kiro_crew.mcp_gateway.shutdown_budget", "copy_scope_stops_secs"),
+        ("kiro_crew.mcp_gateway.stub_fallback", "fallback_exec"),
         ("kiro_crew.mcp_gateway.stub_register", "build_register_payload"),
         # L5a-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.mcp_caller", "CallerContext.from_meta"),
@@ -1337,6 +1338,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/mcp_gateway/per_chat_copy.py": "L5a",
     "src/kiro_crew/mcp_gateway/per_chat_record.py": "L5a",
     "src/kiro_crew/mcp_gateway/shutdown_budget.py": "L5a",
+    "src/kiro_crew/mcp_gateway/stub_fallback.py": "L5a",
     "src/kiro_crew/mcp_gateway/stub_register.py": "L5a",
     "src/kiro_crew/mcp_grant_record.py": "L5b-2",
     "src/kiro_crew/mcp_shared.py": "L5a",
