@@ -196,7 +196,13 @@ trust scope, `(pool, Bot, memory store)`: the pool is the gateway's one sharing 
 (`share_principal_of` answers `POOL_PRINCIPAL` for every session, read once at the
 start), the same for the owner and for every teammate Shared Crew admits, so a
 teammate's chats share engines the way one person's chats do. A process-level spawn
-input that differs still splits the pool (every other field of the key). The Bot and
+input that differs still splits the pool (every other field of the key). A session its
+edition hides or seals a directory for (`SandboxPolicy.session_masks`, either list) also
+carries its session tree (`mask_tree`, main's `share_tree_root_of`): the masks are the
+process's, resolved once for its founder, so it shares only inside its own tree, as on
+main. That holds for every way onto a process: a live one, a launch in flight and a warm
+spare, which the table matches by the same key. The public edition masks nothing, so the
+field is empty there. The Bot and
 store come from the session's execution record (`member_scope_of`), read for every
 session: a chat that is no Bot's still names its store, so off KAS chats on two stores
 never share, and an unreadable record is a store no other session names. Every session
@@ -291,18 +297,24 @@ Nothing splits the pool by person or by app. A stored
 `agent.chat_runtime_sharing_isolate_people` is an unknown key: it loads without an
 error, is kept on save as main keeps any unknown key, and nothing reads it.
 
-**The session verdict.** `fabric_session_verdict` (fabric-only; no caller asks it yet)
+**The session verdict.** `fabric_session_verdict` (fabric-only)
 holds one placement's facts in `SessionFacts` and answers three questions from them:
 `join_refusal` (why the session keeps an engine of its own), `http_replace_scope` (which
 MCP entries the HTTP front may replace) and `may_hibernate_early`. It adds to the checks
-the callers already make and replaces none of them. Each fact has one owner. The share
+the callers already make and replaces none of them. The share placement
+(`providers.chat_share_fabric`) asks `join_refusal`; the other two answers have no caller
+yet. It reads the facts off the event loop, since an edition's masks may read the
+filesystem, keeps them on the provider for that one placement, and reads them again after
+the acquisition with the other keyed inputs. Each fact has one owner. The share
 placement owns `masks` and `engine_native`, which decide joining; the HTTP front's
 session setup owns `registry_declared` and `org_rule_start`, which decide the HTTP
 scope; the idle sweep owns `resumable`, which decides early hibernation. An owner that
-does not fill its slot leaves it `None`, and no answer changes on it, so today the
-answers are the ones in place: `facts_at_placement` fills `remote_workspace` and
-`bound_work_dir`, main's `session_environment` and `session_workspace` refusals, a remote
-workspace also holds a session to the ordinary idle timeout, and the HTTP scope is
+does not fill its slot leaves it `None`, and no answer changes on it. Today
+`facts_at_placement` fills `remote_workspace` and `bound_work_dir`, main's
+`session_environment` and `session_workspace` refusals, and `masks`: masks that cannot be
+read refuse (`session_masks_unreadable`: the session starts its own process, where the
+spawn's own resolution refuses it as on main), and masks that were read key the tree
+(`mask_tree`, above). A remote workspace also holds a session to the ordinary idle timeout, and the HTTP scope is
 `all`. No fact names a person. `JOIN_REFUSALS` lists every join refusal code with main's
 code for the same refusal; `test_fabric_session_verdict.py` reads the codes from the
 source, so a code missing from the table fails.
@@ -358,9 +370,10 @@ An **eligible sharing** chat start takes its lease in
 because there the placement decision and the spawn are one act — a decision taken
 after the spawn could only register a process that already exists. It hands the
 lease to `AcpSessionProvider` as `runtime_lease`, so `acquire_session_lease`
-finds one held and returns. Four inputs a running process cannot shed (the agent
-spec generation, the account era, the governed sandbox tier and the
-SSH_AUTH_SOCK-forwarding consent) are keyed before the acquisition and re-read
+finds one held and returns. Five inputs a running process cannot shed (the agent
+spec generation, the account era, the governed sandbox tier, the
+SSH_AUTH_SOCK-forwarding consent and, with the runtime fabric on, whether the session has
+masks) are keyed before the acquisition and re-read
 after it; a mismatch releases and retries on the fresh key, and a joiner also
 passes the fork-governance admission the founder passed inside `spawn()`. At most
 `START_BURST` (4) starts are in flight on one process, a founding included: a KAS

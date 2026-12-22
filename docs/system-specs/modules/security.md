@@ -3588,7 +3588,9 @@ so the cold-start resolver can refuse the spawn; a platform composition error
 propagates. A companion without the method keeps the pool. The masks are the
 process's, not the session's: a process serves one session tree, so the sessions that
 join it later (its subagents, or a chat in the same tree under runtime sharing) run
-under the answer for the session it was started for.
+under the answer for the session it was started for. The runtime fabric's one pool keeps
+that rule by keying the tree for a session whose answer names any directory
+([runtime-ownership](runtime-ownership.md), `mask_tree`).
 `test_session_masks_real_sandbox.py` runs two sessions on one install under the real
 backend and checks each reads only its own folder, live, and writes nothing.
 

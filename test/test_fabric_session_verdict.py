@@ -5,22 +5,26 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import kiro_crew
+import kiro_crew.platform.context as platform_context
 from kiro_crew import fabric_session_verdict as verdict
 from kiro_crew import session_environment, session_hibernate, session_mounts
 from kiro_crew.acp import chat_runtime_sharing, chat_runtime_sharing_fabric
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.fabric_session_verdict import SessionFacts, Tri
+from kiro_crew.metrics import chat_runtime_share
+from kiro_crew.platform.context import PlatformCompositionError
+from kiro_crew.platform.interfaces import SessionMasks
 
 _SRC = Path(kiro_crew.__file__).resolve().parent
 _KEY = "chat-1-1"
 
 #: The slots no rule reads yet, each at a value its owner's rule will act on.
 _UNREAD = {
-    "masks": Tri.UNKNOWN,
     "registry_declared": True,
     "org_rule_start": "hand_back",
     "resumable": False,
@@ -47,7 +51,7 @@ def _todays_refusal(sharing, *, remote: bool) -> str:
 def test_joining_is_refused_as_the_eligibility_rule_refuses_it(monkeypatch, sharing, bound, remote):
     monkeypatch.setattr(session_mounts, "confined", lambda key: bound and key == _KEY)
     facts = verdict.facts_at_placement(_KEY, remote_workspace=remote)
-    assert facts == SessionFacts(bound_work_dir=bound, remote_workspace=remote)
+    assert facts == SessionFacts(bound_work_dir=bound, remote_workspace=remote, masks=Tri.NO)
     refusal = verdict.join_refusal(facts)
     assert refusal == _todays_refusal(sharing, remote=remote)
     assert verdict.may_join_shared_engine(facts) is (refusal == "")
@@ -65,9 +69,56 @@ def test_early_hibernation_is_held_as_the_workspace_hold_holds_it(monkeypatch, r
     assert verdict.may_hibernate_early(facts) is not session_hibernate.workspace_hold(_KEY)
 
 
+def _edition(monkeypatch, sandbox) -> None:
+    monkeypatch.setattr(
+        platform_context, "current_context", lambda: SimpleNamespace(sandbox=sandbox)
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (SessionMasks(), Tri.NO),
+        (SessionMasks(hidden_dirs=("/state",)), Tri.YES),
+        (SessionMasks(readonly_dirs=("/state/a",)), Tri.YES),
+        (SessionMasks(hidden_dirs=("/state",), readonly_dirs=("/state/a",)), Tri.YES),
+        (SimpleNamespace(hidden_dirs=None, readonly_dirs=()), Tri.UNKNOWN),
+        (RuntimeError("no answer"), Tri.UNKNOWN),
+        (PlatformCompositionError("no edition"), Tri.UNKNOWN),
+    ],
+)
+def test_masks_are_read_for_the_session_from_either_list(monkeypatch, answer, expected):
+    asked = []
+
+    def session_masks(identity):
+        asked.append(identity.session_key)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    _edition(monkeypatch, SimpleNamespace(session_masks=session_masks))
+    facts = verdict.facts_at_placement(_KEY, remote_workspace=False)
+    assert (facts.masks, asked) == (expected, [_KEY])
+    refused = "session_masks_unreadable" if expected is Tri.UNKNOWN else ""
+    assert verdict.join_refusal(facts) == refused
+
+
+def test_an_edition_without_the_method_masks_nothing(monkeypatch):
+    _edition(monkeypatch, SimpleNamespace())
+    assert verdict.read_masks(_KEY) is Tri.NO
+
+
+@pytest.mark.parametrize("masks", [None, Tri.NO, Tri.UNKNOWN, Tri.YES])
+def test_only_a_masked_session_keys_its_tree(monkeypatch, masks):
+    monkeypatch.setattr(chat_runtime_sharing, "share_tree_root_of", lambda key: f"root-of-{key}")
+    tree = verdict.mask_tree(SessionFacts(masks=masks), _KEY)
+    assert tree == (f"root-of-{_KEY}" if masks is Tri.YES else "")
+    assert verdict.mask_tree(None, _KEY) == ""
+
+
 def test_with_every_slot_unset_no_answer_restricts_anything():
     facts = SessionFacts()
-    assert all(getattr(facts, slot) is None for slot in _UNREAD)
+    assert facts.masks is None and all(getattr(facts, slot) is None for slot in _UNREAD)
     assert verdict.join_refusal(facts) == ""
     assert verdict.may_join_shared_engine(facts) is True
     assert verdict.http_replace_scope(facts) == "all"
@@ -161,6 +212,22 @@ def test_every_join_refusal_code_in_the_source_is_in_the_table():
 def test_each_main_twin_is_a_code_mains_own_modules_give():
     main = set().union(*(_codes((_SRC / rel).read_text(encoding="utf-8")) for rel in _MAIN_MODULES))
     assert {row.main_twin for row in verdict.JOIN_REFUSALS} - {None} == main
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_every_code_of_the_table_is_a_metric_reason_with_the_fabric_on(monkeypatch, on):
+    """Off, main's own codes only, so main's label set is unchanged."""
+    monkeypatch.setattr(chat_runtime_share, "runtime_fabric_on", lambda: on)
+    points = []
+    monkeypatch.setattr(
+        chat_runtime_share, "emit_counter", lambda _name, attrs: points.append(attrs["reason"])
+    )
+    for row in verdict.JOIN_REFUSALS:
+        chat_runtime_share.record_refused(row.code)
+    assert points == [
+        row.code if on or row.main_twin else chat_runtime_share.OTHER
+        for row in verdict.JOIN_REFUSALS
+    ]
 
 
 @pytest.mark.parametrize(
