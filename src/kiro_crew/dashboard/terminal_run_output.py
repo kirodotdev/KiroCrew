@@ -368,6 +368,15 @@ def _taken(sess: Any, start: int, end: int | None = None) -> bytes:
     return chunk
 
 
+def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
+    """Whether *raw* (the run's output so far) ends with the prompt the command was
+    typed at, drawn again after it, digits ignored."""
+    if not prompt:
+        return False
+    lines = [ln for ln in _plain_lines(raw.decode("utf-8", errors="replace")) if ln.strip()]
+    return len(lines) >= 2 and _shape(lines[-1]) == _shape(prompt[-1])
+
+
 async def collect(sess: Any, *, command: str = "", wait: float | None = None) -> RunOutput | None:
     """Wait for the run in *sess* to end (or *wait*, default :data:`WAIT_SECONDS`) and
     read what it printed. None when the tab never saw the command.
@@ -416,12 +425,16 @@ async def collect(sess: Any, *, command: str = "", wait: float | None = None) ->
             # reads a new line at a prompt: a builtin waiting for input (`read`)
             # holds the foreground too, but draws no prompt.
             # One that writes no marks has ended it once a command it started
-            # gave the terminal back, or it wrote an OSC 133 end mark; a builtin
-            # alone gives no such sign, so that run waits to the deadline.
+            # gave the terminal back, it wrote an OSC 133 end mark, or it drew its
+            # prompt again (a child too quick for a poll to see). A builtin
+            # waiting for input does none of these, so that run waits to the
+            # deadline.
             back = (
                 getattr(sess, "run_editor_reading", False)
                 if getattr(sess, "run_output_accepted", False)
-                else seen_child or _OSC_END in _taken(sess, start)
+                else seen_child
+                or _OSC_END in _taken(sess, start)
+                or _prompt_again(_taken(sess, start), prompt)
             )
             if not front:
                 seen_child = True

@@ -750,3 +750,13 @@ def test_a_tab_closed_mid_run_is_not_reported_finished(instant, queued):
     line = queued[0][1]
     assert "tab closed before it finished" in line and "ready on :5173" in line
     assert "It finished." not in line
+
+
+def test_a_child_too_quick_to_see_ends_on_the_prompt_drawn_again(instant, queued):
+    # bash 4 writes no paste or OSC 133 marks, and `ls` exits between two polls:
+    # the prompt drawn again after its output says the run ended.
+    state = _State(_Slot(MATE, mate=True))
+    _watched(state, MATE, b"ls\r\nREADME.md\r\n" + PROMPT)
+    instant.append(True)
+    _run(state, MATE, {"command": "ls", "outcome": "ran", "session_id": "t1"})
+    assert "It finished." in queued[0][1] and "README.md" in queued[0][1]

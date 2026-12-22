@@ -167,10 +167,7 @@ def _proc_cwd(pid: int) -> str | None:
     try:
         out = subprocess.run(
             [lsof, "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=2,
+            capture_output=True, text=True, encoding="utf-8", timeout=2,
         ).stdout
         for line in out.splitlines():
             if line.startswith("n") and len(line) > 1:
@@ -237,9 +234,7 @@ def _session_title(sess: "_TerminalSession") -> str | None:
 
     The cwd goes through :func:`_session_cwd` rather than :func:`_proc_cwd` so
     that deriving this label shares one probe with the poller's cwd frame."""
-    if (
-        not platform_compat.IS_POSIX or sess.master_fd < 0 or sess.proc is None
-    ):  # wokeignore:rule=master
+    if not platform_compat.IS_POSIX or sess.master_fd < 0 or sess.proc is None:  # wokeignore:rule=master
         return None
     try:
         fg = os.tcgetpgrp(sess.master_fd)  # wokeignore:rule=master
@@ -561,9 +556,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
     # off-loop before reserving terminal capacity. Reconnects keep the shell
     # and fence-shell map saved with their existing session.
     shell, rejected_shell, fence_shells = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(),
-        _resolve_shell_with_fence_shells,
-        cfg,
+        discovery_executor(), _resolve_shell_with_fence_shells, cfg,
     )
 
     # A terminal for a chat on a REMOTE session environment is a shell in that
@@ -622,7 +615,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             source="dashboard",
             resources=f"session={session_id},reservation_in_flight=1",
         )
-        return web.Response(status=409, text="Terminal session is already being opened")
+        return web.Response(
+            status=409, text="Terminal session is already being opened"
+        )
     existing = registry.get(session_id)
     if existing and not _sess_alive(existing):
         # Process died — clean up stale entry. The reader is cancelled first:
@@ -700,7 +695,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 requested_cwd = request.query.get("cwd")
                 if requested_cwd:
                     cwd = await asyncio.wait_for(
-                        _run_path_probe(_resolve_cwd, cfg, requested_cwd, stall_path=requested_cwd),
+                        _run_path_probe(
+                            _resolve_cwd, cfg, requested_cwd, stall_path=requested_cwd
+                        ),
                         timeout=_TERMINAL_CWD_TIMEOUT_S,
                     )
                 else:
@@ -771,7 +768,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                     source="dashboard",
                     resources=f"session={session_id},reaped_during_reconnect=1",
                 )
-                await _close_terminal_ws_bounded(ws, close_code=_TERMINAL_WS_CLOSE_SHELL_EXITED)
+                await _close_terminal_ws_bounded(
+                    ws, close_code=_TERMINAL_WS_CLOSE_SHELL_EXITED
+                )
                 return ws
             _sel().log_api_access(
                 caller=caller,
@@ -789,8 +788,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if rejected_shell:
                 logger.warning(
                     "terminal: configured shell %r not executable; falling back to %r",
-                    rejected_shell,
-                    shell,
+                    rejected_shell, shell,
                 )
             if not request.query.get("cwd") and not os.path.isdir(cwd):
                 cwd = os.path.expanduser("~")
@@ -808,44 +806,33 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 registry.pop(session_id, None)
                 placeholder = False
                 _sel().log_api_access(
-                    caller=caller,
-                    operation="terminal.ws.open",
-                    outcome="error",
-                    source="dashboard",
+                    caller=caller, operation="terminal.ws.open",
+                    outcome="error", source="dashboard",
                     resources=f"conpty_spawn_failed={exc}",
                 )
                 if not ws.closed:
-                    await ws.send_str(
-                        json.dumps({"type": "error", "message": f"Failed to start terminal: {exc}"})
-                    )
+                    await ws.send_str(json.dumps(
+                        {"type": "error", "message": f"Failed to start terminal: {exc}"}
+                    ))
                     await ws.close()
                 return ws
             sess = _TerminalSession(
-                session_id=session_id,
-                master_fd=-1,
-                proc=None,
-                winpty=wp,
-                ws=ws,
-                shell=shell,  # wokeignore:rule=master
-                fence_shells=fence_shells,
-                remote=remote_argv is not None,
+                session_id=session_id, master_fd=-1, proc=None, winpty=wp, ws=ws, shell=shell,  # wokeignore:rule=master
+                fence_shells=fence_shells, remote=remote_argv is not None,
                 chat_slot=local_chat_slot,
             )
             registry[session_id] = sess
             placeholder = False
             _sel().log_api_access(
-                caller=caller,
-                operation="terminal.ws.open",
-                outcome="ok",
-                source="dashboard",
+                caller=caller, operation="terminal.ws.open",
+                outcome="ok", source="dashboard",
                 resources=f"session={session_id},pid={wp.pid},shell={shell}",
             )
         else:
             if rejected_shell:
                 logger.warning(
                     "terminal: configured shell %r not executable; falling back to %r",
-                    rejected_shell,
-                    shell,
+                    rejected_shell, shell,
                 )
             # Spawn new PTY. Bash is a real login shell (`-l`) so the user's own
             # profile chain runs with `shopt -q login_shell` true, and it inherits a
@@ -874,19 +861,17 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                         termios.TIOCSWINSZ,
                         struct.pack("HHHH", 24, 80, 0, 0),
                     )
-                    env = _pty_child_env(
-                        {
-                            "TERM": "xterm-256color",
-                            "KIROCREW_TERMINAL": "1",
-                            # Export the shell actually being spawned (already resolved to
-                            # an absolute path). Without this, a configured shell that
-                            # differs from the login shell leaves the inherited $SHELL
-                            # pointing at the login shell, so programs that consult it
-                            # (vim's :sh, tmux default-shell) open the wrong one. POSIX
-                            # branch only: PowerShell does not consult $SHELL.
-                            "SHELL": shell,
-                        }
-                    )
+                    env = _pty_child_env({
+                        "TERM": "xterm-256color",
+                        "KIROCREW_TERMINAL": "1",
+                        # Export the shell actually being spawned (already resolved to
+                        # an absolute path). Without this, a configured shell that
+                        # differs from the login shell leaves the inherited $SHELL
+                        # pointing at the login shell, so programs that consult it
+                        # (vim's :sh, tmux default-shell) open the wrong one. POSIX
+                        # branch only: PowerShell does not consult $SHELL.
+                        "SHELL": shell,
+                    })
                     # Security: intentionally unsandboxed — this is the user's own
                     # interactive terminal (like SSH), not agent-executed code.
                     # Auth is enforced at WS handshake via token_auth_middleware.
@@ -915,7 +900,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                         env = _remote_pty_env({"TERM": "xterm-256color", "KIROCREW_TERMINAL": "1"})
                     elif _is_bash_shell(shell):
                         token = uuid.uuid4().hex
-                        ready_marker = f"\x1b]697;KiroCrewReady;{token}\x07".encode("ascii")
+                        ready_marker = (
+                            f"\x1b]697;KiroCrewReady;{token}\x07".encode("ascii")
+                        )
                         env.update(_bash_ready_env(token))
 
                     # RLIMIT_PROFILE_NONE: the user's own interactive shell carries no
@@ -1016,15 +1003,11 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 try:
                     async with sess.send_lock:
                         if sess.ws is ws and not ws.closed:
-                            await ws.send_str(
-                                json.dumps(
-                                    {
-                                        "type": "ready",
-                                        "shell": sess.shell,
-                                        "fence_shells": sess.fence_shells,
-                                    }
-                                )
-                            )
+                            await ws.send_str(json.dumps({
+                                "type": "ready",
+                                "shell": sess.shell,
+                                "fence_shells": sess.fence_shells,
+                            }))
                 except (ConnectionResetError, RuntimeError, OSError):
                     pass
 
@@ -1090,9 +1073,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if sess.winpty is not None:
                 reader = lambda: sess.winpty.read(4096)  # noqa: E731
             else:
-                reader = lambda: os.read(
-                    sess.master_fd, 4096
-                )  # noqa: E731  # wokeignore:rule=master
+                reader = lambda: os.read(sess.master_fd, 4096)  # noqa: E731  # wokeignore:rule=master
             while True:
                 data = await loop.run_in_executor(pool, reader)
                 if not data:
@@ -1197,7 +1178,9 @@ async def api_terminal_redact(request: web.Request) -> web.Response:
             resources=str(request.remote),
         )
         return web.Response(status=401, text="Unauthorized")
-    owner_denied = await require_owner_dashboard_request(request, "terminal.selection.redact")
+    owner_denied = await require_owner_dashboard_request(
+        request, "terminal.selection.redact"
+    )
     if owner_denied is not None:
         return owner_denied
     if not _is_enabled(request):
@@ -1344,8 +1327,8 @@ async def api_terminal_complete(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": "expected JSON body "
-                "{session_id: string, token?: string, folders_only?: boolean, "
-                "argv?: string[]}",
+                         "{session_id: string, token?: string, folders_only?: boolean, "
+                         "argv?: string[]}",
                 "code": "terminal_invalid_body",
             },
             status=400,
@@ -1387,7 +1370,7 @@ async def api_terminal_complete(request: web.Request) -> web.Response:
             return web.json_response(
                 {
                     "error": "argv must be a non-empty list of plain words whose first "
-                    "entry is a bare command name",
+                             "entry is a bare command name",
                     "code": "terminal_invalid_argv",
                 },
                 status=400,
@@ -1399,9 +1382,7 @@ async def api_terminal_complete(request: web.Request) -> web.Response:
     # this route fires per keystroke, so on a slow home filesystem an inline read
     # would stall every gateway task) and type-checked at both nesting levels.
     completion_cfg = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(),
-        _completion_cfg,
-        request,
+        discovery_executor(), _completion_cfg, request,
     )
     if _completion_disabled(completion_cfg):
         # Gated ABOVE the tier split, so `completion.enabled: false` silences the
@@ -1414,14 +1395,18 @@ async def api_terminal_complete(request: web.Request) -> web.Response:
         # change. Audited as `ok`: nothing was refused, and naming the state lets
         # an operator tell a configured silence from a broken route.
         _log_complete(caller, "ok", "completion_disabled")
-        return web.json_response({"dir": None, "prefix": prefix, "entries": [], "truncated": False})
+        return web.json_response(
+            {"dir": None, "prefix": prefix, "entries": [], "truncated": False}
+        )
 
     if sess.remote:
         # A workspace shell: its directory and files are on the remote machine, so
         # a listing here would offer this gateway's paths for the remote command
         # line. The same empty shape as a configured silence.
         _log_complete(caller, "ok", "remote_session")
-        return web.json_response({"dir": None, "prefix": prefix, "entries": [], "truncated": False})
+        return web.json_response(
+            {"dir": None, "prefix": prefix, "entries": [], "truncated": False}
+        )
 
     cwd = await _session_cwd_cached(sess)
 
@@ -1438,10 +1423,7 @@ async def api_terminal_complete(request: web.Request) -> web.Response:
         # and type-checked at both nesting levels — so this branch reuses it
         # rather than paying a second per-keystroke read of config.json.
         cmd_entries, reason = await terminal_commands.complete(
-            argv,
-            token,
-            cwd,
-            completion_cfg.get("commands"),
+            argv, token, cwd, completion_cfg.get("commands"),
         )
         _log_complete(caller, "denied" if reason == "sensitive_path" else "ok", reason)
         # `dir: null` — the same "nothing was resolved on the filesystem" signal
@@ -1462,7 +1444,9 @@ async def api_terminal_complete(request: web.Request) -> web.Response:
         # rather than an error the frontend would have to special-case. A null
         # ``dir`` is the signal that nothing was resolved.
         _log_complete(caller, "ok", "no_cwd")
-        return web.json_response({"dir": None, "prefix": prefix, "entries": [], "truncated": False})
+        return web.json_response(
+            {"dir": None, "prefix": prefix, "entries": [], "truncated": False}
+        )
 
     loop = asyncio.get_running_loop()
     # discovery_executor, not subprocess_executor: this is a read-only
@@ -1488,7 +1472,9 @@ async def api_terminal_complete(request: web.Request) -> web.Response:
         # special case — and so the response does not disclose whether the path
         # exists.
         _log_complete(caller, "denied", "sensitive_path")
-        return web.json_response({"dir": None, "prefix": prefix, "entries": [], "truncated": False})
+        return web.json_response(
+            {"dir": None, "prefix": prefix, "entries": [], "truncated": False}
+        )
     _log_complete(caller, "ok", "listed")
     return web.json_response(
         {
@@ -1558,7 +1544,9 @@ async def poll_terminal_titles(app: web.Application) -> None:
                     # to the owner's transport: a timed-out or failed send must
                     # not suppress the retry, or chat handoff would label output
                     # with a stale title/cwd until the value changes again.
-                    if await _send_owner_control_frame(sess, ws, {"type": "title", "text": title}):
+                    if await _send_owner_control_frame(
+                        sess, ws, {"type": "title", "text": title}
+                    ):
                         sess.last_title = title
                 # Live cwd (full path) rides the same poll: the frontend uses it
                 # to attribute terminal output handed off to chat. Pushed only
@@ -1568,7 +1556,9 @@ async def poll_terminal_titles(app: web.Application) -> None:
                 if ws is None or ws.closed:
                     continue
                 if cwd and cwd != sess.last_cwd:
-                    if await _send_owner_control_frame(sess, ws, {"type": "cwd", "path": cwd}):
+                    if await _send_owner_control_frame(
+                        sess, ws, {"type": "cwd", "path": cwd}
+                    ):
                         sess.last_cwd = cwd
     except asyncio.CancelledError:
         pass
