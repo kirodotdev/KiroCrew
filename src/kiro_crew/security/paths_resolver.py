@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import ipaddress
 import logging
 import os
 import platform
@@ -911,29 +912,54 @@ def gate_expands_spelling(path_str: str) -> bool:
     return _expanded_spellings(path_str) != [path_str]
 
 
-#: A drive's administrative share on THIS machine: ``\\localhost\C$\x``,
-#: ``\\127.0.0.1\C$\x``, ``\\MYHOST\C$\x`` through one of the machine's own names or
-#: addresses (:func:`_own_share_hosts`), and their ``\\?\UNC\``, ``\\.\UNC\`` and
-#: ``\??\UNC\`` forms open the local ``C:\x`` for a member of the local Administrators
-#: group. Only those hosts are folded; a share on any other host stays lexical and is
-#: never probed.
+#: A drive's administrative share: the ``\\``, ``\\?\UNC\``, ``\\.\UNC\`` or ``\??\UNC\``
+#: prefix, the SMB redirector's provider name (``;LanmanRedirector\``) and the one
+#: ``;`` name it skips after it (``;Z:<logon id>\``) if present, the server (group 1) and
+#: the drive (group 2). On THIS machine (:func:`_local_admin_share`) it opens the local
+#: drive for a member of the local Administrators group. A share on any other host stays
+#: lexical and is never probed.
 #: shortcut: a hosts-file alias or another DNS name of this machine, an address it gains
-#: after the set is read (gateway boot or the first check), other spellings of a loopback
-#: address (``127.1``, ``0-0-0-0-0-0-0-1.ipv6-literal.net``) and ``ADMIN$`` are not
-#: folded; fold them too if a report shows the fence missed one.
-_WIN_LOOPBACK_HOSTS = r"localhost|127(?:\.\d{1,3}){3}|::1|0--1\.ipv6-literal\.net"
+#: after the set is read (gateway boot or the first check), and ``ADMIN$`` are not folded,
+#: nor the spellings Windows does not open as this machine (``127.1``, ``0x7f000001``,
+#: ``::ffff:127.0.0.1``, ``::1%1``, a padded own address, another provider's name).
+_ADMIN_SHARE_RE = re.compile(
+    r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
+    r"(?:;LanmanRedirector[\\/](?:;[^\\/]*[\\/])?)?"
+    r"([^\\/]+)[\\/]([A-Za-z])\$(?=[\\/]|$)",
+    re.ASCII | re.IGNORECASE,
+)
+#: The loopback IPv4 spellings this fold has always matched as text, zero-padded ones
+#: (``127.000.000.001``) too.
+_LOOPBACK_V4_TEXT_RE = re.compile(r"127(?:\.\d{1,3}){3}", re.ASCII)
 
 
-@functools.cache
-def _admin_share_re(own_hosts: frozenset[str] = frozenset()) -> re.Pattern[str]:
-    """The admin-share prefix on a loopback host or one of *own_hosts*, in any ASCII case."""
-    hosts = "|".join([_WIN_LOOPBACK_HOSTS, *map(re.escape, sorted(own_hosts))])
-    return re.compile(
-        r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
-        rf"(?:{hosts})"
-        r"[\\/]([A-Za-z])\$(?=[\\/]|$)",
-        re.ASCII | re.IGNORECASE,
-    )
+#: Lower case for ASCII letters only, as the own-name match has always compared.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _share_host_key(host: str) -> str | ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """The host a UNC server name *host* names: an IPv6 address, bare, in brackets or as an
+    ``ipv6-literal.net`` name (``s`` for its zone's ``%``), as that address (``[::1]``,
+    ``0:0:0:0:0:0:0:1``, ``--1.ipv6-literal.net`` and ``::1`` are one, an IPv4-mapped one
+    is not) with its zone, a decimal one read as a number, 0 as none, an IPv4 address in
+    plain dotted decimal as that address, anything else as its name, its ASCII letters in
+    lower case; one trailing dot is dropped unless the name holds a ``:``."""
+    name = (host[:-1] if host[-1:] == "." and ":" not in host else host).translate(_ASCII_LOWER)
+    if name.endswith(".ipv6-literal.net"):
+        text = name[: -len(".ipv6-literal.net")].replace("-", ":").replace("s", "%")
+    else:
+        text = name[1:-1] if name[:1] == "[" and name[-1:] == "]" else name
+    if ":" in text:
+        addr, _, zone = text.partition("%")
+        with contextlib.suppress(ValueError):
+            if zone.isascii() and zone.isdigit():
+                text = f"{addr}%{int(zone)}".removesuffix("%0")
+            ip = ipaddress.IPv6Address(text)
+            return name if ip.ipv4_mapped else ip
+    elif text == name:
+        with contextlib.suppress(ValueError):
+            return ipaddress.IPv4Address(name)
+    return name
 
 
 @functools.cache
@@ -941,25 +967,39 @@ def _own_share_hosts() -> frozenset[str]:
     """This machine's own names and addresses, read once per process; empty off Windows.
 
     The names ``GetComputerNameExW`` reports (NetBIOS, DNS host, DNS fully qualified),
-    and the ``gethostname`` forms and interface addresses the ssh-to-self floor seeds
-    from (``argv_floor_hosts._own_host_seed``), an IPv6 one also as its
-    ``ipv6-literal.net`` name. All are read locally: no DNS lookup, no file read. The
-    gateway fills it at boot in the own-host warm worker (``warm_own_host_names``), so
-    a check on the event loop reads the cached set.
+    the ``gethostname`` forms and interface addresses the ssh-to-self floor seeds from
+    (``argv_floor_hosts._own_host_seed``), and the adapter table's addresses, a link-local
+    one with its zone (``host_addresses._windows_interface_addresses``). All are read
+    locally: no DNS lookup, no file read. The gateway fills it at boot in the own-host
+    warm worker (``warm_own_host_names``), so a check on the event loop reads the cached set.
     """
     if sys.platform != "win32":
         return frozenset()
     from kiro_crew.security.argv_floor_hosts import _own_host_seed
-    from kiro_crew.security.host_addresses import _windows_computer_names
+    from kiro_crew.security.host_addresses import (
+        _windows_computer_names,
+        _windows_interface_addresses,
+    )
 
-    hosts = set(_own_host_seed()) | _windows_computer_names()
-    hosts |= {host.replace(":", "-") + ".ipv6-literal.net" for host in hosts if ":" in host}
+    hosts = set(_own_host_seed()) | _windows_computer_names() | _windows_interface_addresses()
     return frozenset(host for host in hosts if host)
 
 
 def _local_admin_share(path: str) -> re.Match[str] | None:
     """The admin-share prefix of *path* when its host is this machine, else ``None``."""
-    return _admin_share_re(_own_share_hosts()).match(path)
+    m = _ADMIN_SHARE_RE.match(path)
+    if m is None:
+        return None
+    host: str | ipaddress.IPv4Address | ipaddress.IPv6Address | None = _share_host_key(m[1])
+    if isinstance(host, ipaddress.IPv6Address) and host.scope_id and not host.is_link_local:
+        # With a zone Windows opens this machine's own address, but not the loopback one. A
+        # link-local one keeps its zone: it is this machine's only on the link it names.
+        host = None if host.is_loopback else ipaddress.IPv6Address(int(host))
+    elif host == "localhost" or getattr(host, "is_loopback", False):
+        return m
+    elif _LOOPBACK_V4_TEXT_RE.fullmatch(m[1]):
+        return m
+    return m if host in set(map(_share_host_key, _own_share_hosts())) else None
 
 
 _DOT_DOT_SEGMENT_RE = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
@@ -973,8 +1013,8 @@ _UNC_DEVICE_PREFIX_RE = re.compile(
 def _fold_loopback_admin_share(path: str, *, apply_dots: bool = True) -> str:
     """Fold an admin-share prefix on this machine to its drive (``\\\\localhost\\C$\\x`` -> ``C:\\x``).
 
-    With ``apply_dots`` a device form holding ``..`` is normalized first, and a
-    non-verbatim one also loses its ``.`` and empty names and a name's trailing dot;
+    With ``apply_dots`` a device form or a ``\\\\;LanmanRedirector`` form holding ``..`` is
+    normalized first, and also loses its ``.`` and empty names and a name's trailing dot;
     the recursion turns it off for a form already normalized. Identity off Windows.
     """
     if not _ON_WINDOWS:
@@ -985,14 +1025,18 @@ def _fold_loopback_admin_share(path: str, *, apply_dots: bool = True) -> str:
     # (``\\.\UNC\localhost\C$\..\C$\x`` and ``\\.\C:\..\UNC\localhost.\C$\x`` open ``C:\x``)
     # or take it to another host.
     dev = re.match(r"[\\/]{2}[.?][\\/]", path) and not path.startswith("\\\\?\\")
-    if apply_dots and dev and re.search(r"[\\/][\\/]|\.(?:[\\/]|$)", path[3:]):
+    # It roots ``\\;LanmanRedirector\host\C$\..\D$\x`` at its first two names, so there
+    # too a ``..`` after the drive can climb onto another drive of that host.
+    prov = None if dev else re.match(r"(?ai)[\\/]{2};LanmanRedirector[\\/]+[^\\/]+(?=[\\/])", path)
+    if apply_dots and (dev or prov) and re.search(r"[\\/][\\/]|\.(?:[\\/]|$)", path[3:]):
         names: list[str] = []
-        for name in re.split(r"[\\/]+", path[4:]):
+        for name in re.split(r"[\\/]+", path[prov.end() if prov else 4 :]):
             if name == "..":
                 del names[-1:]
             elif name not in ("", "."):
                 names.append(name[:-1] if name[-1:] == "." and name[-2:] != ".." else name)
-        normal = "\\\\.\\" + "\\".join(names)
+        top = "\\\\" + re.sub(r"[\\/]+", r"\\", prov[0][2:]) + "\\" if prov else "\\\\.\\"
+        normal = top + "\\".join(names)
         looped = _local_admin_share(normal)
         return _fold_loopback_admin_share(normal, apply_dots=False) if looped else path
     m = _local_admin_share(path)
@@ -1014,7 +1058,7 @@ def _fold_loopback_admin_share(path: str, *, apply_dots: bool = True) -> str:
             elif name not in ("", "."):
                 kept.append(name)
         rest = "\\" + "\\".join(kept)
-    return m[1].upper() + ":" + (rest or "\\")
+    return m[2].upper() + ":" + (rest or "\\")
 
 
 def _fold_windows_namespace(path: str) -> str:
