@@ -255,6 +255,23 @@ async def test_someone_elses_write_removes_the_clean_mark_before_it_returns(
 
 
 @pytest.mark.asyncio
+async def test_a_write_before_the_kept_mark_is_applied_removes_it(
+    home: Path,  # noqa: F811
+) -> None:
+    before = await _boot(home)
+    before.get_slot(KEY)._wake_foreign_wrote = False
+    before._flush_dirty_slots()
+    state = await _boot(home)
+    slot = state.get_slot(KEY)
+    assert _entries(home)[KEY]["wake_clean"] is True
+    # Restored and still waiting on its kept clean mark, as in the boot window.
+    slot._wake_foreign_wrote = slot._wake_mark_restored = True
+    # A cron's or a peer chat's turn starts in it before the restore applies the mark.
+    mark_wake_foreign(slot)
+    assert not _record(home).exists()
+
+
+@pytest.mark.asyncio
 async def test_a_saved_pick_records_the_wake_mark_the_chat_holds_now(
     home: Path,  # noqa: F811
 ) -> None:

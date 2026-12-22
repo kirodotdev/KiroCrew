@@ -363,11 +363,13 @@ def mark_wake_foreign(slot: Any) -> None:
     read by ``chat_trust_restart``). A change schedules a kept-grant record write, so
     the next boot reads the chat marked. Never raises.
     """
+    restoring = getattr(slot, "_wake_mark_restored", False) is True
     slot._wake_mark_restored = False
     # Counted even when the chat is marked already, so a clear that began before
     # this write never erases it (:func:`clear_wake_foreign`'s *since*).
     slot._wake_foreign_writes = wake_foreign_writes(slot) + 1
-    if getattr(slot, "_wake_foreign_wrote", False) is True:
+    # A restored chat is marked already, but the record may still clear it at boot.
+    if getattr(slot, "_wake_foreign_wrote", False) is True and not restoring:
         return
     slot._wake_foreign_wrote = True
     try:
