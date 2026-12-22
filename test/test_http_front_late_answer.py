@@ -64,7 +64,12 @@ def _virtual(
     *per_chat* is the launch a per-chat copy's connection carries; ``None`` for a shared
     or private session's."""
     grant = SimpleNamespace(
-        caller=None, pid=UNALLOCATABLE_PID, stub_session_token="t", pid_start_id=None, sessions={}
+        caller=None,
+        pid=UNALLOCATABLE_PID,
+        stub_session_token="t",
+        pid_start_id=None,
+        sessions={},
+        opening=set(),
     )
     session = http_front._VirtualSession(grant, "srv", per_chat)  # type: ignore[arg-type]
     wire = _Wire()
