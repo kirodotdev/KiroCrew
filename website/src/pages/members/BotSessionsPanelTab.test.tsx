@@ -433,7 +433,7 @@ describe('BotSessionsPanelTab app wake', () => {
         pending_approval_info: { origin: 'native', request_id: 'r1', request_mid: 'm1', tool: 'aws s3 rb', tool_input: 's3://b', tool_kind: 'execute', soft_confirm: 'aws-s3-rb', soft_confirm_why: 'Deletes the bucket.', session_allow: 'aws s3' } }],
       RUNNING,
     )
-    expect(await screen.findByTestId('bot-session-wake-approve')).toHaveTextContent('Allow aws s3 for this session')
+    expect(await screen.findByTestId('bot-session-wake-approve')).toHaveTextContent('Allow all aws s3 commands for this session')
     expect(screen.getByTestId('soft-confirm-warning')).not.toHaveTextContent('Allow once')
   })
 
