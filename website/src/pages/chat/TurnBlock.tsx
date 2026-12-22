@@ -26,6 +26,7 @@ import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
 import { hasKeepVisibleMarker } from '../../app-sdk/protocol/keepVisibleMarker'
 import { i18nT } from '../../i18n/t'
 import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from './BrowserLiveCard'
+import ComputerUseLiveCard, { isComputerUseToolMessage } from './ComputerUseLiveCard'
 import { useDismissedSpecHooksNotice } from './SpecHooksNotice'
 import { isToolCallRow } from '../../lib/toolRowContract'
 import { denySibling, selectToolRowIndex } from './toolRowIndex'
@@ -35,18 +36,19 @@ import WakeTurnDivider from './backgroundTasks/WakeTurnDivider'
 import { CronForkHint, CronForkHintInFoldContext } from './CronForkHint'
 
 /**
- * Where a turn's live-browser card goes. The card belongs to the turn's FIRST
- * `browser` call (that row is its anchor, so the binding survives a remount)
- * and renders after the turn's LAST browser row, so while the agent browses
- * the picture stays at the bottom of the work, next to the live Thinking line,
- * and never has tool rows appearing below it one by one.
+ * Where a turn's live card goes: the live-browser card for its `browser` calls,
+ * the live desktop card for its Computer Use calls. The card belongs to the
+ * turn's FIRST such call (that row is its anchor, so the binding survives a
+ * remount) and renders after the turn's LAST one, so while the agent works the
+ * picture stays at the bottom of the work, next to the live Thinking line, and
+ * never has tool rows appearing below it one by one.
  */
-function browserLivePlacement(items: TurnItem[]): { anchor: ReturnType<typeof browserLiveAnchor>; after: number } | null {
+function livePlacement(items: TurnItem[], isCall: (msg: ChatMessage) => boolean): { anchor: ReturnType<typeof browserLiveAnchor>; after: number } | null {
   let first = -1
   let last = -1
   for (let i = 0; i < items.length; i++) {
     const it = items[i]
-    if (it.kind === 'single' && isBrowserToolMessage(it.msg)) {
+    if (it.kind === 'single' && isCall(it.msg)) {
       if (first < 0) first = i
       last = i
     }
@@ -564,11 +566,14 @@ function mergeTurnThinking(items: TurnItem[]): TurnItem[] {
  *  opened, read from its own disclosure map). Without it such a row folds
  *  after a remount, as it always did.
  */
-function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMPTY_ID_SET, disclosure, disclosureKey, onDisclosureChange, mayBeLive = NEVER_LIVE, browserLiveSessionKey }: { turn: Extract<DisplayItem, {kind:'turn'}>; renderItem: (item: TurnItem, i: number) => ReactNode; collapseAll?: boolean; appToolCallIds?: ReadonlySet<string>; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; mayBeLive?: (it: TurnItem) => boolean;
+function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMPTY_ID_SET, disclosure, disclosureKey, onDisclosureChange, mayBeLive = NEVER_LIVE, browserLiveSessionKey, desktopLiveSessionKey }: { turn: Extract<DisplayItem, {kind:'turn'}>; renderItem: (item: TurnItem, i: number) => ReactNode; collapseAll?: boolean; appToolCallIds?: ReadonlySet<string>; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; mayBeLive?: (it: TurnItem) => boolean;
   /** The session this turn belongs to. With it, a turn that called the `browser`
-   *  tool shows its live-browser card (BrowserLiveCard); without it (a host
+   *  tool shows its live-browser card (BrowserLiveCard) and a turn that called
+   *  Computer Use its live desktop card (ComputerUseLiveCard); without it (a host
    *  that cannot name the session) the turn renders as before. */
-  browserLiveSessionKey?: string }) {
+  browserLiveSessionKey?: string
+  /** The session, for a host that shows the live desktop card alone (a chat pane). */
+  desktopLiveSessionKey?: string }) {
   // memo() bails out of the provider-level language repaint, so this component
   // subscribes to language generation itself: its i18nT() strings must
   // re-translate even when no prop moves.
@@ -594,7 +599,9 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // turn shows one collapsed "Thought process" instead of a per-burst wall.
   const items = useMemo(() => mergeTurnThinking(turn.items), [turn.items])
   const pinnedRows = useMemo(() => findPinnedRows(items), [items])
-  const browserLive = useMemo(() => (browserLiveSessionKey ? browserLivePlacement(items) : null), [items, browserLiveSessionKey])
+  const browserLive = useMemo(() => (browserLiveSessionKey ? livePlacement(items, isBrowserToolMessage) : null), [items, browserLiveSessionKey])
+  const desktopKey = browserLiveSessionKey ?? desktopLiveSessionKey
+  const desktopLive = useMemo(() => (desktopKey ? livePlacement(items, isComputerUseToolMessage) : null), [items, desktopKey])
   // One React key per row of `items`, by message identity (see the block
   // comment above); `rowKey(i)` indexes THIS list.
   const msgKey = useStableMessageKey()
@@ -833,6 +840,14 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
       out.push(
         <div key={`browser-live-${browserLive.anchor.key}`}>
           <BrowserLiveCard sessionKey={browserLiveSessionKey} anchorKey={browserLive.anchor.key} anchorTs={browserLive.anchor.ts} running={!turn.complete} />
+        </div>,
+      )
+    }
+    // The live desktop card, placed the same way after the turn's last Computer Use row.
+    if (desktopLive && desktopKey && i === desktopLive.after) {
+      out.push(
+        <div key={`computer-use-live-${desktopLive.anchor.key}`}>
+          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={desktopLive.anchor.key} anchorTs={desktopLive.anchor.ts} running={!turn.complete} />
         </div>,
       )
     }
