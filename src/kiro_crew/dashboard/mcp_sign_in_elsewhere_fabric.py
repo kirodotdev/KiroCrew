@@ -8,7 +8,10 @@ worker's chat, which a person may never open. So each of those chats gets one ro
 the chat to go to:
 
 - a chat whose running turn holds the server when the card is drawn, or that starts a
-  turn while the sign-in is open (:func:`card_drawn`, :func:`turn_admitted`);
+  turn while the sign-in is open (:func:`card_drawn`, :func:`turn_admitted`), when the
+  chats share one connection to the server;
+- a chat with a connection of its own whose call may be the one the card is for, once it
+  still has no card of its own after :data:`_OWN_CARD_SECS` (:func:`_tell_passed_over`);
 - a chat whose own sign-in is in line behind another (:func:`turn_admitted`'s hook);
 - the conductor of a worker whose chat drew the card (:func:`card_drawn`) or that started
   with a server nobody signed in to (:func:`worker_needs`), one row per worker: each one
@@ -44,6 +47,10 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_runner")
 
 #: ``meta.kind`` of these rows, which keeps them visible in a folded turn.
 MCP_SIGN_IN_ELSEWHERE_KIND = "mcp_sign_in_elsewhere"
+
+#: How long a chat that called at the same time waits for its own card before it is told of
+#: another's: its connection's link is seconds behind at most.
+_OWN_CARD_SECS = 5.0
 
 _TEXTS = {
     GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE: (
@@ -197,7 +204,36 @@ async def card_drawn(state: DashboardState, slot: _ChatSlot, client: Any, server
             provider = _provider(state, other)
             if engine.waits_on_card(provider, server, client, admitted=other.turn_running):
                 _tell_elsewhere(state, other, server, slot)
+        if _passed_over(state, slot, client, server):
+            task = asyncio.get_running_loop().create_task(
+                _tell_passed_over(state, slot, client, server)
+            )
+            state._background_tasks.add(task)
+            task.add_done_callback(state._background_tasks.discard)
     except Exception:  # noqa: BLE001 - the card itself is drawn
+        logger.warning("Failed to tell other chats of a sign-in card", exc_info=True)
+
+
+def _passed_over(
+    state: DashboardState, slot: _ChatSlot, client: Any, server: str
+) -> list[_ChatSlot]:
+    """The other chats whose open call *slot*'s card may be for."""
+    return [
+        other
+        for other in list(state._slots.values())
+        if other is not slot and engine.might_wait_on_card(_provider(state, other), server, client)
+    ]
+
+
+async def _tell_passed_over(
+    state: DashboardState, slot: _ChatSlot, client: Any, server: str
+) -> None:
+    """Name *slot*'s card in each chat that called too and still has none of its own."""
+    try:
+        await asyncio.sleep(_OWN_CARD_SECS)
+        for other in _passed_over(state, slot, client, server):
+            _tell_elsewhere(state, other, server, slot)
+    except Exception:  # noqa: BLE001 - an informational row
         logger.warning("Failed to tell other chats of a sign-in card", exc_info=True)
 
 

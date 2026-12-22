@@ -30,6 +30,7 @@ kiro_crew.acp.kas_engine_subagents	contract_engine_subagent_mode	b54be4375b6d0da
 kiro_crew.acp.kas_engine_subagents	engine_subagents_on	ffca19ad55135d11	main	L1b		kiro_crew.acp.kas_engine_subagents:engine_subagents_on	ffca19ad55135d11	e3b0c44298fc1c14
 kiro_crew.acp.kas_hook_coverage	hook_held_grants	126effb5cd866d2b	main	L6b		kiro_crew.acp.kas_hook_coverage:hook_held_grants	126effb5cd866d2b	e3b0c44298fc1c14
 kiro_crew.acp.kas_legacy_negotiation	_pin_legacy_negotiation	b2d2f4dce27f7b5f	main	L5b-1		kiro_crew.acp.kas_legacy_negotiation:_pin_legacy_negotiation	b2d2f4dce27f7b5f	e3b0c44298fc1c14
+kiro_crew.acp.kas_mcp_apps	AppChannel.send_for_answer	3a2913ec33ba1a69	main	?		kiro_crew.acp.kas_mcp_apps:AppChannel.send_for_answer	3a2913ec33ba1a69	e3b0c44298fc1c14
 kiro_crew.acp.kas_mcp_lazy_sign_in	deliver_mid_session_consent	fe9b76869fa31552	main	L5b-1		kiro_crew.acp.kas_mcp_lazy_sign_in:deliver_mid_session_consent	fe9b76869fa31552	e3b0c44298fc1c14
 kiro_crew.acp.kas_mcp_lazy_sign_in	settle_mid_session_sign_in	e4215cf5bc4d3435	main	L5b-1		kiro_crew.acp.kas_mcp_lazy_sign_in:settle_mid_session_sign_in	e4215cf5bc4d3435	e3b0c44298fc1c14
 kiro_crew.acp.kas_native_batch	native_batch	213b0556ee30929b	shaped	L1	P1: engine_subagents_on() is read only in an on branch; off `live.adopted()` is main's `KiroCrewConfig.load()` (config/live.py:1511-1519)	kiro_crew.acp.kas_native_batch:native_batch	ace0055862a8688c	dce6c9ea630c537b

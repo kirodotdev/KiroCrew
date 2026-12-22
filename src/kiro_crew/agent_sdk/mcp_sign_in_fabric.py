@@ -67,6 +67,17 @@ def waits_on_card(provider: Any, server_name: str, holder: Any, *, admitted: boo
     )
 
 
+def might_wait_on_card(provider: Any, server_name: str, holder: Any) -> bool:
+    """Whether the card *holder*'s chat was shown for *server_name* may be for a call of
+    *provider*'s that is still open and has no card of its own."""
+    from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric as lazy
+
+    mine, theirs = session_of(provider), session_of(holder)
+    if mine is None or theirs is None or mine[0] is not theirs[0]:
+        return False
+    return lazy.might_wait(mine[0], mine[1], theirs[1], server_name)
+
+
 def is_mid_session(provider: Any, server_name: str) -> bool:
     """Whether the card *provider*'s chat shows for *server_name* came from a call's 401,
     not from a sign-in a person's message asked for."""

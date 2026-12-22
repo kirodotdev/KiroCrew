@@ -806,8 +806,11 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.websocket_hub", "WebSocketHub.set_chunk_watch"),
         ("kiro_crew.dashboard.ws_slot_diff", "set_flags"),
         # Main's holder rule runs first, and alone off; on, an engine one person's chats
-        # share also names the holder whose turn runs (kas_mcp_lazy_sign_in_fabric).
+        # share also names the holder that called (kas_mcp_lazy_sign_in_fabric).
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "deliver_mid_session_consent"),
+        # On, an app view's call is noted, so the sign-in it meets is shown in its chat
+        # (kas_mcp_open_calls_fabric.note_view_call).
+        ("kiro_crew.acp.kas_mcp_apps", "AppChannel.send_for_answer"),
         # On, a shown sign-in's end without success also closes that engine to new chats
         # (kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in); off, main's end alone.
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "settle_mid_session_sign_in"),
@@ -1113,6 +1116,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/kas_engine_subagents.py": "L1b",
     "src/kiro_crew/acp/kas_hook_coverage.py": "L6b",
     "src/kiro_crew/acp/kas_legacy_negotiation.py": "L5b-1",
+    "src/kiro_crew/acp/kas_mcp_apps.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_lazy_launch.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_lazy_sign_in.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_list_ask.py": "L5b-1",
