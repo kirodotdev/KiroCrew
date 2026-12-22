@@ -3749,7 +3749,8 @@ replayed gets its answer (`LazyServer._relay_lines`). The lines held meanwhile s
 write queue's 8 MiB bound, and a request past it is answered with an error; a client's
 reply is taken whatever is queued, since the server waits for it.
 A request either side cancels is owed no answer, so it does not keep the server running.
-A `subscriptions/listen` no server takes is answered with an error and not kept.
+A `subscriptions/listen` no server takes is answered with an error and not kept, and one
+the client cancels is not sent to the next server.
 Its own request that the server is never sent, or a list it asked again that stays
 unanswered for one recheck window, does not keep the server running. It keeps at most
 `MAX_LISTS` (32) list answers, 1 MiB each and 2 MiB together, in memory and in its file
@@ -3859,7 +3860,8 @@ generation its scope owner was last declared with
 (`kas_mcp_session_scope.owner_generations`, recorded by the owner's own start), so it
 joins its parent's copy even when the parent's launcher recorded the lists after the
 parent declared `--gen 0`, and it stays with that copy when the lists change later,
-until the owner itself is declared again. A key its owner never declared, or a child
+until the owner itself is declared again (a reload composed and then not sent, because the
+session already runs that set, declares nothing). A key its owner never declared, or a child
 whose owner has not declared since a restart, gets the current generation. Starts are taken in turns: at most `START_CAP` (4) servers of
 one engine process are between start and handshake answer, counted with `flock`
 files under `cache/mcp-lazy/starts/<engine pid>.<n>` (a byte locked with

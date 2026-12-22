@@ -328,3 +328,12 @@ def test_the_lane_runs_the_never_ledger_files_and_every_ledgered_file():
 )
 def test_scope_runs_the_lane_for_what_it_covers(changed, run):
     assert LANE.scope(changed) is run
+
+
+def test_scope_runs_the_lane_when_a_ledgered_file_is_deleted(monkeypatch):
+    """Its rows then name tests that never run, which only the lane reports."""
+    gone = "test/test_deleted_since.py"
+    ledger = _ledger(f"{gone}::test_x")
+    assert not (ROOT / gone).exists()
+    monkeypatch.setattr(LANE, "load_ledger", lambda _path=None: ledger)
+    assert LANE.scope([gone]) is True
