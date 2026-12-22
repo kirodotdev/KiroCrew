@@ -587,3 +587,12 @@ def test_heartbeat_tasks_read_not_running_until_the_service_starts(stores) -> No
     home, workspace, _ = stores
     rows = _by_source(inv.collect(home, workspace, heartbeat_running=False))["heartbeat"]
     assert {r["state"] for r in rows} == {"not running (The heartbeat is not running)"}
+
+
+def test_a_heartbeat_task_keeps_its_id_when_a_task_above_it_is_removed() -> None:
+    both = inv._heartbeat_rows(b"- check the build\n- report <!-- deliver:dashboard -->\n")
+    left = inv._heartbeat_rows(b"- report <!-- deliver:dashboard -->\n")
+    assert left[0].id == both[1].id != both[0].id
+    # Two identical tasks are still two rows with distinct ids.
+    twins = inv._heartbeat_rows(b"- report\n- report\n")
+    assert len({r.id for r in twins}) == 2

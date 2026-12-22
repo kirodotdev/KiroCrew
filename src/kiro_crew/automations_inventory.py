@@ -367,11 +367,17 @@ def _heartbeat_rows(raw: bytes, service_running: bool = True) -> list[Automation
     else:
         state = "on"
     rows = []
-    for index, (task, deliver) in enumerate(heartbeat._extract_tasks(content)):
+    # The id follows the task, not its line: a cycle that removes a done task
+    # must not hand its id (and the page's open details) to the next one. Only
+    # identical task and delivery pairs are told apart by their occurrence.
+    seen: dict[str, int] = {}
+    for task, deliver in heartbeat._extract_tasks(content):
+        digest = hashlib.sha256("\0".join((task, deliver or "")).encode("utf-8")).hexdigest()[:16]
+        seen[digest] = seen.get(digest, 0) + 1
         rows.append(
             AutomationRow(
                 source="heartbeat",
-                id=str(index + 1),
+                id=digest if seen[digest] == 1 else f"{digest}-{seen[digest]}",
                 kind="heartbeat task",
                 name=_text(task),
                 owner="HEARTBEAT.md",
