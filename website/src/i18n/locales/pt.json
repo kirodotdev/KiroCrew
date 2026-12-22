@@ -15573,7 +15573,7 @@
         "network_error_during_preview": "Erro de rede durante a visualização",
         "plan_memory_files": "Arquivos de memória de plano:",
         "replace": "Substituir",
-        "replace_mode_will_overwrite_existing_data_contin": "O modo Substituir sobrescreverá os dados existentes. Continuar?",
+        "replace_mode_will_overwrite_existing_data_contin": "Substituir sobrescreve os dados desta instalação e cada arquivo de configuração que vier no arquivo, incluindo as configurações de aprovação, hooks e sandbox que houver em cada um, e não pausa os agendamentos de mensagem do arquivo. Importe apenas um backup que você mesmo fez. Continuar?",
         "skills": "Habilidades:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "Restaure as configurações de um zip de exportação do {{productName}}. Mesclar ignora duplicados, e os chats existentes nunca são substituídos.",
         "workspace_files": "Arquivos do workspace:",

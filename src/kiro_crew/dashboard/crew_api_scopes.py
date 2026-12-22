@@ -172,6 +172,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
         "bots:chat"
     ),
     ("GET", "/v1/crew/bot-messaging/status"): _pub("bots:chat"),
+    ("PUT", "/v1/crew/bot-messaging/bots/{bot}/home"): _pub("bots:chat"),
     ("GET", "/v1/crew/artifacts"): _pub("artifacts:read"),
     ("POST", "/v1/crew/artifacts"): _pub("artifacts:write"),
     ("GET", "/v1/crew/artifacts/{artifact_id}"): _pub("artifacts:read"),

@@ -14801,7 +14801,7 @@
         "network_error_during_preview": "プレビュー中にネットワークエラーが発生しました",
         "plan_memory_files": "プランメモリファイル:",
         "replace": "置換",
-        "replace_mode_will_overwrite_existing_data_contin": "置換モードは既存のデータを上書きします。続行しますか？",
+        "replace_mode_will_overwrite_existing_data_contin": "置換すると、このインストールのデータと、設定ファイルのうちアーカイブに含まれるものがすべて上書きされます。それらのファイル内の承認、フック、サンドボックスの設定も含まれ、アーカイブのメッセージのスケジュールは一時停止されません。自分で作成したバックアップだけをインポートしてください。続行しますか？",
         "skills": "スキル:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "{{productName}} のエクスポート zip から設定を復元します。マージでは重複はスキップされ、既存のチャットが置き換えられることはありません。",
         "workspace_files": "ワークスペースファイル:",

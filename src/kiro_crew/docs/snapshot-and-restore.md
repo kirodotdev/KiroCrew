@@ -429,6 +429,22 @@ usable is named in the result and never installed, in either mode.
 Memory, crons, workspace files and skills follow the never-overwrite rules
 above in both tools.
 
+**Restore only a bundle you made.** The settings files a restore installs are the
+bundle's own, with its approval, hook and sandbox settings, such as the tools and
+sources it approves without asking. Replace installs the bundle's `config.json` and,
+if it has one, its `config.local.json`. If the bundle has no `config.local.json`,
+this install's own one stays, and its settings still win over the restored ones. A
+merge installs the bundle's `config.json` only where this install has no
+`config.json` yet, which in practice is a home where
+Kiro Crew has never run (`kirocrew setup`, which the installer runs, and the first
+start each write one). The restore does not pause scheduled jobs that only send the
+agent a message, so one that is on runs at its next time under the settings then in
+effect; it pauses a job that runs a command or a script. On a running gateway, the
+tools and sources the bundle approves without asking take effect when the gateway
+reloads the restored settings, with no restart; a setting that needs a restart, such
+as `agent.dangerously_skip_permissions` (approve every tool), applies from the next
+start.
+
 The dashboard export also carries your chat folders (`folders.json`). The
 import adds every folder this install does not have, matched by its id, and
 leaves the ones it has as they are, in Merge and Replace alike, so imported

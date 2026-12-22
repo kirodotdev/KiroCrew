@@ -17,26 +17,32 @@ import { UsageWindowsPillText } from '../../components/KiroUsageWindows'
  *  capsule's "Sign in to Kiro" segment. */
 export function useKiroUsageReadout() {
   const [kiroUsageOpen, setKiroUsageOpen] = useState(false)
-  const { kiroUsageState, usageSegmentHidden, pillHidden, kiroAccountEntry } = useKiroAccountReading()
-  useEffect(() => {
-    if (pillHidden) setKiroUsageOpen(false)
-  }, [pillHidden])
-  // On a harness with no balance here (settled: `pillHidden`), the Kiro sign-in
-  // still serves what runs as the Kiro account, so a build that offers it says
-  // when none is stored, quietly, in the balance's place. Read from Crew's own
-  // sign-in status, never from the usage read: off KAS that read goes through
-  // kiro-cli and says nothing about Crew's sign-in. A stored sign-in shows
-  // nothing here (no balance is read for it off KAS); a lapsed one is the
-  // app-level sign-in notice's to report. Signing the Crew in is the Crew's
-  // owner's, so a Shared Crew teammate is not offered it.
+  const { kiroUsageState, usageSegmentHidden, pillHidden, kiroAccountEntry, signInRequiredBesideBot } = useKiroAccountReading()
+  // On a harness with no balance here (settled: `pillHidden`), or beside a Bot
+  // on KAS whose usage read asks for Crew's sign-in (`signInRequiredBesideBot`),
+  // the Kiro sign-in still serves what runs as the Kiro account, so a build that
+  // offers it says when none is stored, quietly, in the balance's place: the
+  // header draws this segment instead of the credits one. Read from Crew's own
+  // sign-in status, never from the usage read: where nothing runs on KAS that
+  // read says nothing about Crew's sign-in. A stored sign-in shows nothing here:
+  // beside a Bot on KAS the credits segment reports it, lapsed or not; with
+  // nothing on KAS no balance is read for it, and a lapsed one is the app-level
+  // sign-in notice's to report. Signing the Crew in is the Crew's owner's, so a
+  // Shared Crew teammate is not offered it.
   const { notOwner } = useViewerIsNotOwner()
   const signInOffered = useKiroSignInOffered() === true && !notOwner
+  const signInMayShow = (pillHidden || signInRequiredBesideBot) && signInOffered
   const { data: kasLogin } = useQuery<KasLoginStatus>({
     queryKey: ['kas-login'],
     queryFn: api.kasLoginStatus,
-    enabled: pillHidden && signInOffered,
+    enabled: signInMayShow,
   })
-  const kiroSignInPrompt = pillHidden && signInOffered && kasLogin?.authenticated === false
+  const kiroSignInPrompt = signInMayShow && kasLogin?.authenticated === false
+  // The account popup closes once its credits dash is gone, hidden or replaced
+  // by the segment above.
+  useEffect(() => {
+    if (pillHidden || kiroSignInPrompt) setKiroUsageOpen(false)
+  }, [pillHidden, kiroSignInPrompt])
   const openSignIn = useOpenKiroSignIn()
   const openKiroSignIn = useCallback(() => openSignIn(), [openSignIn])
   return { kiroUsageOpen, setKiroUsageOpen, kiroUsageState, usageSegmentHidden, kiroAccountEntry, kiroSignInPrompt, openKiroSignIn }

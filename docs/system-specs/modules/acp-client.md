@@ -256,7 +256,7 @@ names its responsibility, bound in the class under that owner's header.
 | Runtime owner | Owns |
 |---|---|
 | `acp/runtime_tree_kill.py` | the runtime's process tree and its teardown: proving the root is still the process it spawned, recording its descendants, signalling the tree, and `kill` with its reap and the release of what the process held, the root's stdin pipe included |
-| `acp/runtime_spawn_launch.py` | launching the child and making it a runtime: the harness spawn plan and the spawn agent's projected spec, the sandboxed launch tail (`_launch_tools`, the retrying spawn factory, the private-state seed), the systemd scope admission wait before `initialize` (`_admit_scope`, with its helpers in `acp/scope_admission.py`), the `initialize` handshake with the client capabilities it declares, and the failed-start guard that reaps what a broken start left |
+| `acp/runtime_spawn_launch.py` | launching the child and making it a runtime: the harness spawn plan and the spawn agent's projected spec, the sandboxed launch tail (`_launch_tools`, the retrying spawn factory, the private-state seed), the child's environment repair before the scrub (`KRB5CCNAME`, and `SSH_AUTH_SOCK` through `resolve_ssh_auth_sock` when the wrap's verdict forwards the socket, as `_resolve_spawn_env` repairs it for a client), the systemd scope admission wait before `initialize` (`_admit_scope`, with its helpers in `acp/scope_admission.py`), the `initialize` handshake with the client capabilities it declares, and the failed-start guard that reaps what a broken start left |
 | `acp/runtime_spawn_entry.py` | `spawn` under the cold-start admission, the one re-derive retry after a stale spawn spec, and the revive of a runtime whose start failed |
 | `acp/runtime_session_setup.py` | what `session/new` and `session/load` are built from and checked against: the working directory, the MCP server array (the mirrored projection, the stub session, the pooled and unpooled control planes, the member panel), KAS custom agents, the derived-spec and member-projection checks, the unresolved-reference guard, the session-open mount check, the start budget and the copy of the native launch sources |
 | `acp/runtime_session_create.py` | `session/new` end to end: `create_session`, the collector hand-off of a start that outlives its budget and the late-session teardown, the finish every answered start shares, and the entitlement probe session |
@@ -6078,7 +6078,9 @@ the tier the engine was spawned under (`KasHarness.spawn_sandbox_mode`). A later
 `agent.sandbox`, floor or consent change can therefore only drop the socket from
 the snapshot. It does not take the socket from a server: the engine's own
 environment holds it exactly when its spawn kept it, the server inherits that, and
-it stays until the engine is started again. Both pointers are read from the
+it stays until the engine is started again. Off Windows, a gateway socket path
+that is no longer there is left out of the snapshot, so it does not cover the live
+socket the engine's spawn found in its place. Both pointers are read from the
 gateway's live environment
 at each projection and go into the owner-only launch snapshot, never the wire. A
 key the server's own `env` sets, or one the wire keeps, wins. When the snapshot

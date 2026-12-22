@@ -174,17 +174,19 @@ def _record_delivered_success(job: CronJob, tally: _GateTally, stopped: str) -> 
 
 
 def _cron_auth_expiry(job: CronJob, exc: BaseException) -> bool:
-    """Whether a failed cron run failed only because the harness needs a new sign-in.
+    """Whether a failed cron run failed only for a reason a person clears outside the job.
 
-    Typed data only, never the error's text (``acp_error_needs_sign_in``): the
-    harness reported itself signed out (``AcpAuthRequired``), the ACP layer tagged a
-    session-expiry answer for the sign-in card (``auth_required``), or the error's
-    AWS code (``auth_error_code``) is an expired token. Agent jobs only: a command or script job never
-    runs the ACP turn those verdicts come from.
+    Typed data only, never the error's text: the harness needs a new sign-in
+    (``acp_error_needs_sign_in``: it reported itself signed out, the ACP layer tagged a
+    session-expiry answer for the sign-in card, or the error's AWS code is an expired
+    token), or an update removed the install this gateway runs from
+    (``AcpInstallRemoved``'s ``install_removed`` tag), which the restart its error asks
+    for clears. Agent jobs only: a command or script job never runs the ACP turn those
+    verdicts come from, and its own launch checks the interpreter (``cron_exec``).
     """
     if job.command or job.script:
         return False
-    return acp_error_needs_sign_in(exc)
+    return acp_error_needs_sign_in(exc) or getattr(exc, "install_removed", False) is True
 
 
 def _cron_failure_attribution(job: CronJob, _run_provider: object | None) -> tuple[bool, bool]:

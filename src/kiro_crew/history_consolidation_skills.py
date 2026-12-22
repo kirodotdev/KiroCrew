@@ -1094,7 +1094,7 @@ def _process_auto_skills(
                                 archive_after_days=self._archive_after_days,
                             )
                         except Exception:  # pragma: no cover - defensive
-                            self._logger.debug("Skill lifecycle pass failed", exc_info=True)
+                            self._logger.warning("Skill lifecycle pass failed", exc_info=True)
                     else:
                         # create_auto_skill returned None: invalid slug,
                         # oversized procedure, or directory already exists.

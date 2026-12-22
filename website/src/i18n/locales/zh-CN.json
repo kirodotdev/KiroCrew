@@ -14801,7 +14801,7 @@
         "network_error_during_preview": "预览时发生网络错误",
         "plan_memory_files": "计划记忆文件：",
         "replace": "替换",
-        "replace_mode_will_overwrite_existing_data_contin": "替换模式将覆盖现有数据。是否继续？",
+        "replace_mode_will_overwrite_existing_data_contin": "替换会用存档覆盖此安装的数据，存档里有哪些设置文件，就覆盖哪些，包括其中的审批、钩子和沙箱设置。替换不会暂停存档中的消息定时任务。只导入你自己创建的备份。是否继续？",
         "skills": "技能：",
         "upload_a_kirocrew_export_zip_to_restore_settings": "从 {{productName}} 导出的 zip 恢复设置。合并会跳过重复项，现有聊天不会被替换。",
         "workspace_files": "工作区文件：",
