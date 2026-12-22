@@ -64,11 +64,6 @@ UNATTENDED = {
 NEW = "harness-of-tomorrow"
 
 
-@pytest.fixture(autouse=True)
-def nothing_seen_below_its_floor(monkeypatch):
-    monkeypatch.setattr(chat_runtime_sharing_fabric, "_BELOW_FLOOR_AT", {})
-
-
 def _reason(module, backend: str, session_key: str = CHAT) -> str:
     return module.chat_sharing_ineligible_reason(
         session_key=session_key,

@@ -535,3 +535,21 @@ def _reset_live_requested_auto_clients():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _reset_harnesses_seen_below_their_floor():
+    """No harness seen below its recorded release yet: ``chat_runtime_sharing_fabric`` keeps
+    when each was in ``_BELOW_FLOOR_AT``, so one test's old engine would refuse a later
+    test's chats a shared engine on the same worker."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.chat_runtime_sharing_fabric")
+        if module is not None:
+            module._BELOW_FLOOR_AT.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
