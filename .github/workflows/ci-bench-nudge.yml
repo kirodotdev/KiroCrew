@@ -18,6 +18,8 @@ permissions:
 jobs:
   nudge:
     name: Bench Readiness Nudge
+    # A repository variable, read only on the benchmark branch.
+    if: github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && vars.BENCH_READINESS_NUDGE == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 70
     permissions:
@@ -29,8 +31,6 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/scripts
       - name: Wait for the readiness lanes, then dispatch PR Readiness
-        # A repository variable, read only on the benchmark branch.
-        if: github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && vars.BENCH_READINESS_NUDGE == '1'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
