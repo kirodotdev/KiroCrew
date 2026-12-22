@@ -27,6 +27,13 @@ def _forget_sandbox_exec_failure():
         module = sys.modules.get("kiro_crew.sandbox_probe")
         if module is not None:
             module._last_sandbox_exec_failure = None
+        # Status reads these existing process verdicts without re-probing the host.
+        wrapper = sys.modules.get("kiro_crew.sandbox_wrap")
+        if wrapper is not None:
+            wrapper._backend = None
+        spawn = sys.modules.get("kiro_crew.sandbox_spawn")
+        if spawn is not None:
+            getattr(spawn, "_APPLIED_STATE_CACHE", {}).clear()
 
     clear()
     try:

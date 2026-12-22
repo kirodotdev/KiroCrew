@@ -214,6 +214,7 @@ class SaveFolds:
     channel_folder_filed: bool = False
     tab_id: object = None
     rotation_generation: int | None = None
+    sandbox_floor: str = ""
     # Staged ``mutes_opened`` value. ``None`` (the default) means "read the live
     # ``slot.mutes_opened``", which every caller but the mute endpoint relies on.
     # The mute endpoint persists its NEW value through this fold while leaving the
@@ -547,6 +548,12 @@ def _read_context_withheld(r: _Read) -> None:
     from kiro_crew.session_context_scope import META_KEY, restored
 
     r.slot.context_withheld = restored(r.meta.get(META_KEY))
+
+
+def _sandbox_floor(slot: Any, folds: SaveFolds) -> Any:
+    from kiro_crew.chat_sandbox_floor import slot_floor, strictest
+
+    return strictest(slot_floor(slot), folds.sandbox_floor) or OMIT
 
 
 def _read_sandbox_floor(r: _Read) -> None:
@@ -1129,9 +1136,9 @@ FIELDS: tuple[Field, ...] = (
         "sandbox_floor",
         _ALL,
         attr="sandbox_floor",
-        # Raised, never lowered, so a carried-forward copy is current: not slot-owned.
-        line=_truthy(lambda s: s.sandbox_floor),
-        merge=_truthy(lambda s: s.sandbox_floor),
+        # Both writers fold the line read under the transcript lock with the live floor.
+        line=_sandbox_floor,
+        merge=_sandbox_floor,
         read=_read_sandbox_floor,
     ),
     Field(

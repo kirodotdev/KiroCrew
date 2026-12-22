@@ -9171,6 +9171,11 @@ setting: an absent or `null` field renders as unavailable. Because the field fol
 and after a reconnect (`['security-posture']` in `hooks/websocket/serverState.ts`). A `wrap_argv` branch
 added later that hands back an unwrapped child is a change to that function too.
 Pinned by `test_sandbox_applied_state.py` and `SecurityPanel.sandboxRow.test.tsx`.
+The off-loop reader also publishes a display-only verdict per requested tier.
+`cached_applied_sandbox_state` reads that verdict without probing or loading config or
+profiles, returning unknown for a cold/transient backend or changed in-process inputs
+(config/governance generations, scope, backend, enclosing-sandbox markers). Chat status
+uses this accessor; no spawn or wrap decision reads the display cache.
 
 **Derivation invariant.** Every control's `count` is `len(items)` — the pill and the
 expanded list can never disagree — and `items` are produced by an `items_fn`

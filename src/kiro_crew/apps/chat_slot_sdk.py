@@ -386,8 +386,9 @@ class ChatSlotSDK:
         generation and whether the runtime wrote it, the backend's verdict on the model,
         and whether a retry carrying a turn's consumption callbacks is queued, never the
         entry or a callback. Seam level 104 adds ``sandbox_floor``, the floor :meth:`open`
-        stamped (``""`` for none), and ``sandbox_level``, the tier the chat's next turn
-        starts at (``chat_sandbox_floor.slot_sandbox_status``). Answers without blocking.
+        stamped (``""`` for none), and ``sandbox_level``, the tier a new launch would
+        be confined at: ``"off"`` when unconfined, ``""`` when not known yet or refused
+        (``chat_sandbox_floor.slot_sandbox_status``). Answers without blocking.
         """
         slot = self.get(state, key)
         if slot is None:
@@ -498,16 +499,19 @@ class ChatSlotSDK:
 
         *sandbox* (seam level 104) is the chat's sandbox floor: ``"auto"``,
         ``"standard"``, ``"cc"``, ``"strict"`` or ``"off"``. Every session of the chat
-        then runs at the stricter of the gateway's tier and the floor, for the chat's
+        then requests the stricter of the gateway's tier and the floor, for the chat's
         whole life (``chat_sandbox_floor``). A name the gateway does not know, or one
         looser than its ``agent.sandbox`` (read off the event loop), raises
         ``chat_sandbox_floor.SandboxFloorRefused``, a :class:`ValueError` carrying a
         ``code``, and creates nothing. Unlike the fields above it reaches an existing
         slot too: its floor is raised to *sandbox*, never lowered, and a live session
-        spawned looser is replaced at its next turn. The floor is saved before success;
-        a failed write raises :class:`OSError` without publishing the new floor. A cold
-        open keeps the saved floor even when ``sandbox`` is omitted. ``""`` or ``None``
-        asks for no additional floor. :meth:`status` reads the floor and the tier back.
+        spawned looser is replaced at its next turn. A newborn takes its floor without
+        yielding or writing an extra line; codec-based first writes persist it, and an
+        owner's partial selection record is followed by a checked floor raise. An
+        existing line is raised before success; a failed write raises :class:`OSError`
+        without publishing the raise. A cold open restores the saved floor before any
+        write, retaining it even if that write fails. ``""`` or ``None`` adds no floor.
+        :meth:`status` reports the confinement the host can apply, not just the request.
         """
         self.check_key(key)
         for name, value in (
@@ -522,6 +526,7 @@ class ChatSlotSDK:
         birth_memory_mode = _birth_memory_mode(memory_mode)
         floor = await self._judged_floor(sandbox)
         existing = state.get_slot(key)
+        meta: dict[str, Any] = {}
         birth_project = ""
         birth_workspace = ""
         if existing is None:
@@ -579,15 +584,26 @@ class ChatSlotSDK:
             raise ChatSlotRefused(f"chat slot {key!r} is held by someone else")
         if birth_project and not getattr(slot, "project", ""):
             slot.project = birth_project
-        await self._stamp_floor(state, slot, floor)
+        if not meta:
+            _host("kiro_crew.chat_sandbox_floor", "stamp_newborn")(slot, floor)
+        else:
+            _host("kiro_crew.chat_sandbox_floor", "restore_slot_floor")(slot, meta)
+            await self._stamp_floor(state, slot, floor)
         return slot, True
 
     async def _judged_floor(self, sandbox: str | None) -> str:
-        """The floor *sandbox* asks for, judged against the gateway's ``agent.sandbox``."""
+        """Judge the floor against the gateway and resolve its display verdict off-loop."""
         if not sandbox:
             return ""
         gateway = await asyncio.to_thread(_host("kiro_crew.sandbox", "configured_sandbox_mode"))
-        return str(_host("kiro_crew.chat_sandbox_floor", "judged_floor")(sandbox, gateway))
+        floor = str(_host("kiro_crew.chat_sandbox_floor", "judged_floor")(sandbox, gateway))
+        try:
+            await asyncio.to_thread(
+                _host("kiro_crew.sandbox", "applied_sandbox_state"), floor or gateway
+            )
+        except Exception:
+            logger.debug("Sandbox display verdict unavailable", exc_info=True)
+        return floor
 
     async def _stamp_floor(self, state: Any, slot: Any, floor: str) -> None:
         """Save *slot*'s raised floor before publishing it for the session its turns run on."""

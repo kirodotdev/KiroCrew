@@ -516,6 +516,7 @@ def merge_empty_window(
     Raises ``OSError`` when the record is unreadable, so a close or an
     acknowledged edit is never reported durable on a merge that did not happen.
     """
+    from kiro_crew.chat_sandbox_floor import META_KEY, restored
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
     # A FORCED (or closing) save of a message-less slot is a metadata
@@ -591,6 +592,7 @@ def merge_empty_window(
             merged_closed_at = closed_at if closed_at is not None else time.time()
         folds = cp._metadata_codec.SaveFolds(
             memory_mode=mode,
+            sandbox_floor=restored(meta.get(META_KEY)),
             closed=closed,
             # Without the close a closed empty newborn's line stays open-shaped
             # and the next restart resurrects a tab the user dismissed.
@@ -866,6 +868,7 @@ def build_full_line(
     the transcript lock. The retired note ids are consumed only once the write that
     carries this line commits.
     """
+    from kiro_crew.chat_sandbox_floor import META_KEY, restored
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
     # Epoch stamp of WHEN the tab was closed. The channel-slot reconciler
@@ -1040,6 +1043,7 @@ def build_full_line(
         slot,
         folds=cp._metadata_codec.SaveFolds(
             memory_mode=_mode,
+            sandbox_floor=restored(existing_meta.get(META_KEY)),
             created_at=existing_meta.get("created_at") or slot.created_at,
             last_consolidated=existing_meta.get("last_consolidated", 0),
             closed=closed,

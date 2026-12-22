@@ -15183,11 +15183,17 @@ order does not know or one looser than the operator's `agent.sandbox`
 `sandbox_looser_than_gateway`, a 400 on the route), and raise the slot's `sandbox_floor`
 to it, never lower it, on a new slot and an existing one alike. The order is governance's
 `sandbox` scale (`off < standard < cc < strict`, `auto` read as `standard`), the one
-`sandbox.min_level` clamps on. The floor's metadata write is awaited before the slot or
-registry publishes it and before either open path returns success; a message-less chat
-gets a birth line too. A failed write raises from the SDK or answers 503 on the route,
-leaving the previous floor unchanged. A cold `open` keeps the saved floor even when
-`sandbox` is omitted. The floor is noted under the session key the chat's turns run on:
+`sandbox.min_level` clamps on. A newborn's in-memory slot is the authority until its
+first record exists: the floor is stamped without yielding, with no extra birth-line
+writer. Codec-based first writes include it; an owner's partial selection record is
+followed by an awaited floor raise before success, with selection rollback on failure.
+For a chat with a saved line, the floor-only update is awaited and checked before
+publication; a failure raises from the SDK or answers 503 on the route without publishing
+the raise. Both full saves and
+empty-window merges retain the stricter of the live floor and the line read under the
+transcript lock. A cold `open` restores the saved floor before attempting another write,
+so a write failure still leaves the durable floor in force. The floor is noted under
+the session key the chat's turns run on:
 at birth, at each restore once the link is read (`metadata_codec.seed_session_keyed`),
 and wherever a link moves the chat (a History resume past its refusals, a cron or workflow
 bind, or a channel rebind). Fresh channel surfaces, cron tabs and workflow result tabs
@@ -15201,12 +15207,12 @@ key's floor); a pooled child is never handed to a key with a floor
 (`bypass_sandbox_floor`); a dedicated sub-agent process of the chat takes its floor
 (`subagent_manager/turn_session.py`), and a shared one already runs in the chat's process.
 A later looser `agent.sandbox` leaves the chat at its floor. `status` adds `sandbox_floor`
-(`""` for none) and `sandbox_level`, the tier the next turn starts at: the strictest of the
-live session's spawn tier, the gateway's `agent.sandbox` and the floor. A governed
-`sandbox.min_level`, and `agent.harness_sandbox` on an enforced harness, can raise it
-further at the wrap; where Kiro Crew applies no OS sandbox of its own (Windows, a macOS
-spawn delegated to kiro-cli's internal sandbox) the tier names what was asked, as
-`agent.sandbox` does. `set_title` stores the
+(`""` for none) and `sandbox_level`, the tier a new launch would be confined at:
+`"off"` when unconfined, `""` when not known yet or refused. Status reads the cached
+host verdict without probing or loading config/profiles; SDK `open` resolves the verdict
+off the loop. Backend resets and changed config, governance or enclosing-sandbox inputs
+make the cached verdict unknown. Delegated harness confinement is not attested by this
+host verdict. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.

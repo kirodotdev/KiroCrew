@@ -1,7 +1,7 @@
 """A chat's sandbox floor: an app opens its chat at a stricter tier than the gateway's.
 
 ``ChatSlotSDK.open(sandbox=...)`` (seam level 104) and ``POST /api/chat/slots`` with a
-``sandbox`` field stamp a floor on a chat. Every session the chat's key starts runs at the
+``sandbox`` field stamp a floor on a chat. Every session the chat's key starts requests the
 stricter of the tier the gateway would start it at (``agent.sandbox``, raised by
 ``agent.harness_sandbox``) and the floor, so a floor only ever tightens. The order is
 governance's own ``sandbox`` scale (``off < standard < cc < strict``, ``auto`` read as
@@ -21,7 +21,9 @@ session spawned looser than the floor is recycled at its next claim, as for a st
 ``agent.sandbox`` (``eviction._sandbox_tightened``); a pooled child, spawned with no key,
 is never handed to a key with a floor; a dedicated sub-agent process of the chat takes
 the chat's floor (:func:`inherit_floor`). A later looser ``agent.sandbox`` leaves the
-chat at its floor, and a stricter one tightens it as it tightens every session.
+chat at its floor, and a stricter one tightens it as it tightens every session. Status
+reads the cached host verdict without probing: permitted unconfined launches report
+``off``, and an unknown verdict reports ``""``.
 
 Owning spec: ``docs/system-specs/modules/app-kit-platform.md`` § 41.
 """
@@ -159,68 +161,121 @@ def slot_floor(slot: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
+async def has_saved_line(state: Any, name: str | None) -> bool:
+    """Read whether a named create already has a durable line, before it mints its slot."""
+    if not name or state.conversation_log is None:
+        return False
+    from kiro_crew.dashboard.chat_utils import _history_key_for, _normalize_slot_key
+
+    try:
+        meta, readable = await asyncio.to_thread(
+            state.conversation_log.get_metadata_status,
+            _history_key_for(_normalize_slot_key(name)),
+        )
+        if readable:
+            return bool(meta)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Could not read the chat's sandbox floor", exc_info=True
+        )
+    raise SandboxFloorRefused(SANDBOX_FLOOR_UNPERSISTED, "Could not read the chat. Try again.")
+
+
+async def prepare(state: Any, name: str | None, value: object, config: Any) -> tuple[str, bool]:
+    """Judge a create's floor and whether its named chat already has a record."""
+    floor = judged_floor(value, getattr(getattr(config, "agent", None), "sandbox", ""))
+    return floor, await has_saved_line(state, name) if floor else False
+
+
+def stamp_newborn(slot: Any, floor: str) -> None:
+    """Birth a floor with its slot; the create's owning transaction persists it."""
+    if floor:
+        restore_slot_floor(slot, {META_KEY: floor})
+        slot._dirty = True
+
+
 async def stamp_slot(state: Any, slot: Any, floor: str, session_key: str) -> None:
-    """Persist the raised floor before publishing it; a failed write leaves it untouched."""
+    """Raise an existing line before publishing; a line-less chat stays memory-owned."""
     if not floor:
         return
     from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
     from kiro_crew.dashboard.chat_utils_slots import slot_history_key
-    from kiro_crew.dashboard.slot_persistence import metadata_codec
 
     log = state.conversation_log
     if log is None:
-        raise OSError("Could not save the chat's sandbox floor")
+        stamp_newborn(slot, floor)
+        return
     history_key = slot_history_key(slot)
     raised = strictest(slot_floor(slot), floor)
-    # A message-less newborn needs a complete birth line; an existing transcript
-    # needs only its floor changed, never its rows or other saved settings.
-    fields = metadata_codec.encode(
-        slot,
-        folds=metadata_codec.SaveFolds(
-            memory_mode=slot.memory_mode, created_at=slot.created_at, tab_id=slot._tab_id
-        ),
-    )
+    fields: dict[str, str] = {}
+    no_line = False
 
     def guard(meta: dict) -> bool:
+        nonlocal no_line
         if (
             state.get_slot(slot.key) is not slot
             or slot_history_key(slot) != history_key
             or log.delete_in_flight(history_key)
         ):
             return False
-        if meta:
-            fields.clear()
+        no_line = not meta
+        if no_line:
+            return False
         fields[META_KEY] = strictest(raised, restored(meta.get(META_KEY)))
         return True
 
     async def commit() -> None:
-        if not await asyncio.to_thread(
+        written = await asyncio.to_thread(
             log.update_metadata_if, history_key, fields, guard, require_write=True
-        ):
+        )
+        if not written and not no_line:
             raise OSError("Could not save the chat's sandbox floor")
         if state.get_slot(slot.key) is not slot or slot_history_key(slot) != history_key:
             raise OSError("The chat changed while saving its sandbox floor")
         # A concurrent raise may have completed while this write awaited its worker.
-        setattr(slot, META_KEY, strictest(slot_floor(slot), fields[META_KEY]))
+        setattr(slot, META_KEY, strictest(slot_floor(slot), fields.get(META_KEY, raised)))
+        if no_line:
+            slot._dirty = True
         note_floor(session_key, slot_floor(slot))
 
     # Cancellation cannot strand a committed floor without its in-memory publication.
     await run_to_completion(commit())
 
 
-async def stamp_slot_error(state: Any, slot: Any, floor: str, session_key: str) -> str | None:
+async def stamp_slot_error(state: Any, slot: Any, floor: str) -> str | None:
     """The create route's error text when a floor cannot be saved, otherwise ``None``.
 
     The route answers it as ``{"error": <this>, "code": SANDBOX_FLOOR_UNPERSISTED}``.
     """
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
     try:
-        await stamp_slot(state, slot, floor, session_key)
+        await stamp_slot(state, slot, floor, effective_session_key(slot))
     except Exception:
         logging.getLogger(__name__).warning(
             "Could not save the chat's sandbox floor", exc_info=True
         )
         return "Could not save the chat's sandbox floor. Try again."
     return None
+
+
+async def finish_owner(state: Any, slot: Any, selection_change: Any) -> Any:
+    """Finish the floor after the owner's selection writer creates its partial first line."""
+    from aiohttp import web
+
+    from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn
+    from kiro_crew.dashboard.chat_utils import drained_to_thread, effective_session_key
+    from kiro_crew.session_agent_selection import restore_agent_selection
+
+    key = effective_session_key(slot)
+    error = await stamp_slot_error(state, slot, slot_floor(slot))
+    if error is None:
+        return None
+    if _retract_failed_newborn(state, slot):
+        await drained_to_thread(restore_agent_selection, key, selection_change)
+    else:
+        slot._dirty = True
+    return web.json_response({"error": error, "code": SANDBOX_FLOOR_UNPERSISTED}, status=503)
 
 
 def restored(value: object) -> str:
@@ -239,14 +294,13 @@ def restore_slot_floor(slot: Any, meta: Mapping[str, Any]) -> None:
 
 
 def slot_sandbox_status(state: Any, slot: Any, session_key: str) -> dict[str, str]:
-    """``sandbox_floor`` and ``sandbox_level`` of *slot*, read in memory (seam level 104).
+    """The chat's requested floor and the confinement a new launch would apply (level 104).
 
-    ``sandbox_level`` is the tier the chat's next turn starts at, as a tier name: the
-    strictest of its live session's spawn tier (when one is live), the gateway's
-    ``agent.sandbox`` and the floor, since a live session looser than the other two is
-    recycled at the next claim. A governed ``sandbox.min_level``, and
-    ``agent.harness_sandbox`` for an enforced harness, can raise it further at the wrap,
-    never lower it. ``""`` only when none of the three reads as a tier.
+    The requested tier is the strictest of the live session's spawn tier, the gateway
+    setting and the floor. ``sandbox.cached_applied_sandbox_state`` reads the last known
+    verdict without probing or loading config/profiles. ``sandbox_level`` is the tier
+    a new launch would be confined at, ``"off"`` when unconfined, or ``""`` when not
+    known yet or refused. Answers without blocking.
     """
     sessions = getattr(state, "sessions", None)
     get_provider = getattr(sessions, "get_provider", None)
@@ -259,10 +313,19 @@ def slot_sandbox_status(state: Any, slot: Any, session_key: str) -> dict[str, st
         gateway = _SANDBOX_MODE_FALLBACK
     floor = slot_floor(slot)
     live = getattr(provider, "sandbox_mode", None) if provider is not None else None
-    return {
-        "sandbox_floor": floor,
-        "sandbox_level": strictest(live, gateway, floor, floor_for(session_key)),
-    }
+    from kiro_crew.sandbox import cached_applied_sandbox_state
+
+    requested = strictest(live, gateway, floor, floor_for(session_key))
+    try:
+        applied = cached_applied_sandbox_state(requested)
+        level = ""
+        if applied is not None:
+            level = str(applied["tier"]) if applied["state"] == "enforced" else "off"
+            if applied["state"] == "refused":
+                level = ""
+    except Exception:
+        level = ""
+    return {"sandbox_floor": floor, "sandbox_level": level}
 
 
 __all__ = [
@@ -271,16 +334,20 @@ __all__ = [
     "SANDBOX_LOOSER_THAN_GATEWAY",
     "UNKNOWN_SANDBOX",
     "SandboxFloorRefused",
+    "finish_owner",
     "floor_for",
     "forget_floor",
+    "has_saved_line",
     "inherit_floor",
     "judged_floor",
     "note_floor",
+    "prepare",
     "restore_slot_floor",
     "restored",
     "session_tier",
     "slot_floor",
     "slot_sandbox_status",
+    "stamp_newborn",
     "stamp_slot",
     "stamp_slot_error",
     "strictest",

@@ -2854,13 +2854,16 @@ no longer destroy older turns.
     append that lands between the pre-lock window snapshot and the lock — a known,
     narrow residual window (the dropped tail is handled by the rewrite's
     archive-diff, not the foreign scan).
-- **The metadata line is a fold, and three of its fields only move one way**
+- **The metadata line is a fold, with monotonic fields**
   (`metadata_line.py`, encoding through `metadata_codec.py`). A full save rebuilds
   the slot-owned fields from slot state
   and carries every key another layer owns (`carry_unowned_metadata`); a forced
   or closing save of a message-less slot merges instead, writing clearable fields
   even when empty because a merge cannot delete a key, and only into a line that
-  exists. The periodic pass (`DashboardPersistenceCoordinator.flush_slot_now`)
+  exists. Both forms write `sandbox_floor` as the stricter of the live slot's floor
+  and the saved floor read under the transcript lock, so a concurrent save cannot undo
+  a committed raise before its in-memory publication. The periodic pass
+  (`DashboardPersistenceCoordinator.flush_slot_now`)
   forces this merge for a dirty message-less slot, so a `session_create` newborn's
   sidebar color or title edit reaches its birth line while a plain empty tab still
   gets no file. Only that pass passes `refuse_stale_empty_merge`: inside the
