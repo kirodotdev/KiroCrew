@@ -229,6 +229,7 @@ def _deregister_skills(app_name: str) -> int:
                         if (
                             other != app_skills_dir
                             and not platform_compat.is_link_or_junction(other)
+                            and (app_dir(other.name) / INSTALLED_META_FILENAME).is_file()
                             and platform_compat.is_link_or_junction(sibling)
                         ):
                             platform_compat.symlink_or_junction(

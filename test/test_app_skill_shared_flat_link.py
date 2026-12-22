@@ -35,3 +35,20 @@ def test_deregistering_the_flat_link_owner_hands_it_to_the_other_app(tmp_path, a
 
     bridges._deregister_skills("app-a")
     assert not flat.exists() and not flat.is_symlink()
+
+
+def test_a_user_folder_holding_the_same_name_does_not_take_the_flat_link(tmp_path, app_home):
+    first = _install_with_skill(tmp_path, "app-a")
+    second = _install_with_skill(tmp_path, "app-b")
+    bridges._register_skills("app-a", first, app_dir("app-a"))
+    bridges._register_skills("app-b", second, app_dir("app-b"))
+    user_target = tmp_path / "user-skill"
+    user_target.mkdir()
+    user_dir = _skills_dir() / "aaa-user"  # sorts before app-a
+    user_dir.mkdir()
+    os.symlink(user_target, user_dir / "shared")
+
+    bridges._deregister_skills("app-b")
+
+    flat = _skills_dir() / "shared"
+    assert os.path.realpath(flat) == os.path.realpath(app_dir("app-a") / "skills" / "shared")
