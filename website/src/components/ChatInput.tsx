@@ -6,7 +6,6 @@ import { ArrowUp, Loader2, RotateCw, Sparkles, CheckCircle, Lock, FolderOpen, Gi
 import SketchDialog from './SketchDialog'
 import QuoteCard from '../pages/chat/QuoteCard'
 import CopyBranchButton from './CopyBranchButton'
-import { JjIcon } from './BrandIcon'
 import ProjectAwsProfileStatus from './ProjectAwsProfile'
 import { useSlotRemoteEnvironment } from './sessionEnvironmentHooks'
 import { OverlayPortal } from './overlayRoot'
@@ -1835,9 +1834,7 @@ function ChatInput({
                 branch={projectBranch}
                 copyText={projectJj ? projectBranch.split(' ')[0] : projectBranch}
                 label={projectDetached ? i18nT('components.chatInput.git_commit') : i18nT('components.chatInput.git_branch')}
-                icon={projectJj
-                  ? <JjIcon size={13} testId="composer-branch-icon" />
-                  : projectDetached
+                icon={projectDetached
                   ? <GitCommitHorizontal size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />
                   : <GitBranch size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />}
                 className="max-w-[220px] font-mono opacity-70 hover:opacity-100 hover:text-text"

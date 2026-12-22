@@ -4,7 +4,6 @@ import discordMarkUrl from '../assets/discord-mark.svg'
 import coderMarkUrl from '../assets/coder-mark.svg'
 import flyMarkUrl from '../assets/fly-mark.svg'
 import boxdMarkUrl from '../assets/boxd-mark.svg'
-import jjMarkUrl from '../assets/jj-mark.svg'
 
 /**
  * Monochrome brand marks (GitHub, Discord, the Kiro ghost) tinted via CSS
@@ -81,10 +80,4 @@ export function FlyIcon({ size = 16 }: { size?: number }) {
  * and follows the theme's currentColor. */
 export function BoxdIcon({ size = 16 }: { size?: number }) {
   return <BrandGlyph url={boxdMarkUrl} size={size} />
-}
-
-/** The Jujutsu (jj) blue-jay logo, one colour, for the project chip of a jj
- * workspace. Masked, so it follows currentColor like the lucide git icons. */
-export function JjIcon({ size = 16, testId }: { size?: number; testId?: string }) {
-  return <BrandGlyph url={jjMarkUrl} size={size} testId={testId} />
 }
