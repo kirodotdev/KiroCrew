@@ -115,7 +115,9 @@ run fails with that reason; a refresh job that is off is refused there too, so a
 "Run now" on one still waiting for the owner runs nothing. So is a job whose type and script
 the page in force does not declare (`RETIRED_ERROR`), so a job a failed sync left behind
 runs nothing; a removal that fails part-way still stops the runs of the jobs it removed. Integrity reads use the
-guarded reader (`safe_read_file_bytes_nolink`, bounded and inside `crons/`). Applying the page again writes the approved bytes back.
+guarded reader (`safe_read_file_bytes_nolink`, bounded and inside `crons/`). Applying the page again writes the package's bytes back,
+and a job that was on goes off: its yes may have been given to the swapped bytes, never
+these. The refresh bar masks labels and errors with `redact_via_context`, as the page does.
 The state read marks such a source `changed` and the bar shows an error notice. The
 launcher closes the last gap: `cron_exec` passes `page_refresh.expected_digest`, and
 `run_script_sandboxed` reads the file once, checks the digest on those bytes and sends
