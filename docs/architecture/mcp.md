@@ -3175,6 +3175,9 @@ server at once (`http_front_probes._open_ahead`: register and `ensure_backend`, 
 the backend), and KAS's first `initialize` of that server takes it: the grant goes
 out before `session/new` and KAS asks for its servers only after that answers, so
 a backend that was not running starts during `session/new` instead of after it.
+The backend is told which chat the connection speaks for before it attaches
+(`connection_fabric.name_caller`), so a `roots/list` sent before that `initialize` is
+answered as for any local chat.
 A re-grant after a gatewayd restart opens nothing ahead: the engine connected its
 servers before the restart and may never initialize one again, so each session opens
 at the engine's own `initialize` instead.

@@ -284,6 +284,13 @@ the one per-caller hook on the forward path):
   stub attaches, so the chat's folder is seeded first
   (`seed_caller_folder`, from `daemon/replacement.py`) and a roots request
   during the replayed handshake is answered, not declined.
+  With the runtime fabric on, a local chat is also named to the backend before its
+  stub attaches (`connection_fabric.name_caller`, on first attach and on a respawn).
+  A front session opened ahead sends its first frame about 0.5 s after it attaches.
+  Unnamed for that time it counted as not local, so a server that asked for its
+  roots then was refused, recorded `unroutable_server_request` and was withdrawn
+  from sharing. A chat that is not local, or has no session yet, is still named by
+  its first frame.
 - **Protocol 2026-07-28** has no handshake and no `roots/list`, so a server
   given no folder can never receive one there (server-filesystem 2.4.1 refuses
   every call). The gateway answers a stub's `server/discover` on a third-party
