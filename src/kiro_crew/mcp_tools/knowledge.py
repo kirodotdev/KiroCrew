@@ -85,6 +85,17 @@ def _caller_scope(db: Any) -> knowledge_audience.Scope:
     return knowledge_audience.scope_for(knowledge_audience.for_member(member))
 
 
+def _caller_may_change() -> bool:
+    """Whether the gateway says this caller may change the library (``may_change``
+    from ``GET /api/knowledge/agent-scope``). Asked on every delete, even of a
+    library with no bot's source, and false when the gateway cannot answer."""
+    try:
+        payload = mcp_core._get("/api/knowledge/agent-scope", timeout=10.0)
+    except Exception:
+        return False
+    return isinstance(payload, dict) and payload.get("may_change") is True
+
+
 # Appended when the embedding model cannot serve this search, so the caller
 # knows meaning-based (and CJK) matches were not tried.
 _KEYWORD_ONLY_NOTE = " (vector path unavailable; keyword results only)"
@@ -364,6 +375,19 @@ def knowledge_dedup(name: str, args: dict[str, Any]) -> str:
             outcome="not_configured",
         )
         return "Knowledge Library is not configured. Ingest documents via the dashboard first."
+    if apply and not _caller_may_change():
+        mcp_core.sel().log_tool_invocation(
+            session_key=mcp_core._resolve_session_key(),
+            source="mcp",
+            tool_name="knowledge_dedup",
+            outcome="denied",
+            metadata={"apply": True},
+        )
+        return (
+            "Not deleted -- this conversation may not change the knowledge library "
+            "(an app's grant that only reads the Bot's memory, or the gateway could "
+            "not say). Run knowledge_dedup without apply to see the duplicates."
+        )
     store = mcp_core.KnowledgeStore(str(db_path))
     try:
         # Only documents this caller may read are paired, so a bot neither

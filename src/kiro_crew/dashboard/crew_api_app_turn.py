@@ -171,6 +171,24 @@ def _refused(tool_name: str, grant_id: str, code: str, message: str) -> web.Resp
     return web.json_response({"error": message, "code": code}, status=403)
 
 
+async def grant_allows_knowledge_change(request: Any) -> bool:
+    """Whether the calling session may change the knowledge library: it is no local
+    grant's, or its grant's memory setting is ``read_write``. A grant that cannot be
+    read may not."""
+    grant_id = grant_of_request(request)
+    if not grant_id:
+        return True
+    from kiro_crew.dashboard import local_authorization as la
+
+    try:
+        setting = await asyncio.to_thread(
+            lambda: la.gateway_local_authorization().memory_setting(grant_id)
+        )
+    except Exception:
+        return False
+    return setting == "read_write"
+
+
 async def knowledge_document_refusal(
     request: Any,
     tool_name: str = "knowledge.agent_document.add",
@@ -182,22 +200,11 @@ async def knowledge_document_refusal(
     adding a document by default, removing a source for ``knowledge_remove_source``.
     ``None`` for any other caller. A grant that cannot be read is refused.
     """
-    grant_id = grant_of_request(request)
-    if not grant_id:
-        return None
-    from kiro_crew.dashboard import local_authorization as la
-
-    try:
-        setting = await asyncio.to_thread(
-            lambda: la.gateway_local_authorization().memory_setting(grant_id)
-        )
-    except Exception:
-        setting = "none"
-    if setting == "read_write":
+    if await grant_allows_knowledge_change(request):
         return None
     return _refused(
         tool_name,
-        grant_id,
+        grant_of_request(request),
         "grant_memory_read_only",
         "This conversation was started by an app whose grant does not let it change "
         f"the Bot's memory, so it cannot {change} the knowledge library.",

@@ -1375,6 +1375,10 @@ class TestKnowledgeDedup:
             monkeypatch,
             [{"loser": "a.md", "winner": "b.md", "items_deleted": 1, "reason": "same hash"}],
         )
+        # The gateway says this caller may change the library.
+        monkeypatch.setattr(
+            mcp_core, "_get", lambda *_a, **_k: {"member": None, "may_change": True}
+        )
         out = _call_tool("knowledge_dedup", {"apply": True})
         assert applied == [True]
         assert out.startswith("Deleted — 1 duplicate document(s):")

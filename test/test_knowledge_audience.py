@@ -739,6 +739,121 @@ def test_a_write_from_a_session_the_gateway_cannot_vouch_for_is_refused():
     assert member is None and refusal is not None and refusal.status == 409
 
 
+GRANT_SETTINGS = {
+    "no grant": (None, True),
+    "memory none": ("none", False),
+    "memory read": ("read", False),
+    "memory read_write": ("read_write", True),
+    "grant unreadable": (OSError("grants unreadable"), False),
+}
+
+
+def _grant_call(call, setting, *, member="member-a", verified=True):
+    """Run *call(request)* as bot A's tool call under a grant whose memory is *setting*."""
+    from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
+
+    request, scope = _request(internal=True, member=member)
+    scope.session = "chat-1"
+    scope.verified = verified
+    planted = {"internal_auth": True}
+    if setting is not None:
+        planted["app"] = f"{LOCAL_GRANT_APP_PREFIX}g1"
+    request.get = planted.get
+
+    async def fake_scope(_request):
+        return scope
+
+    def memory_setting(_grant_id):
+        if isinstance(setting, Exception):
+            raise setting
+        return setting
+
+    authorization = SimpleNamespace(memory_setting=memory_setting)
+    with (
+        patch("kiro_crew.dashboard.handlers._shared.member_request_scope", fake_scope),
+        patch.object(la, "gateway_local_authorization", lambda: authorization),
+    ):
+        return asyncio.run(call(request))
+
+
+@pytest.mark.parametrize("case", list(GRANT_SETTINGS))
+def test_a_bots_document_is_written_only_under_a_grant_that_may_change_memory(case):
+    """The write's own audience check refuses a grant without read_write, never writing Global."""
+    from kiro_crew.dashboard.handlers import knowledge
+
+    setting, may_change = GRANT_SETTINGS[case]
+    member, refusal = _grant_call(knowledge.knowledge_writer, setting)
+    if may_change:
+        assert (member, refusal) == ("member-a", None)
+    else:
+        assert member is None and refusal is not None and refusal.status == 403
+
+
+@pytest.mark.parametrize("case", list(GRANT_SETTINGS))
+def test_the_agent_scope_says_whether_the_caller_may_change_the_library(case):
+    from kiro_crew.dashboard.handlers import knowledge
+
+    setting, may_change = GRANT_SETTINGS[case]
+    response = _grant_call(knowledge.agent_scope, setting)
+    assert json.loads(response.text)["may_change"] is may_change
+
+
+def test_a_session_the_gateway_cannot_vouch_for_may_not_change_the_library():
+    from kiro_crew.dashboard.handlers import knowledge
+
+    response = _grant_call(knowledge.agent_scope, None, verified=False)
+    assert json.loads(response.text) == {"member": None, "may_change": False}
+
+
+def test_a_grants_session_with_no_bot_has_its_document_refused_not_written_global():
+    from kiro_crew.dashboard.handlers import knowledge
+
+    member, refusal = _grant_call(knowledge.knowledge_writer, "read_write", member=None)
+    assert member is None and refusal is not None and refusal.status == 409
+
+
+@pytest.mark.parametrize(
+    ("scope_reply", "deletes"),
+    [
+        ({"member": "member-a", "may_change": True}, True),
+        ({"member": "member-a", "may_change": False}, False),
+        ({"member": "member-a"}, False),
+        (OSError("gateway down"), False),
+    ],
+    ids=["may change", "read-only grant", "old gateway", "gateway down"],
+)
+def test_knowledge_dedup_deletes_only_when_the_gateway_says_the_caller_may_change(
+    library, scope_reply, deletes
+):
+    from kiro_crew import mcp_core
+
+    _store, _ids, home = library
+    applied = []
+
+    def sweep(_store, *, apply, scope=None):
+        applied.append(apply)
+        return []
+
+    def fake_get(_path, session_key=None, *, timeout=10):
+        if isinstance(scope_reply, Exception):
+            raise scope_reply
+        return scope_reply
+
+    with (
+        patch.object(mcp_core, "config_dir", return_value=home),
+        patch.object(mcp_core, "_get", side_effect=fake_get),
+        patch.object(mcp_core, "dedup_sweep", sweep),
+    ):
+        text = mcp_core._call_tool_inner("knowledge_dedup", {"apply": True})
+        preview = mcp_core._call_tool_inner("knowledge_dedup", {})
+    if deletes:
+        assert applied == [True, False]
+    else:
+        assert applied == [False] and text.startswith("Not deleted")
+    assert preview == "No cross-source duplicate documents found."
+
+
 @pytest.mark.parametrize("kind", [{"internal": True}, {"app": "notes"}], ids=["tool", "app"])
 def test_only_the_owner_picks_whom_a_source_is_for(kind):
     from kiro_crew.dashboard.handlers import knowledge

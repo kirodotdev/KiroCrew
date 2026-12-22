@@ -176,21 +176,39 @@ async def knowledge_writer(request: web.Request) -> tuple[str | None, web.Respon
 
     Reads fail closed to Global; a write must not. A tool call that names a
     session the gateway cannot vouch for is refused, so a bot's document never
-    lands in the Global row because its identity could not be read.
+    lands in the Global row because its identity could not be read. A local
+    grant's session is checked for ``read_write`` here, where the audience is
+    decided, and refused without it: a grant lost since the route's first check
+    refuses the write instead of making the reader Global.
     """
+    from kiro_crew.dashboard.crew_api_app_turn import knowledge_document_refusal
     from kiro_crew.dashboard.handlers._shared import member_request_scope
 
-    if request.get("internal_auth") is True:
-        scope = await member_request_scope(request)
-        if scope.session and not scope.verified:
-            return None, refusal(
-                "agent_document.add",
-                "member_identity_unavailable",
-                "This chat's identity could not be read; nothing was added.",
-                status=409,
-            )
-    reader = await knowledge_reader(request)
-    return reader.member_id, None
+    if request.get("internal_auth") is not True:
+        reader = await knowledge_reader(request)
+        return reader.member_id, None
+    scope = await member_request_scope(request)
+    if scope.session and not scope.verified:
+        return None, refusal(
+            "agent_document.add",
+            "member_identity_unavailable",
+            "This chat's identity could not be read; nothing was added.",
+            status=409,
+        )
+    if (grant_denied := await knowledge_document_refusal(request)) is not None:
+        return None, grant_denied
+    # The grant allows memory, so the member is the session's own, read once.
+    execution = scope.execution if scope.verified else None
+    member = execution.member_id if execution is not None else None
+    if member is None and _grant_of(request.get("app")):
+        # A grant's session runs for one Bot: without it the document is refused, not Global.
+        return None, refusal(
+            "agent_document.add",
+            "member_identity_unavailable",
+            "This chat's identity could not be read; nothing was added.",
+            status=409,
+        )
+    return member, None
 
 
 def audience_bot_names() -> dict[str, str]:

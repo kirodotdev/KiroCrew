@@ -17,7 +17,10 @@ from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig, coerce_config_field, data_home, read_config_text
 from kiro_crew.dashboard.body_numbers import body_int
-from kiro_crew.dashboard.crew_api_app_turn import knowledge_document_refusal
+from kiro_crew.dashboard.crew_api_app_turn import (
+    grant_allows_knowledge_change,
+    knowledge_document_refusal,
+)
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
@@ -288,12 +291,22 @@ async def agent_scope(request: web.Request) -> web.Response:
     the calling bot, or ``null`` for any other caller, which reads Global only.
     The tool's search reads the hidden sources inside each statement
     (``knowledge/audience.py``), so a source made for another bot a moment ago
-    is hidden too.
+    is hidden too. ``may_change`` says whether the caller may change the
+    library (``knowledge_dedup`` deletes only when it is true): false for a
+    session the gateway cannot vouch for, and for a local grant's session whose
+    grant is not ``read_write``.
     """
     if (refused := _internal_only(request)) is not None:
         return refused
+    from kiro_crew.dashboard.handlers._shared import member_request_scope
+
     reader = await knowledge_reader(request)
-    return web.json_response({"member": reader.member_id})
+    scope = await member_request_scope(request)
+    # A session the gateway cannot vouch for changes nothing, as knowledge_writer refuses it.
+    may_change = (not scope.session or scope.verified) and await grant_allows_knowledge_change(
+        request
+    )
+    return web.json_response({"member": reader.member_id, "may_change": may_change})
 
 
 async def agent_remove_source(request: web.Request) -> web.Response:
