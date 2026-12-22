@@ -9,6 +9,7 @@ next request, and ``config get`` prints what the route serves.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 
@@ -73,6 +74,82 @@ async def test_a_same_size_same_mtime_overlay_replace_is_served() -> None:
     replace_with_retry(fresh, config_local_path())  # an atomic replace, size and mtime kept
     assert config_local_path().stat().st_size == st.st_size
     assert await _served() == _team("bbbb")
+
+
+@pytest.mark.asyncio
+async def test_a_preset_without_an_agents_list_is_not_served() -> None:
+    incomplete = {"id": "review", "label": "Review"}
+    _write(config_path(), BASE)
+    _write(config_local_path(), {"channel_presets": [incomplete, *_team("local"), "x"]})
+    assert await _served() == _team("local")
+    _write(config_local_path(), {"channel_presets": [incomplete, {**incomplete, "agents": "x"}]})
+    assert await _served() == handlers_channel._DEFAULT_PRESETS
+
+
+@pytest.mark.asyncio
+async def test_an_empty_preset_list_serves_the_built_ins() -> None:
+    _write(config_path(), BASE)
+    _write(config_local_path(), {"channel_presets": []})
+    assert await _served() == handlers_channel._DEFAULT_PRESETS
+
+
+@pytest.mark.asyncio
+async def test_a_second_preset_with_the_same_id_is_not_served(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    first, second = _team("team"), [{**_team("team")[0], "label": "second"}]
+    _write(config_local_path(), {"channel_presets": [*first, *second, *_team("other")]})
+    with caplog.at_level("WARNING", logger=handlers_channel.__name__):
+        assert await _served() == [*first, *_team("other")]
+    assert "channel_presets: 1 preset(s)" in caplog.text
+
+
+AGENT = {"role": "lead", "task": "{topic}"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "preset",
+    [
+        {"id": "x", "agents": [None]},
+        {"id": "x", "agents": [{**AGENT, "role": 3}]},
+        {"id": "x", "agents": [{**AGENT, "task": ["t"]}]},
+        {"id": "x", "agents": [{**AGENT, "is_orchestrator": "false"}]},
+        {"id": "x", "label": {"en": "X"}, "agents": [AGENT]},
+        {"id": "", "agents": [AGENT]},
+        {"label": "X", "agents": [AGENT]},
+    ],
+    ids=[
+        "null-agent",
+        "non-string-role",
+        "non-string-task",
+        "non-boolean-orchestrator",
+        "object-label",
+        "empty-id",
+        "no-id",
+    ],
+)
+async def test_a_preset_the_dialog_cannot_render_is_not_served(preset) -> None:
+    _write(config_local_path(), {"channel_presets": [preset, *_team("local")]})
+    assert await _served() == _team("local")
+
+
+@pytest.mark.asyncio
+async def test_an_overlay_read_failure_that_clears_is_read_again(monkeypatch) -> None:
+    real_read = L.read_endorsed_config_text
+    failing = {"on": True}
+
+    def read(path):
+        if failing["on"] and path == config_local_path():
+            raise OSError(errno.EIO, "I/O error", str(path))
+        return real_read(path)
+
+    monkeypatch.setattr(L, "read_endorsed_config_text", read)  # the facade patches every holder
+    _write(config_path(), BASE)
+    _write(config_local_path(), OVERLAY)
+    assert await _served() == BASE["channel_presets"]
+    failing["on"] = False  # both files and their stat signatures unchanged
+    assert await _served() == OVERLAY["channel_presets"]
 
 
 def test_config_get_prints_what_the_route_serves(capsys: pytest.CaptureFixture) -> None:

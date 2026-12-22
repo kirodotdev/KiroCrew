@@ -19,14 +19,14 @@ BASE = {
     "dashboard": {"max_background_turns": 4, "export_include_layer_b": False},
     "sel": {"keep": 5},
     "connections": {"tool_aliases": False},
-    "channel_presets": [{"name": "base"}],
+    "channel_presets": [{"id": "team", "label": "base", "agents": []}],
 }
 OVERLAY = {
     "voice_reply": {"voice_id": "Matthew", "engine": "neural"},
     "dashboard": {"max_background_turns": 8, "export_include_layer_b": True},
     "sel": {"keep": 50},
     "connections": {"tool_aliases": True},
-    "channel_presets": [{"name": "overlay"}],
+    "channel_presets": [{"id": "team", "label": "overlay", "agents": []}],
 }
 
 
@@ -87,7 +87,7 @@ def test_config_get_reports_what_an_overlay_reading_key_uses(capsys, monkeypatch
         "voice_reply.engine": "neural",
         "dashboard.max_background_turns": 8,
         "sel.keep": 50,
-        "channel_presets": [{"name": "overlay"}],
+        "channel_presets": [{"id": "team", "label": "overlay", "agents": []}],
     }
     for _ in range(2):  # the disk read, then the validated-data cache hit
         for key, value in in_effect.items():
@@ -123,7 +123,7 @@ def test_diagnose_settings_rows_carry_the_value_in_effect() -> None:
     assert rows["dashboard.max_background_turns"] == 8
     assert rows["sel"] == {"keep": 50}
     assert rows["connections"] == {"tool_aliases": False}
-    assert rows["channel_presets"] == [{"name": "overlay"}]
+    assert [p["label"] for p in rows["channel_presets"]] == ["overlay"]
     assert rows["dashboard.export_include_layer_b"] is False
 
 

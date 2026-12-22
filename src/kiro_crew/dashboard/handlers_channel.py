@@ -20,9 +20,9 @@ from kiro_crew.channel import (
 from kiro_crew.config.load_memo import config_signature
 from kiro_crew.config.loader import (
     coerce_config_field,
+    config_local_path,
     config_path,
-    overlay_entry,
-    read_config_text,
+    read_merged_config_files,
 )
 from kiro_crew.sel import sel
 
@@ -204,38 +204,89 @@ async def _get_channel_body(request: web.Request):
 _presets_cache: tuple[tuple, object] | None = None
 
 
+def _optional_str(entry: dict, key: str) -> bool:
+    return isinstance(entry.get(key, ""), str)
+
+
+def _renderable_agent(agent: object) -> bool:
+    return (
+        isinstance(agent, dict)
+        and isinstance(agent.get("role"), str)
+        and _optional_str(agent, "task")
+        and isinstance(agent.get("is_orchestrator", False), bool)
+    )
+
+
+def _renderable_preset(preset: object) -> bool:
+    """Whether *preset* has the shape the New Channel dialog renders.
+
+    The dialog's ``Preset`` type (website/src/pages/ChannelPage.tsx): a non-empty
+    string ``id``, a string ``label`` when present, and an ``agents`` list of
+    objects, each with a string ``role``, a string ``task`` when present and a
+    boolean ``is_orchestrator`` when present (the create route refuses any other).
+    """
+    if not isinstance(preset, dict):
+        return False
+    agents = preset.get("agents")
+    return (
+        isinstance(preset.get("id"), str)
+        and bool(preset["id"])
+        and _optional_str(preset, "label")
+        and isinstance(agents, list)
+        and all(_renderable_agent(a) for a in agents)
+    )
+
+
+def _complete_presets(presets: object) -> object:
+    """*presets* without the entries the New Channel dialog cannot use.
+
+    Each entry not of the dialog's shape (:func:`_renderable_preset`) is dropped,
+    and so is a later preset with an ``id`` already kept, since the dialog selects
+    presets by id. One warning names the count; a list left with none, an empty
+    one included, serves the built-ins.
+    """
+    if not isinstance(presets, list):
+        return presets
+    complete: list = []
+    seen: set[str] = set()
+    for preset in presets:
+        if _renderable_preset(preset) and preset["id"] not in seen:
+            seen.add(preset["id"])
+            complete.append(preset)
+    dropped = len(presets) - len(complete)
+    if dropped:
+        logger.warning(
+            "channel_presets: %d preset(s) the New Channel dialog cannot use not offered",
+            dropped,
+        )
+    return complete or _DEFAULT_PRESETS
+
+
 def _load_presets() -> object:
     """Return ``channel_presets`` as the config load sees it, re-reading only on change.
 
     config.local.json is the overlay whose keys win over config.json, so a
     ``channel_presets`` it sets replaces config.json's list whole, as the
-    loader's deep merge replaces a list. The overlay is read through
-    ``overlay_entry``, so an absent, unreadable or non-object overlay
-    contributes nothing, as in the load.
+    loader's deep merge replaces a list. When a present file cannot be read or
+    parsed, the files are read again best-effort (the bad one contributes
+    nothing, as in the load) and that answer is not cached, so the next request
+    reads them again.
     """
     global _presets_cache
-    path = config_path()
     key = config_signature()
     cached = _presets_cache
     if cached is not None and cached[0] == key:
         return cached[1]
-    config: dict = {}
+    paths = (config_path(), config_local_path())
     try:
-        parsed = json.loads(read_config_text(path))
-        if isinstance(parsed, dict):
-            config = parsed
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        # Malformed config — fall through to defaults
-        pass
-    try:
-        overlay_sets, overlay_value = overlay_entry("channel_presets")
-    except RecursionError:
-        # Nested too deep to parse: the load skips such an overlay too.
-        overlay_sets, overlay_value = False, None
-    if overlay_sets:
-        config = {"channel_presets": overlay_value}
-    presets = coerce_config_field(config, "channel_presets", list, _DEFAULT_PRESETS)
-    _presets_cache = (key, presets)
+        config, readable = read_merged_config_files(*paths, strict=True), True
+    except (OSError, ValueError, RecursionError):
+        config, readable = read_merged_config_files(*paths), False
+    presets = _complete_presets(
+        coerce_config_field(config, "channel_presets", list, _DEFAULT_PRESETS)
+    )
+    if readable:
+        _presets_cache = (key, presets)
     return presets
 
 

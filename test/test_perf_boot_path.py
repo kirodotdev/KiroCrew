@@ -594,7 +594,9 @@ class TestChannelPresetsReadIsCached:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         cfg = tmp_path / "config.json"
-        cfg.write_text(json.dumps({"channel_presets": [{"id": "a"}]}), encoding="utf-8")
+        cfg.write_text(
+            json.dumps({"channel_presets": [{"id": "a", "agents": []}]}), encoding="utf-8"
+        )
         monkeypatch.setattr(handlers_channel, "config_path", lambda: cfg)
         monkeypatch.setattr(handlers_channel, "_presets_cache", None, raising=False)
 
@@ -611,28 +613,33 @@ class TestChannelPresetsReadIsCached:
         for _ in range(10):
             resp = await handlers_channel.api_channel_presets(MagicMock())
 
-        assert json.loads(resp.body)["presets"] == [{"id": "a"}]
+        assert json.loads(resp.body)["presets"] == [{"id": "a", "agents": []}]
         assert reads["n"] == 1, f"config.json was read {reads['n']} times, expected 1"
 
     @pytest.mark.asyncio
     async def test_edit_is_picked_up(self, monkeypatch: pytest.MonkeyPatch) -> None:
         cfg = handlers_channel.config_path()
         cfg.parent.mkdir(parents=True, exist_ok=True)
-        cfg.write_text(json.dumps({"channel_presets": [{"id": "a"}]}), encoding="utf-8")
+        cfg.write_text(
+            json.dumps({"channel_presets": [{"id": "a", "agents": []}]}), encoding="utf-8"
+        )
         monkeypatch.setattr(handlers_channel, "_presets_cache", None, raising=False)
 
         resp = await handlers_channel.api_channel_presets(MagicMock())
-        assert json.loads(resp.body)["presets"] == [{"id": "a"}]
+        assert json.loads(resp.body)["presets"] == [{"id": "a", "agents": []}]
 
         cfg.write_text(
-            json.dumps({"channel_presets": [{"id": "b"}, {"id": "c"}]}),
+            json.dumps({"channel_presets": [{"id": "b", "agents": []}, {"id": "c", "agents": []}]}),
             encoding="utf-8",
         )
         st = cfg.stat()
         os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
 
         resp = await handlers_channel.api_channel_presets(MagicMock())
-        assert json.loads(resp.body)["presets"] == [{"id": "b"}, {"id": "c"}]
+        assert json.loads(resp.body)["presets"] == [
+            {"id": "b", "agents": []},
+            {"id": "c", "agents": []},
+        ]
 
 
 # ── Optional MCP servers stay off the CLI import graph ─────────────────────
