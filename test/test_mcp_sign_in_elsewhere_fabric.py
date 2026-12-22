@@ -30,6 +30,7 @@ from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import mcp_sign_in_elsewhere_fabric as rows
 from kiro_crew.dashboard.chat_turn import mcp_session
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 _URL = "https://auth.example.com/authorize?state=1"
 
@@ -37,7 +38,7 @@ _URL = "https://auth.example.com/authorize?state=1"
 def _runtime(**servers: dict[str, str]) -> AcpRuntime:
     """A live KAS engine: one session per keyword, holding ``{server: "connected"|"unsigned"}``."""
     runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
-    runtime._process = SimpleNamespace(returncode=None, pid=424242)
+    runtime._process = SimpleNamespace(returncode=None, pid=UNALLOCATABLE_PID)
     for session_id, held in servers.items():
         runtime._session_queues[session_id] = asyncio.Queue()
         runtime._open_mcp_report(session_id, [{"name": name} for name in held])
