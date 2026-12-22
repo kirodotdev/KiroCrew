@@ -498,7 +498,9 @@ async def _turn(
                         "Crew API schedule run in no conversation: %s", type(exc).__name__
                     )
         # Every Response of the run names the conversation it ran in.
-        answering = _Answering(response_id, answering.created_at, parsed, conversation_id)
+        answering = _Answering(
+            response_id, answering.created_at, parsed, conversation_id, slot=slot
+        )
         if state._slots.get(slot.key) is not slot or slot.is_closing:
             raise Refusal(500, "internal_error", "the turn could not be run")
         # The gateway wrote the prompt and no person typed it. A grant's row is a

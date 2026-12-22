@@ -1869,7 +1869,7 @@ Exactly one of these. at cannot be set by an update; delete the schedule and cre
 
 ## Usage
 
-Filled when token counts are known; otherwise the whole field is null, never 0.
+Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
