@@ -645,10 +645,23 @@ def _parse_chats(chats: Any, *, signed: bool) -> tuple[HeldMode, ...]:
                 keep,
                 owner_set=keep and mode == "trust" and chat.get("owner_set") is True,
                 own_pick=keep and chat.get("own_pick") is True,
-                wake_clean=keep and chat.get("wake_clean") is True,
+                wake_clean=keep and _recorded_wake_clean(chat, session),
             )
         ] = None
     return tuple(held)
+
+
+def _recorded_wake_clean(chat: dict[str, Any], session: str) -> bool:
+    """The clean wake mark *chat*'s record entry holds. An older release's entry has no
+    such key: an owner's chat comes back clean, and a Bot's, where others write, marked."""
+    if "wake_clean" in chat:
+        return chat["wake_clean"] is True
+    try:
+        from kiro_crew.dashboard.background_tasks import is_bot_session
+
+        return not is_bot_session(session)
+    except Exception:  # noqa: BLE001 -- unknown: marked
+        return False
 
 
 def _take_legacy() -> tuple[HeldMode, ...]:

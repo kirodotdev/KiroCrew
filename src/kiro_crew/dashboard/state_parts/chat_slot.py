@@ -405,6 +405,7 @@ class _ChatSlot:
         "_wake_mark_restored",
         "_wake_card_wrote",
         "_turn_job_wake",
+        "_wake_foreign_writes",
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
@@ -840,6 +841,7 @@ class _ChatSlot:
     _wake_mark_restored: bool
     _wake_card_wrote: bool
     _turn_job_wake: bool
+    _wake_foreign_writes: int
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool

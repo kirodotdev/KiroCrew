@@ -476,6 +476,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     self._wake_card_wrote = False
     # Whether the running turn is one KAS started for a background job (`turn_entry`).
     self._turn_job_wake = False
+    # How many times a writer marked the chat's job wakes (`deny_override
+    # .mark_wake_foreign`), counted even when already marked: an owner's pick clears
+    # the mark only if none came since the pick began. In memory only.
+    self._wake_foreign_writes = 0
     # The running turn's OPENER provenance: True while a turn a channel message
     # opened (`_run_chat(_directive_channel_origin=True)`) is in flight. Set at
     # the turn's outermost start and cleared at its end, beside

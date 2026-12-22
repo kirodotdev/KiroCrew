@@ -988,15 +988,22 @@ def is_bot_slot(slot: Any) -> bool:
         from kiro_crew import members
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-        key = effective_session_key(slot)
-        return (
-            getattr(slot, "mode", "") == members.DM_SLOT_MODE
-            or members.is_member_session_key(key)
-            or members.is_member_app_turn_key(key)
-            or members.is_crewmate_worker_session(key)
+        return getattr(slot, "mode", "") == members.DM_SLOT_MODE or is_bot_session(
+            effective_session_key(slot)
         )
     except Exception:  # noqa: BLE001 -- unknown: treated as a Bot's, which asks nobody
         return True
+
+
+def is_bot_session(key: str) -> bool:
+    """:func:`is_bot_slot` read from the session *key* alone. May raise."""
+    from kiro_crew import members
+
+    return (
+        members.is_member_session_key(key)
+        or members.is_member_app_turn_key(key)
+        or members.is_crewmate_worker_session(key)
+    )
 
 
 def agent_turn_pending(client: Any) -> bool:

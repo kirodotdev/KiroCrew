@@ -2,7 +2,7 @@
 
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-21
-Supersedes: 2026-12-20-a-workers-job-wake-keeps-trust-when-only-its-creator-wrote.md; 2026-12-17-a-bots-job-turn-asks-nobody.md (in part: Trust and YOLO)
+Supersedes: 2026-12-20-a-workers-job-wake-keeps-trust-when-only-its-creator-wrote.md; 2026-12-17-a-bots-job-turn-asks-nobody.md (in part: Trust and YOLO); 2026-12-22-the-owners-own-trust-clears-a-chats-job-wake-mark.md (in part: the mark is read only while the Shared Crew preview is on, and a Bot's wake follows its chat's mode; the presses and picks that clear it stand)
 
 ## Decision
 
