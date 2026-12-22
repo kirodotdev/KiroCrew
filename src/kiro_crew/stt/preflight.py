@@ -65,7 +65,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, unlink_with_retry
 from kiro_crew.stt import capabilities
 
 logger = logging.getLogger(__name__)
@@ -605,13 +605,28 @@ def write_load_marker(models_dir: Path, model_path: str) -> None:
 
 
 def clear_load_marker(models_dir: Path) -> None:
-    """The load returned (however it ended); disarm the fuse."""
+    """The load returned (however it ended); disarm the fuse.
+
+    On Windows the availability check's read (``_read_marker_bounded``, on another
+    thread or in another process) holds the marker without sharing delete, so a
+    delete landing during that read is refused; ``unlink_with_retry`` waits it out,
+    and leaves a marker another gateway armed meanwhile. A marker already gone is
+    cleared. One that stays reads as a crashed load on the next start of the same
+    build and refuses speech, so the failure is a WARNING naming the file.
+    """
+    path = _marker_path(models_dir)
     try:
-        _marker_path(models_dir).unlink()
+        unlink_with_retry(path)
     except FileNotFoundError:
         pass
-    except OSError:
-        logger.debug("Could not clear the speech load marker", exc_info=True)
+    except OSError as exc:
+        logger.warning(
+            "Could not clear the speech load marker %s (%s). The next start can read "
+            "it as a load that never returned and not load speech; remove the file to "
+            "try again",
+            path,
+            exc.strerror or exc,
+        )
 
 
 def previous_load_crashed(models_dir: Path) -> Verdict:

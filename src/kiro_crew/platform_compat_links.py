@@ -1074,6 +1074,7 @@ def unlink_path_if_identity(
     expected_identity: tuple[int, bytes],
     *,
     directory: bool,
+    keep_read_only: bool = False,
 ) -> bool:
     """Delete exactly one opened Windows entry with a matching native identity.
 
@@ -1082,7 +1083,8 @@ def unlink_path_if_identity(
     competing rename can replace the name between identity validation and
     ``FileDispositionInfo`` because the mutation is issued against that same
     kernel handle. Any unavailable full ``FileIdInfo``,
-    type drift, or Win32 failure leaves the current path untouched.
+    type drift, or Win32 failure leaves the current path untouched. With
+    *keep_read_only* an entry carrying the READONLY attribute stays as it is (False).
     """
     if not IS_WINDOWS:
         return False
@@ -1142,6 +1144,8 @@ def unlink_path_if_identity(
         ]
         kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
         if attrs & _WIN_FILE_ATTRIBUTE_READONLY:
+            if keep_read_only:
+                return False
             writable_attrs = attrs & ~_WIN_FILE_ATTRIBUTE_READONLY
             if writable_attrs == 0:
                 writable_attrs = _WIN_FILE_ATTRIBUTE_NORMAL
