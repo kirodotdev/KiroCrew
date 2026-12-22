@@ -96,8 +96,9 @@ def whitespace_free_dir(tmp_path: Path) -> Iterator[Path]:
     ``/tmp`` on POSIX rather than under ``TMPDIR``, resolved the way pytest resolves
     ``tmp_path`` (``/tmp`` is a symlink on macOS), and removes it on exit. When only the
     root's own spelling is free of whitespace (a Windows 8.3 short name for a profile whose
-    name holds a space), the directory keeps that spelling. When neither spelling is free
-    of whitespace, or the root does not exist, it yields *tmp_path* after all: a test that
+    name holds a space), the directory keeps that spelling; when both are long spellings, it
+    takes the root's 8.3 alias from ``GetShortPathNameW``. When none of them is free of
+    whitespace, or the root does not exist, it yields *tmp_path* after all: a test that
     needs the move then fails on its own assertion, by name, instead of being skipped.
     """
     if not _holds_whitespace(str(tmp_path)):
@@ -109,6 +110,9 @@ def whitespace_free_dir(tmp_path: Path) -> Iterator[Path]:
         return
     resolved = os.path.realpath(base)
     parent = base if _holds_whitespace(resolved) else resolved
+    if _holds_whitespace(parent):
+        # Both spellings are long ones: ask Windows for the root's 8.3 alias ("" off it).
+        parent = platform_compat.short_path_name(parent) or parent
     if _holds_whitespace(parent):
         yield tmp_path
         return
