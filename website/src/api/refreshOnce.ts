@@ -18,6 +18,7 @@
  */
 
 import { registerModuleStateReset, settleInThisTest } from '../lib/moduleStateReset'
+import { noteNotSignedIn } from './signInState'
 
 export interface RefreshResult {
   ok: boolean
@@ -74,11 +75,14 @@ export function refreshOnce(): Promise<RefreshResult> {
       ok = resp.ok
       try { body = await settleInThisTest(resp.json()) } catch { /* no / invalid JSON body */ }
       if (ok) {
+        noteNotSignedIn(false)
         _rotations++
         // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
         console.info('[refresh] /api/auth/refresh -> 200 (session rotated)')
         announceRenewal()
       } else if (status === 401) {
+        // No refresh cookie at all: this browser never signed in, or its cookies are gone.
+        noteNotSignedIn((body as { error?: unknown } | null)?.error === 'no_refresh_cookie')
         // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
         console.warn('[refresh] /api/auth/refresh -> 401 (terminal: chain revoked / no refresh cookie)')
       } else {

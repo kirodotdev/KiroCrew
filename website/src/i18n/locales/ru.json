@@ -225,8 +225,9 @@
       "file_pending_review_outside_app_exit": "Не удалось сохранить. Этот файл настроек изменён вне {{productName}}. Нажми «{{control}}», проверь изменение в «Настройки → Безопасность», затем попробуй снова.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "Запустите kirocrew token в терминале, вставьте URL для входа ниже и нажмите Enter.",
+      "browser_not_signed_in": "В этом браузере вход не выполнен.",
       "session_expired": "Срок сессии истёк.",
-      "session_expired_sign_in_again": "Вход больше недействителен. Выполни kirocrew token в терминале, затем вставь URL для входа в баннер вверху этой страницы, чтобы войти снова.",
+      "session_expired_sign_in_again": "Чтобы войти, выполни kirocrew token в терминале, затем вставь URL для входа в баннер вверху этой страницы.",
       "stale_owner_session": "Эта сессия создана до настройки владельца. Войдите снова.",
       "stale_owner_session_sign_in_again": "Эта сессия создана до настройки владельца (вход выполнен до установки KIROCREW_OWNER_ID). Выполните kirocrew token в терминале, затем вставьте URL для входа в баннер в верхней части страницы, чтобы войти снова.",
       "stream_ended_without_completion": "Поток прервался до завершения",
@@ -286,6 +287,7 @@
     "host_offline_title": "Не удаётся связаться со шлюзом.",
     "host_offline_reconnects": "Если шлюз на этом компьютере, запусти его в терминале командой {{command}}. Если ты подключаешься к нему через перенаправление портов, проверь, что перенаправление ещё работает. Страница переподключится, когда он снова станет доступен.",
     "host_offline_sessions_kept": "Твои сессии сохранены.",
+    "not_signed_in_see_banner_above": "Вход не выполнен — см. баннер выше",
     "gateway_offline_session_expired_see_banner_above": "Шлюз офлайн — срок сессии истёк, см. баннер выше",
     "i_d_like_to_request_a_feature": "Хочу предложить функцию!",
     "iam_identity_center": "IAM Identity Center",
@@ -3637,32 +3639,14 @@
       "hide_resolved_count_other": "Скрыть решённые ({{count}})"
     },
     "computerUseLiveView": {
-      "close": "Закрыть",
-      "close_live_desktop_view": "Закрыть живой просмотр рабочего стола",
-      "desktop": "Рабочий стол",
-      "desktop_app": "Рабочий стол — {{name}}",
-      "desktop_live": "Рабочий стол — живой вид",
-      "drag_to_resize": "Потяни, чтобы изменить размер",
-      "enlarge": "Увеличить",
-      "enlarge_live_desktop_view": "Увеличить живой вид рабочего стола",
+      "agents_window": "Окно агента",
+      "ended": "Завершено",
       "live_desktop_view": "Живой просмотр рабочего стола",
-      "minimize_live_desktop_view_to_corner": "Свернуть живой просмотр рабочего стола в угол",
-      "minimize_to_corner": "Свернуть в угол",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "Кадров рабочего стола пока нет. Кадры появляются, когда агент читает окно приложения — и никогда для окна с полем пароля.",
+      "no_picture_yet": "Изображения пока нет.",
+      "password_windows_never_shown": "Окна с полем пароля никогда не показываются.",
       "read_only": "Только чтение",
-      "read_only_relayed_from_the_agent_s_own_screensho": "Только чтение — передаётся со снимков экрана самого агента",
-      "resize_live_desktop_view_bottom": "Изменить размер живого вида рабочего стола (снизу)",
-      "resize_live_desktop_view_bottom_left": "Изменить размер живого вида рабочего стола (снизу слева)",
-      "resize_live_desktop_view_bottom_right": "Изменить размер живого вида рабочего стола (снизу справа)",
-      "resize_live_desktop_view_left": "Изменить размер живого вида рабочего стола (слева)",
-      "resize_live_desktop_view_right": "Изменить размер живого вида рабочего стола (справа)",
-      "resize_live_desktop_view_top": "Изменить размер живого вида рабочего стола (сверху)",
-      "resize_live_desktop_view_top_left": "Изменить размер живого вида рабочего стола (сверху слева)",
-      "resize_live_desktop_view_top_right": "Изменить размер живого вида рабочего стола (сверху справа)",
-      "show_live_desktop_view": "Показать живой просмотр рабочего стола",
-      "shrink": "Уменьшить",
-      "shrink_live_desktop_view": "Уменьшить живой вид рабочего стола",
-      "updated": "обновлено"
+      "updated": "обновлено",
+      "view_full_screen": "Открыть во весь экран"
     },
     "contentRenderer": {
       "changes_update_svg_preview_as_you_type": "Изменения обновляют предпросмотр по мере ввода.",
@@ -4613,6 +4597,7 @@
       "set_up_kiro": "Настроить Kiro",
       "setup": "Настройка",
       "setup_check_unavailable": "Проверка настройки недоступна",
+      "sign_in_to_continue": "Войди, чтобы продолжить.",
       "sign_in_again_to_continue": "Войдите снова, чтобы продолжить.",
       "sign_in_bundled_hint": "Длинный путь — это копия Kiro CLI, встроенная в приложение для рабочего стола ({{binary}}). Выполни одну из этих команд точно так, как показано.",
       "sign_in_bundled_hint_windows": "Длинная первая часть запускает PowerShell и выполняет копию Kiro CLI, встроенную в приложение для рабочего стола ({{binary}}), с отключённым автообновлением. Выполни одну из этих команд точно так, как показано, в PowerShell или командной строке.",
@@ -4676,6 +4661,12 @@
       "agent_install_adapter_on_host": "Установи ACP-адаптер для {{name}} ({{components}}) на хост шлюза.",
       "agent_cli_found": "{{name}} CLI найден на хосте шлюза.",
       "agent_missing_components": "Не хватает компонентов: {{components}}",
+      "server_copy_antigravity_install": "Скачай {{url}} и распакуй {{server}} и {{helper}} в одну папку из PATH или укажи в ANTIGRAVITY_ACP_BIN путь к его исполняемому файлу agy_acp_server.",
+      "server_copy_antigravity_verified": "{{productName}} проверил только Google Antigravity ACP {{versions}} и отклоняет другие версии, пока они не проверены.",
+      "server_copy_antigravity_install_any_host": "Установи {{version}}: скачай agy-acp-server-{{version}}-PLATFORM.zip из https://dl.google.com/agy-extensions/releases/OS/ (OS — это macos, linux или windows; PLATFORM — это darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 или windows-arm64) или укажи в ANTIGRAVITY_ACP_BIN путь к его исполняемому файлу agy_acp_server.",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP выполняет вход сам. В терминале на хосте шлюза задай для auth.type значение oauth-personal в $GEMINI_HOME/antigravity-acp/settings.json и начни новый чат; среда выполнения откроет вход Google в браузере.",
+      "server_copy_host_terminal_note": "После настройки владелец шлюза может открыть такой терминал на панели «Терминал» в дашборде, если эта панель включена.",
+      "server_copy_antigravity_verified_only": "{{productName}} проверил только Google Antigravity ACP {{versions}} и отклоняет другие версии.",
       "agent_install_needs_node": "Для этой команды на хосте шлюза нужны Node.js и npm. <0>Скачать Node.js</0>",
       "agent_install_then_check": "После установки нажми «Проверить снова», чтобы шлюз снова поискал {{name}}.",
       "agent_recheck_still_missing": "Проверено: {{name}} на хосте шлюза не готов к работе.",
@@ -6121,6 +6112,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Ниже ещё",
+      "resize_section_list": "Изменить размер списка разделов",
       "update_available": "доступно обновление"
     },
     "sideSheet": {
@@ -8090,6 +8082,7 @@
       "status_applying": "Применяется...",
       "status_applying_step": "Применяется шаг {{done}} из {{total}}...",
       "status_previewing": "Обновляется предпросмотр...",
+      "status_stopped_step": "Шаг {{step}} из {{total}} не завершён. «Продолжить» начнёт заново с этого шага.",
       "status_undoing": "Отменяется...",
       "status_waiting_signin": "Ждём, пока ты закончишь вход...",
       "title_hook_create": "Добавить hook: {{name}}",
@@ -9025,7 +9018,9 @@
     },
     "computerUseLive": {
       "live": "В реальном времени · только чтение",
-      "last_screenshot": "Последний снимок",
+      "live_view_off": "Просмотр в реальном времени выключен",
+      "not_updating": "Не обновляется",
+      "turn_on_in_settings": "Включить в настройках",
       "reason_secure_field": "Пауза: поле пароля",
       "reason_walk_incomplete": "Пауза: окно велико",
       "reason_window_unavailable": "Пауза: окно недоступно",
@@ -9039,10 +9034,11 @@
       "reason_not_driving": "Стоп: агент бездействует",
       "reason_consent_pending": "Ждёт первого снимка",
       "reason_stalled": "Стоп: съёмка медленная",
-      "reason_busy": "Стоп: эфир в другом чате",
+      "reason_busy": "Начнётся, когда закончится просмотр в другом чате.",
       "reason_disabled": "Стоп: Computer Use выкл.",
       "reason_live_off": "Стоп: просмотр выключен",
       "reason_unsupported": "Здесь недоступно",
+      "reason_another_window": "Пауза: ожидание окна другого чата",
       "reason_other": "Пауза"
     },
     "yoloMigrationNotice": {
@@ -12425,6 +12421,10 @@
         "move_all_waiting": "Задачу, которая ждёт твоего одобрения, пока нельзя перевести в фон.",
         "move_all_failed": "Не удалось перевести выполняемые задачи в фон.",
         "panel_keys_tip": "X останавливает выделенную рамкой задачу. Shift+X останавливает все выполняемые фоновые задачи этого чата, включая ещё не показанные, и ход агента для фоновой задачи."
+      },
+      "cronForkHint": {
+        "fork": "Продолжить в новом чате",
+        "hint": "У чата этого запланированного задания ограниченные права. Новый чат использует твои обычные права."
       }
     },
     "chatPage": {
@@ -13304,6 +13304,7 @@
       "muted": "Без звука: ни сигнала, ни уведомления, ни значка",
       "process_released": "Спит: проснётся при следующем сообщении",
       "chat_with_folder": "Чат с {{folder}}",
+      "open_bot_of_folder": "Открыть {{name}}",
       "conductor_tag": "дирижёр",
       "models": "Фильтр по модели",
       "model_default_label": "Модель не выбрана (по умолчанию агента)",
@@ -20845,6 +20846,8 @@
       },
       "remoteControlCard": {
         "title": "Удалённое управление",
+        "endpoint_id": "ID конечной точки",
+        "copy_endpoint_id": "Копировать ID конечной точки",
         "on": "Удалённое управление включено. Твой аккаунт Kiro может подключаться к {{productName}} с других устройств.",
         "not_connected": "Удалённое управление включено, но не подключено. Если ты настроил его после последнего запуска {{productName}}, перезапусти {{productName}}. Если плитка «Туннель» в «Обзоре» показывает ошибку, эта ошибка называет причину. Если удалённое управление использует вход Kiro этой команды, ему нужен действующий корпоративный вход SSO. Войди через корпоративный SSO в «Настройки → Аккаунт Kiro».",
         "connecting": "Удалённое управление включено и подключается. Перезапуск не нужен.",

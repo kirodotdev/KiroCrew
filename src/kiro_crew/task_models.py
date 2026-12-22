@@ -196,6 +196,10 @@ class Project:
     auto_approve: bool = (
         False  # per-run trust intent (UI flag); the live, expiring, audited grant is held in SafetyOverride (scope taskrunner:{task_id}:autoapprove)
     )
+    # Started from a turn whose sender the channel denies the owner's grants: the
+    # run's tool calls and the spawns its steps make get none of them
+    # (``messaging.owner_grants``). Persisted with the run.
+    owner_grants_withheld: bool = False
     workflow_run_id: str = ""  # shared workflow-history run driven by TaskRunner
     workflow_id: str = ""  # saved definition provenance, when invoked by name
     workflow_slug: str = ""
