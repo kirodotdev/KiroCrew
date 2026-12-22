@@ -691,7 +691,18 @@ Each session/task gets an isolated subdirectory under this root via `_session_wo
 
 `workspace_root()` creates the selected root on first call and realpath-normalizes
 it before session subdirectories are derived; `workspace_root(create=False)`
-resolves it without creating it (the doctor's census uses that).
+resolves it without creating it (the doctor's census uses that). On Windows a root
+it creates outside the user profile is made by `platform_compat.mkdir_with_user_entry`,
+because a new folder there inherits its parent's grants (a secondary NTFS drive gives
+`Authenticated Users: Modify`). On Python 3.12.4 and later that sets the root's own
+protected list (SYSTEM, Administrators, its owner and, when a list naming this user can
+be built, this user) in the create call, so no list is written by path afterwards; the
+session folders and the outbox made in it inherit that list. On an earlier 3.12 it is
+a plain mkdir, and the root inherits its parent's grants. A FAT or exFAT drive keeps
+no access list, so a root there is open as before. `kirocrew setup` creates
+the folder it saves the same way. A root that already exists keeps its access list,
+and the folders created in it inherit that list. The folders above the root, a root
+under the profile and every POSIX root are created as before.
 
 ## Project Directory Resolution
 
@@ -2040,6 +2051,31 @@ swap (the notification store also re-reads its file before letting go), so a wri
 from another tab or channel cannot publish its pre-import copy over the restored
 file. It then sets `ui_prefs_restored`, only when the archive carried a vetted
 `ui-prefs.json`.
+
+**An installed `config.json` brings the archive's approval, hook and sandbox
+settings.** Neither the import nor `kirocrew restore` removes any of them from the
+archive's document: the `hooks` section (`auto_approve_sources`,
+`auto_approve_tools`, `auto_approve_tool_identities` and the rest), `agent.sandbox`
+and `agent.dangerously_skip_permissions` arrive as the archive wrote them, and each
+takes effect as a `kirocrew config set` write does: the `hooks` section live,
+`agent.sandbox` as its entry under `AgentConfig` says, and a restart-only key such as
+`agent.dangerously_skip_permissions` only from the next gateway start (the running
+gateway keeps the value it started with until then). Replace also installs the
+archive's `config.local.json`, which outranks `config.json` and can carry the same
+keys; no Merge installs it. When the archive carries no `config.local.json`, Replace
+leaves this install's own overlay in place, and its keys still outrank the restored
+`config.json`. Neither tool pauses the archive's message-only crons (the cron
+sanitizer pauses only command and script jobs, see [cli](cli.md)), so an enabled one
+runs its prompt on schedule under the settings then in effect. Replace installs the
+document whenever the archive carries a usable one (for `kirocrew restore`, when it
+restores the `config` component). A Merge installs it only into a home with no
+`config.json`, which in practice is a home where Kiro Crew has never run:
+`kirocrew setup` writes one, and so does the gateway's first start (the first Bot's
+roster, `first_crewmate.create_first_crewmate_once`). So `kirocrew restore --mode
+merge` installs it only into a data home nothing has set up yet (the installer runs
+`kirocrew setup --agent-only`, which writes one), and a dashboard Merge, which runs
+on a started gateway, usually keeps this install's copy. Restore only an archive you
+made; the dashboard's Replace confirmation says so.
 
 ## Shared Crew (`dashboard.shared_crew`)
 

@@ -6691,7 +6691,24 @@ stamped by `session_send`), the thread is woken with ONE hidden turn
 `report_prompt`: the `[Worker report]` envelope, the worker's title and key, and
 its reply scrubbed (`member_goals.scrub_text`), capped at 4,000 characters (held
 cut, with its cut flag) and fenced between `<<<worker reply` / `>>>end of worker
-reply` as data. Under it, when the worker slot's stored MCP report
+reply` as data. A worker session's report also hands the Bot the link that opens
+that session in its side panel, beside its thread
+(`/members?member=<Bot>&session=<key>`, built once by
+`member_message_notes.thread_url`), and tells it to link the session with it when
+it names the session to the user (`worker_report.session_link`); a scheduled
+run's report has none. When the Bot's thread is mirrored to a Slack thread or
+Discord DM, where a dashboard path opens nothing, the path is put over the
+configured dashboard origin, or the tunnel when `slack.use_tunnel_url` opts in
+(`dashboard.urls.configured_link_origin`, read off the loop for a mirrored thread
+only, before the batch's other lines are built); with no origin a mirrored thread's
+report gives no link. A mirror the owner disconnected keeps its binding but gets no
+reply, so it does not count. The Discord DM binding and the Slack thread link are
+sent to on their own, so the thread counts as mirrored while either one is
+connected (`_mirrored` reads each one's own pause check, `mirror_is_paused` or
+`slack_mirror_is_paused`). An unmirrored thread's report always gets the plain
+path, which the dashboard opens in place whatever `dashboard.url` says
+(`_session_links`). Under the reply,
+when the worker slot's stored MCP report
 (`mcp_report_payload`, read at the worker's turn end; for a scheduled turn,
 the cron session's own report, read at delivery) names servers of the
 worker's that its session cannot use (only servers the worker spec mounts, read

@@ -809,8 +809,9 @@ class AgentTurnSDK:
         verify_open: Callable[[Any], Awaitable[None]],
         timeout_secs: float | None,
         cancel_ack_secs: float,
-    ) -> str:
-        """The turn ``ctx.members.run`` runs for one of this app's own Bots; the reply.
+    ) -> tuple[str, Any]:
+        """The turn ``ctx.members.run`` runs for one of this app's own Bots; the reply and
+        the ``TurnUsage`` the engine reported for it, read before the session ends.
 
         Not an app's door: *key* is a host-derived Bot turn key
         (``members.member_app_turn_session_key``), which :meth:`check_key` never admits,
@@ -850,7 +851,7 @@ class AgentTurnSDK:
             await self._end(sessions, key)
             raise
         try:
-            return await self._drive(
+            reply = await self._drive(
                 provider,
                 sessions,
                 key,
@@ -862,6 +863,11 @@ class AgentTurnSDK:
                 gate_agent=bot,
                 release=False,
             )
+            from kiro_crew.llm_helpers import provider_last_turn_usage
+
+            # The session is this turn's alone (ended before it opened), so its billing
+            # is this turn's; read it before the session ends.
+            return reply, provider_last_turn_usage(provider)
         finally:
             await self._end(sessions, key)
 

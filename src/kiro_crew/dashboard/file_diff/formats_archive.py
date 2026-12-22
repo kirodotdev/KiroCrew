@@ -442,8 +442,7 @@ def _tar_attrs(member: tarfile.TarInfo) -> str:
 
     The link target is its own column (:func:`write_listing`).
     """
-    sparse_type = member.type == tarfile.GNUTYPE_SPARSE or member.issparse()
-    letter = "S" if sparse_type else _TAR_TYPE_LETTERS.get(member.type, "?")
+    letter = "S" if member.issparse() else _TAR_TYPE_LETTERS.get(member.type, "?")
     return f"{letter} {stat.S_IMODE(member.mode):04o}"
 
 

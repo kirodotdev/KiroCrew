@@ -383,7 +383,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "start_pool": ("function", True, "255a2f05f73c", "runtimes"),
     "starting_agent": ("function", False, "f1d40e624ae4", "claims"),
     "stop_generation": ("function", False, "028659ce42ac", "teardown"),
-    "stop_turn": ("function", True, "67ebfe2370a5", "teardown"),
+    "stop_turn": ("function", True, "7ca4a9822b29", "teardown"),
     "suppress_replay_persistently": ("function", False, "958babeb61c8", "turn_context"),
     "swap_conversation": ("function", True, "f1d40e624ae4", "teardown"),
     "teardown_scope": ("function", False, "30ab529c41c2", "teardown"),

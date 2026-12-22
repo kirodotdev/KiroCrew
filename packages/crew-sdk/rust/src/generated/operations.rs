@@ -43,6 +43,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "list_artifact_comments", id: "listArtifactComments", spec_id: "get_v1_crew_artifacts_artifact_id_comments", method: "GET", path: "/v1/crew/artifacts/{artifact_id}/comments", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_artifact_comment", id: "createArtifactComment", spec_id: "post_v1_crew_artifacts_artifact_id_comments", method: "POST", path: "/v1/crew/artifacts/{artifact_id}/comments", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_artifact_versions", id: "listArtifactVersions", spec_id: "get_v1_crew_artifacts_artifact_id_versions", method: "GET", path: "/v1/crew/artifacts/{artifact_id}/versions", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "get_bot_messaging_home", id: "getBotMessagingHome", spec_id: "put_v1_crew_bot_messaging_bots_bot_home", method: "PUT", path: "/v1/crew/bot-messaging/bots/{bot}/home", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_bot_messaging_channel", id: "createBotMessagingChannel", spec_id: "post_v1_crew_bot_messaging_channels", method: "POST", path: "/v1/crew/bot-messaging/channels", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bot_messaging_conversations", id: "listBotMessagingConversations", spec_id: "get_v1_crew_bot_messaging_conversations", method: "GET", path: "/v1/crew/bot-messaging/conversations", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_bot_messaging_listen_mode", id: "updateBotMessagingListenMode", spec_id: "put_v1_crew_bot_messaging_conversations_conversation_id_bots_bot_listen", method: "PUT", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen", tier: "public", phase: "1b", status: "available", stream_event: None },
@@ -78,6 +79,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "list_owner_artifact_versions", id: "listOwnerArtifactVersions", spec_id: "get_v1_crew_owner_artifacts_artifact_id_versions", method: "GET", path: "/v1/crew/owner/artifacts/{artifact_id}/versions", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_bots", id: "listOwnerBots", spec_id: "get_v1_crew_owner_bots", method: "GET", path: "/v1/crew/owner/bots", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "get_owner_bot", id: "getOwnerBot", spec_id: "get_v1_crew_owner_bots_slug", method: "GET", path: "/v1/crew/owner/bots/{slug}", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_owner_bot", id: "createOwnerBot", spec_id: "put_v1_crew_owner_bots_slug", method: "PUT", path: "/v1/crew/owner/bots/{slug}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_owner_bot", id: "updateOwnerBot", spec_id: "patch_v1_crew_owner_bots_slug", method: "PATCH", path: "/v1/crew/owner/bots/{slug}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "delete_owner_bot", id: "deleteOwnerBot", spec_id: "delete_v1_crew_owner_bots_slug", method: "DELETE", path: "/v1/crew/owner/bots/{slug}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_owner_bot_avatar", id: "createOwnerBotAvatar", spec_id: "post_v1_crew_owner_bots_slug_avatar", method: "POST", path: "/v1/crew/owner/bots/{slug}/avatar", tier: "owner", phase: "1b", status: "available", stream_event: None },
@@ -491,6 +493,23 @@ pub async fn list_artifact_versions(crew: &Crew, artifact_id: &str, params: &Lis
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     if let Some(one) = &params.after { call.query.push(("after", one.to_string())); }
     if let Some(one) = &params.limit { call.query.push(("limit", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`get_bot_messaging_home`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GetBotMessagingHomeParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Open a Bot's home channel, the chat its Bot page shows
+///
+/// `PUT /v1/crew/bot-messaging/bots/{bot}/home`.
+pub async fn get_bot_messaging_home(crew: &Crew, bot: &str, params: &GetBotMessagingHomeParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/bot-messaging/bots/{bot}/home", vec![("bot", bot.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }
@@ -1282,6 +1301,26 @@ pub async fn get_owner_bot(crew: &Crew, slug: &str, params: &GetOwnerBotParams) 
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
     let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_owner_bot`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateOwnerBotParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Register a Bot by name, once (Owner view)
+///
+/// `PUT /v1/crew/owner/bots/{slug}`.
+///
+/// Proposed amendment, 2026-12-21. Makes sure a Bot of this name exists, so a script that starts a headless gateway can call it on every start. When no Bot has the name it runs the handler of the dashboard's POST /api/agents with name set to the path value, so the Bot gets its memory, workspace and identity as a Bot made in the dashboard does, and answers 201 with created true. When a Bot has it, nothing is written: 200 with created false, name and slug. A Bot changed since it was registered is never put back; PATCH changes it. kiro_agent is required on a create, as on POST /api/agents, and that route's refusals keep their codes in the contract error body. A field the body names that is not in OwnerBotRegister is 400 invalid_request with the field in param. An approval_mode above normal, or an unset one, which opens the Bot in trust, is recorded in the audit log before the Bot is made, and the Bot is not made when that record cannot be written. 409 ambiguous_slug when the path value names more than one Bot, by slug or by config name. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+pub async fn create_owner_bot(crew: &Crew, slug: &str, body: &types::OwnerBotRegister, params: &CreateOwnerBotParams) -> Result<types::OwnerBotRegistered, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/owner/bots/{slug}", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200, 201]);
     crew.send(call, expect).await?.json().await
 }
 

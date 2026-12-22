@@ -78,6 +78,7 @@ from kiro_crew.cron_script_redaction import (
     _REDACT_STRADDLE_MARGIN,
     _output_tail,
     _safe_tail_redaction_window,
+    _script_exit_error,
 )
 from kiro_crew.cron_script_verified import verified_body
 from kiro_crew.github_runner import prevalidated_gh_env
@@ -174,32 +175,6 @@ def _script_output(stdout: str, stderr: str, tag: str, grants: dict[str, str]) -
     return "\n\n".join(s for s in (out, f"stderr:\n{err}" if err else "") if s)
 
 
-_SCRIPT_EXIT_NEXT_STEP = "Next: fix what it reports, or run `kirocrew cron preview <script>:<function>` to see all of it."
-
-
-def _script_exit_error(returncode: int, tail: str) -> str:
-    """The failure reason of a script child that exited ``returncode`` (non-zero).
-
-    ``tail`` is the redacted stderr window. The whole reason fits in
-    ``_MAX_SCRIPT_STDERR_TAIL`` chars, the length the failure alert keeps, so
-    the output kept is the end of ``tail``; when that cut lands inside a line
-    the severed part is dropped, so the output shown starts at a line. A last
-    line longer than the whole budget is shown from its start, cut at its end.
-    ``tail`` starts at a line (``_safe_tail_redaction_window`` masks a severed
-    first line), so its last line's start is a real one.
-    """
-    head = f"Script exited with code {returncode}."
-    if not tail:
-        return f"{head} It wrote no error output.\n{_SCRIPT_EXIT_NEXT_STEP}"
-    budget = _MAX_SCRIPT_STDERR_TAIL - len(head) - 30 - len(_SCRIPT_EXIT_NEXT_STEP) - 2
-    kept = tail[-budget:]
-    if len(tail) > len(kept) and tail[-len(kept) - 1] != "\n":
-        kept = kept[kept.find("\n") + 1 :] if "\n" in kept else ""
-    if not kept:
-        kept = tail[tail.rfind("\n") + 1 :][: budget - 3] + "..."
-    return f"{head} The end of its error output:\n{kept}\n\n{_SCRIPT_EXIT_NEXT_STEP}"
-
-
 @_once_more_after_a_config_save
 def run_script_sandboxed(
     script_path: str,
@@ -218,7 +193,9 @@ def run_script_sandboxed(
     ``expected_sha256`` names the bytes the job was approved for: they are read
     once, checked and sent to the child over stdin (``cron_script_verified``).
 
-    Returns: {"status": "ok"|"skip"|"done"|"error", "message": "...", "error": "..."}
+    Returns: {"status": "ok"|"skip"|"done"|"error", "message": "...", "error": "..."}. A
+    launch error on this gateway's own interpreter, which an update removed, is re-raised
+    marked ``install_removed``.
 
     ``internal_secret_provider`` returns the gateway's LIVE in-memory internal
     secret — the one the auth middleware actually compares against. The
@@ -691,13 +668,20 @@ def run_script_sandboxed(
                 # grant. An ungranted run is read as bytes, for _script_text.
                 text=stdin_payload is not None,  # subprocess-encoding: locale
             )
-        except Exception:
+        except Exception as exc:
             # No child exists, so a cancel recorded against this spawn can never
             # be signalled -- clear it here rather than let it leak into the next
             # run of this job. Covers abort_retry's deliberate re-raise and a
             # genuinely broken install alike.
             if _abandon_spawn(job_id):
                 return {"status": "cancelled", "error": "Cancelled by user"}
+            # Deferred for the import budget named in ``_probe_one_form``.
+            from kiro_crew.agent_sdk.drivers.acp_vocab import is_own_install_removed
+
+            # Classified on this pool thread, as the stat must not run on the gateway's
+            # event loop; ``_cron_run_script`` reads only the mark.
+            if is_own_install_removed(exc):
+                setattr(exc, "install_removed", True)
             raise
         finally:
             for fd in refused_fds:
@@ -943,6 +927,9 @@ _now = time.monotonic
 # because "is this shell usable" and "how must it be invoked" are two answers,
 # and collapsing them is what let the probe and the executor drift apart.
 _BRACE_OFF_SHELLS: dict[str, bool] = {}
+# Per shell with a believed failed probe: did every form fail to launch on this gateway's
+# own interpreter, which an update removed (``is_own_install_removed``).
+_FAILED_ON_REMOVED_INSTALL: dict[str, bool] = {}
 # bash's command-line spelling of `set +B` (brace expansion off). dash/ash reject
 # it, which is exactly why it is never tried first: an unknown-option refusal
 # would look like a failing shell.
@@ -959,10 +946,10 @@ _BRACE_OFF_FLAG = "+B"
 # for two children's timeouts and ENOENT backoffs, which concurrent command
 # crons wait out.
 _SHELL_PROBE_LOCK = threading.Lock()
-# The failure stamps (``_POSIX_STRICT_CACHE`` values) the calling thread's last
-# shell resolution was refused on, one per refused candidate. Thread-local because
-# each command cron resolves its shell on its own pool thread;
-# ``run_command_sandboxed`` resets it before resolving and reads it after.
+# The failure stamps (``_POSIX_STRICT_CACHE`` values) the calling thread's last shell
+# resolution was refused on, one per refused candidate, and whether each failed on the
+# removed install. Thread-local because each command cron resolves its shell on its own
+# pool thread; ``run_command_sandboxed`` resets it before resolving and reads it after.
 _SHELL_PROBE_STATE = threading.local()
 # Per job id, the failure stamps that job was last charged a failure for. A probe
 # failure is shared by every command cron, so each job counts it once, on its
@@ -977,7 +964,7 @@ _SHELL_REFUSAL_CHARGED: dict[str, tuple[float, ...]] = {}
 
 
 def _reset_shell_probe_state() -> None:
-    _SHELL_PROBE_STATE.refused_at = ()
+    _SHELL_PROBE_STATE.refused_at = _SHELL_PROBE_STATE.refused_install_gone = ()
 
 
 def _shell_refusal_already_charged(job_id: str | None) -> bool:
@@ -1058,10 +1045,17 @@ def _shell_is_posix_strict(shell: str) -> bool:
         if cached is True:
             return True
         if cached is not None and _now() - cached < _POSIX_STRICT_RETRY_SECS:
-            _note_refusal(cached)
+            _note_refusal(cached, _FAILED_ON_REMOVED_INSTALL.get(shell, False))
             return False
+        # Whether every form failed to launch on this gateway's removed interpreter:
+        # each probe records its own failure's cause, so a refusal with another cause
+        # (a sandbox that refuses the wrap, a timeout, a wrong answer) is not tagged.
+        install_gone = True
         for brace_off in (False, True):
-            if _probe_one_form(shell, brace_off):
+            _SHELL_PROBE_STATE.probe_install_gone = False
+            passed = _probe_one_form(shell, brace_off)
+            install_gone = install_gone and _SHELL_PROBE_STATE.probe_install_gone
+            if passed:
                 # Record the form only once it has PASSED, and record nothing on the
                 # way there: the executor reads this map, so a form written while
                 # still being tested would be visible to a concurrent command cron.
@@ -1071,14 +1065,16 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # No form worked: leave no brace-off record behind for a shell this resolver
         # refuses, so a later caller cannot inherit the last form tried.
         _BRACE_OFF_SHELLS.pop(shell, None)
-        failed_at = _now()
-        _POSIX_STRICT_CACHE[shell] = failed_at
-        _note_refusal(failed_at)
+        _FAILED_ON_REMOVED_INSTALL[shell] = install_gone
+        _POSIX_STRICT_CACHE[shell] = failed_at = _now()
+        _note_refusal(failed_at, install_gone)
         return False
 
 
-def _note_refusal(failed_at: float) -> None:
-    _SHELL_PROBE_STATE.refused_at = getattr(_SHELL_PROBE_STATE, "refused_at", ()) + (failed_at,)
+def _note_refusal(failed_at: float, removed: bool) -> None:
+    state = _SHELL_PROBE_STATE
+    state.refused_at = getattr(state, "refused_at", ()) + (failed_at,)
+    state.refused_install_gone = getattr(state, "refused_install_gone", ()) + (removed,)
 
 
 def _probe_one_form(shell: str, brace_off: bool) -> bool:
@@ -1093,7 +1089,15 @@ def _probe_one_form(shell: str, brace_off: bool) -> bool:
         proc = _run_sandboxed_once_more_after_a_config_save(
             _argv_for_form(shell, "echo x.{a,a}", brace_off), "strict", _clean_cron_env(), 5
         )
-    except (OSError, subprocess.SubprocessError, SandboxUnavailableError):
+    except OSError as exc:
+        # Deferred for mcp-core's import budget (``test_mcp_helper_after_first_calls_budget``
+        # lists no ``kiro_crew.acp`` module); a gateway already loaded it, so it reads no file.
+        from kiro_crew.agent_sdk.drivers.acp_vocab import is_own_install_removed
+
+        # Read by ``_shell_is_posix_strict``: this failure's cause, for the refusal's tag.
+        _SHELL_PROBE_STATE.probe_install_gone = is_own_install_removed(exc)
+        return False
+    except (subprocess.SubprocessError, SandboxUnavailableError):
         return False
     return proc.returncode == 0 and proc.stdout.strip() == "x.{a,a}"
 
@@ -1188,7 +1192,9 @@ def run_command_sandboxed(
 ) -> dict:
     """Run a shell command in a sandboxed subprocess via wrap_argv().
 
-    Returns: {"status": "ok"|"error"|"cancelled", "output": "...", "exit_code": N}
+    Returns: {"status": "ok"|"error"|"cancelled", "output": "...", "exit_code": N}, plus
+    ``install_removed`` (True when the launch, or every probe behind a no-shell refusal,
+    failed on this gateway's own interpreter, which an update removed).
 
     ``secret_env``/``secret_env_pin`` exist only as a fail-closed guard:
     secret grants apply to SCRIPT jobs exclusively (a pin over the command
@@ -1258,6 +1264,8 @@ def run_command_sandboxed(
         shell = _resolve_command_shell()
         if shell is None:
             refused = {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            if (found := getattr(_SHELL_PROBE_STATE, "refused_install_gone", ())) and all(found):
+                refused["install_removed"] = True
             if _shell_refusal_already_charged(job_id):
                 # This job already counted the probe failure this refusal came
                 # from: the gateway leaves it out of the auto-pause count, so a
@@ -1407,7 +1415,11 @@ def run_command_sandboxed(
             "exit_code": -1,
         }
     except Exception as exc:
-        return {"status": "error", "output": f"Error: Command failed: {exc}", "exit_code": -1}
+        # Deferred for the import budget named in ``_probe_one_form``.
+        from kiro_crew.agent_sdk.drivers.acp_vocab import is_own_install_removed
+
+        crashed = {"status": "error", "output": f"Error: Command failed: {exc}", "exit_code": -1}
+        return {**crashed, "install_removed": is_own_install_removed(exc)}
     finally:
         if refused_mark is not None:
             os.close(refused_mark)
@@ -1566,6 +1578,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _PEM_SCAN_CARRY,
         _PEM_SCAN_CHUNK,
         _PEM_SEVERED_LABEL_RE,
+        _SCRIPT_EXIT_NEXT_STEP,
         _mask_from_open_block,
         _may_end_inside_begin_marker,
         _pem_open_label,

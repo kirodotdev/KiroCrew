@@ -1079,6 +1079,52 @@ class OwnerBotGoals(BaseModel):
     spend: dict[str, Any] | None = None
 
 
+class OwnerBotRegister(BaseModel):
+    """
+    The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    approval_mode: str | None = None
+    description: str | None = None
+    display_name: str | None = None
+    kiro_agent: str | None = None
+    """
+    The agent the Bot boots from. Required when the Bot is created.
+    """
+    model: str | None = None
+    reasoning_effort: str | None = None
+    session_color: str | None = None
+    source: str | None = None
+    triggers: str | None = None
+    workspace: str | None = None
+
+
+class OwnerBotRegistered(BaseModel):
+    created: bool
+    """
+    true when this call made the Bot.
+    """
+    member_id: str | None = None
+    """
+    The new Bot's immutable identity. Only on a create.
+    """
+    name: str
+    """
+    The Bot's config name.
+    """
+    slug: str
+    """
+    The Bot's slug, the path value of its other Owner routes.
+    """
+    warnings: list[str] | None = None
+    """
+    The create's warnings, as POST /api/agents answers them. Only on a create, when there are any.
+    """
+
+
 class OwnerBotRemoved(BaseModel):
     ok: bool
 

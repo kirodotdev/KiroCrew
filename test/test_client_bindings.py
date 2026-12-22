@@ -444,6 +444,8 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_claude_set_mode": ("function", True, "7dc70e359c70", "client_claude_starting_mode"),
     "_claude_settings_is_still_ours": ("function", False, "a6632a57e602", "client_seed_ownership"),
     "_claude_shipped_hold": ("annotation", False, "", ""),
+    "_claude_seed_denies_left_out": ("annotation", False, "", ""),
+    "_claude_seed_denies_left_out_pending": ("annotation", False, "", ""),
     "_claude_shipped_restrictions": ("annotation", False, "", ""),
     "_claude_stop_session": ("function", True, "d2a52214c6f8", "client_claude_starting_mode"),
     "_copy_aside_back_without_clobber": (

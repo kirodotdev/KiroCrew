@@ -195,6 +195,9 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 )
                 break
     if _tool_terminal:
+        from kiro_crew.dashboard import background_tasks as _bg_tasks
+
+        _bg_tasks.call_finished(event.tool_call_id)  # its result is in: no job to tie
         _git_repo_touches.finish_tool_call(
             slot,
             event.tool_call_id or "",
@@ -1067,11 +1070,13 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
     """
     from kiro_crew.agent_sdk.kas_child_finished import is_finished_child_call
     from kiro_crew.agent_sdk.spec_hooks import post_tool_identity
+    from kiro_crew.dashboard import background_tasks as _bg_tasks
     from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
     from kiro_crew.platform.context import redact_log_via_context
 
     if not is_finished_child_call(event, turn.client):
         return
+    _bg_tasks.call_finished(event.tool_call_id)  # its result is in: no job to tie
     _raw = getattr(event, "hook_subject", "") or ""
     if _raw.startswith("Running: "):
         _raw = _raw[9:]

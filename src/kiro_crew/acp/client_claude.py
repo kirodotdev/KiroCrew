@@ -53,6 +53,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     # Fields first set by a member an owner module defines, declared so the class names them.
     _claude_shipped_restrictions: frozenset[tuple[str, str]]
     _claude_shipped_hold: Any
+    _claude_seed_denies_left_out: frozenset[str]
+    _claude_seed_denies_left_out_pending: frozenset[str]
     _claude_project_hold_by_hold: bool
     _adopted_substitute_model: str
 

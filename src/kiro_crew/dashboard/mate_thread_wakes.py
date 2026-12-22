@@ -256,6 +256,7 @@ def report_prompt(
     *,
     worker_spec: dict[str, Any] | None = None,
     sign_ins: dict[str, tuple[list[str], str]] | None = None,
+    links: dict[str, str] | None = None,
 ) -> str:
     """The hidden turn that hands crewmate *member* its workers' latest replies.
 
@@ -264,7 +265,9 @@ def report_prompt(
     its worker could not use (``mate_capability_catalog.unusable_line``), and
     *sign_ins* (:func:`_sign_ins`): per worker key, the servers that wait for a
     person to sign in and where that person does it, one line under that report
-    (``mate_capability_catalog.sign_in_line``).
+    (``mate_capability_catalog.sign_in_line``). *links* (:func:`_session_links`):
+    per worker key, the link that opens that session beside the thread; without
+    it, the path each report stores (:func:`_record_report`).
     """
     from kiro_crew.mate_capability_catalog import sign_in_line, unusable_line
 
@@ -281,6 +284,9 @@ def report_prompt(
                 "worker_report.session", title=report["title"], key=report["key"], ended=ended
             )
         )
+        link = report.get("link", "") if links is None else links.get(report["key"], "")
+        if link:
+            lines.append(crewmate_prompts.fill("worker_report.session_link", url=link))
         text, cut = _excerpt(report["reply"])
         cut = cut or bool(report.get("cut"))
         if not text:
@@ -380,6 +386,50 @@ def _sign_in_where(keys: list[str]) -> dict[str, str]:
             else crewmate_prompts.fill("worker_report.sign_in_key", key=key)
         )
     return where
+
+
+def _session_links(reports: list[dict[str, Any]], origin: str, *, mirrored: bool) -> dict[str, str]:
+    """Per worker key, the link its report hands the Bot (:func:`_record_report`). No I/O.
+
+    The Bot's reply also goes to the Slack thread or Discord DM *mirrored* from its
+    thread, where a dashboard path opens nothing: there the path is put over *origin*
+    (``dashboard.urls.configured_link_origin``), and with no origin the report gives none and names the
+    session by its key. An unmirrored thread is passed no *origin*: its report gets
+    the path, which the dashboard always opens in place.
+    """
+    return {
+        report["key"]: origin + report["link"]
+        for report in reports
+        if report.get("link") and (origin or not mirrored)
+    }
+
+
+def _mirrored(state: Any, slot: Any) -> bool:
+    """Whether thread *slot*'s replies also go to a Slack thread or Discord DM. No I/O.
+
+    Both deliveries are stored under the thread's session key, not its slot key, and
+    each is sent on its own: the non-Slack mirror binding (``get_mirror_link``) and the
+    Slack thread link (``get_slack_link``). Either counts unless the owner disconnected
+    it, which keeps its binding but stops its replies; each reads its own pause check
+    (``mirror_is_paused``, ``slack_mirror_is_paused``), as its delivery does. A session
+    store without one of the readers has none of that delivery.
+    """
+    from kiro_crew.dashboard.chat_utils_slack_options import (
+        mirror_is_paused,
+        slack_mirror_is_paused,
+    )
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    sessions = getattr(state, "sessions", None)
+    session_key = effective_session_key(slot)
+    get_mirror_link = getattr(sessions, "get_mirror_link", None)
+    link = get_mirror_link(session_key) if get_mirror_link is not None else None
+    binding = link is not None and link.channel_type != "slack"
+    if binding and not mirror_is_paused(state, session_key):
+        return True
+    get_slack_link = getattr(sessions, "get_slack_link", None)
+    thread = get_slack_link is not None and all(get_slack_link(session_key))
+    return thread and not slack_mirror_is_paused(state, session_key)
 
 
 def _pending(state: Any) -> dict[str, dict[str, dict[str, Any]]]:
@@ -809,6 +859,16 @@ async def _flush(state: Any, key: str) -> None:
             else ""
         )
         page = "\n\n".join(part for part in (board, page) if part)
+        # Only a mirrored thread's session links go over the origin (_session_links),
+        # so only a mirrored thread reads it: a config read, off the loop, before the
+        # lines below read the batch. The dispatch reads the mirror state again.
+        from kiro_crew.dashboard.urls import configured_link_origin
+
+        origin = (
+            await asyncio.to_thread(configured_link_origin)
+            if reports and _mirrored(state, slot)
+            else ""
+        )
         # A report naming servers its worker session could not use is matched
         # against the worker's spec, a file read, so that runs off the loop too.
         worker_spec = None
@@ -831,7 +891,7 @@ async def _flush(state: Any, key: str) -> None:
             # A worker's report changed during the read (it signed in, or a new
             # one arrived): build the lines again from what is held now.
             continue
-        if (slug or worker_spec is not None) and (
+        if reports and (
             state.get_slot(key) is not slot
             or not is_crewmate_thread(slot)
             or getattr(slot, "is_closing", False)
@@ -851,6 +911,7 @@ async def _flush(state: Any, key: str) -> None:
             continue
         if reports and _idle(slot):
             _pending(state).pop(key, None)
+            mirrored = _mirrored(state, slot)
             dispatch_hidden_turn(
                 state,
                 slot,
@@ -864,6 +925,11 @@ async def _flush(state: Any, key: str) -> None:
                                 worker: (names, sign_in_where.get(worker, ""))
                                 for worker, names in sign_in_names.items()
                             },
+                            links=_session_links(
+                                list(reports.values()),
+                                origin if mirrored else "",
+                                mirrored=mirrored,
+                            ),
                         ),
                         language,
                         in_thread=True,
@@ -922,13 +988,15 @@ def _record_report(
     mcp_report: dict[str, Any] | None = None,
     *,
     worker: str = "",
+    link: str = "",
 ) -> None:
     """Hold worker *key*'s latest reply for crewmate thread *thread_key* and schedule the wake.
 
     One entry per worker (*worker*, else *key*), replaced and counted by its
-    later turn ends; the entry names *key*, the session that ended. The reply
-    is held as its excerpt (at most :data:`MAX_REPORT_CHARS`) with a cut flag, and
-    beside it the servers the worker session's *mcp_report* says it cannot use
+    later turn ends; the entry names *key*, the session that ended, and its
+    *link* when it has one. The reply is held as its excerpt (at most
+    :data:`MAX_REPORT_CHARS`) with a cut flag, and beside it the servers the
+    worker session's *mcp_report* says it cannot use
     (``mate_capability_catalog.session_unusable``).
     """
     from kiro_crew.mate_capability_catalog import session_unusable
@@ -944,6 +1012,7 @@ def _record_report(
         "cut": cut,
         "turns": (prior["turns"] + 1) if prior else 1,
         "unusable": session_unusable(mcp_report),
+        **({"link": link} if link else {}),
     }
     # A server this worker's session reports ready is signed in: a later
     # sign-in it waits for is news again.
@@ -1063,6 +1132,8 @@ def note_turn_end(
         quiet = quiet_end and not strip_steering_markers(reply_text or "").strip()
         creator = reporting_creator(state, slot) if reply_text is not None and not quiet else None
         if creator is not None:
+            from kiro_crew.dashboard.member_message_notes import thread_url
+
             _record_report(
                 state,
                 creator.key,
@@ -1070,6 +1141,8 @@ def note_turn_end(
                 slot.display_title,
                 reply_text if isinstance(reply_text, str) else "",
                 slot.mcp_report_payload(),
+                # Opens this session in the Bot's side panel, beside its thread.
+                link=thread_url(creator.agent, slot.key),
             )
         elif is_crewmate_thread(slot):
             if (
