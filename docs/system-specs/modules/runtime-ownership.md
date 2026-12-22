@@ -141,7 +141,8 @@ of main's `RuntimeOwnership`, built at import as on main (pinned by
 `FabricRuntimeOwnership` per gateway, built on the first call; the switch is frozen at
 gateway start, so a gateway uses one of the two for its whole life. Main's table
 forgets a dead entry; only the fabric's reaps a dead runtime whose process still runs
-and makes the next acquire wait for that reap.
+and makes the next acquire wait for that reap, that of a session whose close the engine
+never answered included.
 
 **Warm spares.** With the runtime fabric on only (main's table has no spare, and with
 the switch off `release` takes no `keep_spare`, `close_all` kills none and the kill gate
@@ -475,7 +476,8 @@ node thread took 50 s to connect their MCP servers (first token p50 83 s against
 
 A dashboard pre-warm (`dashboard/chat_turn/eager_spawn._eager_start_place`) follows
 the same rule. `RuntimeOwnership.join_place_free()` answers whether a live shared
-process, or a launch in flight, has room at the cap its placement used; when it
+process, or a launch in flight, has room at the cap its placement used (where the key holds
+the folder, macOS and Windows, only one in the pre-warm's own folder); when it
 does, the pre-warm takes no `_eager_spawn_sem` permit and no place in the pre-warm
 population cap (a session on a shared runtime costs no process of its own). A
 pre-warm that would found a process waits for one of the two permits at its start

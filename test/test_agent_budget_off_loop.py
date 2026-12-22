@@ -165,6 +165,27 @@ def test_off_a_loop_the_danger_line_is_read_on_the_spot():
 
 
 @pytest.mark.asyncio
+async def test_a_stalled_reading_holds_no_message_past_the_bound(clock, monkeypatch):
+    """The thread the readings share is stuck on another probe (a dead mount)."""
+    from kiro_crew.fabric_engine_capacity import PRIORITY_PERSON
+
+    monkeypatch.setattr(agent_budget, "READING_WAIT_SECS", 0.01)
+    host = _Host(free=50)
+    host.answer.clear()
+    budget = host.budget()
+    try:
+        # No reading at all: the floor, and never a lifted spawn floor.
+        await finished(budget.acquire("chat", priority=PRIORITY_PERSON), "the first message")
+        assert budget.limit() == budget._floor and budget.below_danger_line() is True
+        monkeypatch.setattr(agent_budget, "READING_WAIT_SECS", 3600.0)
+        await finished(budget.acquire("chat", priority=PRIORITY_PERSON), "one to a running chat")
+    finally:
+        host.answer.set()
+    await _landed(budget)
+    assert budget.limit() > 40 and len(host.threads) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_failed_reading_keeps_the_last_one(clock, monkeypatch):
     host = _Host()
     budget = host.budget()

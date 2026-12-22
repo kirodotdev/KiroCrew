@@ -1079,7 +1079,10 @@ async def _eager_spawn(
         if runtime_fabric_on():  # joins a shared place, or waits its turn to found one
             from kiro_crew.dashboard import chat_eager_spawn_fabric  # noqa: PLC0415 -- on only
 
-            _permit = chat_eager_spawn_fabric.start_place(start_priority, focus_resume, slot)
+            folder = str(slot.project or getattr(sessions, "_pool_cwd", "") or "")
+            _permit = chat_eager_spawn_fabric.start_place(
+                start_priority, focus_resume, slot, folder
+            )
         elif _eager_spawn_sem.locked() and not (
             focus_resume or start_priority is StartPriority.FOREGROUND
         ):
