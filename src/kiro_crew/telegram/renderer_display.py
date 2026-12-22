@@ -150,10 +150,10 @@ def _strip_steering(text: str) -> str:
     # A match cannot start before the last ``]``, so the literal runs on the text
     # after it only; every opener before it would scan to that bracket and fail.
     bound = cleaned.rfind("]") + 1
-    # A frame head (``steer-<id>``) may run over several lines, as the closed frame
+    # A frame head with its colon (``steer-<id>:``) may run over several lines, as the closed frame
     # does; a bare ``[STEERING`` word stays on its own line, so prose after it stays.
     tail = re.sub(
-        r"\[STEERING(?:\s+(?i:steer)-[0-9a-f-]+[^\]]*|\b[^\]\r\n]*)$",
+        r"\[STEERING(?:\s+(?i:steer)-[0-9a-f-]+\s*:[^\]]*|\b[^\]\r\n]*)$",
         "",
         cleaned[bound:],
     )  # unclosed, still streaming

@@ -315,9 +315,12 @@ def valid_card_text(text: str) -> bool:
     """The host's ``actText`` rules, re-applied on the server."""
     from kiro_crew.validation import strip_hidden_unicode
 
+    if len(text) > CARD_MAX_CHARS:  # before the sanitizer: it is quadratic on long mark runs
+        return False
+
     # Text that is only hidden characters would run as an empty tagged turn.
     shown = strip_hidden_unicode(text).strip()
-    return bool(shown) and len(text) <= CARD_MAX_CHARS and not _has_control(text)
+    return bool(shown) and not _has_control(text)
 
 
 def card_turn_text(text: str) -> str:

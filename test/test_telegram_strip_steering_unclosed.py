@@ -17,3 +17,8 @@ def test_streaming_partial_marker_on_the_last_line_is_still_hidden() -> None:
 def test_streaming_frame_with_a_multi_line_summary_is_still_hidden() -> None:
     text = "Done.\n[STEERING steer-ab12: switching to the job id\nand re-running"
     assert _strip_steering(text) == "Done."
+
+
+def test_a_partial_id_without_a_colon_keeps_later_paragraphs() -> None:
+    text = "I quoted [STEERING steer-disabled in the log.\n\nSecond paragraph."
+    assert _strip_steering(text) == text
