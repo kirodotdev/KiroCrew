@@ -7283,6 +7283,35 @@ learns nothing about what they reached. The turn hands the same live roster to
 `ChannelTurn.still_admitted`, so a handle removed from it while its message is
 being set up gets no turn.
 
+**A text the owner sent to the Mac's own address.** When the owner's iPhone and
+the Mac share one Apple Account, Messages can file the owner's text in the chat
+of the Mac's address, with that address as the row's `sender` and the owner's
+handle as its `destination_caller_id` (`IMessageInbound.destination`). The
+transport remembers the destination of every row the Mac received
+(`is_from_me` rows excluded; at most `OWN_HANDLES_MAX`, in memory, the oldest
+forgotten past it with one warning per transport, and none longer
+than `OWN_HANDLE_MAX_CHARS`, which is skipped with a warning), which only the
+account's own aliases can be. Before the allowlist gate, a row whose sender is
+not allowed, is one of those remembered addresses, and whose destination is
+allowed gets the destination as its handle: the same session, the same echo-ledger
+key, and the reply goes to the owner. The session key keeps
+the handle's spelling, so a rewritten row takes the owner's latest ordinary row's, or
+its own before there is one, unless the current agent's stored keys have only another
+(`IMessageDispatcher.stored_handle`). An allowed sender's row is never
+changed. The typing indicator goes to the owner's chat (`IMessageInbound.typing_selector`, `chat_identifier` = the owner's handle),
+while the source chat is still the one marked read. A stranger's address is never a
+destination, so a stranger texting the owner's shared number is still dropped.
+An address that leaves the account stays remembered until a restart or eviction.
+The address must have received a text since the gateway started; until then such
+a row is dropped as before. When the sender is on the allowlist too, the row keeps
+its sender: both addresses are the Mac's and both are allowed, so nothing in the
+row says which one the owner's conversation is. A handle a live reload removes
+from the allowlist is never rewritten this way until a reload adds it back: the
+removal revokes that address instead of moving its texts to another handle. The
+revocation is held in memory, so a restart forgets it. Each rewrite is audited
+(`imessage_transport.receive` / `attributed_to_destination`, both addresses
+redacted), because `authorize` sees only the destination.
+
 **Own-message suppression is TWO signals, and the gate order is load-bearing.**
 Neither part is a defensive extra: a self-chat loop that answers its own replies
 runs without bound, and each rule below is what closes it.

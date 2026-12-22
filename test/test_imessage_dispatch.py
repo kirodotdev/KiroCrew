@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections.abc import Awaitable
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from kiro_crew.imessage.client import IMessageInbound
+from kiro_crew.imessage.transport import IMessageTransport
 from kiro_crew.imessage.transport_dispatch import IMessageDispatcher
 from kiro_crew.messaging.commands import COMPACT_ACCOUNT_CHANGED_TEXT
 from kiro_crew.session_allocation import SessionClosingError
@@ -70,6 +72,7 @@ class FakeSessions:
         self.begin_turns = 0
         self.providers: dict[str, Any] = {}
         self.sessions: set[str] = set()
+        self.mapped: set[str] = set()
         self.acquired: list[str] = []
         self.released: list[str] = []
         self.acquire_ok = True
@@ -117,6 +120,12 @@ class FakeSessions:
 
     def list_sessions(self) -> list[str]:
         return sorted(self.sessions)
+
+    def mapped_session_keys(self) -> frozenset[str]:
+        return frozenset(self.mapped)
+
+    def session_keys(self) -> set[str]:
+        return set(self.sessions)
 
     def reserve_generation(self, session_key: str) -> None:
         self.reserved_generations.append(session_key)
@@ -170,6 +179,48 @@ def _permit(monkeypatch: pytest.MonkeyPatch) -> None:
         return True
 
     monkeypatch.setattr("kiro_crew.imessage.transport_dispatch.inbound_permitted", _yes)
+
+
+class TestStoredHandle:
+    @pytest.mark.asyncio
+    async def test_a_rerouted_text_after_a_restart_joins_the_stored_conversation(self) -> None:
+        # A fresh transport, and no row from the owner's own handle yet: only the
+        # stored session key says how the conversation spells the address.
+        dispatcher, client, sessions = _dispatcher()
+        stored = dispatcher._session_key("Owner@example.com") + ":gen2"
+        # Another agent's conversation spells it another way.
+        sessions.mapped = {"dashboard:x", stored, "imessage:z:direct:OWNER@example.com"}
+        sessions.sessions = {dispatcher._session_key("oWNER@example.com")}
+        assert dispatcher.stored_handle("oWNER@example.com") == "oWNER@example.com"
+        dispatched: list[IMessageInbound] = []
+
+        async def dispatch(inbound: IMessageInbound) -> None:
+            dispatched.append(inbound)
+
+        client.is_own_echo = lambda _inbound: False  # type: ignore[attr-defined]
+        transport = IMessageTransport(
+            client,  # type: ignore[arg-type]
+            allowed_handles=["owner@example.com", "new@example.com"],
+            dispatch=dispatch,
+            stored_handle=dispatcher.stored_handle,
+        )
+        mac = "mac@example.com"
+        with patch("kiro_crew.imessage.transport.sel"):
+            for agent, sender, destination in (
+                ("", "+15559999999", mac),
+                ("", mac, "owner@example.com"),
+                ("", mac, "New@example.com"),
+                ("", "oWNER@example.com", mac),
+                ("z", mac, "owner@example.com"),
+            ):
+                dispatcher.agent = agent or dispatcher.agent
+                await transport.receive(
+                    IMessageInbound(handle=sender, text="hi", destination=destination)
+                )
+        # With no stored conversation, the destination's own spelling stands. After
+        # an agent switch, the new agent's stored spelling beats the ordinary row's.
+        spelled = ["Owner", "New", "oWNER", "OWNER"]
+        assert [m.handle for m in dispatched] == [f"{s}@example.com" for s in spelled]
 
 
 class TestCommandIntercept:

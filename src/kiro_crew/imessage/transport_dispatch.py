@@ -32,7 +32,7 @@ from kiro_crew.agent_switch_command import LiveDefaultAgent
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
-from kiro_crew.imessage.client import redact_handle
+from kiro_crew.imessage.client import normalize_handle, redact_handle
 from kiro_crew.imessage.commands import HELP_TEXT, ConversationState, parse_command
 from kiro_crew.imessage.renderer import IMessageRenderer
 from kiro_crew.imessage.rpc import RpcError, RpcTransportError
@@ -58,7 +58,12 @@ from kiro_crew.messaging.dispatch import (
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.inbound_spool import InboundRoute
-from kiro_crew.messaging.link import build_dm_session_key, seed_generation
+from kiro_crew.messaging.link import (
+    CHAT_TYPE_DIRECT,
+    build_dm_session_key,
+    parse_session_key,
+    seed_generation,
+)
 from kiro_crew.messaging.pre_turn import resolve_pre_turn
 from kiro_crew.messaging.queue_drain import entries_queued_by, owner_token
 from kiro_crew.safety_override import safety_override
@@ -276,6 +281,7 @@ class IMessageDispatcher:
             IMESSAGE_CAPABILITIES,
             chat_selector=inbound.chat_selector,
             session_key=session_key,
+            typing_selector=inbound.typing_selector,
         )
 
         # The turn skeleton (acquire -> identity -> context -> TurnDriver ->
@@ -460,6 +466,18 @@ class IMessageDispatcher:
             gen=gen,
             dm_scope=str(self.cfg.messaging.dm_scope),
         )
+
+    def stored_handle(self, handle: str) -> str:
+        """*handle* as this agent's stored key spells it (as given first), else as given."""
+        agent = self._resolve_agent()
+        keys = self.sessions.mapped_session_keys() | self.sessions.session_keys()
+        same = [
+            spelling
+            for p in map(parse_session_key, sorted(keys))
+            if p and (p.surface, p.agent, p.chat_type) == ("imessage", agent, CHAT_TYPE_DIRECT)
+            if normalize_handle(spelling := ":".join(p.scope)) == normalize_handle(handle)
+        ]
+        return min(same, key=lambda spelling: spelling != handle, default=handle)
 
     def _seed_gen(self, handle: str) -> int:
         return seed_generation(

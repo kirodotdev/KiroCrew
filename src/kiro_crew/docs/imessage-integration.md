@@ -79,6 +79,13 @@ late it arrives: on an account with other devices, Messages can deliver copies o
 a self-chat message hours or days later, each dated when it was first sent.
 Without this the agent answers its own reply and the conversation never stops.
 
+When your iPhone and the Mac share one Apple Account, Messages sometimes files a
+text you send to the Mac's address in that address's chat, as if the Mac had sent
+it to you. The channel recognises that shape and treats the text as yours: same
+conversation, and the reply comes to the handle on your list. It knows the Mac's
+addresses from the texts it has received at them since the gateway started, so
+until one has arrived at an address, a text filed that way is not answered.
+
 **One consequence, and it applies to every chat rather than only this one:** if
 you send the agent back the **exact** text it has just sent you, dated within 30
 seconds of its send, that message is read as the echo and ignored: no reply, and

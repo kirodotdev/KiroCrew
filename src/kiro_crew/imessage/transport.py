@@ -59,6 +59,14 @@ DispatchFn = Callable[[IMessageInbound], Awaitable[None]]
 # deliverability-safe chunk size, not a measured platform cap.
 IMESSAGE_SAFE_MESSAGE_CHARS = 4000
 
+# How many of the Mac's own addresses ``receive`` remembers. An account has a
+# handful (a phone number, an iCloud email, maybe one more), and only rows the
+# Mac received can add one, so the cap is memory hygiene, not a defence.
+OWN_HANDLES_MAX = 16
+# Longest address kept: an email address is at most 254 characters and a phone
+# number far shorter, so anything longer is not an address and is not retained.
+OWN_HANDLE_MAX_CHARS = 254
+
 # Nothing about a sent iMessage can be changed after the fact -- no edit, no
 # reactions, no tappable choices -- so the only progress affordance is the
 # typing indicator, which the renderer drives directly rather than through a
@@ -118,6 +126,7 @@ class IMessageTransport(MessagingTransport):
         *,
         allowed_handles: Iterable[str] = (),
         dispatch: DispatchFn | None = None,
+        stored_handle: Callable[[str], str] | None = None,
     ) -> None:
         self._client = client
         # Deny-by-default: freeze the normalized allow-list so it cannot
@@ -126,6 +135,19 @@ class IMessageTransport(MessagingTransport):
             normalized for h in allowed_handles if (normalized := normalize_handle(h))
         )
         self._dispatch = dispatch
+        #: The Mac's own addresses, oldest first: every destination of a row the
+        #: Mac received. A sender cannot choose it, so only the account's own
+        #: aliases land here. See ``_attribute_to_destination``.
+        self._own_handles: dict[str, None] = {}
+        #: How many addresses the ``OWN_HANDLES_MAX`` cap has dropped.
+        self._own_handles_evicted = 0
+        #: Handles a live reload took off the allow-list and none has put back:
+        #: a removal revokes the address, so it is never rerouted to another one.
+        self._revoked: frozenset[str] = frozenset()
+        #: How each allowed sender's latest own row spelled its handle. The session
+        #: key keeps the spelling, so ``_stored_handle`` is asked for this one first.
+        self._spelling: dict[str, str] = {}
+        self._stored_handle = stored_handle or (lambda handle: handle)
         self.capabilities = IMESSAGE_CAPABILITIES
 
     @property
@@ -170,6 +192,7 @@ class IMessageTransport(MessagingTransport):
             return
         added = len(new_allowed - self._allowed)
         removed = len(self._allowed - new_allowed)
+        self._revoked = (self._revoked | (self._allowed - new_allowed)) - new_allowed
         self._allowed = new_allowed
         logger.info("imessage: allow-list reloaded (+%d/-%d handle(s))", added, removed)
         if not new_allowed:
@@ -252,6 +275,74 @@ class IMessageTransport(MessagingTransport):
             )
         return allowed
 
+    def _note_own_handle(self, inbound: IMessageInbound) -> None:
+        """Remember the received row's destination as one of the Mac's addresses."""
+        destination = normalize_handle(inbound.destination)
+        if not destination:
+            return
+        if len(destination) > OWN_HANDLE_MAX_CHARS:
+            logger.warning(
+                "imessage: ignoring a %d-character destination; not kept as the Mac's address",
+                len(destination),
+            )
+            return
+        self._own_handles.pop(destination, None)
+        self._own_handles[destination] = None
+        while len(self._own_handles) > OWN_HANDLES_MAX:
+            self._own_handles.pop(next(iter(self._own_handles)))
+            self._own_handles_evicted += 1
+            if self._own_handles_evicted == 1:
+                # Once per transport: a dropped address can stop a misfiled
+                # text being answered, so the operator gets told why.
+                logger.warning(
+                    "imessage: more than %d of the Mac's addresses seen; forgetting the oldest",
+                    OWN_HANDLES_MAX,
+                )
+
+    def _attribute_to_destination(self, inbound: IMessageInbound) -> None:
+        """File a text the owner sent to the Mac under the owner's handle.
+
+        When the owner's iPhone and the Mac share one Apple Account, Messages
+        sometimes writes the owner's text into the chat of the Mac's own address:
+        the row's sender is that address and its destination is the owner's
+        handle. Read as it stands, the allow-list drops it, and a reply to the
+        sender would go back to the Mac. So when the sender is not allowed, is an
+        address the Mac has received texts at, and the destination is allowed,
+        the row is the destination's: same session, and the reply goes there.
+
+        A stranger cannot reach this: their address is never the destination of
+        a row the Mac received, so it is never in ``_own_handles``. Nor can a
+        handle a live reload removed (``_revoked``): the removal revokes it.
+        Each rewrite is audited with both addresses redacted, since
+        ``authorize`` then sees only the destination.
+        """
+        sender = normalize_handle(inbound.handle)
+        destination = normalize_handle(inbound.destination)
+        if sender in self._allowed:
+            self._spelling[sender] = inbound.handle
+            return
+        if (
+            sender
+            and destination
+            and sender != destination
+            and sender not in self._revoked
+            and sender in self._own_handles
+            and destination in self._allowed
+        ):
+            sel().log_api_access(
+                caller=redact_handle(inbound.handle),
+                operation="imessage_transport.receive",
+                outcome="attributed_to_destination",
+                source="imessage",
+                resources=f"destination={redact_handle(inbound.destination)}",
+            )
+            inbound.handle = self._stored_handle(
+                self._spelling.get(destination, inbound.destination)
+            )
+            # A direct chat's identifier is the other party's handle, so this
+            # is the owner's chat, where the reply goes.
+            inbound.typing_selector = {"chat_identifier": inbound.handle}
+
     async def receive(self, raw_envelope: Any) -> None:
         """Normalize -> authorize -> dispatch.
 
@@ -270,6 +361,7 @@ class IMessageTransport(MessagingTransport):
         # per outbound message.
         if inbound.is_from_me:
             return
+        self._note_own_handle(inbound)
         if not inbound.text:
             return
         # DM only, fail closed: replying in a group chat would expose tool
@@ -282,6 +374,7 @@ class IMessageTransport(MessagingTransport):
                 source="imessage",
             )
             return
+        self._attribute_to_destination(inbound)
         msg = InboundMessage(
             channel_type="imessage",
             user_id=inbound.handle,

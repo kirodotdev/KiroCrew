@@ -211,6 +211,12 @@ class TestParseInbound:
         assert inbound is not None
         assert inbound.chat_guid == ""
         assert inbound.is_group is False
+        assert inbound.destination == ""
+
+    def test_the_destination_comes_from_destination_caller_id(self) -> None:
+        inbound = parse_inbound(_message(destination_caller_id="mac@example.com"))
+        assert inbound is not None
+        assert inbound.destination == "mac@example.com"
 
     def test_a_wrongly_typed_field_is_treated_as_absent(self) -> None:
         inbound = parse_inbound(_message(guid=12345, chat_id="seven"))
