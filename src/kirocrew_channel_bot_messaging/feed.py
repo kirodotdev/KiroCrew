@@ -91,6 +91,15 @@ class Feed:
     def __init__(self, store: Store, account: str):
         self.store, self.account = store, account
         self.changed = anyio.Event()
+        #: ``{channel: home_of}``: a channel's ``channel.created`` row never changes.
+        # shortcut: one entry per channel seen, never evicted; bound it if a server
+        # ever holds very many channels.
+        self._homes: dict[str, str] = {}
+
+    def _home_of(self, channel: str) -> str:
+        if channel not in self._homes:
+            self._homes[channel] = self.store.home_of(channel)
+        return self._homes[channel]
 
     def wake(self) -> None:
         """A row was written in this process: wake the waiting polls now."""
@@ -162,6 +171,9 @@ class Feed:
             return None
         if legacy:
             name = LEGACY_NAME
+        # The Bot whose home channel this is: it reaches that Bot's own chat. Read
+        # only for an event the bot sees, once per channel (it never changes).
+        data["home_of"] = self._home_of(row.channel)
         return {
             "eventId": f"{CHANNEL_TYPE}:{self.account}:{row.seq}",
             "name": name,

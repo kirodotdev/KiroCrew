@@ -28,9 +28,11 @@ import { i18nT } from '../../i18n/t'
 import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from './BrowserLiveCard'
 import { useDismissedSpecHooksNotice } from './SpecHooksNotice'
 import { isToolCallRow } from '../../lib/toolRowContract'
+import { denySibling, selectToolRowIndex } from './toolRowIndex'
 import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 import { isProjectHooksNotice } from './projectHooksNoticeMatch'
 import WakeTurnDivider from './backgroundTasks/WakeTurnDivider'
+import { CronForkHint, CronForkHintInFoldContext } from './CronForkHint'
 
 /**
  * Where a turn's live-browser card goes. The card belongs to the turn's FIRST
@@ -720,6 +722,21 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   }, [jumpInTurn, revealTs, revealSeq, claimScroll, scrollerEl])
 
   const candidateSet = useMemo(() => new Set(candidates), [candidates])
+  // The fold hides or dims the pill that draws its refusal's cron Fork hint, so
+  // the toggle draws it, open or closed, and the pills in the fold draw none
+  // (CronForkHintInFoldContext). Pair each offer with its own Tool: occurrence,
+  // as ToolCallLine does, because a backend restart can reuse a tool_call_id.
+  const forkOfferRows = useMemo(() => {
+    const messages = items.flatMap(it => it.kind === 'single' ? [it.msg] : it.msgs)
+    const index = selectToolRowIndex(messages, [])
+    return new Set(messages.filter(message =>
+      message.role === 'tool' && isToolCallRow(message.content) &&
+      denySibling(index, message.meta?.tool_call_id as string | undefined, message)?.meta?.fork_offer === 'cron'))
+  }, [items])
+  const forkHintInFold = Array.from(fold.rows).some(i => {
+    const it = items[i]
+    return (it.kind === 'single' ? [it.msg] : it.msgs).some(message => forkOfferRows.has(message))
+  })
   const count = fold.rows.size
   // The collapse-all pill names the folded replies that hold text; an interim
   // fan-out fold does not, as the synthesis below restates its replies.
@@ -764,6 +781,13 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
     const k = rowKey(i)
     if (i === fold.first) {
       out.push(<CollapseToggle key={`fold-${k}`} expanded={open} onToggle={() => setOpen(!open)} label={label} />)
+      if (forkHintInFold) {
+        out.push(
+          <div key={`fork-hint-${k}`} className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+            <CronForkHint fromFoldToggle />
+          </div>,
+        )
+      }
     }
     const inFold = fold.rows.has(i)
     const folded = inFold && !open
@@ -795,7 +819,11 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
         <div className={candidateSet.has(i) ? 'min-h-0 min-w-0 overflow-hidden' : 'min-h-0 min-w-0'}>
           {folded && turn.complete && isTool(it, appToolCallIds) && !hadMcpApp(it) && !mayBeLive(it)
             ? null
-            : <RowActivityContext.Provider value={reporterFor(k)}>{renderItem(it, i)}</RowActivityContext.Provider>}
+            : (
+              <RowActivityContext.Provider value={reporterFor(k)}>
+                <CronForkHintInFoldContext.Provider value={inFold}>{renderItem(it, i)}</CronForkHintInFoldContext.Provider>
+              </RowActivityContext.Provider>
+            )}
         </div>
       </div>,
     )

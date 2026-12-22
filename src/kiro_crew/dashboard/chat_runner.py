@@ -1131,6 +1131,10 @@ async def _run_chat(
     # Stamped by ``api_chat``, carried through a recovery requeue by the entry's
     # ``cardOrigin`` meta, and read by nothing else.
     _card_origin: bool = False,
+    # The person typed this turn's message in the dashboard composer (``api_chat``'s
+    # ``_from_composer``), carried through the queue by the entry's composer-send
+    # mark. A restored or recovered turn does not carry it.
+    _from_composer: bool = False,
     # The prompt is already in the linked channel conversation (``channel_prompt``):
     # the mirror does not quote it there again. Stamped by ``api_chat`` and carried
     # through the queue by the entry's ``promptOnChannel`` meta.
@@ -1220,6 +1224,7 @@ async def _run_chat(
         _expansions_off=_expansions_off or _app_wrote,
         _recovery_echo_owed=_recovery_echo_owed,
         _card_origin=_card_origin or _app_wrote,
+        _from_composer=_from_composer and not _app_wrote,
         _prompt_on_channel=_prompt_on_channel,
         _mirror_reply_only=_mirror_reply_only,
         _goal_checkin=_goal_checkin,

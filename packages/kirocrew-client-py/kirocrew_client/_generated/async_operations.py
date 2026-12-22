@@ -610,6 +610,37 @@ async def list_artifact_versions(
     return result
 
 
+async def get_bot_messaging_home(
+    t: AsyncTransport,
+    bot: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Open a Bot's home channel, the chat its Bot page shows"""
+    result: httpx.Response = await t.call(
+        "PUT",
+        "/v1/crew/bot-messaging/bots/{bot}/home",
+        path_params={"bot": bot},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def create_bot_messaging_channel(
     t: AsyncTransport,
     body: None | dict[str, Any],

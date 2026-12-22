@@ -113,7 +113,9 @@ leaves out the same fields (`CLAUDE_PER_SESSION_FIELDS`): the spawn reads none o
 and each session writes its own settings seed and envelope from its own agent and
 model, after the spec freshness gate for its own agent (`ClaudeHarness.prepare_session`).
 Only a harness whose founder's spec decides the process's tool surface keys the spec
-for it (`keys_tool_surface`, KAS). `chat_runtime_cap`
+for it (`keys_tool_surface`, KAS). A Bot worker pinned there takes a process of its
+own, because the Bot's own file, merged into its spec per session, is not a key field.
+`chat_runtime_cap`
 reads `agent.chat_runtime_sharing_max_sessions`, forced back to `CHAT_RUNTIME_CAP`
 whenever the preview is off. With the preview off the paragraph above is the
 shipped behaviour exactly.

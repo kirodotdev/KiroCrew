@@ -46,6 +46,9 @@ _OWNER_ONLY_READERS = {
     "dashboard/handlers_instances_crew_reads.py",
     # A Slack shared-session mark: a channel's surface, unchanged.
     "slack/turn_requester.py",
+    # A Bot's home-channel post in the host owner's own verified words: Bot messaging, never
+    # a teammate's.
+    "dashboard/session_deliver.py",
     # Owner-origin only names the opener; the teammate's is passed as owner_origin too.
     "dashboard/deny_override.py",
 }

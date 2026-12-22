@@ -445,6 +445,16 @@ class TestMovingTheYoloScope:
         assert await mode_scope.set_yolo_scope(state, chat_yolo.SCOPE_CHAT) == "activation_refused"
         assert chat_yolo.scope() == chat_yolo.SCOPE_OFF
 
+    @pytest.mark.asyncio
+    async def test_a_refused_per_chat_save_still_ends_the_whole_gateway_grant(
+        self, scope_move: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The grant ends before the Per chat save, so a save the disk refuses
+        # leaves YOLO off, never on the wider Whole gateway.
+        monkeypatch.setattr(chat_yolo, "set_available", lambda _on, **_kw: False)
+        assert await mode_scope.set_yolo_scope(SimpleNamespace(), "chat") == "activation_refused"
+        assert scope_move.deactivated == ["dashboard"] and scope_move.finished == 1
+
     def test_an_off_while_per_chat_is_being_saved_wins(
         self, home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
     ) -> None:

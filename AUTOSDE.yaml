@@ -1267,11 +1267,18 @@ custom-rules:
         run: off the socket, from an envelope Slack sent again, or from
         Slack's history on a backfill. A message it read back from its own
         files (the journal, `inbox.json`) or a `live` mark a file claims is
-        not. Still findings there: a deny-rule override card, a
+        not. By
+        docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md,
+        the written id counts whoever posts under it, another Bot or an
+        app's post included, and a "*" in that list is every person in a
+        conversation the Bot's `allow_conversations` lists. Still findings
+        there: a deny-rule override card, a
         confirm-only MCP ask or Approve-for-me answered on such a turn; a new
         "Always allow" saved by anything but the owner's own click in the
-        dashboard; a grant for a sender heard only through "*", an app's
-        post, a message not proven live or an MCP event wake; and any Slack
+        dashboard; a grant through "*" for a bot or an app's post, in a
+        one-to-one direct message or on a Bot that lists no conversation;
+        a grant for a message not proven live or an MCP event wake; the
+        owner label on a post that is not a person's own; and any Slack
         turn that is trusted while the YOLO grant armed by the gateway's
         `--approval yolo` launch flag stands.
       - A grant that skips the re-judge with only the offered key waived,

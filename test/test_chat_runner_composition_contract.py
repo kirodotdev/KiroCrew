@@ -503,6 +503,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_expansions_off",
         "_recovery_echo_owed",
         "_card_origin",
+        "_from_composer",
         "_prompt_on_channel",
         "_mirror_reply_only",
         "_goal_checkin",

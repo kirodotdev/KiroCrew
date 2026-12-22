@@ -35,6 +35,7 @@ class TestApiChatDrainOnDisconnect:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -91,6 +92,7 @@ class TestApiChatMemoryModeForwarding:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -134,6 +136,7 @@ class TestApiChatMemoryModeForwarding:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -173,6 +176,7 @@ class TestApiChatMemoryModeForwarding:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -256,6 +260,7 @@ class TestApiChatModeForwarding:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -372,6 +377,7 @@ class TestApiChatNoBrowseMarker:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -585,6 +591,7 @@ class TestApiChatSendReceiptMid:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -628,6 +635,7 @@ class TestApiChatSendReceiptMid:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -688,6 +696,7 @@ def _long_turn(n_chunks: int, finished: asyncio.Event):
         *,
         _directive_user_origin,
         _directive_owner_origin=False,
+        _from_composer=False,
         _directive_teammate_origin=False,
         _current_message=None,
     ):

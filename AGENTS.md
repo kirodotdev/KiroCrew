@@ -217,15 +217,20 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   written in the Bot's `allow_senders`, starts a turn whose tool calls follow the
   chat's Trust, a live YOLO and the saved always-allow patterns
   ([2026-12-18](docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md)).
+  The written id counts whoever posts under it, another Bot or an app included,
+  and a `*` in that list is every person in a conversation the Bot's
+  `allow_conversations` lists, never a bot and never a one-to-one direct message
+  ([2026-12-21](docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md)).
   Proven live is every message that server read from Slack itself in its current
   run: off the socket, from an envelope Slack sent again, or from Slack's history
   on a backfill; one it read back from its own files is not
   ([2026-12-20](docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md)).
   An override card, confirm-only ask or Approve-for-me answered on that turn, a new
   "Always allow" saved by anything but the owner's own click in the dashboard, and a
-  grant for what that entry keeps untrusted (a `*` sender, an app's post, a message
-  not proven live, an MCP event wake, every Slack turn under the `--approval yolo`
-  launch grant), is still a defect.
+  grant for what those entries keep untrusted (under `*`: a bot or an app's post, a
+  one-to-one direct message, a Bot that lists no conversation; a message not proven
+  live, an MCP event wake, every Slack turn under the `--approval yolo` launch
+  grant), is still a defect.
   Rule: `yolo-and-trust-stay-unbound` in `AUTOSDE.yaml`.
 - **Built-in deny rules stay opt-in.** Built-in and edition denied-command rules
   ship off; the owner turns each on (`enabled_ids`). Only the floors with no

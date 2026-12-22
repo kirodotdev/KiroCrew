@@ -385,6 +385,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -473,6 +474,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -549,6 +551,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -581,6 +584,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):
@@ -614,6 +618,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _directive_teammate_origin=False,
             _current_message=None,
         ):

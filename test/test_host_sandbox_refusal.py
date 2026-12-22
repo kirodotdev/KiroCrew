@@ -519,6 +519,7 @@ async def test_a_chat_sse_stream_holds_the_diagnostic_only_for_the_owner(
         *,
         _directive_user_origin,
         _directive_owner_origin=False,
+        _from_composer=False,
         _directive_teammate_origin=False,
         _current_message=None,
     ):

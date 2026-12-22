@@ -58,6 +58,7 @@ from collections.abc import Callable, Sequence
 from .. import common
 from ..common import Settings
 from ..common.config import SIDECAR_DRAIN_SECS
+from ..common.dumpable import make_non_dumpable
 from . import backup as backup_mod
 from . import generation
 from .store import ObjectStore, S3ObjectStore, StoreUnusable
@@ -241,6 +242,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
+    # Before the settings are read: this process holds the task role, which the backend's
+    # environment leaves out, and a same-uid worker could otherwise read it from
+    # `/proc/<pid>/environ` (see `container.common.dumpable`).
+    make_non_dumpable(process="sidecar")
     settings = common.load()
     if not settings.backup_bucket:
         # The supervisor does not start this process without a bucket, so reaching here

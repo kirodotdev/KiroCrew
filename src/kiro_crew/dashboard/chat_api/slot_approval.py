@@ -1957,6 +1957,11 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     if resolution is not None and resolution.decision is not None:
         shared_decisions.broadcast_decision(state, resolution.decision)
     state.push_slots_update()
+    if original_action == "trust":
+        from kiro_crew.dashboard import mode_scope
+
+        # On disk before the press is answered, as a picker pick is.
+        await mode_scope.record_or_notify(state)
     if original_action in ("trust", "yolo"):
         # A Kiro Workflows step that asked under this chat's previous mode is
         # judged again. The press answered one request and approves no other
