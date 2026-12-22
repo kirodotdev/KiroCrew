@@ -12,6 +12,7 @@ switch on, and main's path never imports this module. It logs under the name of
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import time
@@ -22,7 +23,8 @@ from typing import Any
 
 from kiro_crew import cron_wake_fabric
 from kiro_crew import runtime_ownership_leases as _main
-from kiro_crew import runtime_spread
+from kiro_crew import runtime_spread, start_waits_fabric
+from kiro_crew.agent_budget_price import ENGINE_COST_MB
 from kiro_crew.runtime_ownership_leases import (
     CHAT_RUNTIME_CAP,
     Acquisition,
@@ -119,21 +121,10 @@ def start_burst() -> int:
     return limits_off.UNLIMITED if limits_off.lifted(limits_off.START_BURST) else START_BURST
 
 
-#: Memory one shared KAS engine is taken to hold for :func:`engine_ceiling`, with its
-#: share of the MCP servers (Mac and Linux 32 GB runs: about 200 MB each).
-ENGINE_MIB = 200
-
-
-#: The share of host memory the engines of one key may take.
-ENGINE_MEMORY_SHARE = 0.25
-
-
-#: What founding one shared engine costs against the agent budget's room, in
-#: MB (:meth:`RuntimeOwnership._price_founding`); the budget prices a session, not the
-#: engine it founds. An 8 GB host's respawn founded 10 KAS engines in 25 s, 347-578 MiB
-#: each at founding and most at 509-578 within 15 s (median 509); a 16 GB host's 11 at
-#: 238-701, median 518. About 20 starts at 128 MB each founded 4.7-5.3 GB there.
-ENGINE_FOUND_MB = 512
+#: The share of host memory the engines of one key may take, each at
+#: ``agent_budget_price.ENGINE_COST_MB``. An engine with few sessions holds less (about
+#: 200 MB on Mac and Linux 32 GB runs), so a full set of them takes about a quarter.
+ENGINE_MEMORY_SHARE = 0.48
 
 
 def engine_ceiling() -> int:
@@ -145,8 +136,9 @@ def engine_ceiling() -> int:
     engine, or the launch, holding the fewest sessions; any other start waits for a place
     (:meth:`FabricRuntimeOwnership.acquire`), never refused. It counts engines open to
     joins (:meth:`FabricRuntimeOwnership._engines`): one closed to joins drains outside it,
-    so while draining engines keep their last leases the live total can be past it. A
-    quarter of host memory at :data:`ENGINE_MIB` each: 40 on 32 GiB, about 300 on 247 GiB.
+    so while draining engines keep their last leases the live total can be past it.
+    :data:`ENGINE_MEMORY_SHARE` of host memory over an engine's price: 40 on 32 GiB, about
+    300 on 247 GiB.
     No ceiling when the host's memory cannot be read, or where ``limits_off.START_BURST``
     reads as lifted (with the switch off only, as :func:`start_burst`).
     """
@@ -160,7 +152,7 @@ def engine_ceiling() -> int:
         total = 0
     if total <= 0:
         return limits_off.UNLIMITED
-    return max(4, int(total * ENGINE_MEMORY_SHARE) // ENGINE_MIB)
+    return max(4, int(total * ENGINE_MEMORY_SHARE) // ENGINE_COST_MB)
 
 
 def burst_processes() -> int:
@@ -282,6 +274,11 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
     #: anyway: the held wait is paused queue time, so this only keeps it under the 1,800 s
     #: start-queue cap (``_START_QUEUE_MAX_SECS``): 40 x 30 s, ~1,200-1,240 s, pinned by a test.
     FLOOR_HOLD_READINGS = 40
+    #: Keys past that bound that found an engine at one reading. Many reach it together, and
+    #: all at once they took the memory whose shortage held them; four engines at
+    #: ``ENGINE_COST_MB`` are inside the budget's ``RESERVE_MB``. The rest go at the next
+    #: readings, about 19 of them before the start-queue cap.
+    OVERDUE_FOUNDINGS = 4
 
     def __init__(self) -> None:
         self._entries: list[_Entry] = []  # type: ignore[assignment]  # the fabric's own entries
@@ -297,6 +294,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         self._reaping: dict[str, asyncio.Task[None]] = {}
         #: The budget reading the last background floor founding went at (:meth:`_price_founding`).
         self._floor_at: float | None = None
+        #: The reading *overdue* starts last founded at, and how many did.
+        self._overdue_at: tuple[float | None, int] = (None, 0)
         #: Whether a session key's chat is a person's (``dashboard.person_chats_fabric``);
         #: None until a dashboard binds it.
         self.person_chats: Callable[[str], bool] | None = None
@@ -407,7 +406,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 # At the host's engine ceiling a worker's start waits for a place on
                 # an engine (a start in flight finishing, a lease going): it is never
                 # refused and never piles onto an engine still connecting.
-                await self._park(PLACE_RECHECK_SECS, clock, parked)
+                await self._park(PLACE_RECHECK_SECS, clock, parked, session_key)
                 continue
             if founding is None and self._engines(key, person) >= engine_ceiling():
                 # At the host's engine ceiling a launch takes past its start burst.
@@ -422,7 +421,9 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 if launches:
                     founding = min(launches, key=lambda f: len(f.sessions))
             if founding is None:
-                if cap > 1 and await self._wait_for_a_place(key, person, cap, clock, parked):
+                if cap > 1 and await self._wait_for_a_place(
+                    key, person, cap, clock, parked, session_key
+                ):
                     continue
                 waited = 0.0 if held is None else AGENT_BUDGET.reading_at - held
                 overdue = waited >= self.FLOOR_HOLD_READINGS * LIMIT_TTL_SECS  # founds anyway
@@ -439,7 +440,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                     if held is None:
                         self._log_founding("held", key, person, room)
                         held = AGENT_BUDGET.reading_at
-                    await self._park(AGENT_BUDGET.reading_due_in(), clock, parked)
+                    await self._park(AGENT_BUDGET.reading_due_in(), clock, parked, session_key)
                     continue
                 break
             founding.sessions.append(session_key)
@@ -623,7 +624,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 waiter.set_result(None)
 
     async def _wait_for_a_place(
-        self, key: Hashable, person: bool, cap: int, clock: Any, parked: list[float]
+        self,
+        key: Hashable,
+        person: bool,
+        cap: int,
+        clock: Any,
+        parked: list[float],
+        session_key: str = "",
     ) -> bool:
         """Park while this key's processes of *person*'s class are all starting and the
         budget is spent: a start counts only the engines :meth:`_pick` could give it.
@@ -643,9 +650,11 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             return False
         if not any(e.starting(now) for e in open_entries) and not foundings:
             return False
-        return await self._park(PLACE_RECHECK_SECS, clock, parked)
+        return await self._park(PLACE_RECHECK_SECS, clock, parked, session_key)
 
-    async def _park(self, bound: float, clock: Any, parked: list[float] | None) -> bool:
+    async def _park(
+        self, bound: float, clock: Any, parked: list[float] | None, session_key: str = ""
+    ) -> bool:
         """Park until the next place event, at most *bound* seconds; True when woken.
 
         The one wait for a place. Every way out (woken, at the bound, cancelled,
@@ -653,12 +662,18 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         waits inside :meth:`acquire`, takes the wait first, and it is counted once in
         the turn's ``start_place_wait_ms`` (:func:`_note_place_wait`), with a clock or
         without one; ``None`` (no start is queued on the wait) counts nothing.
+        *session_key*: whose start waits, for its chat's row (``AgentBudget.waits``).
         """
+        from kiro_crew.agent_budget import AGENT_BUDGET
+
+        shown: Any = contextlib.nullcontext()
+        if session_key:
+            shown = AGENT_BUDGET.waits.note(session_key, start_waits_fabric.ENGINE)
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._place_waiters.append(waiter)
         started = self._pause_start_clock(clock)
         try:
-            with cron_wake_fabric.waiting():
+            with cron_wake_fabric.waiting(), shown:
                 await asyncio.wait_for(asyncio.shield(waiter), bound)
         except asyncio.TimeoutError:
             return False
@@ -901,54 +916,72 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         """Whether a person's start may open one more engine of *key* because the open ones
         are busy (:data:`BUSY_TURNS`): below :func:`engine_ceiling`, below the processes a
         burst spreads over (past them :meth:`_wait_for_a_place` could park it), and while
-        :data:`ENGINE_FOUND_MB` fits the agent budget's room. With no engine to join it is
+        :data:`ENGINE_COST_MB` fits the agent budget's room. With no engine to join it is
         not asked: :meth:`_price_founding` never holds a person's start."""
         from kiro_crew.agent_budget import AGENT_BUDGET
 
         if self._engines(key, True) >= min(engine_ceiling(), burst_processes()):
             return False
         room = AGENT_BUDGET.founding_room_mb()
-        return room is None or room >= ENGINE_FOUND_MB
+        return room is None or room >= ENGINE_COST_MB
 
     def _price_founding(
         self, key: Hashable, person: bool, held: float | None, budget: Any, overdue: bool = False
     ) -> tuple[bool, tuple[float, float] | None, float | None]:
         """(Whether one more founding fits the agent budget's room, its charge, the room).
 
-        A founding costs :data:`ENGINE_FOUND_MB` of the one room session claims draw on
+        A founding costs :data:`ENGINE_COST_MB` of the one room session claims draw on
         (``AgentBudget.founding_room_mb``), across every key and class, beside
         :func:`engine_ceiling`; the budget keeps it charged for ``WARM_SECS``. A person's
         start is never held and is still charged. While the room is short, a key and class
-        with no live or launching engine founds one (so held starts have an engine to join),
+        with no engine a start could join founds one (:meth:`_joinable`: a slot-holding start
+        held behind full engines would keep the room short itself),
         but at most one such floor founding host-wide per budget reading; the rest look
         again at the next. A message cron run's start may be that floor founding even when its
-        key has engines: it comes here when none has room. Below main's danger line there is no
-        such founding (``AgentBudget.floor_lost``) until the start is *overdue*. No reading, or
+        key has engines with room. Below main's danger line there is no
+        such founding (``AgentBudget.floor_lost``) until the start is *overdue*, and of those
+        :data:`OVERDUE_FOUNDINGS` go at one reading. No reading, or
         the budget off, holds nothing and records nothing;
         a registration lease, keyed by its running runtime, founds nothing.
         """
         if isinstance(key, OwnedRuntime):
             return True, None, None
         room = budget.founding_room_mb()
-        short = room is not None and room < ENGINE_FOUND_MB
+        short = room is not None and room < ENGINE_COST_MB
         if short and not person:
             # Keys grow with agents, workspaces, models and unique-key starts.
             spent = self._floor_at == budget.reading_at or budget.floor_lost
-            joinable = self._engines(key, person) and not cron_wake_fabric.running()
-            if joinable or (spent and not overdue):
+            joinable = self._joinable(key, person) and not cron_wake_fabric.running()
+            if joinable or (not self._overdue_goes(budget.reading_at) if overdue else spent):
                 return False, None, room
             self._floor_at = budget.reading_at
         kind = ("person" if person else "bound" if overdue else "floor") if short else "priced"
         outcome = ("released_" if held is not None else "") + kind
         self._log_founding(outcome, key, person, room)
-        return True, None if room is None else budget.note_founding(ENGINE_FOUND_MB), room
+        return True, None if room is None else budget.note_founding(ENGINE_COST_MB), room
+
+    def _joinable(self, key: Hashable, person: bool) -> bool:
+        """Whether an engine of *key* and class has a lease free, or one is launching."""
+        return any(f.key == key and f.person == person for f in self._foundings) or any(
+            e.key == key and e.person == person and not e.closed and len(e.leases) < e.cap
+            for e in self._entries
+        )
+
+    def _overdue_goes(self, reading: float) -> bool:
+        """Whether one more *overdue* start may found at *reading*, counting it."""
+        at, count = self._overdue_at
+        count = count if at == reading else 0
+        if count >= self.OVERDUE_FOUNDINGS:
+            return False
+        self._overdue_at = (reading, count + 1)
+        return True
 
     @staticmethod
     def _log_founding(outcome: str, key: Hashable, person: bool, room: float | None) -> None:
         """One INFO line per founding decision; the key only as a digest (it holds paths, env)."""
         digest = hashlib.sha256(repr(key).encode()).hexdigest()[:10]
         cls = "person" if person else "background"
-        after = None if room is None or outcome in ("held", "joined") else room - ENGINE_FOUND_MB
+        after = None if room is None or outcome in ("held", "joined") else room - ENGINE_COST_MB
         logger.info(
             "founding=%s key=%s class=%s room_mb=%s after_mb=%s", outcome, digest, cls, room, after
         )

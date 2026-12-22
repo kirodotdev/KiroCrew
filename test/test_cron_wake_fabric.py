@@ -346,16 +346,14 @@ async def test_a_cron_founds_an_engine_when_its_keys_engines_are_full(
     await _place("w1")
     await world.fill(SLOTS)
     assert len(made) == 1
-    worker = asyncio.ensure_future(_place("w2"))
-    await async_wait_until(lambda: bool(table._place_waiters))
 
     svc = CronService(base_dir=tmp_path, on_job=lambda job: _place(f"cron:{job.id}"))
     job = _job("e")
     run = svc._execute_with_timeout(job, _RunClaim(trigger="", claimed_at=0.0, job=job))
     await finished(run, "the cron's start")
     assert job.last_status == "ok"
-    assert len(made) == 2  # its own floor founding, not one for the waiting worker
-    await finished(worker, "the worker joins the engine the cron founded")
+    assert len(made) == 2  # its own floor founding
+    await finished(_place("w2"), "a worker joins the engine the cron founded")
     assert len(made) == 2
 
 

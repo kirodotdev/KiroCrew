@@ -18,7 +18,6 @@ import { switchSlot, selectSidebarWorkflowActive, selectAutomationForSlot, selec
 import { api } from '../../api/client'
 import { recencyTintShadow } from '../../utils/recencyTint'
 import { resolveSessionColor } from '../../utils/sessionColors'
-import { toolStatusLabel, type ToolStatusDetail } from '../../utils/toolStatusLabel'
 import { IconButton, IconButtonGroup } from '../../components/ui'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import { useLanguage } from '../../i18n/LanguageProvider'
@@ -35,6 +34,8 @@ import type { ChatTag } from '../../types'
 import { hasLiveSessionWork, hasRunningWork } from '../chat/sessionLane'
 import { crewWorkCounts, useCrewWorkClock } from '../../lib/crewWork'
 import { attentionGlyph } from '../../lib/attentionIcon'
+import { startWaitText } from '../chat/startWait'
+import { slotStatusText } from './slotStatusText'
 import { isMemoryWait, queuedWaitText } from '../chat/subagentQueuedReason'
 import { focusSiblingSessionRow } from '../chat/sessionRowNav'
 import { fmtRelativeTime, slotActivityTs } from '../chat/sessionOrder'
@@ -150,18 +151,6 @@ const OWED_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['pending_approval', 's
  *  card has no secondary line, so in that mode these light the live dot too;
  *  otherwise an executing loop or workflow would read as an idle title. */
 const COMPACT_LIVE_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['goal_loop', 'workflow', 'structured_monitor_action'])
-
-/** A slot's running-status line. A compaction says the chat footer's word, whatever
- *  phase the status detail still holds. Every other phase resolves through
- *  toolStatusLabel: `thinking`/`streaming` map to catalog keys at render time, a
- *  server-supplied status (`kind: 'thinking'` with its own `label`) passes through,
- *  and a `tool` phase honors `simplifiedToolNames`, as the transcript's tool pill
- *  does. The generic copy covers whatever resolves to nothing (an early `idle`). */
-function slotStatusText(detail: ToolStatusDetail | undefined, compacting: boolean, simplifiedToolNames: boolean, uiLang: string, queued = false): string {
-  // A turn still waiting in Shared Crew fair admission has not started.
-  if (queued) return i18nT('sharedCrew.queued_send')
-  return compacting ? i18nT('pages.chat.chatFooter.compacting') : toolStatusLabel(detail, simplifiedToolNames, uiLang) || i18nT('pages.chatSidebar.thinking')
-}
 
 export { connectedChannelLinks }
 
@@ -708,13 +697,15 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // status still shows, and between cycles it falls back to the last message.
     // Reads the RAW `s.running`, not `runningSet`: the widened flag includes this
     // very loop, and an idle-between-cycles row must show its last message.
-    const queuedForAdmission = !!s.running && !!s.admission_queued
+    const queuedLabel = !s.running ? null : s.admission_queued ? i18nT('sharedCrew.queued_send') : startWaitText(s.start_wait)
+    // A conductor's dispatched starts wait for a free session: no turn of its own runs then.
+    const seatWait = !s.running && s.start_wait === 'seat'
     const goalLoopDetail = wfActive
       ? wfActive.label
       : subagentCount > 0
         ? subagentLabel
         : s.running
-          ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
+          ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedLabel)
           : snapshotOnlyLiveWork
             ? snapshotLiveWorkLabel
             : (s.last_message || '')
@@ -872,6 +863,18 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         ),
       },
       {
+        // Idle at its cap of open sessions: the starts it dispatched wait for one to close.
+        // Above its workers' own lines, which say nothing of the ones not started.
+        key: 'seat_wait',
+        when: seatWait,
+        build: () => (
+          <div className={ROW_STATUS_LINE_MUTED_CLS} title={startWaitText(s.start_wait) ?? undefined} data-testid="session-seat-wait">
+            <Hourglass size={ROW_ICON_PX} className="shrink-0" aria-hidden />
+            <span className="truncate">{startWaitText(s.start_wait)}</span>
+          </div>
+        ),
+      },
+      {
         // Idle, but every open item's worker waits in its own loop (`crew_work` `looping`,
         // e.g. on CI): the crew runs. A still radar, not a spinner: no turn is in flight.
         key: 'crew_running',
@@ -997,17 +1000,17 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         // A spinner, not a pulsing dot: "actively working" is the one state
         // with a definite direction, and rotation reads as progress where a
         // fading dot reads as a mere marker.
-        key: queuedForAdmission ? 'admission_queued' : 'running',
+        key: queuedLabel ? 'admission_queued' : 'running',
         when: isRunning && (!monitorOwnsRunning || s.running),
         build: () => {
-          const text = slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
+          const text = slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedLabel)
           // `title` because this is the one status text that is unbounded — a tool
           // phase can name a long command — and the line truncates. The gutter
           // glyph used to carry that tooltip, so it has to move with it, or a
           // truncated tool status becomes unreadable rather than abbreviated.
           return (
             <div className={ROW_STATUS_LINE_ACCENT_CLS} title={text}>
-              {queuedForAdmission ? <Clock size={ROW_ICON_PX} className="shrink-0" aria-hidden /> : <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />}{text}
+              {queuedLabel ? <Clock size={ROW_ICON_PX} className="shrink-0" aria-hidden /> : <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />}{text}
             </div>
           )
         },
@@ -1106,7 +1109,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         case 'subagents': return subagentLabel
         case 'snapshot_live_work': return snapshotLiveWorkLabel
         case 'running': return slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang)
-        case 'admission_queued': return i18nT('sharedCrew.queued_send')
+        case 'admission_queued': return queuedLabel ?? ''
+        case 'seat_wait': return startWaitText(s.start_wait) ?? ''
         default: return ''
       }
     }

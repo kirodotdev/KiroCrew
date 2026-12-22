@@ -59,8 +59,12 @@ PRIORITY_CONDUCTOR = 1
 #: A sub-agent a person's own turn spawned, depth 1 (``agent_budget.person_child``): ahead
 #: of every other child and of aged background work, behind a conductor's own turns.
 PRIORITY_PERSON_CHILD = 2
-PRIORITY_CHILD = 3
-PRIORITY_BACKGROUND = 4
+#: A sub-agent whose parent holds a slot when it joins the line: ahead of every other child
+#: and of aged background work, because the parent's slot frees only once its turn ends, and
+#: that turn may wait for this one. A lean parent has no slot to lend it.
+PRIORITY_RUNNING_CHILD = 3
+PRIORITY_CHILD = 4
+PRIORITY_BACKGROUND = 5
 
 #: How long no new agent turn starts after a throttle that does not teach the learned
 #: cap and names no retry-after (:meth:`ThrottleLine.note_throttle`). A person's turn

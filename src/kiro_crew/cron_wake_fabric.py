@@ -195,7 +195,7 @@ def take_seat(
     budget.limit()  # the reading ``floor_lost`` answers from
     if budget.floor_lost and (since is None or budget._clock() - since < LOW_HOLD_SECS):
         return False
-    weight = budget._weight(False, own_engine)
+    weight = budget._weight(0.0, own_engine)
     runs = (budget._held[run] for run in _RUN_OF if run in budget._held)
     if sum(held.slots * held.weight for held in runs) + weight > CRON_SEATS:
         return False

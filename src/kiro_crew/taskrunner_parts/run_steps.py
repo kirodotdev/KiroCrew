@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import git_coord, platform_compat
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.task_executor import build_task_prompt, execute_single_task
 from kiro_crew.task_executor import self_review as self_review_fn
@@ -119,6 +120,10 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
     # Bound once per execution: a config reload adopted at a LATER run's
     # entry (``_refresh_from_config``) must not resize this run's groups.
     max_parallel_steps = self._max_parallel_steps
+    if runtime_fabric_on():
+        from kiro_crew import task_steps_fabric  # noqa: PLC0415 -- on only
+
+        max_parallel_steps = await task_steps_fabric.steps_cap(run, max_parallel_steps)
     # The run's age as the watchdog reads it (``_watchdog_loop``), taken where
     # ``started_at`` was stamped, so the two global-timeout checks cannot disagree.
     run_age = _MonotonicAge.of_run_start(run)

@@ -27,13 +27,32 @@ SESSION_COST_MB = 128
 LEAN_SESSION_COST_MB = 20
 #: What a held lean slot weighs, in slots.
 LEAN_WEIGHT = LEAN_SESSION_COST_MB / SESSION_COST_MB
-#: What a session on an engine of its own costs, rounded up to whole slots: a dedicated
-#: KAS engine measured about 317 MB, and main's chat with no custom MCP server about 340.
-OWN_ENGINE_COST_MB = 3 * SESSION_COST_MB
+#: What one KAS engine costs, in whole slots: the one price of an engine, whoever pays it.
+#: A session on an engine of its own weighs it (a dedicated engine measured about 317 MB,
+#: main's chat with no custom MCP server about 340), a founding charges it to the room, and
+#: the lease table's ceiling divides host memory by it. An 8 GB host's respawn found engines
+#: at 347-578 MiB within 15 s (median 509) with about two sessions on each; those sessions
+#: pay :data:`SESSION_COST_MB` of their own, so 384 + 2 x 128 covers them.
+ENGINE_COST_MB = 3 * SESSION_COST_MB
 #: What a held own-engine slot weighs, in slots.
-OWN_ENGINE_WEIGHT = OWN_ENGINE_COST_MB / SESSION_COST_MB
+OWN_ENGINE_WEIGHT = ENGINE_COST_MB / SESSION_COST_MB
 #: A sharing session mounting every server of its spec: a Bot worker peaked at 198 MB.
 EVERY_SERVER_WEIGHT = 2.0
+#: What each MCP server a lean worker was given adds: that Bot worker's 198 MB less a lean
+#: session's 20, over the 11 servers it mounted. Exact in binary, as the lean cost is.
+SERVER_COST_MB = 16
+
+
+def lean_weight(price: str) -> float:
+    """What a slot at *price* (``worker_mcp_selection.lean_price``) weighs, 0 for a price
+    that is not lean; never more than a session that keeps every server."""
+    from kiro_crew.worker_mcp_selection import PRICE_LEAN
+
+    name, _, servers = price.partition("+")
+    if name != PRICE_LEAN:
+        return 0.0
+    extra = int(servers or 0) * SERVER_COST_MB / SESSION_COST_MB
+    return min(EVERY_SERVER_WEIGHT, LEAN_WEIGHT + extra)
 
 
 #: An own-engine price: fixed, or asked each time the claim is weighed.

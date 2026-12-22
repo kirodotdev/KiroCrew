@@ -25,6 +25,7 @@ from kiro_crew.agent_budget import (
     OWN_ENGINE_WEIGHT,
     PERSON_BURST_SLOTS,
     PRIORITY_CHILD,
+    PRIORITY_RUNNING_CHILD,
     AgentBudget,
 )
 from kiro_crew.config import live
@@ -386,7 +387,7 @@ async def test_a_run_asks_its_lean_answer_off_the_loop_and_claims_with_it(monkey
         pass
     assert asked == [(KAS_HOST, asked[0][1])] and asked[0][1] != threading.get_ident()
     assert fake.acquire.await_args.kwargs == {
-        "priority": PRIORITY_CHILD,
+        "priority": PRIORITY_RUNNING_CHILD,
         "lean": True,
         "own_engine": False,
         "throttle": ThrottleKey(backend=info.start_backend(spawn_backend) or ""),
