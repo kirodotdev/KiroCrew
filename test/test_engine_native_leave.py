@@ -24,7 +24,13 @@ from acp_runtime_helpers import _fast_no_report_ceiling  # noqa: F401
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from chat_runtime_sharing_helpers import _PlacementProvider
-from test_chat_session_not_found_recovery import _NOT_FOUND, _client, _drain, _state, _wire
+from test_chat_session_not_found_recovery import (
+    _NOT_FOUND,
+    _client,
+    _drain,
+    _state,
+    _wire,
+)
 from test_kas_mcp_reinject_unchanged_set import _SID, _session
 
 import kiro_crew.runtime_ownership as ro
@@ -35,7 +41,11 @@ from kiro_crew.acp import kas_env_launch, kas_mcp_json_legacy
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.kas_settings_mcp import excluded_whole, finish_settings_mcp
-from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD
+from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
+    METHOD_SESSION_CLOSE,
+    METHOD_SESSION_LOAD,
+)
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 from kiro_crew.fabric_session_verdict import Tri, facts_at_placement, join_refusal
@@ -59,7 +69,13 @@ def agents(monkeypatch):
     kas_mcp_json_legacy._record(folder, kas_mcp_json_legacy.list_path())
 
     def write(name: str, opted_in: bool, **fields: Any) -> None:
-        spec = {"name": name, "description": name, "prompt": "p", "mcpServers": {}, **fields}
+        spec = {
+            "name": name,
+            "description": name,
+            "prompt": "p",
+            "mcpServers": {},
+            **fields,
+        }
         spec["includeMcpJson"] = opted_in
         (folder / f"{name}.json").write_text(json.dumps(spec), encoding="utf-8")
 
@@ -79,7 +95,9 @@ class _Shared:
         self.answers_close = True
         send = self.runtime._send_and_await
 
-        async def _send(method: str, params: dict, timeout: float | None = None) -> dict:
+        async def _send(
+            method: str, params: dict, timeout: float | None = None
+        ) -> dict:
             got = await send(method, params, timeout)
             if method == METHOD_SESSION_CLOSE and not self.answers_close:
                 raise asyncio.TimeoutError
@@ -125,7 +143,9 @@ def shared(monkeypatch, agents):
 @fabric
 @pytest.mark.parametrize("comparable", [False, True])
 @pytest.mark.asyncio
-async def test_a_flip_with_no_live_work_leaves_through_the_lost_session(shared, agents, comparable):
+async def test_a_flip_with_no_live_work_leaves_through_the_lost_session(
+    shared, agents, comparable
+):
     await shared.place()
     if comparable:  # a first load records the set this session runs
         await shared.turn()
@@ -144,7 +164,11 @@ async def test_a_flip_with_no_live_work_leaves_through_the_lost_session(shared, 
     assert not shared.deferred
     # The next start asks the same question of the same files: an engine of its own.
     facts = facts_at_placement(
-        KEY, remote_workspace=False, backend=ACP_BACKEND_KAS, agent="mine", work_dir=None
+        KEY,
+        remote_workspace=False,
+        backend=ACP_BACKEND_KAS,
+        agent="mine",
+        work_dir=None,
     )
     assert join_refusal(facts) == "session_engine_native"
 
@@ -186,7 +210,9 @@ async def test_no_flip_reloads_in_place(shared):
 
 @fabric
 @pytest.mark.asyncio
-async def test_a_chat_on_an_engine_of_its_own_applies_a_flip_as_main_does(shared, agents):
+async def test_a_chat_on_an_engine_of_its_own_applies_a_flip_as_main_does(
+    shared, agents
+):
     agents("mine", True, tools=["read"])
     await shared.turn()
     assert shared.sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
@@ -196,7 +222,9 @@ async def test_a_chat_on_an_engine_of_its_own_applies_a_flip_as_main_does(shared
 @pytest.mark.asyncio
 async def test_with_the_switch_off_nothing_leaves(shared, agents, monkeypatch):
     monkeypatch.delenv(RUNTIME_FABRIC_ENV, raising=False)
-    monkeypatch.setattr(leave, "settle_engine_native", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(
+        leave, "settle_engine_native", MagicMock(side_effect=AssertionError)
+    )
     shared.provider._shared_runtime = True
     agents("mine", True, tools=["read"])
     await shared.turn()
@@ -205,9 +233,13 @@ async def test_with_the_switch_off_nothing_leaves(shared, agents, monkeypatch):
 
 @fabric
 @pytest.mark.asyncio
-async def test_a_cancel_while_the_agent_is_read_keeps_the_change_pending(shared, monkeypatch):
+async def test_a_cancel_while_the_agent_is_read_keeps_the_change_pending(
+    shared, monkeypatch
+):
     await shared.place()
-    monkeypatch.setattr(leave, "read_engine_native", MagicMock(side_effect=asyncio.CancelledError))
+    monkeypatch.setattr(
+        leave, "read_engine_native", MagicMock(side_effect=asyncio.CancelledError)
+    )
     with pytest.raises(asyncio.CancelledError):
         await shared.turn()
     assert shared.provider._mcp_reinject_pending is True
@@ -260,10 +292,16 @@ class _Starts:
             return self._spec_generation, era, tier, ssh, self._kas_telemetry
 
         monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: config)
-        monkeypatch.setattr(chat_share, "kas_chat_sharing_ready", lambda pin="", floor=(): True)
+        monkeypatch.setattr(
+            chat_share, "kas_chat_sharing_ready", lambda pin="", floor=(): True
+        )
         monkeypatch.setattr(chat_share, "member_scope_of", lambda key: ("", ""))
-        monkeypatch.setattr(chat_share_fabric, "_refuses_native_subagents", native_never)
-        monkeypatch.setattr(chat_share_fabric.ChatSharePlacement, "_read_confirmation", holds)
+        monkeypatch.setattr(
+            chat_share_fabric, "_refuses_native_subagents", native_never
+        )
+        monkeypatch.setattr(
+            chat_share_fabric.ChatSharePlacement, "_read_confirmation", holds
+        )
         monkeypatch.setattr("kiro_crew.agent.require_fork_governance", lambda *_a: None)
         self.shared = shared
         self.engines = [shared.runtime]
@@ -411,7 +449,9 @@ async def test_an_engine_that_cannot_take_it_back_leaves_the_refusal_standing(
     if why == "dead":
         monkeypatch.setattr(shared.runtime, "is_alive", lambda: False)
     else:
-        monkeypatch.setattr(chat_share_fabric, "project_seal_of", lambda _folder: ("sealed",))
+        monkeypatch.setattr(
+            chat_share_fabric, "project_seal_of", lambda _folder: ("sealed",)
+        )
 
     provider, share, _ = await starts.start()
 
@@ -420,7 +460,9 @@ async def test_an_engine_that_cannot_take_it_back_leaves_the_refusal_standing(
 
 @fabric
 @pytest.mark.asyncio
-async def test_a_return_with_the_agent_opted_out_again_holds_nothing_back(shared, starts):
+async def test_a_return_with_the_agent_opted_out_again_holds_nothing_back(
+    shared, starts
+):
     await starts.leave_unanswered()
     _, share, _ = await starts.start()
     assert shared.deferred
@@ -437,7 +479,9 @@ async def test_a_return_with_the_agent_opted_out_again_holds_nothing_back(shared
 
 @fabric
 @pytest.mark.asyncio
-async def test_live_work_applies_the_change_in_place_and_holds_the_servers_back(shared, agents):
+async def test_live_work_applies_the_change_in_place_and_holds_the_servers_back(
+    shared, agents
+):
     await shared.place()
     agents("mine", True, tools=["read"])
     shared.busy = True
@@ -469,20 +513,29 @@ async def test_a_later_change_with_the_work_done_leaves(shared, agents):
 
 
 @fabric
-@pytest.mark.parametrize("ask", [None, AsyncMock(side_effect=RuntimeError("no answer"))])
+@pytest.mark.parametrize(
+    "ask", [None, AsyncMock(side_effect=RuntimeError("no answer"))]
+)
 @pytest.mark.asyncio
 async def test_a_question_nobody_answers_counts_as_live_work(shared, agents, ask):
     await shared.place()
     agents("mine", True, tools=["read"])
     ro.table().live_work = ask
     await shared.turn()
-    assert shared.deferred and shared.sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+    assert shared.deferred and shared.sent == [
+        METHOD_SESSION_CLOSE,
+        METHOD_SESSION_LOAD,
+    ]
 
 
 @fabric
-@pytest.mark.parametrize("key", ["wf:run-1:2", "wf-pool:run-1:0", "_consolidate", "odd-key"])
+@pytest.mark.parametrize(
+    "key", ["wf:run-1:2", "wf-pool:run-1:0", "_consolidate", "odd-key"]
+)
 @pytest.mark.asyncio
-async def test_a_surface_with_no_lost_session_recovery_stays_in_place(shared, agents, key):
+async def test_a_surface_with_no_lost_session_recovery_stays_in_place(
+    shared, agents, key
+):
     """A step that lost its session fails; applied in place, it goes on, as on main."""
     await shared.place()
     shared.provider._session_key = key
@@ -492,7 +545,9 @@ async def test_a_surface_with_no_lost_session_recovery_stays_in_place(shared, ag
     assert leave.deferred(shared.runtime._harness, key)
 
 
-@pytest.mark.parametrize("held_by", ["", "attached", "resident", "injection", "unknown session"])
+@pytest.mark.parametrize(
+    "held_by", ["", "attached", "disk", "resident", "injection", "unknown session"]
+)
 @pytest.mark.asyncio
 async def test_what_counts_as_live_work(monkeypatch, held_by):
     asked: list[str] = []
@@ -505,15 +560,23 @@ async def test_what_counts_as_live_work(monkeypatch, held_by):
         return answer("attached")
 
     cleanup = SimpleNamespace(
-        _has_attached_subagents=attached, _injection_pending=lambda _key: answer("injection")
+        _has_attached_subagents=attached,
+        _injection_pending=lambda _key: answer("injection"),
     )
-    monkeypatch.setattr(session_hibernate, "_holds_work", lambda *_a: answer("resident"))
+    monkeypatch.setattr(
+        session_hibernate,
+        "held_on_disk",
+        lambda _c, asked_of: answer("disk") and set(asked_of),
+    )
+    monkeypatch.setattr(
+        session_hibernate, "_holds_work", lambda *_a: answer("resident")
+    )
     held = {} if held_by == "unknown session" else {KEY: object()}
     sessions = SimpleNamespace(_cleanup_boundary=lambda: cleanup, _sessions=held)
 
     assert await session_hibernate.holds_live_work(sessions, KEY) is bool(held_by)
-    if not held_by:  # the one that awaits first, so the last answer is the present
-        assert asked == ["attached", "resident", "injection"]
+    if not held_by:  # the ones that await first, so the last answer is the present
+        assert asked == ["attached", "disk", "resident", "injection"]
 
 
 @fabric
@@ -523,12 +586,15 @@ async def test_an_armed_monitor_loop_is_live_work(monkeypatch):
 
     loops = SimpleNamespace(get_by_slot=lambda _slot: object())
     monkeypatch.setattr(autonudge, "get_instance", lambda: loops)
+    monkeypatch.setattr(session_hibernate, "held_on_disk", lambda *_a: frozenset())
     cleanup = SimpleNamespace(
         _has_attached_subagents=AsyncMock(return_value=False),
         _injection_pending=lambda _key: False,
         _harness_background_launch=lambda _session: None,
     )
-    sessions = SimpleNamespace(_cleanup_boundary=lambda: cleanup, _sessions={KEY: object()})
+    sessions = SimpleNamespace(
+        _cleanup_boundary=lambda: cleanup, _sessions={KEY: object()}
+    )
     assert await session_hibernate.holds_live_work(sessions, KEY) is True
 
 
@@ -549,7 +615,9 @@ async def test_a_server_that_may_keep_state_is_no_live_work(monkeypatch):
         _harness_background_launch=lambda _session: None,
         _owner=None,
     )
-    sessions = SimpleNamespace(_cleanup_boundary=lambda: cleanup, _sessions={KEY: object()})
+    sessions = SimpleNamespace(
+        _cleanup_boundary=lambda: cleanup, _sessions={KEY: object()}
+    )
     assert await session_hibernate.holds_live_work(sessions, KEY) is False
     assert session_hibernate.keeps_resident(cleanup, KEY, object()) is True
 
@@ -586,7 +654,9 @@ def projected(agents, monkeypatch, tmp_path):
     path = tmp_path / "mcp.json"
     monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", path)
 
-    async def _projected(files: dict[str, Any], *, held: bool) -> dict[str, dict[str, Any]]:
+    async def _projected(
+        files: dict[str, Any], *, held: bool
+    ) -> dict[str, dict[str, Any]]:
         path.write_text(json.dumps({"mcpServers": files}), encoding="utf-8")
         harness = harness_for(ACP_BACKEND_KAS)
         leave._defer(harness, KEY, held)
@@ -599,7 +669,9 @@ def projected(agents, monkeypatch, tmp_path):
 @fabric
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.asyncio
-async def test_settings_servers_are_held_back_and_a_muted_server_is_gone(agents, projected, legacy):
+async def test_settings_servers_are_held_back_and_a_muted_server_is_gone(
+    agents, projected, legacy
+):
     """One edit mutes ``gone`` and opts in to ``mcp.json``: the mute holds in this very
     turn, and the engine is told to start nothing from the file."""
     muted = {"gone": {**_stdio(), "disabled": True}}
@@ -624,7 +696,9 @@ async def test_settings_servers_are_held_back_and_a_muted_server_is_gone(agents,
 
 @fabric
 @pytest.mark.asyncio
-async def test_a_shadow_of_a_settings_server_is_held_back_too(agents, projected, monkeypatch):
+async def test_a_shadow_of_a_settings_server_is_held_back_too(
+    agents, projected, monkeypatch
+):
     monkeypatch.setenv("K0C_VALUE", "v")
     agents("mine", True, tools=["*"])
     files = {"envy": _stdio(TOKEN="${env:K0C_VALUE}")}
@@ -650,7 +724,9 @@ async def test_a_registered_sub_agent_starts_none_either(agents, projected):
 
 @fabric
 @pytest.mark.asyncio
-async def test_a_sub_agent_the_engine_loads_itself_is_denied(agents, projected, monkeypatch):
+async def test_a_sub_agent_the_engine_loads_itself_is_denied(
+    agents, projected, monkeypatch
+):
     from kiro_crew.acp import kas_engine_native
 
     monkeypatch.setattr(kas_engine_native, "_engine_roster", lambda *_a: ["from-disk"])
@@ -658,7 +734,10 @@ async def test_a_sub_agent_the_engine_loads_itself_is_denied(agents, projected, 
 
     def denied(batch: dict[str, dict[str, Any]]) -> bool:
         rules = (batch["mine"].get("permissions") or {}).get("rules") or []
-        return any(r.get("effect") == "deny" and "from-disk" in r.get("match", ()) for r in rules)
+        return any(
+            r.get("effect") == "deny" and "from-disk" in r.get("match", ())
+            for r in rules
+        )
 
     assert not denied(await projected({}, held=False))
     assert denied(await projected({}, held=True))
@@ -703,13 +782,20 @@ async def test_a_leave_does_not_spend_the_turns_lost_session_retry(
     assert spent == ([True, True] if retry_spent else [False, False, True])
     assert state.sessions.reset.await_count == len(calls) - 1
     state.sessions.discard_conversation.assert_not_awaited()
-    assert any("own engine" in m["content"] for m in slot.messages if m["role"] == "assistant")
+    assert any(
+        "own engine" in m["content"] for m in slot.messages if m["role"] == "assistant"
+    )
 
 
 def test_the_leave_is_no_other_kind_of_failure():
     """The turn's ladder asks these before the lost-session arm."""
-    from kiro_crew.llm_helpers import acp_error_is_pipe_death, acp_error_needs_fresh_credentials
+    from kiro_crew.llm_helpers import (
+        acp_error_is_pipe_death,
+        acp_error_needs_fresh_credentials,
+    )
 
     exc = leave.EngineNativeLeave()
-    assert not acp_error_is_pipe_death(exc) and not acp_error_needs_fresh_credentials(exc)
+    assert not acp_error_is_pipe_death(exc) and not acp_error_needs_fresh_credentials(
+        exc
+    )
     assert _SID not in str(exc)
