@@ -74,6 +74,8 @@ def _no_debounce(_floor_monkeypatch):
         chat_eager_spawn_fabric, "_SEM", PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
     )
     ro._reset_for_tests()
+    # Each mocked shared provider rides an engine other sessions hold too.
+    _floor_monkeypatch.setattr(type(ro.table()), "leases_on_runtime", lambda *_a: 2)
     yield
     ro._reset_for_tests()
 
