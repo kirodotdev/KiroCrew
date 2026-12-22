@@ -654,6 +654,10 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         if action == "bind" or opens_ledger
         else contextlib.nullcontext()
     )
+    if runtime_fabric_on() and action == "bind":
+        from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+
+        guard = fabric.bind_guard(cleaned.get("worker_session_key"), guard)
     async with guard:
         if action == "bind":
             worker = cleaned.get("worker_session_key")

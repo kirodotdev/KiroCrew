@@ -866,7 +866,9 @@ async def test_a_conductor_at_its_own_seat_cap_does_not_hold_the_start_lane(monk
     )
     reached: list[str] = []
     monkeypatch.setattr(
-        batch_fabric, "batch_item_unstarted", lambda key, item_id: reached.append(key) and False
+        batch_fabric,
+        "batch_item_unstarted",
+        lambda key, item_id, **_k: reached.append(key) and False,
     )
 
     def _start(key: str) -> "asyncio.Task[None]":
@@ -936,7 +938,7 @@ async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeyp
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
     monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
-    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id, **_k: True)
     monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
 
     def _start(item_id: str) -> "asyncio.Future[None]":
@@ -1012,7 +1014,7 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
     monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
-    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id, **_k: True)
     monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
     await finished(
         batch.start_items(

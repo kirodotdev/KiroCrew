@@ -1166,7 +1166,7 @@ def test_a_batch_hands_its_mcp_servers_to_every_create(monkeypatch, names):
     )
     monkeypatch.setattr(batch, "_wait_for_a_seat", AsyncMock())
     # The items are not on a board: the start's own re-read of each would refuse them.
-    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id, **_k: True)
     monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
 
     for spec in specs:

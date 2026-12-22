@@ -847,7 +847,14 @@ async def _start_one(
 
     # Under one_start, so a start of this item queued twice (the route's retry_unbound
     # beside the start pass) reads the first one's bind here and opens nothing.
-    if _stopping() or not await asyncio.to_thread(fabric.batch_item_unstarted, key, item_id):
+    if _stopping():
+        return
+    try:
+        unstarted = await asyncio.to_thread(fabric.batch_item_unstarted, key, item_id, strict=True)
+    except (fabric.WorkLedgerError, OSError) as exc:
+        await write("decide", _failed("item_read", _say(exc)))
+        return
+    if not unstarted:
         return
     # Before the create, so a start that takes the gateway down still counts.
     async with STARTS.record_lane():
@@ -921,13 +928,9 @@ async def _start_one(
         await write("decide", _failed("bind", why))
         return
     try:
-        await sc.send_to_target(
-            state,
-            caller_session_key=key,
-            target=worker,
-            message=str(spec.get("seed") or ""),
-            caller_fenced=fence,
-        )
+        seed = str(spec.get("seed") or "")
+        if not await fabric.send_seed(state, key, item_id, worker, seed, fence):
+            logger.info("batch dispatch: item %r closed before its seed; not sent", item_id)
     except Exception as exc:  # noqa: BLE001 - the bound item carries it
         text = f"its seed was not delivered ({_say(exc)})"
         if not await record_setup_failure(state, worker, text):  # no report landed
@@ -1220,7 +1223,6 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
     raises an ``Exception``.
     """
     from kiro_crew import session_ledger
-    from kiro_crew.dashboard import session_control as sc
     from kiro_crew.dashboard import worker_recovery as wr
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
@@ -1275,13 +1277,11 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
             if not noted:
                 return "its start could not be recorded on the board"
             try:
-                await sc.send_to_target(
-                    state,
-                    caller_session_key=conductor_key,
-                    target=worker,
-                    message=prefaced if len(prefaced) <= MAX_SEND_MESSAGE_CHARS else seed,
-                    caller_fenced=fence,
-                )
+                message = prefaced if len(prefaced) <= MAX_SEND_MESSAGE_CHARS else seed
+                if not await fabric.send_seed(
+                    state, conductor_key, item_id, worker, message, fence
+                ):
+                    return ""  # closed meanwhile: nothing is owed on it
             except Exception as exc:  # noqa: BLE001 - named on the item's report
                 return f"its seed was not delivered ({_say(exc)})"
         routes._audit(conductor_key, "work_dispatch_batch", "ok", resources=f"reseed {item_id}")
