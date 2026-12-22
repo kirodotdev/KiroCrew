@@ -203,6 +203,10 @@ async def start_view(
         return None
     if not same_tab:
         await _seed_page(hub, sess, relay, target_id)
+        if hub._sessions.get(view_key) is not sess or sess.ended:
+            # The chat closed while the tab's address was read: the view is gone.
+            await stream.stop()
+            raise LookupError("view_closed")
     hub._spawn(_expire_when_idle(hub, parent_key, view_key, sess))
     return stream
 

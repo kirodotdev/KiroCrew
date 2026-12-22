@@ -1014,6 +1014,55 @@ async def test_a_views_frames_stop_while_its_tab_shows_a_page_that_is_not_allowe
     assert sent == [b"allowed", b"back"]
 
 
+async def test_the_frame_gate_judges_the_one_address_it_read(grant) -> None:
+    """The gate reads the tab's address once and the verdict is for that address.
+
+    A redirect lands between two reads: the first read is the refused page, the second
+    an allowed one. Read twice and the refused page's frame goes out under the allowed
+    verdict; read once, it is dropped and the cache holds the refused address.
+    """
+    relay = await _browsing()
+    hub = lh.get_live_hub()
+    async with TestClient(TestServer(_app())) as client:
+        view_key = (await _open(client, "a"))[1]["view_key"]
+    gate = hub.get(view_key).frame_gate
+    reads: list[str] = []
+    pages = iter(["http://127.0.0.1:8080/", "https://a.example.com/"])
+
+    def info() -> dict[str, Any]:
+        url = next(pages, "https://a.example.com/")
+        reads.append(url)
+        return {"targetInfo": {"targetId": "a", "url": url, "title": "A"}}
+
+    relay.answers["Target.getTargetInfo"] = info
+    assert await gate() is False
+    assert reads == ["http://127.0.0.1:8080/"]
+    # The next frame is on the allowed address: a new address, a new verdict.
+    assert await gate() is True
+
+
+async def test_open_fails_when_the_chat_closes_the_view_while_it_opens(
+    grant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat closes during the tab's address read: ``open`` answers an error, not 200.
+
+    Remove the check after ``_seed_page`` and the route returns 200 with a dropped key.
+    """
+    await _browsing()
+    hub = lh.get_live_hub()
+    real = views._seed_page
+
+    async def closes_then_seeds(h: Any, sess: Any, relay: Any, target_id: str) -> None:
+        await views.stop_view(h, sess.session_key)
+        await real(h, sess, relay, target_id)
+
+    monkeypatch.setattr(views, "_seed_page", closes_then_seeds)
+    async with TestClient(TestServer(_app())) as client:
+        status, body = await _open(client, "a")
+    assert status == 404 and body["code"] == "view_closed"
+    assert not views.views_of(hub, SLOT)
+
+
 async def test_tabs_route_redacts_credentials_in_url_and_title(
     grant, monkeypatch: pytest.MonkeyPatch
 ) -> None:

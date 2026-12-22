@@ -132,12 +132,20 @@ async def _slot_tabs(request: web.Request, hub: LiveHub, key: str) -> list[dict[
 
 
 async def _shown_page_allowed(
-    state: Any, own: tuple[str, ...], hub: LiveHub, view_key: str, *, unreadable: bool
+    state: Any,
+    own: tuple[str, ...],
+    hub: LiveHub,
+    view_key: str,
+    *,
+    unreadable: bool,
+    url: str | None = None,
 ) -> bool:
     """Whether the page view *view_key*'s tab shows now may be shown.
 
     The address is asked of the browser, so a tab that navigated is judged on where it
-    is. *unreadable* is the answer when the address cannot be read.
+    is; a caller that already read it passes it as *url*, so one address is judged and
+    no second read can see another page. *unreadable* is the answer when the address
+    cannot be read.
     """
     from kiro_crew.dashboard.handlers import browser_ops  # noqa: PLC0415
 
@@ -147,7 +155,8 @@ async def _shown_page_allowed(
     relay = parent_sess.relay if parent_sess is not None else None
     if sess is None or relay is None or not sess.shown_target:
         return unreadable
-    url = await live_hub_views.target_url(relay, sess.shown_target)
+    if url is None:
+        url = await live_hub_views.target_url(relay, sess.shown_target)
     if url is None:
         return unreadable
     mapped = _mapped_names(hub, parent)
@@ -200,7 +209,7 @@ def _frame_gate(request: web.Request, hub: LiveHub, view_key: str) -> Callable[[
         now = hub._clock()
         if last and last[0][0] == url and now - last[0][2] < _GATE_TTL_S:
             return last[0][1]
-        ok = await _shown_page_allowed(state, own, hub, view_key, unreadable=False)
+        ok = await _shown_page_allowed(state, own, hub, view_key, unreadable=False, url=url)
         last[:] = [(url, ok, now)]
         return ok
 
@@ -276,7 +285,9 @@ async def api_browser_live_views_open(request: web.Request) -> web.Response:
         if stream is None:
             return _error("live_off", "the live view is turned off", 409)
         view_sess = hub._sessions.get(view_key)
-        return {"view_key": view_key, "turn_id": view_sess.turn_id if view_sess else ""}
+        if view_sess is None:
+            return _error("view_closed", "the view was closed while it opened", 409)
+        return {"view_key": view_key, "turn_id": view_sess.turn_id}
 
     return await browser_live._run(request, "browser_live_views_open", act)
 
