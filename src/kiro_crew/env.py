@@ -1540,17 +1540,6 @@ _SPEC_ENV_DENIED_PREFIXES: tuple[str, ...] = (
 #
 # Prefix-matched case-insensitively, like the loader set above.
 _SPEC_ENV_RESERVED_PREFIXES: tuple[str, ...] = ("KIROCREW_",)
-#: Keys in the reserved namespace a declaration may still carry: they tell Kiro
-#: Crew how to launch the server (``acp.kas_mcp_lazy_launch`` reads
-#: ``KIROCREW_MCP_LAZY``) and name no caller, so no authorization check reads them.
-SPEC_ENV_LAUNCH_HINTS: frozenset[str] = frozenset({"KIROCREW_MCP_LAZY"})
-
-
-def _launch_hint(folded: str) -> bool:
-    """*folded* is a launch hint the runtime fabric reads; off, none is (main's drop)."""
-    from kiro_crew.edition_locks import runtime_fabric_on
-
-    return runtime_fabric_on() and folded in SPEC_ENV_LAUNCH_HINTS
 
 
 def sanitize_spec_env(
@@ -1618,6 +1607,8 @@ def sanitize_spec_env(
     wrote), not a config declaring the namespace. Only the log differs; the
     returned mapping is the same with or without *pinned*.
     """
+    from kiro_crew.spec_env_launch_hints import launch_hint
+
     pinned = pinned or {}
     out: dict[str, str] = {}
     for key, value in pairs:
@@ -1644,7 +1635,7 @@ def sanitize_spec_env(
         if any(folded.startswith(p) for p in _SPEC_ENV_DENIED_PREFIXES):
             logger.warning("dropping spec env key %r: loader/interpreter injection channel", key)
             continue
-        if not _launch_hint(folded) and any(
+        if not launch_hint(folded) and any(
             folded.startswith(p) for p in _SPEC_ENV_RESERVED_PREFIXES
         ):
             if pinned.get(key) == value:

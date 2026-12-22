@@ -198,7 +198,7 @@ SWITCH_PROXIES: dict[str, str] = {
 #: (``test_every_caller_of_a_switch_valued_function_is_pinned``).
 SWITCH_VALUE_PROXIES: frozenset[tuple[str, str]] = frozenset(
     {
-        ("kiro_crew.env", "_launch_hint"),
+        ("kiro_crew.spec_env_launch_hints", "launch_hint"),
         ("kiro_crew.fabric_fields", "tool_off"),
         # Fabric module: its callers are fabric modules.
         ("kiro_crew.worker_mcp_selection", "takes_default"),
@@ -464,7 +464,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ),
         ("kiro_crew.agent_sdk.mcp_problems", "unattended_mcp_wait"),
         ("kiro_crew.agent_sdk.worker_session_spec", "worker_session_spec"),
-        ("kiro_crew.env", "_launch_hint"),
+        ("kiro_crew.spec_env_launch_hints", "launch_hint"),
         ("kiro_crew.providers.base", "LLMProvider.runtime_abort_target"),
         ("kiro_crew.providers.mirrors.identity", "control_plane_instance_env"),
         # L5b-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
@@ -1396,6 +1396,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/session_parts/runtimes.py": "L3",
     "src/kiro_crew/session_pid_rss.py": "L7b",
     "src/kiro_crew/session_start_sizing.py": "L3",
+    "src/kiro_crew/spec_env_launch_hints.py": "L5b-1",
     "src/kiro_crew/shared_crew/identity.py": "L9",
     "src/kiro_crew/slack/gateway_runtime/mcp_broker.py": "L5a",
     "src/kiro_crew/slack/gateway_runtime/nudge_channel_fire.py": "L8a",

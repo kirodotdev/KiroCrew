@@ -1813,6 +1813,7 @@ async def _call_llm(
         self._logger.warning("LLM consolidation skipped — no session manager")
         raise _ConsolidationNotDispatched("no session manager")
     from kiro_crew import usage_limit_pause as _ulp  # lazy: not a facade name
+    from kiro_crew.consolidation_gate import consolidation_lane
 
     _ulp.refuse_while_held(_ConsolidationNotDispatched)  # nothing goes out before a reset
 
@@ -1829,8 +1830,6 @@ async def _call_llm(
         gate = getattr(self, "_shared_session_lock", None) or contextlib.nullcontext()
     t_start = _time.monotonic()
     async with contextlib.AsyncExitStack() as stack:
-        from kiro_crew.consolidation_gate import consolidation_lane
-
         lane = await stack.enter_async_context(consolidation_lane())
         async with gate:
             if shared and _time.monotonic() < getattr(self, "_shared_session_wait_until", 0.0):
