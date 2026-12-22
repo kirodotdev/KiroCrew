@@ -164,9 +164,9 @@ def _retry_needs_no_template(schema: ToolSchema, fields: list[FieldSpec]) -> Too
     required = [f for f in fields if f.required]
 
     def check(cleaned: dict[str, Any]) -> None:
-        for spec in required:
-            if spec.name not in cleaned and cleaned.get("retry_unbound") is not True:
-                validate_field(None, spec)
+        if cleaned.get("retry_unbound") is not True:
+            for spec in required:  # absent, or empty where the field itself refuses that
+                validate_field(cleaned.get(spec.name), spec)
 
     optional = [dataclasses.replace(f, required=False) if f in required else f for f in fields]
     return dataclasses.replace(schema, fields=optional, custom_validator=check)

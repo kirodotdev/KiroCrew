@@ -202,3 +202,12 @@ def test_on_a_batch_retry_needs_no_template_and_every_other_call_does(runtime_fa
             args = {k: val for k, val in full.items() if k != name} | more
             with pytest.raises(v.ValidationError, match=f"^{name}: "):
                 field_engine.validate_tool_args(args, schema)
+
+
+@pytest.mark.parametrize("name", ["title", "agent", "seed"])
+def test_an_empty_template_field_is_refused_before_anything_is_created(fabric, name):
+    """As on main: an item made for an empty seed would keep a worker with no task."""
+    schema = v.MCP_DASHBOARD_SCHEMAS["work_dispatch"]
+    args = {"title": "t", "acceptance": {}, "agent": "a", "seed": "s", name: ""}
+    with pytest.raises(v.ValidationError, match=f"^{name}: "):
+        field_engine.validate_tool_args(args, schema)
