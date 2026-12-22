@@ -311,3 +311,63 @@ def test_a_workers_resume_reads_the_channel_mark_of_its_opener() -> None:
     assert tr.channel_opened(slot) is True
     del slot.messages[0]  # out of the window
     assert tr.channel_opened(slot) is False
+
+
+@pytest.mark.parametrize("pressed", ["before the scan", "during the window's load"])
+def test_a_stop_before_the_start_scan_ends_the_restored_wait(monkeypatch, started, pressed) -> None:
+    """Pressed while no wait is registered yet, the Stop still ends it: the give-up row is
+    saved, so neither this start nor the next one resumes the chat."""
+    from kiro_crew.dashboard import state as state_mod
+
+    slot = _died_slot()
+    _die(_state(slot), slot)
+    state = _state(slot)
+    state._background_tasks = set()
+    saved: list[str] = []
+
+    async def save(_state_arg, slot_arg, **_kw) -> bool:
+        saved.append(slot_arg.messages[-1]["content"])
+        return True
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_persistence.save_slot_off_loop", save)
+    monkeypatch.setattr(wr, "is_bound", lambda _key: False)
+    real = state_mod.load_window_off_loop
+
+    async def load(target) -> None:
+        if pressed == "during the window's load":
+            await wr.stop_held(state, slot)
+        await real(target)
+
+    monkeypatch.setattr(state_mod, "load_window_off_loop", load)
+
+    async def start() -> None:
+        if pressed == "before the scan":
+            await wr.stop_held(state, slot)
+        await tr.reschedule_after_start(state, [(slot.key, PERSON)])
+        rec = wr.recovery(state)
+        if rec.task:
+            rec.task.cancel()
+        await _settled(state)
+
+    asyncio.run(start())
+    rec = wr.recovery(state)
+    assert rec.chat_waits == {} and slot.key not in rec.due
+    assert tr._pending_row(slot.messages) is None
+    assert saved and saved[-1] == slot.messages[-1]["content"]
+    asyncio.run(tr.fire(rec, slot.key))
+    assert not slot._queue
+
+
+def test_a_stop_of_an_earlier_turn_keeps_a_later_wait(started) -> None:
+    slot = _died_slot()
+    _die(_state(slot), slot)
+    state = _state(slot)
+    wr.notes(slot).stop_turns = slot._turns_started
+    slot._turns_started += 1
+
+    async def start() -> None:
+        await tr.reschedule_after_start(state, [(slot.key, PERSON)])
+        wr.recovery(state).task.cancel()
+
+    asyncio.run(start())
+    assert slot.key in wr.recovery(state).chat_waits
