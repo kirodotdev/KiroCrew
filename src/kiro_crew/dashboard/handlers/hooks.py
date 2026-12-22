@@ -98,11 +98,14 @@ _HOOK_ANSWER_MAX_CHARS = 20_000
 
 
 def _clip_clusters(text: str, limit: int) -> str:
-    """*text* cut to at most *limit* characters, never inside an emoji or combining cluster."""
+    """*text* cut to at most *limit* characters, never inside an emoji or combining cluster.
+
+    A first cluster longer than *limit* gives ``"..."``, so a notification is never empty.
+    """
     cut = limit
     while 0 < cut < len(text) and joins_previous(text, cut):
         cut -= 1
-    return text[:cut]
+    return text[:cut] or "..."
 
 
 #: Run outcomes whose text is the agent's answer; any other carries none.
