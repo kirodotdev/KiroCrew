@@ -2273,7 +2273,12 @@ summary are byte-identical to one built without the Bot work.
   of the Bots it resolved (its imported Bots) that this install already had as the same
   Bot (`portability_bots.was_here`, the
   same-Bot rule against the `PreImport` roster, version-1 Bots included, in both
-  modes). When the installed config cannot be read it falls back to the
+  modes). It derives `carried_slugs` by the same rule against the archive's own roster
+  (`PreImport.archive_roster`, read by `portability_bots._archive_roster` from the
+  archive's `config.json` with its overlay merged over it; empty when the archive's
+  `config.json` was refused or is absent, since an overlay alone does not say which
+  Bot its source ran under a name): the slugs of the imported Bots that the archive's
+  config names as the same Bot. When the installed config cannot be read it falls back to the
   step's or the archive config's names, so every Bot is still reported (a row for each
   of the first 200 by name, the rest counted). A Bot whose
   store this install does not own is reported `store_not_owned`, and any other
@@ -2289,7 +2294,13 @@ summary are byte-identical to one built without the Bot work.
   install has it (`kept` when it is the Bot's own, `held_by_other_bot` otherwise) and
   `not_restored` with `not_carried` when it does not
   (`portability_bot_stores._absent`), so the Bot is not whole and `bots` is in
-  `refused_merges`. The parts are the Bot stores (`portability_bot_stores.install_bot_stores`, see
+  `refused_merges`. The archive names a Bot's stores by slug alone
+  (`bot-members/<slug>/`), so they are installed only for a Bot whose slug is in
+  `carried_slugs`. For any other Bot, one of this install's own that a Replace kept
+  because the archive's `config.json` was refused, say, no file of that folder is
+  opened: each store it holds is `not_restored` with `carried_for_other_bot`, unless
+  this install already has that store, which is then reported as one already here
+  (`portability_bot_stores._here_or`). The parts are the Bot stores (`portability_bot_stores.install_bot_stores`, see
   [artifacts](artifacts.md) and [dashboard instances](dashboard-instances.md)), the
   minimal crewmate files (`portability_bot_crewmates.restore_crewmate_files`, with
   the notices from `crewmate_file_notices`; see [crew-mode](crew-mode.md)), the bindings

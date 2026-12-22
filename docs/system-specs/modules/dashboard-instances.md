@@ -447,7 +447,11 @@ and returns the one document both the rule and the decoder read; one it cannot r
 (`artifacts.STORED_READ_FAILURES`) is not carried. The
 import (`portability_bot_stores.install_bot_stores`) installs the dashboard directory
 add-only, and only when this install has none: a Bot that already has a dashboard
-keeps it whole. An existing dashboard counts as the Bot's own only when the Bot was
+keeps it whole. The archive names the directory by slug alone, so it is installed only
+for the Bot it was carried for (`carried_slugs`: the archive's own config names this
+same Bot). For any other Bot it is not opened, and the part is `not_restored` with
+`carried_for_other_bot` unless a dashboard is already here (see [config](config.md)).
+An existing dashboard counts as the Bot's own only when the Bot was
 already on this install as the same Bot (`owned_slugs`); one that belonged to a
 different Bot of that slug is left alone and reported `not_restored` with
 `held_by_other_bot`, and no page is rebuilt for it. After the publish `instance.read(slug)` must not be in the error

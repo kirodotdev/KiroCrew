@@ -165,10 +165,25 @@ class Units:
         return self.destination
 
     def install_bot_stores(
-        self, snap, mc, bots, *, allow_unpinned, owned_slugs, notices=None, not_carried=False
+        self,
+        snap,
+        mc,
+        bots,
+        *,
+        allow_unpinned,
+        owned_slugs,
+        notices=None,
+        not_carried=False,
+        carried_slugs=None,
     ):
         self.not_carried = not_carried
-        self._enter("install_bot_stores", bots=bots, owned_slugs=owned_slugs, notices=notices)
+        self._enter(
+            "install_bot_stores",
+            bots=bots,
+            owned_slugs=owned_slugs,
+            notices=notices,
+            carried_slugs=carried_slugs,
+        )
         for name, listed in self.notices.get("install_bot_stores", {}).items():
             notices.setdefault(name, []).extend(listed)
         return [PartOutcome(b.name, "dashboard", "restored") for b in bots] + [
@@ -407,6 +422,25 @@ class TestOrder:
             assert units.args[step]["owned_slugs"] == owned, step
         # Read before the Replace installed the archive's config over it.
         assert units.calls.index("read_effective_document") < units.calls.index("imported_bots")
+
+    @pytest.mark.parametrize(
+        ("entry", "carried"),
+        [
+            ({"member_id": "atlas", "memory_store": "atlas-store"}, frozenset({"atlas"})),
+            ({"member_id": "atlas", "memory_store": "other-store"}, frozenset()),
+            ({"kiro_agent": "Atlas"}, frozenset()),
+        ],
+    )
+    def test_only_a_bot_the_archive_names_is_carried_its_stores(
+        self, tmp_path, dest, monkeypatch, fake_replace, entry, carried
+    ):
+        # The archive names a Bot's stores by slug alone. They go to the imported Bot
+        # only when the archive's own config names that same Bot: the same name,
+        # member_id and memory store.
+        units = Units(monkeypatch, [_bot("Atlas")])
+        config = json.dumps({"agents": {"Atlas": entry}})
+        _replace(tmp_path, {"MANIFEST.json": _manifest(), "config.json": config})
+        assert units.args["install_bot_stores"]["carried_slugs"] == carried
 
     def test_replace_passes_the_instance_components(
         self, tmp_path, dest, monkeypatch, fake_replace
@@ -1698,6 +1732,30 @@ def test_the_archives_effective_config_with_one_document_is_that_document():
     assert effective({"config.json": _ARCHIVE}) is _ARCHIVE
     assert effective({"config.local.json": {"agents": {"Nova": {}}}}) == {"agents": {"Nova": {}}}
     assert effective({}) is None
+
+
+def test_the_archive_roster_needs_the_archives_own_config_json(tmp_path):
+    roster = portability_bots._archive_roster
+    both = {"Atlas": ("atlas", "atlas"), "Zed": ("zed", "zed")}
+    assert roster({"config.json": _ARCHIVE}) == both
+    # The overlay is merged over it, as the source ran it; an entry with no identity
+    # and the reserved name are not Bots.
+    overlay = {"agents": {"Atlas": {"member_id": "atlas-7"}, "Nova": {}, "Odd": 7, "default": {}}}
+    assert roster({"config.json": _ARCHIVE, "config.local.json": overlay}) == {
+        "Atlas": ("atlas-7", "atlas"),
+        "Zed": ("zed", "zed"),
+        "Nova": ("", "default"),
+    }
+    # An overlay alone does not say which Bot its source ran under a name, and an
+    # archive whose config.json was refused carries none: neither names a Bot.
+    assert roster({"config.local.json": overlay}) == {}
+    assert roster({}) == {}
+    before_import, snap = portability_bots.before_import, tmp_path / "snap"
+    assert before_import(snap, tmp_path, {"config.json": _ARCHIVE}).archive_roster == both
+    assert before_import(snap, tmp_path, {}).archive_roster == {}
+    # A PreImport made by hand read no roster, so nothing is checked against one.
+    assert portability_bots.PreImport().archive_roster is None
+    assert portability_bots.PreparedBots().carried_slugs is None
 
 
 @pytest.mark.parametrize(

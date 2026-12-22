@@ -1878,6 +1878,18 @@ Bot is imported and each is `config_rejected`. What the code does
   archive Bot that takes a freed slug or name never inherits another Bot's page or DM
   thread. Its crewmate file is another matter: a Bot imported with the archive's
   roster runs on the file at its name, or at the agent name its entry gives (above).
+- **An archive's stores go only to the Bot they were carried for.** The archive names
+  a Bot's dashboard and briefing by slug alone (`bot-members/<slug>/`), and the Bots
+  an import restores are not always the archive's: a Replace whose archive
+  `config.json` is refused keeps this install's config and its Bots. So before the mode
+  branch `before_import` also records the archive's own Bots
+  (`portability_bots._archive_roster`: the archive's `config.json` with its overlay
+  merged over it, and none when that `config.json` was refused or is absent), and
+  `prepare_bots` derives `carried_slugs` from them by the same-Bot rule. The folder the
+  archive holds at a Bot's slug is installed only when that slug is carried. For any
+  other Bot none of its files is opened, and each store it holds is `not_restored` /
+  `carried_for_other_bot` unless this install already has that store, so a Bot here
+  never receives the dashboard or briefing of an archive Bot that shares its slug.
 
 Each store installs add-only: built in the Bot's stage, a random owner-only
 `.bot-stage-<32 hex>` directory made by exclusive mkdir in the import's private

@@ -148,7 +148,9 @@ class PreImport:
     ``claims`` is :func:`collect_claims`. ``destination`` holds each Bot this install
     had before the import, name -> ``(member_id, memory_store)``, from its own
     config document. ``archive_config`` is the archive's roster document: every
-    Bot either archive config file names.
+    Bot either archive config file names. ``archive_roster`` holds each Bot the
+    archive's source ran, in the same shape as ``destination``
+    (:func:`_archive_roster`; ``None``: not read, as for a ``PreImport`` made by hand).
     ``had_config`` says the destination had a config file, a ``config.json`` or a
     ``config.local.json`` entry (unread is had).
     ``sessions`` is the archive's ``sessions/`` listing
@@ -166,6 +168,7 @@ class PreImport:
     destination_slugs: frozenset[str] = frozenset()
     reserved_slugs: frozenset[str] = frozenset()
     archive_config: object = None
+    archive_roster: dict[str, tuple[str, str]] | None = None
     had_config: bool = True
     member_stems: frozenset[str] = frozenset()
     sessions: dict[str, os.DirEntry] | None = None
@@ -176,7 +179,11 @@ class PreparedBots:
     """The imported Bots with their derived slots, and the roster outcomes so far.
 
     ``owned_slugs`` holds the slug of each imported Bot that this install already had
-    (:func:`was_here`): an entry at one of its paths is its own. ``pre`` is the
+    (:func:`was_here`): an entry at one of its paths is its own. ``carried_slugs``
+    holds the slug of each imported Bot the archive's own config names as that same Bot
+    (``PreImport.archive_roster``, by the same rule): the stores the archive holds at
+    its slug were carried for it. ``None`` when no archive roster was read, which
+    checks nothing. ``pre`` is the
     :class:`PreImport` this import read before its mode branch; ``claims``,
     ``sessions``, ``fresh_home`` (this install had neither config file before the
     import) and ``archive_bots`` (the archive config names a Bot) read it. ``config``
@@ -209,6 +216,7 @@ class PreparedBots:
     slugs: dict[str, str] = field(default_factory=dict)
     roster_status: str = "imported"
     owned_slugs: frozenset[str] = frozenset()
+    carried_slugs: frozenset[str] | None = None
     pre: PreImport = field(default_factory=PreImport)
     config: Any = None
     withheld: dict[str, str] = field(default_factory=dict)
@@ -338,6 +346,7 @@ def before_import(snap: Path, mc: Path, vetted_settings: Mapping[str, object]) -
         reserved_slugs=_destination_reserved_slugs(doc),
         archive_config=archive_config_to_install(vetted_settings)
         or archive_effective_config(vetted_settings),
+        archive_roster=_archive_roster(vetted_settings),
         had_config=any(os.path.lexists(mc / f) for f in ("config.json", "config.local.json")),
         member_stems=_archive_member_stems(snap, sessions),
         sessions=sessions,
@@ -384,6 +393,27 @@ def archive_effective_config(vetted_settings: Mapping[str, object]) -> object:
     if not isinstance(overlay, dict):
         return base
     return _deep_merge(base if isinstance(base, dict) else {}, overlay)
+
+
+def _archive_roster(vetted_settings: Mapping[str, object]) -> dict[str, tuple[str, str]]:
+    """The Bots the archive's source ran, name -> ``(member_id, memory_store)``.
+
+    Read from :func:`archive_effective_config`, the document an export names its
+    ``bot-members/<slug>/`` folders by, with each identity ``raw_entry_identity`` (an
+    entry with none is not listed). Empty unless the archive's ``config.json`` passed
+    its vetting: an overlay alone does not say which Bot its source ran under a name,
+    and an archive whose config was refused names none. So whose stores the archive
+    holds at a slug is decided by a document the import accepted
+    (``PreparedBots.carried_slugs``).
+    """
+    if not isinstance(vetted_settings.get("config.json"), dict):
+        return {}
+    roster: dict[str, tuple[str, str]] = {}
+    for name, entry in _archive_agents(archive_effective_config(vetted_settings)).items():
+        identity = raw_entry_identity(entry)
+        if identity is not None:
+            roster[name] = identity
+    return roster
 
 
 def archive_config_to_install(vetted_settings: Mapping[str, object]) -> object:
@@ -682,6 +712,15 @@ def prepare_bots(mc: Path, step: RosterStep | None, pre: PreImport | None = None
     prepared.owned_slugs = frozenset(
         bot.slug for bot in prepared.bots if was_here(bot, pre.destination)
     )
+    roster = pre.archive_roster
+    if roster is not None:
+        # The same-Bot rule again, against the archive's roster: only such a Bot's
+        # slug names stores the archive carried for it.
+        prepared.carried_slugs = frozenset(
+            bot.slug
+            for bot in prepared.bots
+            if roster.get(bot.name) == (bot.member_id, bot.memory_store)
+        )
     prepared.withheld, prepared.verdicts = _withheld_threads(mc, prepared, pre.member_stems)
     prepared.reserved_slugs = _reserved_slugs(config, prepared)
     return prepared
@@ -1088,6 +1127,8 @@ def _restore_bots(
             # The export left every Bot's member stores out (a linked ``members``
             # root): a Bot with no carried store is then not one that had none.
             not_carried=MEMBER_STORES_NOT_CARRIED in manifest,
+            # The archive's folder at a slug goes only to the Bot it was carried for.
+            carried_slugs=bots.carried_slugs,
         ),
     )
     minimal_kept: set[str] = set()

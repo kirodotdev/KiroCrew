@@ -75,6 +75,8 @@ REQUIRED_IDENTIFIERS: dict[str, tuple[str, ...]] = {
         "carried_pin",
         "_installed_config",
         "persist_write_back",
+        "carried_slugs",
+        "carried_for_other_bot",
     ),
     "history.md": (
         "member_stem_allowed",
@@ -132,6 +134,8 @@ REQUIRED_IDENTIFIERS: dict[str, tuple[str, ...]] = {
         "is_reserved_bot_name",
         "is_minimal_crewmate_file",
         "ArtifactStore._is_live_pointer",
+        "carried_slugs",
+        "carried_for_other_bot",
     ),
     "crew-mode.md": (
         "only_if_absent",
@@ -175,6 +179,7 @@ REQUIRED_IDENTIFIERS: dict[str, tuple[str, ...]] = {
         "_publish_template_package",
         "_retained_version_docs",
         "older_pages_not_restored",
+        "carried_slugs",
     ),
     "artifacts.md": (
         "portability_bot_stores",

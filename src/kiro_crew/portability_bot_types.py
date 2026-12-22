@@ -86,6 +86,7 @@ REASONS: tuple[str, ...] = (
     "held_by_other_bot",
     "another_package_of_this_bot",
     "not_carried",
+    "carried_for_other_bot",
 )
 
 #: Information about a Bot that does not make it not whole. ``older_pages_not_restored``:

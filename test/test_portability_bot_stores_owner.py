@@ -7,6 +7,9 @@ AND its pinned version both name the Bot; a copy with provenance owns its bytes 
 any package, a live pointer never does. A page is served from a package here only when
 no other package is bound to the Bot, and a kept record whose page or package could
 have been brought back and was not is not whole.
+
+The last tests are the archive's side of the same question: the folder it holds at a
+Bot's slug is installed only for the Bot it was carried for (``carried_slugs``).
 """
 
 from __future__ import annotations
@@ -545,3 +548,72 @@ def test_a_record_that_stops_decoding_between_reads_is_unreadable(
         dst.mc, src.package, SLUG, src.version, src.digest, index  # type: ignore[arg-type]
     )
     assert (owned.owner, owned.page) == ("unreadable_record", "")
+
+
+FOR_OTHER = "carried_for_other_bot"
+
+
+def _run_for_another_bot(
+    snap: Path, mc: Path, owned_slugs: frozenset[str] | None = None
+) -> list[PartOutcome]:
+    """The rows when the archive's own config does not name the Bot: no slug is carried."""
+    return stores.install_bot_stores(
+        snap,
+        mc,
+        [BOT],
+        allow_unpinned=UNPINNED_OK,
+        owned_slugs=owned_slugs,
+        carried_slugs=frozenset(),
+    )
+
+
+def test_stores_carried_for_another_bot_are_not_installed(world: tuple[_Source, _Import]) -> None:
+    # The archive names a Bot's stores by slug alone. Its own config does not name this
+    # Bot, so the folder at the slug was carried for another one: nothing of it is
+    # installed, and each row says so.
+    src, dst = world
+    rows = _run_for_another_bot(dst.snap_from(src), dst.mc)
+    assert rows == [
+        PartOutcome(BOT.name, "dashboard", "not_restored", FOR_OTHER),
+        PartOutcome(BOT.name, "briefing", "not_restored", FOR_OTHER),
+    ]
+    assert FOR_OTHER in REASONS and not any(row.whole for row in rows)
+    assert not os.path.lexists(dst.mc / "members")
+    assert not os.path.lexists(dst.mc / "artifacts")
+    assert _page_snapshots() == []
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_a_store_here_is_reported_as_here_when_the_archives_is_another_bots(
+    world: tuple[_Source, _Import], owned: bool
+) -> None:
+    # This install has the Bot's stores. The archive's folder at the slug is another
+    # Bot's and is not read: what is here stays byte for byte, reported as any store
+    # already here.
+    src, dst = world
+    _run(dst.snap_from(src), dst.mc)
+    snap = dst.snap_from(src)
+    (snap / "bot-members" / SLUG / "briefing.md").write_text("another Bot's\n", encoding="utf-8")
+    rows = _run_for_another_bot(snap, dst.mc, OWNED if owned else frozenset())
+    status = ("kept", "") if owned else ("not_restored", HELD)
+    assert rows == [
+        PartOutcome(BOT.name, "dashboard", *status),
+        PartOutcome(BOT.name, "briefing", *status),
+    ]
+    briefing = dst.mc / "members" / SLUG / "briefing.md"
+    assert briefing.read_text(encoding="utf-8") == "# Atlas briefing\n"
+
+
+def test_stores_carried_for_this_bot_install_as_before(world: tuple[_Source, _Import]) -> None:
+    src, dst = world
+    rows = stores.install_bot_stores(
+        dst.snap_from(src),
+        dst.mc,
+        [BOT],
+        allow_unpinned=UNPINNED_OK,
+        carried_slugs=frozenset({SLUG}),
+    )
+    assert [(row.part, row.status) for row in rows] == [
+        ("dashboard", "restored"),
+        ("briefing", "restored"),
+    ]

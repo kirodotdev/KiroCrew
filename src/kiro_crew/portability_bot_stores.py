@@ -199,6 +199,10 @@ _HELD = "held_by_other_bot"
 #: The reason a package may not serve this Bot: another package here is bound to it.
 _OWN_OTHER = "another_package_of_this_bot"
 
+#: The reason a store the archive holds at a Bot's slug is not installed: the archive's
+#: own config does not name that Bot, so the store was carried for another one.
+_FOR_OTHER = "carried_for_other_bot"
+
 
 def _is_link(path: Path) -> bool:
     return platform_compat.is_link_or_junction(path)
@@ -1629,17 +1633,25 @@ def _absent(
     ``none``: the Bot had no such store to carry. Unless the archive says its export
     carried no Bot's member stores (*not_carried*, the manifest's
     ``portability_bot_types.MEMBER_STORES_NOT_CARRIED``): what the Bot had is then not
-    known, so the store is whole only when this install has it, reported as any store
-    already here (:func:`_present`: ``kept`` when it is this Bot's own), and is
-    ``not_restored`` / ``not_carried`` otherwise.
+    known, so the store is whole only when this install has it
+    (:func:`_here_or`, ``not_restored`` / ``not_carried`` otherwise).
     """
     if not not_carried:
         return PartOutcome(bot.name, part, "none")
+    return _here_or(mc, bot, part, "not_carried", owned=owned)
+
+
+def _here_or(mc: Path, bot: ImportedBot, part: str, reason: str, *, owned: bool) -> PartOutcome:
+    """The row of a store the import brings nothing for: whole only when it is here.
+
+    A store this install has is reported as any store already here (:func:`_present`:
+    ``kept`` when it is this Bot's own); one it lacks is ``not_restored`` / *reason*.
+    """
     member = mc / MEMBERS_DIR_NAME / bot.slug
     names = ("dashboard",) if part == "dashboard" else BRIEFING_FILES
     if safe_path_component(bot.slug) and any(os.path.lexists(member / n) for n in names):
         return _present(bot, part, owned)
-    return PartOutcome(bot.name, part, "not_restored", "not_carried")
+    return PartOutcome(bot.name, part, "not_restored", reason)
 
 
 def _failed_rows(
@@ -1662,6 +1674,7 @@ def _install_one(
     *,
     refused: bool,
     owned: bool,
+    for_this_bot: bool = True,
     not_carried: bool = False,
     notices: dict[str, list[str]] | None = None,
 ) -> list[PartOutcome]:
@@ -1669,6 +1682,13 @@ def _install_one(
         return _absent(mc, bot, part, owned=owned, not_carried=not_carried)
 
     has_dash, briefs = _carried(snap, bot.slug)
+    if not for_this_bot:
+        # The archive's folder at this slug was carried for another Bot: it is listed
+        # to say so, and none of its files is opened or installed.
+        return [
+            _here_or(mc, bot, part, _FOR_OTHER, owned=owned) if held else absent(part)
+            for part, held in (("dashboard", has_dash), ("briefing", bool(briefs)))
+        ]
     if refused or not (has_dash or briefs):
         return _failed_rows(bot, has_dash, briefs, absent)
     try:
@@ -1698,6 +1718,7 @@ def install_bot_stores(
     owned_slugs: frozenset[str] | None = None,
     notices: dict[str, list[str]] | None = None,
     not_carried: bool = False,
+    carried_slugs: frozenset[str] | None = None,
 ) -> list[PartOutcome]:
     """Install every imported Bot's dashboard and briefing stores; one row per part.
 
@@ -1710,6 +1731,15 @@ def install_bot_stores(
     decides whether the page is rebuilt from an
     ``artifacts/<P>`` the destination already has. Each store is all or nothing.
     Never raises for one Bot: a failure is that Bot's row.
+
+    The archive names a Bot's stores by slug alone (``bot-members/<slug>/``), so what it
+    holds at a slug is installed only for the Bot it was carried for: *carried_slugs*
+    is ``None`` (the caller vouches for every Bot) or holds the Bot's slug
+    (``portability_bots.PreparedBots.carried_slugs``: the archive's own config names
+    this same Bot). For any other Bot no file of that folder is opened, and each store
+    it holds is ``not_restored`` / ``carried_for_other_bot`` unless this install
+    already has that store, which is then reported as one already here
+    (:func:`_here_or`).
 
     A store the archive does not hold for a Bot is ``none``: the Bot had none. With
     *not_carried* (the archive's manifest says its export carried no Bot's member
@@ -1742,6 +1772,7 @@ def install_bot_stores(
                     index,
                     refused=refused,
                     owned=owned,
+                    for_this_bot=carried_slugs is None or bot.slug in carried_slugs,
                     not_carried=not_carried,
                     notices=notices,
                 )
