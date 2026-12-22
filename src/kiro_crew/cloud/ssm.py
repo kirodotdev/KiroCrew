@@ -879,14 +879,15 @@ def open_port_forward(
 ) -> subprocess.Popen:
     """Spawn a background SSM port-forward. Returns the live child process.
 
-    *target* is an EC2/SSM-managed instance id, which is what both callers here
-    pass: the dashboard tunnel and the device-code callback tunnel. The Fargate
-    lane shares :func:`build_port_forward_argv` but not this function -- the
+    *target* is an EC2/SSM-managed instance id, which is what all three callers
+    here pass: the dashboard tunnel, the device-code callback tunnel and the
+    token hand-over's short forward (``ssm_handout.take``). The Fargate lane
+    shares :func:`build_port_forward_argv` but not this function -- the
     instances layer spawns and supervises its own child, whose stdio and teardown
     are documented where that child lives rather than described from here. Only
-    one thing is claimed about the pair, and a test pins it: the human-action gate
-    below is reached from this function alone, so it covers these two tunnels and
-    no Fargate forward.
+    one thing is claimed about the three, and a test pins it: the human-action
+    gate below is reached from this function alone, so it covers these forwards
+    and no Fargate forward.
 
     The caller owns the process (terminate it to close the tunnel). Not routed
     through :func:`cloud.aws.run_aws` because the session streams for its whole

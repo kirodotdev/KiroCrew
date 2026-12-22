@@ -205,8 +205,9 @@
       "file_pending_review_outside_app_exit": "সেভ করা যায়নি। এই সেটিংস ফাইলটি {{productName}}-এর বাইরে বদলানো হয়েছে। {{control}} চাপো, সেটিংস → নিরাপত্তা-তে পরিবর্তনটি দেখে নাও, তারপর আবার চেষ্টা করো।",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "টার্মিনালে kirocrew token চালাও, তারপর নিচে সাইন-ইন URL পেস্ট করো এবং Enter চাপো।",
+      "browser_not_signed_in": "এই ব্রাউজারে সাইন ইন করা নেই।",
       "session_expired": "সেশনের মেয়াদ শেষ হয়ে গেছে।",
-      "session_expired_sign_in_again": "তোমার সাইন-ইন আর বৈধ নয়। টার্মিনালে kirocrew token চালাও, তারপর আবার সাইন ইন করতে এই পৃষ্ঠার উপরের ব্যানারে সাইন-ইন URL পেস্ট করো।",
+      "session_expired_sign_in_again": "সাইন ইন করতে টার্মিনালে kirocrew token চালাও, তারপর এই পৃষ্ঠার উপরের ব্যানারে সাইন-ইন URL পেস্ট করো।",
       "stale_owner_session": "এই সেশনটি কনফিগার করা মালিকের আগের। আবার সাইন ইন করুন।",
       "stale_owner_session_sign_in_again": "এই সেশনটি কনফিগার করা মালিকের আগের (KIROCREW_OWNER_ID সেট করার আগে সাইন ইন হয়েছিল)। টার্মিনালে kirocrew token চালান, তারপর আবার সাইন ইন করতে এই পৃষ্ঠার উপরের ব্যানারে URL পেস্ট করুন।",
       "stream_ended_without_completion": "স্ট্রিম সম্পূর্ণ হওয়ার আগেই শেষ হয়ে গেছে",
@@ -266,6 +267,7 @@
     "host_offline_title": "গেটওয়েতে পৌঁছানো যাচ্ছে না।",
     "host_offline_reconnects": "গেটওয়ে এই মেশিনে থাকলে টার্মিনালে {{command}} দিয়ে এটি চালু করো। পোর্ট ফরওয়ার্ড দিয়ে এতে পৌঁছালে দেখো ফরওয়ার্ডটি এখনও চালু আছে কিনা। ফিরে এলে এই পেজ নিজে থেকেই আবার সংযুক্ত হবে।",
     "host_offline_sessions_kept": "তোমার সেশনগুলো রাখা আছে।",
+    "not_signed_in_see_banner_above": "সাইন ইন করা নেই — উপরের ব্যানার দেখো",
     "gateway_offline_session_expired_see_banner_above": "গেটওয়ে অফলাইন — সেশনের মেয়াদ শেষ, উপরের ব্যানার দেখো",
     "i_d_like_to_request_a_feature": "আমি একটা ফিচার চাই!",
     "iam_identity_center": "IAM Identity Center",
@@ -3499,32 +3501,14 @@
       "hide_resolved_count_other": "{{count}}টি সমাধান হওয়া লুকাও"
     },
     "computerUseLiveView": {
-      "close": "বন্ধ করো",
-      "close_live_desktop_view": "লাইভ ডেস্কটপ ভিউ বন্ধ করো",
-      "desktop": "ডেস্কটপ",
-      "desktop_app": "ডেস্কটপ — {{name}}",
-      "desktop_live": "ডেস্কটপ — লাইভ",
-      "drag_to_resize": "মাপ বদলাতে টানো",
-      "enlarge": "বড় করো",
-      "enlarge_live_desktop_view": "লাইভ ডেস্কটপ ভিউ বড় করো",
+      "agents_window": "এজেন্টের উইন্ডো",
+      "ended": "শেষ হয়েছে",
       "live_desktop_view": "লাইভ ডেস্কটপ ভিউ",
-      "minimize_live_desktop_view_to_corner": "লাইভ ডেস্কটপ ভিউ কোণে ছোট করো",
-      "minimize_to_corner": "কোণে ছোট করো",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "এখনও কোনো ডেস্কটপ ফ্রেম নেই। এজেন্ট যখন কোনো অ্যাপের জানালা পড়ে তখন ফ্রেম আসে — আর পাসওয়ার্ড ফিল্ড থাকা জানালার জন্য কখনও নয়।",
+      "no_picture_yet": "এখনও কোনো ছবি নেই।",
+      "password_windows_never_shown": "পাসওয়ার্ড ঘর থাকা উইন্ডো কখনো দেখানো হয় না।",
       "read_only": "শুধু পড়া",
-      "read_only_relayed_from_the_agent_s_own_screensho": "রিড-অনলি — এজেন্টের নিজের স্ক্রিনশট থেকে পাঠানো",
-      "resize_live_desktop_view_bottom": "লাইভ ডেস্কটপ ভিউ রিসাইজ করো (নিচে)",
-      "resize_live_desktop_view_bottom_left": "লাইভ ডেস্কটপ ভিউ রিসাইজ করো (নিচে বাঁয়ে)",
-      "resize_live_desktop_view_bottom_right": "লাইভ ডেস্কটপ ভিউ রিসাইজ করো (নিচে ডানে)",
-      "resize_live_desktop_view_left": "লাইভ ডেস্কটপ ভিউ রিসাইজ করো (বাঁয়ে)",
-      "resize_live_desktop_view_right": "লাইভ ডেস্কটপ ভিউ রিসাইজ করো (ডানে)",
-      "resize_live_desktop_view_top": "লাইভ ডেস্কটপ ভিউ রিসাইজ করো (উপরে)",
-      "resize_live_desktop_view_top_left": "লাইভ ডেস্কটপ ভিউ রিসাইজ করো (উপরে বাঁয়ে)",
-      "resize_live_desktop_view_top_right": "লাইভ ডেস্কটপ ভিউ রিসাইজ করো (উপরে ডানে)",
-      "show_live_desktop_view": "লাইভ ডেস্কটপ ভিউ দেখাও",
-      "shrink": "ছোট করো",
-      "shrink_live_desktop_view": "লাইভ ডেস্কটপ ভিউ ছোট করো",
-      "updated": "হালনাগাদ"
+      "updated": "হালনাগাদ",
+      "view_full_screen": "পূর্ণ স্ক্রিনে দেখো"
     },
     "contentRenderer": {
       "changes_update_svg_preview_as_you_type": "টাইপ করার সঙ্গে সঙ্গে পরিবর্তনগুলো প্রিভিউতে দেখা যাবে।",
@@ -4443,6 +4427,7 @@
       "set_up_kiro": "Kiro সেট আপ করুন",
       "setup": "সেটআপ",
       "setup_check_unavailable": "সেটআপ পরীক্ষা উপলব্ধ নয়",
+      "sign_in_to_continue": "চালিয়ে যেতে সাইন ইন করো।",
       "sign_in_again_to_continue": "চালিয়ে যেতে আবার সাইন ইন করুন।",
       "sign_in_bundled_hint": "এই লম্বা পাথটি ডেস্কটপ অ্যাপের সাথে থাকা Kiro CLI ({{binary}})। এর মধ্যে একটি কমান্ড ঠিক যেমন দেখানো হয়েছে তেমন চালাও।",
       "sign_in_bundled_hint_windows": "লম্বা প্রথম অংশটি PowerShell চালু করে এবং ডেস্কটপ অ্যাপের সাথে থাকা Kiro CLI ({{binary}}) চালায়, তার স্বয়ংক্রিয় আপডেট বন্ধ রেখে। এর মধ্যে একটি কমান্ড PowerShell বা Command Prompt-এ ঠিক যেমন দেখানো হয়েছে তেমন চালাও।",
@@ -4506,6 +4491,12 @@
       "agent_install_adapter_on_host": "গেটওয়ে হোস্টে {{name}}-এর ACP অ্যাডাপ্টার ({{components}}) ইনস্টল করো।",
       "agent_cli_found": "গেটওয়ে হোস্টে {{name}} CLI পাওয়া গেছে।",
       "agent_missing_components": "যে কম্পোনেন্টগুলো নেই: {{components}}",
+      "server_copy_antigravity_install": "{{url}} ডাউনলোড করো এবং {{server}} ও {{helper}} PATH-এর একই ডিরেক্টরিতে আনজিপ করো, অথবা ANTIGRAVITY_ACP_BIN-কে এর agy_acp_server এক্সিকিউটেবলে সেট করো।",
+      "server_copy_antigravity_verified": "{{productName}} শুধু Google Antigravity ACP {{versions}} যাচাই করে এবং অন্য সংস্করণ যাচাই না হওয়া পর্যন্ত সেগুলো প্রত্যাখ্যান করে।",
+      "server_copy_antigravity_install_any_host": "{{version}} ইনস্টল করো: https://dl.google.com/agy-extensions/releases/OS/ থেকে agy-acp-server-{{version}}-PLATFORM.zip ডাউনলোড করো (OS হলো macos, linux বা windows; PLATFORM হলো darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 বা windows-arm64), অথবা ANTIGRAVITY_ACP_BIN-কে এর agy_acp_server এক্সিকিউটেবলে সেট করো।",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP নিজে সাইন ইন করে। গেটওয়ে হোস্টের একটি টার্মিনালে $GEMINI_HOME/antigravity-acp/settings.json-এ auth.type-কে oauth-personal-এ সেট করো এবং একটি নতুন চ্যাট শুরু করো; রানটাইম ব্রাউজারে Google সাইন-ইন খোলে।",
+      "server_copy_host_terminal_note": "সেটআপের পরে গেটওয়ের মালিক ড্যাশবোর্ডের টার্মিনাল প্যানেল থেকে এমন একটি টার্মিনাল খুলতে পারেন, যেখানে সেই প্যানেল চালু আছে।",
+      "server_copy_antigravity_verified_only": "{{productName}} শুধু Google Antigravity ACP {{versions}} যাচাই করে এবং অন্য সংস্করণ প্রত্যাখ্যান করে।",
       "agent_install_needs_node": "এই কমান্ডের জন্য গেটওয়ে হোস্টে Node.js আর npm থাকতে হবে। <0>Node.js ডাউনলোড করো</0>",
       "agent_install_then_check": "ইনস্টল করার পর “আবার পরীক্ষা করো” চাপো, যাতে গেটওয়ে আবার {{name}} খুঁজে দেখে।",
       "agent_recheck_still_missing": "যাচাই হয়েছে: গেটওয়ে হোস্টে {{name}} ব্যবহারের জন্য প্রস্তুত নয়।",
@@ -5901,6 +5892,7 @@
     },
     "sidePanelLayout": {
       "more_below": "নিচে আরও আছে",
+      "resize_section_list": "বিভাগের তালিকার আকার বদলাও",
       "update_available": "আপডেট উপলব্ধ"
     },
     "sideSheet": {
@@ -7814,6 +7806,7 @@
       "status_applying": "প্রয়োগ হচ্ছে…",
       "status_applying_step": "{{total}}টির মধ্যে ধাপ {{done}} প্রয়োগ হচ্ছে…",
       "status_previewing": "প্রিভিউ আপডেট হচ্ছে…",
+      "status_stopped_step": "{{total}}টির মধ্যে ধাপ {{step}} শেষ হয়নি। “চালিয়ে যান” চাপলে সেই ধাপ থেকে আবার শুরু হবে।",
       "status_undoing": "ফেরানো হচ্ছে…",
       "status_waiting_signin": "তোমার সাইন-ইন শেষ হওয়ার অপেক্ষায়…",
       "title_hook_create": "Hook যোগ করো: {{name}}",
@@ -8568,6 +8561,7 @@
       "open_settings": "সেটিংস খোলো"
     },
     "externalOpenFailed": {
+      "editor_title": "তোমার এডিটর খোলা যায়নি",
       "title": "ব্রাউজার খোলা গেল না",
       "copy": "লিঙ্ক কপি করো",
       "copied": "কপি হয়েছে"
@@ -8699,7 +8693,9 @@
     },
     "computerUseLive": {
       "live": "লাইভ · শুধু পড়া",
-      "last_screenshot": "শেষ স্ক্রিনশট",
+      "live_view_off": "লাইভ ভিউ বন্ধ আছে",
+      "not_updating": "হালনাগাদ হচ্ছে না",
+      "turn_on_in_settings": "সেটিংসে চালু করো",
       "reason_secure_field": "থেমে আছে: পাসওয়ার্ড ঘর",
       "reason_walk_incomplete": "থেমে আছে: উইন্ডো খুব বড়",
       "reason_window_unavailable": "থেমে আছে: উইন্ডো নেই",
@@ -8713,10 +8709,11 @@
       "reason_not_driving": "বন্ধ: এজেন্ট নিষ্ক্রিয়",
       "reason_consent_pending": "প্রথম স্ক্রিনশটের অপেক্ষায়",
       "reason_stalled": "বন্ধ: ক্যাপচার খুব ধীর",
-      "reason_busy": "বন্ধ: অন্য চ্যাট লাইভ",
+      "reason_busy": "অন্য চ্যাটের লাইভ ভিউ শেষ হলে শুরু হবে।",
       "reason_disabled": "বন্ধ: Computer Use বন্ধ",
       "reason_live_off": "বন্ধ: লাইভ ভিউ বন্ধ",
       "reason_unsupported": "এখানে পাওয়া যায় না",
+      "reason_another_window": "থেমে আছে: অন্য চ্যাটের উইন্ডোর অপেক্ষায়",
       "reason_other": "থেমে আছে"
     },
     "yoloMigrationNotice": {
@@ -11899,6 +11896,10 @@
         "move_all_waiting": "তোমার অনুমোদনের অপেক্ষায় থাকা কাজ এখনও ব্যাকগ্রাউন্ডে সরানো যায় না।",
         "move_all_failed": "চলমান কাজগুলো ব্যাকগ্রাউন্ডে সরানো যায়নি।",
         "panel_keys_tip": "X চিহ্নিত কাজটি থামায়। Shift+X এই চ্যাটের সব চলমান ব্যাকগ্রাউন্ড কাজ, এখনও তালিকায় না আসা কাজও, এবং ব্যাকগ্রাউন্ড কাজের জন্য এজেন্টের টার্ন থামায়।"
+      },
+      "cronForkHint": {
+        "fork": "নতুন চ্যাটে চালিয়ে যাও",
+        "hint": "এই নির্ধারিত জবের চ্যাটের অনুমতি সীমিত। নতুন চ্যাটে তোমার সাধারণ অনুমতিগুলোই থাকে।"
       }
     },
     "chatPage": {
@@ -12666,6 +12667,7 @@
       "muted": "নীরব: কোনো শব্দ, টোস্ট বা ব্যাজ নয়",
       "process_released": "নিষ্ক্রিয়: পরের বার্তায় আবার চালু",
       "chat_with_folder": "{{folder}}-এর সাথে চ্যাট",
+      "open_bot_of_folder": "{{name}} খোলো",
       "conductor_tag": "কন্ডাক্টর",
       "models": "মডেল অনুসারে ফিল্টার",
       "model_default_label": "কোনো মডেল বাছাই করা হয়নি (এজেন্টের ডিফল্ট)",
@@ -14327,6 +14329,16 @@
         "extraction_effort_label": "এক্সট্রাকশন এফোর্ট",
         "effort_hint": "একটি স্তর বেছে নেওয়া পর্যন্ত ডিফল্ট High effort ব্যবহার করে।",
         "effort_model_unknown_hint": "মডেল রান টাইমে বেছে নেওয়া হয়, তাই effort প্রযোজ্য হয় শুধুমাত্র যখন নির্ধারিত মডেল এটি সমর্থন করে। ডিফল্ট High effort ব্যবহার করে।"
+      },
+      "audience": {
+        "all_sources": "সব সোর্স",
+        "global": "গ্লোবাল (সব Bot)",
+        "global_only": "শুধু গ্লোবাল",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot তালিকা লোড করা যায়নি।",
+        "for_bot": "শুধু Bot {{name}}-এর জন্য",
+        "removed_bot": "সরানো একটি Bot",
+        "add_for": "কার জন্য"
       }
     },
     "localStorageDebug": {
@@ -19907,6 +19919,8 @@
       },
       "remoteControlCard": {
         "title": "রিমোট কন্ট্রোল",
+        "endpoint_id": "এন্ডপয়েন্ট আইডি",
+        "copy_endpoint_id": "এন্ডপয়েন্ট আইডি কপি করো",
         "on": "রিমোট কন্ট্রোল চালু আছে। তোমার Kiro অ্যাকাউন্ট তোমার অন্য ডিভাইস থেকে {{productName}}-এ পৌঁছাতে পারে।",
         "not_connected": "রিমোট কন্ট্রোল চালু কিন্তু সংযুক্ত নয়। {{productName}} শেষবার চালু হওয়ার পর তুমি এটি সেট আপ করলে, {{productName}} আবার চালু করো। ওভারভিউয়ের টানেল টাইলে কোনো ত্রুটি দেখালে, সেই ত্রুটি কারণ বলে। রিমোট কন্ট্রোল এই ক্রুর Kiro সাইন-ইন ব্যবহার করলে, এর একটি বর্তমান কোম্পানি SSO সাইন-ইন লাগে। সেটিংস → Kiro অ্যাকাউন্ট থেকে তোমার কোম্পানি SSO দিয়ে সাইন ইন করো।",
         "connecting": "রিমোট কন্ট্রোল চালু আছে এবং সংযুক্ত হচ্ছে। রিস্টার্টের দরকার নেই।",
@@ -20660,6 +20674,7 @@
       "bot_channels_restart_note": "খোলা চ্যাট কিছুক্ষণের জন্য সংযোগ হারায়। কোনো কাজ চললে {{productName}} সেটি থামানোর আগে জিজ্ঞেস করে।",
       "bot_channels_status_connected": "যুক্ত",
       "bot_channels_status_restart": "যুক্ত করতে {{productName}} আবার চালু করো",
+      "bot_channels_status_needs_tokens": "Socket Mode-এর জন্য বট টোকেন আর অ্যাপ টোকেন লাগবে",
       "bot_channels_status_denied": "তোমার প্রতিষ্ঠানের চ্যানেল নীতিতে বন্ধ",
       "bot_channels_status_hand": "config.json-এ সেট করা",
       "bot_channels_load_error": "এই Bot-এর চ্যানেল লোড করা যায়নি।",
@@ -20673,6 +20688,7 @@
       "bot_channels_senders_trust_hint": "{{trust}}-এ, এখানে তালিকায় রাখা Slack বট তোমাকে না জিজ্ঞেস করেই টুল চালাতে পারে, তালিকায় রাখা একজন মানুষের মতোই। * থাকলে নিচে লেখা চ্যানেল আর গ্রুপ DM-এর সবাই একই কাজ করতে পারে, কিন্তু কখনো কোনো বট বা দুজনের DM নয়।",
       "bot_channels_conversations": "এটি কোন চ্যানেলগুলোতে শোনে",
       "bot_channels_conversations_hint": "খালি রাখলে অ্যাপ যে চ্যানেলে আছে সবগুলোতেই শোনে; একান্ত ডাইরেক্ট মেসেজ সবসময় পৌঁছায়। আগে অ্যাপকে আমন্ত্রণ জানাও: চ্যানেলে /invite @ আর অ্যাপের নাম লেখো। চ্যানেল ID কপি করতে নামে ক্লিক করে About-এ নিচে যাও।",
+      "bot_channels_relay_conversations_hint": "অন্তত একটি চ্যানেল ID লেখো: Bot শুধু ওই চ্যানেলগুলোতেই শোনে, ডাইরেক্ট মেসেজ কখনো না।",
       "bot_channels_preview_off": "চ্যাট অ্যাপ যুক্ত করতে {{place}}-এ চালু করো",
       "bot_channels_sender_owner": "মালিক",
       "bot_channels_sender_not_shared": "অতিথি: Slack অ্যাক্সেস শেয়ার করার তালিকায় নেই",
@@ -20697,6 +20713,7 @@
       "bot_channels_err_everyone": "* ব্যবহার করতে, এটি কোন চ্যানেলগুলোতে শোনে অংশে অন্তত একটি চ্যানেল যোগ করো।",
       "bot_channels_err_conversations": "Slack চ্যানেল ID দেখতে এমন: C0123ABC।",
       "bot_channels_err_owner": "Slack মেম্বার ID দেখতে এমন: U0123ABC।",
+      "bot_channels_err_relay_channel": "Kiro relay দিয়ে চালালে অন্তত একটি চ্যানেল ID যোগ করো, যেমন C0123ABC। ডাইরেক্ট মেসেজ গোনা হয় না।",
       "bot_channels_err_generic": "কিছু ভুল হয়েছে। আবার চেষ্টা করো।",
       "drawer_delegated_working": "অর্পিত কাজ চলছে",
       "details": "বিস্তারিত",
@@ -22239,6 +22256,7 @@
     "preview_expiry": "প্রিভিউয়ের মেয়াদ {{time}} পর্যন্ত। পরে আবার প্রিভিউ দেখো।",
     "previous": "আগের পৃষ্ঠা",
     "removed": "এই স্মৃতি ভুলে যাওয়া হবে।",
+    "removed_record": "সরানো হয়েছে",
     "replace": "খুঁজুন ও প্রতিস্থাপন করুন",
     "replace_hint": "লেখা ও JSON-এর স্ট্রিং মান আপডেট করে। কী, উৎস ও পরিধি অপরিবর্তিত থাকে।",
     "replace_title": "বেছে নেওয়া স্মৃতি সম্পাদনা করুন",
@@ -22270,6 +22288,12 @@
     "restore_version": "“{{value}}” ফিরিয়ে আনো",
     "restore_title": "আগের সংস্করণ ফিরিয়ে আনো",
     "restore_hint": "পুনরুদ্ধার করলে এই মানটি নতুন সংস্করণ হিসেবে সংরক্ষিত হয়। আগের সংস্করণগুলো ইতিহাসে থেকে যায়।",
+    "restore_removed_title": "এই স্মৃতি ফিরিয়ে আনো",
+    "bring_back": "ফিরিয়ে আনো",
+    "keep_removed": "সরানো অবস্থায় রাখো",
+    "keep_removed_title": "এই স্মৃতি সরানো অবস্থায় রাখো",
+    "closes_proposals": "বন্ধ হবে এমন অপেক্ষমাণ প্রস্তাব: {{count}}",
+    "show_all_proposals": "সব প্রস্তাব দেখাও ({{count}})",
     "restored": "পুনরুদ্ধার করা সংস্করণ",
     "restore_now": "এখন",
     "restore_after": "ফিরিয়ে আনার পরে"
@@ -22458,6 +22482,8 @@
     "copy_reason_bot_deleted": "{{target}} মুছে ফেলা হয়েছে। এটি ফেরাতে, এর মেমোরি নিয়ে একটি বট তৈরি করো।",
     "copy_reason_restored": "থেমেছে: {{store}}-এর মেমোরি ব্যাকআপ থেকে ফিরিয়ে আনা হয়েছে। চালিয়ে যেতে আবার কপি করো।",
     "copy_reason_repeated_error": "থেমেছে: পরপর 3 বার ব্যর্থ হয়েছে। চালিয়ে যেতে আবার কপি করো।",
+    "knowledge_docs_failed": "এই Bot-এর Knowledge উৎস পড়া যায়নি।",
+    "knowledge_docs": "এই Bot-এর জ্ঞান: {{formatted}}",
     "undecodable_files_title": "মেমোরি থেকে বাদ: বৈধ UTF-8 নয়",
     "undecodable_files_fix": "মেমোরি ফোল্ডারের প্রতিটি ফাইল UTF-8 টেক্সট হিসেবে সেভ করো: {{files}}",
     "undecodable_files_more": "আরও {{more}}টি"

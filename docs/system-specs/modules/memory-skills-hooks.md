@@ -2210,7 +2210,7 @@ SQLite table `semantic_memory` — structured key-value store with:
 - **Allowed keys**: `_BUILTIN_PREFIXES` is `pref.*`, `project.*`, `user.*`, `lesson.*` (+ user-configurable `extra_prefixes`). The first three are the fact prefixes the consolidation prompt offers the LLM; `lesson.*` is the lessons tier writing into the same table.
 - **Key format**: `^[a-z][a-z0-9_.]*[a-z0-9]$`, max 100 chars; value JSON max 4,096 bytes. The lower bound is a decoded one: a value that is null, empty, or only whitespace is refused as `VALUE_EMPTY`, so no row can hold a value that reads as absent. An automated consolidation write is also held to 2,000 characters per value as the facts block renders it (`_MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS`; a dict or list counts as its JSON text, non-ASCII as written), refused as `consolidation_value_size` in each write path, after kind routing, only when `validate_semantic` and the writer's metadata check would accept it, so a value the checks here refuse keeps their code and the conflict resolution below is not consulted; owner edits, imports and the dashboard keep the 4,096-byte ceiling alone, and a new lesson meets its own 500-character field cap instead ("Lesson length cap"); a stored lesson keeps the ceiling alone.
 - **Confidence gating**: writes whose source is not `user_explicit` require confidence ≥ `_DEFAULT_CONFIDENCE_THRESHOLD` (0.8); `user_explicit` bypasses the threshold
-- **V1 conflict resolution**: `user_explicit` replaces an existing value; an automated source cannot replace an active user-explicit fact, unless the stored value is itself degenerate (null, empty, or only whitespace) — that row holds nothing for precedence to protect, and only an automated writer would ever repair it, so such a write is allowed and logged. Otherwise higher confidence wins, or the newer value wins when the confidence difference is less than 0.1. A tombstone (deleted row) is not recreated by an automated source: the write is routed to the review queue as a conflict proposal and the row stays hidden; only a `user_explicit` write revives it. A lesson write refused this way carries the proposal's id (`LessonWriteResult.proposal_id`, with `proposal_restores` set), and `learn add`, `POST /api/lessons` and `learn_add` name that proposal and say that only the owner can restore the lesson, instead of a bare refusal; a supersede notice from an agent session says the same of a rule it removed. Every supersede notice sends the restore through the Memory page's Delete of the superseding rule's own row (an exact, one-row delete), never a substring `learn remove` of it, which would also take a longer lesson containing it. V1 consolidation retains direct stale-key deletion and its semantic prompt, while extracted lessons keep their automatic consolidation source. An LLM confidence claim is not user evidence. Reaffirmation still refreshes confidence/source and reaches the original embedding and retirement paths. Owner edits retain shared revision checks. A rejected write logs a best-effort `conflict_skip` event; an unavailable event log does not prevent a V1 data write.
+- **V1 conflict resolution**: `user_explicit` replaces an existing value; an automated source cannot replace an active user-explicit fact, unless the stored value is itself degenerate (null, empty, or only whitespace) — that row holds nothing for precedence to protect, and only an automated writer would ever repair it, so such a write is allowed and logged. Otherwise higher confidence wins, or the newer value wins when the confidence difference is less than 0.1. A tombstone (deleted row) is not recreated by an automated source: the write is routed to the review queue as a conflict proposal and the row stays hidden; only a `user_explicit` write revives it. The Memory page lists that removed record with its proposal, for the owner to accept or close (records history, below). A lesson write refused this way carries the proposal's id (`LessonWriteResult.proposal_id`, with `proposal_restores` set), and `learn add`, `POST /api/lessons` and `learn_add` name that proposal and say that only the owner can restore the lesson, instead of a bare refusal; a supersede notice from an agent session says the same of a rule it removed. Every supersede notice sends the restore through the Memory page's Delete of the superseding rule's own row (an exact, one-row delete), never a substring `learn remove` of it, which would also take a longer lesson containing it. V1 consolidation retains direct stale-key deletion and its semantic prompt, while extracted lessons keep their automatic consolidation source. An LLM confidence claim is not user evidence. Reaffirmation still refreshes confidence/source and reaches the original embedding and retirement paths. Owner edits retain shared revision checks. A rejected write logs a best-effort `conflict_skip` event; an unavailable event log does not prevent a V1 data write.
 - **Injection detection**: the `_INJECTION_PATTERNS` regex set (`vector_memory_constants.py`) is scanned on every value write. A run of invisible characters (Unicode `Default_Ignorable_Code_Point`, such as a zero-width space or a soft hyphen; `_DEFAULT_IGNORABLE_RE`) cannot hide a directive: `_contains_injection` turns each run into one word joiner and scans `_INJECTION_PATTERNS_INVISIBLE`, the same patterns rewritten to let that mark sit inside a word or stand for whitespace. Words fused with no invisible character between them still do not match
 - **Write-time embedding**: `_write_semantic()`'s publication tail embeds `"<key> <value_json>"` after the upsert (outside `_db_lock`, at `PRIORITY_BULK` — nothing blocks on it and the tail is reached from consolidation/import loops; same space-generation contract as `write_lesson`) and persists the struct-packed, un-normalized vector into the row's `embedding` column. The upsert's conflict clause keeps the stored vector when the value is unchanged (a re-affirmation — the tail then skips the redundant embed) and clears it when the value changed, so a row never ranks by a vector for text it no longer holds. `lesson.*` keys are excluded (`write_lesson` owns their vector — raw rule text). `set_semantic_if_absent()` (bulk import) defers embedding to the backfill sweep, like `write_episodic(defer_embedding=True)`. Rows missed while the model was absent — plus rows cleared by `reconcile_embedding_space()` — are repaired by `_backfill_semantic_kv_embeddings()` inside `backfill_missing_embeddings()`. A vector with a NaN, an infinity or only zeros, one `memory_item_identity.unit_vector` reads as none, is not stored, by this write, by `write_lesson` or by the sweep's fact and lesson loops: the row keeps a NULL vector (a WARNING at write, DEBUG in the sweep), so `has_pending_embeddings()` counts it and a later sweep embeds it again.
 - **Audit trail**: `memory_events` table logs every create/update/delete with old+new values, bounded at `_MAX_EVENTS = 10_000`. The dashboard events API recursively redacts credentials and unsafe URLs on response for Global V1, named V1 and private V2. Stored events and their identities remain unchanged.
@@ -4553,22 +4553,26 @@ budgeted `[Memory activity]` block
 and the lessons block reuses that vector, so a fresh first turn embeds the
 request once — three embed calls on the same text through the shared embedder,
 one inference. The request is the user's own span of the turn
-(`context_assembly.turn.recall_query`; the per-message and post-compaction lesson
-paths rank the current turn by the same `user_text_range` slice, and the request
+(`context_assembly.turn.recall_query`; the per-message, resume and post-compaction
+lesson paths rank the current turn by the same `user_text_range` slice, and the request
 kept for a later continuation is what `recall_query` gives, or a transform hook's
 output when one rewrote the turn): a notice or context a
 dispatcher put in front of it ranks nothing, and an `@prompt` turn's empty span
 ranks the prompt body after the prefix. On a turn that matches no skill (the
-builder's `skill_trigger_text` is `""`: a runner continuation, a sub-agent report),
-the post-compaction re-send ranks by the last request a person sent in that
-session instead, kept in memory per session (`store_admission.lesson_query`), or by
-nothing when none is kept (after a gateway restart, or when a new conversation's
-first turn was not theirs; a resume keeps the record); the other readers keep the
-turn's own span. Only a request a person sent is kept: one sent on a dashboard slot
+builder's `skill_trigger_text` is `""`: a runner continuation, a sub-agent report, or a
+queue entry `is_synthetic_payload_item` reads as the runner's text, an MCP resource wake
+among them),
+the session-start query, the resume re-send, the post-compaction re-send and the
+per-message read rank by the last request a person sent in that session instead,
+kept in memory per session (`store_admission.lesson_query`), or by nothing when none
+is kept (after a gateway restart, or when a new conversation's first turn was not
+theirs; a resume, or a session started again on its replayed history, keeps the
+record). Only a request a person sent is kept: one sent on a dashboard slot
 (`directive_user_origin`) or from a Slack door (`slack_sender`). A trusted bot's Slack
 post (`from_trusted_bot`) is not kept. An `@prompt` turn keeps the prompt body, which
-session start ranks. A wake or another producer's turn ranks by its own text and is
-not kept. A turn from any other
+session start ranks. A turn no person sent that still matches skills (a loop's wake,
+which matches its loop's own message, or another producer's turn) ranks by its own
+text and is not kept. A turn from any other
 channel (Discord, Webex and the rest) run outside a dashboard slot carries neither
 signal, so nothing is kept for it and such a turn that matches no skill ranks by
 nothing. The record keeps each request up to the message cap (50,000 characters,
@@ -6416,7 +6420,7 @@ alignment requires readiness.
 **Dashboard Enable Flow** (non-blocking, retryable):
 - `POST /api/memory/enable-embeddings` — owner-only (checked first); never blocks on the download: if the model is absent it kicks (or adopts an already-in-flight) background download with `DOWNLOAD_ATTEMPTS_INTERACTIVE` (3) attempts and returns immediately (`{"ok": true, "status": "downloading"}`); the frontend polls `embedding-status` for progress and keeps the same polling lifecycle across non-terminal `setup_step` transitions. When a download it kicked lands, the task's done-callback binds `embed_fn` on the Global store and on every cached named store that has only its factory, because the page only polls from there and no second request reaches the wiring step. When the model is present it installs faiss-cpu if missing, wires the embed function on the Global store and on every cached named store whose `embed_fn` is unset and whose factory is wired (a store opened while the file was missing), and persists config. The dashboard surfaces no proactive "Start Embedding Engine" button (embeddings auto-start at boot) — this endpoint backs only the error-state **Retry** affordance
 - A failed faiss-cpu install is non-fatal: setup completes on the stdlib cosine path and the reason surfaces as `setup_warning` (`faiss install failed: <tail>`). Only a timeout resets the status to `idle` with an error, and the frontend shows the error with a Retry button
-- Prevents concurrent setup attempts (409 if already in progress)
+- Prevents concurrent setup attempts (409 if already in progress). A click that adopts an already-in-flight download owns no run and attaches no done-callback, so it leaves the setup step as it found it: another click during that download adopts it again, and one after it fails starts a new download
 - The persisted `memory.embedding_dim` is the width of the **live** backend (`get_shared_embedder().dim`), never a literal — a width that cannot be read, or is not positive, is a 500 `embedding_dim_unreadable` that persists nothing, because `_load_model` refuses a model whose `n_embd` disagrees with the stored width and a wrong value leaves that model unloadable on every later restart
 - `can_retry` in the status response is true only after a failed bundled-model download; the Embedding Model card shows **Retry** beside the setup error whenever it is true, whatever `provider` reports
 - `GET /api/memory/embedding-status` — `enabled` is always `true`; `provider` reports the legacy `"ollama"` token for older frontend compatibility; `setup_step` maps the manager's steps to the legacy vocabulary the shipped polling loop terminates on (`ready`→`done`, `failed`→`error`, `downloading`/`verifying`/`waiting_retry`→`downloading`); the raw step and attempt are additionally exposed as `download_step` + `download_attempt` (with `bytes_downloaded` / `bytes_total`) for newer frontends; `server_healthy` requires a present or loaded model, no custom-model validation error, and that the vendored runtime did not fail to load (a failed in-process llama.cpp import on a platform whose libs ship never recovers, so a present model file no longer counts as healthy — `server_healthy` is `false`, matching the `kirocrew doctor` row); `setup_warning` exposes inherited legacy-vector identity until explicit model apply, else the last setup's warning (such as a failed faiss install); `model_id` + `model_dim` disclose the embedding model producing vectors (read live from the shared embedder — e.g. `qwen3-embedding:0.6b` / `1024`) so the Memory tab can show which model runs locally
@@ -7160,9 +7164,16 @@ for preferences: an explicit `save_or_enrich()` insert of a `preference` lesson 
 the stored `preference` lessons in the same scope whose keywords overlap it by at least
 half of the larger set (the vector store's topic-overlap rule, `lesson_keywords`), so two
 contradicting preferences are never both in effect (newest wins). A finding (`on_topic`)
-never replaces a standing or unstated row. The automatic writers (`save()`) never
-supersede. The replaced rule texts reach the caller through `superseded_out` and the
-route reports them as `superseded`, the same as a vector-store supersede.
+never replaces a standing or unstated row. An insert with no NOT-clause that conflicts
+with a stored preference that has one is not saved and deletes nothing: it returns
+`deduped`, the kept row comes back through `kept_out`, and the route answers
+`stored_clause_kept` naming it as `winner`, as the vector store does. This store keeps no
+source, so every stored row with a clause that can reach a prompt is kept, whoever wrote
+it (one with volatile text or a present but inadmissible stored scope is replaced); a
+standing insert over an `on_topic` row still replaces it. The automatic writers
+(`save()`) never supersede. The replaced rule texts reach the caller through
+`superseded_out` and the route reports them as `superseded`, the same as a vector-store
+supersede.
 
 The distinction matters because two outcomes mean "your lesson did not land"
 (`refused`, `deduped`) while two mean "your lesson is fine, there was nothing to do"
@@ -8380,14 +8391,14 @@ scratch store and whether its reset read back empty; `stores_to_reset` ignores a
 outside the run's own `bench/<run>/` prefix. Results (`<run>.results.jsonl`) hold ids
 and scores only, and are read once per provider, unit and query, so a unit a restart
 ran again is counted once. The provider's `usage` blocks are drained after each unit into
-that unit's row, and what no finished unit drained (a unit that raised, a pause, the
-isolation probe) into a row of its own as the run stops; the report's `provider_usage`
+that unit's row (a unit the call budget cut under a key of its own, so it never replaces the row an earlier, uncut run of that unit wrote), and what no unit drained (a unit that raised otherwise, a pause, the isolation probe) into a row of its own as the run stops; the report's `provider_usage`
 adds them up. A unit still indexing when the 600 s settle wait ends is
 not scored and the run says so in its warnings. A cleanup reads a store as empty only at the end of its listing (an empty page with a cursor is not empty). A resume refuses (409 `provider_changed`) when a provider's version, app version or capability fingerprint differs from the run's plan, so a report never pools two configurations. One runner per run and per move job: a second resume or rollback of the same id while one runs or is being prepared is refused with 409 (`run_busy`, `job_busy`). A restart resumes at the next unit; `max_llm_calls` stops a run, for good (it does not resume),
-`budget_exhausted`. The report (`kirocrew-bench-report/1`) gives each provider M1 to
+`budget_exhausted`; the queries the unit in hand already scored are written to the results before its store is reset (a pause or shutdown that lands meanwhile lets that write finish, then stops the run), and the run's warnings name that unit as cut by the call budget; a unit whose results already hold an earlier attempt's rows (a resume redoing it) keeps that attempt whole, so its cut redo writes no rows and no second warning. The report (`kirocrew-bench-report/1`) gives each provider M1 to
 M12 with a bootstrap 95% interval, `n/a` with a reason where a dimension cannot be
 measured (never zero), a text-overlap proxy labelled `proxy` for a provider that keeps
 no origin, and paired sign tests on the same per-dimension metric as the provider's own section.
+A provider a budget stop never reached (after the one the run's checkpoint names) has no rows; its section carries `not_run` ("not run: the call budget ran out before this provider"), which is the reason on every dimension the report shows (the other providers' dimensions) and on its Markdown cells, and a line of the report's warnings.
 Every hit keeps its rank: an unattributed or repeated hit is a non-gold place, never
 dropped. Answer mode renders hits through the provider render
 path's own framing and neutralizer and runs a reader and judge on the `background` role
@@ -8460,6 +8471,7 @@ calls the function owning the rule:
 | `authoring` | `create_skill`, `update_skill`, `set_pinned` and `set_inject_on_trigger` |
 | `auto_skills` | Generated-skill create, refine and similarity, the lifecycle (archive, restore, eviction), the slug allocator and staging, and queue dismissal and pruning |
 | `versions` | Live auto-skill versions, `.versions/` snapshots and their pruning, and the frontmatter rewrite an update approval writes |
+| `shared_walk` | The process-wide record of the newest catalog walk per root set, which revalidations of loaders of the same roots share, and the process generation every invalidation moves |
 
 A member whose body lives in a top-level `kiro_crew.skills_<role>` owner is bound instead:
 the owner's module function carries the member's name and takes `self`, left unannotated
@@ -9953,6 +9965,33 @@ of that skills root; app-kit-platform.md section 5.2). Everything else converges
 per-file updates would buy a smaller refresh, not a faster turn — the whole walk is
 already off the request path — at the cost of a new dependency and a second source of
 truth about what the tree holds.
+
+**Loaders of one root set share the re-walk** (`skill_runtime/shared_walk.py`). Each
+loader keeps its own list, so without sharing every loader in a process (the context
+builder, the metrics inventory, the Slack Home tab, the dashboard) walked the same tree
+once per TTL. `_run_catalog_build` claims every walk first (`shared_walk.claim`), keyed
+by `_catalog_scope_id` (skills dir, extra paths and trusted project key, so one project's
+rows never reach another scope). A REVALIDATION (the scope's list is still held) on a
+loader with no pending failed drop reuses the newest walk of its scope id when that walk
+started under the same process generation and index epoch the build reads, and it is
+still running, or it published its rows and started less than `_ITER_CACHE_TTL_SECS`
+before the claim; the reused list's TTL runs from that start, so an out-of-band change
+is no staler than before. The process generation moves with every invalidation of any loader,
+`skill_live_loaders.invalidate_loaders_of` included. A reuser is fenced as the adoption
+of a stored snapshot is: by its own loader's generation at publish, and by the epoch it
+reads again after it publishes.
+A walk is shared only once its own loader published it, after a plain store that checked
+the epoch (or when no epoch could be read): a store that landed an owed drop filed the rows
+under an epoch no joiner read. A reuser whose walk published nothing claims again, under
+the epoch read again, while its build is still wanted. A cold build, and the rebuild an
+invalidation queues, always walk. A reuser does not store the rows again: the walk's
+loader stored them in the same index (same skills dir) against the same epoch. Another
+process's drop moves the epoch but not the process generation, so the reuser re-reads the
+epoch after it publishes, as `_adopt_snapshot` does, and when it moved makes the list due
+at once (unless its loader was invalidated since the publish, which retracts the list):
+the rows stay served and the next read queues a build, which claims under the new epoch.
+A build that registers a walk forgets every finished walk that started a TTL or more
+before it.
 
 Mutations drop the stored snapshot AND move two counters. Both are needed, for
 different races: leaving the snapshot lets the next process serve the pre-mutation
@@ -12279,6 +12318,57 @@ journals `resolve` without changing content, provenance or vectors. Single-set
 previews bind pending proposal IDs; a newly arriving proposal forces a fresh
 review instead of being silently dismissed.
 
+A forgotten fact or lesson that holds a pending proposal (an automated write to a
+tombstone) is listed too, marked `removed`, and `records/refresh` of its identity finds
+it: the owner routes read `memory_edit._rows(..., reviewable=True)`, so every owner view of
+the owner list (the Memory page, a member's memory panel and the crew editor's Memories
+tab, all of which review proposals) lists the removed record; a copy, a send, a bot's own
+`crewmate.memory` card and `memory_list` tool (`dashboard/member_memory_records.py`), the
+memory graph and an edit over a whole search still read live rows only.
+The graph's detail panel reads a record by its ref through the owner list but treats a
+removed row as gone, as the graph's own reads leave it out. A removed record's Edit and
+Forget are disabled and its history offers no earlier version to restore; a
+forget or replacement that names it leaves it unchanged. No selection picks it, and the
+owner list's `removed` counts how many of its `total` are such rows, so Select all counts
+only the rows an edit over the whole search reaches. Select this page, the selection hint
+and Select all appear only when a row they would add can be picked. On a removed fact the
+accept reads "Use proposed value" and on a removed lesson "Bring back"; the close reads
+"Keep removed". The proposal's Before and the restore preview's Now column show the removed
+value with a "Removed" badge, the restore's confirm reads the same label as the accept, and
+Keep removed shows the value once, with the badge. Both previews of a removed record say how
+many pending proposals their confirm closes. On a removed record each proposal offers only
+its accept, and one Keep removed above the history's entries closes every pending proposal,
+with their count beside it. These actions show only once the history is read at the row's
+revision and shows as many pending proposals as the row lists; until then, while the
+history is read at the row's revision and has another page, it offers "Show all proposals"
+in their place, which reads page after page until each pending proposal shows. It stops
+sooner when the history ends, a read fails or leaves the row's revision, or a page adds no
+entry, and once the history shows another record or closes. The accept is a
+`restore` of the proposal, in a preview titled "Bring back this memory": on a removed record
+`restore` reads only a proposal still pending against its revision, never an earlier
+version, and a `set` of anything but its shown value (numbers compared as the page reads
+them, so `14.0` is `14`) is refused: 409 `memory_record_removed`, or the content
+editor's 400 first when it also changes a protected field. A lesson comes back exactly
+as stored (its rule, in-band NOT clause, tier, negative, writer and every other key):
+the restore writes none of its proposal's content. A fact comes back as its
+proposal's value, held to the protected-field check a `set` meets, so a proposal that
+would change its category, scopes or provenance is refused with that 400 at preview and
+the record stays removed. An accepted restore is an owner write that brings the record
+back as a `restore` revision. Its preview binds the pending proposal IDs as a `set` does. On the
+crew lineage the row comes back without the forgotten row's surface, crew, session key
+and `derived_from`, as `_SEMANTIC_UPSERT_CREW` clears them on a revival, and with the
+`scope` axis a lesson's `repo_scope` projects (`''` for any other record), as
+`write_lesson` stamps it. A record whose scope, subject and predicate (both set) another
+active fact or lesson now holds cannot come back: the preview answers 409
+`memory_identity_taken` instead of failing on `idx_memory_fact_identity`. Keep removed,
+a `set` of its shown value, closes the proposal as above and the record stays
+removed; it previews under "Keep this memory removed" with no edit to adjust. A refresh
+of a removed record's review, or one that finds the record removed, closes the review.
+A removed record's preview reports in `before.metadata.pending_conflicts` how many
+proposals it binds, and its confirm (Keep removed, or the accept's restore) is offered
+only when that matches the count its row listed; otherwise the preview is stale, offers only
+Refresh, and Refresh closes the review and returns the owner to the list.
+
 Any earlier accepted snapshot the history still keeps can be restored. The
 `restore` operation names a `memory_revisions.id`; the server reads that
 snapshot's stored content itself, so a value the scrubbed history displays never
@@ -12299,8 +12389,11 @@ unchanged, and with 409 `memory_proposal_redacted` when a pending proposal again
 this revision does not (`memory_edit._require_editable_record`): accepting the draft
 would store the view in place of the value. Submitting the shown form unchanged is a
 no-op that keeps the stored value (`_is_shown_form`), which is how "keep the current
-value" closes a proposal. Find-and-replace stays allowed, since it rewrites the stored
-value server side and only the matched span changes.
+value" closes a proposal. On every record, live or removed, its numbers compare as the
+page reads them, so a stored `14.0` sent back as `14` is unchanged; it is asked before
+the protected-field check, so a credential redacted from a protected field such as
+`source_ref` does not refuse it. Find-and-replace stays allowed, since it rewrites the
+stored value server side and only the matched span changes.
 
 Owner-only `POST /api/memory/bulk/preview` accepts one store and either explicit
 record identities with revisions (up to 500), or an all-matching filter with
@@ -12416,7 +12509,7 @@ holds byte for byte (`holds`), or to re-send the agent prompt on a resume that l
 Assembles all sources into prompts:
 - New session: `_CRITICAL_RULES` (runtime-conditional diff blocks + OPTIONS buttons) + agent prompt + static preference/project anchors + activity index + budgeted `[Memory activity]` block (projects, daily history (14 full days, then decayed summaries and counts to day 180), task facts, relevant episodes; `memory.inject_activity`, default on) + memory tool guidance + skills + scoped lessons + conversation history (last 20 messages, thread history at TOP with explicit framing)
 - Every message: channel history, hook transforms, triggered skills, context rules, OPTIONS hint (interactive sessions only). Memory search is an explicit MCP operation; a fresh first turn with `memory.inject_activity` on embeds the request once to rank the activity block's facts and episodes and the lessons block (three embed calls on the same text, one shared inference), and a warm follow-up generates no query embedding.
-- Every message but a slim resume, a fresh session's first included, with `memory.inject_lessons_per_turn` on (`enforce`; `off` by default; a stored `true` / `false` reads as `enforce` / `off`): a `[Learned corrections — relevant to this message …]` block of at most `_TURN_LESSONS_MAX` (3) lessons whose lines total at most `_TURN_LESSONS_CHARS` (2,000) characters, with the header and footer outside that count, from the same store the session-start block reads (a private member's prepared store, else the workspace's vector store; the JSONL fallback is not read), under the same `lessons` group and config gates, never for a temporary or minimal-context turn. On a first message the read runs after the session-start block is recorded as sent (`build_message` leaves out only a `MemberLifecycle.SLIM_RESUME` turn), so it adds only lessons whose `- <text>` line that block does not hold; a slim resume still gets none. The match runs on the user's own text (the `user_text_range` slice, or a transform hook's output), not on context the runtime prefixes to the turn; a caller that passes no `user_text_range`, such as a sub-agent run, is matched on its whole message, fixed preamble included, as its session-start block is ranked. `VectorMemoryStore.turn_lessons` ignores request words on the lesson stop list and words of two letters or fewer, except a two-character dense-script word such as a two-syllable Hangul word (`text_scoring._is_selective_keyword`); a request word holding CJK text adds its non-CJK pieces under the same rule and every two-character pair of its CJK runs, a two-character word the length rule drops included, and each lesson adds the same parts (`lesson_validation.cjk_parts`). One shared CJK run of three or more characters is therefore two stems and can admit a lesson alone. The lesson dedup's topic overlap tokenizes with `lesson_keywords`, which keeps an unspaced CJK run whole: two-character pairs would let the dedup's 50% overlap retire a distinct rule that shares most of its pairs. The pieces and pairs come from `lesson_validation.split_cjk_word` (over the `_sqlite_compat.script_runs` character set; Hangul is spaced and excluded, and a one-character run adds nothing), as a superset of the plain word split, so a Latin-only text yields the same tokens; the JSONL ordering and findings admission (`_relevance_tokens`) add them too. It matches each remaining message word once, through its stem; a lesson is admitted only when it shares at least `_TURN_LESSON_TERMS` (2) distinct stems with the message, each carried by at most `_TURN_LESSON_RARITY` (1%) of the N stored lessons and never fewer than one, so a small store still admits a lesson through words no other lesson carries. Admitted lessons are ordered by the summed rarity weight `log((N + 1) / (df + 0.5))` of every shared stem over the square root of their number of distinct words. Rules and findings are both eligible. `ContextBuilder` keeps, per session key, the startup lessons block as sent and a `hash()` of each per-message lesson since (`_ShownLessons`: `_LESSONS_SHOWN_SESSIONS` = 256 sessions of `_LESSONS_SHOWN_PER_SESSION` = 256 lessons, oldest dropped first), skips a lesson whose `- <text>` line or hash is already there, checks its choice again against the record in place once the store has been read (a concurrent build can drop or replace it), and resets the record when a compaction re-injection runs, since the compaction dropped those blocks. Each lesson line is scrubbed of primary boundary, member-authority, lesson-frame and skill-frame markers (`_scrub_turn_lesson`). The record is in memory, so a lesson can be sent once more after a gateway restart, after 256 newer lessons in the same session, when its session's record is dropped, or when the setting is turned on mid-session. A lesson counts as shown once its block is built, so a turn that does not land (cancelled or failed) withholds it until the next compaction re-injection. No embedding is spent. Under `shadow` the same choice is made against a shown-lesson record of its own (`_lessons_shadow_shown`, same bounds, started from the session-start block and reset by a compaction re-injection like the real one), recorded there, and nothing is added to the message, which is byte-identical to `off`; the real record is never written, so a later switch to `enforce` skips nothing unsent. Each shadow turn it checks, a first message included, records an `inject_lessons_per_turn` stage field (policy 2) on its injection receipt (`would_add` keys, the block's `chars`, and each lesson's `key`, `tier` (`always`, `on_topic`, `unstated`, or `legacy` for a plain-string row), `source` and `created_at` as `lessons`; never text), under the stage caps, even when nothing matches; a provider route records keys only. Only a dashboard turn collects receipts, so a messaging-channel turn under `shadow` records nothing, as it records no `turn_lessons` under `enforce`, while its choice still enters the shadow record as `enforce` would mark it shown. Outcome lines (`memory_shadow_trace.observing`) are on for this stage under `shadow` only, not under `enforce`.
+- Every message but a slim resume, a fresh session's first included, with `memory.inject_lessons_per_turn` on (`enforce`; `off` by default; a stored `true` / `false` reads as `enforce` / `off`): a `[Learned corrections — relevant to this message …]` block of at most `_TURN_LESSONS_MAX` (3) lessons whose lines total at most `_TURN_LESSONS_CHARS` (2,000) characters, with the header and footer outside that count, from the same store the session-start block reads (a private member's prepared store, else the workspace's vector store; the JSONL fallback is not read), under the same `lessons` group and config gates, never for a temporary or minimal-context turn. On a first message the read runs after the session-start block is recorded as sent (`build_message` leaves out only a `MemberLifecycle.SLIM_RESUME` turn), so it adds only lessons whose `- <text>` line that block does not hold; a slim resume still gets none. The match runs on the user's own text (the `user_text_range` slice, or a transform hook's output), not on context the runtime prefixes to the turn; on a turn that matches no skill (a runner continuation, a sub-agent report) it runs on the last request a person sent in the session, or on nothing when none is kept (`store_admission.lesson_query`), so that turn's own words neither pick a lesson nor mark one shown; a caller that passes no `user_text_range`, such as a sub-agent run, is matched on its whole message, fixed preamble included, as its session-start block is ranked. `VectorMemoryStore.turn_lessons` ignores request words on the lesson stop list and words of two letters or fewer, except a two-character dense-script word such as a two-syllable Hangul word (`text_scoring._is_selective_keyword`); a request word holding CJK text adds its non-CJK pieces under the same rule and every two-character pair of its CJK runs, a two-character word the length rule drops included, and each lesson adds the same parts (`lesson_validation.cjk_parts`). One shared CJK run of three or more characters is therefore two stems and can admit a lesson alone. The lesson dedup's topic overlap tokenizes with `lesson_keywords`, which keeps an unspaced CJK run whole: two-character pairs would let the dedup's 50% overlap retire a distinct rule that shares most of its pairs. The pieces and pairs come from `lesson_validation.split_cjk_word` (over the `_sqlite_compat.script_runs` character set; Hangul is spaced and excluded, and a one-character run adds nothing), as a superset of the plain word split, so a Latin-only text yields the same tokens; the JSONL ordering and findings admission (`_relevance_tokens`) add them too. It matches each remaining message word once, through its stem; a lesson is admitted only when it shares at least `_TURN_LESSON_TERMS` (2) distinct stems with the message, each carried by at most `_TURN_LESSON_RARITY` (1%) of the N stored lessons and never fewer than one, so a small store still admits a lesson through words no other lesson carries. Admitted lessons are ordered by the summed rarity weight `log((N + 1) / (df + 0.5))` of every shared stem over the square root of their number of distinct words. Rules and findings are both eligible. `ContextBuilder` keeps, per session key, the startup lessons block as sent and a `hash()` of each per-message lesson since (`_ShownLessons`: `_LESSONS_SHOWN_SESSIONS` = 256 sessions of `_LESSONS_SHOWN_PER_SESSION` = 256 lessons, oldest dropped first), skips a lesson whose `- <text>` line or hash is already there, checks its choice again against the record in place once the store has been read (a concurrent build can drop or replace it), and resets the record when a compaction re-injection runs, since the compaction dropped those blocks. Each lesson line is scrubbed of primary boundary, member-authority, lesson-frame and skill-frame markers (`_scrub_turn_lesson`). The record is in memory, so a lesson can be sent once more after a gateway restart, after 256 newer lessons in the same session, when its session's record is dropped, or when the setting is turned on mid-session. A lesson counts as shown once its block is built, so a turn that does not land (cancelled or failed) withholds it until the next compaction re-injection. No embedding is spent. Under `shadow` the same choice is made against a shown-lesson record of its own (`_lessons_shadow_shown`, same bounds, started from the session-start block and reset by a compaction re-injection like the real one), recorded there, and nothing is added to the message, which is byte-identical to `off`; the real record is never written, so a later switch to `enforce` skips nothing unsent. Each shadow turn it checks, a first message included, records an `inject_lessons_per_turn` stage field (policy 2) on its injection receipt (`would_add` keys, the block's `chars`, and each lesson's `key`, `tier` (`always`, `on_topic`, `unstated`, or `legacy` for a plain-string row), `source` and `created_at` as `lessons`; never text), under the stage caps, even when nothing matches; a provider route records keys only. Only a dashboard turn collects receipts, so a messaging-channel turn under `shadow` records nothing, as it records no `turn_lessons` under `enforce`, while its choice still enters the shadow record as `enforce` would mark it shown. Outcome lines (`memory_shadow_trace.observing`) are on for this stage under `shadow` only, not under `enforce`.
 - Runtime identity is turn-aware rather than key-only. Channel and dashboard dispatchers pass trusted `runtime_source` metadata to `build_message()`. New sessions use it for `[RUNTIME]`; follow-up turns refresh `[RUNTIME]` outside the one-time session context. This is required because a stable `dashboard:*` session can be resumed from Discord and `messaging.dm_scope="unified"` intentionally removes the originating channel from the session key. When trusted metadata is absent, namespaced keys (`discord:*`, `telegram:*`, `wecom:*`, `weixin:*`, `webex:*`, `teams:*`, `slack:*`) are recognized directly; bare unknown keys keep the legacy Slack fallback.
 - Thread history is injected only at session start (via `build_session_context`). Within the same ACP session, kiro-cli manages conversation history natively — duplicate injection wastes context window and accelerates compaction.
 - `_CRITICAL_RULES` injected by DEFAULT for every agent (built-in `kirocrew` and custom alike) — it is the dashboard/Slack assistant's own output contract (runtime-conditional diff blocks — tool-made edits render as structured diff cards on the dashboard, so ```diff blocks are required only for non-tool edits or non-dashboard runtimes — `[OPTIONS:]` footer, absolute-path rule with a URL exclusion — a backticked URL renders as a click-to-copy chip rather than a link, so URLs must use markdown link syntax instead), so diff rendering and OPTIONS buttons work universally. A **custom** agent can OPT OUT by setting `includeCrewContext: false` in its materialized `~/.kiro/agents/<...>.json`: a custom app agent ships its own system prompt and output contract, so injecting this on top both conflicts with it and, on a safety-tuned model, reads as an identity override the model refuses as prompt injection. The flag is read through the same sensitive-path-gated scan as the agent prompt (matched by declared `name` or filename stem) and memoized by agent name; an absent/non-boolean flag, an unreadable/missing spec, and the built-in `kirocrew` agent all default to injecting (only an explicit boolean `false` on a custom agent suppresses it). The same opt-out also suppresses the dashboard tool nudges (`ask_question` / `suggest_followup`) that `build_message` adds on dashboard sessions, but NOT the provider-agnostic `[OPTIONS:]` reminder. The `[OPTIONS:]`/diff tags still RENDER for any agent that emits them (the dashboard parses them regardless); the gate only stops the host from MANDATING them where an agent has declared it does not want them.

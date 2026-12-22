@@ -4,7 +4,7 @@ How to create a Slack app for Kiro Crew and connect it.
 
 > **Slack is optional**: If you don't need Slack, skip this entirely. The default `kirocrew setup` configures no messaging channels, and the gateway runs the web dashboard without any. When you are ready to connect Slack, run `kirocrew setup --slack` to enter the tokens created below.
 
-Kiro Crew connects to Slack using **Socket Mode**, so it runs entirely from your own machine over an outbound WebSocket: no public URL, no inbound webhooks, and no hosting required. You just need a Slack workspace where you can install an app.
+Kiro Crew connects to Slack using **Socket Mode** by default (`slack.transport: socket`), so it runs entirely from your own machine over an outbound WebSocket: no public URL, no inbound webhooks, and no hosting required. You just need a Slack workspace where you can install an app.
 
 ---
 
@@ -652,6 +652,30 @@ prompt exactly as the dashboard's buttons do, and **Trust this channel** approve
 puts the whole channel on Trust, this worker and its siblings included. If the prompt is
 answered in the dashboard or nobody answers in time, the card changes to say so and its
 buttons go.
+
+---
+
+## A Bot's Own Slack Connection (Bots Page)
+
+With the **MCP events** and **Slack v2** Feature Previews on, a Bot's Profile card on
+the Bots page has a **Channels** group. **Connect Slack** there gives that Bot a Slack
+connection of its own. What the form asks for depends on `slack.transport`:
+
+| `slack.transport` | Tokens | Channel IDs |
+|---|---|---|
+| `socket` (default) | The Bot's own app: a bot token (`xoxb-`) and an app-level token (`xapp-`, `connections:write`) | Optional; empty means every channel the app is in |
+| `relay` | None: the Kiro relay's shared Slack app serves every Bot | At least one channel ID (`C…` or `G…`) |
+
+Over the relay a Bot hears only the channels it lists, and never a direct message, so
+a save with no channel ID, or only direct-message IDs (`D…`), is refused and the form
+says why. Invite the relay's app to each channel you list, and map the channel to this
+Crew on the relay, as for the built-in Slack.
+
+If you switch `slack.transport` back to `socket`, a connection saved over the relay has
+no tokens to run on: the gateway does not start it and logs
+`not starting slack-<bot>: no Slack bot and app token`, and the Bots page shows
+**Needs a bot token and an app token for Socket Mode**. Open the connection, paste
+both tokens and save, then restart.
 
 ---
 

@@ -80,6 +80,7 @@ pull_request
   |-- dependency-review.yml            license allowlist (its own job: it needs a write token)
   |-- docker-smoke.yml                 container contract (paths-filtered)
   |-- crew-image-build.yml             crew image recipes build (paths-filtered)
+  |-- helm-chart-ci.yml                Helm chart kind install (paths-filtered)
   |-- python-next.yml   "Python 3.14 (advisory)"  install/compile/import sweep; suite on a label
   |-- claude-review.yml "Opus 5.5 Review"     line-level, code-only, blocking
   |-- codex-review.yml  "GPT 6.1 Review"    line-level + PR intent, blocking
@@ -783,6 +784,16 @@ both with `read` permissions only; it opens no issue and posts no comment.
 A dispatch takes `day` (a UTC day to read in place of yesterday) and `week`
 (also add up the seven days ending there).
 
+**Broken main, filed late.** A red job counts as `broken_main` when one of its
+failing tests is named by a `main-red` issue that was open when the job
+started, or that `main-red-watch.yml` filed later the same UTC day. The watcher
+files the issue only after main's own run goes red, so pull requests that fail
+the same test in the meantime inherited the red all the same; counting only an
+issue already open undercounts them. The evidence of such a row reads
+`#<issue> filed later: <test>`, and an issue open when the job started wins over
+one filed later. The day is the one the job started on, not the one its run was
+created on, so the census drops no issue for being filed after its window ends.
+
 **Why a day a night.** GitHub lists a workflow's runs newest first, with no
 date filter in GraphQL, so reading a window pages through every run created
 since. Read the next morning, a weekday costs its own runs: about 3,000 points
@@ -1054,8 +1065,14 @@ Later rules with no owners leave the prose docs unowned (`docs/**/*.md`,
 `src/kiro_crew/docs/**/*.md`, `website/docs/**/*.md`, the root `README.md` and
 `CONTRIBUTING.md`), so a PR that changes only those needs no code owner review. Two
 directories are owned again by both: `docs/request-for-change/` (RFCs) and
-`docs/decisions/` (decision records), because they record product decisions. The
-last matching rule wins. Agent instructions (`AGENTS.md`, `skills/`,
+`docs/decisions/` (decision records), because they record product decisions. Two
+paths are owned by named people only, with no team and no `@KiroCrewCaptain`:
+`.github/approval-rules.yml` and `.github/CODEOWNERS` itself. The rules file holds
+the approval rules that both automated approvers (the code change approver and the
+pr-review-loop) are to read from the default branch, never from the pull request head;
+neither reads it yet. A bot approval cannot meet code owner review on a change to the
+rules that govern bot approvals. The rules file also names both paths in its `person_only_paths` list, so an
+approver that follows it hands such a change to a person. The last matching rule wins. Agent instructions (`AGENTS.md`, `skills/`,
 `.github/review-prompts/`, `.kiro/`) and `CHANGELOG.md` stay owned. GitHub reads that
 file to request reviews; the file
 itself establishes no approval count and enforces no branch protection, so a tier, a
@@ -2560,8 +2577,9 @@ what starts them:
   `publish-cli.yml`'s `publish-cli`, `publish-docker.yml`'s `publish-docker`,
   `sign-and-notarize.yml`'s `sign` and `publish`, and `build-desktop.yml`'s
   `smoke-linux-packages` (also started by a manual dispatch)
-- a pull request or a merge group: `issue-gate.yml`'s `issue-gate` and
-  `merge-queue-readiness.yml`'s `readiness`
+- a pull request or a merge group: `issue-gate.yml`'s `issue-gate`,
+  `merge-queue-readiness.yml`'s `readiness`, and `helm-chart-ci.yml`'s
+  `install` (paths-filtered to the chart, also a manual dispatch)
 
 **`issue-gate` and the merge queue's `readiness` hold merges outright.**
 `pr-readiness.yml` carries `issue-gate.yml|Issue Gate` in its `workflow_specs`,
@@ -4212,6 +4230,14 @@ resolves lanes by workflow file and a lane reading "(not started)" freezes the v
 pending, which a paths-filtered lane would do on most PRs. Everything the lane builds and
 runs belongs to the aws-control app, so the workflow leaves the repository with that app;
 Kiro Crew core does not depend on it.
+
+**`helm-chart-ci.yml`** is paths-filtered to `deploy/helm/**`, its CI inputs in
+`.github/helm-ci/` and itself. It lints and renders the kiro-crew chart, then
+installs it on kind twice: with the defaults under the restricted Pod Security
+profile, and with the workload identity and the relay on, a SPIRE agent and the
+SPIFFE CSI driver standing in for the EKS Pod Identity agent. Each install runs
+`helm test`, the chart's sandbox detector. Like `docker-smoke.yml` it is absent
+from `pr-readiness.yml`'s lane list, for the same paths-filter reason.
 
 ## The AI review ladder
 

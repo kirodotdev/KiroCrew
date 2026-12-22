@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState } from 'react'
-import { CLEARANCE_GAP_PX, overlayBottom, topOverlays } from '../../pages/chat/browserLiveClearance'
+import { CLEARANCE_GAP_PX, chatPane, overlayBottom, overlayScope, topOverlays } from '../../pages/chat/browserLiveClearance'
 import { chromeClosest, chromeQueryAll } from '../../pages/chat/appChrome'
 
 /* The approval card sits in a dock anchored to the chat pane's bottom and grows
@@ -20,12 +20,6 @@ import { chromeClosest, chromeQueryAll } from '../../pages/chat/appChrome'
 /** The fewest pixels the region keeps, so a few lines and its cue stay legible. */
 export const REQUEST_REGION_MIN_PX = 64
 
-/** Where the card's overlays live: its own split-view pane, or the page when
- *  it has none. Another pane's pinned prompt never covers this card. */
-function overlayScope(card: HTMLElement): ParentNode {
-  return chatPane(card) ?? document
-}
-
 /* Every marker this file trusts is found through appChrome.ts, which never
    returns an element inside content an agent or a file wrote: a message's
    markdown keeps data attributes, so it could otherwise forge any of them and
@@ -35,11 +29,6 @@ function overlayScope(card: HTMLElement): ParentNode {
    `data-testid="pinned-prompt"`, in browserLiveClearance.ts) and the dock
    (`data-testid="composer-dock-root"`). The clipping panes are the card's
    ancestors read by their computed overflow, no marker. */
-
-/** The card's own split-view pane, or null on the single-chat page. */
-function chatPane(card: HTMLElement): HTMLElement | null {
-  return chromeClosest(card, '[data-chat-pane]')
-}
 
 /** The card's ancestors that clip it. */
 function clippingAncestors(card: HTMLElement): HTMLElement[] {

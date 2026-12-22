@@ -14,15 +14,9 @@ knows.
 
 from __future__ import annotations
 
-import unicodedata
-
 from kiro_crew.imessage.plaintext import _grapheme_boundary
 
 _MAX_GOAL_CHARS = 60
-#: Viramas that join the consonants on either side into one conjunct
-#: (Unicode's Indic_Conjunct_Break=Linker: Devanagari, Bengali, Gujarati,
-#: Oriya, Telugu, Malayalam), so a cut right after one splits that conjunct.
-_CONJUNCT_LINKERS = frozenset("\u094d\u09cd\u0acd\u0b4d\u0c4d\u0d4d")
 
 # Per language: the line with counts, the line without any, the joiner, and
 # one (singular, plural) pair per counted input. Languages without a plural
@@ -88,12 +82,7 @@ def _goal_cut(short: str) -> int:
     ``_MAX_GOAL_CHARS - 1`` code points, pulled back so the cut never splits one
     visible character (a vowel sign from its consonant, a conjunct, a flag, a
     ZWJ emoji). A first character longer than the room is left out whole."""
-    cut = _grapheme_boundary(short, _MAX_GOAL_CHARS - 1)
-    while (
-        cut > 0 and short[cut - 1] in _CONJUNCT_LINKERS and unicodedata.category(short[cut]) == "Lo"
-    ):
-        cut = _grapheme_boundary(short, cut - 1)
-    return cut
+    return _grapheme_boundary(short, _MAX_GOAL_CHARS - 1)
 
 
 def checking_text(language: str, goal: str, prs: int, tasks: int, chats: int) -> str:

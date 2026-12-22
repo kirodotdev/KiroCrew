@@ -55,6 +55,14 @@ SERVER = "slack-momo"
 _LS = json.dumps({"command": "ls -la"})
 
 
+#: A real-Slack entry on its own app: a Socket Mode host starts none without both tokens.
+REAL_ENV = {
+    "CHANNEL_REAL": "1",
+    "SLACK_BOT_TOKEN": "secret://test-bot",
+    "SLACK_APP_TOKEN": "secret://test-app",
+}
+
+
 def _message(user: str = OWNER, **data: str) -> dict[str, Any]:
     """A ``message.received`` event as the Slack server queues a person's message."""
     return {
@@ -149,7 +157,7 @@ async def _host_delivery(
     cfg.channel_servers.servers = {
         SERVER: {
             "command": [sys.executable, "-m", "kirocrew_channel_slack"],
-            "env": {"CHANNEL_REAL": "1"} if env is None else env,
+            "env": REAL_ENV if env is None else env,
             "account": "momo",
             "channel_type": channel_type,
             "bots": {
