@@ -827,8 +827,10 @@ def test_an_unreadable_kit_refuses_a_list_and_leaves_the_default_to_the_start(mo
 
     record, receipt = run(None)
     assert record.mcp_selection == () and receipt == {}
-    with pytest.raises(mate_worker.WorkerKitUnreadable):
+    with pytest.raises(sc.SessionControlError) as exc:
         run(["jira"])
+    assert exc.value.code == "worker_kit_unreadable"
+    assert "its own file is missing" in str(exc.value) and "nothing was created" in str(exc.value)
 
 
 def test_off_the_set_a_bots_own_worker_keeps_every_server_and_says_so(monkeypatch):

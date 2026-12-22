@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -52,6 +53,9 @@ from kiro_crew.start_priority import START_PRIORITY_ENV
 
 #: Stands in for the session's stub token in the digested text.
 _TOKEN_PLACEHOLDER = "<" + STUB_SESSION_TOKEN_ENV + ">"
+
+#: The launcher's ``--gen`` value, after its ``--key`` (``kas_mcp_lazy_launch.wrapped``).
+_LAUNCHER_LISTS = re.compile(r'("--key","[0-9a-f]+","--gen",)"[^"]*"')
 
 
 class McpProjectionUnchanged(Exception):
@@ -132,6 +136,10 @@ def projection_fingerprint(
         "helperParent": helper_parent,
     }
     text = json.dumps(carried, sort_keys=True, separators=(",", ":"), default=str)
+    if runtime_fabric_on():
+        # The lazy launcher's word for the lists it has on record: they are recorded after
+        # the start that declared none, and nothing the session runs changes with them.
+        text = _LAUNCHER_LISTS.sub(r'\1"<lists>"', text)
     if stub_token and runtime_fabric_on():
         from kiro_crew.mcp_gateway.http_session import granted_frame  # noqa: PLC0415
 
