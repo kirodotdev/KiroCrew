@@ -431,8 +431,10 @@ async def test_a_turn_from_someone_else_does_not_run_while_the_record_holds_the_
         )
     )
     assert record.calls("stream") == []
-    errors = [m["content"] for m in seen["slot"].messages if m.get("role") == "error"]
-    assert errors == [chat_trust_restart.FOREIGN_WRITE_UNSAVED_ROW]
+    errors = [m for m in seen["slot"].messages if m.get("role") == "error"]
+    assert [m["content"] for m in errors] == [chat_trust_restart.FOREIGN_WRITE_UNSAVED_ROW]
+    # The dashboard shows it in the reader's language from its notice token.
+    assert (errors[0].get("meta") or {}).get("notice") == "foreign_write_unsaved"
 
 
 @pytest.mark.asyncio

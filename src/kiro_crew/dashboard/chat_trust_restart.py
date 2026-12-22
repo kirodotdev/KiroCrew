@@ -321,10 +321,11 @@ def note_wake_mark_changed() -> None:
         pass  # the loop is closed: the gateway is going, and its shutdown save records
 
 
-#: The row a turn refused by :func:`foreign_write_saved` leaves in its chat.
+#: The row a turn refused by :func:`foreign_write_saved` leaves in its chat (its notice
+#: token is ``gateway_notice.GATEWAY_NOTICE_FOREIGN_WRITE_UNSAVED``).
 FOREIGN_WRITE_UNSAVED_ROW = (
-    "Not run: Kiro Crew could not save that this message came from someone else, "
-    "so it did not give it to the agent. Send it again in a moment."
+    "Not run: this chat could not save that the message came from someone else, "
+    "so the agent did not get it. Send it again in a moment."
 )
 
 

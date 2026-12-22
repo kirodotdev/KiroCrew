@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard.chat_trust_restart import FOREIGN_WRITE_UNSAVED_ROW, foreign_write_saved
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import KiroCrewConfig, kas_workflows_enabled, logger
     from kiro_crew.dashboard.chat_turn.kas_step_mode import (
@@ -152,14 +154,19 @@ async def _turn_kas_workflows(
             slot._turn_run_from_channel = True
             # Channel content reached the chat, as other work does
             # (``deny_override``), so its sub-agents get no YOLO pass after this.
-            from kiro_crew.dashboard import chat_trust_restart
+            from kiro_crew.dashboard import gateway_notice as gn
             from kiro_crew.dashboard.deny_override import mark_wake_foreign
 
             slot._others_wrote = True
             mark_wake_foreign(slot)
             # Not read while the kept chats record still holds the chat clean.
-            if not chat_trust_restart.foreign_write_saved(state, slot):
-                slot.append("error", chat_trust_restart.FOREIGN_WRITE_UNSAVED_ROW, "msg msg-err")
+            if not foreign_write_saved(state, slot):
+                slot.append(
+                    "error",
+                    FOREIGN_WRITE_UNSAVED_ROW,
+                    "msg msg-err",
+                    meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_FOREIGN_WRITE_UNSAVED),
+                )
                 state.push_slots_update()
                 return _Flow.END
     # An ordinary turn on a chat whose workflow run lost its Kiro Agent process

@@ -783,7 +783,12 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # the chat clean (``chat_trust_restart.foreign_write_saved``): the next boot would
     # clear the mark it just made. Sending it again tries the record again.
     if _marks_wake and not foreign_write_saved(state, slot):
-        slot.append("error", FOREIGN_WRITE_UNSAVED_ROW, "msg msg-err")
+        slot.append(
+            "error",
+            FOREIGN_WRITE_UNSAVED_ROW,
+            "msg msg-err",
+            meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_FOREIGN_WRITE_UNSAVED),
+        )
         return _Flow.END
 
     # Model-activity marker for the poisoned-conversation streak ONLY:

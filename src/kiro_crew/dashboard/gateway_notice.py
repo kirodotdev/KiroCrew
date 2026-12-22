@@ -117,6 +117,9 @@ GATEWAY_NOTICE_CREW_NAME_UNDISPATCHABLE = "crew_name_undispatchable"
 GATEWAY_NOTICE_CODE_CHANNEL_WORKTREE_NOT_READY = "code_channel_worktree_not_ready"
 GATEWAY_NOTICE_REMOTE_CREW_READ_ONLY = "remote_crew_read_only"
 GATEWAY_NOTICE_CRON_RUN_READ_ONLY = "cron_run_read_only"
+# Someone else's turn or observe turn held while the kept chats record still holds the
+# chat clean (``chat_trust_restart.foreign_write_saved``).
+GATEWAY_NOTICE_FOREIGN_WRITE_UNSAVED = "foreign_write_unsaved"
 GATEWAY_NOTICE_ARCHIVE_FAILED_TURN_CANCELLED = "archive_failed_turn_cancelled"
 # A chat that keeps its record's agent after its Bot was set to another one
 # (``member_rebind_notice``). ``notice_args``: ``bot``, ``agent`` (what a new
