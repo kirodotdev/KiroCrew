@@ -3267,14 +3267,21 @@ restart goes on; it logs one warning (`handshakes not carried`) when an answer c
 could not be read or used, and only a debug line when no daemon answered at all or the
 daemon runs no HTTP front (`no listener`), where nothing could have been carried. The
 answer also names, per grant, each MCP session with a digest of the handshake result its
-client was given and whether it asked for a resource subscription
-(`http_front_carry.SESSIONS_FIELD`). As a stdio stub does on its reconnect
-(`stub_link._replay_initialize`, `stub_bridge.StubSession.has_live_subscriptions`), the
-new daemon resumes no session that asked for one, and none whose server now answers its
-handshake differently: the request meets the `404` and the engine opens the server again.
-So does a third-party session the gateway had not heard of. Known limit: a subscription
-asked for after the last pong before a crash is not known, so that session is resumed
-without its updates. Left over: when nothing was carried, until an engine process sends
+client was given (`http_front_carry.SESSIONS_FIELD`), and the new daemon does not resume
+one whose server now answers its handshake differently, as a stdio stub does not on its
+reconnect (`stub_link._replay_initialize`), nor a third-party session the gateway had not
+heard of: the request meets the `404` and the engine opens the server again.
+The rule for what a session carries across a restart: what lets a later daemon rebuild it
+may reach the gateway late, because missing it costs one `404`; what forbids a rebuild is
+written down before it takes effect. A session its client deleted, and one that asks for a
+resource subscription (it dies with the daemon, and a stub refuses to reconnect for the
+same reason), are appended to `<socket>.mcp-ended` (owner-only, digests only,
+`http_front_carry.end_rebuilds`) before the DELETE is answered or the subscribe is sent on;
+when that write fails the DELETE is answered `500` and the subscribe with an error, unsent.
+The next daemon reads the file before its front serves (`open_ended`) and, when it cannot,
+resumes nothing. The file outranks what the gateway carries, and past 16,384 ids it forgets
+those of grants that are gone (`test_mcp_http_ended_sessions.py`).
+Left over: when nothing was carried, until an engine process sends
 the restarted daemon one `initialize` (a new chat, a session load, or the first such
 reset), each of its sessions' first request per server still meets the `404` once.
 Every shared server's session belongs to its grant from the start of its open until a
