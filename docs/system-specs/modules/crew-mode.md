@@ -7694,7 +7694,9 @@ call regardless.
 spelled as `agent.acp_backend` is (`kiro`, `kas`, `claude`, ...). Empty, the
 default, inherits the loaded `agent.member_acp_backend`: a stored (legacy) value,
 else `agent.acp_backend` (Kiro CLI as KAS), else KAS when Crew bots cannot run on
-that harness, logged and rung in the bell (`crewmate_harness_notice`). One Crew bot
+that harness, logged and rung in the bell (`crewmate_harness_notice`); where a policy
+denies KAS, the harness a pin to it lands on (`bot_fallback_backend`, below), or the
+gate's own landing when no selectable harness carries a Bot. One Crew bot
 also runs on KAS on its own when it follows the Settings harness and its own file
 sets something for its workers that harness cannot carry: worker tool limits
 (outside `ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS`; on claude a native-tool exclude

@@ -1758,8 +1758,8 @@ async def test_a_run_the_cron_service_cancels_mid_turn_keeps_its_id_as_failed(cl
             await running
     finally:
         crons._claims.pop(job.id, None)
-    # A stopped run does not write the outcome: last_run still names the run before.
-    assert job.crew_api_response == "resp_previous"
+    # No teardown took the claim, so the run's own merge carries this outcome.
+    assert (job.crew_api_response, job.crew_api_status) == (response_id, "error")
     response, kept = await _call(client, "GET", f"/v1/responses/{response_id}")
     assert response.status == 200, kept
     assert (kept["status"], kept["error"]["message"]) == ("failed", runs.STOPPED)
@@ -1802,8 +1802,7 @@ async def test_a_run_cancelled_during_conversation_create_releases_the_claim(
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_run_keeps_its_failed_response_and_last_run_unchanged(client) -> None:
-    # Pins today's behaviour: a stopped run is only shown by its own Response.
+async def test_a_cancelled_run_keeps_its_failed_response_and_is_the_last_run(client) -> None:
     _, created = await _create(client)
     job_id = created["id"].removeprefix("sch_")
     crons = client.state.crons
@@ -1825,7 +1824,9 @@ async def test_a_cancelled_run_keeps_its_failed_response_and_last_run_unchanged(
     response, kept = await _call(client, "GET", f"/v1/responses/{second['response']}")
     assert response.status == 200, kept
     assert (kept["status"], kept["error"]["message"]) == ("failed", runs.STOPPED)
-    assert (await _settled(client, created["id"]))["last_run"] == previous
+    last_run = (await _settled(client, created["id"]))["last_run"]
+    assert (last_run["status"], last_run["response"]) == ("error", second["response"])
+    assert last_run["at"] >= previous["at"]
 
 
 @pytest.mark.asyncio
@@ -1859,8 +1860,7 @@ async def test_a_run_cancelled_while_keeping_its_turn_remains_readable(
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(running, timeout=default_timeout())
         assert response_id not in run_store.store.live
-        # A stopped run does not write the outcome.
-        assert job.crew_api_response == ""
+        assert (job.crew_api_response, job.crew_api_status) == (response_id, "error")
         response, kept = await _call(client, "GET", f"/v1/responses/{response_id}")
         assert response.status == 200, kept
         assert (kept["id"], kept["status"]) == (response_id, "completed")

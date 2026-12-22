@@ -463,7 +463,9 @@ def _register_config_watch(
         await bot_chat_app_tools.on_execution_trust_change(state)
 
     async def _alarm_crewmate_harness_fallback(change: ConfigChange) -> None:
-        # A new Settings harness Crew bots cannot run on moves them onto KAS, and so
+        # A new Settings harness Crew bots cannot run on moves them onto KAS (where a
+        # policy denies KAS, onto the harness a Bot pin lands on, or the gate's own
+        # landing when no selectable harness carries a Bot), and so
         # does a cleared pin on a Crew bot whose worker tool limits that harness
         # cannot apply; the bell says so, from whichever writer changed it
         # (dashboard, CLI, $EDITOR).

@@ -13979,6 +13979,16 @@
         "extraction_effort_label": "추론 노력(추출)",
         "effort_hint": "기본값은 수준을 선택할 때까지 High effort로 동작합니다.",
         "effort_model_unknown_hint": "모델은 실행 시점에 선택되므로, effort는 확인된 모델이 지원할 때만 적용됩니다. 기본값은 High effort로 동작합니다."
+      },
+      "audience": {
+        "all_sources": "모든 소스",
+        "global": "전체 (모든 Bot)",
+        "global_only": "전역만",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot 목록을 불러오지 못했습니다.",
+        "for_bot": "Bot {{name}} 전용",
+        "removed_bot": "삭제된 Bot",
+        "add_for": "대상"
       }
     },
     "localStorageDebug": {
@@ -21943,6 +21953,8 @@
     "copy_reason_bot_deleted": "{{target}} 봇이 삭제되었습니다. 실행 취소하려면 그 기억으로 봇을 만드세요.",
     "copy_reason_restored": "멈춤: {{store}}의 기억이 백업에서 복원되었습니다. 다시 복사하면 이어서 진행됩니다.",
     "copy_reason_repeated_error": "멈춤: 3번 연속 실패했습니다. 다시 복사하면 이어서 진행됩니다.",
+    "knowledge_docs_failed": "이 Bot의 Knowledge 소스를 읽지 못했습니다.",
+    "knowledge_docs": "이 Bot의 지식: {{formatted}}",
     "undecodable_files_title": "메모리에서 제외됨: 올바른 UTF-8이 아님",
     "undecodable_files_fix": "메모리 폴더의 각 파일을 UTF-8 텍스트로 저장하세요: {{files}}",
     "undecodable_files_more": "외 {{more}}건"
