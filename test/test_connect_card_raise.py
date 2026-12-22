@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import types
 
 import pytest
@@ -19,7 +20,7 @@ from kiro_crew.connections import crew_oauth
 from kiro_crew.connections.crew_oauth import CrewOAuthError, Tokens, TokenStore
 from kiro_crew.dashboard import connect_card_raise as raise_mod
 from kiro_crew.secrets import SecretVault
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 def _slot(**over):
@@ -381,6 +382,66 @@ async def test_a_refusal_refreshes_the_row_once_per_grant(monkeypatch, tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_the_mark_lock_is_never_taken_on_the_event_loop(monkeypatch, tmp_path, pushed):
+    takers: list[int] = []
+
+    class _Lock:
+        def __enter__(self):
+            takers.append(threading.get_ident())
+
+        def __exit__(self, *_exc):
+            return None
+
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    monkeypatch.setattr(raise_mod, "_dead_lock", _Lock())
+    assert await raise_mod.mark_dead_grant("slack", store.revision("slack"))
+    store.delete("slack")
+    await raise_mod.settle_dead_grant("slack")
+    assert pushed == ["mcp_servers"] * 2
+    assert takers and threading.get_ident() not in takers
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_refusals_of_one_grant_refresh_once(monkeypatch, tmp_path, pushed):
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    revision = store.revision("slack")
+    assert all(
+        await asyncio.gather(*(raise_mod.mark_dead_grant("slack", revision) for _ in range(8)))
+    )
+    assert pushed == ["mcp_servers"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["mark", "settle"])
+async def test_a_cancelled_caller_still_refreshes_the_row(monkeypatch, pushed, change):
+    loop = asyncio.get_running_loop()
+    reading, release = asyncio.Event(), threading.Event()
+
+    def revision(_slug):
+        loop.call_soon_threadsafe(reading.set)
+        assert release.wait(10)
+        return "rev-1" if change == "mark" else "rev-2"
+
+    monkeypatch.setattr(raise_mod, "grant_revision", revision)
+    if change == "mark":
+        task = asyncio.create_task(raise_mod.mark_dead_grant("slack", "rev-1"))
+    else:
+        raise_mod._dead["slack"] = "rev-1"
+        task = asyncio.create_task(raise_mod.settle_dead_grant("slack"))
+    try:
+        await await_until(reading)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert pushed == []
+    finally:
+        release.set()
+    await async_wait_until(lambda: pushed == ["mcp_servers"])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("end", ["renewal", "disconnect", "shared-disconnect", "sign-in"])
 async def test_ending_a_refusal_refreshes_the_row(monkeypatch, tmp_path, pushed, end):
     store = _vault_store(monkeypatch, tmp_path)
@@ -543,9 +604,9 @@ async def _proxy_refusal(
     marked = []
     real_mark = raise_mod.note_dead_grant
 
-    def _mark(slug, revision):
+    def _mark(slug, revision, changed):
         marked.append((slug, revision))
-        return True if stored is None else real_mark(slug, revision)
+        return True if stored is None else real_mark(slug, revision, changed)
 
     monkeypatch.setattr(raise_mod, "note_dead_grant", _mark)
     if stored is not None:
