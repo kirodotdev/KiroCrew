@@ -75,12 +75,17 @@ things turn the silence that follows a wedge into an actionable artifact:
 host spends suspended (``CLOCK_MONOTONIC`` on Linux, the mach timebase on
 macOS, and on Windows, where ``time.monotonic()`` counts a sleep, the
 unbiased interrupt time), so across a laptop sleep neither sees silence.
-Each poll also samples the suspend-inclusive clock
-:func:`kiro_crew.platform_compat.boottime_now`
-(``CLOCK_BOOTTIME`` on Linux, the wall clock on macOS, ``None`` where no
-such clock exists); when it advances :data:`SUSPEND_SKEW_MIN_SECS` further
-than the monotonic clock did since the last poll, the host slept for that
-long, and the watchdog says so once at INFO.
+Each poll also samples a suspend-inclusive clock (:func:`suspend_inclusive_now`:
+``CLOCK_BOOTTIME`` on Linux, the wall clock on macOS, ``time.monotonic()``
+on Windows); when it advances :data:`SUSPEND_SKEW_MIN_SECS` further than
+the awake clock did since the last poll, the host slept for that long, and
+the watchdog says so once at INFO.  Where the armed timer alone decides the
+exit (a budget below ``stall_after``, the desktop default) it then grants the
+exit :data:`RESUME_GRACE_SECS` more silence for that long after the wake: a
+host that just woke can stall for a while without a wedge, and on Windows a
+deadline faulthandler armed before the sleep can fall due soon after the
+wake (see :data:`RESUME_GRACE_SECS`).  A managed budget gets no grace: the
+daemon thread makes that exit, on a wider budget and net of its own pauses.
 
 **A paging loop thread is not a wedge.**  When the host runs short of memory
 the kernel swaps out part of the gateway's heap, and the loop thread stops
@@ -278,6 +283,32 @@ _PAGING_MESSAGE_MACOS: str = (
     "under memory pressure since the last poll): the stall exit is "
     "deferred for up to %.0fs of silence"
 )
+
+#: Extra seconds of silence the exit allows for this long after a resume.  A
+#: host that just woke can leave the loop silent for tens of seconds (disks
+#: spinning up, helper processes paged back in) without a wedge.  On Windows
+#: the exit is faulthandler's timer; the reading here, not yet checked on a
+#: real Windows sleep, is that its wait skips the sleep while its deadline
+#: counts it, so a deadline armed before the sleep fires once the rest of its
+#: wait runs out after the wake (the issue's exits came 27-28 s after the wake).
+#: The first poll after the wake, at most one poll interval in, replaces it
+#: with the longer budget.  Granted only where the armed timer alone decides
+#: the exit (a budget below ``stall_after``, the desktop default).  The
+#: desktop's liveness grace (``RESUME_GRACE_MS`` in
+#: ``website/electron/gateway-liveness.js``) covers this plus the exit budget.
+RESUME_GRACE_SECS: float = 60.0
+
+
+def suspend_inclusive_now() -> float | None:
+    """A clock a host sleep advances, read beside :func:`awake_now` to spot a resume.
+
+    :func:`boottime_now` where the platform has one.  Otherwise
+    ``time.monotonic()``: on Windows that clock counts a sleep while
+    ``awake_now`` does not, and where both are the same clock the two never
+    diverge, so nothing is reported.
+    """
+    boot = boottime_now()
+    return time.monotonic() if boot is None else boot
 
 
 def read_thread_major_faults(native_thread_id: int | None) -> int | None:
@@ -543,8 +574,7 @@ class LoopStallWatchdog:
             suspend does not advance on any platform.
         suspend_clock: Suspend-inclusive clock read beside ``now`` on every
             poll to recognise a resume, ``None`` where the platform has none;
-            injectable for tests.  Defaults to
-            :func:`kiro_crew.platform_compat.boottime_now`.
+            injectable for tests.  Defaults to :func:`suspend_inclusive_now`.
         dump: Soft stack-dump callback, injectable for tests. By default a
             soft dump is stderr-only while the alarm is armed, otherwise it is
             written to both ``dump_file`` and stderr.
@@ -622,7 +652,9 @@ class LoopStallWatchdog:
         self._exit_after = exit_after
         self._poll_interval = poll_interval
         self._now = now
-        self._suspend_clock = suspend_clock or boottime_now
+        self._suspend_clock = suspend_clock or suspend_inclusive_now
+        # Until this reading of ``now``, the exit allows RESUME_GRACE_SECS more.
+        self._resume_grace_until = float("-inf")
         self._dump_file = dump_file
         self._dump = dump
         self._arm_later = arm_later or (lambda t: _default_arm_later(t, dump_file))
@@ -810,6 +842,18 @@ class LoopStallWatchdog:
         self._executor_probe = loop.run_in_executor(None, _executor_noop)
         return True
 
+    def _resume_grace_left(self, now: float) -> float:
+        """Seconds left at ``now`` of the grace a resume granted, zero on a managed budget.
+
+        Added to every arm while it lasts, so no deadline reaches past the end
+        of the grace by more than the arm's own budget.  On a managed budget the
+        daemon thread makes the exit, net of its own pauses, and the alarm is
+        only its backstop, so a resume moves nothing there.
+        """
+        if self._decides_exit:
+            return 0.0
+        return max(0.0, self._resume_grace_until - now)
+
     def _rearm_alarm(self, seconds: float, *, unless_beat_since: int | None = None) -> bool:
         """Cancel the pending alarm and arm a fresh one ``seconds`` from now.
 
@@ -818,14 +862,17 @@ class LoopStallWatchdog:
         ``unless_beat_since`` is the beat generation a deferral sampled at: a
         beat since then has armed the full budget, which a deferral's shorter
         remainder must not replace.  A beat that lands after this check waits
-        on the lock and arms last.  Returns ``True`` only when a fresh alarm
-        was armed.
+        on the lock and arms last.  What is left of a resume's grace
+        (:meth:`_resume_grace_left`) is added under the lock, so a beat racing
+        the poll that saw the resume cannot arm the shorter budget.  Returns
+        ``True`` only when a fresh alarm was armed.
         """
         with self._alarm_lock:
             if not self._later_active:
                 return False
             if unless_beat_since is not None and unless_beat_since != self._beat_generation:
                 return False
+            seconds += self._resume_grace_left(self._now())
             try:
                 self._cancel_later()
             except Exception:  # pragma: no cover - never let petting crash the loop
@@ -907,9 +954,13 @@ class LoopStallWatchdog:
         A poll first compares the two clocks' advance since the previous poll:
         the suspend-inclusive clock running ahead of the monotonic one by
         :data:`SUSPEND_SKEW_MIN_SECS` or more means the host was suspended for
-        that long.  That is reported once at INFO and changes no decision —
-        the silence measured here is monotonic, and the alarm pauses during a
-        suspend, so a suspend never counts as a stall on either layer.
+        that long.  That is reported once at INFO.  On a budget below
+        ``stall_after``, for :data:`RESUME_GRACE_SECS` after it the exit allows
+        that much more silence: the poll re-arms it at once, because on Windows
+        a deadline armed before the sleep can fall due soon after the wake (see
+        :data:`RESUME_GRACE_SECS`), and every beat in the window arms the longer
+        budget.  A managed budget changes no decision.  The silence measured
+        here is on the awake clock, so the sleep itself never counts as a stall.
 
         The enrichment lines go to the logger only.  The one thing the
         watchdog writes into ``dump_file`` is the loop thread's stack
@@ -1524,17 +1575,40 @@ class LoopStallWatchdog:
         mono_delta = mono - prev_mono
         skew = (suspend_now - prev_suspend) - mono_delta
         if skew >= SUSPEND_SKEW_MIN_SECS:
+            granted = self._grant_resume_grace(mono)
             self._log.info(
                 "host was suspended (or its clock stepped forward) for about %.0fs: the "
                 "suspend-inclusive clock advanced %.0fs while the monotonic clock advanced "
                 "%.1fs since the last poll; the event loop's heartbeat silence is %.1fs on "
-                "the monotonic clock and the stall alarm paused with the host, so this is "
-                "not a stall and nothing exits",
+                "the monotonic clock, so this is not a stall%s",
                 skew,
                 skew + mono_delta,
                 mono_delta,
                 mono - self._last_beat,
+                (
+                    f", and for the next {RESUME_GRACE_SECS:.0f}s the stall exit allows "
+                    f"{RESUME_GRACE_SECS:.0f}s more silence while the host settles"
+                    if granted
+                    else " and nothing exits"
+                ),
             )
+
+    def _grant_resume_grace(self, mono: float) -> bool:
+        """Start the grace a resume grants; ``False`` when this budget gets none.
+
+        The exit armed before the sleep may come due soon after the wake (see
+        :data:`RESUME_GRACE_SECS`), so this poll replaces it at once, unless
+        the armed one is already later (a host-stall hold).  Nothing is
+        granted on a managed budget (:meth:`_resume_grace_left`).
+        """
+        exit_after = self._exit_after
+        if exit_after is None or self._decides_exit:
+            return False
+        self._resume_grace_until = mono + RESUME_GRACE_SECS
+        due = self._alarm_due_at
+        if due is None or due < mono + exit_after + RESUME_GRACE_SECS:
+            self._rearm_alarm(exit_after)
+        return True
 
     def _run(self) -> None:
         # ``Event.wait`` returns True only when stopped; on timeout it returns

@@ -32,6 +32,7 @@ from test_stall_enrichment import loop_thread, wait_until_inside_handle
 from kiro_crew import platform_compat
 from kiro_crew.dashboard import loop_watchdog
 from kiro_crew.dashboard.loop_watchdog import (
+    RESUME_GRACE_SECS,
     SUSPEND_SKEW_MIN_SECS,
     LoopStallWatchdog,
 )
@@ -415,6 +416,28 @@ def test_the_paging_deferral_stops_at_the_grace_cap(monkeypatch: pytest.MonkeyPa
         fx.poll_at(110.0, add_faults=1)  # 10s of the 120s cap left
         fx.poll_at(120.0, add_faults=1)  # the cap is spent
         assert fx.arms == [10.0]
+    finally:
+        fx.wd.stop()
+
+
+def test_a_resume_moves_nothing_on_a_managed_budget() -> None:
+    """On a managed budget the daemon thread makes the exit and the alarm is
+    its backstop: a resume is logged, arms nothing, and a beat or a paging
+    deferral after it arms what it arms with no resume."""
+    fx = _PagingFixture()
+    suspend = _Clock()
+    fx.wd._suspend_clock = suspend
+    try:
+        fx.poll_at(5.0)  # baseline for both clocks
+        suspend.t += 5.0 + 600.0  # a 10-minute sleep ended since that poll
+        fx.poll_at(10.0)  # resume seen; also the paging baseline
+        assert fx.arms == []
+        assert [m for m in fx.handler.messages if "suspended" in m and "nothing exits" in m]
+        suspend.t += 5.0
+        fx.poll_at(15.0, add_faults=3)  # still paging right after the wake
+        assert fx.arms == [_MANAGED_BACKSTOP]
+        fx.wd.beat()
+        assert fx.arms[-1] == _MANAGED_BACKSTOP
     finally:
         fx.wd.stop()
 
@@ -983,9 +1006,8 @@ class _SuspendFixture:
 
 def test_suspend_is_not_a_stall() -> None:
     """A wall-clock jump of 120 s with a monotonic delta of 5 s is a suspend:
-    exactly one INFO line, no dump, nothing written to the crash file, the
-    daemon thread touches no timer, and the heartbeat's next beat re-arms the
-    alarm for ``exit_after`` as on any other tick."""
+    exactly one INFO line, no dump, nothing written to the crash file, and the
+    poll re-arms the exit once with the resume grace added."""
     fx = _SuspendFixture(exit_after=25.0)
     fx.wd.start()
     try:
@@ -1000,15 +1022,87 @@ def test_suspend_is_not_a_stall() -> None:
         assert "120" in info[0]
         assert fx.dumps == []
         assert fx.dump_file.written == []
-        assert (fx.arms, fx.cancels) == (arms_before, cancels_before)
-        # A later quiet poll does not repeat the line.
+        assert fx.arms == arms_before + [25.0 + RESUME_GRACE_SECS]
+        assert fx.cancels == cancels_before + [1]
+        # A later quiet poll neither repeats the line nor re-arms again.
         assert fx.tick(5.0) is False
         assert len([m for m in fx.records(logging.INFO) if "suspend" in m]) == 1
-        # The heartbeat's own re-arm is unaffected.
-        fx.wd.beat()
-        assert fx.arms == arms_before + [25.0]
+        assert len(fx.arms) == len(arms_before) + 1
     finally:
         fx.wd.stop()
+
+
+def test_a_resume_grants_the_exit_a_bounded_grace() -> None:
+    """A gateway slow right after a wake keeps a longer exit.  The first poll after a
+    resume re-arms the exit for ``exit_after + RESUME_GRACE_SECS``; beats in
+    the window arm what is left of the grace on top of ``exit_after``, so no
+    deadline lands past the window's end plus ``exit_after``; after the window
+    a beat arms plain ``exit_after`` again."""
+    fx = _SuspendFixture(exit_after=25.0)
+    fx.wd.start()
+    try:
+        fx.wd.beat()
+        fx.tick(5.0)
+        fx.arms.clear()
+        fx.tick(5.0, suspend=7 * 60.0)  # a 7-minute sleep ended since the last poll
+        assert fx.arms == [25.0 + RESUME_GRACE_SECS]
+        fx.mono.advance(20.0)
+        fx.wd.beat()  # 20 s into the grace
+        assert fx.arms[-1] == pytest.approx(25.0 + RESUME_GRACE_SECS - 20.0)
+        fx.mono.advance(RESUME_GRACE_SECS)
+        fx.wd.beat()  # past the grace
+        assert fx.arms[-1] == 25.0
+    finally:
+        fx.wd.stop()
+
+
+def test_a_resume_does_not_shorten_a_later_alarm() -> None:
+    """A host-stall hold leaves the alarm later than the grace would: the
+    resume poll keeps it, and the grace still starts for the beats after."""
+    fx = _SuspendFixture(exit_after=25.0)
+    fx.wd.start()
+    try:
+        fx.wd.beat()
+        fx.tick(5.0)
+        fx.wd._rearm_alarm(25.0 + loop_watchdog.HOST_STALL_GRACE_MAX_SECS)  # as the hold arms it
+        fx.arms.clear()
+        fx.tick(5.0, suspend=7 * 60.0)
+        assert fx.arms == []
+        fx.wd.beat()
+        assert fx.arms == [25.0 + RESUME_GRACE_SECS]
+    finally:
+        fx.wd.stop()
+
+
+def test_a_resume_between_a_beat_and_its_alarm_lock_keeps_the_grace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fx = _SuspendFixture(exit_after=_EXIT_BUDGET)
+    fx.wd._later_active = True
+    fx.wd.check()
+    fx.mono.advance(5.0)
+    fx.suspend.advance(125.0)
+    rearm = fx.wd._rearm_alarm
+
+    def resume_before_rearm(*args: typing.Any, **kwargs: typing.Any) -> bool:
+        monkeypatch.setattr(fx.wd, "_rearm_alarm", rearm)
+        fx.wd.check()
+        return rearm(*args, **kwargs)
+
+    monkeypatch.setattr(fx.wd, "_rearm_alarm", resume_before_rearm)
+    fx.wd.beat()
+    assert fx.arms == [_EXIT_BUDGET + RESUME_GRACE_SECS] * 2
+
+
+def test_suspend_inclusive_now_falls_back_to_monotonic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where no boot clock exists (Windows) the resume comparison reads
+    ``time.monotonic()``, which counts a sleep there, instead of switching off."""
+    monkeypatch.setattr(loop_watchdog, "boottime_now", lambda: None)
+    before = time.monotonic()
+    reading = loop_watchdog.suspend_inclusive_now()
+    assert reading is not None and before <= reading <= time.monotonic()
+    monkeypatch.setattr(loop_watchdog, "boottime_now", lambda: 7.0)
+    assert loop_watchdog.suspend_inclusive_now() == 7.0
 
 
 def test_overnight_suspend_is_still_not_a_stall() -> None:
