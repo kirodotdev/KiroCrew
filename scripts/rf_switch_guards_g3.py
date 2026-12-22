@@ -130,9 +130,10 @@ def private_tree(repo: Path = REPO) -> Iterator[Path]:
     is a copy, and the tree sits in the temp dir only where that is *repo*'s filesystem,
     else beside *repo*: a small in-memory temp dir could not hold it. Main's copy is a new file of the
     tree: no file of *repo* is written."""
-    parent = Path(tempfile.gettempdir())
+    # Resolved: with its files gone, git finds the entry only by the path it recorded.
+    parent = Path(tempfile.gettempdir()).resolve()
     if os.stat(parent).st_dev != os.stat(repo).st_dev:
-        parent = repo.parent
+        parent = repo.resolve().parent
     holder = Path(tempfile.mkdtemp(prefix="rf-guard3-tree-", dir=parent))
     tree = holder / "tree"
     try:
