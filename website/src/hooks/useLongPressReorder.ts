@@ -71,18 +71,17 @@ interface LongPressReorderOptions {
  * decides — moving reorders, lifting in place calls `onHoldRelease`, which the
  * chip uses to open its menu at the release point. That is the iOS home-screen
  * model (hold, then either drag or let go for the menu), so it needs no new
- * gesture. A Radix `ContextMenuTrigger` wrapping the chip arms its OWN touch
- * timer (700ms) and would open the menu mid-arm, so when `onHoldRelease` is set
- * the touch press is default-prevented — `composeEventHandlers` then skips the
- * trigger's handler. A prevented `pointerdown` only suppresses the
- * compatibility mouse events; `click` still fires and panning is unaffected.
+ * gesture. Two guards keep the two owners of the hold from colliding:
  *
- * Android fires a native `contextmenu` on a long press (iOS never does) and
- * cancels the touch unless it is prevented. That kills the armed drag on every
- * chip, and on a chip with a menu it also opens the menu mid-arm. So a
- * `contextmenu` listener on the chip swallows it for exactly as long as the
- * touch is down, whether or not the chip has a menu. Right-click never
- * installs it.
+ * - A Radix `ContextMenuTrigger` wrapping the chip arms its OWN touch timer
+ *   (700ms) and would open the menu mid-arm, so when `onHoldRelease` is set the
+ *   touch press is default-prevented — `composeEventHandlers` then skips the
+ *   trigger's handler. A prevented `pointerdown` only suppresses the
+ *   compatibility mouse events; `click` still fires and panning is unaffected.
+ * - Android fires a native `contextmenu` on a long press (iOS never does) and
+ *   cancels the touch unless it is prevented, which would both open the menu
+ *   and kill the armed drag. A `contextmenu` listener on the chip swallows it
+ *   for exactly as long as the touch is down. Right-click never installs it.
  *
  * Returns `dragging` so the caller can show that the hold registered — with a
  * long press the reader gets no feedback until they move, and without a cue a
@@ -155,11 +154,10 @@ export function useLongPressReorder(
     // framer reads only the press point from it — which is precisely the point
     // the hold happened at.
     const origin = e.nativeEvent
-    // Android's long-press `contextmenu` would cancel the touch (and open the
-    // menu, on a chip with one); swallowed while this touch is down, released
-    // with it.
+    // Android's long-press `contextmenu` would open the menu and cancel the
+    // touch; swallowed while this touch is down, released with it.
     const swallowContextMenu = (ev: Event) => { ev.preventDefault(); ev.stopPropagation() }
-    target.addEventListener('contextmenu', swallowContextMenu)
+    if (onHoldRelease) target.addEventListener('contextmenu', swallowContextMenu)
     const onMove = (ev: PointerEvent) => { if (travelled(ev)) clearPending() }
     window.addEventListener('pointermove', onMove, { passive: true })
     window.addEventListener('pointerup', clearPending)
@@ -176,15 +174,14 @@ export function useLongPressReorder(
       haptic('medium')
       setDragging(true)
       dragControls.start(origin)
+      if (!onHoldRelease) return
       // Armed. Now the finger decides: travel is a reorder (framer has the
-      // pointer), a lift in place is the hold-release action, if there is one.
-      // The swallow stays on until the lift either way: Android's long press
-      // can land after the arm, and its cancel would end the drag.
+      // pointer), a lift in place is the hold-release action.
       let moved = false
       const onArmedMove = (ev: PointerEvent) => { if (travelled(ev)) moved = true }
       const onArmedUp = (ev: PointerEvent) => {
         clearPending() // drops the swallow first, so the opener's own event goes through
-        if (!moved) onHoldRelease?.(ev, target)
+        if (!moved) onHoldRelease(ev, target)
       }
       target.addEventListener('contextmenu', swallowContextMenu)
       window.addEventListener('pointermove', onArmedMove, { passive: true })

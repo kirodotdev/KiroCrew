@@ -52,8 +52,8 @@ globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} 
 import SidePanel from '../pages/chat/SidePanel'
 import { PINNED_VIEWS, usePanelTabs, offerPanelView, __resetPanelTabs, type PanelTab } from '../hooks/usePanelTabs'
 import {
-  PINNED_VIEW_ORDER_KEY, applyVisiblePinnedOrder, isDefaultPinnedViewOrder, resetPinnedViewOrder, resolvePinnedViewOrder,
-  usePinnedViewOrder, writePinnedViewOrder,
+  PINNED_VIEW_ORDER_KEY, __resetPinnedViewOrder, applyVisiblePinnedOrder, isDefaultPinnedViewOrder, resetPinnedViewOrder,
+  resolvePinnedViewOrder, usePinnedViewOrder, writePinnedViewOrder,
 } from '../pages/chat/pinnedViewOrder'
 import { usePinnedViews } from '../pages/chat/usePinnedViews'
 import { useDrawerSwipe } from '../hooks/useDrawerSwipe'
@@ -85,8 +85,9 @@ function renderPanel() {
 
 const chipNames = () => screen.getAllByRole('tab').map(el => el.getAttribute('aria-label'))
 
-// The order store reads storage on every snapshot, so clearing it is a reset.
-beforeEach(() => { localStorage.clear(); __resetPanelTabs(); pinnedGroup.onReorder = null })
+// The order store reads storage on every snapshot, so clearing it resets the
+// stored order. An order storage refused lives in module state, so that is reset too.
+beforeEach(() => { localStorage.clear(); __resetPinnedViewOrder(); __resetPanelTabs(); pinnedGroup.onReorder = null })
 afterEach(() => { vi.useRealTimers() })
 
 describe('pinned view order helpers', () => {
@@ -127,6 +128,20 @@ describe('pinned view order helpers', () => {
     expect(a.result.current[0]).toEqual(PINNED_VIEWS)
     expect(isDefaultPinnedViewOrder(a.result.current[0])).toBe(true)
     expect(localStorage.getItem(PINNED_VIEW_ORDER_KEY)).toBeNull()
+  })
+
+  it('keeps a drag that storage refused to save for every reader, until a reset', () => {
+    const a = renderHook(() => usePinnedViewOrder())
+    const b = renderHook(() => usePinnedViewOrder())
+    // Private mode or a disabled store: every write throws.
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('denied', 'SecurityError') })
+    vi.spyOn(console, 'warn').mockImplementation(() => {}) // safeSetItem's dev warning
+    act(() => a.result.current[1](['files', 'changes', 'artifacts']))
+    expect(localStorage.getItem(PINNED_VIEW_ORDER_KEY)).toBeNull()
+    expect(a.result.current[0]).toEqual(['files', 'changes', 'artifacts'])
+    expect(b.result.current[0]).toEqual(['files', 'changes', 'artifacts'])
+    act(() => resetPinnedViewOrder())
+    expect(b.result.current[0]).toEqual(PINNED_VIEWS)
   })
 })
 

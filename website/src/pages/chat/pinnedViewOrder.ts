@@ -112,6 +112,14 @@ export function resetPinnedViewOrder(): void {
   listeners.forEach(l => l())
 }
 
+/** Test-only: forget the cached and unsaved order, so a test that made storage
+ *  refuse a write leaves nothing for the next one. */
+export function __resetPinnedViewOrder(): void {
+  unsaved = null
+  cachedRaw = undefined
+  cachedOrder = [...PINNED_VIEWS]
+}
+
 /** The stored order, and a setter that takes the drag's list of visible views. */
 export function usePinnedViewOrder(): [ViewKind[], (visibleNext: readonly string[]) => void] {
   const order = useSyncExternalStore(subscribe, readOrder, readOrder)
