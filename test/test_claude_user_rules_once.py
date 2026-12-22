@@ -27,7 +27,7 @@ from pinned_staging_helpers import _symlink_or_skip
 
 from kiro_crew import platform_compat
 from kiro_crew import steering_plan as plan
-from kiro_crew.acp import claude_settings_sources, client_claude_session
+from kiro_crew.acp import claude_settings_sources, client
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, PROVIDER_LABEL_CODEX
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP, PROVIDER_CLAUDE_CODE
@@ -266,9 +266,7 @@ def test_the_user_source_alone_is_enough(home, tmp_path, fresh):
 @pytest.mark.parametrize("fresh", [True, False], ids=["session-start", "after-compaction"])
 def test_a_session_without_the_user_source_keeps_crews_copy(home, tmp_path, monkeypatch, fresh):
     _linked_rule(home)
-    monkeypatch.setattr(
-        client_claude_session, "_CLAUDE_CREW_GOVERNED_SETTING_SOURCES", ("project", "local")
-    )
+    monkeypatch.setattr(client, "_CLAUDE_CREW_GOVERNED_SETTING_SOURCES", ("project", "local"))
     provider = _provider(tmp_path / "project", "excluded")
     assert provider.user_memory_loaded == frozenset()
     assert _turn(tmp_path, provider, fresh=fresh).count(RULE) == 1
