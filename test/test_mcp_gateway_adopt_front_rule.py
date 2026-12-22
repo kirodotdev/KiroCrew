@@ -42,11 +42,11 @@ def _refusing(
 
 
 def _stop_answers(monkeypatch: pytest.MonkeyPatch, stopped: list[str], outcome: str) -> None:
-    def stop(path: Any = None, **_kw: Any) -> str:
+    def stop(path: Any, pong: dict[str, Any]) -> str:
         stopped.append(str(path))
         return outcome
 
-    monkeypatch.setattr(daemon_control, "stop_daemon", stop)
+    monkeypatch.setattr(mgr._regrant, "_stop_checked", stop)
 
 
 def _old_pong(**extra: Any) -> dict[str, Any]:
@@ -192,19 +192,50 @@ async def test_on_an_incumbent_still_shutting_down_is_neither_adopted_nor_replac
     assert await manager._repair_or_adopt([], stale_code=True) == mgr._ABORT
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("runtime_fabric_on")
-@pytest.mark.parametrize("other", [{"pid": 4343}, {"start_time": "later"}, {}])
-async def test_on_a_daemon_that_took_the_socket_since_is_not_stopped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other: dict[str, Any]
+@pytest.fixture
+def daemon_process(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The process under pid 4242: what it is, when it started, what a signal does to it."""
+    proc = SimpleNamespace(is_daemon=True, start="t1", alive=True, dies=True, signals=[])
+
+    def kill(pid: int, start: str, sig: int) -> bool:
+        proc.signals.append((pid, start))
+        proc.alive = not proc.dies
+        return True
+
+    compat = mgr._regrant.platform_compat
+    monkeypatch.setattr(compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(compat, "process_start_time", lambda pid: proc.start)
+    monkeypatch.setattr(compat, "pid_exists", lambda pid: proc.alive)
+    monkeypatch.setattr(compat, "kill_pid_pinned", kill)
+    monkeypatch.setattr(daemon_control, "_is_daemon_process", lambda pid: proc.is_daemon)
+    monkeypatch.setattr(daemon_control, "TOTAL_SHUTDOWN_BUDGET_SECS", 0.0)
+    return proc
+
+
+def test_the_stop_signals_the_process_the_pong_named(tmp_path, daemon_process) -> None:
+    pong = _old_pong(start_time="t1")
+    assert mgr._regrant._stop_checked(tmp_path / "gw.sock", pong) == "stopped"
+    assert daemon_process.signals == [(4242, "t1")]
+
+
+@pytest.mark.parametrize(
+    "process,pong,outcome",
+    [
+        ({"start": "later"}, {"start_time": "t1"}, "absent"),
+        ({"is_daemon": False}, {"start_time": "t1"}, "unverified"),
+        ({}, {}, "unverified"),
+    ],
+    ids=["another-process-now", "not-a-daemon", "names-no-start"],
+)
+def test_the_stop_signals_no_process_but_that_one(
+    tmp_path, daemon_process, process, pong, outcome
 ) -> None:
-    manager, stopped = _refusing(tmp_path, monkeypatch, _old_pong(start_time="t1"))
-    _stop_answers(monkeypatch, stopped, "stopped")
-    now = {"pid": 4242, "start_time": "t1", **other}
-    info = daemon_control.DaemonInfo(
-        tmp_path / "gw.sock", now["pid"], 7, "f", (), now["start_time"]
-    )
-    probe = SimpleNamespace(info=info)
-    monkeypatch.setattr(daemon_control, "describe_daemon_detailed", lambda path: probe)
-    assert await manager._repair_or_adopt([], stale_code=True) == mgr._SPAWN
-    assert bool(stopped) is not bool(other)
+    vars(daemon_process).update(process)
+    assert mgr._regrant._stop_checked(tmp_path / "gw.sock", _old_pong(**pong)) == outcome
+    assert daemon_process.signals == []
+
+
+def test_a_daemon_that_outlives_its_stop_is_draining(tmp_path, daemon_process) -> None:
+    daemon_process.dies = False
+    pong = _old_pong(start_time="t1")
+    assert mgr._regrant._stop_checked(tmp_path / "gw.sock", pong) == "draining"

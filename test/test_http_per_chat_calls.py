@@ -218,3 +218,62 @@ async def test_a_server_that_never_answers_its_log_level_or_a_list_holds_no_call
 
     monkeypatch.setattr(server, "request", request)
     assert (await await_until(_call(session, 1, "navigate"), what="the call"))["result"] == {}
+
+
+def _resource(method: str, uri: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": 1, "method": f"resources/{method}", "params": {"uri": uri}}
+
+
+async def test_a_subscription_two_sessions_hold_ends_with_the_last_of_them(servers):
+    server = servers[0]
+    copy = _copy(servers)
+    chat, agent, third = _session(copy), _session(copy), _session(copy)
+    for session in (chat, agent):
+        assert "result" in await session.request(_resource("subscribe", "page://1"))
+    assert "result" in await chat.request(_resource("unsubscribe", "page://1"))
+    assert server.calls("resources/unsubscribe") == []
+    updated = {"method": "notifications/resources/updated", "params": {"uri": "page://1"}}
+    server.events.put_nowait({"jsonrpc": "2.0", **updated})
+    await async_wait_until(lambda: agent.events.qsize() == 1)
+    assert chat.events.empty() and third.events.empty()
+    agent.close()  # the last holder: the server is told
+    await async_wait_until(lambda: len(server.calls("resources/unsubscribe")) == 1)
+    assert copy._subscribers == {} and not copy.orphaned
+
+
+async def test_a_refused_subscription_is_not_kept_and_their_number_is_bounded(servers, monkeypatch):
+    copy = _copy(servers)
+    chat = _session(copy)
+    monkeypatch.setattr(http_per_chat, "_MAX_SUBSCRIPTIONS", 2)
+    for n in range(4):
+        await chat.request(_resource("subscribe", f"page://{n}"))
+    assert list(copy._subscribers) == ["page://0", "page://1"]
+    await chat.request(_resource("unsubscribe", "page://1"))
+    answer = servers[0].request
+
+    async def refuse(msg: dict[str, Any]) -> Any:
+        reply = await answer(msg)
+        return {"jsonrpc": "2.0", "id": reply["id"], "error": {"code": -32602, "message": "no"}}
+
+    monkeypatch.setattr(servers[0], "request", refuse)
+    await chat.request(_resource("subscribe", "page://9"))
+    assert list(copy._subscribers) == ["page://0"]
+
+
+async def test_a_hard_stop_cancels_the_stopped_sessions_calls_and_no_others(servers):
+    server = servers[0]
+    server.stub_uuid = "conn-1"  # type: ignore[attr-defined]
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    chat.stub_session_token, agent.stub_session_token = "stub-chat", "stub-agent"
+    calls = [_call(chat, 1, "hold"), _call(agent, 1, "hold")]
+    await async_wait_until(lambda: len(server.calls()) == 2)
+    # The connection is the chat's: it opened it. The abort's sweep must not take it whole.
+    stubs = {"conn-1", "conn-other"}
+    assert await http_per_chat.abort_session_calls("stub-chat", stubs) == 1
+    assert stubs == {"conn-other"}
+    cancels = server.calls("notifications/cancelled")
+    assert [c["params"]["requestId"] for c in cancels] == [server.calls()[0]["id"]]
+    server.release.set()
+    for call in calls:
+        await await_until(call, what="a held call")

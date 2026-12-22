@@ -96,6 +96,31 @@ async def test_a_scope_that_did_not_stop_is_tried_again_at_the_next_start(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fabric", [True, False], ids=["on", "off"])
+async def test_a_record_that_cannot_be_rewritten_is_not_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fabric: bool
+) -> None:
+    from kiro_crew import session_scope_reap
+
+    async def _stop(unit: str) -> bool:
+        return False
+
+    monkeypatch.setattr(per_chat_copy, "stop_scope", _stop)
+    monkeypatch.setattr(session_scope_reap, "_systemctl_stop", lambda unit: False)
+    monkeypatch.setattr(backend_record, "runtime_fabric_on", lambda: fabric)
+    record = tmp_path / "gw.sock.backends.reaping.1.1"
+    record.write_text(f"999999999 s1 {UNIT_A}\n", encoding="utf-8")
+    with monkeypatch.context() as full:
+        full.setattr(backend_record, "_keep_units", lambda path, units: False)
+        await backend_record.reap(record, reason="test")
+    assert record.exists()
+    await backend_record.reap(record, reason="test")
+    (kept,) = tmp_path.iterdir()
+    assert kept != record
+    assert backend_record.parse_units(kept.read_text(encoding="utf-8")) == [UNIT_A]
+
+
+@pytest.mark.asyncio
 async def test_a_reap_stops_no_unit_it_did_not_name(tmp_path: Path, stopped: list[str]) -> None:
     record = tmp_path / "gw.sock.backends"
     record.write_text(

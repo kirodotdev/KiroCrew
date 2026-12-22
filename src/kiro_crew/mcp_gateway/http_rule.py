@@ -241,8 +241,8 @@ def _decide(runtime: Any, session_id: str) -> None:
         return
     frames = _table(runtime, _FRAMES_ATTR, dict).get(session_id, {})
     now = verdict(frames.get(GOVERNANCE), frames.get(SANDBOX))
-    if now == PENDING or granted.frame.get("rule") == now:
-        # Nothing named yet: gatewayd holds the session's requests as PENDING already.
+    if (granted.frame.get("rule") or PENDING) == now:
+        # The grant is PENDING until a verdict is named, and again once one is withdrawn.
         return
     _set(runtime, stub, granted, now, session_id)
 
@@ -297,10 +297,10 @@ async def resend_owed(socket_path: str, daemon_pid: int) -> None:
     from kiro_crew.mcp_gateway.http_session import _GRANTED
 
     for stub, granted in list(_GRANTED.items()):
-        rule = granted.frame.get("rule") or PENDING
+        rule = granted.frame.get("rule")
         if (granted.socket_path, granted.daemon_pid) != (socket_path, daemon_pid):
             continue
-        if rule not in (PENDING, granted.rule_taken) and _GRANTED.get(stub) is granted:
+        if rule is not None and rule != granted.rule_taken and _GRANTED.get(stub) is granted:
             if not await _send_rule(socket_path, stub, rule):
                 return
 
@@ -344,7 +344,9 @@ def hand_back_at_turn(provider: Any) -> None:
 
 def _put(grant: Any, rule: str) -> None:
     grant.rule = rule
-    if rule != PENDING:
+    if rule == PENDING:
+        grant.rule_known.clear()
+    else:
         grant.rule_known.set()
 
 

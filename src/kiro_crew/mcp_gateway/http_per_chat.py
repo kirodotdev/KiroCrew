@@ -76,8 +76,13 @@ _LIST_CHANGED = {
 _MAX_GIVEN_LISTS = per_chat_record.MAX_LISTS
 #: The longest a failed start waits before the next one is tried.
 _MAX_RETRY_DELAY_SECS = 60.0
-#: How long a start waits for the server's answer to what it asks for itself.
-_START_ANSWER_SECS = 10.0
+#: How long a start waits in all for the server's answers to what it asks for itself.
+_START_ANSWER_SECS = 4.0
+#: Resource subscriptions of one copy kept by session, and the longest URI kept: past
+#: either, the request goes to the server and its updates to every session.
+_MAX_SUBSCRIPTIONS = 1024
+_MAX_URI_CHARS = 2048
+_SUBSCRIBE, _UNSUBSCRIBE = "resources/subscribe", "resources/unsubscribe"
 _INTERNAL_ERROR = -32603
 #: The daemon's answers that end the backend under a connection before anything
 #: replaced it (``backend_liveness``, ``daemon.connection``): what the copy's server
@@ -189,6 +194,17 @@ def _progress_token(msg: dict[str, Any]) -> Any:
     return token if isinstance(token, (str, int)) and not isinstance(token, bool) else None
 
 
+def _subscription(method: str, uri: str) -> dict[str, Any]:
+    return {"method": method, "params": {"uri": uri}}
+
+
+def _uri(msg: dict[str, Any]) -> Optional[str]:
+    """The resource *msg* names, or ``None`` when it names none that is kept."""
+    params = msg.get("params")
+    uri = params.get("uri") if isinstance(params, dict) else None
+    return uri if isinstance(uri, str) and 0 < len(uri) <= _MAX_URI_CHARS else None
+
+
 def _key(req_id: Any) -> str:
     return json.dumps(req_id, sort_keys=True)
 
@@ -251,6 +267,8 @@ class PerChatCopy:
         #: The copy-side id of each call that asked for progress -> the session it goes
         #: to and that session's own token (:meth:`_progress`).
         self._progress_to: dict[str, tuple["PerChatSession", Any]] = {}
+        #: Resource URI -> the sessions subscribed to it (:meth:`_shared_subscription`).
+        self._subscribers: dict[str, dict["PerChatSession", None]] = {}
         #: The id of a ping sent behind such cancels -> the calls its answer clears.
         self._barriers: dict[str, set[str]] = {}
         #: The cancels of closed sessions' calls still being written.
@@ -296,6 +314,7 @@ class PerChatCopy:
             self.last_activity = time.monotonic()
 
     async def _ensure_started(self, open_virtual: Callable[[], Any]) -> Optional[str]:
+        ask_by = 0.0
         async with self._start_lock:
             if self.running:
                 return None
@@ -341,7 +360,8 @@ class PerChatCopy:
                         "method": "logging/setLevel",
                         "params": {"level": self.log_level},
                     }
-                    if await self._asked_at_start(virtual, level) is None:
+                    ask_by = time.monotonic() + _START_ANSWER_SECS
+                    if await self._asked_at_start(virtual, level, ask_by) is None:
                         logger.info("http_per_chat: %r did not answer its log level", self.server)
                     if self.closed:
                         return self._abandon(virtual)
@@ -372,9 +392,10 @@ class PerChatCopy:
                 # The relay of a connection that ended by itself waits for a frame
                 # that cannot come.
                 self._pump.cancel()
+            self._subscribers.clear()  # made on the connection that ended
             self._new_server("the MCP server started again")
             self._pump = asyncio.ensure_future(self._relay(virtual))
-        await self._recheck_lists()
+        await self._recheck_lists(ask_by or time.monotonic() + _START_ANSWER_SECS)
         return None
 
     def _abandon(self, virtual: Any) -> str:
@@ -382,17 +403,20 @@ class PerChatCopy:
         virtual.close()
         return "the chat's session ended"
 
-    async def _asked_at_start(self, virtual: Any, msg: dict[str, Any]) -> Optional[dict[str, Any]]:
+    async def _asked_at_start(
+        self, virtual: Any, msg: dict[str, Any], ask_by: float
+    ) -> Optional[dict[str, Any]]:
         """The answer to a request a start makes for itself, or ``None`` past its bound.
 
         The chat's call waits behind it, and a server that is up may never answer one.
         """
         try:
-            return await asyncio.wait_for(virtual.request(msg), _START_ANSWER_SECS)
+            left = max(0.0, ask_by - time.monotonic())
+            return await asyncio.wait_for(virtual.request(msg), left)
         except asyncio.TimeoutError:
             return None
 
-    async def _recheck_lists(self) -> None:
+    async def _recheck_lists(self, ask_by: float) -> None:
         """Ask the copy every list this chat was answered before the copy started.
 
         An answer that differs from the one this chat was given is announced to this
@@ -409,7 +433,7 @@ class PerChatCopy:
             if params is not None:
                 msg["params"] = params
             try:
-                reply = await self._asked_at_start(virtual, msg)
+                reply = await self._asked_at_start(virtual, msg, ask_by)
             except ConnectionError:
                 return
             if self.closed or reply is None:
@@ -473,6 +497,9 @@ class PerChatCopy:
             if msg.get("method") == "notifications/progress":
                 await self._progress(msg)
                 continue
+            if msg.get("method") == "notifications/resources/updated":
+                await self._resource_updated(msg)
+                continue
             await self.broadcast(msg)
 
     def _answered(self, reply: dict[str, Any]) -> None:
@@ -503,6 +530,33 @@ class PerChatCopy:
         if to is not None and isinstance(params, dict):
             session, own = to
             await _deliver(session, dict(msg, params=dict(params, progressToken=own)))
+
+    async def _resource_updated(self, msg: dict[str, Any]) -> None:
+        """An update to the sessions subscribed to its URI, or to all when none is kept."""
+        held = self._subscribers.get(_uri(msg) or "")
+        for session in list(held if held is not None else self.sessions.values()):
+            await _deliver(session, msg)
+
+    def _shared_subscription(self, session: "PerChatSession", msg: dict[str, Any]) -> bool:
+        """Keep who holds *msg*'s subscription; whether the server need not be told.
+
+        The daemon counts the copy's connection as one subscriber, so an unsubscribe
+        goes to the server only when no other session of the copy holds the URI.
+        """
+        uri = _uri(msg)
+        if uri is None:
+            return False
+        held = self._subscribers.get(uri)
+        if msg.get("method") == _SUBSCRIBE:
+            if held is not None or len(self._subscribers) < _MAX_SUBSCRIPTIONS:
+                self._subscribers.setdefault(uri, {})[session] = None
+            return False
+        if held is None:
+            return False
+        held.pop(session, None)
+        if not held:
+            del self._subscribers[uri]
+        return bool(held)
 
     def _ask(self, owner: "PerChatSession", msg: dict[str, Any]) -> dict[str, Any]:
         """Keep the server's request *msg* as *owner*'s; the frame its client is given.
@@ -658,6 +712,8 @@ class PerChatCopy:
         method = str(msg.get("method"))
         if method not in kas_mcp_lazy.STATELESS_REQUESTS:
             self.pinned = True
+        if method in (_SUBSCRIBE, _UNSUBSCRIBE) and self._shared_subscription(session, msg):
+            return {"jsonrpc": "2.0", "id": msg.get("id"), "result": {}}
         out = dict(msg, id=inner)
         token = _progress_token(msg)
         if token is not None:
@@ -682,6 +738,8 @@ class PerChatCopy:
             if digest is not None:
                 self._note_given(method, _list_params(msg.get("params")), digest)
             await self._note_list(method, msg.get("params"), reply)
+        elif method == _SUBSCRIBE and "result" not in reply:
+            self._shared_subscription(session, dict(msg, method=_UNSUBSCRIBE))
         elif method == "logging/setLevel" and "result" in reply:
             params = msg.get("params")
             self.log_level = params.get("level") if isinstance(params, dict) else None
@@ -810,7 +868,13 @@ class PerChatCopy:
         calls = set(session.outstanding) - session.unsent
         session.unsent.clear()  # none of these is sent (:meth:`forward`)
         virtual = self.virtual
-        if not calls or not self.running:
+        uris = [
+            uri
+            for uri, held in list(self._subscribers.items())
+            if session in held
+            and not self._shared_subscription(session, _subscription(_UNSUBSCRIBE, uri))
+        ]
+        if not (calls or uris) or not self.running:
             return
         try:
             loop = asyncio.get_running_loop()
@@ -818,15 +882,29 @@ class PerChatCopy:
             # shortcut: no loop runs, so no copy can be written to from here.
             return
         self.orphaned |= calls
-        task = loop.create_task(self._cancel_calls(virtual, self.generation, session, calls))
+        task = loop.create_task(self._cancel_calls(virtual, self.generation, session, calls, uris))
         self._closing.add(task)
         task.add_done_callback(self._closing.discard)
 
     async def _cancel_calls(
-        self, virtual: Any, generation: int, session: "PerChatSession", calls: set[str]
+        self,
+        virtual: Any,
+        generation: int,
+        session: "PerChatSession",
+        calls: set[str],
+        uris: list[str],
     ) -> None:
-        """Cancel *session*'s *calls* at the server, then send the ping that clears them."""
+        """End at the server what *session* alone held: its subscriptions and its *calls*.
+
+        The ping behind the cancels clears the calls (:attr:`orphaned`).
+        """
         try:
+            for uri in uris:
+                release = _subscription(_UNSUBSCRIBE, uri)
+                # Its answer names a request nothing waits for: :meth:`_answered` drops it.
+                await virtual.send(dict(release, jsonrpc="2.0", id=self._next_id()))
+            if not calls:
+                return
             for inner in sorted(calls):
                 if generation != self.generation or virtual.closed:
                     return
@@ -894,6 +972,8 @@ class PerChatSession:
         #: The grant's caller (``http_front._per_chat_session``): this session's calls
         #: are audited as sent by it, though forwarded as the copy's caller.
         self.caller: Any = None
+        #: The grant's stub token: a hard stop of its session names it.
+        self.stub_session_token = ""
         #: The grant's gate under the organization's sandbox rule, asked before the
         #: copy starts for this session (:meth:`PerChatCopy._ensure`).
         self.admit: Optional[Callable[[], Awaitable[Optional[str]]]] = None
@@ -1001,6 +1081,16 @@ class PerChatSession:
             msg = dict(msg, params=dict(params, requestId=inner))
         await self.copy.send_to_copy(msg)
 
+    async def abort(self) -> int:
+        """Cancel every call of this session still open; how many."""
+        calls = list(self.outstanding.values())
+        for req_id in calls:
+            cancel = {"requestId": req_id, "reason": "session stopped"}
+            await self.send(
+                {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": cancel}
+            )
+        return len(calls)
+
     def close(self) -> None:
         if self.closed:
             return
@@ -1019,6 +1109,24 @@ async def _deliver(session: PerChatSession, msg: dict[str, Any]) -> None:
     """
     for evicted in session.push(msg):
         await session._refuse_evicted(evicted, "the client's event queue was full")
+
+
+async def abort_session_calls(token: str, stubs: set[str]) -> int:
+    """Cancel the calls the session of stub *token* has on any copy; how many.
+
+    A copy's connection carries the token of the session that opened it and the calls of
+    all, so each copy's is taken off *stubs*, whose every call the abort cancels.
+    """
+    cancelled = 0
+    for copy in list(_COPIES.values()):
+        stubs.discard(getattr(copy.virtual, "stub_uuid", ""))
+        for session in list(copy.sessions.values()):
+            if session.stub_session_token == token:
+                try:
+                    cancelled += await session.abort()
+                except (ConnectionError, OSError):
+                    logger.debug("http_per_chat: %r ended before the abort", copy.server)
+    return cancelled
 
 
 def stop_idle_copies(now: Optional[float] = None) -> int:

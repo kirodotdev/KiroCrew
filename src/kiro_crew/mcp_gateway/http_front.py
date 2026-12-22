@@ -617,6 +617,8 @@ class _VirtualSession:
         #: A per-chat copy's request id -> the session that sent it (``http_per_chat``):
         #: named on that call's audit rows; the call is still forwarded as the copy's.
         self.request_callers: dict[str, CallerContext] = {}
+        #: Its connection's name on the daemon (:meth:`_attach`).
+        self.stub_uuid = ""
 
     async def open(self, serve: ServeVirtual) -> None:
         """Connect to the daemon's stub handler and get the backend, starting it if none runs.
@@ -667,7 +669,7 @@ class _VirtualSession:
     async def _attach(self, reader: asyncio.StreamReader) -> None:
         """Register on the daemon and wait until it says the backend is ready."""
         register = dict(self.grant.registers[self.server])
-        register["stub_uuid"] = str(uuid.uuid4())
+        register["stub_uuid"] = self.stub_uuid = str(uuid.uuid4())
         await self._write(register)
         first = await self._read_control(reader)
         if first.get("type") != "registered":
@@ -887,6 +889,7 @@ def _per_chat_session(grant: _Grant, server: str, session_id: Optional[str] = No
         copy, lambda sid: grant.sessions.pop(sid, None), open_virtual, session_id
     )
     session.caller = grant.caller
+    session.stub_session_token = grant.stub_session_token
     session.admit = functools.partial(http_rule.held_back, grant, server)
     # One row per MCP session on a copy, as a stub's Register writes for its own.
     facade._audit_peer_allowed(grant.caller.session_key, f"{server} (per-chat copy)")

@@ -15,8 +15,10 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
@@ -177,17 +179,35 @@ def _stop_checked(path: Any, pong: dict[str, Any]) -> str:
     """``daemon_control.stop_daemon`` for the daemon *pong* came from, and no other.
 
     The caller read that pong's owner, so a daemon that took the socket since (another
-    gateway's) is not signalled: ``absent``, and the spawn's own election meets it.
+    gateway's) is not signalled: ``absent``, and the spawn's own election meets it. The
+    signal is pinned on the checked process itself; Windows, whose stop also reaps the
+    backends its terminate leaves, goes through main's after the same check.
     """
     from kiro_crew.mcp_gateway import daemon_control  # noqa: PLC0415 -- on only
 
-    info = daemon_control.describe_daemon_detailed(path).info
-    if info is not None and (info.pid, info.start_time) != (
-        pong.get("pid"),
-        str(pong.get("start_time") or ""),
-    ):
+    pid, start = pong.get("pid"), str(pong.get("start_time") or "")
+    if platform_compat.IS_WINDOWS:
+        info = daemon_control.describe_daemon_detailed(path).info
+        if info is not None and (info.pid, info.start_time) != (pid, start):
+            return "absent"
+        return daemon_control.stop_daemon(path)
+    if type(pid) is not int or not start or not daemon_control._is_daemon_process(pid):
+        return "unverified"
+    try:
+        if platform_compat.process_start_time(pid) != start:
+            return "absent"
+        if not platform_compat.kill_pid_pinned(pid, start, platform_compat.SIGTERM):
+            return "absent"
+    except ProcessLookupError:
         return "absent"
-    return daemon_control.stop_daemon(path)
+    except PermissionError:
+        return "denied"
+    deadline = time.monotonic() + daemon_control.TOTAL_SHUTDOWN_BUDGET_SECS
+    while platform_compat.pid_exists(pid):
+        if time.monotonic() >= deadline:
+            return "draining"
+        time.sleep(0.1)
+    return "stopped"
 
 
 async def adopt_or_restart(self: GatewayManager) -> str:
