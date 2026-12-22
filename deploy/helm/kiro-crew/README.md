@@ -6,9 +6,11 @@ which the cluster must provide, and what the defaults restrict.
 
 ## Install
 
-The chart is published as an OCI artifact on GitHub Container Registry. It is
-versioned on its own: chart `0.2.0` runs Kiro Crew `0.15.0` (its `appVersion`),
-pinned by digest in `image.digest`. Chart `0.1.0` runs Kiro Crew `0.14.0`.
+The chart is published as an OCI artifact on GitHub Container Registry. Each
+Kiro Crew release publishes the chart under the release's own version: chart
+`X.Y.Z` runs Kiro Crew `X.Y.Z` (its `appVersion`), pinned by digest in
+`image.digest`, and an insider release's chart is a pre-release version that
+`helm install` without `--version` skips. Chart `0.1.0` runs Kiro Crew `0.14.0`.
 
 ```bash
 helm show chart oci://ghcr.io/kirodotdev/charts/kiro-crew --version 0.2.0

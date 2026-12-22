@@ -164,11 +164,15 @@ jobs:
           fi
           CHART="$CHART_DIR/Chart.yaml"
           VALUES="$CHART_DIR/values.yaml"
+          README="$CHART_DIR/README.md"
           sed -i -E \
             -e "s/^version: .*/version: ${RELEASE_VERSION}/" \
             -e "s/^appVersion: .*/appVersion: \"${RELEASE_VERSION}\"/" \
             -e "s/--version [0-9A-Za-z.-]+\`/--version ${RELEASE_VERSION}\`/" \
             "$CHART"
+          # helm package ships README.md (helm show readme): its install,
+          # upgrade and show commands name this chart version too.
+          sed -i -E "s/(charts\/kiro-crew --version )[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?/\1${RELEASE_VERSION}/g" "$README"
           # image.repository and image.digest are the only two-space-indented
           # repository and digest keys in values.yaml; the sidecar and
           # installer images sit deeper.
@@ -181,6 +185,7 @@ jobs:
             -e "s/^  digest: .*/  digest: ${IMAGE_DIGEST}/" \
             "$VALUES"
           grep -E '^(version|appVersion):' "$CHART"
+          grep -E 'charts/kiro-crew --version ' "$README"
           grep -E '^  (repository|digest):' "$VALUES"
 
       - name: Resolve chart reference

@@ -98,6 +98,11 @@ class TestStampStep:
         assert meta["version"] == "0.18.0-rc.2"
         assert meta["appVersion"] == "0.18.0-rc.2"
         assert "--version 0.18.0-rc.2`" in meta["description"]
+        # The packaged README's commands name the same chart version.
+        readme = (chart / "README.md").read_text(encoding="utf-8")
+        commands = [line for line in readme.splitlines() if "charts/kiro-crew --version " in line]
+        assert commands
+        assert all("charts/kiro-crew --version 0.18.0-rc.2" in line for line in commands)
         values = yaml.safe_load((chart / "values.yaml").read_text(encoding="utf-8"))
         assert values["image"]["repository"] == "ghcr.io/example/kirocrew"
         assert values["image"]["digest"] == DIGEST
@@ -124,7 +129,7 @@ class TestStampStep:
         )
         assert result.returncode != 0
         assert "::error::" in result.stdout
-        meta = (tmp_path / "deploy" / "helm" / "kiro-crew" / "Chart.yaml").read_text(
-            encoding="utf-8"
-        )
-        assert meta == (CHART_DIR / "Chart.yaml").read_text(encoding="utf-8")
+        chart = tmp_path / "deploy" / "helm" / "kiro-crew"
+        for name in ("Chart.yaml", "README.md"):
+            stamped = (chart / name).read_text(encoding="utf-8")
+            assert stamped == (CHART_DIR / name).read_text(encoding="utf-8")
