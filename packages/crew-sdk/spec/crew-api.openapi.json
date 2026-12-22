@@ -7374,7 +7374,7 @@
     }
   },
   "info": {
-    "description": "The 90 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 91 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -9307,6 +9307,85 @@
         "x-crew-scope": "artifacts:read",
         "x-crew-spec-operation-id": "get_v1_crew_artifacts_artifact_id_versions",
         "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/bot-messaging/bots/{bot}/home": {
+      "put": {
+        "operationId": "getBotMessagingHome",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The Bot's member slug",
+            "in": "path",
+            "name": "bot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The Bot's home channel, made on first open, with the caller among its people",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Open a Bot's home channel, the chat its Bot page shows",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "put_v1_crew_bot_messaging_bots_bot_home",
+        "x-crew-stability": "experimental",
         "x-crew-status": "available",
         "x-crew-tier": "public"
       }

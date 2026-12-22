@@ -778,16 +778,16 @@ class TestLogsCmdSystemd:
         log.write_text("hi\n", encoding="utf-8", newline="\n")
         monkeypatch.setattr(cli_server, "config_dir", lambda: tmp_path)
 
-        def only_the_user_scope_query(argv, *a, **k):
-            # No system unit: the one spawn allowed is the user-scope
-            # `systemctl --user show` that asks whether THAT scope has the unit
-            # (answer: no). journalctl must not be probed without an installed
-            # unit in either scope.
-            if list(argv)[:3] == ["systemctl", "--user", "show"]:
+        def only_the_scope_queries(argv, *a, **k):
+            # No unit: the only spawns allowed are the `systemctl show` reads
+            # that ask whether a scope has the unit (answer: no). journalctl
+            # must not be probed without a unit in either scope.
+            head = list(argv)[:3]
+            if head[:2] == ["systemctl", "show"] or head == ["systemctl", "--user", "show"]:
                 return subprocess.CompletedProcess(argv, 0, "LoadState=not-found\n", "")
             raise AssertionError(f"unexpected spawn without an installed unit: {argv}")
 
-        monkeypatch.setattr(subprocess, "run", only_the_user_scope_query)
+        monkeypatch.setattr(subprocess, "run", only_the_scope_queries)
         with pytest.raises(_ExecCalled) as exc:
             cli_server._logs_cmd(argparse.Namespace(follow=False, lines=3))
         assert exc.value.file == "tail"
@@ -803,6 +803,7 @@ class TestLogsCmdUserScope:
     def _user_unit_only(self, monkeypatch, tmp_path):
         monkeypatch.setattr(cli_server, "current_platform", lambda: Platform.SYSTEMD)
         monkeypatch.setattr(svc_linux, "UNIT_PATH", tmp_path / "absent.service")
+        monkeypatch.setattr(svc_linux, "system_unit_runs_without_unit_file", lambda: False)
         monkeypatch.setattr(svc_linux, "user_unit_installed", lambda: True)
 
     def test_user_journal_is_execed_when_only_the_user_unit_exists(

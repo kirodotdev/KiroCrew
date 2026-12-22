@@ -43,6 +43,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "list_artifact_comments", id: "listArtifactComments", spec_id: "get_v1_crew_artifacts_artifact_id_comments", method: "GET", path: "/v1/crew/artifacts/{artifact_id}/comments", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_artifact_comment", id: "createArtifactComment", spec_id: "post_v1_crew_artifacts_artifact_id_comments", method: "POST", path: "/v1/crew/artifacts/{artifact_id}/comments", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_artifact_versions", id: "listArtifactVersions", spec_id: "get_v1_crew_artifacts_artifact_id_versions", method: "GET", path: "/v1/crew/artifacts/{artifact_id}/versions", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "get_bot_messaging_home", id: "getBotMessagingHome", spec_id: "put_v1_crew_bot_messaging_bots_bot_home", method: "PUT", path: "/v1/crew/bot-messaging/bots/{bot}/home", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_bot_messaging_channel", id: "createBotMessagingChannel", spec_id: "post_v1_crew_bot_messaging_channels", method: "POST", path: "/v1/crew/bot-messaging/channels", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bot_messaging_conversations", id: "listBotMessagingConversations", spec_id: "get_v1_crew_bot_messaging_conversations", method: "GET", path: "/v1/crew/bot-messaging/conversations", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_bot_messaging_listen_mode", id: "updateBotMessagingListenMode", spec_id: "put_v1_crew_bot_messaging_conversations_conversation_id_bots_bot_listen", method: "PUT", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen", tier: "public", phase: "1b", status: "available", stream_event: None },
@@ -492,6 +493,23 @@ pub async fn list_artifact_versions(crew: &Crew, artifact_id: &str, params: &Lis
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     if let Some(one) = &params.after { call.query.push(("after", one.to_string())); }
     if let Some(one) = &params.limit { call.query.push(("limit", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`get_bot_messaging_home`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GetBotMessagingHomeParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Open a Bot's home channel, the chat its Bot page shows
+///
+/// `PUT /v1/crew/bot-messaging/bots/{bot}/home`.
+pub async fn get_bot_messaging_home(crew: &Crew, bot: &str, params: &GetBotMessagingHomeParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/bot-messaging/bots/{bot}/home", vec![("bot", bot.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }

@@ -14,6 +14,12 @@ its own current run: one it read back from its file after a restart is not.
 The gateway's sequence number this feed has taken up to is kept beside the
 journal, written after the rows: a crash between the two reads the same envelopes
 again, and the key check drops them.
+
+The gateway answers ``events.poll`` only once its workspace gate has passed, so
+each answer is that gate's verdict as well. The feed hands it on (``admit``): the
+inbox shows its queue, the rows restored from this server's own files included,
+only after a poll the gateway answered, and holds it again when one is refused or
+gets no answer.
 """
 
 from __future__ import annotations
@@ -45,9 +51,12 @@ class RelayFeed(SocketFeed):
         start_seq: int,
         log: Callable[..., None] = lambda event, /, **kw: None,
         team_id: str = "",
+        admit: Callable[[bool], None] = lambda ok: None,
     ):
         super().__init__("", web, bot_user, journal, start_seq, log, 0, team_id)
         self.call = call
+        #: Told True after each poll the gateway answered, False after each it did not.
+        self.admit = admit
         self.cursor_file = journal.with_name(journal.name + ".relay") if journal else None
         #: The gateway's sequence number of the last envelope taken.
         self.cursor = 0
@@ -79,13 +88,22 @@ class RelayFeed(SocketFeed):
 
     async def pump(self) -> None:
         """Take the gateway's envelopes for as long as the server runs."""
+        admitted = False
         while True:
             try:
-                r = await self.call("events.poll", offset=self.cursor + 1, timeout_s=POLL_WAIT_S)
+                # Until the gateway has answered, ask without a wait: the queue is
+                # held on this answer, which is the workspace gate's verdict.
+                wait = POLL_WAIT_S if admitted else 0
+                r = await self.call("events.poll", offset=self.cursor + 1, timeout_s=wait)
             except Exception as exc:  # noqa: BLE001 - the gateway restarts; ask again
+                # Refused (the gate has not passed, or said no) or no answer: not a yes.
+                admitted = False
+                self.admit(False)
                 self.log("relay_poll_failed", error=type(exc).__name__)
                 await anyio.sleep(1.0)
                 continue
+            admitted = True
+            self.admit(True)
             updates = r.get("updates") or []
             if updates:
                 try:

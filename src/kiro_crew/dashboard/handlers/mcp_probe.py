@@ -338,7 +338,9 @@ def _kirocrew_mcp_servers() -> dict[str, Any]:
     return servers if isinstance(servers, dict) else {}
 
 
-def _rows_for_config_key(servers: list[Any], name: str) -> list[Any]:
+def _rows_for_config_key(
+    servers: list[Any], name: str, keys: Mapping[str, Any] | None = None
+) -> list[Any]:
     """The listed row that the config key *name* is shown as, or ``[]``.
 
     The list shows a slash-named key under its alias (``rf-t4/slash`` as
@@ -346,14 +348,16 @@ def _rows_for_config_key(servers: list[Any], name: str) -> list[Any]:
     ``/api/mcp/toggle`` accepts. Only a key some scope file holds counts. The row
     must stand for that key (:func:`_config_key_for`): a row that folds several
     keys and holds none under its own name raises :class:`AmbiguousServerKey`, so
-    the probe never runs an entry other than the one named.
+    the probe never runs an entry other than the one named. Only the keys of *keys*
+    are read; the merged ``mcpServers`` map is read here when it is not given.
 
     Blocking file I/O: the handler calls it through ``asyncio.to_thread``.
     """
     from kiro_crew.mcp_discovery import _load_mcp_json
     from kiro_crew.mcp_utils import mcp_server_alias
 
-    keys = _load_mcp_json()
+    if keys is None:
+        keys = _load_mcp_json()
     if name not in keys:
         return []
     alias = mcp_server_alias(name)

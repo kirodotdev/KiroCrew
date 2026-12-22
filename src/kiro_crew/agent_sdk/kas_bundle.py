@@ -119,6 +119,7 @@ __all__ = [
     "installed_engine_label",
     "kas_bundle_route",
     "kas_route",
+    "key_preload_path",
     "kas_spawn_takes_bundle",
     "last_kas_route",
     "last_relay_takes_crew_sign_in",
@@ -248,6 +249,13 @@ def bundle_spawn_argv(installed: InstalledKasBundle) -> list[str]:
     return build_kas_bundle_argv(
         str(installed.node_bin), str(installed.acp_server), environ=os.environ
     )
+
+
+def key_preload_path() -> str:
+    """Where a key-signed engine's ``--require`` preload lives, for diagnostics."""
+    from kiro_crew.acp.kas_key_preload import preload_path
+
+    return str(preload_path())
 
 
 def _kas_role_choices() -> list[object] | None:

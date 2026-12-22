@@ -24,9 +24,11 @@ NEW = "builder-bot"
 CREATE = ("POST", "/api/agents", handlers.api_kirocrew_agents_create)
 
 
-def _put(bot: dict[str, Any], name: str, body: Any, who: str = "owner"):
+def _put(bot: dict[str, Any], name: str, body: Any, who: str = "owner", **sent: Any):
     async def go(client):
-        r = await client.put(BASE.format(slug=name), json=body, headers={"X-Test-Auth": who})
+        r = await client.put(
+            BASE.format(slug=name), **(sent or {"json": body}), headers={"X-Test-Auth": who}
+        )
         return r.status, await r.json()
 
     return run_guide_app(
@@ -174,3 +176,42 @@ def test_a_create_writes_the_memory_line_its_api_twin_writes(bot, monkeypatch) -
     assert [(route, info, b["name"], via) for route, info, b, _before, via in lines] == [
         (("POST", "/api/agents"), {"name": NEW}, NEW, "via the Crew API"),
     ]
+
+
+def test_a_hand_edited_name_the_slug_lookup_skips_is_not_answered_as_a_bot(bot) -> None:
+    import dataclasses
+
+    from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
+
+    cfg = KiroCrewConfig.load()
+    cfg.agents["bot "] = dataclasses.replace(cfg.agents[ORDINARY], member_id="hand-edited")
+    cfg.save()
+    _invalidate_config_cache()
+    # The other Owner Bot routes skip the key: its slug answers 404.
+    assert bot_config_tests._send(bot, "GET", BASE.format(slug="hand-edited"))[0] == 404
+    status, served = _put(bot, "bot%20", {"kiro_agent": DEFAULT})
+    assert status == 400, served
+    assert served["error"]["param"] == "name"
+    assert _stored("bot ").member_id == "hand-edited"
+
+
+def test_a_body_sent_without_content_length_is_held_to_the_cap(bot) -> None:
+    import json
+
+    from kiro_crew.dashboard.crew_api_owner_bot_register import _BODY_MAX
+
+    async def chunks():
+        # An async generator goes out chunked: no Content-Length header.
+        yield json.dumps({"kiro_agent": DEFAULT}).encode() + b" " * _BODY_MAX
+
+    status, served = _put(bot, NEW, None, data=chunks())
+    assert status == 400, served
+    assert served["error"]["message"] == "the body is too large"
+    assert _stored(NEW) is None
+
+
+def test_a_body_nested_too_deep_to_parse_is_400_and_nothing_is_made(bot) -> None:
+    status, served = _put(bot, NEW, None, data=b"[" * 50_000)
+    assert status == 400, served
+    assert served["error"]["message"] == "the body is not JSON"
+    assert _stored(NEW) is None

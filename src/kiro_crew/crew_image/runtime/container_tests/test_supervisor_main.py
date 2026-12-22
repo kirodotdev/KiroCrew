@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from container.common import ConfigError, Settings
+from container.common import dumpable as dumpable_mod
 from container.supervisor import __main__ as entry
 from container.supervisor import backend as backend_mod
 from container.supervisor.backend import build_backend_env as _real_build_backend_env
@@ -341,13 +342,11 @@ def test_run_refuses_when_nothing_was_delivered_rather_than_using_what_is_there(
 def test_run_drops_both_credential_shapes_from_its_own_environment(
     wired, tmp_path, monkeypatch, name
 ):
-    """The front inherits this process's environment whole, so neither name may stay.
+    """The front and the sidecar start with a copy of this process's environment.
 
     ``build_backend_env`` only ever cleaned the COPY handed to the backend, and
-    ``_start_front`` is spawned with no env argument at all -- and the front's own exec
-    resets the dumpable flag this process clears for itself, so its ``/proc`` entry is
-    readable by a same-uid worker. Dropping both here is what keeps a credential out of
-    that second process.
+    ``_start_front`` and ``_start_sidecar`` copy this process's own environment, so
+    dropping both names here is what keeps a credential out of those two processes.
 
     ``KIRO_API_KEY`` is included even though nothing is meant to deliver it: the secrets
     path derives each destination from its secret's name with no allowlist refusing that
@@ -396,13 +395,17 @@ def test_a_prctl_that_ran_and_refused_is_fatal_on_linux(monkeypatch):
     """Failing open here would serve turns with the credential published to the worker."""
     monkeypatch.setattr(sys, "platform", "linux")
     with pytest.raises(ConfigError, match="non-dumpable"):
-        entry.make_non_dumpable(clear=lambda: "prctl(PR_SET_DUMPABLE, 0) failed with errno 1")
+        entry.make_non_dumpable(
+            process="supervisor", clear=lambda: "prctl(PR_SET_DUMPABLE, 0) failed with errno 1"
+        )
 
 
 def test_a_platform_without_prctl_only_warns(monkeypatch):
     """This module is imported by tests on runners that are not the image."""
     monkeypatch.setattr(sys, "platform", "win32")
-    entry.make_non_dumpable(clear=lambda: "libc.so.6 not loadable")  # must not raise
+    entry.make_non_dumpable(
+        process="supervisor", clear=lambda: "libc.so.6 not loadable"
+    )  # must not raise
 
 
 def test_the_real_prctl_call_succeeds_where_the_image_runs():
@@ -414,7 +417,7 @@ def test_the_real_prctl_call_succeeds_where_the_image_runs():
     """
     if not sys.platform.startswith("linux"):
         pytest.skip("the crew container runs on Linux; prctl is a Linux contract")
-    assert entry._clear_dumpable() == ""
+    assert dumpable_mod._clear_dumpable() == ""
 
 
 # --- run() aborts on a missing credential before the backend starts --------

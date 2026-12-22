@@ -73,11 +73,18 @@ _CREATE_ROUTE: Final = ("POST", "/api/agents")
 
 
 def _existing(cfg: Any, value: str) -> list[str]:
-    """Config names of the Bots *value* names, by slug and by exact config name."""
-    from kiro_crew.dashboard.handlers.members import _member_names_for_slug
+    """Config names of the Bots *value* names, by slug and by exact config name.
+
+    A name the slug lookup skips as not addressable is skipped here too: the other
+    Owner Bot routes answer ``404`` for it.
+    """
+    from kiro_crew.dashboard.handlers.members import (
+        _member_name_is_addressable,
+        _member_names_for_slug,
+    )
 
     names = list(_member_names_for_slug(cfg, value))
-    if value in cfg.agents and value not in names:
+    if value in cfg.agents and value not in names and _member_name_is_addressable(value):
         names.append(value)
     return names
 
@@ -126,17 +133,20 @@ def _created(response: web.StreamResponse, value: str) -> web.StreamResponse:
 
 async def _register(request: web.Request, twin: Handler) -> web.StreamResponse:
     from kiro_crew.config.sections_agent_fields import MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
+    from kiro_crew.dashboard.handlers._shared import read_capped_body
     from kiro_crew.dashboard.handlers.change_cards import _replay_payload
     from kiro_crew.members import is_crew_id
 
     value = request.match_info.get("slug", "")
     # Made before the body is read: aiohttp clones only a request whose body is unread.
     template = request.clone()
-    if request.content_length is not None and request.content_length > _BODY_MAX:
+    # The cap holds whether or not the body declares a Content-Length.
+    raw = await read_capped_body(request, _BODY_MAX)
+    if raw is None:
         return _error(request, 400, "invalid_request", "the body is too large")
     try:
-        body = await request.json()
-    except (ValueError, UnicodeDecodeError, LookupError):
+        body = json.loads(raw.decode(request.charset or "utf-8"))
+    except (ValueError, UnicodeDecodeError, LookupError, RecursionError):
         return _error(request, 400, "invalid_request", "the body is not JSON")
     if not isinstance(body, dict):
         return _error(request, 400, "invalid_request", "the body must be a JSON object")
@@ -202,7 +212,7 @@ async def _register(request: web.Request, twin: Handler) -> web.StreamResponse:
     if response.status == 409 and _code_of(response) == "agent_exists":
         # Another register of the same name landed first: answer as its repeat would.
         cfg = await asyncio.to_thread(_load_config)
-        if value in cfg.agents:
+        if value in _existing(cfg, value):
             return _unchanged(request, cfg, value)
     ok = response.status < 400
     await _audit_soon(

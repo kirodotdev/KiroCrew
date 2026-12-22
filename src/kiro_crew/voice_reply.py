@@ -734,9 +734,9 @@ async def _run_tts_subprocess(
     """
     sandbox_cleanup: str | None = None
     try:
-        # Both preparation steps stat the filesystem — the sandbox probe walks
-        # PATH, and the cgroup wrap ensures the parent slice's limits — so
-        # neither may run inline on the event loop.
+        # The chokepoint stats the filesystem (the sandbox probe walks PATH, the
+        # cgroup wrap ensures the parent slice's limits), so it runs off the event
+        # loop. It already applies the cgroup scope; a second one nests and fails.
         cmd, child_env, sandbox_cleanup = await sandboxed_spawn_argv_async(
             cmd,
             mode="standard",
@@ -744,7 +744,6 @@ async def _run_tts_subprocess(
         )
         if IS_WINDOWS:  # the engine there is Windows PowerShell 5.1 (resolve_system_tts)
             child_env = platform_compat.windows_powershell_env(child_env)
-        cmd = await asyncio.to_thread(cgroup_scope_argv, cmd)  # cgroup DoS ceiling
         proc = await create_subprocess_limited(
             *cmd,
             env=child_env,

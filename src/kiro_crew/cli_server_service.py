@@ -127,7 +127,8 @@ def _logs_cmd(args: argparse.Namespace) -> None:
     Order of preference:
       1. the USER journal (``journalctl --user``) when the per-user unit — the
          SELinux remedy's gateway — is the one running, or the only one installed
-      2. systemd journal (if the system service is installed on Linux)
+      2. systemd journal (if the system service is installed on Linux, or still
+         runs after its unit file was removed)
       3. launchd stdout file (macOS)
       4. ``~/.kiro/crew/gateway.log`` (foreground gateway)
     """
@@ -146,12 +147,19 @@ def _logs_cmd(args: argparse.Namespace) -> None:
         resources=f"follow={follow} lines={lines} platform={plat.value}",
     )
 
-    system_unit = plat == Platform.SYSTEMD and svc_linux.UNIT_PATH.exists()
-    user_unit = plat == Platform.SYSTEMD and svc_linux.user_unit_installed()
+    # A unit of ours the manager still runs after its file was removed and the
+    # manager reloaded (LoadState=not-found) counts in its scope, so its journal
+    # is read exactly as while the file is in place.
+    system_unit = plat == Platform.SYSTEMD and (
+        svc_linux.UNIT_PATH.exists() or svc_linux.system_unit_runs_without_unit_file()
+    )
+    user_unit = plat == Platform.SYSTEMD and (
+        svc_linux.user_unit_installed() or svc_linux.user_unit_active()
+    )
     # A gateway running as the per-user unit (what the SELinux refusal hands the
     # operator) logs to the account's OWN journal, which the system-scope arm
     # below never opens — and that arm always execs or exits once the system unit
-    # file exists, so on a host where a stopped system unit was left beside the
+    # counts, so on a host where a stopped system unit was left beside the
     # running user unit it would tail the dead unit's journal. The user journal
     # therefore goes first whenever its unit is the running one (or the only
     # one). `journalctl --user` reads it without privilege, so there is no sudo
