@@ -30,6 +30,17 @@ Provisioning that satisfies all three belongs in `setup[]`; checks belong in
 `gates[]`. Provisioning that cannot satisfy them (the Playwright **system
 libraries**, which need root) belongs to documented one-time host setup instead.
 
+
+## Every gate before every push
+
+Deferring tests to CI defers the full suites, never a gate: every `gates[]` entry
+(lint, types, static ratchets, commit subjects, frontend build) and every check in
+`references/phase-2-gates.md` that applies must exit 0 on the exact head before
+EVERY push, so CI gets no red a local run could show. In a profile other than Kiro
+Crew's, a gate that runs a whole test suite (an auto-detected `python -m pytest -q`)
+is a full suite and stays CI's. A gate whose tool is missing is reported by name, not
+skipped silently. Only a user who forbids every local pytest run in so many words
+turns off the pytest gates; name them as not run in the report.
 ## Copy the whole CI step, not the half that looks like the check
 
 A workflow step is often two commands: the detector's own self-test, then the
