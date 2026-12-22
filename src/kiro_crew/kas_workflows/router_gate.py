@@ -579,8 +579,8 @@ async def _run_refusal(self: KasWorkflowRouter, workflow_id: str) -> str | None:
     the switch is off, read off the loop: with it off nothing of Kiro Agent's
     workflows goes on but the reads and Stop of a held run, so a new request that
     reads it off here is refused and none is answered. A new request whose last
-    switch read, right before its approval is sent (``router_answers._send_allow``),
-    finds it off is held. A request held before the switch went off stays held: for
+    switch read, under the write lock right before its approval is written
+    (``router_answers._send``), finds it off is held. A request held before the switch went off stays held: for
     a held step, :data:`SWITCHED_OFF_REFUSAL` is not a refusal, and a person's allow
     or the mode sweep that reads it leaves the step waiting for a Stop.
     """
@@ -891,9 +891,9 @@ async def recheck_pending(
     it is judged again, and approved only when nothing else now holds or refuses it,
     as a live YOLO would have run it unasked. One that kept no identity event
     cannot be judged again, so it keeps waiting for the person. With the switch off,
-    read when a step is judged again or right before its approval is sent
-    (``router_answers._send_allow``), nothing is approved or rejected: the step
-    keeps waiting.
+    read when a step is judged again or under the write lock right before its
+    approval is written (``router_answers._send``), nothing is approved or rejected:
+    the step keeps waiting.
     """
     answered = 0
     for stale in [k for k in self._decided_under if k not in self._pending]:

@@ -1116,17 +1116,22 @@ class KasWorkflowRouter:
             )
         except Exception as exc:  # noqa: BLE001 -- an allow that cannot be logged is not sent
             raise KasWorkflowError("The answer could not be logged, so it was not sent.") from exc
-        if allowed and await _r_answers._switch_withholds(self, row):  # read right before the send
-            raise KasWorkflowError(_r_gate.SWITCHED_OFF_ANSWER)
         if self._pending.get(key) is not approval:
             raise KasWorkflowError("That approval is no longer waiting.")
+        # Sent while still on the waiting list: an allow the switch, read under the
+        # write lock, withholds stays there with nothing to put back.
+        sent = await self._send(
+            approval.claim, _r_answers._selected(sent_id), approval_row=row if allowed else None
+        )
+        if sent is None:
+            raise KasWorkflowError(_r_gate.SWITCHED_OFF_ANSWER)
         if kind == "allow_always" and not approval.one_time_only and approval.grant_key:
             self._record_step_grant(approval.session_id, approval.grant_key)
         self._pending.pop(key, None)
         self._decided_under.pop(key, None)
         self.revision += 1
         self._retire(key)
-        if not await self._send(approval.claim, _r_answers._selected(sent_id)):
+        if not sent:
             raise KasWorkflowError("The step's Kiro Agent session is gone; nothing was answered.")
 
     # ── Questions ──

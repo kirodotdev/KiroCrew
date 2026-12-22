@@ -5,8 +5,9 @@ step again (the input screen and the tool gate) before its approval is sent. The
 switch is read right before the approval goes to Kiro Agent, and a switch read as
 off while the step is judged is not a refusal: in both cases nothing is sent and the
 step's permission request stays, until a Stop answers it. These tests turn the
-switch off inside the input screen, before the step is judged again, or right
-after an approval's security-log row is written.
+switch off inside the input screen, before the step is judged again, right after
+an approval's security-log row is written, or while the approval waits for the
+write lock.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ class _Chat:
         self.off_in_screen = False
         self.off_in_name_check = False
         self.off_after_approval_row = False
+        self.off_at_write = False
 
     def log(self, audits: list[dict[str, Any]], row: dict[str, Any]) -> None:
         audits.append(row)
@@ -66,6 +68,19 @@ class _Chat:
         return None
 
 
+class _SwitchOffAtWrite(FakeRuntime):
+    """A runtime that turns the switch off once an answer holds the write lock, if asked."""
+
+    def __init__(self, chat: _Chat) -> None:
+        super().__init__()
+        self._chat = chat
+
+    async def send_response(self, request_id, result, *, withdrawal_check=None):
+        if self._chat.off_at_write:
+            self._chat.on = False
+        await super().send_response(request_id, result, withdrawal_check=withdrawal_check)
+
+
 def _step_router(chat: _Chat, audits: list[dict[str, Any]]):
     """Run w0 of chat-1 with step a working in session s0; every security-log row in *audits*."""
     router = make_router(
@@ -78,7 +93,7 @@ def _step_router(chat: _Chat, audits: list[dict[str, Any]]):
     router.note_chat_session(
         "chat-1", None, mode=chat.read_mode, identity=lambda: ("", "", "dashboard:chat-1")
     )
-    rt = FakeRuntime()
+    rt = _SwitchOffAtWrite(chat)
     sink = router.sink_for(rt)
     sink.on_notification(
         wire.NOTIFY_RUN_START,
@@ -297,6 +312,38 @@ async def test_an_approval_the_switch_withholds_gets_a_row_naming_its_request(pa
         rid = await _approve(path, router, rt, sink, chat)
 
     # Then: a withheld row names the same request as the approval row, and nothing is sent
+    _assert_withheld(audits, before, rid, path, rt, router)
+
+
+@pytest.mark.parametrize("path", ["step-grant", "trust", "sweep", "person"])
+async def test_an_approval_is_withheld_when_workflows_go_off_while_it_waits_for_the_write_lock(
+    path,
+):
+    # Given: a step that holds the person's Always for its write, a Trust chat's step
+    # that has not asked yet, or a step's write waiting for a person in a Normal chat
+    chat, audits = _Chat("trust" if path == "trust" else "normal"), []
+    with patch.object(soft_confirm, "off_state", return_value=_NOTHING_OFF):
+        if path == "step-grant":
+            router, rt, sink = await _granted_step(chat, audits)
+        else:
+            router, rt, sink = _step_router(chat, audits)
+        if path in ("sweep", "person"):
+            await _asks(router, rt, sink, 1, _WRITE)
+        before = len(audits)
+
+        # When: the step grant, Trust, the Trust sweep or the person's Allow once approves
+        # it, and workflows are turned off once its answer holds the write lock
+        chat.off_at_write = True
+        rid = await _approve(path, router, rt, sink, chat)
+
+    # Then: a withheld row names the same request as the approval row, and nothing is sent
+    _assert_withheld(audits, before, rid, path, rt, router)
+
+
+def _assert_withheld(
+    audits: list[dict[str, Any]], before: int, rid: int, path: str, rt: FakeRuntime, router
+) -> None:
+    """Request *rid* has its approval row and one withheld row after *before*, and waits."""
     rows = [row for row in audits[before:] if row.get("request_id") == str(rid)]
     approval = "approved" if path == "person" else "auto_approved"
     assert [row["outcome"] for row in rows] == [approval, "withheld"]
