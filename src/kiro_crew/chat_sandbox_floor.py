@@ -208,20 +208,18 @@ async def stamp_slot(state: Any, slot: Any, floor: str, session_key: str) -> Non
     await run_to_completion(commit())
 
 
-async def stamp_slot_error(
-    state: Any, slot: Any, floor: str, session_key: str
-) -> dict[str, str] | None:
-    """The create route's error body when a floor cannot be saved, otherwise ``None``."""
+async def stamp_slot_error(state: Any, slot: Any, floor: str, session_key: str) -> str | None:
+    """The create route's error text when a floor cannot be saved, otherwise ``None``.
+
+    The route answers it as ``{"error": <this>, "code": SANDBOX_FLOOR_UNPERSISTED}``.
+    """
     try:
         await stamp_slot(state, slot, floor, session_key)
     except Exception:
         logging.getLogger(__name__).warning(
             "Could not save the chat's sandbox floor", exc_info=True
         )
-        return {
-            "error": "Could not save the chat's sandbox floor. Try again.",
-            "code": SANDBOX_FLOOR_UNPERSISTED,
-        }
+        return "Could not save the chat's sandbox floor. Try again."
     return None
 
 

@@ -919,13 +919,13 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             if is_new_slot:
                 _retract_failed_newborn(state, slot)
             return _mate_home_locked_response()
-        floor_error = await chat_sandbox_floor.stamp_slot_error(
+        if floor_error := await chat_sandbox_floor.stamp_slot_error(
             state, slot, sandbox_floor, effective_session_key(slot)
-        )
-        if floor_error:
+        ):
             if is_new_slot:
                 _retract_failed_newborn(state, slot)
-            return web.json_response(floor_error, status=503)
+            code = chat_sandbox_floor.SANDBOX_FLOOR_UNPERSISTED
+            return web.json_response({"error": floor_error, "code": code}, status=503)
         # Pin title if explicitly provided (prevents auto-title from overwriting).
         # A cron caller uses this route as both create and reopen. Its title names
         # the new session, but a later reopen must not undo a user's rename.
