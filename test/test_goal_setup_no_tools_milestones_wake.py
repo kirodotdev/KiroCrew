@@ -64,3 +64,19 @@ def test_the_card_kickoff_keeps_its_promise_of_the_milestones_turn() -> None:
     step4 = next(line for line in lines if line.startswith("4. "))
     assert _PROMISE.search(step4)
     assert "set_key_results" in next(line for line in lines if line.startswith("3. "))
+
+
+def test_no_tools_kickoff_offers_no_check_in_that_already_runs() -> None:
+    """A Schedules-tab switch posts nothing in the chat, so the record decides."""
+    _seed()
+    slug = _slug(ORDINARY)
+    member_goals.set_goal(slug, ORDINARY, "Ship the docs site", by="user")
+    member_goals.set_schedules(slug, ORDINARY, {"weekly": True})
+    member_goals.set_goal(slug, ORDINARY, "Answer every issue", by="user")
+    rec = member_goals.read_goals(slug, ORDINARY)
+    text = goal_setup.kickoff_prompt(rec, rec["goals"][-1]["id"], has_mate_tools=False)
+    assert text is not None
+    step4 = next(line for line in text.splitlines() if line.startswith("4. "))
+    assert "Schedules tab" not in step4
+    assert "already runs" in step4
+    assert not _PROMISE.search(step4)

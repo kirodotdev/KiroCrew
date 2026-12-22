@@ -3873,7 +3873,10 @@ view: a stage opened for another of its sessions closes the older one.
   to add them on the Goals tab; that save sends no turn (below), so the kickoff
   (`goal_setup.kickoff_step4_no_tools`) has it offer the three reminders on the
   user's next message after it wrote them, unless the chat already shows that
-  one runs (its context carries no schedule state). A goal removed before the turn would run sends nothing; removing a
+  one runs (its context carries no schedule state). When the goal record already
+  has a Daily, Weekly or Monthly switch on (a Schedules-tab switch posts nothing
+  in the chat), the kickoff uses `goal_setup.kickoff_step4_no_tools_running`
+  instead and offers none. A goal removed before the turn would run sends nothing; removing a
   goal on the Goals tab instead replaces that waiting nudge with a
   `[Goal removed]` turn (`schedule_removed_nudge`, same wait): it quotes the
   removed goal, lists what is left (or says no goal is left and every check-in

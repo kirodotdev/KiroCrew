@@ -112,6 +112,14 @@ def kickoff_prompt(
             if has_mate_tools
             else "goal_setup.kickoff_heartbeat_no_tools"
         )
+    # Without the tools the Bot offers the reminders itself, but a switch turned
+    # on in the Schedules tab posts nothing in the chat, so the record decides.
+    if has_mate_tools:
+        step4 = "goal_setup.kickoff_step4_tools"
+    elif any((rec.get("schedules") or {}).get(c) for c in _REMINDERS):
+        step4 = "goal_setup.kickoff_step4_no_tools_running"
+    else:
+        step4 = "goal_setup.kickoff_step4_no_tools"
     lines = [
         crewmate_prompts.fill(
             "goal_setup.kickoff_head",
@@ -125,11 +133,7 @@ def kickoff_prompt(
             "goal_setup.kickoff_step2_ledger" if ledger else "goal_setup.kickoff_step2", n=n
         ),
         step3 + T("goal_setup.kickoff_unmeasured"),
-        T(
-            "goal_setup.kickoff_step4_tools"
-            if has_mate_tools
-            else "goal_setup.kickoff_step4_no_tools"
-        ),
+        T(step4),
         T("goal_setup.kickoff_small_set"),
         T("goal_setup.one_thing"),
     ]
