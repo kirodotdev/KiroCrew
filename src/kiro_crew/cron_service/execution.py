@@ -376,6 +376,7 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # reached the stamp in `_execute`, so on it these still hold the
     # last completed run's values and the copy changes nothing.
     target.limit_hold_until = run.limit_hold_until
+    target.limit_hold_from_usage = run.limit_hold_from_usage
     # A Crew API schedule's last ``resp_`` id, which only its run path writes. Never
     # over a newer outcome: a record Cancel run or the reaper froze before its stopped
     # run wrote one (``record_crew_api_stop_async``) carries the run before it.

@@ -13,7 +13,10 @@ dashboard reads nothing.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Final
+
+logger = logging.getLogger(__name__)
 
 #: How often a read looks whether the usage refresh already running has ended.
 _IN_FLIGHT_POLL_SECS: Final[float] = 0.1
@@ -41,8 +44,26 @@ async def _read(state: Any) -> None:
     await sessions._fetch_usage_bg(vault_owned=vault_owned)
 
 
+async def _release_cron_holds(crons: Any) -> None:
+    try:
+        await crons.release_usage_limit_holds_async()
+    except Exception:  # noqa: BLE001 - the next reading with no spent window asks again
+        logger.warning("Could not end the scheduled jobs' usage-limit holds", exc_info=True)
+
+
+def _spawn_release(state: Any) -> None:
+    task = asyncio.get_running_loop().create_task(_release_cron_holds(state.crons))
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+
+
 def bind(state: Any) -> None:
-    """Make *state*'s usage refresh the read a Kiro 402 waits for (idempotent)."""
-    from kiro_crew.usage_limit_pause import set_usage_refresher
+    """Bind *state* to the pause rule (idempotent).
+
+    Its usage refresh is the read a Kiro 402 waits for, and its cron service ends the
+    scheduled jobs' saved holds when the account changes or has no spent window.
+    """
+    from kiro_crew.usage_limit_pause import set_hold_releaser, set_usage_refresher
 
     set_usage_refresher(lambda: _read(state))
+    set_hold_releaser(lambda: _spawn_release(state))

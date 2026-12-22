@@ -770,6 +770,8 @@ class CronService:
     unack_job = _job_writes.unack_job
     unack_job_async = _job_writes.unack_job_async
     _unack_job_locked = _job_writes._unack_job_locked
+    release_usage_limit_holds_async = _job_writes.release_usage_limit_holds_async
+    _release_usage_limit_holds_locked = _job_writes._release_usage_limit_holds_locked
     record_continued_run_async = _job_writes.record_continued_run_async
     _record_continued_run_locked = _job_writes._record_continued_run_locked
     record_crew_api_stop_async = _job_writes.record_crew_api_stop_async

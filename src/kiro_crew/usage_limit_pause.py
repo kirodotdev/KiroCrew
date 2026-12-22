@@ -72,8 +72,11 @@ _windows: tuple[UsageWindowReading, ...] = ()
 _refresh_requested = False
 _limit_met_at: float | None = None
 _account: tuple[str | None, ...] | None = None
+#: The last account a reading named, kept across readings that name none.
+_named_account: tuple[str | None, ...] | None = None
 _refresher: Callable[[], Awaitable[object]] | None = None
 _refreshing: set[asyncio.Future[object]] = set()
+_hold_releaser: Callable[[], None] | None = None
 
 #: The longest a caller waits for :func:`resolve_reset`'s reading: the usage
 #: client's own deadline for one read.
@@ -108,7 +111,8 @@ def note_usage_windows(windows: Sequence[UsageWindowReading]) -> None:
 
     A spent window alone stops nothing (bonus or pack credits may still pay), so the
     hold starts only when a Kiro 402 was met in the last :data:`_LIMIT_MET_SECS`. An
-    empty *windows* is a reading without windows.
+    empty *windows* is a reading without windows. A reading with windows and none spent
+    ends the holds saved on scheduled jobs (:func:`set_hold_releaser`).
     """
     global _windows, _limit_met_at
     reset_at = spent_reset_at(list(windows))
@@ -124,6 +128,8 @@ def note_usage_windows(windows: Sequence[UsageWindowReading]) -> None:
             reset_at = None
     if reset_at is not None:
         note_hold(reset_at)
+    if windows and not any(w.spent for w in windows):
+        _release_saved_holds()
 
 
 def note_published_windows(published: object) -> None:
@@ -143,6 +149,14 @@ def note_published_windows(published: object) -> None:
 
 def forget_account() -> None:
     """The signed-in account changed: drop its windows, its hold and any 402 not yet read."""
+    global _named_account
+    _drop_account_state()
+    with _lock:
+        _named_account = None
+    _release_saved_holds()
+
+
+def _drop_account_state() -> None:
     global _windows, _hold_until, _limit_met_at, _account
     with _lock:
         _account = None
@@ -151,27 +165,61 @@ def forget_account() -> None:
         _limit_met_at = None
 
 
+def set_hold_releaser(releaser: Callable[[], None] | None) -> None:
+    """Register what ends the holds saved on scheduled jobs, or clear it.
+
+    The jobs keep their hold in the cron store, out of this module's reach. *releaser*
+    runs on the event loop and must not block. It ends only a hold whose reset came
+    from a usage reading (:func:`reset_from_usage`): another harness's limit says
+    nothing about this account.
+    """
+    global _hold_releaser
+    _hold_releaser = releaser
+
+
+def _release_saved_holds() -> None:
+    releaser = _hold_releaser
+    if releaser is None:
+        return
+    try:
+        releaser()
+    except Exception:  # noqa: BLE001 - the usage reading that asked must still land
+        logger.warning("Could not end the scheduled jobs' usage-limit holds", exc_info=True)
+
+
 def note_account(account: tuple[str | None, ...]) -> None:
     """Usage was read for *account*: when the state here is another account's, drop it.
 
     Kept here, not taken from the last reading served: a failure marker that names
     no account can come between the two accounts, and must not hide the change.
-    An *account* of only empty parts is an unknown one.
+    An *account* of only empty parts is an unknown one: it proves no change, so the
+    holds saved on scheduled jobs end only at a named account that is not the last named.
     """
-    global _account
+    global _account, _named_account
     known = account if any(account) else None
     with _lock:
         changed = _account is not None and _account != known
+        moved = known is not None and _named_account not in (None, known)
     if changed:
-        forget_account()
+        _drop_account_state()
     with _lock:
         _account = known
+        _named_account = known or _named_account
+    if moved:
+        _release_saved_holds()
+
+
+def reset_from_usage(exc: BaseException) -> bool:
+    """Whether *exc*'s reset is read off the account's usage: a Kiro limit that names none."""
+    return (
+        getattr(exc, "usage_limit_reset_at", None) is None
+        and getattr(exc, "kiro_usage_limit", False) is True
+    )
 
 
 def _known_reset(exc: BaseException) -> object:
-    at = getattr(exc, "usage_limit_reset_at", None)
-    if at is not None or getattr(exc, "kiro_usage_limit", False) is not True:
-        return at
+    if not reset_from_usage(exc):
+        return getattr(exc, "usage_limit_reset_at", None)
     with _lock:
         windows = list(_windows)
     return spent_reset_at(windows)
@@ -277,13 +325,15 @@ def first_notice(reset_at: float) -> bool:
 
 
 def reset_state() -> None:
-    """Forget the hold, the notice, the windows, any refresh request and the refresher. Test helper."""
+    """Forget the holds, the notice, the windows, any refresh request and both hooks. Test helper."""
     global _hold_until, _noticed_reset, _windows, _refresh_requested, _limit_met_at, _refresher
-    global _account
+    global _account, _named_account, _hold_releaser
     _refresher = None
+    _hold_releaser = None
     _refreshing.clear()
     with _lock:
         _account = None
+        _named_account = None
         _hold_until = None
         _noticed_reset = None
         _windows = ()
@@ -306,8 +356,10 @@ __all__ = [
     "record_hold",
     "refuse_while_held",
     "request_usage_refresh",
+    "reset_from_usage",
     "reset_state",
     "resolve_reset",
+    "set_hold_releaser",
     "set_usage_refresher",
     "take_refresh_request",
 ]

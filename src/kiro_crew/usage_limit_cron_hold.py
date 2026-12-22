@@ -9,7 +9,9 @@ whose reset is known), the run:
   march toward auto-pause or the failure backoff;
 - holds the job until the reset (``CronJob.limit_hold_until``), which every
   schedule reader honours through ``CronJob.failure_backoff_until`` (the
-  Schedule board does not show it as failures);
+  Schedule board does not show it as failures), or until the account changes or has
+  no spent window, when a usage reading gave the reset
+  (:func:`kiro_crew.usage_limit_pause.set_hold_releaser`);
 - writes its ending into the job's tab, and rings the bell once per window,
   not once per job (:func:`kiro_crew.usage_limit_pause.first_notice`).
 
@@ -38,7 +40,12 @@ def hold_for_usage_limit(job: Any, exc: BaseException, dashboard_state: Any) -> 
 
     Never raises past the hold itself: the tab row and the bell are best-effort.
     """
-    from kiro_crew.usage_limit_pause import first_notice, limit_reset_at, note_hold
+    from kiro_crew.usage_limit_pause import (
+        first_notice,
+        limit_reset_at,
+        note_hold,
+        reset_from_usage,
+    )
 
     # A one-shot is parked or paused after a failed run and never runs again, so a
     # hold would promise a next run that never comes: it keeps today's failure alert.
@@ -50,6 +57,7 @@ def hold_for_usage_limit(job: Any, exc: BaseException, dashboard_state: Any) -> 
     current = job.limit_hold_until
     if isinstance(current, bool) or not isinstance(current, (int, float)) or current < reset_at:
         job.limit_hold_until = reset_at
+        job.limit_hold_from_usage = reset_from_usage(exc)
     # This run's own outcome: its history row reads ``held`` (``execution.close_run``).
     job.usage_limit_held_run = True
     note_hold(reset_at)

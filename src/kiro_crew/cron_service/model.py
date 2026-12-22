@@ -442,6 +442,10 @@ class CronJob:
     # failure backoff, and the run that met the limit counts toward no auto-pause
     # (``kiro_crew.usage_limit_pause``). 0.0 = none.
     limit_hold_until: float = 0.0
+    # Whether that reset came from the signed-in Kiro account's usage reading, so a sign-in
+    # with another account, or a reading with no spent window, ends the hold early
+    # (``release_usage_limit_holds_async``). False for a limit that named its own reset.
+    limit_hold_from_usage: bool = False
     # How many consecutive failed runs auto-pause this job. 0 = never auto-pause
     # (the job keeps running however often it fails, on the failure backoff of
     # :meth:`failure_backoff_until` from the default threshold on). Read it through
@@ -882,6 +886,7 @@ class CronJob:
         self.auto_paused_at_start = None
         self.consecutive_failures = 0
         self.limit_hold_until = 0.0
+        self.limit_hold_from_usage = False
         self.last_failure_hash = ""
         self.last_failure_at = 0.0
         if self.auto_paused:

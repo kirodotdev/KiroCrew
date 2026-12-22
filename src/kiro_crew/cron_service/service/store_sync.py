@@ -599,6 +599,7 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     _enable_job_locked              _file_lock  enable_job_async → to_thread; sync CLI/MCP
     _ack_job_locked                 _file_lock  ack_job_async → to_thread; sync
     _unack_job_locked               _file_lock  unack_job_async → to_thread; sync
+    _release_usage_limit_holds_locked  _file_lock  release_usage_limit_holds_async → to_thread
     _record_crew_api_stop_locked    _file_lock  record_crew_api_stop_async → to_thread
     _merge_job_result               _file_lock  _run_job_isolated → to_thread; BACKGROUND
     _merge_terminal_state_locked    _file_lock  _force_reap / cancel → to_thread; BACKGROUND

@@ -684,6 +684,47 @@ def _unack_job_locked(self: CronService, job_id: str, ack_id: str | None = None)
     return False
 
 
+async def release_usage_limit_holds_async(self: CronService) -> int:
+    """End the holds that wait for a reset read off the Kiro account's usage; how many.
+
+    Called when the account changed or its reading has no spent window
+    (``usage_limit_pause.set_hold_releaser``). With no such hold it takes no lock.
+    Raises :class:`CronStoreBusy` (retryable) on sustained contention.
+    """
+    if not any(job.limit_hold_from_usage for job in self._jobs):
+        return 0
+    released = await asyncio.to_thread(self._release_usage_limit_holds_locked)
+    if released:
+        self._arm_timer()
+        logger.info("Cron: ended the usage-limit hold of %d job(s)", released)
+        if self._push_refresh:
+            self._push_refresh("crons")
+    return released
+
+
+def _release_usage_limit_holds_locked(self: CronService) -> int:
+    """Lock/reload/mutate/save core of :meth:`release_usage_limit_holds_async`.
+
+    A failure streak keeps its own backoff, and a limit that named its own reset
+    (another harness's) keeps its hold.
+    """
+    with self._file_lock():
+        self._sync_for_write()
+        held = [(job, job.limit_hold_until) for job in self._jobs if job.limit_hold_from_usage]
+        if not held:
+            return 0
+        for job, _until in held:
+            job.limit_hold_until, job.limit_hold_from_usage = 0.0, False
+        # Restore the holds a failed save never cleared (see :meth:`_ack_job_locked`).
+        try:
+            self._save()
+        except BaseException:
+            for job, until in held:
+                job.limit_hold_until, job.limit_hold_from_usage = until, True
+            raise
+        return len(held)
+
+
 async def record_continued_run_async(
     self: CronService, job_id: str, result: str, ended_at: float
 ) -> bool:
