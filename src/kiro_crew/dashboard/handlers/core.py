@@ -763,7 +763,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _drop_retired_keys,
         _keep_omitted_session_environment_keys,
         _keep_saved_profiles,
-        _memory_cloud_sync_forbidden,
+    )
+    from kiro_crew.dashboard.handlers.core_config_patch import (
+        _memory_cloud_sync_forbidden as _memory_cloud_sync_forbidden,
+    )
+    from kiro_crew.dashboard.handlers.core_config_patch import (
         _profile_ids,
         _session_environment_key_validators,
         _str_list_problem,
