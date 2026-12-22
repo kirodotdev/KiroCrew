@@ -200,3 +200,79 @@ def test_a_call_made_under_the_session_registry_lock_is_not_held(gate, runtime_f
     finally:
         release.set()
         pool.shutdown(wait=True)
+
+
+def _shut_down_beside(pool) -> threading.Thread:
+    """Start ``pool.shutdown`` on a thread and return once it has queued its stop or waits
+    for the call another thread is handing over."""
+    thread = threading.Thread(target=pool.shutdown, kwargs={"wait": False}, daemon=True)
+    thread.start()
+    handed = getattr(pool, "_handed", None)
+    wait_until(lambda: not thread.is_alive() or bool(handed is not None and handed._waiters))
+    return thread
+
+
+def test_a_call_leaving_the_gate_as_the_pool_shuts_down_still_runs(gate, monkeypatch):
+    """The gate let a held call go, and the pool shuts down before that call is queued:
+    it is queued ahead of the stop, so its future resolves."""
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="t-pf9", gate=gate)
+    gate.person_started()
+    gate.running = WIDTH  # the places are taken, so the call is held
+    held = _submit(pool, lambda: "ran")
+    real_start, stops = gate._start, []
+
+    def start_as_the_pool_stops(start):
+        stops.append(_shut_down_beside(pool))
+        real_start(start)
+
+    monkeypatch.setattr(gate, "_start", start_as_the_pool_stops)
+    gate.person_ended()
+    assert held.result(default_timeout()) == "ran"
+    (stop,) = stops
+    stop.join(default_timeout())
+    assert not stop.is_alive()
+
+
+def test_a_call_that_reaches_the_gate_after_the_pool_shut_down_still_runs(gate, monkeypatch):
+    """``submit`` took the call, and the pool shuts down before the gate holds it."""
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="t-pf10", gate=gate)
+    gate.person_started()
+    gate.running = WIDTH
+    real_admit, stops = gate.admit, []
+
+    def admit_after_the_stop(start):
+        stops.append(_shut_down_beside(pool))
+        real_admit(start)
+
+    monkeypatch.setattr(gate, "admit", admit_after_the_stop)
+    assert _submit(pool, lambda: "ran").result(default_timeout()) == "ran"
+    stops[0].join(default_timeout())
+    assert not stops[0].is_alive()
+
+
+def test_a_shutdown_that_cancels_cancels_a_held_call_too(gate):
+    """Cancelling a queued background call frees its place under the shutdown, which
+    takes the next held call: it is cancelled as well, and the shutdown returns."""
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="t-pf11", gate=gate)
+    release, busy = threading.Event(), threading.Event()
+
+    def block():
+        busy.set()
+        release.wait(default_timeout())
+
+    running = _submit(pool, block)
+    assert busy.wait(default_timeout())
+    queued = _submit(pool, lambda: "queued")  # admitted, behind the one worker
+    gate.person_started()
+    held = _submit(pool, lambda: "held")
+    gate.people = 0  # the next place that frees goes to the held call
+    stop = threading.Thread(
+        target=pool.shutdown, kwargs={"wait": False, "cancel_futures": True}, daemon=True
+    )
+    stop.start()
+    stop.join(default_timeout())
+    assert not stop.is_alive()
+    release.set()
+    running.result(default_timeout())
+    assert queued.cancelled()
+    assert held.cancelled()
