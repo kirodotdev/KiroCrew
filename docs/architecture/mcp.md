@@ -2209,6 +2209,8 @@ gateway start). With it off each is main's:
   take the repository from the shared backend's own folder.
   On, a code channel's conductor is refused `settle`, whose bars only the gateway reads,
   with nothing evaluated or recorded.
+  A ledger-fed reply over its budget also cuts the lists that name what was left out,
+  each counted under `<list>_omitted` (`mcp_work_eval.fit_lists`).
   Queued calls run in arrival order, as on main; on, a person's first,
   then a conductor's, then the rest, oldest first (`mcp_shared_dispatch_queue._take_next_call`).
   Parked steps go to the step pool with no rank and run in arrival order, as on main; on,

@@ -321,7 +321,17 @@ def fit_settle(document: dict[str, Any], render: Callable[[Any], str], budget: i
     if len(text) <= budget:
         return text
     document["truncated"] = True
-    for key in ("skipped", "not_settled", "worker_open", "write_failed", "write_unknown"):
+    lists = ("skipped", "not_settled", "worker_open", "write_failed", "write_unknown")
+    return _trim_until_fits(document, lists, render, budget)
+
+
+def _trim_until_fits(
+    document: dict[str, Any], keys: tuple[str, ...], render: Callable[[Any], str], budget: int
+) -> str:
+    """*document* with rows cut from each list of *keys* in turn until it fits, and from
+    ``omitted``, the ids of the answers cut, last: what is left out is then counted."""
+    text = ""
+    for key in (*keys, "omitted"):
         if document.get(key):
             answers = key in ("results", "not_settled")
             text = trim_list(document, key, render, budget, name_ids=answers)
@@ -484,14 +494,13 @@ def refuse_pr_without_repo(item: Any, accept: dict[str, Any]) -> dict[str, str] 
     }
 
 
-def trim_skipped(
-    document: dict[str, Any], text: str, render: Callable[[Any], str], budget: int
-) -> str:
-    """``_fit_answers``' fourth step: past a lifted item cap, skip reasons outgrow the
-    budget too, so the last go, counted under ``skipped_omitted``."""
-    if len(text) <= budget or not document.get("skipped"):
-        return text
-    return trim_list(document, "skipped", render, budget)
+def fit_lists(document: dict[str, Any], render: Callable[[Any], str], budget: int) -> str:
+    """``_fit_answers``' last step: past a lifted item cap every list grows with the board,
+    the ones that name what was left out included. The ids whose stored bar was left out go
+    first, then skip reasons, then results (their ids under ``omitted``)."""
+    return _trim_until_fits(
+        document, ("elided_acceptance_for", "skipped", "results"), render, budget
+    )
 
 
 def read_for_eval(args: dict[str, Any], caller_key: str, from_ledger: bool) -> dict[str, Any]:

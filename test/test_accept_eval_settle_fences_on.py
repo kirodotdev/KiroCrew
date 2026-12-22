@@ -337,3 +337,35 @@ def test_the_shipped_evaluator_runs_every_command_through_the_bounded_seam(monke
     finally:
         mcp_work_eval._CHECK_LIMIT.reset(token)
     assert proc is None and problem[0] == "error" and limit.cut
+
+
+# -- the lists that name what was left out --
+
+
+@pytest.mark.parametrize("answers", [0, 5])
+def test_a_reply_for_thousands_of_placeholder_bars_fits_and_keeps_the_answers(answers):
+    skipped = [
+        {"id": f"it_{n:08x}", "why": "not concrete", "acceptance": {"kind": "pr_checks"}}
+        for n in range(2000)
+    ]
+    results = [{"id": f"it_f{n:07x}", "verdict": "pass", "evidence": "ok"} for n in range(answers)]
+    doc = {"results": results, "skipped": skipped}
+    text = mcp_work._fit_answers(doc, 29_000)
+    assert len(text) <= 29_000
+    out = json.loads(text)
+    assert len(out["results"]) == answers and "omitted" not in out
+    named = len(out["elided_acceptance_for"])
+    assert out["elided_acceptance_for_omitted"] == 2000 - named
+
+
+def test_the_ids_of_cut_answers_are_cut_and_counted_last():
+    results = [{"id": f"it_{n:08x}", "verdict": "pass", "evidence": "e" * 50} for n in range(3000)]
+    for fit in (
+        lambda: mcp_work._fit_answers({"results": list(results)}, 29_000),
+        lambda: mcp_work_eval.fit_settle({"not_settled": list(results)}, mcp_work._render, 29_000),
+    ):
+        text = fit()
+        assert len(text) <= 29_000
+        out = json.loads(text)
+        kept = len(out.get("results", out.get("not_settled")))
+        assert kept + len(out["omitted"]) + out["omitted_omitted"] == 3000

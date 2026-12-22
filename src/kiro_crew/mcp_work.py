@@ -558,6 +558,10 @@ def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> 
     text = _render(document)
     if len(text) <= budget:
         return text
+    if runtime_fabric_on():
+        from kiro_crew.mcp_work_eval import fit_lists  # noqa: PLC0415 -- on only
+
+        return fit_lists(document, _render, budget)
     results = document["results"]
 
     def _keep(count: int) -> str:
@@ -573,10 +577,6 @@ def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> 
             kept = middle
         else:
             upper = middle - 1
-    if runtime_fabric_on():
-        from kiro_crew.mcp_work_eval import trim_skipped  # noqa: PLC0415 -- on only
-
-        return trim_skipped(document, _keep(kept), _render, budget)
     return _keep(kept)
 
 
