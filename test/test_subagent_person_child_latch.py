@@ -23,9 +23,10 @@ from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
 
 from kiro_crew import agent_budget, claims_fabric, turn_class
 from kiro_crew.agent_budget import (
-    PRIORITY_CHILD,
+    PRIORITY_BACKGROUND,
     PRIORITY_CONDUCTOR,
     PRIORITY_PERSON_CHILD,
+    PRIORITY_RUNNING_CHILD,
     AgentBudget,
 )
 from kiro_crew.messaging.link import canonical_key
@@ -158,7 +159,7 @@ async def test_a_row_without_the_key_reads_false_even_in_a_persons_turn(budget, 
             params.pop("_preassigned_id", None)
         info = await _run(manager, prepared.params["task"], **params, **{reentry: True})
     assert info.person_child is False
-    assert budget.classes[f"subagent:{info.id}"] == PRIORITY_CHILD
+    assert budget.classes[f"subagent:{info.id}"] == PRIORITY_RUNNING_CHILD
 
 
 @pytest.mark.asyncio
@@ -343,7 +344,7 @@ async def test_a_sub_agents_own_sub_agent_is_a_plain_child(budget):
     async with _turn(budget, permits, "subagent:gone01", _PERSON):
         info = await _run(manager, "nested", parent_session_key="subagent:gone01")
     assert info.person_child is False
-    assert budget.classes[f"subagent:{info.id}"] == PRIORITY_CHILD
+    assert budget.classes[f"subagent:{info.id}"] == PRIORITY_RUNNING_CHILD
 
 
 @pytest.mark.asyncio
@@ -357,10 +358,10 @@ async def test_a_turn_no_person_started_spawns_plain_children(budget, conductor)
         budget.conductors.add(canonical_key(_PARENT))
     manager, permits = _manager()
     async with _turn(budget, permits, _PARENT, _WAKE):
-        assert budget.classes[_PARENT] == (PRIORITY_CONDUCTOR if conductor else 4)
+        assert budget.classes[_PARENT] == (PRIORITY_CONDUCTOR if conductor else PRIORITY_BACKGROUND)
         info = await _run(manager, "work", parent_session_key=_PARENT)
     assert info.person_child is False
-    assert budget.classes[f"subagent:{info.id}"] == PRIORITY_CHILD
+    assert budget.classes[f"subagent:{info.id}"] == PRIORITY_RUNNING_CHILD
 
 
 @pytest.mark.asyncio

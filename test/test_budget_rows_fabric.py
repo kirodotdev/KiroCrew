@@ -296,8 +296,7 @@ async def test_rf_row_57_a_granted_server_adds_its_own_cost():
 @pytest.mark.parametrize(("backend", "cap"), [("kas", 1_000_000), ("claude", 3)])
 @pytest.mark.asyncio
 async def test_rf_row_65_a_task_on_another_harness_keeps_mains_step_cap(monkeypatch, backend, cap):
-    from kiro_crew import worker_mcp_selection
-    from kiro_crew.taskrunner_parts import run_steps_fabric
+    from kiro_crew import task_steps_fabric, worker_mcp_selection
 
     asked: list[str] = []
 
@@ -308,8 +307,8 @@ async def test_rf_row_65_a_task_on_another_harness_keeps_mains_step_cap(monkeypa
     monkeypatch.setattr(worker_mcp_selection, "runs_on", runs_on)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: "kas")
     monkeypatch.setattr(limits_off, "gateway_lifted", lambda *a, **k: True)
-    monkeypatch.setattr(run_steps_fabric, "_host_safe_parallel_cap", lambda cfg: 3)
+    monkeypatch.setattr(task_steps_fabric, "_host_safe_parallel_cap", lambda cfg: 3)
     run = SimpleNamespace(task_id="t1")
-    assert await run_steps_fabric.steps_cap(run, 1_000_000) == cap
+    assert await task_steps_fabric.steps_cap(run, 1_000_000) == cap
     assert asked == ["taskrunner:t1:runtime"]
-    assert await run_steps_fabric.steps_cap(run, 2) == 2  # a lower explicit cap stands
+    assert await task_steps_fabric.steps_cap(run, 2) == 2  # a lower explicit cap stands
