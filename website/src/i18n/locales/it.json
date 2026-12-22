@@ -11185,6 +11185,7 @@
         "tool_stalled_give_up": "Uno strumento sembra bloccato — riprova.",
         "session_stuck": "Sessione bloccata{{detail}} — avvia una nuova chat.",
         "shared_runtime_restarting": "Il processo dell’agente condiviso da questa chat si è riavviato più volte{{detail}} — riprova.",
+        "shared_runtime_retrying": "Il processo dell’agente condiviso da questa chat si è riavviato{{detail}} — nuovo tentativo…",
         "empty_turn_give_up": "Il modello non ha restituito nulla in questo turno. Invia di nuovo il messaggio per continuare.",
         "empty_turn_after_recovery": "Il modello non ha restituito nulla in questo turno (è stato tentato un ripristino automatico). Invia di nuovo il messaggio per continuare.",
         "empty_turn_after_work": "Il turno è terminato senza una risposta finale. Invia un messaggio per continuare da dove si è fermato — i passaggi completati non verranno ripetuti.",

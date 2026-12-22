@@ -26,7 +26,12 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import fabric_session_verdict, runtime_ownership, turn_timing
+from kiro_crew import (
+    fabric_session_verdict,
+    runtime_ownership,
+    runtime_recovery_fabric,
+    turn_timing,
+)
 from kiro_crew.acp import chat_runtime_sharing_fabric, engine_native_leave
 from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_preview_on
 from kiro_crew.acp.chat_runtime_sharing_fabric import (
@@ -267,6 +272,10 @@ class ChatSharePlacement(main.ChatSharePlacement):
             # The Bot's own file, merged in per session, decides this worker's tool
             # surface, and no key field observes it.
             return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
+        if runtime_recovery_fabric.starts_alone(self.session_key):
+            return await self._place_alone(
+                spawn, "two shared processes in a row ended under this session's turns"
+            )
         spawn_shared = _in_instance_slice(self._closed_below_the_floor(spawn))
         table = cast(FabricRuntimeOwnership, runtime_ownership.table())
         for _ in range(_PLACEMENT_ATTEMPTS):

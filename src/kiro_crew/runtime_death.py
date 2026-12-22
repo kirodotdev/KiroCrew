@@ -69,6 +69,7 @@ import weakref
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.chat_runtime_share import record_process_died
 from kiro_crew.runtime_ownership import table
 
@@ -302,6 +303,11 @@ def note_shared_death(session_key: str) -> int:
     stored = _store_key(session_key)
     streak = _shared_streaks.pop(stored, 0) + 1
     _shared_streaks[stored] = streak
+    if runtime_fabric_on():
+        from kiro_crew import runtime_recovery_fabric
+
+        runtime_recovery_fabric.trim_streaks(stored)
+        return streak
     while len(_shared_streaks) > _SHARED_STREAK_MAX_KEYS:
         dropped = next(iter(_shared_streaks))
         dropped_streak = _shared_streaks.pop(dropped)

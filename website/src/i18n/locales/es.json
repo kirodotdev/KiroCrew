@@ -11185,6 +11185,7 @@
         "tool_stalled_give_up": "Una herramienta parece detenida — vuelve a intentarlo.",
         "session_stuck": "Sesión atascada{{detail}} — inicia un chat nuevo.",
         "shared_runtime_restarting": "El proceso del agente que comparte este chat se reinició varias veces{{detail}} — vuelve a intentarlo.",
+        "shared_runtime_retrying": "El proceso del agente que comparte este chat se reinició{{detail}} — reintentando…",
         "empty_turn_give_up": "El modelo no devolvió nada en este turno. Vuelve a enviar tu mensaje para continuar.",
         "empty_turn_after_recovery": "El modelo no devolvió nada en este turno (se intentó una recuperación automática). Vuelve a enviar tu mensaje para continuar.",
         "empty_turn_after_work": "El turno terminó sin una respuesta final. Envía un mensaje para continuar desde donde se detuvo — los pasos completados no se repetirán.",
