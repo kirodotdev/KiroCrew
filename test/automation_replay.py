@@ -141,6 +141,13 @@ async def replay_crons_async(
                     timer.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await timer
+                # Routing part ``scheduler`` on: the armed wait is a deadline on the
+                # shared clock instead of a task. The replay drives the timer itself.
+                shared_clock = getattr(svc, "deadline_clock", None)
+                if shared_clock is not None:
+                    from kiro_crew.cron_service.service.wake_timer import CRON_TIMER_ID
+
+                    shared_clock.cancel(CRON_TIMER_ID)
                 if svc._load_failed:
                     raise ReplayError("the cron service cannot read this store")
                 stalled = 0
