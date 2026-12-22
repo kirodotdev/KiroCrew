@@ -527,8 +527,8 @@ class TestCronPreviewNestedSandboxNote:
         the server's own sandbox, and the swallowed refusal still gets its note.
 
         The child starts with the backend already cached as ``sandbox-exec``, as in a process
-        whose probe passed before it was confined (or on a macOS whose probe passes anyway,
-        #56597). Without that, the probe itself refuses inside the outer sandbox and raises
+        whose probe passed before it was confined, or on a macOS whose probe passes inside a
+        sandbox. Without that, the probe itself refuses inside the outer sandbox and raises
         the typed error before the server starts, so the path under test is never reached."""
         _require_live_sandbox_exec()
         # Not ``s.py``: a ``-B`` child, not this process, imports it, so no bytecode
