@@ -149,6 +149,9 @@ _STOP_GRACE_SECS = 2.0
 #: Bytes queued for one server's stdin (the line being written counts) past which a
 #: line is refused, as with stdin gone; one longer line is still taken alone.
 _WRITE_QUEUE_CAP = 8 << 20
+#: Client lines held while an earlier one waits for a restarted server's handshake. Past
+#: it stdin is read no further, so the engine's pipe holds the rest.
+_LINES_HELD = 1024
 #: What a launcher keeps of its server's list answers, in memory and in its file: how
 #: many (KAS asks four lists; paging adds one per page), a key's length, and the JSON
 #: bytes of one answer and of all of them. The values of
@@ -180,6 +183,15 @@ try:
     import fcntl
 except ImportError:  # Windows: starts are not taken in turns there.
     fcntl = None  # type: ignore[assignment]
+
+
+def _is_reply(line: bytes) -> bool:
+    """Whether a client's line answers a request of the server's."""
+    try:
+        msg = json.loads(line)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(msg, dict) and "id" in msg and "method" not in msg
 
 
 class _DiskCache:
@@ -1095,6 +1107,8 @@ class LazyServer:
         except (ValueError, RecursionError):
             msg = None
         with self.lock:
+            if self.exit_code is not None:
+                return  # ending: a late line starts no server
             self.last_activity = time.monotonic()
             if not isinstance(msg, dict):
                 if self.backend is not None:
@@ -1291,13 +1305,43 @@ class LazyServer:
                 pass
             backend._signal_group(kill=True)
 
+    def _relay_lines(self, lines: queue.Queue[bytes | None]) -> None:
+        """Take the client's requests and notifications in order, off the stdin reader.
+
+        One that needs a restarted server waits here for its handshake. The server may
+        ask the client something first (a ``ping``), and the reader is then free to pass
+        the reply on.
+        """
+        try:
+            while (line := lines.get()) is not None:
+                if not self.done.is_set():
+                    self.from_client(line)
+        except Exception:
+            # As an error on the reader ends the launcher: the engine sees it go.
+            sys.excepthook(*sys.exc_info())  # type: ignore[arg-type]
+            self.finish(1)
+            self.end_running()
+            os._exit(1)
+
     def run(self, stdin: Any) -> int:
         threading.Thread(target=self.watch_idle, daemon=True).start()
+        lines: queue.Queue[bytes | None] = queue.Queue(_LINES_HELD)
+        relay = threading.Thread(target=self._relay_lines, args=(lines,), daemon=True)
+        relay.start()
         for line in iter(stdin.readline, b""):
             if self.done.is_set():
                 break
-            if line.strip():
+            if not line.strip():
+                continue
+            if _is_reply(line):
                 self.from_client(line)
+            else:
+                lines.put(line)
+        try:
+            lines.put(None, timeout=_STOP_GRACE_SECS)
+            relay.join(_STOP_GRACE_SECS)
+        except queue.Full:
+            pass  # it waits for a server, and stdin is closed: nobody waits for the rest
         self.finish(0)
         self.end_running()
         return self.exit_code or 0
