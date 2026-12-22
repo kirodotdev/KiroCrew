@@ -3388,6 +3388,7 @@
       "gateway_offline_message_will_not_send": "Ağ geçidi çevrimdışı — mesaj gönderilmeyecek",
       "git_branch": "Git dalı",
       "git_commit": "Git commit'i",
+      "jj_change": "jj değişiklik kimliği",
       "harness_managed_note": "Bu sohbet, kendi kendine sıkıştırma yapan {{backend}} üzerinde çalışıyor. Daha erken sıkıştırmak için burada bir eşik belirleyin.",
       "harness_managed_value": "{{backend}} tarafından belirlenir",
       "harness_mark": "{{harness}} üzerinde çalışır",

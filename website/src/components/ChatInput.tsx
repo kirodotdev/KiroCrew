@@ -1833,7 +1833,11 @@ function ChatInput({
               <CopyBranchButton
                 branch={projectBranch}
                 copyText={projectJj ? projectBranch.split(' ')[0] : projectBranch}
-                label={projectDetached ? i18nT('components.chatInput.git_commit') : i18nT('components.chatInput.git_branch')}
+                label={projectJj
+                  ? i18nT('components.chatInput.jj_change')
+                  : projectDetached
+                    ? i18nT('components.chatInput.git_commit')
+                    : i18nT('components.chatInput.git_branch')}
                 icon={projectDetached
                   ? <GitCommitHorizontal size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />
                   : <GitBranch size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />}

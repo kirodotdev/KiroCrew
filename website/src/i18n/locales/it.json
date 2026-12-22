@@ -3119,6 +3119,7 @@
       "detached_head_at": "HEAD scollegato su {{branch}}",
       "git_branch": "branch Git",
       "git_commit": "commit Git",
+      "jj_change": "ID modifica jj",
       "drag_to_resize_double_click_to_reset": "Trascina per ridimensionare (doppio clic per reimpostare)",
       "collapse_composer": "Comprimi il campo del messaggio",
       "collapse_composer_desc": "Riduce la casella a una riga; fai clic per riaprirla",

@@ -3119,6 +3119,7 @@
       "detached_head_at": "HEAD desacoplado en {{branch}}",
       "git_branch": "rama de Git",
       "git_commit": "commit de Git",
+      "jj_change": "ID de cambio de jj",
       "drag_to_resize_double_click_to_reset": "Arrastra para redimensionar (doble clic para restablecer)",
       "collapse_composer": "Contraer el campo de mensaje",
       "collapse_composer_desc": "Reduce el cuadro a una línea; haz clic para volver a abrirlo",

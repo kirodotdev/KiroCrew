@@ -3119,6 +3119,7 @@
       "detached_head_at": "HEAD détachée sur {{branch}}",
       "git_branch": "branche Git",
       "git_commit": "commit Git",
+      "jj_change": "ID de modification jj",
       "drag_to_resize_double_click_to_reset": "Faire glisser pour redimensionner (double-cliquer pour réinitialiser)",
       "collapse_composer": "Réduire la saisie du message",
       "collapse_composer_desc": "Réduit la zone à une ligne ; clique pour la rouvrir",

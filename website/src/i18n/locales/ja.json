@@ -3001,6 +3001,7 @@
       "detached_head_at": "{{branch}} で HEAD が切り離されています",
       "git_branch": "Git ブランチ",
       "git_commit": "Git コミット",
+      "jj_change": "jj 変更 ID",
       "drag_to_resize_double_click_to_reset": "ドラッグしてリサイズ (ダブルクリックでリセット)",
       "collapse_composer": "メッセージ入力を折りたたむ",
       "collapse_composer_desc": "入力欄を1行に縮めます。クリックで再表示",

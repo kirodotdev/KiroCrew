@@ -25,7 +25,7 @@ beforeEach(() => {
 })
 
 const chip = () => screen.getByRole('button', { name: /Project: |Select project/ })
-const branchBtn = () => screen.getByRole('button', { name: /Cop(y|ied) Git (branch|commit) / })
+const branchBtn = () => screen.getByRole('button', { name: /Cop(y|ied) (Git branch|Git commit|jj change ID) / })
 
 describe('ChatInput project chip branch label', () => {
   it('renders the branch beside the folder name', () => {
@@ -70,6 +70,12 @@ describe('ChatInput project chip branch label', () => {
     expect(title).toBe('Project: /home/u/work/KiroCrew\nkmxnxoxp main')
     expect(title).not.toContain('Branch:')
     expect(title).not.toContain('Detached HEAD')
+  })
+
+  it('names the jj change ID, not a git commit, on the copy button of a jj chip', () => {
+    renderWithProviders(<ChatInput {...defaultProps} projectBranch="kmxnxoxp main" projectDetached projectJj />)
+    const copy = screen.getByRole('button', { name: 'Copy jj change ID kmxnxoxp' })
+    expect(copy).toHaveAttribute('title', 'Copy jj change ID')
   })
 
   it('keeps the git commit icon on a jj chip', () => {
