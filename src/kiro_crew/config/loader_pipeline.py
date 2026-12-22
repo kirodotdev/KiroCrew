@@ -116,6 +116,7 @@ from kiro_crew.config.section_builders import (
     _build_monitoring_config,
     _build_power_config,
     _build_publish_config,
+    _build_routing_config,
     _build_session_summary_config,
     _build_skills_config,
     _build_slack_config,
@@ -1056,6 +1057,7 @@ def build_config(
     taskrunner_data = _coerced_section(data, "taskrunner", _degraded)
     cron_data = _coerced_section(data, "cron", _degraded)
     cron_history_data = _coerced_section(data, "cron_history", _degraded)
+    routing_data = _coerced_section(data, "routing", _degraded)
     memory_data = _coerced_section(data, "memory", _degraded)
     hooks_data = _coerced_section(data, "hooks", _degraded)
     knowledge_data = _coerced_section(data, "knowledge", _degraded)
@@ -1433,6 +1435,7 @@ def build_config(
         taskrunner=_build_taskrunner_config(taskrunner_data),
         cron=_build_cron_config(cron_data),
         cron_history=_build_cron_history_config(cron_history_data),
+        routing=_build_routing_config(routing_data),
         messaging=_build_messaging_config(messaging_data),
         # watchdog is advertised in config-baseline.json, served by
         # /api/config/schema, and read by acp/session_handle_watchdog.py, so load()

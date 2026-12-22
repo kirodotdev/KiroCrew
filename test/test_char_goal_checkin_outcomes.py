@@ -33,6 +33,7 @@ from member_goals_helpers import (  # noqa: F401 -- the autouse fixtures registe
     _slug,
     _thread,
 )
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 
 from kiro_crew import member_goals
 from kiro_crew.dashboard import goal_reminder, mate_welcome

@@ -13,6 +13,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 from webhooks_api_helpers import wired_fixture  # noqa: F401
 from webhooks_api_helpers import _payload, _req
 

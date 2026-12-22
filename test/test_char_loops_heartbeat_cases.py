@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from crew_pause_store import isolate_pause_store
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 
 import kiro_crew.heartbeat as hb_mod
 import kiro_crew.slack.gateway as gw_mod

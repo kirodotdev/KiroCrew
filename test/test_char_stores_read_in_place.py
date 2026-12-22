@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 import pytest
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 
 from kiro_crew import heartbeat
 from kiro_crew.autonudge import AutoNudgeService

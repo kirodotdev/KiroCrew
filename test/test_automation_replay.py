@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 import automation_replay
 import pytest
 from automation_replay import Fire, ReplayError, replay_crons, replay_crons_async
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 
 from kiro_crew.cron import CronService
 

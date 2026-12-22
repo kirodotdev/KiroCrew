@@ -21,6 +21,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 
 from kiro_crew.execution_context import bind_session_execution, execution_for_store
 from kiro_crew.mcp_tools import control

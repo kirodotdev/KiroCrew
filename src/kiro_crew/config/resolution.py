@@ -85,6 +85,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "messaging",
         "cron",
         "cron_history",
+        "routing",
         "decisions",
         "browser",
         "files",

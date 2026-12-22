@@ -66,6 +66,7 @@ from kiro_crew import (
     agent_scratch,
     autonudge_selfarm,
     beacon,
+    cron_routing,
     dep_sync,
     name_grant,
     platform_compat,

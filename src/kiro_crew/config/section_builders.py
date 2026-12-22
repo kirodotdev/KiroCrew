@@ -143,6 +143,7 @@ from kiro_crew.config.service_sections import (
     MessagingConfig,
     MonitoringConfig,
     PowerConfig,
+    RoutingConfig,
     TaskRunnerConfig,
     WatchdogConfig,
     WorkLedgerConfig,
@@ -221,6 +222,14 @@ def _build_messaging_config(messaging_data: dict) -> MessagingConfig:
 def _build_cron_config(cron_data: dict) -> CronConfig:
     section = SectionReader(CronConfig, cron_data)
     return CronConfig(sign_in_notice=section.read("sign_in_notice", _safe_bool))
+
+
+def _build_routing_config(routing_data: dict) -> RoutingConfig:
+    section = SectionReader(RoutingConfig, routing_data)
+    return RoutingConfig(
+        core=str(section.get("core")),
+        fallback=[p for p in _safe_list(section.get("fallback")) if isinstance(p, str)],
+    )
 
 
 def _build_cron_history_config(cron_history_data: dict) -> CronHistoryConfig:

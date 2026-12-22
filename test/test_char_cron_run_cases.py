@@ -17,6 +17,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 from test_cron_merge_result_busy_store import _ADMITTED, _service
 
 import kiro_crew.cron as cron_mod

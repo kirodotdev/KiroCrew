@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 
 import pytest
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 
 from kiro_crew.autonudge import _OVERDUE_REARM_SECS, AutoNudgeService, NudgeLoop
 from kiro_crew.autonudge_service import firing, mutations, subject_reads, timers

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from cron_gateway_integration_helpers import _make_gw_for_llm, _make_llm_job
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 from test_cron_host_sign_in_hold import _gateway_callback
 
 from kiro_crew import bot_pause

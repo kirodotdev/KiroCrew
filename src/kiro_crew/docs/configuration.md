@@ -1298,6 +1298,15 @@ See [Task Runner](task-runner.md) for how a step is verified.
 |-----|-------------|---------|
 | `cron.sign_in_notice` | Tell the job's owner when a scheduled run is not started because this host's own sign-in has expired: the dashboard bell, the job's conversation or channel, or a direct message, once per wait. Off tells nobody, for every job on this gateway, silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules page still shows the held run as an error with the sign-in remedy. A change applies without a restart, the next time a job starts waiting; it does not change a wait that has already started. Only an edition whose tools sign in with the host's credential holds a run. | `true` |
 
+### Routing
+
+How scheduled runs, check-ins, monitors, MCP events, channel messages and webhooks reach their handlers.
+
+| Key | Description | Default |
+|-----|-------------|---------|
+| `routing.core` | `off` keeps today's code. `shadow` keeps it and runs the event-routing core alongside, which only records what it would have done (in the log). `on` runs every part on the core. Read at each event, so a change needs no restart. | `off` |
+| `routing.fallback` | Parts that stay on today's code while `routing.core` is `shadow` or `on`: any of `cron`, `mcp_events`, `channel_host`, `webhooks`, `register_hook`, `watches`, `delivery`, `scheduler`. An emergency switch for one part, set in `config.json` or with `kirocrew config set`. Unknown names are ignored. | `[]` |
+
 ### Cron history
 
 Caps on what each cron run keeps in its history record (`kirocrew cron history`).

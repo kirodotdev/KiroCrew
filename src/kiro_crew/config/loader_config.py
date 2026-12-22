@@ -114,6 +114,7 @@ from kiro_crew.config.sections import (
     PowerConfig,
     PublishConfig,
     ResourceLimitsConfig,
+    RoutingConfig,
     SessionConfig,
     SessionEnvironmentsConfig,
     SessionSummaryConfig,
@@ -179,6 +180,10 @@ class KiroCrewConfig:
     cron: CronConfig = field(
         default_factory=CronConfig,
         metadata=_meta("Cron", "Scheduled job notices."),
+    )
+    routing: RoutingConfig = field(
+        default_factory=RoutingConfig,
+        metadata=_meta("Routing", "Event sources routed through the Event Router."),
     )
     cron_history: CronHistoryConfig = field(
         default_factory=CronHistoryConfig,
@@ -891,6 +896,7 @@ class KiroCrewConfig:
             "resource_limits": asdict(self.resource_limits),
             "messaging": asdict(self.messaging),
             "cron": asdict(self.cron),
+            "routing": asdict(self.routing),
             "cron_history": asdict(self.cron_history),
             "knowledge": asdict(self.knowledge),
             "heartbeat": asdict(self.heartbeat),

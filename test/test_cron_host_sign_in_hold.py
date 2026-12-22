@@ -29,6 +29,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from cron_gate_pool_stub import inline_cron_gate_pool
 from cron_gateway_integration_helpers import _make_command_job, _make_gw_for_llm, _make_llm_job
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 
 from kiro_crew import preflight
 from kiro_crew.config import KiroCrewConfig

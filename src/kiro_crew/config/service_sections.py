@@ -1,6 +1,6 @@
 """Sections that configure the gateway's background services.
 
-Owns the DTOs and defaults for ``taskrunner``, ``messaging``, ``cron``,
+Owns the DTOs and defaults for ``taskrunner``, ``messaging``, ``cron``, ``routing``,
 ``cron_history``, ``monitoring``, ``heartbeat``, ``watchdog`` and ``power``. The monitoring
 runtime bounds come from ``monitoring.limits``, their single owner.
 ``config.sections`` re-exports every name; this module never imports it, the
@@ -164,6 +164,63 @@ class CronConfig:
             "whose tools sign in with the host's credential holds a run.",
         ),
     )
+
+
+#: The modes of the event-routing core (``event_router`` and the parts on it). ``off``
+#: keeps today's code paths; ``shadow`` keeps them and runs the core alongside, which
+#: records what it would have done and acts on nothing; ``on`` runs every part on the
+#: core.
+ROUTING_MODES: tuple[str, ...] = ("off", "shadow", "on")
+
+#: The parts of the core ``routing.fallback`` may send back to their old path one by
+#: one: the event sources on the router, then the shared watch, delivery and clock.
+ROUTING_PARTS: tuple[str, ...] = (
+    "cron",
+    "mcp_events",
+    "channel_host",
+    "webhooks",
+    "register_hook",
+    "watches",
+    "delivery",
+    "scheduler",
+)
+
+
+@dataclass
+class RoutingConfig:
+    core: str = field(
+        default="off",
+        metadata=_meta(
+            "Event routing core",
+            "How schedules, check-ins, monitors, MCP events, channel messages and "
+            "webhooks reach their handlers. 'off' (default) keeps today's code. "
+            "'shadow' keeps it and runs the new core alongside, which only records "
+            "what it would have done. 'on' runs them all on the new core. Read at "
+            "each event, so a change needs no restart.",
+            # __post_init__ reads any other value as off.
+            enum=list(ROUTING_MODES),
+        ),
+    )
+    fallback: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Event routing fallback",
+            "Parts that stay on today's code while the core is shadow or on: any of "
+            + ", ".join(ROUTING_PARTS)
+            + ". An emergency switch for one part; unknown names are ignored.",
+        ),
+    )
+
+    def __post_init__(self) -> None:
+        # A hand-edited unknown mode keeps today's code path.
+        if self.core not in ROUTING_MODES:
+            self.core = "off"
+        raw = self.fallback if isinstance(self.fallback, list) else []
+        self.fallback = [part for part in raw if part in ROUTING_PARTS]
+
+    def mode(self, part: str) -> str:
+        """The mode *part* runs in: ``off`` when it falls back, else ``core``."""
+        return "off" if part in self.fallback else self.core
 
 
 @dataclass

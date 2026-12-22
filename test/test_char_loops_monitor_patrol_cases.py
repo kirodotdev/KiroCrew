@@ -14,6 +14,7 @@ from conductor_wake_helpers import _isolated_home  # noqa: F401 -- autouse isola
 from conductor_wake_helpers import CONDUCTOR, LOOP_ID, WORKER, _bind, _fire, _Loop, _Svc
 from crew_pause_store import isolate_pause_store
 from monitor_controller_helpers import _armed, _result
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 
 from kiro_crew import conductor_wake
 from kiro_crew.crew_log import bus

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
+
 from kiro_crew.ledger_wake import is_actionable_event
 from kiro_crew.work_ledger_records import DEFAULT_STALE_WINDOW_SECS, WorkItem
 from kiro_crew.work_ledger_rules import is_stale, quiet_since

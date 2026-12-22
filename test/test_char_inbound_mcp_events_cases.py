@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from routing_matrix import routing_matrix  # noqa: F401 -- each test runs under every routing row
 
 from kiro_crew.channel_host import auto_boot, auto_detect, shim
 from kiro_crew.channel_host.mcp_http import ChannelServerError

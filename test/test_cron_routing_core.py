@@ -1,0 +1,240 @@
+"""The cron callback on the Event Router (``routing.core``): off, shadow and on agree.
+
+The callback is the real one ``_init_cron`` builds (the ``test_cron_host_sign_in_hold``
+harness); where the service's own bookkeeping is the point, the real ``CronService``
+runs it. Only the fire-time gate's pool and the agent turn are stand-ins.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from cron_gateway_integration_helpers import _make_gw_for_llm, _make_llm_job
+from test_cron_host_sign_in_hold import _fire, _gateway_callback
+from test_cron_merge_result_busy_store import _ADMITTED, _service, _tick
+
+import kiro_crew.cron as cron_mod
+from kiro_crew import cron_routing, routing_core
+from kiro_crew.config.service_sections import RoutingConfig
+from kiro_crew.cron import CronJob, CronSchedule
+from kiro_crew.cron_service import claims as claims_mod
+from kiro_crew.cron_service import schedule as schedule_mod
+from kiro_crew.cron_service.execution import run_parks_one_shot
+from kiro_crew.cron_service.schedule import compute_next_run_ts
+from kiro_crew.dashboard import stale_wake
+from kiro_crew.event_router import OUTCOME_CANCELLED, OUTCOME_COMPLETED
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import await_until
+
+MODES = ("off", "shadow", "on")
+
+
+def _set_mode(monkeypatch: pytest.MonkeyPatch, core: str, fallback: tuple[str, ...] = ()) -> None:
+    routing = RoutingConfig(core=core, fallback=list(fallback))
+    monkeypatch.setattr(routing_core, "routing_of", lambda _cfg: routing)
+
+
+def _outcome(job: CronJob) -> tuple:
+    return (job.last_status, job.last_error, job.run_never_started, job.run_skipped, job.enabled)
+
+
+@pytest.mark.asyncio
+async def test_a_message_job_ends_the_same_in_every_mode(monkeypatch) -> None:
+    seen = {}
+    for core in MODES:
+        _set_mode(monkeypatch, core)
+        gw, job = _make_gw_for_llm(), _make_llm_job()
+        result, stream, _ = await _fire(gw, job)
+        seen[core] = (result, stream.await_count, _outcome(job))
+    assert seen["shadow"] == seen["off"]
+    assert seen["on"] == seen["off"]
+    assert seen["off"][1] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", ["scheduled", "manual"])
+async def test_on_records_each_stage_of_the_attempt_for_timer_and_run_now(
+    monkeypatch, trigger: str
+) -> None:
+    _set_mode(monkeypatch, "on")
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    await _fire(gw, job, trigger=trigger)
+    (attempt,) = gw._cron_router.attempts()
+    assert (attempt.source, attempt.event_id, attempt.trigger) == ("cron", job.id, trigger)
+    assert attempt.binding == cron_routing.BINDING_AUTOMATION
+    assert attempt.outcome == OUTCOME_COMPLETED
+    assert list(attempt.stages) == ["triggered", "routed", "accepted", "completed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("core", MODES)
+async def test_the_stale_wake_job_reaches_its_own_handler(monkeypatch, core: str) -> None:
+    _set_mode(monkeypatch, core)
+    gw = _make_gw_for_llm()
+    job = _make_llm_job(managed_by=stale_wake.MANAGED_KEY)
+    fire = AsyncMock(return_value="woke nobody")
+    with patch.object(stale_wake, "fire", fire):
+        result, stream, _ = await _fire(gw, job)
+    assert result == "woke nobody"
+    fire.assert_awaited_once()
+    stream.assert_not_awaited()
+    if core == "on":
+        assert gw._cron_router.attempts()[0].binding == cron_routing.BINDING_STALE_WAKE
+    if core == "shadow":
+        assert gw._cron_router.shadow_stats.mismatches == 0
+        assert gw._cron_router.shadow_stats.resolved == 1
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_sends_cron_back_to_todays_path(monkeypatch) -> None:
+    _set_mode(monkeypatch, "on", ("cron",))
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    await _fire(gw, job)
+    assert gw._cron_router.attempts() == []
+    assert gw._cron_router.shadow_stats.resolved == 0
+
+
+@pytest.mark.asyncio
+async def test_a_shadow_that_raises_never_reaches_the_run(monkeypatch) -> None:
+    _set_mode(monkeypatch, "off")
+    base_gw, base_job = _make_gw_for_llm(), _make_llm_job()
+    base_result, _, _ = await _fire(base_gw, base_job)
+
+    def broken(_job):
+        raise RuntimeError("shadow bug")
+
+    _set_mode(monkeypatch, "shadow")
+    monkeypatch.setattr(cron_routing, "_is_stale_wake", broken)
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    result, stream, _ = await _fire(gw, job)
+    assert result == base_result
+    assert _outcome(job) == _outcome(base_job)
+    stream.assert_awaited_once()
+    stats = gw._cron_router.shadow_stats
+    assert (stats.resolved, stats.errors, stats.mismatches) == (1, 1, 0)
+    # The latency counter covers the shadow's own time.
+    assert stats.total_ns > 0
+
+
+@pytest.mark.asyncio
+async def test_a_shadow_disagreement_is_counted_and_the_old_path_still_acts(monkeypatch) -> None:
+    _set_mode(monkeypatch, "shadow")
+    monkeypatch.setattr(cron_routing, "_is_stale_wake", lambda _job: True)
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    _, stream, _ = await _fire(gw, job)
+    stream.assert_awaited_once()
+    assert gw._cron_router.shadow_stats.mismatches == 1
+
+
+@pytest.mark.asyncio
+async def test_on_passes_a_cancellation_through_to_the_run(monkeypatch) -> None:
+    _set_mode(monkeypatch, "on")
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    started = asyncio.Event()
+
+    async def hang(*_a, **_kw):
+        started.set()
+        await asyncio.Event().wait()
+
+    async with _gateway_callback(gw) as (on_job, stream, _):
+        stream.side_effect = hang
+        task = asyncio.create_task(on_job(job))
+        await asyncio.wait_for(started.wait(), 30)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert gw._cron_router.attempts()[0].outcome == OUTCOME_CANCELLED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("core", MODES)
+async def test_a_one_shot_that_could_not_start_is_kept(monkeypatch, core: str) -> None:
+    _set_mode(monkeypatch, core)
+    gw = _make_gw_for_llm()
+    gw.sessions.admission_closed = True
+    job = _make_llm_job(schedule=CronSchedule(kind="at", at_ts=1.0), notify_only=True)
+    service = cron_mod.CronService(base_dir=None)
+    async with _gateway_callback(gw) as (on_job, _stream, _):
+        service._on_job = on_job
+        await service._execute(job)
+    assert job.run_never_started is True
+    assert run_parks_one_shot(job) is False
+    assert job.enabled is True
+
+
+def _clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    clock = ManualClock()
+    for module in (cron_mod, claims_mod, schedule_mod):
+        clock.install(monkeypatch, module)
+    return clock
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("core", MODES)
+async def test_the_interval_anchor_is_the_run_start_in_every_mode(
+    tmp_path, monkeypatch, core: str
+) -> None:
+    """9:00 start, 8-minute run, every 10 minutes: next due 9:10 (main's anchor)."""
+    _set_mode(monkeypatch, core)
+    clock = _clock(monkeypatch)
+    service = await _service(tmp_path, [])
+    gw = _make_gw_for_llm()
+    try:
+        async with _gateway_callback(gw) as (on_job, stream, _):
+
+            async def runs_eight_minutes(*_a, **_kw):
+                clock.advance(480)
+                return "PONG"
+
+            stream.side_effect = runs_eight_minutes
+            service._on_job = on_job
+            job = await service.add_job_async("check", "check it", every_secs=600)
+            clock.advance(600)
+            started = clock.time()
+            monkeypatch.setattr(cron_mod, "admission_check", lambda *a, **k: _ADMITTED)
+            await _tick(service, job.id)
+            ran = service.get_job(job.id)
+            assert stream.await_count == 1
+    finally:
+        await service.stop()
+    assert ran is not None
+    assert ran.last_run_ts == started
+    assert compute_next_run_ts(ran, now=clock.time()) == started + 600
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("core", MODES)
+async def test_run_now_and_the_timer_never_start_two_runs(tmp_path, monkeypatch, core: str) -> None:
+    _set_mode(monkeypatch, core)
+    clock = _clock(monkeypatch)
+    service = await _service(tmp_path, [])
+    gw = _make_gw_for_llm()
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def held(*_a, **_kw):
+        started.set()
+        await release.wait()
+        return "PONG"
+
+    try:
+        async with _gateway_callback(gw, trigger="manual") as (on_job, stream, _):
+            stream.side_effect = held
+            service._on_job = on_job
+            job = await service.add_job_async("check", "check it", every_secs=600)
+            monkeypatch.setattr(cron_mod, "admission_check", lambda *a, **k: _ADMITTED)
+            manual = asyncio.create_task(service.run_job(job.id))
+            await asyncio.wait_for(started.wait(), 30)
+            clock.advance(600)  # the timer is due while Run Now still runs
+            await service._on_timer()
+            assert stream.await_count == 1
+            release.set()
+            await await_until(manual, what="the manual run")
+            claim = service._claims.get(job.id)
+            if claim is not None and claim.task is not None:
+                await await_until(claim.task, what="the manual run's task")
+            assert stream.await_count == 1
+    finally:
+        await service.stop()
