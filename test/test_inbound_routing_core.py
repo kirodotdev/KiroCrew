@@ -301,6 +301,13 @@ async def _call(state: Any) -> tuple[int, dict[str, Any], Any]:
     return resp.status, await _payload(resp), results
 
 
+def _release(session_key: str) -> None:
+    """What the real runner's ``finally`` gives back; a stand-in runner must too, or the
+    next test finds the claim and permit still held."""
+    H._hook_inflight_sessions.discard(session_key)
+    H._hook_semaphore.release()
+
+
 def _free() -> tuple[bool, int]:
     return KEY in H._hook_inflight_sessions, H._hook_semaphore._value
 
@@ -422,11 +429,14 @@ async def test_off_calls_exactly_todays_functions(wired, tmp_path, monkeypatch, 
 
     async def run(_state: Any, session_key: str, *a: Any, **k: Any) -> tuple[str, str]:
         ran.append(session_key)
+        _release(session_key)
         return "completed", "patched"
 
     monkeypatch.setattr(H, "_run_hook_agent", run)
+    before = _free()
     status, payload, _ = await _call(state)
     assert (status, payload["answer"], ran) == (200, "patched", [KEY])
+    assert _free() == before
 
 
 @pytest.mark.asyncio
@@ -434,7 +444,8 @@ async def test_on_runs_a_patched_runner_too(wired, tmp_path, monkeypatch) -> Non
     _set_mode(monkeypatch, "on")
     state = _hook_state(tmp_path, monkeypatch, False)
 
-    async def run(*a: Any, **k: Any) -> tuple[str, str]:
+    async def run(_state: Any, session_key: str, *a: Any, **k: Any) -> tuple[str, str]:
+        _release(session_key)
         return "completed", "patched"
 
     monkeypatch.setattr(H, "_run_hook_agent", run)
