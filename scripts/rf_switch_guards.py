@@ -755,6 +755,10 @@ _compose("rf_switch_guards_g4")
 # ── CLI ──────────────────────────────────────────────────────────────────────────
 
 
+#: The guards that read source files, so ``--lane`` picks their files by ``FILE_LANE``.
+_LANE_GUARDS = frozenset({"switch-reads", "fabric-imports", "off-projection", "pin"})
+
+
 def _lane_paths(data: ModuleType, lane: str) -> list[str]:
     return sorted(
         p for p, owner in data.FILE_LANE.items() if owner == lane and (REPO / p).is_file()
@@ -857,11 +861,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if rev is not None and (refused := gs.refuse_without_main(rev, REPO, _gm.SPEC)) is not None:
         return refused
     is_fabric = fabric_predicate(data)
-    paths = list(args.paths or []) or (
-        _lane_paths(data, args.lane)
-        if args.lane and args.guard in {"switch-reads", "fabric-imports"}
-        else []
-    )
+    paths = list(args.paths or [])
+    if not paths and args.lane and args.guard in _LANE_GUARDS:
+        paths = _lane_paths(data, args.lane)
+        if not paths:  # an empty list would read as every file
+            print(f"{args.guard}: FILE_LANE gives lane {args.lane} no file here")
+            return 2
     if args.guard in {"off-projection", "pin"}:
         return _projection_cli(args, data, paths)
     if args.guard == "pin-twins":
