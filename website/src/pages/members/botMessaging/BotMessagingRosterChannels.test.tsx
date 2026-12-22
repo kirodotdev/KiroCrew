@@ -23,6 +23,9 @@ function ViewProbe() {
   return null
 }
 
+// One macrotask: React Query tells its observers of a read's start from a zero-delay timer.
+const tick = () => new Promise<void>(r => { setTimeout(r, 0) })
+
 async function renderIn(node: React.ReactNode) {
   await act(async () => {
     render(
@@ -96,6 +99,32 @@ describe('Bot messaging channel rows', () => {
     const notice = await screen.findByTestId('bot-messaging-roster-error')
     expect(notice).toHaveTextContent('Could not load the channels.')
     expect(notice).toHaveTextContent('bot messaging is blocked by the channels policy')
+  })
+
+  it('a refused channel list stays up while the next poll reads it again', async () => {
+    let poll: () => void = () => {}
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(onChange => { poll = onChange; return () => {} })
+    const list = vi.spyOn(botMessagingApi, 'listConversations')
+      .mockRejectedValueOnce(new Error('bot messaging is blocked by the channels policy'))
+      .mockReturnValue(new Promise<Conversation[]>(() => {}))
+    await renderIn(<ul><RosterChannelRows /></ul>)
+    expect(await screen.findByTestId('bot-messaging-roster-error')).toBeInTheDocument()
+    await act(async () => { poll(); await tick() })
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(screen.getByTestId('bot-messaging-roster-error')).toHaveTextContent('bot messaging is blocked by the channels policy')
+  })
+
+  it('a refusal that later reads fine clears its notice', async () => {
+    let poll: () => void = () => {}
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(onChange => { poll = onChange; return () => {} })
+    vi.spyOn(botMessagingApi, 'listConversations')
+      .mockRejectedValueOnce(new Error('bot messaging is blocked by the channels policy'))
+      .mockResolvedValue([TEAM])
+    await renderIn(<ul><RosterChannelRows /></ul>)
+    expect(await screen.findByTestId('bot-messaging-roster-error')).toBeInTheDocument()
+    await act(async () => { poll(); await tick() })
+    expect(await screen.findAllByTestId('bot-messaging-channel-row')).toHaveLength(1)
+    expect(screen.queryByTestId('bot-messaging-roster-error')).toBeNull()
   })
 
   it('renders nothing while bot messaging is off', async () => {

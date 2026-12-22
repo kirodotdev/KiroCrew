@@ -39,6 +39,8 @@ function ListFailed({ testId, askAgent, className }: { testId: string; askAgent:
   return (
     <ErrorNotice
       variant="inline"
+      messagePlacement="below"
+      actionPlacement="below"
       askAgent={askAgent}
       title={error && reason ? t('pages.botMessaging.list_failed') : undefined}
       message={error ? reason || t('pages.botMessaging.list_failed') : null}

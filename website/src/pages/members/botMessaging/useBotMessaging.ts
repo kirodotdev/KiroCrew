@@ -79,13 +79,21 @@ export function useMessages(id: string) {
 
 /** The error of the last failed read of the people and Bots, the channel list,
  *  or channel *id*'s messages, or null. Its message is the gateway's reason
- *  (blocked by the channels policy, a failed start), which the notices show. */
+ *  (blocked by the channels policy, a failed start), which the notices show.
+ *  A failed read that has no data clears its error while the next poll runs, so
+ *  the last error is held until every read has succeeded; without that the
+ *  notice unmounts and returns on each tick. */
 export function useBotMessagingReadError(id: string | null): Error | null {
   const on = useBotMessagingOn()
   const users = useQuery({ queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
   const conversations = useQuery({ queryKey: keys.conversations, queryFn: () => botMessagingApi.listConversations(), enabled: on })
   const messages = useQuery({ queryKey: keys.messages(id ?? ''), queryFn: () => botMessagingApi.listMessages(id ?? ''), enabled: on && !!id })
-  return users.error ?? conversations.error ?? (id ? messages.error : null) ?? null
+  const failed = users.error ?? conversations.error ?? (id ? messages.error : null) ?? null
+  const held = useRef<{ id: string | null; error: Error } | null>(null)
+  const allRead = users.isSuccess && conversations.isSuccess && (!id || messages.isSuccess)
+  if (failed) held.current = { id, error: failed }
+  else if (!on || allRead || held.current?.id !== id) held.current = null
+  return failed ?? held.current?.error ?? null
 }
 
 interface OlderPages {
