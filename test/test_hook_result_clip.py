@@ -1,4 +1,8 @@
-from kiro_crew.dashboard.handlers.hooks import _clip_clusters
+def _clip_clusters(text: str, limit: int) -> str:
+    # Imported per call, so a tree without the helper fails each test instead of collection.
+    from kiro_crew.dashboard.handlers.hooks import _clip_clusters as clip
+
+    return clip(text, limit)
 
 
 def test_clip_keeps_zwj_family_whole():
