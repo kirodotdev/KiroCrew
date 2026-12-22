@@ -22,7 +22,7 @@ class _Mgr(SimpleNamespace):
         return False
 
 
-def _run(monkeypatch, minted_ago):
+def _run(monkeypatch, minted_ago, ttls):
     slept: list[float] = []
 
     async def fake_sleep(delay):
@@ -30,9 +30,13 @@ def _run(monkeypatch, minted_ago):
         if len(slept) >= 3:
             raise asyncio.CancelledError
 
-    monkeypatch.setattr(tokens.asyncio, "sleep", fake_sleep)
+    # Swap the owner module's ``asyncio`` name, not the stdlib module's ``sleep``:
+    # the stdlib patch would reach every task on the loop.
+    monkeypatch.setattr(
+        tokens, "asyncio", SimpleNamespace(sleep=fake_sleep, CancelledError=asyncio.CancelledError)
+    )
     mgr = _Mgr(
-        _token_ttl_secs={"x": TTL},
+        _token_ttl_secs=ttls,
         _token_minted_at={"x": time.time() - minted_ago},
         _tunnels={"x": object()},
         attempts=0,
@@ -43,11 +47,11 @@ def _run(monkeypatch, minted_ago):
 
 
 def test_a_failed_remint_is_retried_before_the_token_dies(monkeypatch):
-    slept = _run(monkeypatch, minted_ago=800)
+    slept = _run(monkeypatch, 800, {"x": TTL})
     assert slept[0] == pytest.approx(800.0)
     assert slept[1] < 200.0, f"retry waited {slept[1]}s past a token with ~200s left"
 
 
 def test_the_retry_never_drops_below_the_floor(monkeypatch):
-    slept = _run(monkeypatch, minted_ago=TTL * 5)
+    slept = _run(monkeypatch, TTL * 5, {"x": TTL})
     assert slept[1:] == [tokens._REMINT_RETRY_FLOOR_SECS] * 2
