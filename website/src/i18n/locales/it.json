@@ -3098,8 +3098,7 @@
       "agent": "Agente: {{name}}",
       "allow_once": "Consenti una volta",
       "allow_session": "Consenti in questa sessione",
-      "allow_command_session": "Consenti tutti i comandi {{command}} in questa sessione",
-      "allow_session_also": "{{allow}}, più {{scopes}}",
+      "scope_commands": "tutti i comandi {{command}}",
       "allow_session_for": "Consenti in questa sessione: {{scopes}}",
       "approve": "Approva",
       "approve_all": "Approva tutto",
@@ -8344,15 +8343,15 @@
       "rule_label": "Regola: {{rule}}",
       "override": "Scegli come consentire",
       "allow_once": "Consenti una volta — esegui questo comando una sola volta",
-      "kind": {
-        "cloud": "Consenti modifiche alle risorse cloud in questa sessione",
-        "permissions": "Consenti modifiche ai permessi dei file in questa sessione",
-        "wipe": "Consenti la cancellazione di file in questa sessione",
-        "download_run": "Consenti di scaricare ed eseguire script in questa sessione",
-        "database": "Consenti eliminazioni nei database in questa sessione",
-        "file_upload": "Consenti l’invio di file fuori da questo computer in questa sessione",
-        "discard_changes": "Consenti di scartare modifiche al codice in questa sessione",
-        "rule": "Consenti ciò che questa regola blocca in questa sessione"
+      "scope": {
+        "cloud": "modifiche alle risorse cloud",
+        "permissions": "modifiche ai permessi dei file",
+        "wipe": "cancellazione di file",
+        "download_run": "scaricare ed eseguire script",
+        "database": "eliminazioni nei database",
+        "file_upload": "invio di file fuori da questo computer",
+        "discard_changes": "scartare modifiche al codice",
+        "rule": "ciò che questa regola blocca"
       },
       "session": {
         "git_publish": "Consenti in questa sessione: questa regola smette di bloccare i push che potrebbero finire direttamente sul tuo branch principale, finché non chiudi questa chat (Opzioni della sessione → Chiudi la sessione) o {{productName}} si riavvia",
@@ -12448,7 +12447,7 @@
         "send": "Invia risposta",
         "sent": "Inviato.",
         "queued": "In coda. Viene inviato quando l’agente finisce il passo attuale.",
-        "reply_not_approval": "Le risposte vanno nella chat. Usa Approva o Rifiuta qui sopra.",
+        "reply_not_approval": "Le risposte vanno nella chat. Per decidere, usa i pulsanti qui sopra.",
         "reply_keys": "Invio per inviare · Maiusc+Invio per andare a capo · Esc per chiudere",
         "send_failed": "Impossibile inviare la risposta.",
         "decide_on_conductor": "Decidi sulla scheda di approvazione del direttore.",

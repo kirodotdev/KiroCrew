@@ -1,25 +1,29 @@
 import { i18nT } from '../../i18n/t'
+import { fmtList } from '../../i18n/format'
 
-/** The scopes the server says a yes covers past the first: *value* holds one a line
- *  (`session_approvals.card_value`). */
-const otherScopes = (value: string) => value.split('\n').slice(1).join(', ')
+// What an approval card's yes covers for the rest of the session, as the server says it
+// (`session_approvals.card_value`): one scope a line. A line is a cloud CLI and service
+// (`aws ec2`), a Bot limit after `limit:`, `rule` for the one deny rule the card names, or
+// `1` for that rule's family or a yes with no cloud service.
+const LIMIT = 'limit:'
+const lines = (value: string) => value.split('\n').filter(line => line && line !== '1' && line !== 'rule')
 
-/** *allow*, a button's words for the first scope a yes covers, with every other one. */
-export function withEveryScope(allow: string, value: string): string {
-  const scopes = otherScopes(value)
-  return scopes ? i18nT('components.chatInput.allow_session_also', { allow, scopes }) : allow
+/** Whether the yes covers cloud commands for the session: only ones that cannot be undone
+ *  are held, so every button that gives it stands beside `HighRiskLine`. */
+export function coversIrreversible(value: unknown): boolean {
+  return typeof value === 'string' && lines(value).some(line => !line.startsWith(LIMIT))
 }
 
-/** What an approval card's allow button says when a yes covers more than this call, else
- *  ''. *sessionAllow* is the server's word on it (`session_allow`): first the CLI and
- *  service covered for the rest of the session (`aws ec2`), or "1" for a kind with none,
- *  then any other scope. */
+/** A button's words for a yes that covers *first*, when given, and every scope of *value*. */
+export function sessionLabel(value: string, first?: string): string {
+  const scopes = lines(value).map(line => (line.startsWith(LIMIT) ? line.slice(LIMIT.length) : i18nT('components.chatInput.scope_commands', { command: line })))
+  if (first) scopes.unshift(first)
+  return scopes.length ? i18nT('components.chatInput.allow_session_for', { scopes: fmtList(scopes) }) : i18nT('components.chatInput.allow_session')
+}
+
+/** What a card's allow button says when a yes covers more than this call (`session_allow`), else ''. */
 export function sessionAllowLabel(sessionAllow: unknown): string {
-  if (typeof sessionAllow !== 'string' || !sessionAllow) return ''
-  const command = sessionAllow.split('\n', 1)[0]
-  if (command !== '1') return withEveryScope(i18nT('components.chatInput.allow_command_session', { command }), sessionAllow)
-  const scopes = otherScopes(sessionAllow)
-  return scopes ? i18nT('components.chatInput.allow_session_for', { scopes }) : i18nT('components.chatInput.allow_session')
+  return typeof sessionAllow === 'string' && sessionAllow ? sessionLabel(sessionAllow) : ''
 }
 
 /** The same button's words with its one-call default. */

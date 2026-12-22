@@ -15,6 +15,7 @@ import { useReasoningStartsExpanded, useToolCallsStartExpanded } from '../../hoo
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { sessionAllowLabel } from '../../components/chat-input/sessionAllow'
+import { SessionRiskLine } from '../../components/HighRiskLine'
 interface CollapsibleToolGroupProps {
   count: number
   /** Every counted row is a reasoning step rather than a tool call. The resting
@@ -330,6 +331,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
           )}
         </div>
       )}
+      {needsAttention && onApprove && !overrideCard && !failure?.terminal && <SessionRiskLine sessionAllow={permissionMeta?.session_allow} className="mt-1 ml-4 pl-3 text-[12px]" />}
       {needsAttention && (onApprove || onApproveBatch) && !failure?.terminal && (
         <div ref={buttonsRef} className="mt-1 ml-4 pl-3 flex gap-2 flex-wrap">
           {!overrideCard && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('approved') }}><CheckCircle className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.approve_all', { count: pendingPermCount }) : sessionAllowLabel(permissionMeta?.session_allow) || i18nT('pages.chat.collapsibleToolGroup.approve')}</button>}

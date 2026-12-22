@@ -158,11 +158,11 @@ describe('ChatInput security-rule override card', () => {
   })
 
   it.each([
-    ['cloud', '1', 'Allow cloud resource changes for this session'],
-    ['permissions', '1', 'Allow file permission changes for this session'],
-    ['', '1', 'Allow what this rule blocks for this session'],
-    ['cloud', '1\naws ec2', 'Allow cloud resource changes for this session, plus aws ec2'],
-    ['', '1\naws ec2\ngit push', 'Allow what this rule blocks for this session, plus aws ec2, git push'],
+    ['cloud', '1', 'Allow for this session: cloud resource changes'],
+    ['permissions', '1', 'Allow for this session: file permission changes'],
+    ['', '1', 'Allow for this session: what this rule blocks'],
+    ['cloud', '1\naws ec2', 'Allow for this session: cloud resource changes and all aws ec2 commands'],
+    ['', '1\naws ec2\nlimit:git push', 'Allow for this session: what this rule blocks, all aws ec2 commands, and git push'],
   ])('under Trust offers one button that names every scope a yes covers (%s, %j), with no menu', async (family, covers, name) => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ deny_override_session_only: covers, deny_override_family: family })) })
     expect(screen.queryByTestId('deny-override-trigger')).toBeNull()

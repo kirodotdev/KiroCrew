@@ -6,7 +6,8 @@ import ErrorNotice from '../../components/ErrorNotice'
 import PendingQuestionCard from '../../components/PendingQuestionCard'
 import DenyOverrideDropdown, { DenyOverrideWarning } from '../../components/DenyOverrideDropdown'
 import { approvalBtnClass, useToolApproval } from '../../components/chat-input/approval'
-import { sessionAllowLabel } from '../../components/chat-input/sessionAllow'
+import { coversIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
+import { SessionRiskLine } from '../../components/HighRiskLine'
 import { api } from '../../api/client'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
@@ -59,12 +60,13 @@ function ApprovalRow({ approval, panel }: { approval: Approval; panel: DesktopAg
               {denyRule ? (
                 <DenyOverrideDropdown disabled={locked} className={approvalBtnClass} family={approval.approvalDenyFamily} only={approval.approvalDenyOnly} covers={approval.approvalDenySession} onAction={decide} />
               ) : (
-                <Btn primary onClick={() => decide('approved')} disabled={locked} className="py-0.5" data-testid="desktop-agent-allow">
+                <Btn primary={!coversIrreversible(approval.approvalSessionAllow)} onClick={() => decide('approved')} disabled={locked} className="py-0.5" data-testid="desktop-agent-allow">
                   {sessionAllowLabel(approval.approvalSessionAllow) || i18nT('desktopAgent.panel.allow')}
                 </Btn>
               )}
             </div>
           </div>
+          {!denyRule && <SessionRiskLine sessionAllow={approval.approvalSessionAllow} className="px-2.5 pb-1.5 text-[12px]" />}
           {denyRule && <DenyOverrideWarning rule={denyRule} family={approval.approvalDenyFamily} detail={approval.approvalDenyDetail} command={approval.approvalDenyCommand} irreversible={approval.approvalDenyIrreversible} />}
         </div>
       )}

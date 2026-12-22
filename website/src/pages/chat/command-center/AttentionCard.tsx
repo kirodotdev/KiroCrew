@@ -28,7 +28,8 @@ import { ApiError, apiErrorCode, isTerminalApprovalRefusal, noPendingApprovalErr
 import { useCrewRoot } from '../../../components/crew/useCrewRoot'
 import { reopenCrewSession } from './CrewWorkerList'
 import { spawnHoldReason } from '../../../utils/spawnApprovalText'
-import { sessionAllowLabel } from '../../../components/chat-input/sessionAllow'
+import { coversIrreversible, sessionAllowLabel } from '../../../components/chat-input/sessionAllow'
+import { SessionRiskLine } from '../../../components/HighRiskLine'
 
 export function RestoredQuestionNotice({ slot, question, title, onDismiss }: {
   slot: string
@@ -321,8 +322,9 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
           {spawnReason && <p data-testid="attention-approval-reason" className="text-sm text-warn break-words">{spawnReason}</p>}
           <p className="text-[12px] text-muted">{t('commandCenter.reject_help')}</p>
           <p className="text-[12px] text-muted">{t('commandCenter.shared_request_help')}</p>
+          <SessionRiskLine sessionAllow={item.approval.session_allow} />
           <div className="flex gap-2">
-            <Btn primary className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}>{sessionAllowLabel(item.approval.session_allow) || t('commandCenter.approve')}</Btn>
+            <Btn primary={!coversIrreversible(item.approval.session_allow)} className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}>{sessionAllowLabel(item.approval.session_allow) || t('commandCenter.approve')}</Btn>
             <Btn className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'reject_once' })}>{t('commandCenter.reject')}</Btn>
           </div>
         </>}

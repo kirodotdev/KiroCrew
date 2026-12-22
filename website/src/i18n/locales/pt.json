@@ -3098,8 +3098,7 @@
       "agent": "Agente: {{name}}",
       "allow_once": "Permitir uma vez",
       "allow_session": "Permitir nesta sessão",
-      "allow_command_session": "Permitir todos os comandos {{command}} nesta sessão",
-      "allow_session_also": "{{allow}}, além de {{scopes}}",
+      "scope_commands": "todos os comandos {{command}}",
       "allow_session_for": "Permitir nesta sessão: {{scopes}}",
       "approve": "Aprovar",
       "approve_all": "Aprovar tudo",
@@ -8344,15 +8343,15 @@
       "rule_label": "Regra: {{rule}}",
       "override": "Escolher como permitir",
       "allow_once": "Permitir uma vez — executar este comando só uma vez",
-      "kind": {
-        "cloud": "Permitir alterações em recursos de nuvem nesta sessão",
-        "permissions": "Permitir alterações de permissões de arquivos nesta sessão",
-        "wipe": "Permitir apagar arquivos nesta sessão",
-        "download_run": "Permitir baixar e executar scripts nesta sessão",
-        "database": "Permitir exclusões em bancos de dados nesta sessão",
-        "file_upload": "Permitir enviar arquivos para fora deste computador nesta sessão",
-        "discard_changes": "Permitir descartar alterações de código nesta sessão",
-        "rule": "Permitir o que esta regra bloqueia nesta sessão"
+      "scope": {
+        "cloud": "alterações em recursos de nuvem",
+        "permissions": "alterações de permissões de arquivos",
+        "wipe": "apagar arquivos",
+        "download_run": "baixar e executar scripts",
+        "database": "exclusões em bancos de dados",
+        "file_upload": "enviar arquivos para fora deste computador",
+        "discard_changes": "descartar alterações de código",
+        "rule": "o que esta regra bloqueia"
       },
       "session": {
         "git_publish": "Permitir nesta sessão: esta regra deixa de bloquear pushes que poderiam ir direto para sua branch principal, até você fechar este chat (Opções da sessão → Fechar sessão) ou o {{productName}} reiniciar",
@@ -12448,7 +12447,7 @@
         "send": "Enviar resposta",
         "sent": "Enviado.",
         "queued": "Na fila. É enviado quando o agente terminar a etapa atual.",
-        "reply_not_approval": "As respostas vão para o chat. Use Aprovar ou Negar acima.",
+        "reply_not_approval": "As respostas vão para o chat. Para decidir, use os botões acima.",
         "reply_keys": "Enter para enviar · Shift+Enter para nova linha · Esc para fechar",
         "send_failed": "Não foi possível enviar a resposta.",
         "decide_on_conductor": "Decida isso no cartão de aprovação do maestro.",

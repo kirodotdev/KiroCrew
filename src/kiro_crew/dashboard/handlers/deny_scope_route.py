@@ -83,8 +83,10 @@ def add_scope_fields(builtins: list[dict], user_added: list[dict], state: dict) 
         minimum = deny_scope.policy_min_stop(row["id"])
         row["scope_held"] = held
         row["scope_min"] = deny_scope.DEFAULT_STOP_HELD if held else minimum
-        row["scope_max"] = deny_scope.higher(row["scope_min"], deny_scope.DEFAULT_STOP_ORDINARY)
         row["scope"] = _shown_stop(row, row["enabled"], state, edition)
+        highest = deny_scope.higher(row["scope_min"], deny_scope.DEFAULT_STOP_ORDINARY)
+        # A stop another rule with this pattern holds higher is shown where it is.
+        row["scope_max"] = deny_scope.higher(highest, row["scope"])
     _add_set_all_preview(builtins, user_added, state, edition)
 
 

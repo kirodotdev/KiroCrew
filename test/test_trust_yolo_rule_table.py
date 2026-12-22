@@ -668,8 +668,8 @@ async def test_a_held_bot_limit_asks_once_a_limit_under_trust_only(
         assert chat.approved == ["req-1", "req-2", "req-3"]
         return
     assert {request: card[CARD_META_KEY] for request, card in chat.cards.items()} == {
-        "req-1": f"1\n{_LIMIT_A}",
-        "req-3": f"1\n{_LIMIT_B}",
+        "req-1": f"1\nlimit:{_LIMIT_A}",
+        "req-3": f"1\nlimit:{_LIMIT_B}",
     }
     # Its yes is the session's one answer: no other standing grant shares the card.
     offers = {"is_read_only", "trust_grantable", "trust_command_grantable", "trust_base_grantable"}
@@ -684,7 +684,7 @@ async def test_a_cloud_command_a_bot_limit_also_holds_names_both(chat_of, monkey
     chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
     await chat.turn(shell(1, EC2_ONE), shell(2, EC2_TWO), answers={"req-1": "approved"})
     assert list(chat.cards) == ["req-1"]
-    assert chat.cards["req-1"][CARD_META_KEY] == f"aws ec2\n{_LIMIT_A}"
+    assert chat.cards["req-1"][CARD_META_KEY] == f"aws ec2\nlimit:{_LIMIT_A}"
     assert kinds_of(chat.slot) == {"cloud:aws ec2", f"limit:{_LIMIT_A}"}
 
 

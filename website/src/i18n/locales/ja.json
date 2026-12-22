@@ -2980,8 +2980,7 @@
       "agent": "エージェント：{{name}}",
       "allow_once": "1 回のみ許可",
       "allow_session": "このセッションで許可",
-      "allow_command_session": "このセッションですべての {{command}} コマンドを許可",
-      "allow_session_also": "{{allow}}。{{scopes}} も含む",
+      "scope_commands": "すべての {{command}} コマンド",
       "allow_session_for": "このセッションで許可: {{scopes}}",
       "approve": "承認",
       "approve_all": "すべて承認",
@@ -8048,15 +8047,15 @@
       "rule_label": "ルール: {{rule}}",
       "override": "許可の方法を選ぶ",
       "allow_once": "1 回だけ許可 — このコマンドを 1 回だけ実行",
-      "kind": {
-        "cloud": "このセッションでクラウドリソースの変更を許可",
-        "permissions": "このセッションでファイル権限の変更を許可",
-        "wipe": "このセッションでファイルの消去を許可",
-        "download_run": "このセッションでスクリプトのダウンロードと実行を許可",
-        "database": "このセッションでデータベースの削除を許可",
-        "file_upload": "このセッションでこのコンピューターの外へのファイル送信を許可",
-        "discard_changes": "このセッションでコード変更の破棄を許可",
-        "rule": "このセッションでこのルールがブロックする操作を許可"
+      "scope": {
+        "cloud": "クラウドリソースの変更",
+        "permissions": "ファイル権限の変更",
+        "wipe": "ファイルの消去",
+        "download_run": "スクリプトのダウンロードと実行",
+        "database": "データベースの削除",
+        "file_upload": "このコンピューターの外へのファイル送信",
+        "discard_changes": "コード変更の破棄",
+        "rule": "このルールがブロックする操作"
       },
       "session": {
         "git_publish": "このセッションで許可：このチャットを閉じる（セッションのオプション → セッションを閉じる）か {{productName}} が再起動するまで、このルールはメインブランチに直接届く可能性のあるプッシュを止めなくなります",
@@ -11906,7 +11905,7 @@
         "send": "返信を送信",
         "sent": "送信しました。",
         "queued": "キューに追加しました。エージェントが今の作業を終えたら送信されます。",
-        "reply_not_approval": "返信はチャットに送られます。承認は上の「承認」か「拒否」で。",
+        "reply_not_approval": "返信はチャットに送られます。判断は上のボタンで。",
         "reply_keys": "Enter で送信 · Shift+Enter で改行 · Esc で閉じる",
         "send_failed": "返信を送信できませんでした。",
         "decide_on_conductor": "これはコンダクターの承認カードで判断してください。",

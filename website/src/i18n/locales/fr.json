@@ -3098,8 +3098,7 @@
       "agent": "Agent : {{name}}",
       "allow_once": "Autoriser une fois",
       "allow_session": "Autoriser pour cette session",
-      "allow_command_session": "Autoriser toutes les commandes {{command}} pour cette session",
-      "allow_session_also": "{{allow}}, ainsi que {{scopes}}",
+      "scope_commands": "toutes les commandes {{command}}",
       "allow_session_for": "Autoriser pour cette session : {{scopes}}",
       "approve": "Approuver",
       "approve_all": "Tout approuver",
@@ -8344,15 +8343,15 @@
       "rule_label": "Règle : {{rule}}",
       "override": "Choisir comment autoriser",
       "allow_once": "Autoriser une fois — exécuter cette commande une seule fois",
-      "kind": {
-        "cloud": "Autoriser les modifications de ressources cloud pour cette session",
-        "permissions": "Autoriser les changements de droits de fichiers pour cette session",
-        "wipe": "Autoriser l’effacement de fichiers pour cette session",
-        "download_run": "Autoriser le téléchargement et l’exécution de scripts pour cette session",
-        "database": "Autoriser les suppressions en base de données pour cette session",
-        "file_upload": "Autoriser l’envoi de fichiers hors de cet ordinateur pour cette session",
-        "discard_changes": "Autoriser l’abandon de modifications de code pour cette session",
-        "rule": "Autoriser ce que cette règle bloque pour cette session"
+      "scope": {
+        "cloud": "modifications de ressources cloud",
+        "permissions": "changements de droits de fichiers",
+        "wipe": "effacement de fichiers",
+        "download_run": "téléchargement et exécution de scripts",
+        "database": "suppressions en base de données",
+        "file_upload": "envoi de fichiers hors de cet ordinateur",
+        "discard_changes": "abandon de modifications de code",
+        "rule": "ce que cette règle bloque"
       },
       "session": {
         "git_publish": "Autoriser dans cette session : cette règle ne bloque plus les push qui pourraient arriver directement sur ta branche principale, jusqu’à ce que tu fermes ce chat (Options de session → Fermer la session) ou que {{productName}} redémarre",
@@ -12448,7 +12447,7 @@
         "send": "Envoyer la réponse",
         "sent": "Envoyé.",
         "queued": "En file d’attente. Envoyé quand l’agent aura fini son étape en cours.",
-        "reply_not_approval": "Les réponses vont dans le chat. Utilise Approuver ou Refuser ci-dessus.",
+        "reply_not_approval": "Les réponses vont dans le chat. Pour décider, utilise les boutons ci-dessus.",
         "reply_keys": "Entrée pour envoyer · Maj+Entrée pour une nouvelle ligne · Échap pour fermer",
         "send_failed": "Impossible d’envoyer la réponse.",
         "decide_on_conductor": "Décide-le sur la carte d’approbation du chef d’orchestre.",

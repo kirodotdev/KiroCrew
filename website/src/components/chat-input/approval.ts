@@ -325,7 +325,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   /** Why that command cannot be undone, when it is one of the high-risk rows. */
   const approvalDenyIrreversible = typeof approvalMeta?.deny_override_irreversible === 'string' ? approvalMeta.deny_override_irreversible : ''
   /** The one answer the server takes for this override: its kind for the rest of the
-   *  session, with every scope that covers (Trust, `withEveryScope`), or this one call (a
+   *  session, with every scope that covers (Trust, `sessionLabel`), or this one call (a
    *  rule held for a person). Empty offers both. */
   const approvalDenySession = typeof approvalMeta?.deny_override_session_only === 'string' ? approvalMeta.deny_override_session_only : ''
   const approvalDenyOnly: DenyOverrideOnly | undefined = approvalDenySession ? 'session'

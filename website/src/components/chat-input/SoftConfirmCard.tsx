@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { AlertTriangle, CheckCircle, ChevronDown, ShieldCheck } from 'lucide-react'
+import { CheckCircle, ChevronDown, ShieldCheck } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, type SoftConfirmAllowScope, type SoftConfirmData } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { allowLabel } from './sessionAllow'
+import { HighRiskLine } from '../HighRiskLine'
 import { Btn } from '../ui'
 import { MORE_BELOW_MASK } from '../ModelEffortDropdown'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
@@ -14,19 +15,6 @@ import {
 
 /** Where the owner manages the rows this card's Always allow turns off. */
 export const SOFT_CONFIRM_SETTINGS_URL = '/settings/security/soft_confirm'
-
-/** The line saying a command cannot be undone, with the catalog's own reason. */
-export function HighRiskLine({ why, session }: { why?: string; session: boolean }) {
-  return (
-    <>
-      <div className="flex items-start gap-1.5 font-medium text-danger" data-testid="high-risk-line">
-        <AlertTriangle size={12} className="shrink-0 mt-[3px]" />
-        <span className="min-w-0 break-words">{i18nT(session ? 'components.softConfirm.high_risk_session' : 'components.softConfirm.high_risk')}</span>
-      </div>
-      {why && <p className="mt-0.5 break-words text-muted" data-testid="soft-confirm-why">{why}</p>}
-    </>
-  )
-}
 
 /** The lines under a soft-confirm card's buttons: the command cannot be undone,
  *  what the allow covers when that is this one call, the catalog's own reason, and

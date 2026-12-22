@@ -36,6 +36,8 @@ ONCE_ONLY_META_KEY = "deny_override_once_only"
 #: What a card's session field opens with when a yes covers the one deny rule the card
 #: names, not that rule's family (:func:`deny_kind`).
 RULE_ALONE = "rule"
+#: What a Bot limit's line in that field opens with.
+LIMIT_MARK = "limit:"
 #: How much of a held Bot limit's text a button names.
 _LIMIT_TEXT_CAP = 80
 
@@ -75,22 +77,22 @@ def held_kinds(services: Iterable[str], limits: Iterable[str] = ()) -> tuple[str
 
 
 def card_value(kinds: Iterable[str]) -> str:
-    """The card field's value for a yes that covers *kinds*: every scope, one a line.
+    """The card field's value for a yes that covers *kinds*: every scope, one a line, so a
+    button names what is remembered, no more and no less.
 
-    The first line is what the button's own words name: the cloud services (``aws ec2,
-    aws rds``), or ``"1"`` when there is none or the card names a deny rule's family
-    itself, or :data:`RULE_ALONE` for a yes to that one rule. Each further line is a
-    scope those words leave out, so a button names what is remembered, no more and no
-    less.
+    Each cloud service (``aws ec2``), then each Bot limit after :data:`LIMIT_MARK`. A
+    deny rule's card names the rule or its family itself: its value opens with
+    :data:`RULE_ALONE` for a yes to that one rule, else ``"1"``, as does one with no
+    cloud service.
     """
     kinds = tuple(kinds)
-    services = ", ".join(_named(kinds, "cloud"))
-    lines = [services, *(limit_text(limit) for limit in _named(kinds, "limit"))]
+    services = _named(kinds, "cloud")
+    lines = [*services, *(LIMIT_MARK + limit_text(limit) for limit in _named(kinds, "limit"))]
     if _named(kinds, "deny-rule"):
         lines.insert(0, RULE_ALONE)
     elif not services or _named(kinds, "deny"):
         lines.insert(0, "1")
-    return "\n".join(filter(None, lines))
+    return "\n".join(lines)
 
 
 def _named(kinds: Iterable[str], sort: str) -> list[str]:
@@ -100,10 +102,9 @@ def _named(kinds: Iterable[str], sort: str) -> list[str]:
 def scope_line(value: str) -> str:
     """What a copy of a card on another surface says when a yes there covers *value*
     (:func:`card_value`) for the session, else ``""``."""
-    scopes = [line for line in value.split("\n") if line not in ("1", RULE_ALONE)] or [
-        "this kind of call"
-    ]
-    return f"Approving covers {', '.join(scopes)} for this session" if value else ""
+    lines = (line for line in value.split("\n") if line not in ("1", RULE_ALONE))
+    scopes = ", ".join(line.removeprefix(LIMIT_MARK) for line in lines) or "this kind of call"
+    return f"Approving covers {scopes} for this session" if value else ""
 
 
 def limit_text(limit: str) -> str:

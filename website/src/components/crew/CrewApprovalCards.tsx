@@ -14,7 +14,8 @@ import type { ChatSlot, PendingApproval } from '../../types'
 import { approvalTitle } from '../../pages/chat/command-center/model'
 import { ApprovalInputText } from '../ApprovalInputText'
 import { showInvisible } from '../../utils/invisibleText'
-import { sessionAllowLabel } from '../chat-input/sessionAllow'
+import { coversIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
+import { SessionRiskLine } from '../HighRiskLine'
 import { mateRootOf } from '../../lib/crewMode'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
@@ -178,9 +179,10 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
           <h3 id={headingId} className="flex-1 min-w-0 text-[13px] truncate" title={`${title}: ${call}`}>
             <span className="font-semibold">{title}</span><span className="text-muted">: </span><span>{call}</span>
           </h3>
-          <button type="button" className={`${small} bg-accent text-accent-fg border-accent`} disabled={busy} onClick={() => decide('approve')}>{sessionAllowLabel(approval.session_allow) || i18nT('components.crewMode.approval_approve')}</button>
+          <button type="button" className={`${small} ${coversIrreversible(approval.session_allow) ? 'border-border-strong hover:bg-bg-hover' : 'bg-accent text-accent-fg border-accent'}`} disabled={busy} onClick={() => decide('approve')}>{sessionAllowLabel(approval.session_allow) || i18nT('components.crewMode.approval_approve')}</button>
           <button type="button" className={`${small} border-border hover:bg-bg-hover`} disabled={busy} onClick={() => decide('reject')}>{i18nT('components.crewMode.approval_reject')}</button>
         </div>
+        <SessionRiskLine sessionAllow={approval.session_allow} className="pl-[22px] text-[11px]" />
         <div className="flex items-start gap-3 pl-[22px] text-[11px] text-muted">
           <details className="group min-w-0 flex-1" data-testid="crew-approval-details">
             <summary className="inline-flex items-center gap-0.5 cursor-pointer list-none hover:text-text">
@@ -253,9 +255,10 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         askAgent
         testId="crew-approval-failure"
       />
+      <SessionRiskLine sessionAllow={approval.session_allow} />
       {/* The two answers to THIS request in one row (primary + secondary). */}
       <div className="flex flex-wrap gap-2">
-        <Btn primary className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('approve')}>
+        <Btn primary={!coversIrreversible(approval.session_allow)} className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('approve')}>
           {sessionAllowLabel(approval.session_allow) || i18nT('components.crewMode.approval_approve')}
         </Btn>
         <Btn className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('reject')}>

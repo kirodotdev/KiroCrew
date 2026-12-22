@@ -3039,8 +3039,7 @@
       "agent": "Agent: {{name}}",
       "allow_once": "Einmal erlauben",
       "allow_session": "In dieser Sitzung erlauben",
-      "allow_command_session": "Alle {{command}}-Befehle in dieser Sitzung erlauben",
-      "allow_session_also": "{{allow}}, dazu {{scopes}}",
+      "scope_commands": "alle {{command}}-Befehle",
       "allow_session_for": "In dieser Sitzung erlauben: {{scopes}}",
       "approve": "Genehmigen",
       "approve_all": "Alle genehmigen",
@@ -8196,15 +8195,15 @@
       "rule_label": "Regel: {{rule}}",
       "override": "Art der Freigabe wählen",
       "allow_once": "Einmal erlauben — diesen Befehl ein Mal ausführen",
-      "kind": {
-        "cloud": "Änderungen an Cloud-Ressourcen in dieser Sitzung erlauben",
-        "permissions": "Änderungen an Dateirechten in dieser Sitzung erlauben",
-        "wipe": "Löschen von Dateien in dieser Sitzung erlauben",
-        "download_run": "Herunterladen und Ausführen von Skripten in dieser Sitzung erlauben",
-        "database": "Löschen in Datenbanken in dieser Sitzung erlauben",
-        "file_upload": "Senden von Dateien von diesem Computer in dieser Sitzung erlauben",
-        "discard_changes": "Verwerfen von Codeänderungen in dieser Sitzung erlauben",
-        "rule": "Was diese Regel blockiert, in dieser Sitzung erlauben"
+      "scope": {
+        "cloud": "Änderungen an Cloud-Ressourcen",
+        "permissions": "Änderungen an Dateirechten",
+        "wipe": "Löschen von Dateien",
+        "download_run": "Herunterladen und Ausführen von Skripten",
+        "database": "Löschen in Datenbanken",
+        "file_upload": "Senden von Dateien von diesem Computer",
+        "discard_changes": "Verwerfen von Codeänderungen",
+        "rule": "was diese Regel blockiert"
       },
       "session": {
         "git_publish": "In dieser Sitzung erlauben: Diese Regel blockiert keine Pushes mehr, die direkt auf deinem Hauptbranch landen könnten, bis du diesen Chat schließt (Sitzungsoptionen → Sitzung schließen) oder {{productName}} neu startet",
@@ -12177,7 +12176,7 @@
         "send": "Antwort senden",
         "sent": "Gesendet.",
         "queued": "In der Warteschlange. Wird gesendet, wenn der Agent seinen aktuellen Schritt beendet.",
-        "reply_not_approval": "Antworten gehen in den Chat. Für die Freigabe oben „Freigeben“ oder „Ablehnen“.",
+        "reply_not_approval": "Antworten gehen in den Chat. Entscheide mit den Schaltflächen oben.",
         "reply_keys": "Enter zum Senden · Umschalt+Enter für eine neue Zeile · Esc zum Schließen",
         "send_failed": "Die Antwort konnte nicht gesendet werden.",
         "decide_on_conductor": "Entscheide das auf der Freigabekarte des Dirigenten.",

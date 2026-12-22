@@ -2980,8 +2980,7 @@
       "agent": "에이전트: {{name}}",
       "allow_once": "한 번만 허용",
       "allow_session": "이 세션에서 허용",
-      "allow_command_session": "이 세션에서 모든 {{command}} 명령 허용",
-      "allow_session_also": "{{allow}}, {{scopes}} 포함",
+      "scope_commands": "모든 {{command}} 명령",
       "allow_session_for": "이 세션에서 허용: {{scopes}}",
       "approve": "승인",
       "approve_all": "모두 승인",
@@ -8048,15 +8047,15 @@
       "rule_label": "규칙: {{rule}}",
       "override": "허용 방법 선택",
       "allow_once": "한 번 허용 — 이 명령을 한 번만 실행",
-      "kind": {
-        "cloud": "이 세션에서 클라우드 리소스 변경 허용",
-        "permissions": "이 세션에서 파일 권한 변경 허용",
-        "wipe": "이 세션에서 파일 지우기 허용",
-        "download_run": "이 세션에서 스크립트 다운로드 및 실행 허용",
-        "database": "이 세션에서 데이터베이스 삭제 허용",
-        "file_upload": "이 세션에서 이 컴퓨터 밖으로 파일 보내기 허용",
-        "discard_changes": "이 세션에서 코드 변경 버리기 허용",
-        "rule": "이 세션에서 이 규칙이 막는 명령 허용"
+      "scope": {
+        "cloud": "클라우드 리소스 변경",
+        "permissions": "파일 권한 변경",
+        "wipe": "파일 지우기",
+        "download_run": "스크립트 다운로드 및 실행",
+        "database": "데이터베이스 삭제",
+        "file_upload": "이 컴퓨터 밖으로 파일 보내기",
+        "discard_changes": "코드 변경 버리기",
+        "rule": "이 규칙이 막는 명령"
       },
       "session": {
         "git_publish": "이 세션에서 허용: 이 채팅을 닫거나(세션 옵션 → 세션 닫기) {{productName}}이(가) 다시 시작될 때까지 이 규칙이 기본 브랜치에 바로 올라갈 수 있는 푸시를 더 이상 막지 않습니다",
@@ -11906,7 +11905,7 @@
         "send": "답장 보내기",
         "sent": "보냈습니다.",
         "queued": "대기열에 추가했습니다. 에이전트가 현재 단계를 마치면 보냅니다.",
-        "reply_not_approval": "답장은 채팅으로 갑니다. 승인은 위의 승인 또는 거부를 쓰세요.",
+        "reply_not_approval": "답장은 채팅으로 갑니다. 결정은 위의 버튼을 쓰세요.",
         "reply_keys": "Enter 보내기 · Shift+Enter 줄바꿈 · Esc 닫기",
         "send_failed": "답장을 보낼 수 없습니다.",
         "decide_on_conductor": "지휘자의 승인 카드에서 결정하세요.",

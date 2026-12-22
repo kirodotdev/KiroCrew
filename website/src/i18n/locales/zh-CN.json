@@ -2980,8 +2980,7 @@
       "agent": "代理：{{name}}",
       "allow_once": "允许一次",
       "allow_session": "在本会话中允许",
-      "allow_command_session": "在本会话中允许所有 {{command}} 命令",
-      "allow_session_also": "{{allow}}，以及 {{scopes}}",
+      "scope_commands": "所有 {{command}} 命令",
       "allow_session_for": "在本会话中允许：{{scopes}}",
       "approve": "批准",
       "approve_all": "全部批准",
@@ -8048,15 +8047,15 @@
       "rule_label": "规则：{{rule}}",
       "override": "选择允许方式",
       "allow_once": "允许一次 — 只运行这一次",
-      "kind": {
-        "cloud": "在本会话中允许更改云资源",
-        "permissions": "在本会话中允许更改文件权限",
-        "wipe": "在本会话中允许擦除文件",
-        "download_run": "在本会话中允许下载并运行脚本",
-        "database": "在本会话中允许删除数据库数据",
-        "file_upload": "在本会话中允许把文件发送到这台电脑之外",
-        "discard_changes": "在本会话中允许丢弃代码改动",
-        "rule": "在本会话中允许这条规则阻止的命令"
+      "scope": {
+        "cloud": "更改云资源",
+        "permissions": "更改文件权限",
+        "wipe": "擦除文件",
+        "download_run": "下载并运行脚本",
+        "database": "删除数据库数据",
+        "file_upload": "把文件发送到这台电脑之外",
+        "discard_changes": "丢弃代码改动",
+        "rule": "这条规则阻止的命令"
       },
       "session": {
         "git_publish": "在此会话中允许：这条规则不再阻止可能直接推送到你主分支的操作，直到你关闭这个聊天（会话选项 → 关闭会话）或 {{productName}} 重启",
@@ -11906,7 +11905,7 @@
         "send": "发送回复",
         "sent": "已发送。",
         "queued": "已排队，会在助手完成当前这一步后发送。",
-        "reply_not_approval": "回复会发到聊天里。审批请用上面的批准或拒绝。",
+        "reply_not_approval": "回复会发到聊天里。要做决定，请用上面的按钮。",
         "reply_keys": "Enter 发送 · Shift+Enter 换行 · Esc 关闭",
         "send_failed": "无法发送回复。",
         "decide_on_conductor": "请在指挥者的审批卡片上处理。",

@@ -8,8 +8,8 @@ import { Btn } from './ui'
 import { OverrideScrollBox } from './chat-input/OverrideScrollBox'
 import { showInvisible } from '../utils/invisibleText'
 import { i18nT } from '../i18n/t'
-import { withEveryScope } from './chat-input/sessionAllow'
-import { HighRiskLine } from './chat-input/SoftConfirmCard'
+import { sessionLabel } from './chat-input/sessionAllow'
+import { HighRiskLine } from './HighRiskLine'
 import { CuedMenuContent, PendingCallItem, type PendingCall } from './chat-input/CuedScrollBox'
 
 /** One plain-language line on what a rule FAMILY protects, keyed by the slug the
@@ -59,24 +59,23 @@ export function denyOverrideSessionLabel(family: string | undefined): string {
 }
 
 /** The one allow a card offers under Trust: it names every scope a yes covers for the
- *  rest of the session, which *covers* lists (`session_approvals.card_value`). The first
- *  is the rule's whole family, or this one rule when no family covers it or the list
- *  opens with `rule`. */
+ *  rest of the session, which *covers* lists (`session_approvals.card_value`): first the
+ *  rule's whole family, or this one rule when no family covers it or the list says so. */
 export function denyOverrideSessionScope(family: string | undefined, covers: string): string {
-  return withEveryScope(denyOverrideKindLabel(covers.split('\n', 1)[0] === 'rule' ? undefined : family), covers)
+  return sessionLabel(covers, denyScopeName(covers.split('\n', 1)[0] === 'rule' ? undefined : family))
 }
 
-/** The first scope's words. Literal keys, so the catalog checks see every one. */
-function denyOverrideKindLabel(family: string | undefined): string {
+/** That first scope. Literal keys, so the catalog checks see every one. */
+function denyScopeName(family: string | undefined): string {
   switch (family) {
-    case 'cloud': return i18nT('components.denyOverride.kind.cloud')
-    case 'permissions': return i18nT('components.denyOverride.kind.permissions')
-    case 'wipe': return i18nT('components.denyOverride.kind.wipe')
-    case 'download_run': return i18nT('components.denyOverride.kind.download_run')
-    case 'database': return i18nT('components.denyOverride.kind.database')
-    case 'file_upload': return i18nT('components.denyOverride.kind.file_upload')
-    case 'discard_changes': return i18nT('components.denyOverride.kind.discard_changes')
-    default: return i18nT('components.denyOverride.kind.rule')
+    case 'cloud': return i18nT('components.denyOverride.scope.cloud')
+    case 'permissions': return i18nT('components.denyOverride.scope.permissions')
+    case 'wipe': return i18nT('components.denyOverride.scope.wipe')
+    case 'download_run': return i18nT('components.denyOverride.scope.download_run')
+    case 'database': return i18nT('components.denyOverride.scope.database')
+    case 'file_upload': return i18nT('components.denyOverride.scope.file_upload')
+    case 'discard_changes': return i18nT('components.denyOverride.scope.discard_changes')
+    default: return i18nT('components.denyOverride.scope.rule')
   }
 }
 

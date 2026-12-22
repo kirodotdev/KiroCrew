@@ -44,7 +44,8 @@ import { offeredReplyOptions } from '../chat/command-center/model'
 import { parseOptions } from '../../app-sdk/protocol'
 import { approvalKey, collectAsks, lastAssistantText, slotNeedsMe, type CardQuestion, type NeedsMeAsk } from './needsMeCard'
 import { pickRecap } from '../../types/sessionSummary'
-import { sessionAllowLabel } from '../../components/chat-input/sessionAllow'
+import { coversIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
+import { SessionRiskLine } from '../../components/HighRiskLine'
 
 /** The pointer must rest this long on a row before the card opens. */
 export const OPEN_DELAY_MS = 350
@@ -413,6 +414,7 @@ function AskRow({ ask, outcome, decidable, onDecide }: {
         <div className="flex items-center gap-2 min-w-0"><KindPill kind="approval" muted={!!done} /><span className="font-medium text-text-strong truncate">{tool}</span></div>
         {ask.purpose && <div className="mt-1.5 text-text whitespace-pre-wrap break-words" data-testid="needs-me-purpose">{showInvisible(ask.purpose)}</div>}
         <pre className={`mt-1.5 mb-0 px-2 py-1.5 rounded-md border border-border bg-bg font-mono ${ROW_STATUS_CLS} text-text-strong whitespace-pre-wrap break-all`} data-testid="needs-me-command">{showInvisible(ask.command) || t('pages.chatSidebar.needsMeCard.no_arguments')}</pre>
+        {!done && <SessionRiskLine sessionAllow={ask.sessionAllow} className="mt-1.5" />}
         <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1.5 min-h-6" aria-live="polite">
           {done === 'approved' && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-ok-text"><Check size={12} aria-hidden />{t('pages.chatSidebar.needsMeCard.approved')}</span>}
           {done === 'denied' && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-danger-text"><X size={12} aria-hidden />{t('pages.chatSidebar.needsMeCard.denied')}</span>}
@@ -428,7 +430,7 @@ function AskRow({ ask, outcome, decidable, onDecide }: {
               <Btn danger type="button" disabled={outcome === 'pending'} className="px-2.5 py-0.5 text-[11px] font-semibold"
                 aria-label={t('pages.chatSidebar.needsMeCard.deny_aria', { tool })}
                 onClick={() => onDecide(ask, false)}>{t('pages.chatSidebar.needsMeCard.deny')}</Btn>
-              <Btn type="button" disabled={outcome === 'pending'} className="px-2.5 py-0.5 text-[11px] font-semibold bg-ok text-ok-fg border-ok hover:bg-ok hover:brightness-110"
+              <Btn type="button" disabled={outcome === 'pending'} className={`px-2.5 py-0.5 text-[11px] font-semibold ${coversIrreversible(ask.sessionAllow) ? 'text-left' : 'bg-ok text-ok-fg border-ok hover:bg-ok hover:brightness-110'}`}
                 aria-label={covers || t('pages.chatSidebar.needsMeCard.approve_aria', { tool })}
                 onClick={() => onDecide(ask, true)}><Check size={12} aria-hidden />{covers || t('pages.chatSidebar.needsMeCard.approve')}</Btn>
             </>

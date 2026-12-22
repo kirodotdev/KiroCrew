@@ -128,8 +128,8 @@ describe('ChatInput approval flow', () => {
   })
 
   it.each([
-    ['aws ec2', 'Allow all aws ec2 commands for this session'],
-    ['aws ec2\ngit push', 'Allow all aws ec2 commands for this session, plus git push'],
+    ['aws ec2', 'Allow for this session: all aws ec2 commands'],
+    ['aws ec2\nlimit:git push', 'Allow for this session: all aws ec2 commands and git push'],
   ])('names every scope a yes covers for the session (%j), and leaves no "Allowed once" receipt', async (covers, name) => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ session_allow: covers }) })
     const allow = screen.getByTestId('soft-confirm-allow-once')
@@ -143,7 +143,7 @@ describe('ChatInput approval flow', () => {
 
   it.each([
     ['1', 'Allow for this session'],
-    ['1\nits rule to ask before a build', 'Allow for this session: its rule to ask before a build'],
+    ['1\nlimit:its rule to ask before a build', 'Allow for this session: its rule to ask before a build'],
   ])('an ordinary card whose yes covers its kind says so on its primary button (%j), beside a Trust it does not need', (covers, name) => {
     const state = stateWithApproval()
     // The server offers no standing grant on such a card (`_note_session_scope`).

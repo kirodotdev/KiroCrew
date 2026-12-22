@@ -135,6 +135,19 @@ def test_two_tiers_fold_each_rule_to_the_higher_stop():
 # ── read ──
 
 
+def test_a_custom_rule_the_minimum_raises_through_a_built_in_shows_that_stop(home, monkeypatch):
+    """One pattern, two rules: the gate reads the stricter stop, and so does the slider."""
+    _policy(monkeypatch, {_CHMOD: "yolo"})
+    pattern = next(r.pattern for r in BUILTIN_DENIED_RULES if r.id == _CHMOD)
+    custom = {"id": "user-1", "pattern": pattern, "enabled": True}
+    _seed(home, {"enabled_ids": [_CHMOD], "user_added": [custom]})
+    row = _row(build_denied_commands_snapshot(), "user-1")
+    assert (row["scope"], row["scope_max"]) == ("yolo", "yolo")
+    _seed(home, {"enabled_ids": [], "user_added": [custom]})
+    row = _row(build_denied_commands_snapshot(), "user-1")
+    assert (row["scope"], row["scope_max"]) == ("trust", "trust")
+
+
 def test_the_minimum_raises_a_rule_that_is_on_and_leaves_one_that_is_off(home, monkeypatch):
     _policy(monkeypatch, {"*": "approve_for_me", _CHMOD: "yolo"})
     state = {

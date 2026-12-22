@@ -3098,8 +3098,7 @@
       "agent": "Agente: {{name}}",
       "allow_once": "Permitir una vez",
       "allow_session": "Permitir en esta sesión",
-      "allow_command_session": "Permitir todos los comandos {{command}} en esta sesión",
-      "allow_session_also": "{{allow}}, además de {{scopes}}",
+      "scope_commands": "todos los comandos {{command}}",
       "allow_session_for": "Permitir en esta sesión: {{scopes}}",
       "approve": "Aprobar",
       "approve_all": "Aprobar todo",
@@ -8344,15 +8343,15 @@
       "rule_label": "Regla: {{rule}}",
       "override": "Elegir cómo permitir",
       "allow_once": "Permitir una vez — ejecutar este comando una sola vez",
-      "kind": {
-        "cloud": "Permitir cambios en recursos de la nube en esta sesión",
-        "permissions": "Permitir cambios de permisos de archivos en esta sesión",
-        "wipe": "Permitir borrar archivos en esta sesión",
-        "download_run": "Permitir descargar y ejecutar scripts en esta sesión",
-        "database": "Permitir borrados en bases de datos en esta sesión",
-        "file_upload": "Permitir enviar archivos fuera de este equipo en esta sesión",
-        "discard_changes": "Permitir descartar cambios de código en esta sesión",
-        "rule": "Permitir lo que bloquea esta regla en esta sesión"
+      "scope": {
+        "cloud": "cambios en recursos de la nube",
+        "permissions": "cambios de permisos de archivos",
+        "wipe": "borrar archivos",
+        "download_run": "descargar y ejecutar scripts",
+        "database": "borrados en bases de datos",
+        "file_upload": "enviar archivos fuera de este equipo",
+        "discard_changes": "descartar cambios de código",
+        "rule": "lo que bloquea esta regla"
       },
       "session": {
         "git_publish": "Permitir en esta sesión: esta regla deja de bloquear los push que podrían ir directo a tu rama principal, hasta que cierres este chat (Opciones de la sesión → Cerrar la sesión) o {{productName}} se reinicie",
@@ -12448,7 +12447,7 @@
         "send": "Enviar respuesta",
         "sent": "Enviado.",
         "queued": "En cola. Se envía cuando el agente termine su paso actual.",
-        "reply_not_approval": "Las respuestas van al chat. Usa Aprobar o Denegar arriba.",
+        "reply_not_approval": "Las respuestas van al chat. Para decidir, usa los botones de arriba.",
         "reply_keys": "Enter para enviar · Mayús+Enter para nueva línea · Esc para cerrar",
         "send_failed": "No se pudo enviar la respuesta.",
         "decide_on_conductor": "Decide esto en la tarjeta de aprobación del director.",

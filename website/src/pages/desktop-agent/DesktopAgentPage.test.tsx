@@ -1026,8 +1026,8 @@ describe('desktop agent panel: approvals', () => {
   })
 
   it.each([
-    ['session', '1', 'Allow file permission changes for this session', 'deny_override_session'],
-    ['session', '1\naws ec2', 'Allow file permission changes for this session, plus aws ec2', 'deny_override_session'],
+    ['session', '1', 'Allow for this session: file permission changes', 'deny_override_session'],
+    ['session', '1\naws ec2', 'Allow for this session: file permission changes and all aws ec2 commands', 'deny_override_session'],
     ['once', '', 'Allow once', 'deny_override_once'],
   ])('an override card with one answer (%s, %j) is one button that names every scope, with no menu', async (only, covers, label, action) => {
     fx.approval = { ...PENDING, approvalDenyRule: 'chmod', approvalDenyFamily: 'permissions', approvalDenyCommand: 'chmod 777 x', approvalDenyOnly: only, approvalDenySession: covers }
@@ -1041,7 +1041,8 @@ describe('desktop agent panel: approvals', () => {
   it('an ordinary card names what a yes covers for the rest of the session', async () => {
     fx.approval = { ...PENDING, approvalSessionAllow: 'aws ec2' }
     mount(state('running'))
-    expect(await screen.findByTestId('desktop-agent-allow')).toHaveTextContent('Allow all aws ec2 commands for this session')
+    expect(await screen.findByTestId('desktop-agent-allow')).toHaveTextContent('Allow for this session: all aws ec2 commands')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
   })
 
   it.each([

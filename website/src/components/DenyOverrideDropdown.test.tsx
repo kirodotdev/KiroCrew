@@ -10,7 +10,7 @@ const one = (only: DenyOverrideOnly, extra: Record<string, unknown> = {}) => {
 
 describe('DenyOverrideDropdown', () => {
   it.each([
-    ['session', 'Allow file permission changes for this session', 'deny_override_session'],
+    ['session', 'Allow for this session: file permission changes', 'deny_override_session'],
     ['once', 'Allow once', 'deny_override_once'],
   ] as const)('is one plain button when the server takes one answer (%s)', (only, label, action) => {
     const onAction = one(only)
@@ -26,7 +26,7 @@ describe('DenyOverrideDropdown', () => {
 
   it('names this one rule when the yes covers no more, whatever its family', () => {
     one('session', { covers: 'rule\naws ec2' })
-    expect(screen.getByRole('button')).toHaveAccessibleName('Allow what this rule blocks for this session, plus aws ec2')
+    expect(screen.getByRole('button')).toHaveAccessibleName('Allow for this session: what this rule blocks and all aws ec2 commands')
   })
 
   it.each(['session', 'once'] as const)('sends nothing while disabled (%s)', (only) => {

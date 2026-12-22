@@ -429,7 +429,7 @@ async def test_a_sub_agents_held_bot_limit_asks_once_under_trust_only(run_under,
         assert run.cards == []
         return
     (card,) = run.cards
-    assert card[CARD_META_KEY] == f"1\n{_LIMIT}"
+    assert card[CARD_META_KEY] == f"1\nlimit:{_LIMIT}"
     assert kinds_of(run.slot) == {f"limit:{_LIMIT}"}
 
 
