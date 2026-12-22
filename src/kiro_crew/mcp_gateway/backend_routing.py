@@ -838,6 +838,12 @@ async def _route_backend_message(
         if (progress_frame := _progress_frame(self._pending_requests, msg)) is not None:
             await self._deliver_to_stub(*progress_frame)
         elif (owner := self._notification_owner(msg)) is not None:
+            from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+            if runtime_fabric_on():
+                from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415
+
+                msg = per_chat_copy.names_the_copys_call(self, msg)
             await self._deliver_to_stub(owner, msg)
         elif (listen_frame := _listen_stream_frame(self._pending_requests, msg)) is not None:
             await self._deliver_to_stub(*listen_frame)

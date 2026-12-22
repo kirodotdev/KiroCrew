@@ -210,6 +210,18 @@ def _uri(msg: dict[str, Any]) -> Optional[str]:
     return uri if isinstance(uri, str) and 0 < len(uri) <= RESOURCE_URI_MAX_LEN else None
 
 
+def _calls_named(msg: dict[str, Any]) -> dict[str, str]:
+    """``_meta`` key -> the request id under it, for each way *msg* names a request."""
+    from kiro_crew.mcp_gateway.backend_routing import _SUBSCRIPTION_ID_META_KEY
+
+    params = msg.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if not isinstance(meta, dict):
+        return {}
+    keys = (_SUBSCRIPTION_ID_META_KEY, "relatedRequestId")
+    return {key: str(meta[key]) for key in keys if meta.get(key) is not None}
+
+
 def _key(req_id: Any) -> str:
     return json.dumps(req_id, sort_keys=True)
 
@@ -529,10 +541,15 @@ class PerChatCopy:
             if msg.get("method") == "notifications/progress":
                 await self._progress(msg)
                 continue
-            if msg.get("method") == "notifications/resources/updated":
+            named = self._names_a_call(msg)
+            if named is not None:
+                await _deliver(*named)
+            elif _calls_named(msg) and msg.get("method") not in _LIST_CHANGED.values():
+                logger.debug("http_per_chat: %r told of a call that ended", self.server)
+            elif msg.get("method") == "notifications/resources/updated":
                 await self._resource_updated(msg)
-                continue
-            await self.broadcast(msg)
+            else:
+                await self.broadcast(msg)
 
     def _answered(self, reply: dict[str, Any]) -> None:
         """An answer no request of the copy's waits for: the daemon's, or one its server owed.
@@ -570,10 +587,21 @@ class PerChatCopy:
             session, own = to
             await _deliver(session, dict(msg, params=dict(params, progressToken=own)))
 
+    def _names_a_call(
+        self, msg: dict[str, Any]
+    ) -> Optional[tuple["PerChatSession", dict[str, Any]]]:
+        """The session whose call or listen the notification *msg* names, and *msg* naming it
+        by that session's own id. ``None`` when it names none in flight here."""
+        for meta_key, inner in _calls_named(msg).items():
+            for session in self.sessions.values():
+                if inner in session.outstanding:
+                    meta = {**msg["params"]["_meta"], meta_key: session.outstanding[inner]}
+                    return session, dict(msg, params=dict(msg["params"], _meta=meta))
+        return None
+
     async def _resource_updated(self, msg: dict[str, Any]) -> None:
-        """An update to the sessions subscribed to its URI, or to all when none is kept."""
-        held = self._subscribers.get(_uri(msg) or "")
-        for session in list(held if held is not None else self.sessions.values()):
+        """An update that names no listen, to the sessions subscribed to its URI alone."""
+        for session in list(self._subscribers.get(_uri(msg) or "", ())):
             await _deliver(session, msg)
 
     def _shared_subscription(self, session: "PerChatSession", msg: dict[str, Any]) -> bool:

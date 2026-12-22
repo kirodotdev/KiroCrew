@@ -607,6 +607,14 @@ def named_by_copy(backend: Any, msg: dict[str, Any], copy_id: Any) -> dict[str, 
     return {**msg, "params": {**msg["params"], "_meta": meta}}
 
 
+def names_the_copys_call(backend: Any, msg: dict[str, Any]) -> dict[str, Any]:
+    """:func:`named_by_copy` for a notification, whose call is looked up here."""
+    meta = (msg.get("params") or {}).get("_meta")
+    related = meta.get("relatedRequestId") if isinstance(meta, dict) else None
+    pending = backend._pending_requests.get(str(related)) if related is not None else None
+    return msg if pending is None else named_by_copy(backend, msg, pending.original_id)
+
+
 def declares_a_secret(server_name: str, stub_argv: list[str]) -> bool:
     """Whether the server's declared env names a vault secret (or that cannot be read).
 
