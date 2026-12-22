@@ -807,7 +807,7 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       footer={(
         <div className="flex justify-end gap-2">
           <Btn onClick={close}>{t('pages.botMessaging.cancel')}</Btn>
-          <Btn primary disabled={!name.trim() || creating || usersBlocked || (!!usersError && !loaded)} onClick={() => void create()} data-testid="bot-messaging-create">
+          <Btn primary disabled={!name.trim() || creating || usersBlocked || !loaded} onClick={() => void create()} data-testid="bot-messaging-create">
             {t('pages.botMessaging.create')}
           </Btn>
         </div>
@@ -825,9 +825,10 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
           testId="bot-messaging-create-error"
         />
         {shownError && (
-          // No hand-off: the half-filled dialog would be lost. Blocking: here the
-          // policy's refusal turns Create off, which is what this dialog is for.
+          // No hand-off: the half-filled dialog would be lost. The policy refusal is
+          // the same amber off-state as in the roster; a failed read stays an alert.
           <ErrorNotice
+            impact={usersBlocked ? 'partial' : 'blocking'}
             title={usersBlocked ? t('pages.botMessaging.policy_off_title') : t('pages.botMessaging.new_users_failed')}
             message={usersBlocked ? t('pages.botMessaging.policy_off_body') : shownError.message || t('pages.botMessaging.new_users_failed')}
             report={reportForError(shownError)}

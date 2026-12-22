@@ -346,14 +346,16 @@ describe('Bot messaging channel pane', () => {
     expect(await screen.findByTestId('bot-messaging-create-error')).toHaveTextContent(text)
   })
 
-  it('Create before the user list loads sends no owner id, which the server adds', async () => {
+  it('Create stays off while the Bot list loads', async () => {
     vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(() => new Promise(() => {}))
-    const create = vi.spyOn(botMessagingApi, 'createChannel').mockResolvedValue({ ...TEAM, id: 'early', name: 'early' })
+    const create = vi.spyOn(botMessagingApi, 'createChannel')
     await act(async () => { renderIn(<NewChannelDialog bot="momo" />) })
     await act(async () => { botMessagingView.setNewOpen(true) })
     fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'early' } })
+    expect(screen.getByTestId('bot-messaging-new-bot-empty')).toHaveTextContent('Loading…')
+    expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
     await act(async () => { screen.getByTestId('bot-messaging-create').click() })
-    expect(create).toHaveBeenCalledWith({ name: 'early', members: ['momo'], private: false })
+    expect(create).not.toHaveBeenCalled()
   })
 
   it('the pickers list the Bots and people once loaded', async () => {
@@ -436,7 +438,10 @@ describe('Bot messaging channel pane', () => {
     vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error(POLICY_REFUSED))
     await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
     await act(async () => { botMessagingView.setNewOpen(true) })
-    expect(await screen.findByTestId('bot-messaging-new-users-error')).toHaveTextContent('Bot messaging is turned off by your channels policy.')
+    const notice = await screen.findByTestId('bot-messaging-new-users-error')
+    expect(notice).toHaveTextContent('Bot messaging is turned off by your channels policy.')
+    // The same amber off-state as the roster's notice, not a red alert.
+    expect(notice).toHaveAttribute('role', 'status')
     expect(screen.queryByTestId('bot-messaging-new-bot-empty')).toBeNull()
     fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'ops' } })
     expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
