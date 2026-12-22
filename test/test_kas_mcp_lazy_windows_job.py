@@ -19,6 +19,7 @@ import pytest
 
 from kiro_crew import kas_env_shim, kas_mcp_lazy, platform_compat, platform_compat_native
 from kiro_crew.acp import kas_mcp_lazy_launch as launch
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
@@ -64,7 +65,7 @@ def windows(monkeypatch: pytest.MonkeyPatch):
             calls.append("start")
             starts.append({"argv": argv, **kwargs})
             return SimpleNamespace(
-                pid=1,
+                pid=UNALLOCATABLE_PID,
                 _handle=5,
                 stdin=None,
                 wait=lambda _t=None: 0,
@@ -113,7 +114,7 @@ def test_rf_row_27_the_server_is_put_in_its_job_before_it_runs(windows) -> None:
 def test_rf_row_27_a_stop_that_waits_ends_the_job_not_one_pid(windows) -> None:
     calls, _starts = windows()
     backend = kas_mcp_lazy._Backend(["srv.exe"], taskkill="tk")
-    backend.proc.pid = 4321
+    backend.proc.pid = UNALLOCATABLE_PID
     waits = iter([True, False])
 
     def wait(_timeout: float | None = None) -> int:
@@ -133,9 +134,9 @@ def test_with_no_job_the_server_still_starts_and_taskkill_ends_it(windows, answe
     backend = kas_mcp_lazy._Backend(["srv.exe"], taskkill="tk")
     assert backend.job is None
     assert starts[0]["creationflags"] == 0x200, "never left suspended"
-    backend.proc.pid = 4321
+    backend.proc.pid = UNALLOCATABLE_PID
     backend._signal_group(kill=True)
-    assert calls[-1] == ["tk", "/T", "/F", "/PID", "4321"]
+    assert calls[-1] == ["tk", "/T", "/F", "/PID", str(UNALLOCATABLE_PID)]
 
 
 def test_a_server_the_job_refuses_runs_outside_it(windows) -> None:
