@@ -175,10 +175,14 @@ class LedgerEval(DeferredTool):
         item_id = str(result.get("id") or "")
         verdict = str(result.get("verdict") or "error")
         row = self._rows.get(item_id, {})
-        # Both writes name the bar that was evaluated, as stored: the ledger refuses them
-        # once the item holds another, so a result never lands on a bar it did not measure.
+        # Both writes name the bar that was evaluated, as stored, and the ``done`` report
+        # it was evaluated for: the ledger refuses them once the item holds another of
+        # either, so a result never lands on a bar it did not measure or closes an item
+        # whose worker has since said it is not done.
         bar = item.get("accept") if isinstance(item, dict) else None
-        fence = {"acceptance": bar} if isinstance(bar, dict) else {}
+        fence: dict[str, Any] = {"acceptance": bar} if isinstance(bar, dict) else {}
+        if row.get("last_report_at"):
+            fence[JUDGED_REPORT_FIELD] = row["last_report_at"]
         body: dict[str, Any] = {"action": "verdict", "item_id": item_id, "verdict": verdict}
         body.update(fence)
         if verdict == "fail":
@@ -336,6 +340,12 @@ def evaluate_with(script: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
 #: stuck-step bound (``DEFERRED_STEP_STUCK_SECS``, 60 s) answers a longer step retry
 #: while its write may still land. A read waits main's ``mcp_work._LEDGER_READ_TIMEOUT_S``.
 ROUTE_TIMEOUT_SECS = 55.0
+
+#: The record body's field naming the ``done`` report a settle write was evaluated for:
+#: that report's ``last_report_at``, as the ledger read gave it. Off the
+#: ``work_ledger_record`` schema (the route takes it off the body first), so no model
+#: sets it.
+JUDGED_REPORT_FIELD = "judged_report_at"
 
 #: ``work_ledger_read``'s filters the fabric adds to main's five.
 READ_FIELDS_ON: tuple[str, ...] = ("summary", "limit", "after")

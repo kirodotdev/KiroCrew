@@ -2192,7 +2192,12 @@ gateway start). With it off each is main's:
   and one inline evaluation (`mcp_work._accept_eval`), no `left`; on, it reads with
   `events=0` and is a parked call (`mcp_work_eval`) that evaluates for at most
   `CALL_BUDGET_SECS` (120 s) per call and always answers `left` (with `not_evaluated` when
-  it stopped early). Queued calls run in arrival order, as on main; on, a person's first,
+  it stopped early).
+  With `settle` each verdict and close names the bar it was judged against and the `done`
+  report it was judged for (`judged_report_at`, that report's `last_report_at`, taken off
+  the body by `pop_settle_marks`): the store refuses both under the item lock once either
+  was replaced, so an item whose worker withdrew its `done` during the check stays open.
+  Queued calls run in arrival order, as on main; on, a person's first,
   then a conductor's, then the rest, oldest first (`mcp_shared_dispatch_queue._take_next_call`).
   Parked steps go to the step pool with no rank and run in arrival order, as on main; on,
   each carries its caller's origin rank (`mcp_shared_dispatch_fabric.step_rank`) on the

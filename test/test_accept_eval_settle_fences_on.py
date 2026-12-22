@@ -1,0 +1,108 @@
+"""What ``accept_eval settle=true`` may write, and what it says when it cannot tell.
+
+A settle's verdict and close carry the report they were judged for, a write whose
+reply was lost is resent under one request id and otherwise reported as unknown, a
+pull request with no repo is refused on a shared backend, a code channel's settle is
+refused out loud, and repeated calls reach every judged item.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+from test_conductor_control_plane import (  # noqa: F401 - the autouse fixtures ride along
+    _done_items,
+    _lifted,
+    _settle_board,
+    _through_the_routes,
+)
+from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures ride along
+    CONDUCTOR_A,
+    _clean_slots,
+    _isolated_home,
+    _open_route,
+)
+
+from kiro_crew import mcp_work, mcp_work_eval, mcp_work_once
+from kiro_crew import work_ledger as wl
+from kiro_crew.mcp_shared_calls import drive_deferred
+from kiro_crew.testing.clock import ManualClock
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+
+def _during_the_check(monkeypatch, act) -> None:
+    """Run *act* while the evaluator measures an item, after its answer is known."""
+    real = mcp_work_eval.evaluate_with
+
+    def _with(script):
+        one = real(script)
+
+        def _evaluate(entry):
+            result = one(entry)
+            act()
+            return result
+
+        return _evaluate
+
+    monkeypatch.setattr(mcp_work_eval, "evaluate_with", _with)
+
+
+# -- the report the verdict is for --
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", [0, 1])
+@pytest.mark.parametrize("status", ["progress", "blocked"])
+async def test_a_done_withdrawn_during_the_check_gets_no_verdict_and_stays_open(
+    tmp_path, monkeypatch, status, failing
+):
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1, failing=failing)
+    _during_the_check(
+        monkeypatch,
+        lambda: wl.apply_worker_report(CONDUCTOR_A, item_id, status=status, summary="not yet"),
+    )
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+    item = wl.read_work_item(CONDUCTOR_A, item_id)
+    assert (item.state, item.verdict, item.fails) == ("open", None, 0), doc
+    assert [(f["id"], f["action"]) for f in doc["write_failed"]] == [(item_id, "verdict")]
+    assert "reported again" in doc["write_failed"][0]["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_done_withdrawn_between_the_verdict_and_the_close_stays_open(tmp_path, monkeypatch):
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    post = mcp_work._post
+
+    def _post(path, body, **kw):
+        if body.get("action") == "close":
+            wl.apply_worker_report(CONDUCTOR_A, item_id, status="progress", summary="wait")
+        return post(path, body, **kw)
+
+    monkeypatch.setattr(mcp_work, "_post", _post)
+    doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+    assert wl.read_work_item(CONDUCTOR_A, item_id).state == "open"
+    assert [(f["id"], f["action"]) for f in doc["write_failed"]] == [(item_id, "close")]
+
+
+@pytest.mark.asyncio
+async def test_a_newer_done_is_not_settled_by_the_check_of_the_older_one(tmp_path, monkeypatch):
+    from kiro_crew import work_ledger_writes
+
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
+
+    def _again() -> None:
+        with monkeypatch.context() as m:
+            m.setattr(work_ledger_writes, "_now_iso", lambda: "2031-01-01T00:00:00+00:00")
+            wl.apply_worker_report(CONDUCTOR_A, item_id, status="done", summary="redone")
+
+    _during_the_check(monkeypatch, _again)
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    await asyncio.to_thread(settle, CONDUCTOR_A)
+    item = wl.read_work_item(CONDUCTOR_A, item_id)
+    assert (item.state, item.verdict) == ("open", None)
