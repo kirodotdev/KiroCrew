@@ -260,7 +260,8 @@ async def _on_permission_prompt(
     # the decision to the host, the way the timeout and no-budget
     # declines already do.
     _host_cancelled = False
-    _by_session = False
+    # Holds a value once the owner's yes on another card answered this one.
+    _by_session: list[bool] = []
     perm_meta = {
         "request_id": str(event.request_id),
         "tool_call_id": event.tool_call_id or "",
@@ -920,10 +921,10 @@ async def _on_permission_prompt(
             crew_api_chat_events.approval_raised(state, slot, str(event.request_id), fut)
 
             def _answer_by_session() -> None:
-                nonlocal _by_session
-                _by_session = state.resolve_slot_approval(
+                if state.resolve_slot_approval(
                     slot, str(event.request_id), True, expected_future=fut, by_session=True
-                )
+                ):
+                    _by_session.append(True)
 
             # A yes to the same kinds on a sub-agent's card answers this one, on a turn an
             # earlier yes may answer.
