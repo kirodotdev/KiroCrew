@@ -340,3 +340,17 @@ def test_without_a_worker_check_no_session_is_a_worker(tmp_path):
     _bind(WORKER)
     _rows(log, f"dashboard:{WORKER}")
     assert cons._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 40)
+
+
+@pytest.mark.asyncio
+async def test_the_noted_slots_do_not_outgrow_the_open_chats(tmp_path, monkeypatch):
+    state = _State(ConversationLog(base_dir=tmp_path / "s"))
+    monkeypatch.setattr(quiet_workers, "_BOUND_PRUNE_AT", 3)
+    for n in range(20):
+        key = f"chat-{n}-w"
+        state._slots = {key: _ChatSlot(key)}  # the one before it closed
+        quiet_workers.note_bound(state, key)
+        quiet_workers.note_person_opened(state, key)
+    await asyncio.gather(*list(state._background_tasks))
+    assert key in state._work_bound_slots and len(state._work_bound_slots) <= 3
+    assert state._person_opened_slots == {key}
