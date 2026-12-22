@@ -52,6 +52,10 @@ def frame_bytes(frame: Any) -> int:
     return known or len(json.dumps(frame, separators=(",", ":"), default=str))
 
 
+#: The answer to a request under an id its session still waits on.
+ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight here"}
+
+
 class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
     """The frames waiting for a session's stream, bounded by count and by bytes."""
 

@@ -227,6 +227,7 @@ from kiro_crew.dashboard.chat_turn.model_fallback import (  # noqa: F401
     _clear_fallback_sticky_state,
     _fallback_swap_for_turn,
     _on_acp_model_access,
+    _slot_backend_allocation_kwargs,
     _sync_served_model,
 )
 from kiro_crew.dashboard.chat_turn.native_cards import (

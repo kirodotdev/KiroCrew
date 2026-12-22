@@ -100,7 +100,13 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
     open_pair,
     room_for_pairs,
 )
-from kiro_crew.mcp_gateway.http_front_events import EventQueue, OpenAsks, is_ask, sized
+from kiro_crew.mcp_gateway.http_front_events import (
+    ID_IN_FLIGHT,
+    EventQueue,
+    OpenAsks,
+    is_ask,
+    sized,
+)
 from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
     _backend_up,
     _kept_per_chat,
@@ -148,7 +154,6 @@ _STOP_SECS = 2.0
 _ENSURE_BUDGET_SECS = 600
 #: How often a grant's runtime is checked for still being the same process.
 _PID_RECHECK_SECS = 5.0
-_ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight here"}
 #: What one request's line and headers may hold before the token is checked: the
 #: parser buffers them all first. KAS's MCP client sends about 15 headers (undici's
 #: own, ``Authorization``, ``mcp-session-id``, ``mcp-protocol-version``, ``mcp-method``,
@@ -806,7 +811,7 @@ class _VirtualSession:
     async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
         key = _id_key(msg.get("id"))
         if key in self.waiters:  # an id still in flight here: each call keeps its own answer
-            return {"jsonrpc": "2.0", "id": msg.get("id"), "error": dict(_ID_IN_FLIGHT)}
+            return {"jsonrpc": "2.0", "id": msg.get("id"), "error": dict(ID_IN_FLIGHT)}
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self.waiters[key] = future
         try:

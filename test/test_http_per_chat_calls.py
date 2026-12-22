@@ -163,6 +163,22 @@ async def test_a_harness_token_goes_up_as_it_is_unless_a_call_holds_it(servers):
     assert copy._progress_to == {}
 
 
+async def test_a_call_sent_again_under_an_id_in_flight_runs_once(servers):
+    server = servers[0]
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    first = _call(chat, 1, "hold")
+    await async_wait_until(lambda: len(server.calls()) == 1)
+    again = await await_until(_call(chat, 1, "hold"), what="the repeat")
+    assert again["error"]["code"] == -32600 and len(server.calls()) == 1
+    other = _call(agent, 1, "hold")  # another session's ids are its own
+    await async_wait_until(lambda: len(server.calls()) == 2)
+    server.release.set()
+    for call in (first, other):
+        assert "result" in await await_until(call, what="a held call")
+    assert "result" in await await_until(_call(chat, 1, "navigate"), what="the id, free again")
+
+
 async def test_a_request_named_by_the_copys_id_reaches_the_session_whose_call_it_is(servers):
     server = servers[0]
     copy = _copy(servers)

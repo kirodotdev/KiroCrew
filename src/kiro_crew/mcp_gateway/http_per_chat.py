@@ -53,6 +53,7 @@ from kiro_crew.mcp_gateway.backend_leases import (
     RESOURCE_URI_MAX_LEN,
 )
 from kiro_crew.mcp_gateway.http_front_events import (
+    ID_IN_FLIGHT,
     EventQueue,
     ask_refusal,
     asks_changed,
@@ -729,6 +730,10 @@ class PerChatCopy:
         The call is the session's from here on, so a cancel or a close while the copy
         starts finds it (:attr:`PerChatSession.unsent`) and it is never sent.
         """
+        own = _key(msg.get("id"))
+        if any(_key(v) == own for k, v in session.outstanding.items() if k not in self._left):
+            # As on a shared server (``http_front``): a call sent twice would run twice.
+            return {"jsonrpc": "2.0", "id": msg.get("id"), "error": dict(ID_IN_FLIGHT)}
         inner = self._next_id()
         session.outstanding[inner] = msg.get("id")
         session.unsent.add(inner)
