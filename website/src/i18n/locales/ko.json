@@ -12785,6 +12785,7 @@
         "kiro_cli_description": "Kiro CLI는 이 컴퓨터에 있는 kiro-cli 프로그램입니다. kiro-cli login으로 한 로그인을 사용합니다.",
         "kas_kiro_agent_description": "Kiro Agent는 Kiro의 최신 에이전트입니다. Kiro 계정으로 로그인합니다.",
         "claude_code_description": "Claude Code는 이 컴퓨터에서 실행됩니다. Kiro 계정이 아니라 Claude 로그인을 사용합니다.",
+        "codex_description": "Codex는 Kiro 계정이 아니라 OpenAI 로그인이나 자체 모델 제공자를 사용합니다.",
         "kiro_account_not_signed_in": "로그인되어 있지 않음",
         "kiro_account_signed_in_as": "{{name}}(으)로 로그인됨",
         "kiro_runs_on_kas": "Kiro CLI가 이제 Kiro Agent를 실행하므로 새 세션은 이미 Kiro Agent를 씁니다.",

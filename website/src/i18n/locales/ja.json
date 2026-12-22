@@ -12785,6 +12785,7 @@
         "kiro_cli_description": "Kiro CLI は、このコンピューターにある kiro-cli プログラムです。kiro-cli login で行ったサインインを使います。",
         "kas_kiro_agent_description": "Kiro Agent は Kiro の最新のエージェントです。Kiro アカウントでサインインします。",
         "claude_code_description": "Claude Code はこのコンピューターで動きます。Kiro アカウントではなく、Claude のサインインを使います。",
+        "codex_description": "Codex は Kiro アカウントではなく、OpenAI のサインインか Codex 独自のモデルプロバイダーを使います。",
         "kiro_account_not_signed_in": "サインインしていません",
         "kiro_account_signed_in_as": "{{name}} としてサインイン中",
         "kiro_runs_on_kas": "Kiro CLI は現在 Kiro Agent を実行しているため、新しいセッションはすでに Kiro Agent を使っています。",

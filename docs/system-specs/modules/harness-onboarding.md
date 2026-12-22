@@ -195,6 +195,12 @@ so a harness this machine cannot run still gets a row and a full card. Under the
 old control an unselectable harness had no chip at all, which meant the harnesses
 an operator most needed to read about were the ones the page had least room for.
 
+For Kiro Agent, Claude Code and Codex the detail opens with one translated line
+that names the account the harness uses (`description` in `AgentBackendTab.tsx`).
+It sits above the install state and outside the **About** fold, so it is read
+before the harness is installed or picked. The line is optional: a harness without
+one still states its sign-in through `sign_in_remedy`, inside the fold.
+
 Check again re-probes one row and puts the answer in place. When a finished
 Check again leaves that row missing (`installed: 'missing'`), one status line
 under the button says so ("Checked: \<name\> is not ready to use on the gateway

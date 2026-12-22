@@ -13122,6 +13122,7 @@
         "kiro_cli_description": "Kiro CLI इस कंप्यूटर पर kiro-cli प्रोग्राम है। यह वही साइन-इन इस्तेमाल करता है जो तुमने kiro-cli login से किया।",
         "kas_kiro_agent_description": "Kiro Agent, Kiro का सबसे नया एजेंट है। यह तुम्हारे Kiro खाते से साइन इन करता है।",
         "claude_code_description": "Claude Code इस कंप्यूटर पर चलता है। यह तुम्हारा Claude साइन-इन इस्तेमाल करता है, तुम्हारा Kiro खाता नहीं।",
+        "codex_description": "Codex तुम्हारा OpenAI साइन-इन या अपना मॉडल प्रदाता इस्तेमाल करता है, तुम्हारा Kiro खाता नहीं।",
         "kiro_account_not_signed_in": "साइन इन नहीं है",
         "kiro_account_signed_in_as": "{{name}} के रूप में साइन इन है",
         "kiro_runs_on_kas": "तुम्हारा Kiro CLI अब Kiro Agent चलाता है, इसलिए नए सेशन पहले से इसे इस्तेमाल करते हैं।",

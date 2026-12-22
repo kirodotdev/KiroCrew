@@ -12785,6 +12785,7 @@
         "kiro_cli_description": "Kiro CLI 是这台电脑上的 kiro-cli 程序。它使用你通过 kiro-cli login 完成的登录。",
         "kas_kiro_agent_description": "Kiro Agent 是 Kiro 最新的 agent。它用你的 Kiro 账户登录。",
         "claude_code_description": "Claude Code 在这台电脑上运行。它使用你的 Claude 登录，而不是 Kiro 账户。",
+        "codex_description": "Codex 使用你的 OpenAI 登录或它自己的模型提供方，而不是 Kiro 账户。",
         "kiro_account_not_signed_in": "未登录",
         "kiro_account_signed_in_as": "已登录为 {{name}}",
         "kiro_runs_on_kas": "你的 Kiro CLI 现在运行 Kiro Agent，新会话已在使用它。",

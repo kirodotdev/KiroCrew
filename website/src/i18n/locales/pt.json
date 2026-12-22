@@ -13459,6 +13459,7 @@
         "kiro_cli_description": "O Kiro CLI é o programa kiro-cli deste computador. Ele usa o login que você fez com kiro-cli login.",
         "kas_kiro_agent_description": "O Kiro Agent é o agente mais novo da Kiro. Ele entra com sua conta Kiro.",
         "claude_code_description": "O Claude Code roda neste computador. Ele usa seu login do Claude, não sua conta Kiro.",
+        "codex_description": "O Codex usa seu login da OpenAI ou o próprio provedor de modelos, não sua conta Kiro.",
         "kiro_account_not_signed_in": "Sem login",
         "kiro_account_signed_in_as": "Conectado como {{name}}",
         "kiro_runs_on_kas": "Seu Kiro CLI agora executa o Kiro Agent, então as novas sessões já o usam.",
