@@ -401,7 +401,6 @@ declare global {
     tag: string
     role: string
     name: string
-    text: string
     selector: string
     /** The element left the document since it was annotated (or the page it
      *  was on navigated away). */
