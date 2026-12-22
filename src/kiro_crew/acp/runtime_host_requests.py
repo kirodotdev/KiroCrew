@@ -435,10 +435,10 @@ def mcp_sign_in_holds(self: AcpRuntime, session_id: str, server_name: str) -> bo
     """Whether a sign-in of this session and server is live.
 
     Its slot is held, or the engine's mid-session sign-in whose link this session
-    was shown has not ended yet (``kas_mcp_lazy_sign_in.flow_open``). With the runtime
-    fabric on, one waiting its turn counts too (``kas_mcp_sign_in_line_fabric``).
+    was shown has not ended yet (``kas_mcp_lazy_sign_in.flow_open``).
     """
     if runtime_fabric_on():
+        # A sign-in waiting its turn on a shared engine counts too.
         from kiro_crew.acp import kas_mcp_sign_in_line_fabric
 
         if kas_mcp_sign_in_line_fabric.in_line(self, session_id, server_name):
@@ -466,14 +466,12 @@ def begin_mcp_sign_in(self: AcpRuntime, session_id: str, server_name: str) -> bo
     unregisters: that session's link can still arrive, and it is refused
     because the session's queue is gone rather than handed to a newer
     sign-in.
-
-    With the runtime fabric on, chats share the engine, so a sign-in that finds
-    the slot taken waits in line and starts when it is free, and that is True
-    here (``kas_mcp_sign_in_line_fabric.wait_in_line``).
     """
     if not self._harness.opens_external_urls or self._dead:
         return False
     if runtime_fabric_on() and (self._mcp_sign_in is not None or self._mcp_reattempts):
+        # Chats share the engine, so a sign-in that finds the slot taken waits in line and
+        # starts when it is free: that is True here.
         from kiro_crew.acp import kas_mcp_sign_in_line_fabric
 
         return kas_mcp_sign_in_line_fabric.wait_in_line(self, session_id, server_name)

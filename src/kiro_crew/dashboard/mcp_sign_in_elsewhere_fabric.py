@@ -59,7 +59,7 @@ _TEXTS = {
 def _tell(
     state: DashboardState, slot: _ChatSlot, token: str, server: str, holder: _ChatSlot, other: str
 ) -> None:
-    from kiro_crew.dashboard.state_parts.transcript_rows import append_and_surface
+    from kiro_crew.dashboard.state import append_and_surface
     from kiro_crew.security import redact
 
     args = {
