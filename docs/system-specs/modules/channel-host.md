@@ -553,7 +553,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   `bots.<bot>.allow_senders` lists the chat user ids the bot hears. `"*"` is every
   person, never a bot: another app's or bot's post (`bot_id`, or subtype
   `bot_message`) reaches a bot only when its own id is listed, so two bots on `"*"`
-  cannot answer each other without end. An `allow_senders` list over 500 ids
+  cannot answer each other without end. A listed Bot id's live message follows
+  the chat's Trust like a person's (Whose message, below): what that Bot says
+  can come from someone else's input. An `allow_senders` list over 500 ids
   skips that bot with a warning; it is never cut short.
 - **Conversation check.** In the gateway, per bot: `bots.<bot>.allow_conversations`
   lists the conversation ids the bot takes events from, and an empty or missing
@@ -577,14 +579,23 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   the piece to remove; the server interface stays.
 - **Whose message.** In plain words: while the Bot's chat is on Trust or YOLO,
   anyone on the Bot's allowed senders list can run tools with no approval, as
-  the owner can from the dashboard. In Normal mode a tool still asks, unless an
+  the owner can from the dashboard. An id written in the list is followed
+  whoever posts under it, a person or another Bot. A `*` in the list is every
+  person in the conversations the Bot's `allow_conversations` lists: the channel
+  list is the permission, so the Bots page saves `*` only beside at least one
+  channel, and `*` gives no grant to a bot (Slackbot's own post included), to a
+  one-to-one direct message, to a Bot whose conversation list is empty, or on an
+  entry whose `channel_type` has no direct-message rule (one that names none
+  falls back to its server name), where a direct message cannot be told apart. The owner's own label stays a person's
+  own post's (maintainer decision of 2026-12-21). In Normal mode a tool still asks, unless an
   always-allow pattern the owner saved covers it. This departs from draft RFC
   #53085 (its open question 1) by the owner's decision. A Slack message's turn follows the chat's Trust, YOLO and
   always-allow rules when all of this holds: the entry names a Bot (`"bot"`; an
   entry bound to a `"session"` key by hand gives no grant, as the decision covers
   a Bot's own chat), the sender's id is written in the
-  Bot's `allow_senders` (a sender heard only through `*` does not count), it is
-  a person's plain message, and the running Slack server read it from Slack
+  Bot's `allow_senders`, or the list holds `*` and a person posted it in a
+  conversation the Bot's `allow_conversations` lists (not a one-to-one direct
+  message), it is a plain message, and the running Slack server read it from Slack
   itself: off its socket, or from Slack's history when it reads what was said
   while no socket was open (a backfill). The
   gateway runs on Linux and the Slack server is the Python one: elsewhere, and
@@ -605,10 +616,14 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   message waits under Trust or YOLO, as it did before; a listed sender's live
   message does not (Delivery, below; #55103, #53194).
 
-  In code, `deliver.listed_message` says so: the event is a person's plain
-  message (`kind` is `message` and `sender_is_bot` is `false`, both required),
-  its `data.live` is `"true"`, its `vouched` call answers yes, and its `user_id`
-  is one the bot's `allow_senders` names (`boot.start_channel_host`). The shim
+  In code, `deliver.listed_message` says so: the event is a plain message
+  (`kind` is `message`), its `data.live` is `"true"`, its `vouched` call answers
+  yes, and its `user_id` is one the bot's list admits (`boot.proven_listed`):
+  named in `allow_senders`, or, under `*`, a person's post
+  (`deliver.person_message`: `sender_is_bot` is `false`) in a conversation
+  `BotSpec.lists_channel` answers yes for. `deliver.owner_message` also needs
+  `person_message`, so an app's post under the owner's id is headed `allowed
+  sender`, and the people record is read for a person's own post only. The shim
   (`EventsShim._take`) writes `live`, `workspace` and `vouched` itself, over
   whatever the event holds, from what the server answers beside the events, and
   only for an answer the server it started vouched for:
@@ -1141,7 +1156,13 @@ people record, shown over the id whatever the status. The dialog lists them unde
 the same three columns (name or "No name", id, role or reason), with a link that opens Share Slack access in a new tab, so the
 dialog's unsaved edits stay. The field takes member ids
 or Slack profile links (`pages/settings/slackMemberInput.ts`, shared with Share
-Slack access); a link is saved as the id in it.
+Slack access); a link is saved as the id in it. It also takes `*`, saved only
+beside at least one channel that is no one-to-one direct message (checked on the
+list a save sends or keeps; refused `everyone_needs_channel`), and listed in no
+`senders` row. A hint under the field names the outcome: on Trust a listed Slack
+bot runs tools without asking, like a listed person, and `*` lets everyone in
+the listed channels and group direct messages do the same, never a bot or a
+one-to-one direct message.
 shortcut: the Bot app's own workspace is not known to the dashboard, so a sender
 of a Bot app in another workspace reads `applied` though its turn gets `guest`;
 the dialog says roles need the built-in Slack's workspace. A save the config floor
