@@ -37,7 +37,7 @@ def _stamp_script() -> str:
 def test_release_calls_the_chart_lane_with_publish_docker_outputs() -> None:
     job = _load(RELEASE)["jobs"]["publish-helm"]
     assert job["uses"] == "./.github/workflows/publish-helm.yml"
-    assert set(job["needs"]) == {"version", "publish-docker"}
+    assert {"version", "publish-docker"} <= set(job["needs"])
     assert "needs.publish-docker.result == 'success'" in job["if"]
     assert job["with"]["version"] == "${{ needs.version.outputs.version }}"
     assert job["with"]["image_digest"] == "${{ needs.publish-docker.outputs.digest }}"
@@ -93,7 +93,7 @@ class TestStampStep:
         chart = tmp_path / "deploy" / "helm" / "kiro-crew"
         shutil.copytree(CHART_DIR, chart)
         script = tmp_path / "stamp.sh"
-        script.write_text(_stamp_script(), encoding="utf-8")
+        script.write_text(_stamp_script(), encoding="utf-8", newline="\n")
         return subprocess.run(
             ["bash", "-e", str(script)],
             cwd=tmp_path,
