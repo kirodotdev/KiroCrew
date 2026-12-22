@@ -532,15 +532,8 @@ async def test_rf_row_12_an_unreadable_report_keeps_the_session():
     await manager.close_all()
 
 
-@pytest.fixture
-def _no_marks(monkeypatch):
-    from kiro_crew import session_hibernate
-
-    monkeypatch.setattr(session_hibernate, "_left_early", {})
-
-
 @pytest.mark.asyncio
-async def test_rf_row_60_a_session_back_early_is_told_once(_no_marks):
+async def test_rf_row_60_a_session_back_early_is_told_once():
     from kiro_crew.session_hibernate import return_note
 
     manager, _expired = _manager()
@@ -557,7 +550,7 @@ async def test_rf_row_60_a_session_back_early_is_told_once(_no_marks):
 
 
 @pytest.mark.asyncio
-async def test_rf_row_60_nothing_is_said_past_mains_timeout_or_to_a_new_conversation(_no_marks):
+async def test_rf_row_60_nothing_is_said_past_mains_timeout_or_to_a_new_conversation():
     from kiro_crew.session_hibernate import return_note
 
     manager, expired = _manager()
@@ -576,9 +569,7 @@ async def test_rf_row_60_nothing_is_said_past_mains_timeout_or_to_a_new_conversa
 
 
 @pytest.mark.asyncio
-async def test_rf_row_60_an_ordinary_expiry_and_a_declined_reset_say_nothing(
-    _no_marks, monkeypatch
-):
+async def test_rf_row_60_an_ordinary_expiry_and_a_declined_reset_say_nothing(monkeypatch):
     from kiro_crew.session_hibernate import return_note
 
     manager, _expired = _manager()
@@ -595,7 +586,7 @@ async def test_rf_row_60_an_ordinary_expiry_and_a_declined_reset_say_nothing(
     await manager.close_all()
 
 
-def test_rf_row_60_the_first_prompt_back_carries_the_note_once(_no_marks, monkeypatch, tmp_path):
+def test_rf_row_60_the_first_prompt_back_carries_the_note_once(monkeypatch, tmp_path):
     """A resumed session's first prompt says it; the next one, and a chat that never left,
     do not. Off, no prompt asks."""
     from kiro_crew.context import ContextBuilder
