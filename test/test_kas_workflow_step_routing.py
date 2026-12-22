@@ -380,3 +380,16 @@ async def test_with_the_fabric_off_a_step_takes_mains_path(case, monkeypatch):
     finally:
         await _drain_audits(rt)
         await _stop_reader(task)
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["workflowId", "nodeId"])
+@pytest.mark.parametrize(
+    "value", ["w" * 100_000, {"deep": ["x"]}, None], ids=["long", "object", "absent"]
+)
+async def test_a_step_named_past_the_id_bound_or_by_no_string_is_not_recorded(field, value):
+    frame = _node_start()
+    frame["params"][field] = value
+    rt, _queued, _proc = await _run(ACP_BACKEND_KAS, [frame])
+    assert rt._announced_children == {} and rt._workflow_step_nodes == {}

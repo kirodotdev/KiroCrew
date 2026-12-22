@@ -10,6 +10,8 @@ turn end sets ``_turn_done``, which re-shows the queue to the request hand-off
 from __future__ import annotations
 
 import asyncio
+import gc
+import weakref
 from unittest.mock import AsyncMock
 
 import pytest
@@ -247,10 +249,10 @@ def test_a_claude_or_a_jobs_queue_gets_no_wrapper(queue_class):
 async def test_many_turns_leave_one_wrapper_layer():
     _rt, _reader, _proc, _queue, handle, _calls = _kas_parent(watched=True)
     install_reshow(handle)
-    wrapped, rearm = handle._turn_done.set, handle._rearm_agent_turn
+    wrapped = handle._turn_done.set
     for _ in range(3):
         install_reshow(handle)
-    assert handle._turn_done.set is wrapped and handle._rearm_agent_turn is rearm
+    assert handle._turn_done.set is wrapped and "_rearm_agent_turn" not in vars(handle)
 
 
 @pytest.mark.asyncio
@@ -347,3 +349,35 @@ async def test_a_send_that_fails_with_a_request_queued_is_handed_off():
             pass
     await _settle()
     assert calls == ["turn"] and handle._agent_turn_start.id == 62
+
+
+@pytest.mark.asyncio
+async def test_a_request_queued_behind_an_awaited_response_opens_a_turn_when_the_wait_ends():
+    """No turn ran, so no turn end shows it: the end of the last wait does."""
+    _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+    waits = [asyncio.create_task(handle._wait_for_response(rid)) for rid in (5, 6)]
+    await _settle()
+    assert handle._awaited_responses == {5, 6}
+    queue.put_nowait(JsonRpcMessage(id=5, result={}))
+    queue.put_nowait(_parent_request(71))
+    queue.put_nowait(JsonRpcMessage(id=6, result={}))
+    await finished(asyncio.gather(*waits), "both waits")
+    await _settle()
+    assert calls == ["turn"] and handle._agent_turn_start.id == 71
+
+
+@pytest.mark.asyncio
+async def test_what_a_cancelled_turn_left_is_not_held_once_it_leaves_the_queue():
+    _rt, _reader, _proc, queue, _handle, _calls = _kas_parent(watched=True)
+    left = _parent_request(61)
+    gone = weakref.ref(left)
+    queue.note_left([left, None])  # None: the death sentinel a dead runtime queued
+    queue.put_nowait(left)
+    assert queue.oldest() is None
+    del left
+    queue.get_nowait()
+    gc.collect()
+    assert gone() is None
+    fresh = _parent_request(62)
+    queue.put_nowait(fresh)
+    assert queue.oldest() is fresh

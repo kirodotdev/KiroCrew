@@ -138,7 +138,9 @@ class AgentTurnQueue(asyncio.Queue):  # type: ignore[type-arg]
 
     def note_left(self, frames: list[JsonRpcMessage]) -> None:
         """Record *frames*, read while a cancelled turn waited for its answer, as its own."""
-        self.left_by_cancelled_turn = tuple(weakref.ref(frame) for frame in frames)
+        self.left_by_cancelled_turn = tuple(
+            weakref.ref(frame) for frame in frames if frame is not None  # None: the death sentinel
+        )
 
     def put_nowait(self, item: JsonRpcMessage | None) -> None:
         super().put_nowait(item)

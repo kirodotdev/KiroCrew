@@ -5879,7 +5879,11 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   `run_complete`, `AcpRuntime._note_workflow_step_end`, while a paused step and a
   run `run_complete` reports `paused` keep theirs), so the step's
   frames take the owned-child route below, with its governance: routed while the
-  parent's turn is active. Between its turns, on a backend in
+  parent's turn is active. All of that is for a runtime whose workflow sink took no
+  router: with one bound (`acp/workflow_sink.py`), the sink takes the workflow frames
+  first and its router owns the step's requests and activity, on and off
+  ([kas-workflows](kas-workflows.md)), so no step is recorded and each request has one
+  answerer. Between its turns, on a backend in
   `ACP_BACKENDS_REQUEST_STARTED_TURNS` (KAS) with the runtime fabric on
   (`edition_locks.runtime_fabric_on`; off, the session gets main's queue, a plain
   `SessionFrameQueue`, so the request is refused fail-closed and no turn opens, as on
@@ -5911,7 +5915,9 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   one seam; `fabric_session_handle_reshow`, installed at each turn's start, `_run_turn`)
   shows the queue to that hand-off again: a request still queued, that no cancelled
   turn left (`oldest()`), opens the next turn, after the old turn has unwound (an early set
-  waits for its last `_rearm_agent_turn`). An
+  waits for its last `_rearm_agent_turn`). A request queued behind the answer to a command
+  is held back while that answer is awaited, so the end of the last response wait shows
+  the queue too (`_rearm_agent_turn`, `show_queued_request`). An
   observed turn (`observe_turn`, whose drain carries `observe_idle`) shares the
   agent-started request id but never ends on that poll: it ends on its `turn_end`, or
   on the idle window with a synthetic completion, as on main. A
