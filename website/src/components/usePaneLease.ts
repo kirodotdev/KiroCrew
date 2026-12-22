@@ -21,7 +21,9 @@
  *    every older nonce, so a late answer from the document being replaced cannot
  *    renew the one that replaced it.
  *  - After a load, one missed LOAD_DEADLINE_MS revokes the lease (a new document
- *    must boot). Otherwise CHECK_MISSES_TO_REVOKE consecutive missed
+ *    must boot). The deadline runs from the first load nobody has answered: a
+ *    later load rotates the nonce but keeps it, so a document that keeps
+ *    reloading itself faster than the deadline cannot stay ready. Otherwise CHECK_MISSES_TO_REVOKE consecutive missed
  *    CHECK_DEADLINE_MS deadlines do, so one long task in the pane is no verdict.
  *    Revoking clears readiness, so the load watchdog, its error panel and Retry
  *    take over. A load never clears readiness by itself: a new document can
@@ -59,6 +61,8 @@ const CHECK_MISSES_TO_REVOKE = 2
 interface Lease {
   nonces: Set<string>
   timer: number | undefined
+  /** The pending timer is a load deadline (not a check's). */
+  loadDeadline: boolean
   misses: number
   /** The pane announced lease support (see the file comment). */
   capable: boolean
@@ -126,7 +130,7 @@ export function usePaneLease(opts: {
     const leaseOf = (id: string): Lease => {
       let l = leasesRef.current.get(id)
       if (!l) {
-        l = { nonces: new Set(), timer: undefined, misses: 0, capable: false, givenUp: false, revoked: false, revokedDocument: '' }
+        l = { nonces: new Set(), timer: undefined, loadDeadline: false, misses: 0, capable: false, givenUp: false, revoked: false, revokedDocument: '' }
         leasesRef.current.set(id, l)
       }
       return l
@@ -148,6 +152,7 @@ export function usePaneLease(opts: {
     const stopTimer = (l: Lease) => {
       if (l.timer !== undefined) window.clearTimeout(l.timer)
       l.timer = undefined
+      l.loadDeadline = false
     }
     const check = (id: string) => {
       const l = leaseOf(id)
@@ -177,13 +182,16 @@ export function usePaneLease(opts: {
       loaded: (id, el) => {
         if (frameDocumentState(el) === 'about:blank') return
         const l = leaseOf(id)
-        stopTimer(l)
+        const unansweredLoad = l.capable && l.loadDeadline
+        if (!unansweredLoad) stopTimer(l)
         l.nonces = new Set()
         l.misses = 0
         l.revoked = false
-        if (!l.capable || !ping(id, l)) return
+        if (!l.capable || !ping(id, l) || unansweredLoad) return
+        l.loadDeadline = true
         l.timer = window.setTimeout(() => {
           l.timer = undefined
+          l.loadDeadline = false
           revoke(id, l, 'load')
         }, LOAD_DEADLINE_MS)
       },

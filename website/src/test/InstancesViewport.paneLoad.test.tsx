@@ -1050,6 +1050,31 @@ describe('InstancesViewport pane ready lease', () => {
     expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
   })
 
+  it('a document that keeps reloading without answering loses ready 15 s after the first unanswered load', async () => {
+    const p = await mountReadyPane()
+    // An error page that refreshes itself every 5 s and never answers.
+    await p.load()
+    await p.advance(5_000)
+    await p.load()
+    await p.advance(5_000)
+    await p.load()
+    await p.advance(4_999)
+    expect(p.isReady()).toBe(true)
+    await p.advance(1)
+    expect(p.isReady()).toBe(false)
+  })
+
+  it('a pane that reloads every 5 s and answers each time stays ready', async () => {
+    const p = await mountReadyPane()
+    for (let i = 0; i < 6; i++) {
+      await p.load()
+      await p.alive(p.lastNonce())
+      await p.advance(5_000)
+    }
+    expect(p.isReady()).toBe(true)
+    expect(screen.queryByText(/Pane failed to load|Loading pane/i)).toBeNull()
+  })
+
   it('a healthy hidden warm pane keeps ready', async () => {
     const p = await mountReadyPane()
     await act(async () => { p.store.dispatch(setActiveId(null)) })
