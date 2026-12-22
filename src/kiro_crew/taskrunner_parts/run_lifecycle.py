@@ -19,6 +19,7 @@ Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_sessions``,
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -68,7 +69,8 @@ def _observe_background_completion(task: asyncio.Task[None]) -> None:
 
 
 _MAX_CONCURRENT_TASKS = 3  # max simultaneous task runs
-#: Finished runs other than cron runs that a start keeps; it prunes the older ones.
+#: Finished runs other than cron runs that a start keeps; it prunes the ones whose
+#: ``started_at`` is oldest.
 _FINISHED_RUNS_KEPT = 10
 
 
@@ -440,7 +442,31 @@ async def start_background(
             self._runs.pop(done_id, None)
             self._stall_cancelled_ids.discard(done_id)
             self._run_session_keys.pop(done_id, None)
-        other_done = [done_id for done_id in completed if done_id in self._runs]
+        # Oldest by start: a restart, a resume or a plan's execution stamps a new
+        # ``started_at`` but keeps the run's place in ``_runs``. A run with no stamp (a
+        # plan cancelled before it ran) is no newer than the stamped finished run just
+        # before it, any finished run inserted after it, or its own cancel
+        # (``finished_at``), and goes before a stamped run it ties with, so it is never
+        # kept over the stamped run just before it or any run after it; equal keys keep
+        # insertion order. A run whose restart or resume is already reserved
+        # (``_start_ids_in_flight``) still reads finished here: it keys the runs around
+        # it like any other, but is never pruned.
+        other_ids = [done_id for done_id in completed if done_id in self._runs]
+        stamps = [self._runs[done_id].started_at or 0.0 for done_id in other_ids]
+        earlier, before = 0.0, []
+        for stamp in stamps:
+            before.append(earlier := stamp or earlier)
+        started: dict[str, tuple[float, int]] = {}
+        lowest = math.inf
+        for done_id, stamp, earlier in reversed(list(zip(other_ids, stamps, before))):
+            cancelled = self._runs[done_id].finished_at or math.inf
+            started[done_id] = (stamp, 1) if stamp else (min(earlier, lowest, cancelled), 0)
+            lowest = min(lowest, started[done_id][0])
+        other_done = [
+            done_id
+            for done_id in sorted(other_ids, key=started.__getitem__)
+            if done_id not in self._start_ids_in_flight
+        ]
         for done_id in other_done[:-_FINISHED_RUNS_KEPT]:
             self._runs.pop(done_id, None)
             self._stall_cancelled_ids.discard(done_id)
