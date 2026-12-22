@@ -481,6 +481,38 @@ class TestWorkerConversationRecycle:
         assert worker._client is None
 
     @pytest.mark.asyncio
+    async def test_acp_worker_shutdown_during_ensure_ready_leaves_no_client(self):
+        """A shutdown landing while ensure_ready() spawns the child has no process to
+        stop; start() must close the client it just brought up and not register it."""
+        worker = AcpWorker(sandbox_mode="off", acp_backend=ACP_BACKEND_CLAUDE)
+        entered, release = asyncio.Event(), asyncio.Event()
+        client = _zero_tool_client()
+        client._pid = 4244
+
+        async def _ensure_ready() -> None:
+            entered.set()
+            await release.wait()
+
+        client.ensure_ready = AsyncMock(side_effect=_ensure_ready)
+        with (
+            patch("kiro_crew.knowledge.llm_pool._repair_agent_spec", return_value=True),
+            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
+            patch("kiro_crew.knowledge.llm_pool.register_protected_pid") as register,
+            patch("kiro_crew.knowledge.llm_pool.unregister_protected_pid"),
+        ):
+            start = asyncio.create_task(worker.start())
+            await entered.wait()
+            await worker.shutdown()
+            shutdowns_before_spawn_ended = client.shutdown.await_count
+            release.set()
+            with pytest.raises(RuntimeError, match="shut down while starting"):
+                await start
+
+        assert client.shutdown.await_count == shutdowns_before_spawn_ended + 1
+        register.assert_not_called()
+        assert worker._client is None
+
+    @pytest.mark.asyncio
     async def test_acp_worker_context_pct_reads_client_stats(self):
         worker = AcpWorker()
         assert worker.context_pct() == 0.0

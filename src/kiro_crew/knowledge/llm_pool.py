@@ -1035,6 +1035,15 @@ class AcpWorker(Worker):
             if acp_backend == ACP_BACKEND_KIRO and await _kiro_cli_signed_out(exc):
                 raise KnowledgeKiroCliSignedOut() from exc
             raise
+        if epoch is not None and self._shutdowns != epoch:
+            # shutdown() ran while ensure_ready() spawned the child: it had no process
+            # to stop, so this start closes the client it just brought up.
+            self._client = None
+            try:
+                await client.shutdown()
+            except Exception:
+                logger.debug("AcpWorker: shut-down-while-starting client failed", exc_info=True)
+            raise RuntimeError("AcpWorker: shut down while starting; nothing left running")
         return client, authored_before_spawn
 
     async def _apply_effort(self) -> None:
