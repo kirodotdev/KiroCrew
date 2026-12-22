@@ -297,11 +297,13 @@ chats of the gateway's one pool, the owner's and every teammate's alike, so its 
 interrupts each of them that has a turn in flight, and each recovers as above. Each
 chat has its own connection to a remote MCP server, and so its own `Mcp-Session-Id`
 ([acp-client](acp-client.md), "A remote server that keeps a session keeps one per
-chat"), but they share the OAuth client the engine registered: when the server has
-forgotten that client, a mid-session re-sign-in from any of them reuses it and is refused (seen against a stand-in sign-in server; the link's routing is
-acp-client.md's mid-session sign-in). With the fabric off a new chat starts an engine of
-its own, which registers again; a chat whose own engine outlived the server's memory
-meets the same refusal there (read, not run).
+chat"), and the OAuth client that connection registered. When the server has forgotten
+that client, a mid-session re-sign-in over that connection reuses it and is refused
+(seen against a stand-in sign-in server; the link's routing is acp-client.md's
+mid-session sign-in), while a chat that joins the engine later registers again, as on
+an engine of its own (run on the same stand-in). Chats share the connection and its
+client only to a server that keeps no session. With the fabric off a chat whose own
+engine outlived the server's memory meets the same refusal (read, not run).
 
 Who shares: every caller of the gateway takes the one pool (`share_principal_of`
 answers `POOL_PRINCIPAL`), with Shared Crew on or off, and app turns, consolidation

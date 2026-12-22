@@ -20,6 +20,7 @@ from kiro_crew.acp import kas_mcp_lazy_launch
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.kas_mcp_session_scope import (
     SESSION_SCOPE_ENV,
+    chats_share_remote,
     scope_stdio_servers,
     session_scope,
 )
@@ -420,8 +421,10 @@ def test_a_remote_server_that_keeps_no_session_is_shared():
 
     sessions.note_handshake(_REMOTE["url"], "")
     assert _remote_entry("dashboard:chat-a") == _REMOTE == _remote_entry("dashboard:chat-b")
+    assert chats_share_remote("shop")
     sessions.note_handshake(_REMOTE["url"], "sess-1")
     assert _remote_entry("dashboard:chat-a") != _remote_entry("dashboard:chat-b")
+    assert not chats_share_remote("shop")
 
 
 def test_an_entry_with_a_command_and_a_url_is_scoped_as_the_process_kas_starts():

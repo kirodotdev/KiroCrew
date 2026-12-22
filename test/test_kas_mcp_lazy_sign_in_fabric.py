@@ -24,6 +24,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from kiro_crew import runtime_ownership
+from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric
 from kiro_crew.acp.chat_runtime_sharing_fabric import POOL_PRINCIPAL, ChatRuntimeKey
 from kiro_crew.acp.kas_mcp_lazy_sign_in import REPLACES_LINK, settle_mid_session_sign_in
 from kiro_crew.acp.runtime import AcpRuntime
@@ -415,6 +416,66 @@ async def test_of_two_running_holders_the_dashboard_chat_gets_the_link(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("person", ["s1", "s2"])
+async def test_rf_row_32_of_two_dashboard_chats_the_persons_turn_gets_the_link(
+    runtime_fabric_on, monkeypatch, person
+):
+    """A ledger worker is a dashboard chat too, so both have a consent hook: the card goes
+    to the chat a person is running a turn in, whichever turn the engine was sent first."""
+    _shared_crew(monkeypatch, False)
+    runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]))
+    key = _key()
+    await _place(monkeypatch, runtime, (key, "dashboard:chat-1"), (key, "dashboard:chat-2"))
+    for n, session_id in enumerate(("s1", "s2")):
+        kas_mcp_lazy_sign_in_fabric.note_turn(runtime, session_id, person=session_id == person)
+        _turn_running(runtime, session_id, 41 + n)
+        _dashboard_chat(runtime, session_id)
+    replies = _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, _lazy())
+
+    assert replies == [("result", 5, {"success": True})]
+    other = "s2" if person == "s1" else "s1"
+    assert [f.params["sessionId"] for f in _frames(runtime, person)] == [person]
+    assert _frames(runtime, other) == []
+
+
+@pytest.mark.asyncio
+async def test_rf_row_58_a_link_no_chat_would_draw_goes_to_the_latest_persons_chat(
+    runtime_fabric_on, monkeypatch
+):
+    """Only a sub-agent (no chat draws its card) runs a turn on the server: the card goes
+    to an idle dashboard chat that holds it, the one a person used last, and is drawn at
+    once. A chat an automation ran later and one without the server are passed over."""
+    _shared_crew(monkeypatch, False)
+    runtime = _runtime(
+        ("sub", ["remote"]),
+        ("s1", ["remote"]),
+        ("s2", ["remote"]),
+        ("s3", ["other"]),
+        ("s4", ["remote"]),
+    )
+    key = _key()
+    await _place(monkeypatch, runtime, *((key, f"dashboard:chat-{n}") for n in range(4)))
+    drawn = {sid: _dashboard_chat(runtime, sid) for sid in ("s1", "s2", "s3", "s4")}
+    for session_id, person in (("s1", True), ("s2", True), ("s3", True), ("s4", False)):
+        kas_mcp_lazy_sign_in_fabric.note_turn(runtime, session_id, person=person)
+    _turn_running(runtime, "sub", 41)
+    replies = _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, _lazy())
+
+    assert replies == [("result", 5, {"success": True})]
+    assert {sid: len(frames) for sid, frames in drawn.items()} == {
+        "s1": 0,
+        "s2": 1,
+        "s3": 0,
+        "s4": 0,
+    }
+    assert _frames(runtime, "sub") == []
+
+
+@pytest.mark.asyncio
 async def test_a_running_session_whose_servers_are_unknown_is_not_picked(
     runtime_fabric_on, monkeypatch
 ):
@@ -673,7 +734,7 @@ async def test_an_engine_whose_re_sign_in_did_not_finish_takes_no_new_chat(
     assert ended.params == {
         "sessionId": "s2",
         "serverName": "remote",
-        "error": "sign-in did not finish",
+        "error": "sign-in did not finish; open a new chat to sign in",
     }
     assert table.leases_on_runtime(runtime) == 2
     joined, placed = await _new_chat(table, key)
@@ -888,6 +949,38 @@ async def test_off_the_unseen_and_child_session_refusals_stand_as_on_main(monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["remote", "second"])
+async def test_a_card_left_beside_a_finished_sign_in_of_its_server_closes_nothing(
+    runtime_fabric_on, monkeypatch, other
+):
+    """Each chat has a connection of its own, so two calls open two sign-ins. The person
+    finishes one: its server knows the engine's client, and the other card's end says only
+    that nobody used it. A finished sign-in of another server clears nothing."""
+    _shared_crew(monkeypatch, False)
+    runtime = _runtime(("s1", ["remote", "second"]), ("s2", ["remote", "second"]))
+    key = _key()
+    await _place(monkeypatch, runtime, (key, "dashboard:chat-1"), (key, "dashboard:chat-2"))
+    _turn_running(runtime, "s1", 41)
+    _turn_running(runtime, "s2", 42)
+    _answers(runtime, monkeypatch)
+    await runtime._answer_open_external_url(5, _lazy("flow-1"))
+    await runtime._answer_open_external_url(6, {**_lazy("flow-2"), "serverName": other})
+    closed: list[object] = []
+    monkeypatch.setattr(
+        runtime_ownership.table(),
+        "close_runtimes_to_joins",
+        lambda _which: closed.append(1) or 1,
+    )
+
+    for flow_id, server, success in (("flow-2", other, True), ("flow-1", "remote", False)):
+        await settle_mid_session_sign_in(
+            runtime, {"serverName": server, "success": success, "oauthFlowId": flow_id}
+        )
+
+    assert closed == ([] if other == "remote" else [1])
+
+
+@pytest.mark.asyncio
 async def test_off_a_sign_in_that_did_not_finish_leaves_the_engine_open_as_on_main(monkeypatch):
     """Off, the end only closes the chat's card (main's frame): the engine stays open to
     joins in main's own table, and the fabric is never asked."""
@@ -902,6 +995,7 @@ async def test_off_a_sign_in_that_did_not_finish_leaves_the_engine_open_as_on_ma
 
     stub.turn_holder = asked  # type: ignore[attr-defined]
     stub.close_after_failed_sign_in = asked  # type: ignore[attr-defined]
+    stub.signed_in = asked  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, _FABRIC, stub)
     runtime = _runtime(("s1", ["other"]), ("s2", ["remote"]))
     table = runtime_ownership.RuntimeOwnership()

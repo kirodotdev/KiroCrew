@@ -1,0 +1,209 @@
+"""The rows that tell a chat an MCP sign-in waits in another chat (runtime fabric on).
+
+Chats share one engine with the ``runtime_fabric`` preview on, and the engine opens one
+sign-in per connection, not per chat: one chat draws the Authorize card, and every other
+chat's call to that server waits for it with nothing on screen that says so. A second
+sign-in a person asks for waits for the first. A worker's sign-in shows only in the
+worker's chat, which a person may never open. So each of those chats gets one row naming
+the chat to go to:
+
+- a chat whose running turn holds the server when the card is drawn, or that starts a
+  turn while the sign-in is open (:func:`card_drawn`, :func:`turn_admitted`);
+- a chat whose own sign-in is in line behind another (:func:`turn_admitted`'s hook);
+- the conductor of a worker whose chat drew the card (:func:`card_drawn`) or that started
+  with a server nobody signed in to (:func:`worker_needs`).
+
+A row is for the person: it starts no turn and is no message to the model. The conductor
+is the one the worker's binding names, else the chat whose agent opened it. Every entry
+point is best-effort: a row that cannot be built is skipped and logged.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import logging
+from typing import TYPE_CHECKING, Any
+
+from kiro_crew.agent_sdk import mcp_sign_in_fabric as engine
+from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE,
+    GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE,
+    GATEWAY_NOTICE_MCP_SIGN_IN_WORKER,
+    gateway_notice_meta,
+)
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+
+logger = logging.getLogger("kiro_crew.dashboard.chat_runner")
+
+#: ``meta.kind`` of these rows, which keeps them visible in a folded turn.
+MCP_SIGN_IN_ELSEWHERE_KIND = "mcp_sign_in_elsewhere"
+
+_TEXTS = {
+    GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE: (
+        "⚠ {server} needs a sign-in, and its sign-in card is in the chat “{chat}”. "
+        "Calls to {server} from this chat wait until that sign-in is done."
+    ),
+    GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE: (
+        "⚠ The sign-in to {server} starts by itself after the sign-in to {other} in the "
+        "chat “{chat}” ends."
+    ),
+    GATEWAY_NOTICE_MCP_SIGN_IN_WORKER: (
+        "⚠ The worker chat “{chat}” needs a sign-in to {server}. Open that chat to sign in."
+    ),
+}
+
+
+def _tell(
+    state: DashboardState, slot: _ChatSlot, token: str, server: str, holder: _ChatSlot, other: str
+) -> None:
+    from kiro_crew.dashboard.state import append_and_surface
+    from kiro_crew.security import redact
+
+    args = {
+        "server": redact(server),
+        "chat": redact(holder.display_title),
+        "other": redact(other),
+    }
+    append_and_surface(
+        state,
+        slot,
+        "notice",
+        _TEXTS[token].format(**args),
+        "msg msg-warn",
+        meta={"kind": MCP_SIGN_IN_ELSEWHERE_KIND, **gateway_notice_meta(token, **args)},
+    )
+
+
+def _provider(state: DashboardState, slot: _ChatSlot) -> Any:
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    return state.sessions.get_provider(effective_session_key(slot))
+
+
+def _chat_of(state: DashboardState, session_id: str) -> _ChatSlot | None:
+    """The open chat whose session is *session_id*, or None."""
+    for slot in list(state._slots.values()):
+        found = engine.session_of(_provider(state, slot))
+        if found is not None and found[1] == session_id:
+            return slot
+    return None
+
+
+def _card(slot: _ChatSlot, server: str) -> str:
+    """The id of the sign-in whose open Authorize card *slot* shows for *server*, or ``""``.
+
+    The id is the row id of the first card of that sign-in: a link the engine sends again
+    draws a new card and retires the one before it (``superseded``), and is still the
+    sign-in a waiting chat was told of. A server a Connections card owns has its sign-in
+    there, for every chat, so its row here counts as no card.
+    """
+    from kiro_crew.security import redact
+
+    name = redact(server)
+    first = ""
+    for row in reversed(slot.messages):
+        meta = row.get("meta") or {}
+        if row.get("role") != "mcp_oauth" or meta.get("server_name") != name:
+            continue
+        if not (_is_open(meta) or (first and meta.get("superseded"))):
+            break
+        first = str(meta.get("mid") or "")
+    return first
+
+
+def _is_open(meta: dict[str, Any]) -> bool:
+    ended = ("completed", "failed", "superseded", "expired", "card_owned")
+    return bool(meta.get("oauth_url")) and not any(meta.get(flag) for flag in ended)
+
+
+def _tell_elsewhere(state: DashboardState, slot: _ChatSlot, server: str, holder: _ChatSlot) -> None:
+    """Name *holder*'s card in *slot*, once per sign-in."""
+    from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
+
+    card = _card(holder, server)
+    if card and _session_notice_is_new(slot, MCP_SIGN_IN_ELSEWHERE_KIND, card):
+        _tell(state, slot, GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE, server, holder, "")
+
+
+def turn_admitted(state: DashboardState, slot: _ChatSlot, client: Any, *, person: bool) -> None:
+    """A turn of *slot* starts on *client*: record whose it is, and name each open sign-in
+    another chat shows for a server this one holds."""
+    try:
+        waiting = functools.partial(_in_line, state, slot)
+        for server, session_id in engine.note_turn(client, person=person, on_waiting=waiting):
+            holder = _chat_of(state, session_id)
+            if holder is not None and holder is not slot:
+                _tell_elsewhere(state, slot, server, holder)
+    except Exception:  # noqa: BLE001 - an informational row must never fail a turn
+        logger.warning("Failed to name a sign-in another chat shows", exc_info=True)
+
+
+def _in_line(
+    state: DashboardState, slot: _ChatSlot, server: str, busy_session: str, busy_server: str
+) -> None:
+    """The sign-in *slot* asked for waits behind the one *busy_session* runs."""
+    holder = _chat_of(state, busy_session)
+    if holder is None or holder is slot:
+        return
+    token = GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE
+    if server == busy_server:
+        token = GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE
+    _tell(state, slot, token, server, holder, busy_server)
+
+
+async def card_drawn(state: DashboardState, slot: _ChatSlot, client: Any, server: str) -> None:
+    """*slot* drew the card of a sign-in a call opened: tell its conductor and the chats
+    whose running turn waits for it too."""
+    try:
+        card = _card(slot, server)
+        if not card or not engine.is_mid_session(client, server):
+            return
+        conductor = await _tell_conductor(state, slot, server, card)
+        for other in list(state._slots.values()):
+            if other is slot or other is conductor:
+                continue
+            if engine.waits_on_card(_provider(state, other), server, client):
+                _tell_elsewhere(state, other, server, slot)
+    except Exception:  # noqa: BLE001 - the card itself is drawn
+        logger.warning("Failed to tell other chats of a sign-in card", exc_info=True)
+
+
+def worker_needs(state: DashboardState, slot: _ChatSlot, servers: list[str]) -> None:
+    """*slot* started with *servers* waiting for a sign-in: tell its conductor, if it has
+    one, once per server."""
+
+    async def tell() -> None:
+        try:
+            for server in servers:
+                await _tell_conductor(state, slot, server, "")
+        except Exception:  # noqa: BLE001 - the worker's own row is drawn
+            logger.warning("Failed to tell a conductor of a sign-in", exc_info=True)
+
+    task = asyncio.get_running_loop().create_task(tell())
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+
+
+async def _tell_conductor(
+    state: DashboardState, slot: _ChatSlot, server: str, card: str
+) -> _ChatSlot | None:
+    """Name *slot* and *server* in its conductor's chat, once per sign-in *card*; that chat
+    or None."""
+    from kiro_crew import session_ledger, work_ledger
+    from kiro_crew.dashboard.handlers.work_ledger import _worker_slot
+    from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
+
+    binding = await asyncio.to_thread(work_ledger.read_binding, session_ledger.ledger_key(slot.key))
+    key = binding[0] if binding is not None else str(slot._created_by or "")
+    conductor = _worker_slot(state, key) if key else None
+    if conductor is None or conductor is slot:
+        return None
+    if _session_notice_is_new(conductor, GATEWAY_NOTICE_MCP_SIGN_IN_WORKER, server, card):
+        _tell(state, conductor, GATEWAY_NOTICE_MCP_SIGN_IN_WORKER, server, slot, "")
+    return conductor
+
+
+__all__ = ["MCP_SIGN_IN_ELSEWHERE_KIND", "card_drawn", "turn_admitted", "worker_needs"]

@@ -137,6 +137,16 @@ def _is_stdio(entry: Mapping[str, Any]) -> bool:
     return isinstance(command, str) and bool(command) and not entry.get("url")
 
 
+#: Remote servers whose latest declaration carried no scope: one connection of the engine
+#: serves every chat that declares one. Bounded by the names in the person's own config.
+_SHARED_REMOTES: set[str] = set()
+
+
+def chats_share_remote(server_name: str) -> bool:
+    """Whether the chats of an engine share its one connection to remote *server_name*."""
+    return server_name in _SHARED_REMOTES
+
+
 def _keeps_a_session(entry: Mapping[str, Any]) -> bool:
     """Whether *entry* names a ``url`` and may keep state per session.
 
@@ -173,6 +183,10 @@ def _scoped_block_entry(name: str, entry: Any, scope: str) -> Any:
     if not isinstance(entry, dict) or name in MANAGED_MCP_SERVER_NAMES:
         return entry
     remote = _keeps_a_session(entry)
+    if remote:
+        _SHARED_REMOTES.discard(name)
+    elif entry.get("url"):
+        _SHARED_REMOTES.add(name)
     if not remote and (not _is_stdio(entry) or kas_mcp_lazy_launch.is_wrapped(entry)):
         return entry
     env = entry.get("env")

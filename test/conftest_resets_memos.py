@@ -43,6 +43,7 @@ _CONTAINERS = (
     ("kiro_crew.acp.kas_mcp_list_ask", "_IN_FLIGHT"),
     ("kiro_crew.acp.kas_mcp_session_scope", "_OWNER_GENERATIONS"),
     ("kiro_crew.acp.kas_mcp_session_scope", "_PARENT_SCOPES"),
+    ("kiro_crew.acp.kas_mcp_session_scope", "_SHARED_REMOTES"),
     ("kiro_crew.acp.fabric_liveness_proc", "_last_scans"),
     ("kiro_crew.acp.fabric_liveness_proc", "_running_scans"),
     ("kiro_crew.acp.fabric_liveness_proc", "_running_walks"),

@@ -1792,6 +1792,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         _watch_session_mcp_report(state, slot, client)
         # A KAS sign-in link the engine sends after this turn ends is drawn at once.
         _watch_mcp_consent_between_turns(state, slot, client)
+        if runtime_fabric_on():
+            from kiro_crew.dashboard import mcp_sign_in_elsewhere_fabric  # noqa: PLC0415
+
+            mcp_sign_in_elsewhere_fabric.turn_admitted(state, slot, client, person=_person_turn)
     except Exception:  # pragma: no cover
         logger.warning("Failed to publish the session MCP report", exc_info=True)
 

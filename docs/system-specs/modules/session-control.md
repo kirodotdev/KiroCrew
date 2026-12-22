@@ -1365,8 +1365,12 @@ that takes the same key first is told what is still owed under it), so it holds 
 reload makes `reload_if_idle` read the worker as busy (`_is_busy` counts the queue), so
 the told turn would run on the process without the servers. A delivery that raises
 answers 200 with `delivery: not_delivered` and a `note` that the grant
-stands and the notice was not delivered, never a 500. No `allowedTools` or
-`autoApprove` entry is added. Closing the item clears `mcp_granted`, and so does
+stands and the notice was not delivered, never a 500. On KAS the answer also names, in
+`needs_sign_in` and its `note`, each granted remote server nobody signed in to: the
+MCP Servers page's probe of it answers `needs_auth`, the vault holds no grant for its
+url, and no session on the worker's engine reports it connected. It waits at most
+`SIGN_IN_CHECK_SECS` for that, and a check that fails or is late names nothing. No
+`allowedTools` or `autoApprove` entry is added. Closing the item clears `mcp_granted`, and so does
 binding a new item to the session, which covers a retire, a destroy, a revived slot
 and a failed clear (`drop_grants`, called from the record route; never for an item bound
 to a peer's slot, whose key can equal a local worker's); the session is
