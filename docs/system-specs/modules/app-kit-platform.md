@@ -7637,7 +7637,7 @@ change lands in its owner.
 | `registry_pipeline/install_rollback.py` | Putting a refused checkout back: the rejected-checkout rollback (`_unpoison_rejected_checkout`), the layout snapshot taken before `onInstall` (`_desktop_layout_present`), and the post-script removal or set-aside of the layout files the script created (`_roll_back_post_script_refusal`) |
 | `registry_pipeline/install_clone.py` | Clone and build under the per-app lock: clone or pull, the identity, admission and downgrade gates before the build (`_refuse_identity_mismatch`, `_downgrade_refusal`), the facade's build step, the restore of a same-origin previous checkout when the build fails, the verb-named refusal lines (`_refusal_line`), and the report of the move-asides the install's exits leave retained (`_report_retained_stale_checkouts`) |
 | `registry_pipeline/install.py` | The install transaction: every gate before repository bytes run, the clone and build through `install_clone`, the sandboxed `setup.onInstall` run, the checks after the build and after the script, registration, provenance, and the single restore-and-report `finally` |
-| `registry_git_preflight.py` | Outside the pipeline order, importing nothing from it: whether `git` resolves on the `PATH` every registry git spawn inherits (`git_unavailable_refusal`, code `git_unavailable`). `install.py` asks it once the row's clone URL is known, before the trust gate, and the registry branch of the update route asks it before it stops the backend |
+| `registry_git_preflight.py` | Outside the pipeline order, importing nothing from it: whether the registry has a `git` to run, on the `PATH` every registry git spawn inherits or, on Windows, in an install folder (`git_unavailable_refusal`, code `git_unavailable`). `install.py` asks it once the row's clone URL is known, before the trust gate, and the registry branch of the update route asks it before it stops the backend |
 
 Imports only point down this order: `subprocess_env`, `git_targets`, `gh_credential`, `caches`,
 `sources`, `recovery`, `clone_metadata`, `process_wait`, `checkout`, `store_art`, `indexes`, `manifests`, `catalog`,
@@ -11337,14 +11337,21 @@ gateway's `PATH` predates a git installed after it started, so `git_on_path` als
 asks `trusted_git_bin` (Git for Windows' fixed install folders) and puts a hit at
 the front of the process `PATH`, which is what lets that Retry, and the git spawns
 after it, find it. That `PATH` change is deliberate and process-wide: every child
-the gateway spawns afterwards inherits it. A git outside those folders (a per-user
-install, or one on another drive) is found only once the gateway restarts with
-the new `PATH`. Each `git_on_path` answer logs one INFO line
+the gateway spawns afterwards inherits it. When that misses, `git_on_path` looks in
+the per-user install folder, `%LOCALAPPDATA%\Programs\Git\cmd` (`per_user_git`). The
+user, and so an agent, can write there, so it never goes on `PATH`, where every other
+program lookup would search it. The registry's own git spawns (`_trusted_git`,
+`_resolve_gh_git`) run that `git.exe` by its absolute path instead, and
+`trusted_git_bin` never answers with it: the callers that need a trusted git still
+refuse it. A git outside those folders (one in a custom folder, or
+on another drive) is found only once the gateway restarts with the new `PATH`. Each
+`git_on_path` answer logs one INFO line
 (`program_resolution.resolution_record`, home folder written `~`): the git found
 on `PATH` with `via=path[<index>]`, a `trusted_git_bin` hit as a fixed
 `via=trusted_git_bin` line saying its folder went to the front of `PATH` (no
-path: the next answer finds that git on `PATH` and names it), or
-`via=not_found`. Pin-follow is deferred to the first release that bumps a pin.
+path: the next answer finds that git on `PATH` and names it), a per-user one with
+`via=per_user_install`, or `via=not_found`. Pin-follow is deferred to the first
+release that bumps a pin.
 
 **An adopted former built-in renders its own bundle at its legacy route.** When the
 gateway's `/api/apps` row carries `adoption.state === 'adopted'` with a `legacyNav`

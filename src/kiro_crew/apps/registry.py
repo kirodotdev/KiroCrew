@@ -884,6 +884,7 @@ if _typing.TYPE_CHECKING:
         _shlex,
         _subprocess,
         _urlsplit,
+        per_user_git,
     )
     from kiro_crew.apps.registry_pipeline.git_targets import (  # noqa: F401
         _FETCH_CAUSE_AUTH,

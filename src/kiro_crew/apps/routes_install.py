@@ -381,7 +381,7 @@ async def _update_from_registry(
                 "retryable": True,
             }
         # A host without git keeps the app running and reads the missing tool.
-        git_refusal = git_unavailable_refusal(name)
+        git_refusal = await asyncio.to_thread(git_unavailable_refusal, name)
         if git_refusal is not None:
             return 400, {
                 "ok": False,

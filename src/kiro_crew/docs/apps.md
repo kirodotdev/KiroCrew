@@ -34,7 +34,9 @@ registry, or install a local directory from a path.
 Installing or updating an App Store app needs git on this machine. Without it, the
 install or update stops before it starts and leaves the app as it was: the page says
 git is missing, links to a git download for your system, and offers **Retry**. On
-Windows, Retry also finds a Git for Windows you install after the gateway started.
+Windows, Retry also finds a Git for Windows you install after the gateway started, for
+all users or only for you, in its default folder. One installed in another folder is
+found after you restart Kiro Crew.
 
 Library's header has a **Discover apps** button that opens Discover. To take the
 Discover row off the left rail, turn off **Show Discover in the sidebar** in

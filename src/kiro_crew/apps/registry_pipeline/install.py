@@ -447,7 +447,7 @@ async def install_from_registry(
         }
     # Before any gate that asks the operator for something: a trust grant or an
     # admission answer cannot help a host that has no git to fetch this row with.
-    git_refusal = git_unavailable_refusal(name)
+    git_refusal = await asyncio.to_thread(git_unavailable_refusal, name)
     if git_refusal is not None:
         return git_refusal
     persisted_git_url = _strip_git_target_userinfo(git_url)

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -158,11 +159,12 @@ def _identity_harness(monkeypatch, src, *, cloned_manifest, prefetched=None):
 
 
 def git_words(argv) -> list[str]:
-    """*argv* without the ``-c KEY=VALUE`` pairs spliced in right after the executable."""
+    """*argv* without the ``-c KEY=VALUE`` pairs spliced in right after the executable,
+    and with git, which the registry runs by its absolute path, named ``git``."""
     rest = list(argv[1:])
     while rest[:1] == ["-c"]:
         del rest[:2]
-    return [*argv[:1], *rest]
+    return ["git" if Path(argv[0]).stem == "git" else argv[0], *rest]
 
 
 async def refused_update_git_argvs(monkeypatch, src, git_url: str) -> list[list[str]]:
