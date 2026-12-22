@@ -138,7 +138,7 @@ def floor_lifted_for(
 
     with arriving(_judged_backend(fair, None, execution, backend, shared_parent)):
         lifted_here = bool(fair.floor_lifted(floor_gb))  # type: ignore[attr-defined]
-    return lifted_here and not AGENT_BUDGET.capacity.below_line()
+    return lifted_here and not AGENT_BUDGET.below_danger_line()
 
 
 def pressure_for(

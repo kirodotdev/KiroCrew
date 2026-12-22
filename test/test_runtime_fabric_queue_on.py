@@ -118,7 +118,7 @@ async def test_without_a_stored_floor_nothing_is_deferred(
     mgr = await _manager(monkeypatch, pump_off_loop=True)
     try:
         with patch.object(subagent_mod, "check_memory_available", short_above_the_line):
-            assert not AGENT_BUDGET.capacity.below_line(fresh=True)
+            assert not AGENT_BUDGET.capacity.below_line()
             with patch.object(SubagentManager, "_run", new=AsyncMock()):
                 info = mgr.spawn("not held", parent_session_key=_PARENT)
         assert info.queued is False

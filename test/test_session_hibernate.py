@@ -10,6 +10,7 @@ back first. A session no later start can resume keeps the idle timeout.
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -324,7 +325,7 @@ async def test_a_session_with_an_armed_monitor_is_never_hibernated(monkeypatch):
 
     class _Service:
         def get_by_slot(self, slot):
-            return object() if slot == KEY.split(":", 1)[1] else None
+            return SimpleNamespace(active=True) if slot == KEY.split(":", 1)[1] else None
 
     monkeypatch.setattr(autonudge, "get_instance", lambda: _Service())
     manager, expired = _manager()
@@ -333,6 +334,20 @@ async def test_a_session_with_an_armed_monitor_is_never_hibernated(monkeypatch):
     await manager._expire_idle(TIMEOUT)
     assert KEY in manager._sessions, "hibernation ended a session with an armed monitor"
     assert expired == []
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_finished_monitor_holds_no_session(monkeypatch):
+    """A monitor that reached its budget stays listed with its result; it wakes nobody."""
+    from kiro_crew import autonudge
+
+    service = SimpleNamespace(get_by_slot=lambda slot: SimpleNamespace(active=False))
+    monkeypatch.setattr(autonudge, "get_instance", lambda: service)
+    manager, expired = _manager()
+    await _turn(manager)
+    await _idle_past_hibernation(manager)
+    assert KEY not in manager._sessions and expired == []
     await manager.close_all()
 
 
@@ -486,7 +501,7 @@ async def test_a_hold_answered_in_memory_reads_no_disk(_choices, monkeypatch):
 
     class _Service:
         def get_by_slot(self, slot):
-            return object() if slot == KEY.split(":", 1)[1] else None
+            return SimpleNamespace(active=True) if slot == KEY.split(":", 1)[1] else None
 
     asked: list[str] = []
     monkeypatch.setattr(autonudge, "get_instance", lambda: _Service())
