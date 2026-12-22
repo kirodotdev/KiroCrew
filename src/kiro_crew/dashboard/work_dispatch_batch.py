@@ -939,7 +939,7 @@ async def _start_one(
     if _stopping():
         # The last check before the bind: once the bind commits, the item is started.
         try:
-            await sc.close_target(state, caller_session_key=key, target=worker)
+            await fabric.close_unused(state, key, worker)
         except Exception:  # noqa: BLE001 - an unbound, unseeded session is left: named
             logger.info("batch dispatch: could not close %s while stopping", worker)
             why = f"the gateway was stopping and its session {worker} could not be closed"
@@ -963,7 +963,7 @@ async def _start_one(
     if why:
         logger.warning("batch dispatch: the bind of item %r was refused: %r", item_id, why)
         try:
-            await sc.close_target(state, caller_session_key=key, target=worker)
+            await fabric.close_unused(state, key, worker)
         except Exception:  # noqa: BLE001 - the decide below names it
             why += f"; its session {worker} could not be closed"
         await write("decide", _failed("bind", why))
@@ -974,7 +974,7 @@ async def _start_one(
             logger.info("batch dispatch: item %r closed before its seed; not sent", item_id)
     except Exception as exc:  # noqa: BLE001 - the bound item carries it
         text = f"its seed was not delivered ({_say(exc)})"
-        if not await record_setup_failure(state, worker, text):  # no report landed
+        if not await fabric.tell_unsent(state, key, item_id, worker, text, record_setup_failure):
             await write("decide", {"item_id": item_id, "decision": f"work_dispatch: {text}"[:2000]})
 
 
@@ -1320,9 +1320,9 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
             try:
                 message = prefaced if len(prefaced) <= MAX_SEND_MESSAGE_CHARS else seed
                 if not await fabric.send_seed(
-                    state, conductor_key, item_id, worker, message, fence
+                    state, conductor_key, item_id, worker, message, fence, again=True
                 ):
-                    return ""  # closed meanwhile: nothing is owed on it
+                    return ""  # closed, or at work already: nothing is owed on it
             except Exception as exc:  # noqa: BLE001 - named on the item's report
                 return f"its seed was not delivered ({_say(exc)})"
         routes._audit(conductor_key, "work_dispatch_batch", "ok", resources=f"reseed {item_id}")
