@@ -111,6 +111,21 @@ _MAX_CATALOG_FIELD_CHARS = 4_096
 #: this bounds what a pass holds however many rows the agent-writable table carries.
 _PRUNE_BATCH_ROWS = 500
 
+#: Byte ceiling on a path or fingerprint the prune reads. 4,096 bytes is Linux's
+#: PATH_MAX, and a fingerprint is a few dozen bytes.
+_MAX_PRUNE_FIELD_BYTES = 4_096
+
+
+def _decoded_field(raw: object) -> str | None:
+    """*raw* stored bytes as text, or ``None`` when they are not a usable path field."""
+    if not isinstance(raw, bytes):
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return None if "\x00" in text else text
+
 
 def _confirmed_absent(path: str | None) -> bool:
     """True only when a stat of *path* reports no such file.
@@ -544,50 +559,62 @@ class SkillSearchIndex:
         ``NotADirectoryError``). Any other error keeps it, so a skill behind a
         permission or I/O failure stays cached.
 
-        Rows are read in batches of :data:`_PRUNE_BATCH_ROWS` by rowid, and a row
-        whose path or fingerprint is not text of at most
-        :data:`_MAX_CATALOG_FIELD_CHARS` characters is skipped in SQL, so neither
-        the row count nor a field width decides how much one pass holds. The
+        Rows are read in batches of :data:`_PRUNE_BATCH_ROWS` by rowid. SQL skips a
+        row whose path or fingerprint is not text of at most
+        :data:`_MAX_PRUNE_FIELD_BYTES` bytes, measured on the stored bytes (a NUL
+        does not end the count), and hands the rest back as bytes. Each row is then
+        decoded on its own, and a row that is not valid UTF-8 or holds a NUL is
+        skipped while the sweep goes on. So neither the row count nor a field
+        width decides how much one pass holds. The
         stats run outside the lock, so a listing is not held up behind them.
         The delete therefore names the fingerprint read with the row, and a row a
         listing rewrote in between keeps its new value.
         """
         pruned = 0
-        after = 0
-        while True:
-            with self._lock:
-                db = self._db()
-                if db is None:
-                    return pruned
-                try:
-                    batch = db.execute(
-                        "SELECT rowid, path, fingerprint FROM skill_metadata WHERE rowid > ? "
-                        "AND typeof(path) = 'text' AND length(path) <= ? "
-                        "AND typeof(fingerprint) = 'text' AND length(fingerprint) <= ? "
-                        "ORDER BY rowid LIMIT ?",
-                        (
-                            after,
-                            _MAX_CATALOG_FIELD_CHARS,
-                            _MAX_CATALOG_FIELD_CHARS,
-                            _PRUNE_BATCH_ROWS,
-                        ),
-                    ).fetchall()
-                except sqlite3.Error:
-                    return pruned
-                finally:
-                    _rollback_quietly(db)
-            if not batch:
-                return pruned
-            after = batch[-1][0]
-            gone = [
-                (path, fingerprint)
-                for _, path, fingerprint in batch
-                if _confirmed_absent(screen(path))
-            ]
-            if gone:
-                pruned += self._delete_metadata_rows(gone)
-            if len(batch) < _PRUNE_BATCH_ROWS:
-                return pruned
+        after: int | None = 0
+        while after is not None:
+            count, after = self.prune_metadata_batch(screen, after)
+            pruned += count
+        return pruned
+
+    def prune_metadata_batch(
+        self, screen: Callable[[str], str | None], after: int
+    ) -> tuple[int, int | None]:
+        """One :meth:`prune_missing_metadata` batch of rows past rowid *after*.
+
+        Returns how many rows went and the rowid the next batch starts after, or
+        ``None`` once no rows are left or the database cannot be read.
+        """
+        with self._lock:
+            db = self._db()
+            if db is None:
+                return 0, None
+            try:
+                batch = db.execute(
+                    "SELECT rowid, CAST(path AS BLOB), CAST(fingerprint AS BLOB) "
+                    "FROM skill_metadata WHERE rowid > ? "
+                    "AND typeof(path) = 'text' AND length(CAST(path AS BLOB)) <= ? "
+                    "AND typeof(fingerprint) = 'text' "
+                    "AND length(CAST(fingerprint AS BLOB)) <= ? "
+                    "ORDER BY rowid LIMIT ?",
+                    (after, _MAX_PRUNE_FIELD_BYTES, _MAX_PRUNE_FIELD_BYTES, _PRUNE_BATCH_ROWS),
+                ).fetchall()
+            except (sqlite3.Error, OverflowError):
+                return 0, None
+            finally:
+                _rollback_quietly(db)
+        if not batch:
+            return 0, None
+        gone = []
+        for _, raw_path, raw_fingerprint in batch:
+            path = _decoded_field(raw_path)
+            fingerprint = _decoded_field(raw_fingerprint)
+            if path is None or fingerprint is None:
+                continue
+            if _confirmed_absent(screen(path)):
+                gone.append((path, fingerprint))
+        pruned = self._delete_metadata_rows(gone) if gone else 0
+        return pruned, (batch[-1][0] if len(batch) == _PRUNE_BATCH_ROWS else None)
 
     def _delete_metadata_rows(self, rows: Sequence[tuple[str, str]]) -> int:
         """Delete each ``(path, fingerprint)`` row still holding that fingerprint."""

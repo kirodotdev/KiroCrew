@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
+    from kiro_crew.skill_search_index import SkillSearchIndex
     from kiro_crew.skills import SkillsLoader, _ScopedSkillEntry
 
 logger = logging.getLogger("kiro_crew.skills")
@@ -824,21 +825,58 @@ def _catalog_worker_loop(loader: SkillsLoader) -> None:
     multiply that one corpus's filesystem work by the session count.
     """
     while True:
+        prune: tuple[tuple[str, ...], int] | None = None
         with loader._catalog_lock:
             if loader._closed:
                 return
             if loader._catalog_pending:
                 project_key, generation = loader._catalog_pending.popitem()
+            elif loader._prune_job is not None:
+                # Idle: one batch of the metadata prune, then the queue again.
+                prune, loader._prune_job = loader._prune_job, None
+                loader._metadata_pruning = True
+                index = loader._search_index
+                project_key, generation = "", -1
             else:
                 # Cleared under the same lock the producer sets it under, and
                 # only after observing an empty queue, so a scope queued in
                 # between cannot lose its wakeup.
                 loader._catalog_wakeup.clear()
                 project_key, generation = "", -1
+        if prune is not None:
+            _run_prune_batch(loader, index, *prune)
+            continue
         if generation < 0:
             loader._catalog_wakeup.wait()
             continue
         loader._run_catalog_build(project_key, generation)
+
+
+def _run_prune_batch(
+    loader: SkillsLoader, index: SkillSearchIndex | None, roots: tuple[str, ...], after: int
+) -> None:
+    """Run one metadata-prune batch past rowid *after* and queue the next one.
+
+    ``_metadata_pruning`` holds the index handle for the batch, so a ``close()``
+    that lands meanwhile leaves shutting it down to here, as it does for a build.
+    """
+    following: int | None = None
+    try:
+        if index is not None:
+            _, following = index.prune_metadata_batch(
+                functools.partial(_prune_probe_path, roots), after
+            )
+    except Exception:  # noqa: BLE001 — a failed prune must not kill the worker
+        logger.warning("skill catalog: metadata prune failed", exc_info=True)
+    finally:
+        with loader._catalog_lock:
+            loader._metadata_pruning = False
+            # A newer build's job replaces this one's remainder.
+            if following is not None and not loader._closed and loader._prune_job is None:
+                loader._prune_job = (roots, following)
+            index_to_close = loader._search_index if loader._closed else None
+        if index_to_close is not None:
+            index_to_close.close()
 
 
 def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) -> None:
@@ -848,6 +886,7 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
     is strictly better than failing a turn over a tree that could not be read
     this once.
     """
+    released: tuple[threading.Event, int] | None = None
     try:
         with loader._catalog_lock:
             if loader._closed:
@@ -940,24 +979,34 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
                 str(path) for _name, path, within in rows if within is None
             )
             loader._read_vetted.clear()
-        if outcome == "stored" and index is not None:
-            # After the publish, so the new list does not wait on these stats. Only
-            # a SKILL.md under this loader's own or an app provider's roots is
-            # checked: other loaders' rows share this file and are not ours to drop.
-            # A walked row keeps the root's own spelling, which the resolved
-            # admitted roots miss when the skills dir is reached through a link.
-            roots = (
-                *loader._snapshot_admitted_roots(),
-                str(loader._dir),
-                *(str(path) for path in loader._extra_paths),
-            )
-            index.prune_missing_metadata(functools.partial(_prune_probe_path, roots))
+            # Waiters are released here, at publication, not after the cleanup.
+            released = loader._catalog_refreshes.pop(project_key, None)
+            if outcome == "stored" and index is not None:
+                # The prune waits in `_prune_job` until the worker has no build
+                # queued, so neither a waiter nor another scope waits on its stats.
+                # Only a SKILL.md under this loader's own or an app provider's roots
+                # is checked: other loaders' rows share this file and are not ours to
+                # drop. A walked row keeps the root's own spelling, which the
+                # resolved admitted roots miss when the skills dir is reached
+                # through a link.
+                roots = (
+                    *loader._snapshot_admitted_roots(),
+                    str(loader._dir),
+                    *(str(path) for path in loader._extra_paths),
+                )
+                loader._prune_job = (roots, 0)
+        if released is not None:
+            released[0].set()
     except Exception:  # noqa: BLE001 — a failed walk must not kill the worker
         logger.warning("skill catalog: background walk failed", exc_info=True)
     finally:
         with loader._catalog_lock:
             loader._catalog_building = False
-            entry = loader._catalog_refreshes.pop(project_key, None)
+            # A build that published already released its waiters; an entry here
+            # now belongs to a later request, which its own build answers.
+            entry = (
+                None if released is not None else loader._catalog_refreshes.pop(project_key, None)
+            )
             # The handle was held for this build; a close that arrived while it
             # ran deferred shutting it down to here.
             index_to_close = loader._search_index if loader._closed else None

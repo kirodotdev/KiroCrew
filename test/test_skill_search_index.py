@@ -50,6 +50,16 @@ def _loader(tmp_path: Path, *, opened) -> SkillsLoader:
     return opened(SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False))
 
 
+def _wait_for_prune(loader: SkillsLoader) -> None:
+    """Block until *loader*'s worker has no metadata prune queued or running."""
+    import time
+
+    deadline = time.monotonic() + 30.0
+    while loader._prune_job is not None or loader._metadata_pruning:
+        assert time.monotonic() < deadline, "the metadata prune never finished"
+        time.sleep(0.01)
+
+
 @pytest.fixture
 def small_ceiling(monkeypatch):
     """Reach the index's size ceiling without writing a megabyte per test.
@@ -350,9 +360,7 @@ class TestIndexUnit:
     ):
         monkeypatch.setattr(skill_search_index_module, "_PRUNE_BATCH_ROWS", 2)
         gone = [str(tmp_path / f"gone{i}" / "SKILL.md") for i in range(5)]
-        wide = str(
-            tmp_path / ("w" * skill_search_index_module._MAX_CATALOG_FIELD_CHARS) / "SKILL.md"
-        )
+        wide = str(tmp_path / ("w" * skill_search_index_module._MAX_PRUNE_FIELD_BYTES) / "SKILL.md")
         index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
         assert index.store_metadata(
             [(path, "fp", {"name": "g", "description": "d"}) for path in [*gone, wide]]
@@ -420,7 +428,6 @@ class TestIndexUnit:
 
     def test_catalog_rebuild_prunes_a_deleted_skills_metadata(self, tmp_path, opened):
         import shutil
-        import sqlite3
 
         root = tmp_path / "skills"
         keep = _skill(root, "keep", body="procedure")
@@ -432,15 +439,98 @@ class TestIndexUnit:
         assert first._search_index.store_metadata([(foreign, "fp", {"name": "other"})])
         shutil.rmtree(gone.parent)
 
-        done = _loader(tmp_path, opened=opened)._request_catalog_refresh("")
+        second = _loader(tmp_path, opened=opened)
+        done = second._request_catalog_refresh("")
         assert done is not None and done.wait(timeout=30.0), "the catalog rebuild never finished"
-        with closing(sqlite3.connect(tmp_path / SKILL_SEARCH_INDEX_FILENAME)) as db:
-            assert sorted(r[0] for r in db.execute("SELECT path FROM skill_metadata")) == sorted(
-                [str(keep), foreign]
-            )
-            assert db.execute(
-                "SELECT count(*) FROM skill_meta_term WHERE path = ?", (str(gone),)
-            ).fetchone() == (0,)
+        _wait_for_prune(second)
+        # Read through the index's own connection: it may use another SQLite library.
+        db = second._search_index._db()
+        assert sorted(r[0] for r in db.execute("SELECT path FROM skill_metadata")) == sorted(
+            [str(keep), foreign]
+        )
+        assert db.execute(
+            "SELECT count(*) FROM skill_meta_term WHERE path = ?", (str(gone),)
+        ).fetchone() == (0,)
+
+    def test_prune_skips_a_nul_padded_or_wide_row_and_prunes_the_rows_after_it(
+        self, tmp_path, opened
+    ):
+        import sqlite3
+
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        wide = "x" * (skill_search_index_module._MAX_PRUNE_FIELD_BYTES + 1)
+        padded = str(tmp_path / "padded" / "SKILL.md") + "\x00" + wide
+        assert index.store_metadata([(padded, "fp", {"name": "p", "description": "d"})])
+        assert index.store_metadata([("/fp-wide/SKILL.md", wide, {"name": "w"})])
+        gone = str(tmp_path / "gone" / "SKILL.md")
+        assert index.store_metadata([(gone, "fp", {"name": "g", "description": "d"})])
+        with closing(sqlite3.connect(tmp_path / "index.sqlite3")) as db:
+            # SQLite's length() on TEXT stops at the NUL; the stored bytes do not.
+            (counted,) = db.execute(
+                "SELECT length(path) FROM skill_metadata WHERE rowid = 1"
+            ).fetchone()
+            assert counted < len(padded)
+        screened: list[str] = []
+
+        def screen(path: str) -> str | None:
+            screened.append(path)
+            return path
+
+        assert index.prune_missing_metadata(screen) == 1
+        assert screened == [gone]
+        assert set(index.metadata_snapshot()) == {padded, "/fp-wide/SKILL.md"}
+
+    def test_prune_skips_an_invalid_utf8_row_without_ending_the_sweep(self, tmp_path, opened):
+        import sqlite3
+
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        gone = str(tmp_path / "gone" / "SKILL.md")
+        assert index.store_metadata([(gone, "fp", {"name": "g", "description": "d"})])
+        with closing(sqlite3.connect(tmp_path / "index.sqlite3")) as db:
+            with db:
+                db.execute(
+                    "INSERT INTO skill_metadata(path, fingerprint, metadata) "
+                    "VALUES (CAST(X'2F6261642FC328' AS TEXT), 'fp', '{}')"
+                )
+                db.execute(
+                    "INSERT INTO skill_metadata(path, fingerprint, metadata) VALUES (?, 'fp', '{}')",
+                    (str(tmp_path / "later" / "SKILL.md"),),
+                )
+
+        assert index.prune_missing_metadata(lambda path: path) == 2
+        # Read through the index's own connection: it may use another SQLite library.
+        rows = index._db().execute("SELECT hex(CAST(path AS BLOB)) FROM skill_metadata").fetchall()
+        assert rows == [("2F6261642FC328",)]
+
+    def test_a_cold_waiter_is_released_before_the_prune_finishes(
+        self, tmp_path, monkeypatch, opened
+    ):
+        import threading
+
+        _skill(tmp_path / "skills", "keep", body="procedure")
+        entered = threading.Event()
+        release = threading.Event()
+        real_batch = SkillSearchIndex.prune_metadata_batch
+
+        def held_batch(self, screen, after):
+            entered.set()
+            assert release.wait(timeout=30.0), "the test never released the prune"
+            return real_batch(self, screen, after)
+
+        monkeypatch.setattr(SkillSearchIndex, "prune_metadata_batch", held_batch)
+        loader = _loader(tmp_path, opened=opened)
+        index = loader._search_index
+        done = loader._request_catalog_refresh("")
+        try:
+            assert done is not None and done.wait(timeout=30.0), "the waiter was never released"
+            assert entered.wait(timeout=30.0), "the prune never started"
+            # A close during the prune leaves the handle to the prune batch.
+            loader.close()
+            assert index._conn is not None
+        finally:
+            release.set()
+        _wait_for_prune(loader)
+        assert index._conn is None
 
     def test_refused_hardened_read_clears_stale_terms(self, tmp_path, monkeypatch, opened):
         path = tmp_path / "SKILL.md"
