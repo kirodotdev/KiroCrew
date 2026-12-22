@@ -26,8 +26,10 @@ exactly: `example.com` does not cover `docs.example.com`.
 ## Who can read a source
 
 Each source is for **Global (every bot)** or for one bot alone. A bot reads Global
-plus its own sources, an app reads Global only, and your own dashboard reads
-everything. Every source made before this choice existed is Global.
+plus its own sources, and your own dashboard reads everything. An app's own token
+reads Global only. A bot session an app starts reads like that bot (Global plus
+the bot's own sources) unless the app's grant sets memory to none; then it reads
+Global only. Every source made before this choice existed is Global.
 
 - **Add Source** has an **Available to** choice. It starts from the page's **Bot**
   picker each time you open the form; after that only you change it. A Bedrock
