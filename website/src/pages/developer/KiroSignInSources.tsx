@@ -66,6 +66,11 @@ export function useObservedEngineStatus(): KasBundleStatus | undefined {
     enabled: kas && !noticeReads,
     // As the notice reads it: a failed read is not retried here.
     retry: false,
+    // An entry another reader cached before the first Bot moved to Kiro Agent
+    // predates the key reaching the engine, so turning on (and each mount)
+    // reads it again. Not on focus: each read writes an audit row.
+    staleTime: 0,
+    refetchOnWindowFocus: false,
   })
   return kas ? data : undefined
 }
@@ -101,6 +106,9 @@ export function useKiroSignOut(identity: string) {
       void queryClient.resetQueries({ queryKey: RELAY_VIEWER_CREWS_KEY })
       void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
       void queryClient.invalidateQueries({ queryKey: SOURCES_QUERY_KEY })
+      // A key the stored sign-in held back now signs the engine in: the engine
+      // status says so, and beside a Bot on Kiro Agent nothing polls it.
+      void queryClient.invalidateQueries({ queryKey: ['kas-bundle'] })
       // The signed-out account's model list goes with it: the gateway forgot its
       // catalog on this sign-out, and `['available-models']` would otherwise stay
       // fresh (global `staleTime: Infinity`) until a session spawns.

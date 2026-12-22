@@ -7,7 +7,7 @@ import { LookingGhost } from '../../assets/onboarding/LookingGhost'
 import { api, type KasLoginSources, type KasLoginStatus } from '../../api/client'
 import { isPermissionRefusal } from '../../api/apiError'
 import { isAccountOnly, parseKiroUsagePayload } from '../../api/kiroUsage'
-import { kasInUse, type AcpBackendConfig } from '../../api/acpBackend'
+import { ACP_BACKEND_KAS, kasInUse, type AcpBackendConfig } from '../../api/acpBackend'
 import {
   KasLoginEmbedded,
   SIGN_IN_TEXT_BUTTON,
@@ -430,8 +430,16 @@ export function KiroSignInCard() {
   const engine = useObservedEngineStatus()
   // "Use a Kiro API key": the form replaces the sign-in choices while it shows.
   const [keyFormOpen, setKeyForm] = useState(false)
+  // Saving a key here also makes Kiro Agent the main harness, so the key is
+  // managed here only where it already is: beside a Bot on Kiro Agent off another
+  // main the header names the key, with no Replace, Remove or key form.
+  const kasMain = useQuery<AcpBackendConfig>({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+    enabled: false,
+  }).data?.agent?.acp_backend === ACP_BACKEND_KAS
   // The pane relay denies key saves and removal, including priority-only changes.
-  const canManageKey = !notOwner && !isRelayedPane()
+  const canManageKey = !notOwner && !isRelayedPane() && kasMain
   const keySource = engine?.api_key_source ?? ''
   const canOpenKeyForm = canManageKey && (keySource !== 'launch' || engine?.api_key_can_take_priority !== false)
   const keyForm = keyFormOpen && canOpenKeyForm
@@ -539,7 +547,9 @@ export function KiroSignInCard() {
         <div className={keyForm || (keyHeader && engine?.api_key_first === true && signedOut) ? 'hidden' : 'w-full'}>
           <SignInBody
             extraChoice={keyChoice}
-            renderSignedIn={(status, reauth) => (keyHeader && !signInLapsed(status) ? null : (
+            // Off a Kiro Agent main the key controls are not offered, so the
+            // stored sign-in keeps its own Sign out and Switch account.
+            renderSignedIn={(status, reauth) => (keyHeader && kasMain && !signInLapsed(status) ? null : (
               <>
                 <SignedInSummary status={status} onReauth={reauth} secondary={sources?.kiro_cli_harness === true} apiKeyInUse={keyHeader} />
                 {keyIgnoredLine('mt-4', true)}

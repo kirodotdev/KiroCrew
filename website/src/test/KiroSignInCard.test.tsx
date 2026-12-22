@@ -744,6 +744,7 @@ describe('KiroSignInCard', () => {
     queryClient.setQueryData(['kiro-usage'], ADA)
     queryClient.setQueryData(['relay-viewer', 'crews'], { crews: [{ endpointId: 'e1', name: 'Team Crew' }] })
     const reset = vi.spyOn(queryClient, 'resetQueries')
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     const summary = await screen.findByTestId('kiro-sign-in-summary')
     expect(summary).toHaveAttribute('data-lapsed', 'false')
     expect(screen.getByTestId('kiro-sign-in-provider')).toHaveTextContent('Signed in with Google')
@@ -763,6 +764,8 @@ describe('KiroSignInCard', () => {
     await waitFor(() => expect(reset).toHaveBeenCalledWith({ queryKey: ['available-models'] }))
     expect(queryClient.getQueryData(['available-models', 'acp'])).toBeUndefined()
     expect(localStorage.getItem('kc.acp.models.v1')).toBeNull()
+    // A key it held back may sign the engine in now: the engine status is read again.
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kas-bundle'] })
     // Its usage reading names it, so that drops too (#36156): no stale name on the next sign-in.
     expect(queryClient.getQueryData(['kiro-usage'])).toBeUndefined()
     // The Team Crews list was the signed-out account's: it is not shown as online any longer.

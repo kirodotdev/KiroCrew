@@ -91,8 +91,8 @@ function LocationProbe() {
   return <div data-testid="loc">{pathname + search}</div>
 }
 
-function renderAt(route: string) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function renderAt(route: string, { staleTime }: { staleTime?: number } = {}) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime } } })
   return { qc, ...render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[route]}>
@@ -264,12 +264,76 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
       vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus({}))
       vi.mocked(api.sessionsUsage).mockResolvedValue({ usage: { credits_plan: 100, credits_used: 10 } } as never)
       // Read by the page itself: nothing else reads the engine status off a Kiro Agent main.
-      const bundle = vi.spyOn(api, 'kasBundleStatus').mockResolvedValue({ api_key_in_use: true, api_key_ignored: false } as never)
+      const bundle = vi.spyOn(api, 'kasBundleStatus').mockResolvedValue({ api_key_in_use: true, api_key_ignored: false, api_key_source: 'env_file' } as never)
       try {
         renderAt('/settings/kiro-account')
         const hero = await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
         await waitFor(() => expect(hero).toHaveAttribute('data-hero', 'api-key'), LAZY_TAB)
         expect(within(hero).getByText('Running on KIRO_API_KEY')).toBeInTheDocument()
+        expect(await screen.findByTestId('kiro-credits-card', {}, LAZY_TAB)).toBeInTheDocument()
+        // Saving a key here makes Kiro Agent the main harness: no key controls off it.
+        expect(screen.queryByTestId('kiro-api-key-in-use')).toBeNull()
+        expect(screen.queryByTestId('kiro-api-key-replace')).toBeNull()
+        expect(screen.queryByTestId('kiro-api-key-choice')).toBeNull()
+      } finally {
+        bundle.mockRestore()
+      }
+    })
+
+    it('beside a Bot on KAS with the key put first over a stored sign-in: that sign-in keeps Sign out and Switch account', async () => {
+      harness.value = 'claude'
+      kasInUse.value = true
+      vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus(signedIn))
+      vi.mocked(api.sessionsUsage).mockResolvedValue({ usage: { credits_plan: 100, credits_used: 10 } } as never)
+      const bundle = vi.spyOn(api, 'kasBundleStatus').mockResolvedValue({
+        api_key_in_use: true, api_key_ignored: false, api_key_source: 'env_file', api_key_first: true,
+      } as never)
+      try {
+        renderAt('/settings/kiro-account')
+        const hero = await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
+        await waitFor(() => expect(hero).toHaveAttribute('data-hero', 'api-key'), LAZY_TAB)
+        expect(await screen.findByTestId('kiro-sign-in-summary', {}, LAZY_TAB)).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Switch account' })).toBeInTheDocument()
+      } finally {
+        bundle.mockRestore()
+      }
+    })
+
+    it('beside a Bot on KAS with the key put first and nothing stored: the key header offers no sign-in it hides', async () => {
+      harness.value = 'claude'
+      kasInUse.value = true
+      vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus({}))
+      vi.mocked(api.sessionsUsage).mockResolvedValue({ usage: { credits_plan: 100, credits_used: 10 } } as never)
+      const bundle = vi.spyOn(api, 'kasBundleStatus').mockResolvedValue({
+        api_key_in_use: true, api_key_ignored: false, api_key_source: 'env_file', api_key_first: true,
+      } as never)
+      try {
+        renderAt('/settings/kiro-account')
+        const hero = await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
+        await waitFor(() => expect(hero).toHaveAttribute('data-hero', 'api-key'), LAZY_TAB)
+        expect(hero).not.toHaveTextContent('If you sign in below')
+      } finally {
+        bundle.mockRestore()
+      }
+    })
+
+    it('the first Bot moving to KAS reads the engine status again over an entry cached before it', async () => {
+      harness.value = 'claude'
+      vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus({}))
+      vi.mocked(api.sessionsUsage).mockResolvedValue({ usage: { credits_plan: 100, credits_used: 10 } } as never)
+      const bundle = vi.spyOn(api, 'kasBundleStatus').mockResolvedValue({ api_key_in_use: true, api_key_ignored: false } as never)
+      try {
+        // The app's own staleTime, so a cached entry never goes stale by itself.
+        const { qc } = renderAt('/settings/kiro-account', { staleTime: Infinity })
+        // Another reader cached the status before any session ran on KAS.
+        act(() => { qc.setQueryData(['kas-bundle'], { api_key_in_use: false, api_key_ignored: false }) })
+        const hero = await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
+        expect(hero).not.toHaveAttribute('data-hero', 'api-key')
+        kasInUse.value = true
+        await act(async () => { await qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }) })
+        await waitFor(() => expect(screen.getByTestId('kiro-sign-in-hero')).toHaveAttribute('data-hero', 'api-key'), LAZY_TAB)
+        expect(bundle).toHaveBeenCalled()
         expect(await screen.findByTestId('kiro-credits-card', {}, LAZY_TAB)).toBeInTheDocument()
       } finally {
         bundle.mockRestore()
