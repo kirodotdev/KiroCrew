@@ -822,13 +822,10 @@ COMPACT_TIMED_OUT_REPLY_ZH = "⚠️ 压缩超时。"
 #: restarts the session; a sandbox restart can resume the conversation. Plain text,
 #: so every surface can send it, with or without a glyph.
 COMPACT_ACCOUNT_CHANGED_TEXT = (
-    "This session restarts with your next message, because the Kiro account or the "
-    "sandbox level changed. Send a message first, then compact."
+    "This session restarts with your next message. Send a message first, then compact."
 )
 #: :data:`COMPACT_ACCOUNT_CHANGED_TEXT` for the three Chinese-language surfaces.
-COMPACT_ACCOUNT_CHANGED_REPLY_ZH = (
-    "ℹ️ Kiro 账号或沙箱级别已变更，会话将在你发下一条消息时重启。请先发一条消息，再压缩上下文。"
-)
+COMPACT_ACCOUNT_CHANGED_REPLY_ZH = "ℹ️ 会话将在你发下一条消息时重启。请先发一条消息，再压缩上下文。"
 
 _EMPTY_TURN_RESEND_ZH = "请重新发送你的消息以继续。"
 _EMPTY_TURN_CONTINUE_ZH = "发一条消息即可从中断处继续，已完成的步骤不会重新运行。"

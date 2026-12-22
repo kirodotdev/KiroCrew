@@ -8016,8 +8016,8 @@ nothing.
 **`/compact` compacts, and its receipt describes what already happened.** It runs
 in place under atomic `try_acquire` (compacting while a turn is mutating the same
 session interleaves JSON-RPC on one provider and races the transcript), and a
-refused acquire is disambiguated with `is_retiring` (an account or sandbox-level
-change requires a message before compaction), then `has_session`: a turn holds the
+refused acquire is disambiguated with `is_retiring` (the next message restarts the
+session; send a message before compaction, without naming the cause), then `has_session`: a turn holds the
 session (ask again) or there is no session (nothing to compact). Telling the operator the
 wrong one, or acknowledging with a promise to compact later, leaves them waiting
 for a compaction that never happens -- and on this channel there is no context

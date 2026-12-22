@@ -2155,9 +2155,9 @@ Triggers in-place ACP `/compact` on the current thread's session (`_handle_compa
 1. Refuses when a turn holds the session (`sessions.try_acquire`) or the backend
    cannot compact (`compact_unsupported_backend`). A session the Kiro account check
    flagged, or whose process is below its chat sandbox floor, is refused too and
-   answered with `COMPACT_ACCOUNT_CHANGED_TEXT`
-   (`sessions.is_retiring`), not the busy text (see [session](session.md),
-   "Account-identity retirement")
+   answered with `COMPACT_ACCOUNT_CHANGED_TEXT`: the next message restarts the session,
+   so send a message before compacting, without naming the cause
+   (`sessions.is_retiring`; see [session](session.md), "Account-identity retirement")
 2. Posts "Compacting context…"
 3. Runs `provider.compact()` bounded by `wait_for(..., 120)`, then
    `provider.wait_for_compaction(timeout=sessions.compact_wait_budget_secs())`

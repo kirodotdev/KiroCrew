@@ -1598,8 +1598,8 @@ answers True for a session no reply holds. `is_retiring` (the same exact-key loo
 `try_acquire`, no alias folding) identifies either an account-flagged session or a
 process below its chat sandbox floor: the ten channel `/compact` handlers answer it with
 `messaging.commands.COMPACT_ACCOUNT_CHANGED_TEXT` (`COMPACT_ACCOUNT_CHANGED_REPLY_ZH`
-on WeCom, Feishu and Weixin), which says an account or sandbox-level change requires
-a message before compaction, not that a reply is still running, and the Discord,
+on WeCom, Feishu and Weixin), which says the next message restarts the session and
+asks for a message before compaction, without naming the cause. The Discord,
 Telegram and Webex model pickers treat it as the retired session they already handle.
 So a task-runner step, a workflow agent, a channel turn or `/compact`, a heartbeat or
 Slack-thread auto-nudge cycle, a sub-agent completion and an agent cron run (`_acquire_with_model_fallback`
