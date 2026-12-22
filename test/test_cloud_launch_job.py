@@ -393,6 +393,74 @@ class TestRunLaunch:
         # Read through to_dict(), the shape the dashboard receives.
         assert s.get(out.id).to_dict().get("never_created") is never_created
 
+    def test_a_tag_in_use_is_not_rolled_back_or_kept(self, tmp_path):
+        from kiro_crew.cloud import ec2
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        in_use = ec2._created_nothing(ec2.TagInUse("kc-1"))
+        setattr(in_use, "tag_unverified", True)  # as RealLaunchEngine.provision marks it
+        eng = FakeEngine(provision_exc=in_use)
+        out = lj.run_launch(job, s, eng)
+
+        assert out.status == lj.FAILED and out.created_nothing is True
+        assert out.tag == "" and s.get(out.id).tag == ""
+        assert [c for c in eng.calls if c[0] == "teardown"] == []
+
+    def test_a_tag_in_use_found_after_a_cancel_is_not_rolled_back(self, tmp_path):
+        import threading
+
+        from kiro_crew.cloud import ec2
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        cancel = threading.Event()
+
+        class _CancelledDuringLookup(FakeEngine):
+            def provision(self, *, tag, size_key, profile, region):
+                cancel.set()
+                in_use = ec2._created_nothing(ec2.TagInUse(tag))
+                setattr(in_use, "tag_unverified", True)  # as RealLaunchEngine.provision marks it
+                raise in_use
+
+        eng = _CancelledDuringLookup()
+        out = lj.run_launch(job, s, eng, cancel=cancel)
+
+        assert out.status == lj.CANCELLED and out.tag == "" and s.get(out.id).tag == ""
+        assert out.created_nothing is True
+        assert [c for c in eng.calls if c[0] == "teardown"] == []
+
+    def test_an_unverified_tag_from_a_failed_lookup_is_not_rolled_back(self, tmp_path):
+        from kiro_crew.cloud import aws, ec2
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        exc = aws.AWSError("Rate exceeded", action="cloudformation:DescribeStacks")
+        setattr(exc, "tag_unverified", True)
+        eng = FakeEngine(provision_exc=ec2._created_nothing(exc))
+        out = lj.run_launch(job, s, eng)
+
+        assert out.status == lj.FAILED and out.created_nothing is True and out.tag == ""
+        assert [c for c in eng.calls if c[0] == "teardown"] == []
+
+    def test_a_cancel_keeps_the_proof_that_nothing_was_created(self, tmp_path):
+        import threading
+
+        from kiro_crew.cloud import aws, ec2
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        cancel = threading.Event()
+
+        class _DeniedDuringCancel(FakeEngine):
+            def provision(self, *, tag, size_key, profile, region):
+                cancel.set()
+                raise ec2._created_nothing(aws.AWSError("AccessDenied", action="x:Y"))
+
+        out = lj.run_launch(job, s, _DeniedDuringCancel(), cancel=cancel)
+        assert out.status == lj.CANCELLED and out.created_nothing is True
+        assert s.get(out.id).created_nothing is True
+
     def test_the_ec2_engine_answers_existence_from_the_stack_lookup(self, monkeypatch):
         from kiro_crew.cloud import launch_engine as le
 
@@ -542,6 +610,39 @@ class TestRunLaunch:
         assert out.status == lj.FAILED
         assert "different identity" in out.error
         assert out.step(lj.STEP_CONNECT).state == lj.STEP_FAILED
+
+    def test_a_rollback_denial_is_kept_whole_in_the_details(self, tmp_path):
+        from kiro_crew.cloud import aws
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        whole = "DeleteStack denied: " + "reason word " * 60 + "END"
+        denied = aws.AWSError(whole[:400], action="cloudformation:DeleteStack", detail=whole)
+        eng = FakeEngine(provision_exc=RuntimeError("boom"), teardown_exc=denied)
+        out = lj.run_launch(job, s, eng)
+
+        assert out.status == lj.FAILED and out.error_detail.endswith("END")
+
+    def test_a_provision_error_without_a_summary_is_kept_whole(self, tmp_path):
+        from kiro_crew.cloud import aws, ec2
+
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        whole = "describe-stacks failed: " + "reason word " * 60 + "END"
+        err = ec2._created_nothing(aws.AWSError(whole[:300], stderr=whole))
+        out = lj.run_launch(job, s, FakeEngine(provision_exc=err))
+
+        assert out.status == lj.FAILED and out.error_detail.endswith("END")
+
+    def test_a_long_registration_error_is_kept_whole_in_the_details(self, tmp_path):
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="balanced")
+        reason = "could not read the task to register it: " + "AccessDenied word " * 40 + "END"
+        eng = FakeEngine(register_exc=lj.RegistrationUnavailable(reason))
+        out = lj.run_launch(job, s, eng)
+
+        assert out.status == lj.DONE and len(out.error) <= 400 and "END" not in out.error
+        assert out.error_detail.endswith("END") and s.get(out.id).error_detail == out.error_detail
 
     def test_a_cancel_during_the_registration_wait_is_not_dropped(self, tmp_path):
         """The register step can block for minutes now, so a cancel can land inside it.
@@ -1038,6 +1139,7 @@ class TestOrphanReaping:
         job = s.create(profile="dev", region="us-east-1", size_key="balanced")
         job.status = lj.RUNNING
         job.step(lj.STEP_PROVISION).state = lj.STEP_ACTIVE
+        job.tag_unchecked = False  # past its tag check, so its create may have run
         s.save(job)
 
         # A NEW store models the next gateway process: it owns nothing.
@@ -1068,6 +1170,7 @@ class TestOrphanReaping:
         job = s.create(profile="dev", region="us-east-1", size_key="balanced")
         job.status = lj.CANCELLED
         job.step(lj.STEP_PROVISION).state = lj.STEP_ACTIVE
+        job.tag_unchecked = False  # a rollback runs only for a tag checked as this job's
         job.step(lj.STEP_PROVISION).detail = f"Removing {job.tag}…"
         job.error = error
         s.save(job)

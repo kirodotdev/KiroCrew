@@ -57,7 +57,9 @@ class TestSubTemplateSyntax:
         assert "c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85" in text
         assert "041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463" in text
 
-    @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="POSIX bash + GNU sort")
+    @pytest.mark.skipif(
+        os.name == "nt" or shutil.which("bash") is None, reason="POSIX bash + GNU sort"
+    )
     @pytest.mark.parametrize(
         ("version", "ok"),
         [
@@ -120,12 +122,10 @@ class TestSubTemplateSyntax:
         )
         # And the banner is excluded anyway: the log APPENDS across re-runs of
         # the unit, so a previous attempt's banner can still be the last match.
-        assert "grep -av 'BOOTSTRAP FAILED'" in text, (
-            "a prior attempt's banner lingers in the appended log; exclude it"
-        )
-        reason = next(
-            line for line in text.splitlines() if line.strip().startswith('reason="')
-        )
+        assert (
+            "grep -av 'BOOTSTRAP FAILED'" in text
+        ), "a prior attempt's banner lingers in the appended log; exclude it"
+        reason = next(line for line in text.splitlines() if line.strip().startswith('reason="'))
         assert "err1" in reason and "tail_ctx" in reason, reason
         assert reason.index("err1") < reason.index("tail_ctx"), (
             "the error line must precede the log tail in the reason, or a "
@@ -149,7 +149,7 @@ class TestSubTemplateSyntax:
         # `kirocrew kas install` itself and fails the WaitCondition when it cannot.
         text = ec2.load_template()
         assert "kirocrew kas install' \\\n" in text
-        assert 'fail "could not install Kiro Crew\'s KAS engine from kas.crew.kiro.dev' in text
+        assert "fail \"could not install Kiro Crew's KAS engine from kas.crew.kiro.dev" in text
         assert text.index("bash /tmp/kcfetch.sh") < text.index("kirocrew kas install'")
 
     def test_the_engine_host_is_the_bundle_default_and_the_preflight_checks_it(self):
@@ -171,9 +171,9 @@ class TestSubTemplateSyntax:
         # step it cannot know.
         text = ec2.load_template()
         assert 'fail "kirocrew source fetch or install failed"' in text
-        assert 'fail "kirocrew install.sh failed"' not in text, (
-            "this message asserts the install step for what may be a fetch fault"
-        )
+        assert (
+            'fail "kirocrew install.sh failed"' not in text
+        ), "this message asserts the install step for what may be a fetch fault"
 
 
 class TestValidation:
@@ -385,7 +385,7 @@ class TestTemplate:
         # The failure reason must fold the real build error from the setup log, so it
         # is diagnosable even when the crew ran a cloned install.sh that did not itself
         # hard-fail (the default clone-of-main path).
-        assert 'grep -aiE' in text and '"$LOG"' in text
+        assert "grep -aiE" in text and '"$LOG"' in text
         assert "Build errors:" in text
 
     def test_bootstrap_requires_the_frontend_build(self):
@@ -505,13 +505,13 @@ class TestTemplate:
         # nothing runs the template's bash. The negative control (no printable filter)
         # proves the assertions can fail.
         log_lines = [b"padding line %d" % i for i in range(25)] + [
-            b'step one ok',
-            b'Installing npm dependencies for the dashboard',
-            b'INSTALLING KIROCREW AND DEPENDENCIES',
-            b'Building React App (vite)',
+            b"step one ok",
+            b"Installing npm dependencies for the dashboard",
+            b"INSTALLING KIROCREW AND DEPENDENCIES",
+            b"Building React App (vite)",
             b'\x1b[31mnpm error\x1b[0m: build "failed"',
-            b'caf\xc3\xa9 \xe4\xb8\xad\xe6\x96\x87 glyphs',
-            b'bell\x07done back\\slash\r',
+            b"caf\xc3\xa9 \xe4\xb8\xad\xe6\x96\x87 glyphs",
+            b"bell\x07done back\\slash\r",
         ]
 
         def printable(data: bytes) -> bytes:
@@ -1474,7 +1474,8 @@ class TestStatusAndList:
         assert st is not None and st["StackName"] == "kirocrew-t1"
 
     def test_describe_absent(self, monkeypatch):
-        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", "does not exist"))
+        gone = "ValidationError: Stack with id kirocrew-t1 does not exist"
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", gone))
         r = ec2.describe("t1", "dev", "us-east-1")
         assert r == {"tag": "t1", "exists": False}
 
@@ -1482,9 +1483,16 @@ class TestStatusAndList:
         monkeypatch.setattr(
             aws,
             "run_aws",
-            lambda *a, **k: (255, "", "ValidationError: Stack ... does not exist"),
+            lambda *a, **k: (255, "", "ValidationError: Stack with id kirocrew-t1 does not exist"),
         )
         assert ec2.find_stack("t1", "dev", "us-east-1") is None
+
+    def test_find_stack_raises_on_an_sso_token_that_does_not_exist(self, monkeypatch):
+        # An expired sign-in also says "does not exist": it is a failure, not an absent stack.
+        sso = "Error loading SSO Token: Token for my-sso does not exist"
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", sso))
+        with pytest.raises(aws.AWSError):
+            ec2.find_stack("t1", "dev", "us-east-1")
 
     def test_find_stack_raises_on_access_denied(self, monkeypatch):
         # A permission/throttle error must NOT be mistaken for 'stack absent'.

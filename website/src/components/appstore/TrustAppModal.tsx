@@ -124,6 +124,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   pods?: boolean
   /** The app declares `permissions.pullRequests`: reads of a pull request and its checks under the owner's code site sign-in. */
   pullRequests?: boolean
+  /** The app declares `permissions.hosts`: it launches and removes its own remote hosts, inside the owner's limits. */
+  hosts?: boolean
   /** The `permissions.hostData` entries: the person's own records the gateway reads or edits for it. */
   hostData?: string[]
   /**
@@ -550,12 +552,17 @@ export function hostApiPaths(name: string, api: unknown): string[] {
 }
 
 /**
- * The `pods` and `api` entries this dialog lists for *permissions*, as an install it
- * precedes sends them back (`grantsConsent`). The gateway counts a built-in's
- * owner-held entry approved only where the row's dialog lists it and this names it.
+ * The `pods`, `api` and `hosts` entries this dialog lists for *permissions*, as an
+ * install it precedes sends them back (`grantsConsent`). The gateway counts a built-in's
+ * owner-held entry approved only where the row's dialog lists it and this names it, and
+ * approves `permissions.hosts` on a fresh install only where this names it.
  */
-export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown } | undefined): Record<string, string[]> {
-  return { pods: permissions?.pods === true ? ['pinnedCheckouts'] : [], api: hostApiPaths(name, permissions?.api) }
+export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown; hosts?: unknown } | undefined): Record<string, string[]> {
+  return {
+    pods: permissions?.pods === true ? ['pinnedCheckouts'] : [],
+    api: hostApiPaths(name, permissions?.api),
+    hosts: permissions?.hosts === true ? ['ownLaunches'] : [],
+  }
 }
 
 /**
@@ -1231,6 +1238,18 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.pull_requests_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: remote hosts it launches in the owner's AWS account, within the owner's limits. */}
+          {app.hosts && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-hosts">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Cloud size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.hosts_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.hosts_desc')}
               </p>
             </div>
           )}

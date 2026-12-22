@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -245,6 +246,39 @@ def validate_subnet_id(subnet_id: str) -> str:
     return validate_field(subnet_id, _SUBNET_ID_SPEC) or ""
 
 
+#: A CloudFormation stack id: ``arn:<partition>:cloudformation:<region>:<account>:stack/<name>/<uuid>``.
+_STACK_ID_RE = re.compile(
+    r"^arn:aws[a-z-]*:cloudformation:([a-z]{2}-[a-z]+-\d+):\d{12}:stack/([A-Za-z0-9-]{1,128})/"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z"
+)
+
+
+def validate_stack_id(stack_id: str, tag: str, region: str = "") -> str:
+    """*stack_id* when it is the id of a stack named for *tag* in *region*; else raises.
+
+    The id names one stack only: a stack deleted and rebuilt under the same name gets a
+    new one, so a call by id never reaches the rebuilt stack. A stored id that names
+    another stack or Region is refused rather than followed.
+    """
+    match = _STACK_ID_RE.match(stack_id) if isinstance(stack_id, str) else None
+    if match is None or match.group(2) != stack_name(tag):
+        raise ValidationError("stack_id", f"not the id of stack {stack_name(tag)}")
+    if region and match.group(1) != region:
+        raise ValidationError("stack_id", f"not a stack in {region}")
+    return stack_id
+
+
+def by_id(stack_id: str) -> dict[str, str]:
+    """``stack_id=`` for a call by id; nothing when there is none, so a call by name is
+    made exactly as before the id existed."""
+    return {"stack_id": stack_id} if stack_id else {}
+
+
+def _stack_ref(tag: str, stack_id: str, region: str) -> str:
+    """What ``--stack-name`` gets: the checked *stack_id* when there is one, else the name."""
+    return validate_stack_id(stack_id, tag, region) if stack_id else stack_name(tag)
+
+
 @dataclass
 class DeployResult:
     """Outcome of a launch."""
@@ -258,6 +292,7 @@ class DeployResult:
     reused: bool = False
     dry_run: bool = False
     argv: list[str] = field(default_factory=list)
+    stack_id: str = ""
 
 
 # --- network auto-discovery (so the user never picks a VPC/subnet) ----------
@@ -904,13 +939,16 @@ def _network_in_another_zone(
     region: str,
     refused_zones: list[str],
     notify: Optional[Callable[[str], None]],
+    stack_id: str = "",
 ) -> Optional[tuple[str, str, str]]:
     """Delete the stack EC2 refused for capacity and pick a subnet in another zone.
 
+    The delete goes to *stack_id*, the stack this deploy call just created. A caller
+    that keeps no ids (``on_stack_id`` unset, the CLI) deletes by name, as before.
     ``None`` when the delete does not confirm or no untried zone has a subnet.
     """
     try:
-        if not destroy(tag, profile, region).get("destroyed"):
+        if not destroy(tag, profile, region, stack_id=stack_id).get("destroyed"):
             return None
         picked = discover_network(
             profile, region, tier.instance_type, skip_zones=frozenset(refused_zones)
@@ -946,8 +984,20 @@ def deploy(
     on_network_fallback: Optional[Callable[[str], None]] = None,
     cancelled: Optional[Callable[[], bool]] = None,
     on_main_fallback: Optional[Callable[[str], None]] = None,
+    create_only: bool = False,
+    on_tag_checked: Optional[Callable[[], None]] = None,
+    on_stack_id: Optional[Callable[[str], None]] = None,
 ) -> DeployResult:
     """Provision (or update) the KiroCrew stack. Idempotent by stack name.
+
+    ``create_only`` is for a launch that drew a fresh tag: a stack that already has the
+    name is another launch's, so it raises :class:`TagInUse` and changes nothing.
+    ``on_tag_checked`` is called once the lookup found no stack with the name.
+    ``on_stack_id`` gets the id of the stack each deploy call made, read by name while
+    the call runs (:func:`_watch_created_stack`). Before a retry in another zone creates
+    a new stack it gets ``""`` (the refused one is deleted), then the new stack's id. A
+    caller that takes ids gets no retry when the refused stack's id was not read: it is
+    never deleted by name.
 
     By default the local source is packaged and uploaded only when Kiro Crew is
     running from a checkout; packaged installs use the template's public-repo
@@ -971,63 +1021,81 @@ def deploy(
     and again after the refused stack is deleted: once it answers True, no new
     stack is created and the refusal is raised.
     """
-    if not dry_run:
-        aws.assert_human_action("cloudformation:CreateStack")
-    tag = validate_tag(tag)
-    profile = validate_profile(profile)
-    region = validate_region(region)
-    if subnet_id:
-        subnet_id = validate_subnet_id(subnet_id)
-    if allow_ssh_cidr:
-        allow_ssh_cidr = _validate_cidr(allow_ssh_cidr)
-    if repo:
-        repo = validate_field(repo, _REPO_SPEC) or ""
-    if ref:
-        ref = validate_field(ref, _REF_SPEC) or ""
-    if ami_id:
-        ami_id = validate_ami_id(ami_id)
-    extra_packages = normalize_extra_packages(extra_packages)
-    if ssm_kms_key_arn:
-        ssm_kms_key_arn = validate_ssm_kms_key_arn(ssm_kms_key_arn)
+    try:
+        if not dry_run:
+            aws.assert_human_action("cloudformation:CreateStack")
+        tag = validate_tag(tag)
+        profile = validate_profile(profile)
+        region = validate_region(region)
+        if subnet_id:
+            subnet_id = validate_subnet_id(subnet_id)
+        if allow_ssh_cidr:
+            allow_ssh_cidr = _validate_cidr(allow_ssh_cidr)
+        if repo:
+            repo = validate_field(repo, _REPO_SPEC) or ""
+        if ref:
+            ref = validate_field(ref, _REF_SPEC) or ""
+        if ami_id:
+            ami_id = validate_ami_id(ami_id)
+        extra_packages = normalize_extra_packages(extra_packages)
+        if ssm_kms_key_arn:
+            ssm_kms_key_arn = validate_ssm_kms_key_arn(ssm_kms_key_arn)
+        from kiro_crew.cloud import host_policy
+
+        # Check the edition's instance-role additions before anything reaches AWS: an
+        # invalid descriptor, or one that cannot be read, refuses the launch, dry run
+        # included. Every later read refuses the same way, so none can launch an
+        # instance without the required policies.
+        host_policy.instance_policy()
+        # The first AWS call. Nothing is asked of CloudFormation before it, so any failure
+        # up to and in it (a bad value, a refused, throttled or signed-out lookup) created
+        # nothing.
+        existing = None if dry_run else find_stack(tag, profile, region)
+    except Exception as exc:
+        raise _created_nothing(exc)
+    reused = existing is not None
+    if reused and create_only:
+        raise _created_nothing(TagInUse(tag))
+    if not dry_run and on_tag_checked is not None:
+        on_tag_checked()
 
     from kiro_crew.cloud import host_policy
     from kiro_crew.cloud import source as source_mod
 
-    # Check the edition's instance-role additions before anything reaches AWS: an
-    # invalid descriptor, or one that cannot be read, refuses the launch, dry run
-    # included. Every later read refuses the same way, so none can launch an
-    # instance without the required policies.
-    host_policy.instance_policy()
-
-    if ship_source is None:
-        ship_source = source_mod.find_repo_root() is not None
-        if not ship_source:
-            logger.info("no checkout found; the instance will clone the public repo")
-    # A public-repo clone with no explicit ref would install the template's
-    # `main`; pin this build's release tag instead so the instance can talk to
-    # this machine. The dry run stays offline (the probe is a network round
-    # trip), so its argv shows the ref only when the caller passed one.
-    # The same clone of a confirmed release tag of the public repository takes that
-    # release's signed prebuilt dashboard instead of building it on the instance.
-    dashboard_wheel_url = dashboard_wheel_sha256 = ""
-    if not ship_source and not ref and not dry_run:
-        ref = resolve_public_ref(repo)
-        if ref:
-            logger.info("the instance will install release tag %s", ref)
-            if repo in ("", PUBLIC_REPO_URL):
-                dashboard_wheel_url, dashboard_wheel_sha256 = release_dashboard.signed_wheel(
-                    _REF_PROBE_TIMEOUT_SECONDS
+    try:
+        # Still before any create call: a failure here (no checkout read, the release
+        # lookup unreachable) created nothing either.
+        if ship_source is None:
+            ship_source = source_mod.find_repo_root() is not None
+            if not ship_source:
+                logger.info("no checkout found; the instance will clone the public repo")
+        # A public-repo clone with no explicit ref would install the template's
+        # `main`; pin this build's release tag instead so the instance can talk to
+        # this machine. The dry run stays offline (the probe is a network round
+        # trip), so its argv shows the ref only when the caller passed one.
+        # The same clone of a confirmed release tag of the public repository takes that
+        # release's signed prebuilt dashboard instead of building it on the instance.
+        dashboard_wheel_url = dashboard_wheel_sha256 = ""
+        if not ship_source and not ref and not dry_run:
+            ref = resolve_public_ref(repo)
+            if ref:
+                logger.info("the instance will install release tag %s", ref)
+                if repo in ("", PUBLIC_REPO_URL):
+                    dashboard_wheel_url, dashboard_wheel_sha256 = release_dashboard.signed_wheel(
+                        _REF_PROBE_TIMEOUT_SECONDS
+                    )
+                if dashboard_wheel_sha256:
+                    logger.info("the instance will install the release's signed prebuilt dashboard")
+                else:
+                    logger.info("the instance will build the dashboard")
+            elif on_main_fallback is not None:
+                on_main_fallback(
+                    f"No release tag of Kiro Crew {__version__} was confirmed, so the cloud crew "
+                    "installs the development build from main, which may not pair with this "
+                    "Kiro Crew."
                 )
-            if dashboard_wheel_sha256:
-                logger.info("the instance will install the release's signed prebuilt dashboard")
-            else:
-                logger.info("the instance will build the dashboard")
-        elif on_main_fallback is not None:
-            on_main_fallback(
-                f"No release tag of Kiro Crew {__version__} was confirmed, so the cloud crew "
-                "installs the development build from main, which may not pair with this "
-                "Kiro Crew."
-            )
+    except Exception as exc:
+        raise _created_nothing(exc)
 
     if dry_run:
         # For the dry run we can't hit AWS for the VPC or account id, so show
@@ -1059,9 +1127,6 @@ def deploy(
             argv=argv,
         )
 
-    existing = find_stack(tag, profile, region)
-    reused = existing is not None
-
     # Ensure the SHARED, immutable instance permissions boundary exists (created
     # once by launcher code, not per-launch CFN — see source.ensure_instance_boundary
     # / cloud.iam). Every launch references it by its deterministic ARN; the
@@ -1071,25 +1136,31 @@ def deploy(
     #
     # `--ssm-kms-key` selects the opt-in KMS-session boundary instead;
     # without it the default boundary is the only one named, created or read.
-    if ssm_kms_key_arn:
-        boundary_arn = source_mod.ensure_instance_kms_boundary(profile, region)
-    else:
-        boundary_arn = source_mod.ensure_instance_boundary(profile, region)
-    # The edition's host policies, in the account the boundary ARN names (the one
-    # this launch resolved). Read once, before anything is uploaded, so the argv
-    # below cannot disagree with the check at the top or fail after the upload.
-    extra_managed_policy_arns = tuple(
-        host_policy.managed_policy_arns(_account_of_policy_arn(boundary_arn))
-    )
-    # A policy the account lacks would fail the role's attach with IAM's raw 404
-    # after the upload; refuse here instead, naming it.
-    host_policy.require_managed_policies(extra_managed_policy_arns, profile, region)
+    # Everything up to the deploy call creates no stack for this launch (the shared
+    # boundary is account-wide and kept, and the uploaded source is removed on the way
+    # out), so a failure there is marked as having created nothing.
+    try:
+        if ssm_kms_key_arn:
+            boundary_arn = source_mod.ensure_instance_kms_boundary(profile, region)
+        else:
+            boundary_arn = source_mod.ensure_instance_boundary(profile, region)
+        # The edition's host policies, in the account the boundary ARN names (the one
+        # this launch resolved). Read once, before anything is uploaded, so the argv
+        # below cannot disagree with the check at the top or fail after the upload.
+        extra_managed_policy_arns = tuple(
+            host_policy.managed_policy_arns(_account_of_policy_arn(boundary_arn))
+        )
+        # A policy the account lacks would fail the role's attach with IAM's raw 404
+        # after the upload; refuse here instead, naming it.
+        host_policy.require_managed_policies(extra_managed_policy_arns, profile, region)
 
-    # Package + upload the local source so the box installs from S3 (no GitHub
-    # access needed). Fall back to a git clone only if source shipping is off.
-    source_bucket = source_key = ""
-    if ship_source:
-        source_bucket, source_key = source_mod.upload_source(tag, profile, region)
+        # Package + upload the local source so the box installs from S3 (no GitHub
+        # access needed). Fall back to a git clone only if source shipping is off.
+        source_bucket = source_key = ""
+        if ship_source:
+            source_bucket, source_key = source_mod.upload_source(tag, profile, region)
+    except Exception as exc:
+        raise _created_nothing(exc)
 
     def _cleanup_uploaded_source() -> None:
         # A failed launch must leave nothing behind in S3 either (the object is
@@ -1118,10 +1189,11 @@ def deploy(
         # anything. A private hosted zone that shadows a download host makes the
         # bootstrap fail deterministically minutes later, blaming the wrong layer.
         assert_download_hosts_resolvable(vpc_id, profile, region)
-    except Exception:
+    except Exception as exc:
         _cleanup_uploaded_source()
-        raise
+        raise _created_nothing(exc)
     refused_zones: list[str] = []  # zones EC2 said have no capacity for the size
+    first_attempt = True
     while True:
         argv = build_deploy_argv(
             tag=tag,
@@ -1149,11 +1221,17 @@ def deploy(
         # on the gateway being healthy). "No changes" exits 0 with a message on reuse.
         if disable_rollback:
             argv = [*argv, "--disable-rollback"]
-        rc, out, err = aws.run_aws(
-            argv, profile, region, timeout=_DEPLOY_TIMEOUT, proc_sink=proc_sink
-        )
+        finish_watch = _watch_created_stack(tag, profile, region, on_stack_id)
+        try:
+            rc, out, err = aws.run_aws(
+                argv, profile, region, timeout=_DEPLOY_TIMEOUT, proc_sink=proc_sink
+            )
+        finally:
+            created_id = finish_watch()
         if rc == 0 or "No changes to deploy" in (out + err):
             break
+        refused_create = first_attempt and aws.map_missing_action(err) in CREATE_REFUSED_ACTIONS
+        first_attempt = False
         # The `aws cloudformation deploy` error is generic ("Failed to
         # create/update the stack"); the real cause is in the stack's FAILED
         # events (which include the on-box bootstrap log tail).
@@ -1166,16 +1244,27 @@ def deploy(
         # A new stack on a subnet the launcher picked moves to an untried zone; each
         # pass skips one more zone. --keep-on-failure keeps the stack, so no retry.
         stop = cancelled if cancelled is not None else (lambda: False)
+        unread = on_stack_id is not None and not created_id
         if zone and not repeat and not (reused or explicit_subnet or disable_rollback or stop()):
-            picked = _network_in_another_zone(
-                tag, tier, profile, region, refused_zones, on_network_fallback
+            # No id read for the refused stack: it is not deleted by name, so no retry.
+            picked = (
+                None
+                if unread
+                else _network_in_another_zone(
+                    tag, tier, profile, region, refused_zones, on_network_fallback, created_id
+                )
             )
             # The delete takes minutes; a cancel in that time launches nothing new.
             if picked is not None and stop():
                 picked = None
+            if picked is not None and on_stack_id is not None:
+                # The refused stack is deleted: its id names nothing of this launch now,
+                # and the next create's id replaces it. A clear that cannot be kept
+                # raises here, so no create runs while the deleted id is on record.
+                on_stack_id("")
         if picked is None:
             _cleanup_uploaded_source()
-            raise ec2_failure.deploy_error(
+            error = ec2_failure.deploy_error(
                 rc=rc,
                 err=err,
                 failures=failures,
@@ -1184,9 +1273,14 @@ def deploy(
                 capacity_zones=refused_zones if zone is not None else [],
                 explicit_subnet=explicit_subnet,
             )
+            raise _created_nothing(error) if refused_create else error
         vpc_id, subnet_id, egress_kind = picked
 
-    st = describe(tag, profile, region)
+    st = describe(tag, profile, region, **by_id(created_id))
+    if on_stack_id is not None and not created_id and st.get("stack_id"):
+        # Every read while the call ran failed: the stack the deploy just finished under
+        # the name (checked free before its create) is this launch's, so its id is kept.
+        on_stack_id(str(st["stack_id"]))
     return DeployResult(
         tag=tag,
         stack_name=stack_name(tag),
@@ -1196,14 +1290,115 @@ def deploy(
         status=st.get("stack_status", ""),
         reused=reused,
         argv=argv,
+        stack_id=str(st.get("stack_id") or ""),
     )
+
+
+#: How often :func:`_watch_created_stack` reads the name while a deploy call runs.
+_STACK_ID_POLL_S = 3.0
+
+
+def _watch_created_stack(
+    tag: str, profile: str, region: str, report: Optional[Callable[[str], None]]
+) -> Callable[[], str]:
+    """Read, by name, the id of the stack a deploy call is creating; return ``finish``.
+
+    The name was checked free just before the call's create, so the first stack under
+    it is the one the call made. It is read every few seconds while the call runs and
+    handed to *report* as soon as it exists, so a restart minutes into the deploy still
+    finds it on the job. ``finish()`` ends the watch, reads once more when no id was
+    seen, and returns the id ("" when none was read: an app's host with none is never
+    deleted by itself). A failed read or report is logged, never raised.
+    """
+    if report is None:
+        return lambda: ""
+    seen: list[str] = []
+    stop = threading.Event()
+    lock = threading.Lock()
+
+    def look() -> bool:
+        try:
+            stack = find_stack(tag, profile, region)
+        except Exception as exc:  # noqa: BLE001 - the id is read best effort
+            logger.debug("could not read the id of stack %s: %s", stack_name(tag), exc)
+            return False
+        stack_id = str((stack or {}).get("StackId") or "")
+        with lock:
+            if not stack_id or seen:
+                return bool(seen)
+            seen.append(stack_id)
+        try:
+            report(stack_id)
+        except Exception as exc:  # noqa: BLE001 - the caller keeps it in memory
+            logger.warning("could not keep the id of stack %s: %s", stack_name(tag), exc)
+        return True
+
+    def run() -> None:
+        while not stop.wait(_STACK_ID_POLL_S):
+            if look():
+                return
+
+    watcher = threading.Thread(target=run, name=f"stack-id-{tag}", daemon=True)
+    watcher.start()
+
+    def finish() -> str:
+        stop.set()
+        watcher.join(_POLL_TIMEOUT + 5)
+        if not seen:
+            look()
+        if not seen:
+            logger.warning("the id of stack %s was not read", stack_name(tag))
+        return seen[0] if seen else ""
+
+    return finish
 
 
 # --- discovery / status -----------------------------------------------------
 
 
-def find_stack(tag: str, profile: str = "", region: str = "") -> Optional[dict[str, Any]]:
+#: The CloudFormation calls whose refusal, on the first deploy attempt, proves the
+#: launch created nothing: a denied create ends the call before any stack exists. A
+#: refused ``DescribeStacks`` is no proof here, since the CLI also reads the stack
+#: after the change set ran (a denied lookup before the deploy is caught at
+#: ``find_stack``), and neither is a refusal of a later call (``ExecuteChangeSet``,
+#: ``DescribeChangeSet``).
+CREATE_REFUSED_ACTIONS = frozenset(
+    {
+        "cloudformation:CreateChangeSet",
+        "cloudformation:CreateStack",
+    }
+)
+
+
+class TagInUse(RuntimeError):
+    """A fresh launch's tag names a stack that already exists; nothing was changed."""
+
+    def __init__(self, tag: str) -> None:
+        super().__init__(f"a stack named {stack_name(tag)} already exists; launch again")
+
+
+def _created_nothing(exc: BaseException) -> BaseException:
+    """Mark *exc*: this launch created no stack (``LaunchJob.created_nothing``)."""
+    try:
+        setattr(exc, "created_nothing", True)
+    except (AttributeError, TypeError):  # pragma: no cover - an exception without a dict
+        pass
+    return exc
+
+
+#: CloudFormation's answer for a stack that does not exist (``find_stack``).
+_STACK_NOT_FOUND = re.compile(r"Stack with id \S+ does not exist")
+
+
+def find_stack(
+    tag: str, profile: str = "", region: str = "", *, stack_id: str = ""
+) -> Optional[dict[str, Any]]:
     """Return the CloudFormation stack summary for ``tag``, or None if absent.
+
+    With *stack_id* the lookup names that one stack, never a later one under the same
+    name. A deleted stack stays readable by its id as ``DELETE_COMPLETE``, which is
+    absent here; an id of another account (the profile now points elsewhere) is an
+    error from AWS, never absent.
 
     Only a genuine "does not exist" is reported as absent (``None``). Any other
     non-zero exit — throttling, network, expired SSO, or ``AccessDenied`` on
@@ -1211,16 +1406,18 @@ def find_stack(tag: str, profile: str = "", region: str = "") -> Optional[dict[s
     callers like :func:`destroy` never mistake a transient failure for "already
     gone" and falsely report that a still-billing stack was removed.
     """
+    ref = _stack_ref(tag, stack_id, region)
     rc, out, err = aws.run_aws(
-        ["cloudformation", "describe-stacks", "--stack-name", stack_name(tag), "--output", "json"],
+        ["cloudformation", "describe-stacks", "--stack-name", ref, "--output", "json"],
         profile,
         region,
         timeout=_POLL_TIMEOUT,
     )
     if rc != 0:
-        # CloudFormation returns a ValidationError with this phrasing when the
-        # stack truly doesn't exist — that (and only that) means "absent".
-        if "does not exist" in err:
+        # CloudFormation's ValidationError for a stack that truly does not exist names
+        # the stack; only that means "absent". An expired SSO session also says "does
+        # not exist" ("Token for ... does not exist"), and must raise like any failure.
+        if _STACK_NOT_FOUND.search(err):
             return None
         missing = aws.map_missing_action(err)
         lead = f"could not query stack {stack_name(tag)}"
@@ -1248,6 +1445,8 @@ def find_stack(tag: str, profile: str = "", region: str = "") -> Optional[dict[s
     if not stacks:
         return None
     stack = stacks[0]
+    if stack_id and stack.get("StackStatus") == "DELETE_COMPLETE":
+        return None
     # A stack merely NAMED kirocrew-<tag> isn't necessarily ours — verify the
     # kirocrew:managed tag. A same-named but UNTAGGED stack is a collision with
     # something we didn't create: raise (not return None), because "None" means
@@ -1382,12 +1581,17 @@ def _outputs(stack: dict[str, Any]) -> dict[str, str]:
     return {o["OutputKey"]: o.get("OutputValue", "") for o in stack.get("Outputs", [])}
 
 
-def describe(tag: str, profile: str = "", region: str = "") -> dict[str, Any]:
-    """Full status for one instance: stack state + outputs + live EC2 state."""
+def describe(
+    tag: str, profile: str = "", region: str = "", *, stack_id: str = ""
+) -> dict[str, Any]:
+    """Full status for one instance: stack state + outputs + live EC2 state.
+
+    By *stack_id* when given (:func:`find_stack`).
+    """
     tag = validate_tag(tag)
     profile = validate_profile(profile)
     region = validate_region(region)
-    stack = find_stack(tag, profile, region)
+    stack = find_stack(tag, profile, region, **by_id(stack_id))
     if not stack:
         return {"tag": tag, "exists": False}
 
@@ -1397,6 +1601,7 @@ def describe(tag: str, profile: str = "", region: str = "") -> dict[str, Any]:
         "tag": tag,
         "exists": True,
         "stack_name": stack.get("StackName", stack_name(tag)),
+        "stack_id": str(stack.get("StackId") or ""),
         "stack_status": stack.get("StackStatus", ""),
         "instance_id": instance_id,
         "public_dns": outs.get("PublicDnsName", ""),
@@ -1581,9 +1786,9 @@ def start(tag: str, profile: str = "", region: str = "") -> dict[str, Any]:
 # --- destroy (full uninstall / remove from AWS) -----------------------------
 
 
-def build_destroy_argv(tag: str) -> list[str]:
-    """The exact ``delete-stack`` argv (also the dry-run output)."""
-    return ["cloudformation", "delete-stack", "--stack-name", stack_name(tag)]
+def build_destroy_argv(tag: str, stack_ref: str = "") -> list[str]:
+    """The exact ``delete-stack`` argv (also the dry-run output); *stack_ref* is the id."""
+    return ["cloudformation", "delete-stack", "--stack-name", stack_ref or stack_name(tag)]
 
 
 def destroy(
@@ -1593,8 +1798,12 @@ def destroy(
     *,
     wait: bool = True,
     dry_run: bool = False,
+    stack_id: str = "",
 ) -> dict[str, Any]:
     """Full teardown: ``delete-stack`` removes every resource the launch created.
+
+    With *stack_id* the lookup, the delete and the wait all name that one stack, so a
+    stack rebuilt under the same name is never deleted (:func:`find_stack`).
 
     This is the clean uninstall/remove-from-AWS path — instance, IAM role +
     instance profile, security group, and EBS volume all go away. Idempotent:
@@ -1612,7 +1821,7 @@ def destroy(
     profile = validate_profile(profile)
     region = validate_region(region)
 
-    argv = build_destroy_argv(tag)
+    argv = build_destroy_argv(tag, _stack_ref(tag, stack_id, region))
     if dry_run:
         return {
             "tag": tag,
@@ -1622,7 +1831,7 @@ def destroy(
             "argv": argv,
         }
 
-    stack = find_stack(tag, profile, region)
+    stack = find_stack(tag, profile, region, **by_id(stack_id))
     if not stack:
         return {
             "tag": tag,
@@ -1642,7 +1851,7 @@ def destroy(
             "waited": False,
         }
 
-    final = wait_for_delete(tag, profile, region)
+    final = wait_for_delete(tag, profile, region, **by_id(stack_id))
     return {
         "tag": tag,
         "stack_name": stack_name(tag),
@@ -1652,10 +1861,11 @@ def destroy(
     }
 
 
-def wait_for_delete(tag: str, profile: str = "", region: str = "") -> bool:
-    """Block until the stack is gone. Returns True on DELETE_COMPLETE."""
+def wait_for_delete(tag: str, profile: str = "", region: str = "", *, stack_id: str = "") -> bool:
+    """Block until the stack (*stack_id* when given) is gone. Returns True on DELETE_COMPLETE."""
+    ref = _stack_ref(tag, stack_id, region)
     rc, _out, _err = aws.run_aws(
-        ["cloudformation", "wait", "stack-delete-complete", "--stack-name", stack_name(tag)],
+        ["cloudformation", "wait", "stack-delete-complete", "--stack-name", ref],
         profile,
         region,
         timeout=_DEPLOY_TIMEOUT,

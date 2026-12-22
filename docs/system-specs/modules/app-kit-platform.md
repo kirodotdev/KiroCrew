@@ -13004,6 +13004,7 @@ that wants one helper does not pay for the security stack.
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
 | In-process context (level 79) | `await ctx.pods.api(name, method, path, body=None, *, expected_checkout)`, `await ctx.pods.mint_token(name, *, expected_checkout, request)`, `ctx.pods.Refused`, `ctx.pods.Failed` | `apps.pods_sdk.AppPodsSDK`, gated by `pods_grant.PODS.refusal` (`permissions.pods`) on every call: `pod.runtime.validate_name`, then for `api` a method that is not an exact `str` in `pods_sdk.READ_METHODS` (`"GET"`, `"HEAD"`) refused as `write_not_allowed` (reads only, no write switch), then `api_path`, a body refused, and a route `dashboard.instance_pane_route_class.is_credential_route` or `is_owner_only_read` names refused, all before the lock; then, in one call on the seam's own pool (`mc-pods`), `pod_name_mutex(cfg, name)` held across `PODS.refusal` read again, `pod.read_json.pin_refusal(cfg, name, expected_checkout)` and `pod.runtime.pod_api` with `GET` for either read, its write switch off and no body (a `HEAD` answer's body dropped; its answer through `app_redaction.redacted_for_app`) or `pod.runtime.mint_token(cfg, name, "2h")` with `read_json.url`; `mint_token` first refuses a request with an app claim, then runs `dashboard.handlers._shared.require_owner_dashboard_request` and `source_providers.is_host_owner_dashboard_request` on it; one `pod.api` or `pod.token` row as `app:<name>` per call |
 | In-process context (level 97) | `await ctx.source.pull_request(url, *, refresh=False)`, `await ctx.source.pull_request_checks(url)`, `ctx.source.Refused`, `ctx.source.Failed` | `apps.source_sdk.AppSourceSDK`, gated by `pull_requests_grant.PULL_REQUESTS.refusal` (`permissions.pullRequests`) on every call, in a worker thread, after a *url* that is not a `str` or a *refresh* that is not a `bool` is refused; then `dashboard.source_providers.cache.fetch_pull_request` or `fetch_pull_request_checks`, looked up on the module at each call, whose `links.parse_source_url` and `_require_change_ref` refuse any URL that is not a pull request on an accepted host; the answer through `app_redaction.redacted_value_for_app`, a new structure; one `source.pull_request.read` or `source.pull_request.checks` row as `app:<name>` per call, with no URL |
+| In-process context (level 105) | `await ctx.hosts.overview()`, `providers()`, `limits()`, `list()`, `launch(provider_id, profile="", region="", size_key="", *, label="", ttl_hours=None, skip_signin=True)`, `status(job_id)`, `remove(job_id)`, `ctx.hosts.Refused`, `ctx.hosts.Failed` | `apps.hosts_sdk.AppHostsSDK`, gated by `hosts_grant.HOSTS.refusal` (`permissions.hosts`) on every call; the owner's `app_hosts` limits; `dashboard.cloud_launch_start.start_launch` (the limit read again in its `admit` hook, inside the launch lock), `cancel_launch` and `destroy_crew` on the gateway's `DashboardState`; one `hosts.*` row as `app:<name>` per call |
 | In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
 | Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
@@ -14958,6 +14959,97 @@ app that declares `permissions.pullRequests`:
 
 Pinned by `test/test_app_source_sdk.py` and
 `website/src/test/TrustAppModalPullRequests.test.tsx`.
+
+**Remote hosts in the gateway** (level 105). Dev Fleet's agent tools must add a host for
+a chat's real-machine check and remove it after, through core's cloud launcher, whose
+routes (`/api/cloud/*`) are the owner's alone. So `ctx.hosts` (`apps/hosts_sdk.py`) runs
+the owner's own launch, cancel and destroy work (`dashboard/cloud_launch_start.py`, the
+bodies `handlers_cloud` runs) for an app that declares `permissions.hosts`, inside limits
+core holds. Decision:
+[2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-launches-and-removes-its-own-hosts.md).
+
+* *Declared.* `permissions.hosts` is the literal `true`, a staged flag grant
+  (`apps/hosts_grant.py`, family `hosts`, entry `ownLaunches`, row key `hostsGrant`),
+  registered explicit-only. It is owner-held even on a built-in
+  (`builtin_adoption_checks.OWNER_HELD_FAMILIES`): a copy that declares it approves none
+  of it. Shown at install (`trust-hosts`, the summary's `Hosts:` line,
+  `_DISCLOSED_PERMISSIONS`), held on an update that adds it (`grants_reconsent_hosts`,
+  approved by `grantsConsent.hosts`), and a widening for an adopted copy. A fresh install
+  approves it only from what its card showed: `hosts` is one of
+  `manager_records._OWNER_APPROVED_FAMILIES`, so every first set built from a manifest
+  starts it empty, and `hosts_grant.approved_on_install` adds it back only when the
+  request's `hosts` consent is exactly what the installed manifest declares. A store or
+  registry install takes that consent from the resolved row's card
+  (`hosts_grant.card_hosts_consent`: a row without `hosts` lists none, so a manifest that
+  gains it between the card and the fetch installs it held); a folder, CLI or marketplace
+  install carries none. A held `hosts` is approved on the app's page
+  (`grantsConsent.hosts`). The card sends what it showed (`listedGrantsConsent`).
+* *Checked on every call.* `FlagGrant.refusal` in a worker thread before anything is read,
+  and for a launch again inside the launch lock.
+* *Limits.* The owner's `app_hosts` section (`config/sections_app_hosts.py`), read fresh
+  from `config.json`, which is read-only inside an agent's sandbox: `max_live_per_app`
+  (2), `lifetime_hours` (4) and `sizes` (`light`, `light-x86`). The live count is taken
+  inside the launch lock from the job store, so two launches cannot both pass it. A job
+  that ended leaving nothing (`hosts_sdk.is_gone`) counts against nothing, and neither
+  does one still in preflight (`hosts_sdk.counts_against_limit`; `counts_against_limit`
+  in `host`): a host counts from its provision step on.
+* *Ownership on the job.* A launch stamps `LaunchJob.launched_by` (the app), `label` and
+  `expires_at`; a removal stamps `removal_requested_at`, and `removed_at` only once the
+  lane confirms the host gone; an accepted removal is checked again about 30, 60 and 120
+  seconds after the request and then every 300 seconds, by the sweep and by any of the
+  app's own reads whose check is due, with one `hosts.confirm` row when it is confirmed
+  and none for a check that finds it still there. A failed teardown keeps the host live, counts
+  `removal_failures` and sets `removal_retry_at` (5 minutes doubling, at most an hour), and
+  the app gets `host_failed`; the record keeps why (`removal_error`,
+  `removal_error_detail`) until the lane confirms the host gone, and `host` shows it in
+  `error` and `error_detail` with `error_source` `removal` (a launch's own error,
+  `error_source` `launch`, shows otherwise). A lane that deletes the job record in its teardown still
+  answers a removal, from the last known job. A failed launch that left nothing stays in
+  `list()` until the app removes it or 24 hours after it ended
+  (`FAILED_HOST_RETENTION_SECS`): the next launch's cleanup in `LaunchJobStore.create`
+  never deletes an app's record; the sweep retires one a day after `removed_at`. `list`, `status` and `remove` act only on a
+  job whose `launched_by` is the caller, and answer every other id `unknown_host`. The tag,
+  profile and region a removal uses come from that job. The job store is under `run/`,
+  which agent tools refuse and the sandbox keeps read-only.
+* *Lanes.* Every lane `offered_provisioners` lists, less one with a
+  `confirm_before_launch` recipient (the owner's judgement), one in
+  `handlers_cloud._HOST_OWNER_ONLY_LANES` (core does not delete its crews, so the lifetime
+  could not hold) and, on Windows, a `posix_only` one. `profile` is an AWS profile and
+  must be in the deploy profile registry (`deploy.profiles.resolve_profile`). No subnet, custom instance type, AMI, stop, start, connect or
+  sign-in route is reachable.
+* *Lifetime sweep.* `dashboard/cloud_app_hosts_sweep.py`, started with the dashboard,
+  first pass after 120 s and then every 300 s, removes each app job past `expires_at`, and
+  each one asked to go that the lane has not confirmed once its backoff passed
+  (`hosts_sdk.expire_hosts`), without reading the grant, so a disabled or uninstalled app's
+  host still goes. A host whose gateway is stopped stands until the gateway starts again.
+* *Nothing secret.* The answer is ids, states, steps and times. The job's error line, its
+  whole AWS text (`error_detail`) and a failure's message pass `redacted_for_app` and then
+  `launch_failure_log.masked_for_app`, which masks the account id, who signed in (an
+  assumed role's session name and its `AROA…:` user-id form, an IAM user's or a federated
+  user's name, path included) and a secret key's shape (`hosts_sdk._redacted`). The sign-in prompt and
+  `failure_log` never cross.
+* *Audited.* One `api_access` row per call, caller `app:<name>`, source `app_context`
+  (`hosts.providers`, `hosts.limits`, `hosts.list`, `hosts.launch`, `hosts.status`,
+  `hosts.remove`), and `hosts.expire` with source `app_hosts_sweep`.
+* *Failed launches.* A launch that provably created nothing (`created_nothing` on the
+  job and in `host`) is not live, counts for nothing and is removed without the lane; a
+  host without that proof whose removal keeps failing counts until it is removed, or
+  until the owner forgets it on `POST /api/cloud/launch/{id}/forget` once
+  `forget_allowed_at` (in `host`, `0` when there is none) has passed. An app's page may
+  declare `/api/cloud/launch/*/forget` in `permissions.api` to offer the owner that
+  button: the page's call passes on the owner's dashboard session, and an app token
+  (backend or agent) is refused `403 cloud_owner_only` by the route's owner gate, so no
+  app or agent can forget a host.
+* *Reads.* `providers()` gives each lane `{"id", "kind", "label", "profile"}`, `profile`
+  being `{"kind": "aws_profile"}` (`hosts_sdk.provider_view`). `overview()` answers
+  `{"providers", "limits", "hosts"}` from one job-store read with one `hosts.overview` row;
+  a polling caller uses it.
+* *Gateway-only.* No route, no MCP tool, no backend SDK name.
+
+Pinned by `test/test_app_hosts_sdk.py`, `test/test_app_hosts_failed_launch.py`,
+`test/test_token_auth_credential_scope.py` (the forget entry through the real scope
+check), `website/src/test/appSdkScopedApi.test.tsx` (the page's) and
+`website/src/test/TrustAppModalHosts.test.tsx`.
 
 **Not in it yet.** The names the apps reach that this package does not cover stay
 private and keep their `_host.py` gap: chat slot and auto-nudge internals (they belong

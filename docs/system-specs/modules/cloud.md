@@ -19,7 +19,10 @@ permissions boundaries — the EC2 instance ceiling and the two Fargate crew
 ceilings — see the security model below.)
 
 `cloud` verbs are **human/installer actions, never LLM/MCP tools**, guarded in
-layers. Be precise about what each layer actually buys, because there is **no
+layers. The one exception is an app's hosts grant: an app the owner installed and granted may
+launch and remove its own hosts from its agent tools, through the owner's own launch work
+in the gateway and inside the owner's limits (see [Hosts an app launches](#hosts-an-app-launches));
+no agent shell gains a cloud verb. Be precise about what each layer actually buys, because there is **no
 single hard boundary in the default posture**:
 
 - (1) cloud verbs are **not registered as MCP/LLM tools**, so the model is never
@@ -72,7 +75,7 @@ claim that a hostile in-process agent is fully contained.
 | Module | Role |
 |--------|------|
 | `aws.py` | The `run_aws` chokepoint for captured AWS CLI calls — fixed argv, no shell, sandbox-wrapped, `--profile` only (never boto3, never a raw key), and a child environment without the gateway's Python interpreter settings (`sandbox.without_python_env`), because aws-cli v1 is a Python program, and without the gateway-owned credentials the standard launcher keeps (`sandbox.scrub_agent_denied_env`). On Linux a launch that another process's config save refused under the sandbox pin runs once more (`sandbox.refused_by_config_save`, see [security](security.md)), unless a signal ended it. `checked`/`checked_json`; `AccessDenied → exact IAM action` mapping; `env_credentials_hint()`; `configured_region(profile)`, the profile's own Region from the AWS config file (`aws configure get region`, "" when unset or in an agent session), which `cloud doctor` compares with the default Region it checks; `warn_if_started_from_agent_session()`, the gateway's log-only post-READY WARNING when its own process reads as an agent session (`_in_agent_session`, the check `assert_human_action` refuses on), e.g. restarted from an agent's shell. |
-| `ec2.py` | `deploy`/`status`/`stop`/`start`/`destroy` via `aws cloudformation` + `ec2`; AZ- **and egress-**aware `discover_network` + `resolve_explicit_subnet` (`--subnet` pin, same guarantees); tag-based stateless discovery (`list_instances` drops an instance EC2 reports terminated, shutting down, or no longer has, so a crew whose stack was deleted leaves `list` as `status`/`destroy` already report it absent); `_validate_cidr`. `find_stack` verifies BOTH `kirocrew:managed=true` AND `kirocrew:instance==<tag>` before status/stop/start/destroy touch a stack — so a same-prefix managed stack with a different instance tag can't be acted on by the wrong `--tag`. |
+| `ec2.py` | `deploy`/`status`/`stop`/`start`/`destroy` via `aws cloudformation` + `ec2`; AZ- **and egress-**aware `discover_network` + `resolve_explicit_subnet` (`--subnet` pin, same guarantees); tag-based stateless discovery (`list_instances` drops an instance EC2 reports terminated, shutting down, or no longer has, so a crew whose stack was deleted leaves `list` as `status`/`destroy` already report it absent); `_validate_cidr`. `find_stack` verifies BOTH `kirocrew:managed=true` AND `kirocrew:instance==<tag>` before status/stop/start/destroy touch a stack — so a same-prefix managed stack with a different instance tag can't be acted on by the wrong `--tag`. It reads a stack as absent only on CloudFormation's own `Stack with id <name> does not exist`; any other failure, an expired SSO sign-in's `Token for ... does not exist` included, raises, so `destroy` never reports a stack it could not read as already gone. |
 | `ec2_failure.py` | The plain-words cause `ec2.deploy` puts ahead of a failed `cloudformation deploy`: a denied action, an EC2 account refusal (vCPU quota, account validation) or no capacity in a zone, and the zone a capacity refusal names, which `deploy` uses to retry in another zone. |
 | `instance_types.py` | The launch form's custom instance type: `list_offered` reads `describe-instance-type-offerings` (per Availability Zone) and `describe-instance-types` (current generation, not bare metal), keeps the m, t, c and r families with an arm64 or x86_64 CPU and lists those with at least 16 GiB (Kiro Crew's memory floor, the one every size tier keeps; `find_offered` refuses a smaller offered type saying Kiro Crew needs at least 16 GB memory), and caches the list per (profile, Region) for five minutes; `custom_tier` turns an offered type into a `SizeTier` whose architecture picks the AMI and whose type drives `discover_network`'s zone filter. Offered is not in stock: capacity is known only at launch. |
 | `github_tag_probe.py` | `public_tag_exists`: confirms a release tag on the default public repository with one HTTPS GET of GitHub's exact-ref API, for `ec2.release_tag_exists` when this machine has no trusted `git`. Spawns nothing; a 404 is a WARNING and a miss, any other non-200 or error a WARNING and "could not tell" (`None`). |
@@ -90,7 +93,8 @@ claim that a hostile in-process agent is fully contained.
 | `source.py` | Detect and package an editable local checkout (`git archive`, tarfile fallback) and upload it to a per-account S3 bucket; packaged installs instead use the template's public-repo clone fallback, pinned to this build's release tag by `ec2.resolve_public_ref` (see Provisioning shape and source). The secret-excluding filter is shared by both packaging paths. Also **`ensure_instance_boundary`** — creates the shared, immutable `kirocrew-ec2-boundary` managed policy once (create-if-not-exists, never re-versioned) and returns its ARN; `delete_instance_boundary` for admin cleanup. **`ensure_crew_boundary`** and **`ensure_crew_exec_boundary`** do the same for the two Fargate ceilings (`kirocrew-crew-boundary`, `kirocrew-crew-exec-boundary`), and all three route through one `_ensure_boundary` sequence whose ORDER is the security property: an existing policy is verified against the expected content-fixed document BEFORE it is reused, and a lost create race is verified on the way back, so a permissive policy seeded at either name is refused rather than trusted to cap nothing. |
 | `config.py` | Persisted profile / region / tag **plus the optional `fargate` and `microvm` blocks** (**never credentials**); `load()` tolerates a hand-edited/corrupt `cloud.json` -- bad JSON *or* a non-object shape falls back to defaults rather than crashing every cloud command. The `fargate` and `microvm` fields hold each block **exactly as read**, and `fargate_config()` / `microvm_config()` are what judge them (see "The MicroVM lane" below for the second). **This module has no writer:** no `save()`, no `apply_update()`, no lock. `profile` / `region` / `last_tag` are still READ here so an install whose pointer predates `launch_state.py` keeps resuming, and `launch_state.py` is where those three are written now. See "The Fargate lane's configuration home" and "Where launch state lives" below. |
 | `launch_state.py` | The product-owned launch record (`cloud_launch_state.json`): the profile, region and tag a LAUNCH decided. One writer, three fields, frozen dataclass, whole-record `atomic_write`. `load()` falls back to the legacy fields in `cloud.json` when the record holds none, read-only, so `cloud launch` works on an install that predates it. `clear_tag(expect)` clears only while the pointer still names the stack `destroy` deleted. See "Where launch state lives" below. |
-| `launch_job.py` | The dashboard's non-interactive launch, run as a background job whose state is persisted to disk: the job model (`LaunchJob`, `LaunchStep`, `SigninPrompt`), `LaunchJobStore` (one JSON file per job, atomic writes), the `LaunchEngine` / `SigninHandle` protocols, and `run_launch` / `run_signin_retry`, which drive an injected engine through the steps and persist state after every transition. A gateway restart takes the launch worker with it. On the first launch-job request after it (the other launch-job requests wait for it), each of `LaunchJobStore.interrupted_launches` (unowned, unfinished, provision step past pending, crew not connected) is resumed on a new worker when its lane's engine has `resume_provision`: `run_launch` skips a preflight or provision step the job finished, calls `resume_provision` instead of `provision` for a provision step it left running, so no second stack is created, and runs the sign-in step again. A cancel or a sign-in skip the dashboard accepted is written to the job file (`LaunchJobStore.keep_request`, kept by every later save) before the route answers, so a resumed launch acts on it first: it rolls a cancelled launch's stack back, and skips a sign-in that had not yet ended (when a code was already showing, it cannot stop that login and the step says so). `reap_orphans` then handles every other orphan. A failed launch that left nothing (`LaunchJob.left_nothing`: no instance, never registered, provisioning never started or its rollback confirmed, `rolled_back`) is deleted by the next `LaunchJobStore.create` on the same lane (best effort); any other failed record stays, because a crew row is read as a cloud crew only through it. No HTTP (that is `dashboard/handlers_cloud.py`) and no terminal output. |
+| `launch_job.py` | The dashboard's non-interactive launch (a failed record an app's `ctx.hosts` still reads is kept by `create`; see [Hosts an app launches](#hosts-an-app-launches)), run as a background job whose state is persisted to disk: the job model (`LaunchJob`, `LaunchStep`, `SigninPrompt`), `LaunchJobStore` (one JSON file per job, atomic writes), the `LaunchEngine` / `SigninHandle` protocols, and `run_launch` / `run_signin_retry`, which drive an injected engine through the steps and persist state after every transition. A gateway restart takes the launch worker with it. On the first launch-job request after it (the other launch-job requests wait for it), each of `LaunchJobStore.interrupted_launches` (unowned, unfinished, provision step past pending, crew not connected) is resumed on a new worker when its lane's engine has `resume_provision`: `run_launch` skips a preflight or provision step the job finished, calls `resume_provision` instead of `provision` for a provision step it left running, so no second stack is created, and runs the sign-in step again. A cancel or a sign-in skip the dashboard accepted is written to the job file (`LaunchJobStore.keep_request`, kept by every later save) before the route answers, so a resumed launch acts on it first: it rolls a cancelled launch's stack back, and skips a sign-in that had not yet ended (when a code was already showing, it cannot stop that login and the step says so). `reap_orphans` then handles every other orphan. A failed launch that left nothing (`LaunchJob.left_nothing`: no instance, never registered, provisioning never started or its rollback confirmed, `rolled_back`) is deleted by the next `LaunchJobStore.create` on the same lane (best effort); any other failed record stays, because a crew row is read as a cloud crew only through it.  `LaunchJob.launched_by`, `label`, `expires_at` and `removed_at` record a host an app launched through `ctx.hosts` (see [Hosts an app launches](#hosts-an-app-launches)); a job file without them loads as the owner's. The launch, cancel and destroy bodies the routes and `ctx.hosts` share are in `dashboard/cloud_launch_start.py`.No HTTP (that is `dashboard/handlers_cloud.py`) and no terminal output. |
+| `launch_job_model.py` | The launch job's state model, split out of `launch_job.py`, which imports every name and stays the path callers and tests use: the status and step-state constants, `SigninPrompt`, `LaunchStep`, `default_steps`, `LaunchJob` with `to_dict` / `from_dict`, `UNREADABLE_TARGET_ERROR`, and the readers that keep each stored field to its shape (a field a job file lacks or holds in the wrong shape reads as its default) |
 | `launch_failure_log.py` | `failure_log_text`: the end of what a machine printed before a launch that did not start removed it, as `run_launch` keeps it on the job from the `failure_log` attribute of the exception a failed provision step raised. `scrub_home` also scrubs the job's error line and step detail. Credentials go through `redact_via_context`, the user name in a home path becomes `~`, and only the last 60 lines of at most 400 characters (marker included) are kept; redaction that cannot run withholds the text. |
 | `launch_engine.py` | `RealLaunchEngine`, the EC2 `LaunchEngine` the launch job drives. It adds no AWS logic of its own beyond reading `ec2.list_stack_events` for the provision step's sub-step (below): preflight is `iam.reachability_check`, provision is `ec2.deploy`, resume_provision is `ec2.describe` plus `ec2.wait_for_create` while the stack is `CREATE_IN_PROGRESS` (it never creates a stack, and raises unless the stack is complete with an instance, so the failed provision's rollback runs). While `ec2.deploy` waits, a watch reads the launch's `cancelled` callback every second; once it answers True it ends the processes under the deploy, leaf first and each pinned to its start identity (`platform_compat.terminate_pids_pinned`), and then the deploy's own `Popen` (the sandbox launcher forks the CLI, and that child holds the output pipes), so the deploy fails at once and the launch's rollback deletes a stack AWS is still creating instead of waiting for it to finish. The watch keeps running until the provision returns, so it also ends a later deploy launch (`run_aws` running a launch a config save refused once more). Sign-in is `login.*` (wrapped as a `SigninHandle`), and register is `connect.register_instance`, the same calls the CLI wizard makes. |
 | `sizes.py` | arm64/Graviton (and x86_64) size tiers. The default is the Development tier (`DEFAULT_TIER_KEY = "balanced"`, `m7g.2xlarge`); `t4g.xlarge` is the 16 GB Light floor, not the default. Each tier's `approx_usd_per_hr` is the `PRICE_REGION` (`us-east-1`) on-demand rate, display only. The CLI prints it hourly and for a 30-day month with `price_basis(region)`, which in any other Region says it is the us-east-1 rate and that other Regions may differ; the dashboard size cards (`remoteCrewPanelModel.ts`) show the same figures and the `--size` key (a code constant, `SIZE_FLAG`, rendered in `<code>`), with the same note above them for another Region, and above them in every Region a note that a stopped crew still bills for its disk, and for any setup file kept in S3, until it is deleted (`stop()` pauses only compute). `test_cloud_sizes_ui_parity.py` pins the cards' shapes, prices and `PRICE_REGION` to this file. |
@@ -1406,6 +1410,212 @@ non-zero status from it -- a refused upload, or a kill when the drain window ela
 mid-upload -- exits non-zero, and so does a status that could not be read. This applies
 to a spent lifetime as much as to a signal: both stop a task that was serving turns a
 moment earlier. A task with no bucket has no sidecar and nothing to weigh.
+
+## Hosts an app launches
+
+An enabled app that holds the owner-approved hosts grant (`permissions.hosts`) lists,
+launches and removes hosts through this launcher from its agent tools, through
+`ctx.hosts` (`apps/hosts_sdk.py`; [app-kit-platform](app-kit-platform.md) section 40).
+Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-launches-and-removes-its-own-hosts.md).
+
+* **Same work as the owner's routes.** `dashboard/cloud_launch_start.py` holds the locked
+  launch sequence (`start_launch`), the cancel (`cancel_launch`) and the destroy
+  (`destroy_crew`) that `POST /api/cloud/launch`, `POST /api/cloud/launch/{id}/cancel` and
+  `DELETE /api/cloud/{tag}` run; the seam calls the same bodies on the gateway's
+  `DashboardState`, so there is one launch lock, one "one launch at a time" check and one
+  job store. It runs in the gateway process, which carries no agent marker, as the owner's
+  dashboard launch does. The agent's own shell is refused exactly as before.
+* **Owner on the job.** `LaunchJob.launched_by` names the app (`""` for the owner and for
+  a job file from before the field), with `label`, `expires_at`, `removed_at` and the
+  removal retry state `removal_requested_at`, `removal_failures` and `removal_retry_at`.
+  An app reads and removes only a job that names it, and the tag, profile and region come
+  from the job.
+* **Deleted by the stack id.** `LaunchJob.stack_id` is the id of the stack the launch
+  created. `ec2.deploy` reads it by name every few seconds while each deploy call runs
+  (`_watch_created_stack`; the name was checked free just before the create) and
+  `run_launch` writes it to disk at once (`on_stack_id`), so a restart minutes into the
+  deploy still finds it. Before a retry in another zone creates a new stack the id is
+  cleared (the refused stack is deleted by it), then the new one's is written; a refused
+  stack whose id was not read is not retried. A restart's `resume_provision` reads by
+  the kept id, and records nothing a lookup by name finds. The lifetime removal, the
+  app's `remove`, its checks, a launch's rollback (`RealLaunchEngine.teardown`) and the
+  retry pass the id to `find_stack`, `delete-stack`, `describe` and the wait
+  (`ec2.validate_stack_id` refuses an id of another stack or Region). A stack deleted
+  outside Kiro Crew and rebuilt under the same name has a new id, so none of them
+  reaches it; the old id reads `DELETE_COMPLETE`, which is absent, and the source
+  archive under the tag is then kept, since it may be the new stack's. An id of another
+  account (the profile now points elsewhere) is an AWS error, never absent, so that host
+  stays live. An app's built-in host with no id is never deleted by itself
+  (`LaunchJob.may_delete_unattended`, read by `hosts_sdk.deletes_by_id` and the
+  rollback), nor read by name: its removal fails with `stack_id_missing`, and it stays
+  live and counting until the owner removes it and forgets the record. The cleared id
+  before a retry must reach the disk, or the retry ends. The owner's Delete still goes by name, and so does the rollback of an
+  owner's launch that kept no id.
+* **Removed means confirmed.** A host is recorded removed (`removed_at`) only once its lane
+  confirms it gone: an engine `teardown` that answers `True`, or, for the built-in lane, a
+  delete that finds the stack already absent. The EC2 delete is accepted at once and
+  then checked on a schedule of its own (`LaunchJob.removal_checks`, the next check in
+  `removal_retry_at`): about 30, 60 and 120 seconds after the request, then every 300
+  seconds. A check reads the stack (`ec2.find_stack`) and, while it is still there, sends
+  no second delete and starts no second teardown watcher; once it is gone the destroy runs
+  once more and finds it absent, which runs its cleanup. A host whose launch worker still
+  runs (a cancel's rollback waiting on its delete) is left to that rollback, with the ask
+  kept so a later pass removes it if the rollback does not confirm. The sweep wakes for a due check (`cloud_app_hosts_sweep.next_wait`, at least 10
+  seconds apart, and at once when a lane accepts a removal: `_mark_pending` sets
+  `state.app_hosts_sweep_wake`), and `ctx.hosts` `status`, `list`, `overview` and `remove` run a due check
+  of the app's own host before they answer, so a caller that is watching sees the host go
+  as soon as the lane confirms it. A `remove` while a check is pending and not yet due
+  answers the host as it is (`removing` true) and asks the lane nothing, so calling it
+  again neither starts another delete nor brings the give-up closer; a `remove` whose due
+  check just failed raises that failure and makes no second attempt before the backoff.
+  The sweep deletes an app's record `FAILED_HOST_RETENTION_SECS` after its host was
+  confirmed gone (`removed_at`). A check that finds the host still there writes no audit
+  row; the confirmation, or a failure, writes one `hosts.confirm` row. One still
+  unconfirmed on a check at least 10 minutes after the lane accepted the delete
+  (`hosts_sdk.accepted_for_at_least`, the sum of the waits between its checks) counts as
+  failed: a delete refused for hours first still gets the whole wait. A host being removed
+  still counts against `max_live_per_app` (it exists and bills until the lane confirms it
+  gone), and `host_limit_reached` says how many are being removed and since when. A failed removal leaves the host live (it still counts against the
+  limit), raises `host_failed` to the app, writes a `failure` row, logs a warning, and is
+  retried by the sweep after a backoff of 5 minutes doubling up to an hour; any error the
+  teardown raises counts so. A record the owner forgot while a pass held it is not
+  deleted by that pass. The owner's own delete of an app's host from Remote Crew
+  (`DELETE /api/cloud/{tag}`, aimed at the job's own profile and region) records the ask
+  on the app's job (`hosts_sdk.note_owner_removal`), so the sweep confirms it gone and
+  frees the slot. Each failure
+  keeps why on the record (`LaunchJob.removal_error`, the plain cause cut by
+  `clip_words`, and `removal_error_detail`, the whole text with AWS's own words, both
+  credential-redacted and home-scrubbed by `launch_failure_log.kept_text`), and a
+  confirmed removal clears both; an unconfirmed teardown keeps
+  `hosts_sdk.TEARDOWN_UNCONFIRMED_TEXT`. A lane whose
+  teardown deletes the job record itself still counts as removed: the answer carries the
+  host's last known fields.
+* **Limits.** `app_hosts.max_live_per_app` (2), `app_hosts.lifetime_hours` (4) and
+  `app_hosts.sizes` (`light`, `light-x86`), in `config.json`
+  ([config](config.md)). One config load answers each check (`hosts_sdk._limits`): a load
+  that found a config file it could not parse, a name that read as absent, or a discarded
+  section leaves the limits unknown, and a new launch is refused `limits_unreadable`
+  (`limits()` then answers 0 hosts and no sizes; a removal still runs). Before schema
+  validation the loader reads a malformed `app_hosts` as its tightest value
+  (`sections_app_hosts.fail_closed_app_hosts`): a section that is not an object as 0
+  hosts, a limit that is not a whole number as its lowest value, a `sizes` that is not a
+  list as none. The live count is checked inside the launch lock through
+  `start_launch`'s `admit` hook. A host counts from the moment its provision step starts
+  (`hosts_sdk.counts_against_limit`): a launch still in preflight (`in_preflight`) has
+  made no create call and counts for nothing, a preflight that refuses leaves
+  `created_nothing`, and a second launch meanwhile is refused by the one-at-a-time rule
+  (`launch_already_running`), never by the limit. That refusal tells an app whose launch
+  runs and what it can do (wait; remove its own with `ctx.hosts.remove`; cancel another
+  app's from that app; the owner's on its Remote Crew card), not the owner's wording, and
+  `launch_record_unreadable` names no record (it may be another app's or the owner's).
+  `profile` is an AWS profile and must be in the deploy profile registry (the registry's
+  default too, and a name or region EC2 would refuse is refused before a job exists).
+* **A launch that created nothing.** `LaunchJob.created_nothing` is set by `run_launch`
+  only on proof: the provision step never ran (an earlier step failed), or it raised an
+  exception carrying `created_nothing = True`. `ec2.deploy` sets that on a failure before
+  its `cloudformation deploy` call (boundary, host policies, source upload, network,
+  resolver: the shared boundary is account-wide and kept, the uploaded source is removed
+  on the way out), on its own stack lookup (`find_stack`) failing for any reason before
+  anything is asked of CloudFormation (`deploy` runs only for a launch's first provision; a
+  later one resumes), and on its first deploy attempt refused at
+  `ec2.CREATE_REFUSED_ACTIONS` (`CreateChangeSet`, `CreateStack`). A `DescribeStacks`
+  refusal from inside `cloudformation deploy` is no proof (the CLI also reads the stack
+  after the change set ran), and neither is a refusal of any later call or any failure
+  after the create was accepted. Such a record still runs the provision rollback delete
+  and its card says what that delete found, as for any failed provision
+  ([2026-11-10](../../decisions/2026-11-10-a-failed-cloud-launch-says-what-it-left-in-aws.md));
+  it reads `left_nothing`, is not live and counts for nothing, and an app's remove or the
+  sweep drops it without calling the lane again. An engine of another lane
+  may set the same attribute on its own refused create.
+* **A fresh tag that names a stack already there.** `run_launch` draws a new tag
+  (`kc-` and 6 hex digits) for each launch, and the EC2 engine's `provision` calls
+  `ec2.deploy(create_only=True)`. `deploy`'s first AWS call is its `find_stack` lookup,
+  after the input checks and the instance-policy check only, so any failure up to and in
+  it (a bad value, a refused or throttled lookup) carries `created_nothing`. When the
+  lookup finds a stack with the name, `deploy` raises `ec2.TagInUse` before anything else
+  is asked. The tag counts as this launch's only once the lookup found no stack:
+  `deploy` then calls `on_tag_checked`, and `RealLaunchEngine.provision` marks any
+  failure before that call (its own setup, a check, the lookup, `TagInUse`)
+  `tag_unverified` and `created_nothing`. `run_launch` clears an unverified tag, and
+  keeps a `created_nothing` proof, before it reads a cancel, so neither the failure
+  path nor a cancel's rollback has a name to delete: that stack is another launch's, and
+  the owner launches again for a new name. The check is a lookup before
+  `cloudformation deploy`, which creates or updates by name, so two Gateways in one
+  account and Region that draw the same tag in the same few seconds are not caught. A
+  resumed provision uses `resume_provision`, never `deploy`, and the CLI's own
+  `cloud launch` keeps updating a stack it names. A new built-in EC2 job is written
+  `tag_unchecked`, and `run_launch` writes it false through `on_tag_checked` before the
+  create runs. A job a restart stopped mid-provision while it is still true
+  (`launch_job.stopped_before_tag_check`) is ended before anything else reads it, by
+  `run_launch` on resume and by `reap_orphans`: failed (cancelled when a cancel was
+  recorded) with `created_nothing` and no tag, so no resume, cancel rollback or app
+  removal reaches a stack by that name, since no create can have run. A record written
+  before the field existed reads false and resumes as before.
+* **A launch worker that cannot start.** `_start_worker` registers the job's cancel and
+  skip events and adopts it before `Thread.start()`. When the start raises (the process is
+  out of threads) it releases both events and `LaunchJobStore.disown`s the job, so the
+  orphan reap fails a resumed one as before. `start_launch` then writes the fresh job
+  failed with `created_nothing` (no cloud call ran) and refuses with
+  `launch_worker_unavailable` (503). Left pending, it would refuse every later launch as
+  `launch_already_running` with no worker to end it. For the same reason `start_launch`
+  runs its locked check, create and worker start as one task the caller only waits on
+  (`asyncio.shield`): an app call that times out, or a route whose client goes away,
+  leaves the launch to start its worker. An app host's teardown is one task per host
+  the same way: a cancelled remover leaves it running and holding the host, and every
+  waiting caller gets its answer. An app call cancelled while either runs on writes no
+  Security Event Log row itself: the task's own end fills the row in (allowed with its
+  job, or the refusal or failure) and writes it.
+* **The owner forgets a host whose removal keeps failing.** Without that proof a host
+  whose removal failed keeps counting. `POST /api/cloud/launch/{id}/forget`
+  (`handlers_cloud_launch_close.api_cloud_launch_forget`, route label
+  `cloud.launch.forget`) forgets an app's record once `hosts_sdk.forget_allowed_at` has
+  passed: at least one failed removal, and `REMOVAL_CONFIRM_GRACE_SECS` (10 minutes) since
+  the removal was asked for. It writes one `cloud_launch_forget` row and answers
+  `{"deleted", "forgotten": true, "may_remain"}`, `may_remain` naming the lane (never the owner's profile name, which an app page must not read),
+  region, tag and instance id, and on the built-in lane the stack, role and instance
+  profile names, for a check by hand. Before that, and while a teardown of the host is
+  asking its lane (`hosts_sdk.tearing_down`; one runs at a time per host, and a second
+  caller waits for it and answers with its outcome, its failure included), it answers `409
+  launch_job_kept` with `forget_allowed_at` when there is one. It is the only way to forget a record:
+  `DELETE /api/cloud/launch/{id}` removes only one that `left_nothing`, and its `409
+  launch_job_kept` carries the same `forget_allowed_at`. The route has its own path so an
+  app's page can declare `/api/cloud/launch/*/forget` in `permissions.api` and offer the
+  owner the button without declaring the launch, cancel or delete routes; the page calls
+  it on the owner's own dashboard session, and an app token (backend or agent) is refused
+  `403 cloud_owner_only` by the owner gate whatever the app declares. An app cannot
+  forget: one that could would launch past the owner's limit while the machines it lost
+  track of keep billing. A relayed instance pane does not reach it (deny-other in
+  `.github/pane-route-class-baseline.txt`): the dashboard's own pages never call it, and
+  it removes the record of a machine that may still bill.
+* **Error text.** Every one-line launch error and step text is cut by
+  `launch_failure_log.clip_words`: at a word boundary, ending in ` …`; the whole text,
+  scrubbed, goes to `error_detail`, which the card's Details shows. The rollback and
+  interrupted-launch texts of an app's host say to remove the host from the app that
+  launched it (and, if that keeps failing, that the owner can delete it in the cloud
+  account and forget the record), not to delete it from the crew list.
+* **A failed launch stays readable.** `LaunchJobStore.create` deletes an earlier failed
+  record that left nothing on the same lane only when it is the owner's and the new launch
+  is the owner's; an app's record is retired only by the sweep, a day after the app removed
+  it (`removed_at`), so a removal's answer can be read again. So an
+  app's failed launch stays in `ctx.hosts.list()` (`status` `failed`, `live` false, its
+  error and `error_detail` redacted and with the account masked), counting against no limit, until the app removes it or the sweep
+  retires it `hosts_sdk.FAILED_HOST_RETENTION_SECS` (24 hours) after it ended. The owner's
+  dashboard lists it as before.
+* **Lifetime.** `dashboard/cloud_app_hosts_sweep.py` runs every 5 minutes and removes each
+  app host past `expires_at`, and each one whose removal was asked for and not yet
+  confirmed once its backoff has passed, whether or not the app is still enabled or
+  granted. The ask is `removal_requested_at`, written through
+  `LaunchJobStore.keep_removal_request`, which writes it again on every later save of a
+  launch still running (its worker saves its own copy without it). The owner's cancel
+  (`cancel_requested`, a `cancelled` launch) is not an ask: it may stop only a sign-in
+  retry, and a host it leaves goes at the end of its lifetime. A gateway that is stopped
+  removes nothing until it starts again.
+* **Lanes.** A lane that asks the owner to confirm a credential recipient, and
+  `kiro_managed_env` (which deletes through its own route), are not offered to apps.
+* **Sign-in.** An app launch skips the Kiro sign-in by default. With the sign-in on, the
+  owner finishes it on the Remote Crew card; the code never reaches the app. A sign-in
+  with this computer's saved Kiro API key is not offered: the launcher's remote scripts go
+  over `ssm send-command`, whose parameters AWS keeps in the account's command history.
 
 ## Where launch state lives
 

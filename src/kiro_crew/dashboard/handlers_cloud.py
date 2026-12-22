@@ -6,7 +6,9 @@ terminal, driven as a durable background job — see :mod:`cloud.launch_job`).
 
 Like the instances control plane, every route is **owner-only, never reachable
 via Slack**, and emits a SEL audit event. Provisioning is a deliberate
-**human/installer action** (the owner clicking Launch is the consent), which is
+**human/installer action** (the owner clicking Launch is the consent; for an app's
+host, the owner's standing ``hosts`` grant to that app, ``apps/hosts_sdk.py``, whose
+unattended deletes name the stack id), which is
 exactly the caller ``cloud.aws.assert_human_action`` permits — the gateway
 process carries none of the agent markers ``cloud.aws._in_agent_session``
 reads, so the destructive verbs
@@ -45,12 +47,18 @@ from kiro_crew.cloud import ssm
 from kiro_crew.cloud.aws import AWSError, CloudActionDenied, service_error_code
 from kiro_crew.cloud.launch_engine import RealLaunchEngine
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError, target_from_whoami
-from kiro_crew.dashboard.cloud_launch_controls import (
+from kiro_crew.dashboard.cloud_launch_controls import (  # noqa: F401 - _cancels re-exported
     _cancels,
     _register_cancel,
     _register_skip,
     _release_cancel,
     _release_skip,
+)
+from kiro_crew.dashboard.cloud_launch_start import (
+    LaunchRefused,
+    cancel_launch,
+    destroy_crew,
+    start_launch,
 )
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response
 from kiro_crew.dashboard.handlers.sessions import fetch_local_identity
@@ -426,8 +434,16 @@ def _start_worker(
 
     if getattr(state, "cloud_launch_sync", False):
         _run()  # deterministic path for tests
-    else:
+        return
+    try:
         threading.Thread(target=_run, name=f"cloud-launch-{job.id}", daemon=True).start()
+    except RuntimeError:
+        # Out of threads: no worker will ever read these, and an adopted job is one
+        # the orphan reap skips. The on-disk record is the caller's to settle.
+        _release_skip(state, job.id, skip)
+        _release_cancel(state, job.id, cancel)
+        store.disown(job.id)
+        raise
 
 
 async def _in_executor(func, *args):
@@ -1016,90 +1032,35 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
             return web.json_response({"error": str(e), "code": "invalid_subnet"}, status=400)
         except SandboxUnavailableError as exc:
             return _sandbox_unavailable_response("launch_create", exc, "The subnet check")
-    # One launch at a time. Without this a double-click or a retried request
-    # creates two jobs with two tags and two CloudFormation stacks — two billed
-    # instances, and the client cannot undo that after the fact. The check, the
-    # create and the worker start are held under one lock because the check
-    # itself awaits: two POSTs arriving together would otherwise both pass it.
-    async with _launch_lock(state):
-        store = await _astore(state)
-        # One read of each job file answers both checks: two scans would let a
-        # worker's save() land between them, so a running job could be missed by both.
-        existing, unreadable = await _in_executor(store.snapshot)
-        if unreadable:
-            # A record the list skips may be a launch still running: refuse, as
-            # a launch already running is refused, rather than risk a second one.
-            _audit("launch_create", "denied", request_id=unreadable[0], error="unreadable job")
-            return web.json_response(
-                {
-                    "error": (
-                        "a crew setup record cannot be read, so a setup may still be "
-                        "running; remove the launch job file "
-                        f"{unreadable[0]}.json before starting another"
-                    ),
-                    "code": "launch_record_unreadable",
-                },
-                status=409,
-            )
-        active = next((j for j in existing if not j.terminal), None)
-        if active is not None:
-            _audit("launch_create", "denied", request_id=active.id, error="already running")
-            return _already_running(
-                request,
-                active,
-                "a crew setup is already running; cancel it before starting another",
-            )
-        # Resolve the engine BEFORE the job exists: an id the provider lists but
-        # cannot back must not leave a PENDING job file that a restart then reaps
-        # as "interrupted" for a launch that never started.
-        try:
-            # Off the loop like every other disk-touching call in this handler. The
-            # built-in id resolves without reading anything, but the Fargate id reads
-            # cloud.json through the seam, and a slow disk on that read would stall
-            # the gateway's other requests and its heartbeat behind it -- the reason
-            # the store calls above are wrapped.
-            engine = await _in_executor(
-                functools.partial(_engine, state, provider_id, confirm_recipient)
-            )
-        except KeyError:
-            _audit("launch_create", "denied", error=f"no engine for {provider_id!r}")
-            return web.json_response(
-                {
-                    "error": f"provisioner {provider_id!r} has no launch engine",
-                    "code": "unknown_provisioner",
-                },
-                status=400,
-            )
-        except LaunchUnavailable as exc:
-            # 400, not 500: the id exists and the request is well formed, but the deployment or
-            # the host stops this launch and the message says what to change. A 500 would tell
-            # the operator to file a bug over a symlink they created on purpose.
-            _audit("launch_create", "denied", error=f"{exc.code}: {exc}")
-            return web.json_response({"error": str(exc), "code": exc.code}, status=400)
-        try:
-            # create() does mkdir + a temp-write + os.replace; keep it off the event
-            # loop like every other store call here (see _astore), so a slow disk
-            # can't stall the gateway's other requests and its heartbeat behind it.
-            job = await _in_executor(
-                functools.partial(
-                    store.create,
-                    profile=str(body.get("profile", "")),
-                    region=str(body.get("region", "")),
-                    size_key=size_key,
-                    provider_id=provider_id,
-                    step_labels=dict(provisioner.step_labels or ()),
-                    login_target=login_target,
-                    subnet_id=subnet_id,
-                    skip_signin=skip_signin,
-                    instance_type=instance_type,
-                )
-            )
-        except KeyError as e:  # unknown size
-            _audit("launch_create", "denied", error=str(e))
-            return web.json_response(
-                {"error": str(e).strip("'\""), "code": "invalid_launch_request"}, status=400
-            )
-        _start_worker(state, job, engine)
+    # One launch at a time, under the launch lock (``cloud_launch_start``): without it a
+    # double-click or a retried request creates two jobs with two tags and two
+    # CloudFormation stacks, two billed instances the caller cannot undo.
+    try:
+        job = await start_launch(
+            state,
+            provider_id=provider_id,
+            step_labels=provisioner.step_labels,
+            profile=str(body.get("profile", "")),
+            region=str(body.get("region", "")),
+            size_key=size_key,
+            login_target=login_target,
+            subnet_id=subnet_id,
+            skip_signin=skip_signin,
+            instance_type=instance_type,
+            confirm_recipient=confirm_recipient,
+        )
+    except LaunchRefused as denial:
+        _audit(
+            "launch_create",
+            "denied",
+            request_id=denial.audit_request_id,
+            error=denial.audit_error,
+        )
+        if denial.active is not None:
+            return _already_running(request, denial.active, denial.message)
+        return web.json_response(
+            {"error": denial.message, "code": denial.code}, status=denial.status
+        )
     _audit("launch_create", "success", request_id=job.id)
     return web.json_response(job.to_dict(), status=202)
 
@@ -1117,40 +1078,9 @@ async def api_cloud_launch_cancel(request: web.Request) -> web.Response:
         return web.json_response({"error": "not found", "code": "launch_job_not_found"}, status=404)
     if (refused := _lane_owner_refusal(request, job.provider_id, "launch_cancel")) is not None:
         return refused
-    # Under the launch lock: the restart route registers its cancel event and
-    # persists RUNNING under this same lock, so a cancel cannot slip between those
-    # two writes, find no event, and terminalize a job whose worker is about to
-    # start. Without the lock that ordering was only probable, not guaranteed.
-    async with _launch_lock(state):
-        ev = _cancels(state).get(job_id)
-        if ev is not None:
-            # On the file before the 200: a restart before the worker acts on the
-            # event would otherwise resume the launch with the cancel gone.
-            await _in_executor(store.keep_request, job_id, "cancel_requested")
-            ev.set()
-        else:
-            # No worker in this process owns a job the file still calls active, so
-            # setting an event would cancel nothing while we answered 200. That is
-            # the "cancel silently lies" case: terminalize it here instead.
-            #
-            # Re-read first. The snapshot above was taken across an await, and a
-            # worker finishing in that gap saves its result and THEN pops its cancel
-            # event — so arriving here does not prove the job is still active.
-            # Writing the stale snapshot would overwrite a completed launch with
-            # `cancelled` and discard what the worker recorded, including the
-            # instance id the dashboard uses to tell a cloud crew from a hand-added
-            # machine.
-            fresh = await _in_executor(store.get, job_id) or job
-            if not fresh.terminal:
-                for step in fresh.steps:
-                    if step.state == lj.STEP_ACTIVE:
-                        step.state = lj.STEP_FAILED
-                fresh.status = lj.CANCELLED
-                fresh.signin = None
-                fresh.error = "Cancelled — no setup was running for this job on this gateway."
-                await _in_executor(store.save, fresh)
+    # The cancel itself, under the launch lock (``cloud_launch_start.cancel_launch``).
+    updated = await cancel_launch(state, job)
     _audit("launch_cancel", "success", request_id=job_id)
-    updated = await _in_executor(store.get, job_id) or job
     return web.json_response(updated.to_dict())
 
 
@@ -1546,8 +1476,18 @@ async def api_cloud_launch_signin_restart(request: web.Request) -> web.Response:
     return web.json_response(updated.to_dict(), status=202)
 
 
-def _teardown_after_delete(tag: str, profile: str, region: str, instance_id: str) -> None:
+def _teardown_after_delete(
+    tag: str,
+    profile: str,
+    region: str,
+    instance_id: str,
+    stack_id: str = "",
+    delete_source: bool = True,
+) -> None:
     """Drop local state for *tag*, but only once AWS confirms the stack is gone.
+
+    The wait names *stack_id* when the delete did (``destroy_crew``), and the uploaded
+    source is kept when *delete_source* is false.
 
     Mirrors the CLI's destroy ordering (``cli_cloud.py``): confirm first, then
     unregister the instance and remove the uploaded source. If deletion does NOT
@@ -1558,7 +1498,7 @@ def _teardown_after_delete(tag: str, profile: str, region: str, instance_id: str
     recover from the dashboard.
     """
     try:
-        if not ec2.wait_for_delete(tag, profile, region):
+        if not ec2.wait_for_delete(tag, profile, region, **ec2.by_id(stack_id)):
             logger.warning(
                 "Stack %s did not confirm deletion; leaving its registration and "
                 "uploaded source in place.",
@@ -1574,6 +1514,8 @@ def _teardown_after_delete(tag: str, profile: str, region: str, instance_id: str
             connect_mod.unregister_instance(instance_id)
         except Exception as e:  # never let local bookkeeping raise on a worker
             logger.warning("Could not unregister %s after destroy: %s", instance_id, e)
+    if not delete_source:
+        return
     try:
         source_mod.delete_source(tag, profile, region)
     except Exception as e:  # pragma: no cover - defensive, same as the CLI
@@ -1581,15 +1523,24 @@ def _teardown_after_delete(tag: str, profile: str, region: str, instance_id: str
 
 
 def _start_teardown_watch(
-    tag: str, profile: str, region: str, instance_id: str, *, sync: bool = False
+    tag: str,
+    profile: str,
+    region: str,
+    instance_id: str,
+    *,
+    sync: bool = False,
+    stack_id: str = "",
+    delete_source: bool = True,
 ) -> None:
     """Run :func:`_teardown_after_delete` off the request (inline when *sync*)."""
+    kw: dict = {**ec2.by_id(stack_id), **({} if delete_source else {"delete_source": False})}
     if sync:
-        _teardown_after_delete(tag, profile, region, instance_id)
+        _teardown_after_delete(tag, profile, region, instance_id, **kw)
         return
     threading.Thread(
         target=_teardown_after_delete,
         args=(tag, profile, region, instance_id),
+        kwargs=kw,
         name=f"cloud-teardown-{tag}",
         daemon=True,
     ).start()
@@ -1701,58 +1652,9 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
             return ec2.stop(tag, profile, region)
         if op == "start":
             return ec2.start(tag, profile, region)
-        if lane != BUILTIN_PROVISIONER_ID:
-            # Destroy, on a lane that owns its own teardown. The engine is the only
-            # thing that knows what this crew is made of, and it is what removes the
-            # compute, the enrolment and the crew's secret in one call.
-            engine = _engine(state, lane)
-            ok = bool(engine.teardown(tag=tag, profile=profile, region=region))
-            # The registry row still has to go, exactly as the built-in path's watcher
-            # does it, and the id comes from the job rather than the caller for the
-            # reason the comment below gives.
-            registered = next((j.instance_id for j in jobs if j.tag == tag and j.instance_id), "")
-            if ok and registered:
-                connect_mod.unregister_instance(registered)
-            return {"ok": ok, "cleanup": "done" if ok else "skipped", "provisioner_id": lane}
-        # The instance id drives the registry cleanup below, and `unregister_instance`
-        # matches it against EVERY registered box (by ssm_target, ssh_host or id) with
-        # no cross-check against this tag. Accepting it from the caller therefore lets a
-        # mismatched value silently remove a *different*, still-living crew's
-        # registration — the exact harm `_teardown_after_delete` documents it exists to
-        # prevent, and not recoverable from the dashboard. The server can derive it
-        # authoritatively, so it always does: from the stack itself, and BEFORE the
-        # delete, because the outputs are unreadable once the stack is gone.
-        iid = ""
-        try:
-            iid = str(ec2.describe(tag, profile, region).get("instance_id") or "")
-        except Exception as e:
-            # Deliberately broad, and deliberately NOT falling back to a caller-supplied
-            # id: an empty id skips the unregister, leaving a stale registry row the user
-            # can see and remove. That is the safe direction to fail — the alternative
-            # risks dropping the registration of a crew that is still running.
-            # AWSError alone is not enough: describe shells out, so an exec/sandbox
-            # failure surfaces as an unrelated exception type.
-            logger.warning("Could not resolve the instance id for %s: %s", tag, e)
-        if not iid:
-            # `describe` cannot answer once the stack is gone — which is exactly the
-            # retry case after a teardown was cut short (a restart kills the watcher
-            # thread mid-wait). Without this the retry deletes an already-deleted stack
-            # as a no-op, resolves no id, and skips the unregister AGAIN, so the row can
-            # never be cleared from this panel. The launch job that created this tag
-            # persists its instance id: still server-owned state, never caller input.
-            iid = next((j.instance_id for j in jobs if j.tag == tag and j.instance_id), "")
-        # destroy: issue the delete and return; do not block the request on
-        # DELETE_COMPLETE (minutes). A later status / the reaper reflects it.
-        out = ec2.destroy(tag, profile, region, wait=False)
-        # Local teardown (registry entry + uploaded source) mirrors the CLI's
-        # destroy path, but it must NOT happen here: the delete is only *accepted*
-        # at this point, and a stack that later reaches DELETE_FAILED would leave
-        # a live crew whose registration and source archive we had already thrown
-        # away. The CLI cleans up only after deletion confirms, so this waits for
-        # the same confirmation on a background thread and cleans up then.
-        _start_teardown_watch(tag, profile, region, iid, sync=sync_teardown)
-        out["cleanup"] = "pending"
-        return out
+        # Destroy (``cloud_launch_start.destroy_crew``): the lane's engine teardown, or the
+        # EC2 stack delete with the registry and source cleanup after it confirms.
+        return destroy_crew(state, jobs, tag, profile, region, lane, sync_teardown=sync_teardown)
 
     try:
         result = await _in_executor(_work)
@@ -1787,6 +1689,15 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
         return web.json_response({"error": str(e), "code": "aws_call_failed"}, status=502)
     except SandboxUnavailableError as exc:
         return _sandbox_unavailable_response(op, exc, "The AWS call", request_id=tag)
+    if op == "destroy":
+        from kiro_crew.apps.hosts_sdk import note_owner_removal
+
+        try:
+            await _in_executor(note_owner_removal, store, jobs, tag, profile, region)
+        except OSError as exc:
+            # The delete is already under way: report it, and let the app's host wait for
+            # its lifetime instead of failing the owner's delete.
+            logger.warning("Could not record the owner's delete of app host %s: %s", tag, exc)
     if op in ("stop", "start"):
         unsaved = await mark_cloud_stopped(
             state, str(result.get("instance_id") or ""), tag, op == "stop"

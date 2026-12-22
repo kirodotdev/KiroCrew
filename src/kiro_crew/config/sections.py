@@ -226,6 +226,21 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     validate_acp_failover,
     worker_session_defaults,
 )
+from kiro_crew.config.sections_app_hosts import (  # noqa: F401
+    DEFAULT_LIFETIME_HOURS,
+    DEFAULT_MAX_LIVE_PER_APP,
+    DEFAULT_SIZES,
+    LIFETIME_HOURS_MAX,
+    LIFETIME_HOURS_MIN,
+    MAX_LIVE_PER_APP_MAX,
+    MAX_LIVE_PER_APP_MIN,
+    SIZE_KEY_MAX_CHARS,
+    SIZES_MAX_ITEMS,
+    AppHostsConfig,
+    _reads_as_int,
+    _size_keys,
+    fail_closed_app_hosts,
+)
 from kiro_crew.config.sections_browser import (  # noqa: F401
     _WARNED_BROWSER_VALUES,
     BROWSER_CHOICE_AUTO,
@@ -688,6 +703,7 @@ _OWNERS = (
     "kiro_crew.config.sections_browser",
     "kiro_crew.config.sections_computer_use",
     "kiro_crew.config.sections_pods",
+    "kiro_crew.config.sections_app_hosts",
     "kiro_crew.config.sections_files",
     "kiro_crew.config.sections_decisions",
     "kiro_crew.config.sections_telemetry",

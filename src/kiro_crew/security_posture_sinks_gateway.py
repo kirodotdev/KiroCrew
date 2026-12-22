@@ -1353,6 +1353,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "provider sign-in never leaves core.",
     ),
     (
+        "An app's remote hosts",
+        "apps/hosts_sdk.py",
+        "A host an app launched through `ctx.hosts`, as ids, states and times, and a failed "
+        "call's reason, on their way to the app (App Kit seam level 105). The launch job's "
+        "error line and a failure's text pass `redacted_for_app`, with a name from the "
+        "owner's profile registry replaced; the device-code sign-in prompt, AWS's unredacted "
+        "text and the failure log never cross.",
+    ),
+    (
         "An app's workflow runs",
         "apps/workflows_sdk.py",
         "The status, events and result of a Dynamic Workflow run an app started through "

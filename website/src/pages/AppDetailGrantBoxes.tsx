@@ -181,6 +181,11 @@ export function PodsStaged() {
   return <div className="text-[13px]" data-testid="pods-staged">{i18nT('pages.appDetailPage.grants_reconsent_pods')}</div>
 }
 
+/** The reconsent line for a held-back `permissions.hosts`. */
+export function HostsStaged() {
+  return <div className="text-[13px]" data-testid="hosts-staged">{i18nT('pages.appDetailPage.grants_reconsent_hosts')}</div>
+}
+
 /** The reconsent line for a held-back `permissions.pullRequests`. */
 export function PullRequestsStaged() {
   return <div className="text-[13px]" data-testid="pull-requests-staged">{i18nT('pages.appDetailPage.grants_reconsent_pull_requests')}</div>

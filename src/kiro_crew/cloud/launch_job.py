@@ -11,7 +11,8 @@ This module owns three things and deliberately NOTHING else (no HTTP — that is
 ``handlers_cloud.py`` in the next stage — and no ``ui.*`` terminal printing):
 
 * the job state model — :class:`LaunchJob`, :class:`LaunchStep`,
-  :class:`SigninPrompt`, and the status/step-state constants;
+  :class:`SigninPrompt`, and the status/step-state constants, defined in
+  :mod:`cloud.launch_job_model` and served from this module;
 * :class:`LaunchJobStore`, a disk-backed store (one JSON file per job, atomic
   writes, ``KIROCREW_HOME``-aware via ``config_dir()``);
 * :func:`run_launch`, the orchestrator that drives the tested ``cloud/`` engine
@@ -32,52 +33,165 @@ import secrets
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Literal, Mapping, Optional, Protocol
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.cloud import instance_types, sizes
-from kiro_crew.cloud.launch_failure_log import failure_log_text, scrub_home
-from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError
+from kiro_crew.cloud.launch_failure_log import clip_words, failure_log_text, scrub_home
+
+# The job's state model lives in ``launch_job_model``; every name is served here too,
+# so callers and tests keep this module's path.
+from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
+    _STEP_LABELS,
+    AWAITING_SIGNIN,
+    CANCELLED,
+    DONE,
+    FAILED,
+    PENDING,
+    RUNNING,
+    STEP_ACTIVE,
+    STEP_CONNECT,
+    STEP_DONE,
+    STEP_FAILED,
+    STEP_PENDING,
+    STEP_PREFLIGHT,
+    STEP_PROVISION,
+    STEP_SIGNIN,
+    STEP_SKIPPED,
+    TERMINAL,
+    UNREADABLE_TARGET_ERROR,
+    LaunchJob,
+    LaunchStep,
+    SigninPrompt,
+    _count_field,
+    _time_field,
+    default_steps,
+)
+from kiro_crew.cloud.login_target import KiroLoginTarget
 from kiro_crew.config.loader import config_dir
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 
 logger = logging.getLogger(__name__)
 
-# ── Status + step-state constants ────────────────────────────────────────────
-# Job status.
-PENDING = "pending"
-RUNNING = "running"
-AWAITING_SIGNIN = "awaiting_signin"  # blocked on the human approving a device code
-DONE = "done"
-FAILED = "failed"
-CANCELLED = "cancelled"
-TERMINAL: frozenset = frozenset({DONE, FAILED, CANCELLED})
 
-# Per-step state.
-STEP_PENDING = "pending"
-STEP_ACTIVE = "active"
-STEP_DONE = "done"
-STEP_FAILED = "failed"
-STEP_SKIPPED = "skipped"
+def _remove_it(job: "LaunchJob") -> str:
+    """How to remove what a launch may have left: an app's host, or the owner's crew."""
+    if job.launched_by:
+        return (
+            "Remove the host again from the app that launched it; if that keeps failing, "
+            "the owner can delete it in the cloud account and then forget the record"
+        )
+    return "Delete it from your crews — or with the CLI — so it stops billing"
 
-# The ordered steps a launch moves through. Kept small and user-facing; the
-# provision step blocks until the box is healthy (the CloudFormation
-# WaitCondition gates on the on-box install), so "create + install" is one step.
-STEP_PREFLIGHT = "preflight"
-STEP_PROVISION = "provision"
-STEP_SIGNIN = "signin"
-STEP_CONNECT = "connect"
 
-_STEP_LABELS: tuple = (
-    (STEP_PREFLIGHT, "Check your AWS setup"),
-    (STEP_PROVISION, "Create the instance and install Kiro Crew"),
-    (STEP_SIGNIN, "Sign in to Kiro"),
-    (STEP_CONNECT, "Connect"),
+def _check_it(job: "LaunchJob") -> str:
+    """Where to look for what a launch may have left."""
+    if job.launched_by:
+        return "Check the host in the app that launched it"
+    return "Check your crews"
+
+
+def _whole_text(exc: BaseException) -> str:
+    """*exc*'s whole text: a provider error's own detail or stderr, which its message cuts."""
+    for name in ("detail", "stderr"):
+        value = getattr(exc, name, "")
+        if isinstance(value, str) and value.strip():
+            return value
+    return str(exc)
+
+
+def _note_tag_checked(job: "LaunchJob", store: "LaunchJobStore") -> None:
+    """Write that *job*'s fresh tag was checked free, to disk, before its create call runs.
+
+    A write that fails raises, so the create does not run, and leaves the tag unchecked.
+    """
+    job.tag_unchecked = False
+    try:
+        store.save(job, durable=True)
+    except BaseException:
+        job.tag_unchecked = True
+        raise
+
+
+#: Why an app's host with no stack id is not rolled back by itself.
+NO_STACK_ID_ROLLBACK = (
+    "Kiro Crew kept no stack id for this launch, so it does not delete the stack by itself"
 )
+
+
+def _note_stack_id(job: "LaunchJob", store: "LaunchJobStore", stack_id: str) -> None:
+    """Write the id of the stack *job*'s create call made, to disk, as soon as it is read.
+
+    A failed write of an id keeps it in memory for the next save. Clearing it ("", the
+    stack it named was deleted for a retry) must reach the disk before the next create,
+    so a failed write raises: the retry ends, and a restart never reads the deleted id.
+    """
+    job.stack_id = stack_id
+    try:
+        store.save(job, durable=True)
+    except Exception as exc:  # noqa: BLE001 - the next save of the job writes it
+        if not stack_id:
+            raise
+        logger.warning("could not write the stack id of launch %s: %s", job.id, exc)
+
+
+def _stack_kw(method: Callable[..., object], job: "LaunchJob") -> dict:
+    """``stack_id=`` for an engine *method* that takes it, when *job* kept one."""
+    return (
+        {"stack_id": job.stack_id} if job.stack_id and _accepts_keyword(method, "stack_id") else {}
+    )
+
+
+def _teardown(engine: "LaunchEngine", job: "LaunchJob") -> bool:
+    """The engine's rollback delete for *job*, by the stack id it kept when it has one.
+
+    An app's host without one is not deleted (``LaunchJob.may_delete_unattended``): a
+    launch that provably created nothing has nothing to delete, and any other raises,
+    so the rollback reports it kept and the host stays counted for the owner.
+    """
+    if not job.may_delete_unattended:
+        if job.created_nothing:
+            return True
+        raise RuntimeError(NO_STACK_ID_ROLLBACK)
+    kw = _stack_kw(engine.teardown, job)
+    return bool(engine.teardown(tag=job.tag, profile=job.profile, region=job.region, **kw))
+
+
+def _drop_unchecked_tag(job: "LaunchJob") -> None:
+    """Forget *job*'s tag when its check never passed: no create ran, and the name may be
+    another launch's, so nothing may roll back, resume or remove by it."""
+    if job.tag_unchecked and job.tag:
+        job.tag = ""
+        job.created_nothing = True
+
+
+def stopped_before_tag_check(job: "LaunchJob") -> bool:
+    """Whether *job* was stopped mid-provision before its fresh tag was checked free."""
+    return job.tag_unchecked and job.step(STEP_PROVISION).state == STEP_ACTIVE
+
+
+def _settle_unchecked(job: "LaunchJob") -> None:
+    """End *job*, stopped before its tag check: no create ran, and the tag may be another
+    launch's, so it keeps no tag and nothing rolls back, resumes or removes by it."""
+    job.tag = ""
+    job.created_nothing = True
+    job.signin = None
+    job.step(STEP_PROVISION).state = STEP_FAILED
+    job.status = CANCELLED if job.cancel_requested else FAILED
+    job.error = (
+        "Kiro Crew stopped before this launch checked its name, so nothing was created. "
+        "Launch again."
+    )
+
+
+def _keep_detail(job: "LaunchJob", text: str) -> None:
+    """Add *text* in full to the job's Details, after what is there."""
+    text = scrub_home(text.strip())
+    if text and text not in job.error_detail:
+        job.error_detail = f"{job.error_detail}\n{text}".strip()
 
 
 def _resource_noun(job: "LaunchJob") -> str:
@@ -115,234 +229,6 @@ class RegistrationUnavailable(Exception):
     is, it is whether the engine knows the launch is sound; this type is how an
     engine says so, and an engine that raises anything else has not said it.
     """
-
-
-# ── State model ──────────────────────────────────────────────────────────────
-@dataclass
-class SigninPrompt:
-    """The device-code sign-in the user must approve, exposed as state (not stdout)."""
-
-    url: str = ""
-    code: str = ""
-    ports: list = field(default_factory=list)
-
-    def to_dict(self) -> dict:
-        return {"url": self.url, "code": self.code, "ports": list(self.ports)}
-
-    @classmethod
-    def from_dict(cls, d: dict) -> "SigninPrompt":
-        raw_ports = d.get("ports") or []
-        ports = [int(p) for p in raw_ports if str(p).isdigit()]
-        return cls(url=str(d.get("url", "")), code=str(d.get("code", "")), ports=ports)
-
-
-@dataclass
-class LaunchStep:
-    """One user-visible step in the launch."""
-
-    key: str
-    label: str
-    state: str = STEP_PENDING
-    detail: str = ""
-
-    def to_dict(self) -> dict:
-        return {"key": self.key, "label": self.label, "state": self.state, "detail": self.detail}
-
-    @classmethod
-    def from_dict(cls, d: dict) -> "LaunchStep":
-        return cls(
-            key=str(d.get("key", "")),
-            label=str(d.get("label", "")),
-            state=str(d.get("state", STEP_PENDING)),
-            detail=str(d.get("detail", "")),
-        )
-
-
-def default_steps(step_labels: Optional[Mapping[str, str]] = None) -> list:
-    """The four fixed steps, with a provisioner's label overrides applied.
-
-    The KEYS are the orchestration contract (``run_launch`` and the two rollback
-    paths branch on them), so a provisioner may rename a step but not add or
-    drop one. An override for an unknown key is ignored rather than raised: the
-    descriptor is edition-supplied and a typo there must not make every launch
-    fail before its first step.
-    """
-    labels = dict(step_labels or {})
-    return [LaunchStep(key=k, label=labels.get(k) or lbl) for k, lbl in _STEP_LABELS]
-
-
-@dataclass
-class LaunchJob:
-    """A single cloud-launch job. Persisted verbatim; the on-disk copy is truth."""
-
-    id: str
-    profile: str
-    region: str
-    size_key: str
-    tag: str = ""
-    status: str = PENDING
-    steps: list = field(default_factory=default_steps)
-    instance_id: str = ""
-    signin: Optional[SigninPrompt] = None
-    signin_detected: bool = False
-    error: str = ""
-    # The failure's raw provider text (AWS's own words, ARNs included), whole,
-    # when ``error`` is its plain sentence; the dashboard folds it under that.
-    error_detail: str = ""
-    created_at: float = field(default_factory=time.time)
-    updated_at: float = field(default_factory=time.time)
-    # Which remote-instance provisioner drives this job (the CPP
-    # ``remote_provisioners`` seam). A job file written before the seam existed
-    # carries no key and loads as the built-in, which is what it was.
-    provider_id: str = BUILTIN_PROVISIONER_ID
-    # The Kiro identity the crew must sign in as. Persisted with the job so a
-    # gateway restart while the device code is pending resumes the SAME sign-in
-    # rather than a Builder ID one; a job file written before the field existed
-    # loads as the default target, which is what it was. Never a credential.
-    login_target: KiroLoginTarget = field(default_factory=KiroLoginTarget)
-    #: True when :meth:`from_dict` could NOT parse the stored identity and
-    #: substituted the default. Parse state, so it is deliberately NOT persisted
-    #: by :meth:`to_dict`: what is on disk is the identity bytes, and whether they
-    #: read is answered by reading them. Kept off ``error`` because the retry
-    #: worker clears that field as routine state, which would drop the guard.
-    target_unreadable: bool = False
-    # Explicit EC2 subnet (the VPC follows from it); empty = network auto-discovery.
-    subnet_id: str = ""
-    # The owner chose to launch without the Kiro sign-in (at create time, or with
-    # Skip on the sign-in step). A crew on another harness works without one, so
-    # this is a choice, not a failure: the step reads skipped, and the crew is not
-    # badged "Needs sign-in". Persisted so the choice survives a restart.
-    signin_skipped: bool = False
-    # A custom EC2 instance type the built-in lane launches instead of the
-    # ``size_key`` tier; empty = the tier.
-    instance_type: str = ""
-    # A failed provision's rollback found no resource for the tag and its delete
-    # confirmed: the launch left no stack or task behind, so the dashboard offers
-    # Launch itself as the retry with the same settings.
-    never_created: bool = False
-    # A failed provision's rollback confirmed its delete (the resource was removed,
-    # or was never created): this launch left nothing running.
-    rolled_back: bool = False
-    # The last lines the machine printed before it was removed, scrubbed and cut
-    # (``launch_failure_log``); shown on the failed launch card.
-    failure_log: str = ""
-    # A cancel or a sign-in skip a route accepted for this job's worker. Kept on the
-    # file (LaunchJobStore.keep_request) so a restart before the worker acts on it
-    # does not drop it: run_launch acts on it first.
-    cancel_requested: bool = False
-    skip_requested: bool = False
-
-    @property
-    def terminal(self) -> bool:
-        return self.status in TERMINAL
-
-    @property
-    def left_nothing(self) -> bool:
-        """A failed launch that left no machine and no crew, so its record can go.
-
-        It never got an instance and never registered, and either provisioning
-        never started or its rollback confirmed the delete. Any other failed
-        record stays: it may name a machine that still bills, or a crew whose row
-        reads as a cloud crew only because the record is there.
-        """
-        if self.status != FAILED or self.instance_id:
-            return False
-        try:
-            connect = self.step(STEP_CONNECT).state
-            provision = self.step(STEP_PROVISION).state
-        except KeyError:
-            # A record without these steps cannot show it left nothing: keep it.
-            return False
-        if connect == STEP_DONE:
-            return False
-        return self.rolled_back or provision in (STEP_PENDING, STEP_SKIPPED)
-
-    def step(self, key: str) -> LaunchStep:
-        for s in self.steps:
-            if s.key == key:
-                return s
-        raise KeyError(f"no step {key!r}")
-
-    def to_dict(self) -> dict:
-        return {
-            "id": self.id,
-            "provider_id": self.provider_id,
-            "profile": self.profile,
-            "region": self.region,
-            "size_key": self.size_key,
-            "tag": self.tag,
-            "status": self.status,
-            "steps": [s.to_dict() for s in self.steps],
-            "instance_id": self.instance_id,
-            "signin": self.signin.to_dict() if self.signin else None,
-            "signin_detected": self.signin_detected,
-            "error": self.error,
-            "error_detail": self.error_detail,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "login_target": self.login_target.to_dict(),
-            "subnet_id": self.subnet_id,
-            "signin_skipped": self.signin_skipped,
-            "instance_type": self.instance_type,
-            "never_created": self.never_created,
-            "rolled_back": self.rolled_back,
-            "failure_log": self.failure_log,
-            "left_nothing": self.left_nothing,
-            "cancel_requested": self.cancel_requested,
-            "skip_requested": self.skip_requested,
-        }
-
-    @classmethod
-    def from_dict(cls, d: dict) -> "LaunchJob":
-        steps_raw = d.get("steps")
-        steps = (
-            [LaunchStep.from_dict(s) for s in steps_raw]
-            if isinstance(steps_raw, list) and steps_raw
-            else default_steps()
-        )
-        target_unreadable = False
-        signin_raw = d.get("signin")
-        signin = SigninPrompt.from_dict(signin_raw) if isinstance(signin_raw, dict) else None
-        status = str(d.get("status", PENDING))
-        error = str(d.get("error", ""))
-        try:
-            login_target = KiroLoginTarget.from_dict(d.get("login_target"))
-        except LoginTargetError as exc:
-            # The job named an identity this release cannot read. Resuming
-            # it would sign the crew in as the default identity instead -- the
-            # silent downgrade the target exists to prevent -- so the job fails
-            # here, visibly, and a terminal job is never resumed.
-            login_target = KiroLoginTarget()
-            status = FAILED
-            error = f"{UNREADABLE_TARGET_ERROR}: {exc}"
-            target_unreadable = True
-        return cls(
-            id=str(d.get("id", "")),
-            profile=str(d.get("profile", "")),
-            region=str(d.get("region", "")),
-            size_key=str(d.get("size_key", "")),
-            tag=str(d.get("tag", "")),
-            status=status,
-            steps=steps,
-            instance_id=str(d.get("instance_id", "")),
-            signin=signin,
-            signin_detected=bool(d.get("signin_detected", False)),
-            error=error,
-            error_detail=str(d.get("error_detail") or ""),
-            created_at=float(d.get("created_at", time.time())),
-            updated_at=float(d.get("updated_at", time.time())),
-            provider_id=str(d.get("provider_id") or BUILTIN_PROVISIONER_ID),
-            login_target=login_target,
-            target_unreadable=target_unreadable,
-            subnet_id=str(d.get("subnet_id") or ""),
-            signin_skipped=bool(d.get("signin_skipped", False)),
-            instance_type=str(d.get("instance_type") or ""),
-            never_created=bool(d.get("never_created", False)),
-            rolled_back=bool(d.get("rolled_back", False)),
-            failure_log=str(d.get("failure_log") or ""),
-            cancel_requested=bool(d.get("cancel_requested", False)),
-            skip_requested=bool(d.get("skip_requested", False)),
-        )
 
 
 # ── Disk-backed store ────────────────────────────────────────────────────────
@@ -389,6 +275,8 @@ class LaunchJobStore:
         self._owned: set = set()
         # job id -> the ``*_requested`` flags keep_request recorded for it.
         self._requests: dict = {}
+        # job id -> when keep_removal_request recorded that its host was asked to go.
+        self._removals: dict[str, float] = {}
 
     @property
     def root(self) -> Path:
@@ -421,6 +309,9 @@ class LaunchJobStore:
         subnet_id: str = "",
         skip_signin: bool = False,
         instance_type: str = "",
+        launched_by: str = "",
+        expires_at: float = 0.0,
+        label: str = "",
     ) -> LaunchJob:
         """Build + persist a fresh PENDING job.
 
@@ -453,6 +344,11 @@ class LaunchJobStore:
             subnet_id=subnet_id,
             signin_skipped=skip_signin,
             instance_type=instance_type,
+            launched_by=launched_by,
+            expires_at=expires_at,
+            label=label,
+            # The built-in EC2 engine checks a fresh tag before its create.
+            tag_unchecked=provider_id == BUILTIN_PROVISIONER_ID,
         )
         # Claim ownership BEFORE the file exists. `reap_orphans` spares only jobs this
         # process owns, and it runs off the event loop: a reap already in flight can
@@ -467,19 +363,33 @@ class LaunchJobStore:
         # failed record there that left nothing behind has no reader left: drop it
         # rather than keep one per failure. Only this lane's: the caller was checked
         # for it alone. Records that may still name a machine or a crew stay, and a
-        # record that cannot be removed now waits for the next launch.
+        # record that cannot be removed now waits for the next launch. An app's
+        # record is the app's to read (``ctx.hosts``): only the sweep retires it, a day
+        # after it was removed.
         for old in self.list():
-            if old.id != job.id and old.provider_id == provider_id and old.left_nothing:
+            if (
+                old.id != job.id
+                and old.provider_id == provider_id
+                and old.left_nothing
+                and not old.launched_by
+                and not launched_by
+            ):
                 try:
                     self.delete(old.id)
                 except OSError as exc:
                     logger.warning("could not remove failed launch record %s: %s", old.id, exc)
         return job
 
-    def save(self, job: LaunchJob) -> None:
+    def save(self, job: LaunchJob, *, durable: bool = False) -> None:
+        """Write *job*'s file; *durable* syncs it to disk before returning."""
         with self._lock:
             for flag in self._requests.get(job.id, ()):
                 setattr(job, flag, True)
+            asked = self._removals.get(job.id, 0.0)
+            job.removal_requested_at = job.removal_requested_at or asked
+            if job.removed_at:
+                # Confirmed gone: no worker copy can lose the ask any more.
+                self._removals.pop(job.id, None)
             job.updated_at = time.time()
             # A parked job holds the device-code prompt (verification URL + user
             # code) until the human approves it. Under the default umask 022 that
@@ -503,7 +413,16 @@ class LaunchJobStore:
                     os.chmod(self._root, 0o700)
                 except OSError:  # e.g. not the owner — the 0600 file mode still holds
                     pass
-            atomic_write(self._path(job.id), json.dumps(job.to_dict(), indent=2), mode=0o600)
+            atomic_write(
+                self._path(job.id),
+                json.dumps(job.to_dict(), indent=2),
+                mode=0o600,
+                fsync=durable,
+            )
+            if durable:
+                # The rename lives in the directory: sync it too, so a power loss cannot
+                # bring the previous record back. A failed sync raises.
+                fsync_dir(self._root)
 
     def get(self, job_id: str) -> Optional[LaunchJob]:
         try:
@@ -603,6 +522,31 @@ class LaunchJobStore:
         with self._lock:
             self._owned.add(job_id)
 
+    def disown(self, job_id: str) -> None:
+        """Undo :meth:`adopt` for a worker that never started."""
+        with self._lock:
+            self._owned.discard(job_id)
+
+    def update(self, job_id: str, change: Callable[["LaunchJob"], None]) -> Optional["LaunchJob"]:
+        """Apply *change* to the job's file under the store's writer lock; ``None`` when absent.
+
+        The read, the change and the save hold one lock, so a worker's save cannot land
+        between them and be overwritten by a copy read before it.
+        """
+        with self._lock:
+            try:
+                job, unreadable = self._read(self._path(job_id))
+            except ValueError:
+                return None
+            if unreadable:
+                # Not a record someone deleted: a change it cannot read is not applied.
+                raise OSError(f"launch job {job_id} cannot be read")
+            if job is None:
+                return None
+            change(job)
+            self.save(job)
+            return job
+
     def keep_request(
         self, job_id: str, flag: Literal["cancel_requested", "skip_requested"]
     ) -> None:
@@ -617,6 +561,38 @@ class LaunchJobStore:
             job = self.get(job_id)
             if job is not None:
                 self.save(job)
+
+    def keep_removal_request(self, job_id: str, at: float) -> Optional["LaunchJob"]:
+        """Write that the job's host was asked to go at *at*, unless an earlier ask is
+        written; return the job, ``None`` when absent.
+
+        As with :meth:`keep_request`, a running launch's worker saves its own copy, which
+        lacks the field, so :meth:`save` writes it again on every later save from this
+        process. It is apart from ``cancel_requested``: the owner's cancel may stop only a
+        sign-in retry, and the host it signs in to stays. Raises ``OSError`` when the file
+        exists but cannot be read, which is not a record the owner forgot.
+        """
+        with self._lock:
+            added = job_id not in self._removals
+            self._removals.setdefault(job_id, at)
+            try:
+                job, unreadable = self._read(self._path(job_id))
+            except ValueError:
+                job, unreadable = None, False
+            if unreadable:
+                if added:
+                    self._removals.pop(job_id, None)
+                raise OSError(f"launch job {job_id} cannot be read")
+            saved = False
+            try:
+                if job is not None:
+                    self.save(job)
+                    saved = True
+            finally:
+                # An ask the file does not hold was never made: no later save may write it.
+                if added and not saved:
+                    self._removals.pop(job_id, None)
+            return job
 
     def interrupted_launches(self) -> List[LaunchJob]:
         """Unowned, unfinished jobs a restart stopped after provisioning began.
@@ -656,12 +632,17 @@ class LaunchJobStore:
         for job in self.list():
             if job.id in self._owned:
                 continue
+            if stopped_before_tag_check(job):
+                _settle_unchecked(job)
+                self.save(job)
+                reaped.append(job.id)
+                continue
             if job.status == CANCELLED and job.step(STEP_PROVISION).state == STEP_ACTIVE:
                 job.step(STEP_PROVISION).state = STEP_FAILED
                 prior = f"{job.error} " if job.error else ""
                 job.error = (
                     f"{prior}Interrupted — Kiro Crew restarted while removing the "
-                    f"{_resource_noun(job)} {job.tag}. Check your crews — it may still "
+                    f"{_resource_noun(job)} {job.tag}. {_check_it(job)} — it may still "
                     "be running and billing."
                 )
                 self.save(job)
@@ -685,7 +666,7 @@ class LaunchJobStore:
                     # whose recovery is an explicit logout, behind a generic
                     # "interrupted". Keep it failed, with its own words.
                     job.status = FAILED
-                    job.error = signin_step.detail[:400] or job.error
+                    job.error = clip_words(signin_step.detail, 400) or job.error
                     self.save(job)
                     reaped.append(job.id)
                     continue
@@ -720,7 +701,7 @@ class LaunchJobStore:
             job.status = FAILED
             job.error = (
                 "Interrupted — Kiro Crew restarted while this setup was running. "
-                f"The {_resource_noun(job)} may still exist; check your crews before retrying."
+                f"The {_resource_noun(job)} may still exist. {_check_it(job)} before retrying."
             )
             job.signin = None
             self.save(job)
@@ -734,11 +715,15 @@ class LaunchJobStore:
             path = self._path(job_id)
         except ValueError:
             return False
-        try:
-            path.unlink()
-            return True
-        except FileNotFoundError:
-            return False
+        # Under the writer lock, so an ``update`` or a kept request that read the job
+        # before cannot write it back after it is gone.
+        with self._lock:
+            self._removals.pop(job_id, None)
+            try:
+                path.unlink()
+                return True
+            except FileNotFoundError:
+                return False
 
 
 # ── Engine injection ─────────────────────────────────────────────────────────
@@ -925,17 +910,6 @@ def _check_signin_target_supported(engine: "LaunchEngine", job: "LaunchJob") -> 
             f"provisioner {job.provider_id!r} cannot sign in as "
             f"{job.login_target.describe()}: {reason}"
         )
-
-
-#: Prefix of ``job.error`` when the persisted identity target could not be read.
-#:
-#: The substituted target is the DEFAULT (Builder ID), so anything that resumes
-#: such a job would sign the crew in as the wrong identity and overwrite the
-#: original bytes on the next save. The route that could do that
-#: (:func:`~kiro_crew.dashboard.handlers_cloud.api_cloud_launch_signin_restart`)
-#: refuses on this marker rather than on the bare ``FAILED`` status, because
-#: FAILED is an ordinary outcome the restart is allowed to act on.
-UNREADABLE_TARGET_ERROR = "persisted Kiro identity target is unreadable"
 
 
 def target_is_unreadable(job: "LaunchJob") -> bool:
@@ -1141,19 +1115,20 @@ def _rollback_cancelled_stack(
     # is kept as a prefix rather than overwritten.
     prior = f"{job.error} " if job.error else ""
     try:
-        confirmed = engine.teardown(tag=job.tag, profile=job.profile, region=job.region)
+        confirmed = _teardown(engine, job)
     except Exception as exc:  # noqa: BLE001 - reported on the job, never propagated
         step.state = STEP_FAILED
         job.error = (
             f"{prior}Cancelled, but the {_resource_noun(job)} {job.tag} could not be removed "
-            f"automatically ({str(exc)[:200]}). Delete it from your crews — or with "
-            "the CLI — so it stops billing."
+            f"automatically ({clip_words(str(exc), 200)}). {_remove_it(job)}."
         )
+        _keep_detail(job, _whole_text(exc))
         logger.warning("Could not roll back stack %s after cancellation: %s", job.tag, exc)
         return
     if confirmed:
         step.state = STEP_DONE
         step.detail = f"Removed {job.tag} after cancellation."
+        job.rolled_back = True
         if job.error == ABORT_UNCONFIRMED_NOTE:
             # The note warns that a login left polling could still sign the crew
             # in. The instance it would poll from is confirmed gone, so there is
@@ -1164,7 +1139,7 @@ def _rollback_cancelled_stack(
     step.state = STEP_FAILED
     job.error = (
         f"{prior}Cancelled, and the delete of {_resource_noun(job)} {job.tag} was requested but "
-        "did NOT confirm (it may be DELETE_FAILED). Check your crews — it may still be "
+        f"did NOT confirm (it may be DELETE_FAILED). {_check_it(job)} — it may still be "
         "running and billing."
     )
     logger.warning("Rollback of %s did not confirm deletion", job.tag)
@@ -1181,7 +1156,9 @@ def _engine_resource_exists(engine: "LaunchEngine", job: "LaunchJob") -> bool:
     if probe is None:
         return True
     try:
-        return bool(probe(tag=job.tag, profile=job.profile, region=job.region))
+        return bool(
+            probe(tag=job.tag, profile=job.profile, region=job.region, **_stack_kw(probe, job))
+        )
     except Exception:  # noqa: BLE001 - a failed lookup keeps the default wording
         logger.info("resource_exists probe failed; keeping the removed wording", exc_info=True)
         return True
@@ -1209,15 +1186,21 @@ def _rollback_failed_provision(
     error as absent must not skip it.
     """
     base = job.error or "Setup failed."
+    if not job.may_delete_unattended and job.created_nothing:
+        # An app's host with no stack id is never deleted by name; this one provably
+        # created nothing, so nothing is left to delete.
+        job.error = f"{base} This launch created no stack, so nothing was deleted."
+        job.never_created = job.rolled_back = True
+        return
     existed = _engine_resource_exists(engine, job)
     try:
-        confirmed = engine.teardown(tag=job.tag, profile=job.profile, region=job.region)
+        confirmed = _teardown(engine, job)
     except Exception as exc:  # noqa: BLE001 - reported on the job, never propagated
         job.error = (
             f"{base} The {_resource_noun(job)} {job.tag} could not be removed automatically "
-            f"({str(exc)[:150]}). Delete it from your crews — or with the CLI — so it "
-            "stops billing."
+            f"({clip_words(str(exc), 150)}). {_remove_it(job)}."
         )
+        _keep_detail(job, _whole_text(exc))
         logger.warning("Could not roll back stack %s after provision failure: %s", job.tag, exc)
         return
     if confirmed:
@@ -1232,7 +1215,7 @@ def _rollback_failed_provision(
         return
     job.error = (
         f"{base} The delete of {_resource_noun(job)} {job.tag} was requested but did NOT confirm "
-        "(it may be DELETE_FAILED). Check your crews — it may still be running and billing."
+        f"(it may be DELETE_FAILED). {_check_it(job)} — it may still be running and billing."
     )
     logger.warning("Rollback of %s after provision failure did not confirm", job.tag)
 
@@ -1295,6 +1278,13 @@ def run_launch(
             skip_signin.close()
 
     if job.terminal:
+        _close_skip()
+        return job
+    # The engine checks a fresh tag before its create (the built-in EC2 one does).
+    checks_tag = _accepts_keyword(engine.provision, "on_tag_checked")
+    if checks_tag and stopped_before_tag_check(job):
+        _settle_unchecked(job)
+        store.save(job)
         _close_skip()
         return job
     # Accepted before a restart stopped the worker that was to act on them: a resumed
@@ -1364,13 +1354,20 @@ def run_launch(
                 # The engine may retry a refused launch in another zone, and wait
                 # on a deploy; a cancel stops that retry, and the EC2 engine's wait.
                 extra["cancelled"] = cancel.is_set
+            if checks_tag:
+                extra["on_tag_checked"] = lambda: _note_tag_checked(job, store)
+            if _accepts_keyword(engine.provision, "on_stack_id"):
+                # Kept the moment the create returns, so every later delete names it.
+                extra["on_stack_id"] = lambda sid: _note_stack_id(job, store, sid)
             try:
                 if resume is not None:
+                    keep = _stack_kw(resume, job)
                     job.instance_id = resume(
                         tag=job.tag,
                         profile=job.profile,
                         region=job.region,
                         on_progress=show_progress,
+                        **keep,
                     )
                 else:
                     job.instance_id = engine.provision(
@@ -1380,7 +1377,16 @@ def run_launch(
                         region=job.region,
                         **extra,
                     )
-            except Exception:
+            except Exception as exc:
+                if getattr(exc, "created_nothing", False) is True:
+                    # Proof that no create ran, kept on a cancel's path too.
+                    job.created_nothing = True
+                if getattr(exc, "tag_unverified", False) is True:
+                    # The tag may name another launch's stack: no rollback (a cancel's or a
+                    # failure's), removal or lookup of this job may reach it by that name.
+                    job.tag = ""
+                if checks_tag:
+                    _drop_unchecked_tag(job)
                 # A provision that failed after the owner cancelled is a cancel: the
                 # cancel path rolls the stack back and records CANCELLED, not FAILED.
                 if cancel.is_set():
@@ -1500,7 +1506,7 @@ def run_launch(
             # exits below save the step and the terminal status in ONE write.
             registration_error = str(exc)
             s.state = STEP_FAILED
-            s.detail = registration_error[:400]
+            s.detail = clip_words(registration_error, 400)
         else:
             s.state = STEP_DONE
             # The step ran -- the instance is registered -- but a green check with no
@@ -1529,7 +1535,7 @@ def run_launch(
             # Registered (visible, recoverable) but NOT done: the crew is running
             # under an identity the launch did not ask for, and only an explicit
             # logout on the instance fixes that. DONE here would report success.
-            job.error = signin_error[:400]
+            job.error = clip_words(signin_error, 400)
             job.status = FAILED
             store.save(job)
             return job
@@ -1540,7 +1546,9 @@ def run_launch(
             # reaches a reader who sees only the job: a launch that finished with
             # the crew absent from the list is the one outcome here that still
             # needs a human to do something.
-            job.error = registration_error[:400]
+            job.error = clip_words(registration_error, 400)
+            if job.error != registration_error:
+                _keep_detail(job, registration_error)
 
         job.status = DONE
         store.save(job)
@@ -1558,6 +1566,8 @@ def run_launch(
             _abort_signin(started, job)
         # Captured before the loop below rewrites the step states: anything past
         # PENDING means a CloudFormation stack may already exist for this tag.
+        if checks_tag:
+            _drop_unchecked_tag(job)
         stack_may_exist = bool(job.tag) and job.step(STEP_PROVISION).state != STEP_PENDING
         for s in job.steps:
             if s.state == STEP_ACTIVE:
@@ -1577,20 +1587,38 @@ def run_launch(
         # bounded by AWS); any other error keeps its head as before.
         summary = str(getattr(exc, "summary", "") or "")
         # The card shows these beside the kept log, so they get the same home-path scrub.
-        job.error = scrub_home(f"{summary}." if summary else str(exc)[:400])
+        job.error = scrub_home(f"{summary}." if summary else clip_words(str(exc), 400))
         job.error_detail = scrub_home(str(getattr(exc, "detail", "") or "")) if summary else ""
+        whole = _whole_text(exc)
+        if not summary and job.error != scrub_home(whole):
+            _keep_detail(job, whole)
         if active is not None:
             active.state = STEP_FAILED
             active.detail = job.error
         if active is not None and active.key == STEP_PROVISION:
             job.failure_log = failure_log_text(getattr(exc, "failure_log", ""))
         job.status = FAILED
+        # Proof that nothing was created: the create call never ran (the provision step
+        # is still pending, so an earlier step failed), or the provision step raised an
+        # exception that says its create call itself was refused (``created_nothing``,
+        # set by ``ec2.deploy`` or a lane's engine). An accepted create that failed later
+        # is never proof.
+        provision_state = job.step(STEP_PROVISION).state
+        if provision_state == STEP_PENDING or (
+            provision_state == STEP_FAILED and getattr(exc, "created_nothing", False) is True
+        ):
+            job.created_nothing = True
         # A failure DURING provisioning can still have created the CloudFormation
         # stack (deploy creates it, then blocks — a transient post-create error
         # raises with the instance already running), leaving a billing stack that was
         # never registered and so never appears in the crew list. Roll it back, like
         # the cancel path. Scoped to a STEP_PROVISION failure: a later-step failure
         # means the crew IS created (register names it for recovery), so it stays.
+        # A refused create (``created_nothing``) is rolled back too: the delete runs even
+        # when nothing should be there, as the recorded decision "a failed cloud launch
+        # says what it left in AWS" asks.
+        if checks_tag:
+            _drop_unchecked_tag(job)
         if job.step(STEP_PROVISION).state == STEP_FAILED and job.tag:
             _rollback_failed_provision(job, store, engine)
         store.save(job)
@@ -1683,7 +1711,7 @@ def run_signin_retry(
             if signin_error:
                 s.state = STEP_FAILED
                 s.detail = signin_error
-                job.error = signin_error[:400]
+                job.error = clip_words(signin_error, 400)
             elif handle.already_logged_in:
                 mark_signed_in(job, "Already signed in.")
             elif handle.url:
@@ -1756,8 +1784,8 @@ def run_signin_retry(
         # `begin_signin` returns, so a failure before then leaves the record of a
         # poller that is still live on the box.
         s.state = STEP_SKIPPED
-        s.detail = f"Could not start the Kiro sign-in: {str(exc)[:300]}"
-        job.error = str(exc)[:400]
+        s.detail = f"Could not start the Kiro sign-in: {clip_words(str(exc), 300)}"
+        job.error = clip_words(str(exc), 400)
         logger.info("sign-in retry for launch job %s failed: %s", job.id, exc)
     job.status = DONE
     store.save(job)
