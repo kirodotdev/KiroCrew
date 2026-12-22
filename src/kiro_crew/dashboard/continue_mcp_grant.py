@@ -109,8 +109,18 @@ async def grant_for_continue(
                 status=409,
             ),
         )
+    landed: list[Any] = []
+
+    def write() -> tuple[Any, str]:
+        out: tuple[Any, str] = _grant(conv_key, conv_id, names or (), parent)
+        landed.append(out[0])
+        return out
+
     try:
-        done, backend = await asyncio.to_thread(_grant, conv_key, conv_id, names or (), parent)
+        done, backend = await wlh._drain_before_cancelling(asyncio.to_thread(write))
+    except asyncio.CancelledError:  # a gateway stop: the drained write is taken back
+        await undo(conv_key, landed[0] if landed else None)
+        raise
     except sel.SelectionRefused as exc:
         if exc.code == "worker_record_unavailable":
             return (

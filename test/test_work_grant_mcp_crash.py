@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,9 +25,12 @@ from test_work_grant_mcp import (  # noqa: F401 - the world and its fixtures
     WORKER_KEY,
     _call,
     _grant,
+    _granted,
     _open_item,
+    _plant,
     _record_route,
     _with_github,
+    _worker_slot,
     _world,
     delivered,
     records,
@@ -34,6 +38,7 @@ from test_work_grant_mcp import (  # noqa: F401 - the world and its fixtures
 
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard.handlers import work_grant_mcp as grant
+from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "delivered")
 
@@ -456,3 +461,46 @@ async def test_a_cancel_during_the_write_still_audits_the_grant(recs, monkeypatc
 
     assert "slack" in recs.by_key[WORKER_KEY].mcp_granted
     assert [r[3] for r in _ok_rows(rows)] == [{"resources": f"{item_id} slack"}], rows
+
+
+@pytest.mark.asyncio
+async def test_an_ask_recorded_before_the_locked_read_is_refused(recs, monkeypatch):
+    """The ask lands while the grant waits for the board: the person answers first."""
+    item_id = _open_item()
+    real, reads = grant.grant_routes.read_own_item, []
+
+    def read(key: str, wanted: str) -> Any:
+        if reads:
+            wl.apply_ask_record(CONDUCTOR, item_id, what="Pick one")
+        reads.append(wanted)
+        return real(key, wanted)
+
+    monkeypatch.setattr(grant.grant_routes, "read_own_item", read)
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert (status, body["code"]) == (409, "item_asked"), body
+    assert _granted(recs) == ()
+
+
+@pytest.mark.asyncio
+async def test_a_drop_never_waits_for_the_workers_reload(recs, monkeypatch):
+    """The reload takes the worker's slot lock while the drop's caller holds the board
+    lock; a resume of that worker takes them the other way round."""
+    _plant(recs, WORKER_KEY)
+    slot_lock = asyncio.Lock()
+    reloaded: list[str] = []
+
+    async def reload(state, slot, session_key, backend, notice, *, reload_row):
+        async with slot_lock:
+            reloaded.append(session_key)
+        return grant.NOW
+
+    monkeypatch.setattr(grant, "deliver", reload)
+    monkeypatch.setattr(grant, "_live_worker", lambda state, key: (_worker_slot(), WORKER_KEY))
+    state = SimpleNamespace(_background_tasks=set())
+    async with slot_lock:
+        await finished(grant.drop_grants(state, WORKER_KEY), "the drop")
+        assert _granted(recs) == () and reloaded == []
+    await finished(asyncio.gather(*state._background_tasks), "the reload")
+    assert reloaded == [WORKER_KEY]
