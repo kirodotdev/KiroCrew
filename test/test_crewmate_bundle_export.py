@@ -39,6 +39,7 @@ from kiro_crew.cron import CronJob, CronSchedule, CronStoreUnreadable
 from kiro_crew.dashboard.handlers import member_export
 from kiro_crew.portability_archive import EXPORT_EXCLUDE
 from kiro_crew.portability_templates import AGENT_TEMPLATE_SECRET_PLACEHOLDER
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 #: Credential-shaped values that must never reach the file.
@@ -357,7 +358,7 @@ def test_skills_come_from_the_mates_own_kiro_skills_folder_never_the_shared_one(
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     ws.mkdir()
-    (ws / ".kiro").symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(ws / ".kiro", elsewhere)
     assert member_export._skills_root(cfg, SimpleNamespace(workspace="mine")) is None
 
 

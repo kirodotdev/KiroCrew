@@ -42,6 +42,7 @@ from kiro_crew.apps.plugin_import import (
     read_manifest_name,
     resolve_declared_path,
 )
+from kiro_crew.testing.links import make_dir_link
 
 # Manifest discovery
 
@@ -178,7 +179,7 @@ class TestDeclaredPathContainment:
         outside.mkdir()
         root = tmp_path / "pkg"
         root.mkdir()
-        (root / "escape").symlink_to(outside, target_is_directory=True)
+        make_dir_link(root / "escape", outside)
         with pytest.raises(PluginImportError) as exc:
             resolve_declared_path(root, "./escape")
         assert exc.value.code == "resource_outside_root"
@@ -187,7 +188,7 @@ class TestDeclaredPathContainment:
         outside = tmp_path / "outside"
         _skill(outside, "leaked")
         root = _package(tmp_path, skills="./link")
-        (root / "link").symlink_to(outside, target_is_directory=True)
+        make_dir_link(root / "link", outside)
         with pytest.raises(PluginImportError) as exc:
             convert_plugin_package(root, tmp_path / "out")
         assert exc.value.code == "resource_outside_root"
@@ -784,7 +785,7 @@ class TestLinksAndJunctions:
         root = tmp_path / "pkg"
         (root / "real").mkdir(parents=True)
         (root / "real" / "SKILL.md").write_text("# s\n", encoding="utf-8")
-        (root / "linked").symlink_to(root / "real", target_is_directory=True)
+        make_dir_link(root / "linked", root / "real")
 
         resolved: list[str] = []
         real_resolve = Path.resolve
