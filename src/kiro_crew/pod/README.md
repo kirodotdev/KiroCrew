@@ -401,7 +401,7 @@ never later inside a test's patch of the module they come from:
 | `runtime_ports` | `derive_port`, the recorded-claim scan and `allocate_port` |
 | `runtime_attestation` | `port_owner`: the gateway PID record against the service manager's `MainPID`, with listener corroboration (`OWNER_FOREIGN` only when listeners exist and none is the pod's) |
 | `runtime_client` | `health`, `published_credential`, `mint_token` and `pod_api`, each gated on that verdict. `mint_token` and `pod_api` take an optional `deadline=`, a `time.monotonic()` instant every exchange of the call ends by, `pod_api`'s own mint included: it rides `loopback_http`'s deadline socket, whose every connect, send and receive waits at most the time left, so a pod that sends a byte inside each per-wait timeout still ends the call by then, which raises `PodError`. An error answer is closed with the call, its socket with it, so no exchange outlives the call. Only `ctx.pods` passes one ([app-kit-platform](../../../docs/system-specs/modules/app-kit-platform.md) section 40); the CLI passes none, and each wait keeps only its own timeout |
-| `runtime_home` | fixture seeding, the OS home and runtime auth store, `cleanup_home`, `orphan_homes` |
+| `runtime_home` | fixture seeding, the OS home (the pod's MCP OAuth grant tree), `cleanup_home`, `orphan_homes` |
 | `runtime_lifecycle` | `start_pod`, `stop_pod` (drain, reclaim, verify), `halt_pod` (stop only, HOME kept) and `install_backend` |
 | `runtime_boot` | `boot`, `pod exec` and the terminal-refusal record |
 
@@ -766,6 +766,16 @@ applied after the env scrub at boot. Each `pod up` replaces the overrides, so an
   pod home stays pending, and both the file and the copy the pod loads carry the floor.
 - A seeded config loses `dashboard.instance_label`, so a pod's tab and its
   session transfers never name it as the gateway it was cloned from.
+- No host sign-in is copied into a pod. Its OS home (`<pod home>/os-home`, the
+  `KIROCREW_OS_HOME` its MCP OAuth grants resolve under) starts with an empty
+  `.aws/sso/cache` and nothing else. An earlier release copied the host's
+  kiro-cli identity store there at every boot. The next boot that runs this
+  change deletes that copy. On Linux the boot runs from the pod's pinned
+  checkout; on macOS and Windows it runs the `kirocrew` the service starts
+  (the one on `PATH`). So upgrade both, then `pod restart` on Linux and
+  macOS, or on Windows, where `pod restart` is not available, `pod down` then
+  `pod up`, which replaces the whole home. `pod prune` removes an orphaned
+  home whole.
 
 ## Platform
 
