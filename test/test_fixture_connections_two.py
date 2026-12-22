@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 
 import pytest
@@ -11,6 +12,11 @@ from kiro_crew.testing.fixtures import seeded_home
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    os.name == "nt" and shutil.which("python3") is None,
+    reason="the fixture's healthy server runs python3, which a python.org Windows "
+    "install does not ship (it has python.exe and py.exe)",
+)
 async def test_connections_two_drives_real_mcp_discovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

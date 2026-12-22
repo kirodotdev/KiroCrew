@@ -11,6 +11,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ from ai_review_workflows_helpers import (
     _review_prompt,
     _step_script,
     _workflow,
+    _write_stub,
 )
 from skill_script_helpers import skill_text
 
@@ -846,7 +848,10 @@ class TestOpusDiscoveryCaptureExecutes:
         step.write_text(script, encoding="utf-8")
         work = tmp_path / "work"
         work.mkdir(exist_ok=True)
-        path = os.environ.get("PATH", "")
+        python3_dir = tmp_path / "python3-bin"
+        python3_dir.mkdir(exist_ok=True)
+        _write_stub(python3_dir / "python3", f'exec "{Path(sys.executable).as_posix()}" "$@"\n')
+        path = f"{python3_dir}{os.pathsep}{os.environ.get('PATH', '')}"
         # A directory placed ahead of PATH lets a test substitute one utility
         # (e.g. a BSD-shaped `wc`) while everything else stays the host's.
         if path_prefix is not None:
