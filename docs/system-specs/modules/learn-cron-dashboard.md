@@ -2929,7 +2929,11 @@ Webhooks; Open for any other page). A row
 carries its kind, owner, target, next and last fire, state and Open path, and a
 **Managed** badge when `managed`; never a cron message, script or summary (a
 HEARTBEAT.md task's line is its name, shown to the owner who wrote it). Names,
-owners and targets are credential-redacted and capped at 160 characters; a
+owners and targets are credential-redacted and capped at 160 characters, and so
+is a state that carries stored text (a loop's stop reason, a job's last status,
+a refusal); a row's id is the stored id when that is short and redaction leaves
+it whole, else a digest of the full stored id (`_row_id`), so two stored ids
+never share one row's open details; a
 stored time that is not a positive finite number (`1e999` decodes to infinity)
 is dropped, so one bad value cannot make the response invalid JSON. MCP
 events subscriptions have no store (the channel host computes them at boot) and

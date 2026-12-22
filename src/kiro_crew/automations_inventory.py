@@ -96,6 +96,21 @@ def _text(value: object) -> str:
     return text if len(text) <= TEXT_MAX_CHARS else text[: TEXT_MAX_CHARS - 1] + "…"
 
 
+#: Longest stored id a row carries as is; a longer one is replaced by its digest.
+_ID_MAX_CHARS = 64
+
+
+def _row_id(value: object) -> str:
+    """*value* as the row's id: as stored when :func:`_text` leaves it whole, else
+    a digest of the full stored value. The page keys a row's open details by its
+    id, so two stored ids must never become one (truncated, whitespace folded or
+    redacted to the same placeholder), and an id must not carry a credential."""
+    raw = value if isinstance(value, str) else ("" if value is None else str(value))
+    if len(raw) <= _ID_MAX_CHARS and _text(raw) == raw:
+        return raw
+    return "sha256-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def _stamp(value: object) -> float | None:
     """A positive, finite epoch second, else ``None``: a stored ``1e999`` decodes
     to infinity, which JSON cannot carry, and would fail the whole response."""
@@ -187,7 +202,7 @@ def _cron_state(job: Any) -> str:
     if not getattr(job, "enabled", True):
         return "paused"
     status = getattr(job, "last_status", None)
-    return f"on, last {status}" if status else "on"
+    return _text(f"on, last {status}") if status else "on"
 
 
 def _check_in_target(job: Any, bot_names: Mapping[str, str]) -> str:
@@ -237,7 +252,7 @@ def _cron_rows(
             rows.append(
                 AutomationRow(
                     source="cron",
-                    id=_text(job.id),
+                    id=_row_id(job.id),
                     kind="check-in" if check_in else _cron_kind(job),
                     name=_text(job.name),
                     owner=_text(_cron_owner(job)),
@@ -278,7 +293,8 @@ def _loop_kind(row: dict) -> str:
 def _loop_state(row: Mapping[str, Any]) -> str:
     if row.get("active") is not True:
         reason = row.get("stopped_reason")
-        return f"stopped ({reason})" if isinstance(reason, str) and reason else "stopped"
+        # Stored free text, set by whoever stopped the loop: redacted and capped.
+        return _text(f"stopped ({reason})") if isinstance(reason, str) and reason else "stopped"
     if row.get("approval_stalled") is True:
         return "held (approval)"
     if row.get("waiting_on_person") is True:
@@ -329,7 +345,7 @@ def _loop_rows(
         rows.append(
             AutomationRow(
                 source="autonudge",
-                id=_text(row.get("id")),
+                id=_row_id(row.get("id")),
                 kind=_loop_kind(row),
                 name=_text(row.get("banner") or ""),
                 owner=_text("gateway" if row.get("default_patrol") is True else slot),
@@ -415,12 +431,12 @@ def _webhook_source_row(entry: dict, switch_on: bool, refusal: str) -> Automatio
 
     public = WebhookTokenStore._public_entry(entry, legacy=entry.get("id") == LEGACY_TOKEN_ID)
     if refusal:
-        state = f"off ({refusal})"
+        state = _text(f"off ({refusal})")
     else:
         state = "on" if public["enabled"] and switch_on else "off"
     return AutomationRow(
         source="webhook_source",
-        id=_text(public["id"]),
+        id=_row_id(public["id"]),
         kind="webhook source",
         name=_text(public["label"]),
         owner="owner",
@@ -479,7 +495,7 @@ def _register_hook_rows(raw: bytes) -> list[AutomationRow]:
         rows.append(
             AutomationRow(
                 source="register_hook",
-                id=_text(hook_id),
+                id=_row_id(hook_id),
                 kind="webhook callback",
                 name=_text(hook_id),
                 owner="agent (register_hook)",

@@ -596,3 +596,27 @@ def test_a_heartbeat_task_keeps_its_id_when_a_task_above_it_is_removed() -> None
     # Two identical tasks are still two rows with distinct ids.
     twins = inv._heartbeat_rows(b"- report\n- report\n")
     assert len({r.id for r in twins}) == 2
+
+
+def test_a_stopped_loop_reason_is_redacted_in_its_state(stores) -> None:
+    home, workspace, ids = stores
+    secret = ids["secret"]
+    live = {"active": False, "stopped_reason": f"maintenance with {secret}"}
+    loaded = {ids["loop"]: live}
+    (loop,) = _by_source(inv.collect(home, workspace, autonudge_loaded=loaded))["autonudge"]
+    assert loop["state"].startswith("stopped (") and secret not in loop["state"]
+
+
+def test_callback_ids_that_display_alike_stay_distinct_rows(tmp_path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    long_a, long_b = "x" * 200 + "a", "x" * 200 + "b"
+    entry = {"session_key": "hook:s", "context_summary": "c", "registered_at": time.time()}
+    (home / "hooks.json").write_text(
+        json.dumps({long_a: entry, long_b: entry, "a  b": entry, "a b": entry, "short": entry}),
+        encoding="utf-8",
+    )
+    rows = _by_source(inv.collect(home, tmp_path / "ws"))["register_hook"]
+    assert len(rows) == len({r["id"] for r in rows}) == 5
+    # A plain stored id is kept as stored.
+    assert "short" in {r["id"] for r in rows}
