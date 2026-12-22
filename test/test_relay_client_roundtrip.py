@@ -83,9 +83,12 @@ async def test_handshake_sends_hello_with_the_host_token_and_connects_on_ready()
             assert connected == [url]
             assert client.public_url == url
             assert client.snapshot()["state"] == "connected"
+            # The ready frame's id, not a label parsed from the URL.
+            assert client.snapshot()["endpoint_id"] == ready["endpointId"]
         finally:
             await stop(client, ingress)
         assert await leg.wait_closed() == 1001
+        assert client.snapshot()["endpoint_id"] == ""
 
 
 async def test_a_refused_upgrade_never_holds_a_socket() -> None:

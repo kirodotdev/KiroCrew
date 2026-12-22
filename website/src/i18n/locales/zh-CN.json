@@ -19435,6 +19435,8 @@
       },
       "remoteControlCard": {
         "title": "远程控制",
+        "endpoint_id": "端点 ID",
+        "copy_endpoint_id": "复制端点 ID",
         "on": "远程控制已开启。你的 Kiro 账户可以从其他设备访问 {{productName}}。",
         "not_connected": "远程控制已开启但未连接。如果你在 {{productName}} 上次启动后设置了它，请重启 {{productName}}。如果概览中的隧道卡片显示错误，该错误会说明原因。如果远程控制使用此 Crew 的 Kiro 登录，它需要有效的公司 SSO 登录。请在 设置 → Kiro 账户 中用公司 SSO 登录。",
         "connecting": "远程控制已开启，正在连接。无需重启。",

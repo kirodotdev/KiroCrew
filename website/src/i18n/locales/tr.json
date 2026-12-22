@@ -19980,6 +19980,8 @@
         "whats_new_in": "{{version}} sürümündeki yenilikler"
       },
       "remoteControlCard": {
+        "copy_endpoint_id": "Uç nokta kimliğini kopyala",
+        "endpoint_id": "Uç nokta kimliği",
         "cannot_host_yet": "Uzaktan Kontrol, uzaktan erişime izin veren bir şirket SSO oturumunun açılmasını bekliyor (Ayarlar → Kiro hesabı). O zamana kadar bu ekibe hiçbir şey ulaşamaz.",
         "connecting": "Uzaktan Kontrol açık ve bağlanıyor. Yeniden başlatma gerekmez.",
         "load_failed": "Uzaktan Kontrol ayarı okunamadı",

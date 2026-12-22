@@ -140,6 +140,19 @@ export function RemoteControlCard() {
                 : i18nT('pages.settings.remoteControlCard.on')}
             </p>
           )}
+          {/* The relay's id for this endpoint: a relay admin maps a Slack channel to it. */}
+          {shown && !data.locked && data.running && data.endpoint_id && (
+            <p className="m-0 text-[13px]" data-testid="remote-control-endpoint-id">
+              {i18nT('pages.settings.remoteControlCard.endpoint_id')}{' '}
+              <span className="inline-flex items-center gap-1 align-middle">
+                <code className="text-text">{data.endpoint_id}</code>
+                <CopyCommandButton
+                  text={data.endpoint_id}
+                  label={i18nT('pages.settings.remoteControlCard.copy_endpoint_id')}
+                />
+              </span>
+            </p>
+          )}
           {shown && !data.locked && !data.running && !data.problem && (
             <p className="m-0 text-[13px]" role="status">
               {/* A personal Crew on only by default that cannot host yet: one plain

@@ -19904,6 +19904,8 @@
       },
       "remoteControlCard": {
         "title": "Fernsteuerung",
+        "endpoint_id": "Endpoint-ID",
+        "copy_endpoint_id": "Endpoint-ID kopieren",
         "on": "Die Fernsteuerung ist an. Dein Kiro-Konto kann {{productName}} von deinen anderen Geräten aus erreichen.",
         "not_connected": "Fernsteuerung ist an, aber nicht verbunden. Wenn du sie seit dem letzten Start von {{productName}} eingerichtet hast, starte {{productName}} neu. Wenn die Tunnel-Kachel in der Übersicht einen Fehler zeigt, nennt dieser Fehler den Grund. Wenn die Fernsteuerung die Kiro-Anmeldung dieser Crew nutzt, braucht sie eine aktuelle Firmen-SSO-Anmeldung. Melde dich unter Einstellungen → Kiro-Konto mit deinem Firmen-SSO an.",
         "connecting": "Die Fernsteuerung ist an und verbindet sich. Ein Neustart ist nicht nötig.",

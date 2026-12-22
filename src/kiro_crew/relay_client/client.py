@@ -135,6 +135,8 @@ class RelayClient:
         #: The error text that was an eligibility hold, so the snapshot can tell it apart.
         self._cannot_host_yet_error = ""
         self._url = ""
+        #: The relay's id for this Crew's endpoint, from the live connection's ``ready``.
+        self._endpoint_id = ""
         self._started_at = 0.0
         self._connected_at = 0.0
         self._delays: deque[float] = deque(maxlen=BACKOFF_HISTORY_MAX_ENTRIES)
@@ -191,6 +193,9 @@ class RelayClient:
         return {
             "state": self._state,
             "url": self.public_url,
+            # The relay admin maps a Slack channel to this id. The URL's host is not
+            # always it: a lease may name its own ``crewUrl``.
+            "endpoint_id": self._endpoint_id if self._state == STATE_CONNECTED else "",
             "error": self._error,
             "started_at": self._started_at,
             "connected_at": self._connected_at,
@@ -606,6 +611,7 @@ class RelayClient:
         # The lease call before the dial reported no connection; teammates' lists
         # read the control plane's copy, so it learns of this one now.
         self._tokens.relay_ready()
+        self._endpoint_id = conn.endpoint_id
         if url != self._url:
             await self._lose_url()
             self._url = url
