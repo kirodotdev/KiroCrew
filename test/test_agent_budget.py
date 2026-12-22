@@ -188,6 +188,27 @@ async def test_a_lifecycle_holder_gives_back_only_its_own_claim():
 
 
 @pytest.mark.asyncio
+async def test_a_waiter_cancelled_as_the_line_moves_leaves_no_trace(monkeypatch):
+    """A release walks the line between the cancel and the cancelled task's next step,
+    and drops the waiter first."""
+    monkeypatch.setattr(agent_budget, "PERSON_OVERDRAFT", 0)
+    budget = AgentBudget(read_free=lambda: 1, floor=0)
+    await budget.acquire("a")
+    keys = {"person": PRIORITY_PERSON, "child": agent_budget.PRIORITY_PERSON_CHILD}
+    waiting = [
+        asyncio.create_task(budget.acquire(key, priority=priority, share="lead"))
+        for key, priority in keys.items()
+    ]
+    await _settle()
+    for task in waiting:
+        task.cancel()
+    budget.release("a")
+    await asyncio.gather(*waiting, return_exceptions=True)
+    assert budget.state()["waiting"] == 0 and budget.in_use == 0
+    assert (budget._person_keys, budget._person_children, budget._share_of) == (set(), set(), {})
+
+
+@pytest.mark.asyncio
 async def test_a_channel_member_cleared_and_reset_leaks_no_slot():
     """A channel member claims and gives back, re-claims and gives back after each
     clear or reset, and releases once when its life ends: nothing stays held."""

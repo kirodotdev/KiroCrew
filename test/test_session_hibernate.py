@@ -73,6 +73,13 @@ async def _idle_for(manager: SessionManager, secs: float, key: str = KEY) -> Non
         manager._sessions[key].last_used = time.monotonic() - secs
 
 
+def _left(manager: SessionManager, secs: float, *, automated: bool = False) -> None:
+    """KEY's hibernated record, as if its last activity was *secs* ago."""
+    from kiro_crew.session_hibernate import Hibernated
+
+    manager._cleanup.state.hibernated[KEY] = Hibernated(time.monotonic() - secs, automated)
+
+
 @pytest.mark.asyncio
 async def test_an_idle_kas_session_hibernates_without_expiring():
     manager, expired = _manager()
@@ -92,10 +99,41 @@ async def test_a_hibernated_session_expires_once_its_idle_timeout_passes():
     await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
     # The timeout passes with the session still away.
-    manager._cleanup.state.hibernated[KEY] = time.monotonic() - 1
+    _left(manager, TIMEOUT + 1)
     await manager._expire_idle(TIMEOUT)
     assert expired == [KEY]
     assert KEY not in manager._cleanup.state.hibernated
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_shortened_idle_timeout_expires_a_session_already_away():
+    manager, expired = _manager()
+    await _turn(manager)
+    await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY in manager._cleanup.state.hibernated and expired == []
+    await manager._expire_idle(PERSON_HIBERNATE_AFTER_SECS + 30)
+    assert expired == [KEY] and KEY not in manager._cleanup.state.hibernated
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_lengthened_idle_timeout_holds_the_expiry_of_a_session_already_away():
+    manager, expired = _manager()
+    _left(manager, TIMEOUT + 60)
+    await manager._expire_idle(TIMEOUT * 2)
+    assert expired == [] and KEY in manager._cleanup.state.hibernated
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_hibernated_automated_session_expires_by_the_automated_timeout():
+    manager, expired = _manager()
+    manager._cfg.session.automated_idle_timeout_secs = 600
+    _left(manager, 700, automated=True)
+    await manager._expire_idle(TIMEOUT)
+    assert expired == [KEY]
     await manager.close_all()
 
 
@@ -106,7 +144,7 @@ async def test_a_session_that_came_back_is_on_its_own_clock_again():
     await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
     await _turn(manager)  # the next message brings it back
-    manager._cleanup.state.hibernated[KEY] = time.monotonic() - 1
+    _left(manager, TIMEOUT + 1)
     await manager._expire_idle(TIMEOUT)
     assert KEY in manager._sessions and expired == []
     assert KEY not in manager._cleanup.state.hibernated
@@ -459,4 +497,31 @@ async def test_a_hold_answered_in_memory_reads_no_disk(_choices, monkeypatch):
     await _idle_past_hibernation(manager)
     assert KEY in manager._sessions and expired == []
     assert asked == [], "the sweep asked the disk-reading hold of a chat its monitor holds"
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_the_holds_that_read_files_run_off_the_loop_with_no_lock_held(monkeypatch):
+    """A slow data home stalls neither the loop nor the session registry."""
+    import threading
+
+    from kiro_crew import session_hibernate
+
+    manager, expired = _manager()
+    loop_thread = threading.get_ident()
+    asked: list[tuple[str, bool, bool]] = []
+
+    def slow(name):
+        def ask(*args):
+            asked.append((name, threading.get_ident() == loop_thread, manager._lock.locked()))
+            return name == "resumable"
+
+        return ask
+
+    monkeypatch.setattr(session_hibernate, "resumable", slow("resumable"))
+    monkeypatch.setattr(session_hibernate, "workspace_hold", slow("workspace"))
+    await _turn(manager)
+    await _idle_past_hibernation(manager)
+    assert asked == [("resumable", False, False), ("workspace", False, False)]
+    assert KEY not in manager._sessions and expired == []
     await manager.close_all()

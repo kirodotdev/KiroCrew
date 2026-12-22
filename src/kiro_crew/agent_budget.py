@@ -20,8 +20,8 @@ sessions use, so the slots they hold are added back, not counted twice. Measured
 Runtime Fabric box (KAS 0.66.117, gateway on): 64 workflow steps at once on shared engines held
 about 127 MB each, so :data:`SESSION_COST_MB` is 128. The limit never falls below
 :data:`MIN_SLOTS` and never rises past the slots the whole machine buys
-(:func:`machine_slots`: physical memory, or the container's cgroup limit when that
-is lower, less :data:`RESERVE_MB`, over the same cost). That ceiling is what keeps
+(:func:`machine_slots`: physical memory, or the lowest cgroup limit agents run under
+when that is lower, less :data:`RESERVE_MB`, over the same cost). That ceiling is what keeps
 a slot that is held but whose session has not yet taken its memory from being
 counted again as free at the next read: whatever the readings say, the line never
 admits more turns than the machine holds. On macOS the available reading is not
@@ -251,13 +251,16 @@ def machine_slots(total_mb: int) -> int:
 
 
 def _read_machine() -> int:
-    """:func:`machine_slots` of physical memory, or of the container's limit when lower."""
+    """:func:`machine_slots` of physical memory, or of the lowest cgroup limit that bounds
+    agents when lower: the levels the free reading reads, never a cap on the gateway alone."""
     from kiro_crew import platform_compat
-    from kiro_crew.subagent import _container_cgroup_reading
+    from kiro_crew.subagent import CGROUP_SCOPE_AGENTS, _container_cgroup_reading
 
     try:
         total_mb = int(platform_compat.host_total_mib())
-        limit_bytes = _container_cgroup_reading()[0] if platform_compat.IS_LINUX else None
+        limit_bytes = None
+        if platform_compat.IS_LINUX:
+            limit_bytes = _container_cgroup_reading(scope=CGROUP_SCOPE_AGENTS)[0]
         if limit_bytes is not None and limit_bytes > 0:
             limit_mb = limit_bytes // (1024 * 1024)
             total_mb = min(total_mb, limit_mb) if total_mb > 0 else limit_mb
@@ -725,14 +728,19 @@ class AgentBudget(ThrottleLine):
         try:
             await future
         except BaseException:
-            if waiter in self._waiters:
+            if future.done() and not future.cancelled():
+                self.end_claim(key)  # granted just as it was cancelled: give it back
+                raise
+            if waiter in self._waiters:  # else a pass of the line dropped it first
                 self._waiters.remove(waiter)
-                if key not in self._held:
-                    self._person_keys.discard(key)
-                    self._person_children.discard(key)
-                    self._share_of.pop(key, None)
-            elif future.done() and not future.cancelled():
-                self.release(key)  # granted just as it was cancelled: give it back
+                if self._waiters and self._recheck_handle is not None:
+                    # It may have held others back: one pass for all cancelled together.
+                    self._recheck_handle.cancel()
+                    self._recheck_handle = loop.call_later(0, self._recheck, loop)
+            if key not in self._held and all(w.key != key for w in self._waiters):
+                self._person_keys.discard(key)
+                self._person_children.discard(key)
+                self._share_of.pop(key, None)
             raise
 
     def take_now(self, key: str) -> None:
@@ -749,6 +757,12 @@ class AgentBudget(ThrottleLine):
             # This holder's claim was already given back (:meth:`give_back`).
             self._given_back.discard(key)
             return
+        self.end_claim(key)
+
+    def end_claim(self, key: str) -> None:
+        """End one claim on *key* that nobody gave back: a failed claim ends its own, and
+        leaves another holder's :meth:`give_back` for that holder's release."""
+        key = canonical_key(key)
         held = self._held.get(key)
         if held is None:
             return
@@ -1070,7 +1084,8 @@ class AgentBudget(ThrottleLine):
                 index += 1
                 continue
             if ahead and self.in_use + ahead > limit:
-                return
+                index += 1  # held behind the head; a later lent child still passes
+                continue
             chosen = self._fairest(index)
             if chosen != index:
                 # The fairest share's claim weighs more than the room left; the one

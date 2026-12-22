@@ -58,6 +58,12 @@ class _EveryServer:
         return False
 
 
+class _FourSlots(_EveryServer):
+    """A price of four slots: main's price of a process outside the sharing backend."""
+
+    floor = 4.0
+
+
 class _NoLine(AgentBudget):
     """Before the heavy line: every claim fits the limit."""
 
@@ -491,5 +497,55 @@ def test_a_light_claim_passes_a_heavy_one_held_by_order_behind_a_line_held_one()
         for task in (engine, two):
             task.cancel()
         await asyncio.gather(engine, two, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_a_child_whose_parent_can_lend_again_passes_a_held_light_waiter():
+    """Three parents hold every slot but one; a heavy and a light waiter are in line, then
+    the first parent's next child. When that parent's running child ends, its slot can be
+    lent again: the light waiter, held behind the heavy one, does not end the walk."""
+    budget = _budget(width=4)
+
+    async def run() -> None:
+        for n in range(3):
+            await finished(budget.acquire(f"parent-{n}"), "a parent")
+        budget.note_parent("sub-0", "parent-0")
+        await finished(budget.acquire("sub-0", priority=PRIORITY_CHILD), "the first child")
+        heavy = asyncio.create_task(
+            budget.acquire("heavy", priority=PRIORITY_CHILD, own_engine=_FourSlots())
+        )
+        await _settle()
+        light = asyncio.create_task(budget.acquire("light", priority=PRIORITY_CHILD))
+        budget.note_parent("sub-1", "parent-0")
+        child = asyncio.create_task(budget.acquire("sub-1"))
+        await _settle()
+        assert not (heavy.done() or light.done() or child.done())
+        budget.release("sub-0")
+        await finished(child, "the child its parent can carry")
+        assert budget._held["sub-1"].lender == "parent-0"
+        assert not heavy.done() and not light.done()  # the line keeps its order
+        for task in (heavy, light):
+            task.cancel()
+        await asyncio.gather(heavy, light, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_a_cancelled_waiter_lets_the_ones_it_held_back_go():
+    """No slot ends, so only the cancel itself can move the line before the recheck."""
+    budget = _budget(width=4)
+
+    async def run() -> None:
+        for n in range(3):
+            await finished(budget.acquire(f"one-{n}"), "a claim")
+        heavy = asyncio.create_task(budget.acquire("heavy", own_engine=_FourSlots()))
+        await _settle()
+        light = asyncio.create_task(budget.acquire("light"))
+        await _settle()
+        assert not light.done()
+        heavy.cancel()
+        await finished(light, "the waiter behind the cancelled one")
+        await asyncio.gather(heavy, return_exceptions=True)
 
     asyncio.run(run())

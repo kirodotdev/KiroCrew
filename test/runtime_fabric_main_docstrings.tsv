@@ -102,7 +102,6 @@ src/kiro_crew/providers/base.py	LLMProvider.runtime_abort_target
 src/kiro_crew/providers/mirrors/identity.py	control_plane_instance_env
 src/kiro_crew/runtime_reconcile.py	_leases_on_pid
 src/kiro_crew/sandbox_slice.py	_default_max_total_memory_mb
-src/kiro_crew/sandbox_slice.py	ensure_agents_slice_limits
 src/kiro_crew/session_allocation.py	SessionAllocationService.release
 src/kiro_crew/session_allocation_parts/get_or_create.py	_end_started_provider
 src/kiro_crew/session_allocation_parts/get_or_create.py	_held_start_permit

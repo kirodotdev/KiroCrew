@@ -266,6 +266,17 @@ def test_a_container_limit_below_the_host_is_the_machine(monkeypatch):
     assert AgentBudget().limit() == 112
 
 
+def test_a_cap_on_the_gateway_alone_is_not_the_machine(monkeypatch):
+    """A 3 GiB service limit on a gateway whose agents run in a slice outside it."""
+    _host(monkeypatch, total_gb=256, available_gb=250)
+
+    def reading(*, scope="own", **_k):
+        return (3 * 1024**3, 1.0) if scope != subagent.CGROUP_SCOPE_AGENTS else (None, -1.0)
+
+    monkeypatch.setattr(subagent, "_container_cgroup_reading", reading)
+    assert AgentBudget().limit() == 1984
+
+
 @pytest.mark.asyncio
 async def test_order_holds_at_the_machine_width_person_then_child_then_background(monkeypatch):
     """The width changes; the line does not. Full at the machine's 2032, a person is

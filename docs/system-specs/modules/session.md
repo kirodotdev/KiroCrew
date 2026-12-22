@@ -2780,8 +2780,10 @@ against sweep completeness, and are torn down at `close_all`.
   profile (`session_runs_remotely`); it keeps the ordinary timeout, as every chat
   does with the fabric off. The choice is read only for a session whose bound
   marker remains (`SessionEnvironmentChoices.may_be_bound`, one stat; every row
-  is written after its marker), so the sweep, synchronous on the loop, reads no
-  choices store for a chat never bound. A session whose marker remains counts as
+  is written after its marker), so the sweep reads no choices store for a chat never
+  bound. The two facts that can read a file, `resumable` and `workspace_hold`, are asked
+  off the event loop after the scan let the registry lock go
+  (`session_hibernate.held_on_disk`), only of the candidates hibernation alone would end. A session whose marker remains counts as
   bound when the store cannot be read; a never-bound session is local either way.
   The scan asks these holds only of a session idle past its hibernation limit
   (`limit_for` with the scan's `now`): one that is not is not idle past the
@@ -2794,11 +2796,12 @@ against sweep completeness, and are torn down at `close_all`.
   still names the session id, so the next message resumes it with `session/load`
   and nothing is shown. One sweep ends every expired tenant of a shared process:
   ending one makes the engine send frames to its co-tenants, so once the sweep
-  has ended a tenant of a shared chat process, a co-tenant is re-read with the
-  frame stamp its scan saw (`session_hibernate.recheck_activity`); a turn, read
-  live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
-  records it due at the ordinary limit, and `expire_hibernated` fires
-  `on_session_expire` at a later sweep once that limit has passed, unless the
+  has ended a tenant of a shared chat process, a co-tenant on that same runtime
+  is re-read with the frame stamp its scan saw (`session_hibernate.recheck_activity`);
+  a turn, read live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
+  records its last activity, and `expire_hibernated` fires
+  `on_session_expire` at a later sweep once the ordinary limit in force at that sweep
+  has passed, unless the
   session came back first. Incognito and temporary sessions, and every other
   harness, keep the ordinary limit. There is no setting: with the runtime fabric off
   (`edition_locks.runtime_fabric_on`) `session_hibernate` is not loaded, `_expire_idle`
@@ -8234,7 +8237,8 @@ must not wait for a slot. A lifecycle lease
 (`mark_lifecycle_lease`) gives its own claim back (`give_back`), and its one later
 release does nothing: an idle listening life is not active work, and another turn's
 claim on the key keeps its count. A key owes at most one such release however often
-it gives back, since a channel member re-claims and gives back after each clear or
+it gives back, and only that holder's release uses it up (a failed claim of another task
+ends its own count, `end_claim`), since a channel member re-claims and gives back after each clear or
 reset but releases once. A lifecycle holder's active turns (`set_lifecycle_turn_active`) take no claim
 either, so the budget does not count them: a channel agent's turns can run past
 the memory the limit read. A won-race retry the same task makes inside one claim (`_BUDGET_CLAIM`)
@@ -8250,7 +8254,8 @@ the slots held at the reading, until it has waited `LOW_HOLD_SECS` (1,200 s, the
 table's own bound), after which it meets the ordinary limit. Above the line, and for a
 person or a conductor always, it never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
 rises past `machine_slots`, what the whole machine buys at the same price
-(physical memory, or the container's cgroup limit when lower, less `RESERVE_MB`),
+(physical memory, or the lowest cgroup limit agents run under when lower, never a cap on
+the gateway alone, less `RESERVE_MB`),
 so a slot held whose session has not yet taken its memory, and so is read again as
 free, cannot admit more turns than the machine holds (256 GB: 2032 slots; 16 GB:
 112). A held slot WEIGHS one session, except a lean one: a claim whose session's
@@ -8425,7 +8430,8 @@ half the limit, at least `MIN_SLOTS` (on an 8 GB host 3 engines of their own at 
 registry mode and 5 every-server claims where chats share, against 6 and 13 before this
 line, model), so heavy claims still run beside other work. A heavy waiter held only by its line
 (it fits the limit) never holds back a waiter of one slot or less behind it that fits, as a
-throttled or capped waiter does not (`AgentBudget._wake`, one walk that asks each waiter's
+throttled or capped waiter does not, and a waiter the walk leaves in line never ends it:
+a child behind it whose parent has a slot to lend still starts (`AgentBudget._wake`, one walk that asks each waiter's
 price once a wake, plus once more for a fairest pick that is not the head, which is judged by its own throttle and limit); claims heavier than a slot keep their order among themselves, and
 waiters full at the limit keep theirs. So it
 waits while lighter claims hold `in_use` above its line less its weight, with no bound:
