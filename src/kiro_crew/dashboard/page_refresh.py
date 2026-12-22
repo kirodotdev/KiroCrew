@@ -336,6 +336,10 @@ def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
     except (instance_store.InstanceError, OSError) as exc:
         # A record that cannot be read (damaged, or not an object) decides nothing.
         raise PageUnreadable(f"{slug}'s page record cannot be read: {exc}") from None
+    if record.state == instance_store.STATE_ERROR:
+        # A record of another schema, or with no version, is damaged, not empty: it must
+        # not read as "no package" and remove the jobs the owner turned on.
+        raise PageUnreadable(f"{slug}'s page record is damaged: {record.state_reason}")
     if not record.package_slug or not record.package_digest:
         return record.instance_version, None
     pinned = instance_store.pinned_package(record)

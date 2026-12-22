@@ -606,3 +606,21 @@ def test_a_refresh_check_that_raises_skips_the_job(monkeypatch) -> None:
     own = page_refresh.managed_key("ada-bot", "ci")
     crons = _Crons([_Job("a1", managed_by=own)])
     assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 0
+
+
+def test_a_damaged_page_record_reads_as_unreadable_not_as_no_page(monkeypatch) -> None:
+    """A record in the error state keeps the Bot's jobs: it is not "no package"."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    damaged = SimpleNamespace(
+        state=instance_store.STATE_ERROR,
+        state_reason="written under another schema",
+        package_slug="",
+        package_digest="",
+        instance_version=0,
+    )
+    monkeypatch.setattr(instance_store, "read", lambda _slug: damaged)
+    with pytest.raises(page_refresh.PageUnreadable):
+        page_refresh.applied_package("ada-bot")

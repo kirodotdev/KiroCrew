@@ -824,6 +824,7 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
             if reason:
                 _audit_fire_time_decision(job.id, "dashboard_refresh_script", "denied", reason)
                 return reason
+            _audit_fire_time_decision(job.id, "dashboard_refresh_script", "allowed")
     return None
 
 
