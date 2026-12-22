@@ -482,7 +482,8 @@ def claude_user_memory_files(project: str | None, *, launched: bool = False) -> 
 
     try:
         base = claude_config_dir()
-        if base is None or a_source_withholds_user_memory(project):
+        # Claude Code resolves a relative one against its own working directory.
+        if base is None or not base.is_absolute() or a_source_withholds_user_memory(project):
             return frozenset()
         if not launched and not next_launch_loads_user_memory():
             return frozenset()

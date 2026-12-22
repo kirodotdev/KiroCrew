@@ -385,6 +385,18 @@ def test_a_reused_process_answers_for_the_environment_it_was_launched_with(
     assert _turn(tmp_path, provider, fresh=fresh).count(RULE) == copies
 
 
+@pytest.mark.parametrize("variable", ["CLAUDE_CONFIG_DIR", "HOME"])
+def test_a_relative_config_directory_keeps_crews_copy(home, tmp_path, monkeypatch, variable):
+    """Claude Code resolves it from its own working directory, not the gateway's."""
+    _linked_rule(home)
+    monkeypatch.chdir(tmp_path)
+    if variable == "HOME":
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("home")))
+    else:
+        monkeypatch.setenv(variable, "home/.claude")
+    assert not _provider(tmp_path / "project").user_memory_loaded
+
+
 @pytest.mark.parametrize(
     ("launched", "loads"),
     [
