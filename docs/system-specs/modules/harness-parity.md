@@ -295,7 +295,11 @@ in `ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS` (KAS), the same predicate also forw
 message that is exactly `/<name>` of a row the live session advertised with
 `_meta.kiro.type: "prompt"`; skill, steering and custom-agent rows, text after the
 name and unadvertised names keep the prompt path, and a row a skill, steering file
-or agent also lists under its name is not kept as a prompt. The app-grant refusal
+or agent also lists under its name is not kept as a prompt. Only the prompt rows are
+kept (`bounded_commands(..., prompts_only=True)`): KAS lists every custom agent and
+skill ahead of its prompts, so a bound that counted them kept no prompt on a host with
+a few hundred of those. A drop past a bound is logged once per session, and again
+only when it grows. The app-grant refusal
 reads the forward as it reads claude's, and an app's turn (`_turn_actor == "app"`)
 never takes it: the refusal judged the send on arrival, maybe before the session
 advertised the prompt, so the words stay text. Nor does a turn restored from disk,
