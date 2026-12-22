@@ -41,7 +41,13 @@ What each one does with a server that is not Kiro Crew's, against main's answer:
   later assemblies (a new grant, a reinjection, a recovery, the start after a
   hibernation) keep them so (:func:`start_rule`), until a frame says NOT_IN_FORCE.
 * PENDING: waits for a verdict, at most :data:`RULE_WAIT_SECS`, then refused. A session
-  still PENDING at its first turn is handed back.
+  still PENDING at its first turn is handed back, and so is one whose start took longer
+  than that wait: the engine has dropped the servers refused meanwhile.
+
+A server that declares ``waitForReady`` never goes on the front
+(``http_session.serve_over_http``): the engine answers ``session/new``, and sends both
+frames, only once that server is ready, so its handshake would wait for a verdict that
+waits for it.
 
 The engine's sandbox is one per process, so on a shared engine a session that turns it on
 changes the frames of every session there, and each of those with a third-party server is
@@ -215,6 +221,11 @@ def bind(runtime: Any, session_id: str, stub_session_token: str) -> None:
 
     if not session_id or stub_session_token not in _GRANTED:
         return
+    granted = _GRANTED[stub_session_token]
+    granted.start_outlasted_rule_wait = (
+        time.monotonic() - granted.granted_at > RULE_WAIT_SECS
+        and _third_party_on_front(granted.frame)
+    )
     _table(runtime, _BOUND_ATTR)[session_id] = stub_session_token
     _decide(runtime, session_id)
 
@@ -249,6 +260,8 @@ def _decide(runtime: Any, session_id: str) -> None:
     if now == PENDING:
         # Nothing named yet: gatewayd holds the session's requests as PENDING already.
         return
+    if now == NOT_IN_FORCE and granted.start_outlasted_rule_wait:
+        now = HAND_BACK
     if granted.frame.get("rule") != now:
         _set(stub, granted, now, session_id)
 
@@ -270,6 +283,16 @@ def _send(socket_path: str, stub: str, rule: str) -> None:
     task = loop.create_task(_send_rule(socket_path, stub, rule))
     _SENDS.add(task)
     task.add_done_callback(_SENDS.discard)
+
+
+def resend_if_changed(stub: str, granted: Any, carried: Any) -> None:
+    """Send *granted*'s verdict when it was named while a re-grant carrying *carried* was sent.
+
+    Its own ``http_rule`` frame may have reached the new daemon before the grant did.
+    """
+    rule = granted.frame.get("rule")
+    if rule is not None and rule != carried:
+        _send(granted.socket_path, stub, rule)
 
 
 async def _send_rule(socket_path: str, stub: str, rule: str) -> None:

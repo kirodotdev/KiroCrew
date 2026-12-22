@@ -4018,9 +4018,9 @@ that stub's `timeout`: 120 s for a Crew server, else the `timeout` (or
 else the block default, so the
 connect is not held to 60 s while the server waits in the daemon's spawn gate (KAS
 0.66.117 reads `_meta.kiro.timeout` on an `http` element through the same entry
-schema; `test_kas_front_element_timeout_pin.py`). It carries the stub's
-`waitForReady` under the same rule, which `http_element` also carries over; a Crew
-server's element does not. Any
+schema; `test_kas_front_element_timeout_pin.py`). A stub that declares
+`waitForReady` is never replaced
+([mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md#the-organizations-sandbox-rule-on-the-http-front)). Any
 other caller entry, non-managed or command-less, keeps the host defaults (a moved
 user server carries its own, above), and the agent-block path carries no pin.
 

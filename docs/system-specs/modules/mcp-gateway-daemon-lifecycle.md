@@ -256,7 +256,12 @@ sends one `session/load` and has no handshake refused.
 Kiro Crew's own servers on the front. A frame that says `not_in_force` ends it.
 `not_in_force` is never kept, and a gateway restart keeps nothing: both start `pending`.
 
-A session still `pending` at its first turn is handed back.
+A session still `pending` at its first turn is handed back. So is one whose start took
+longer than the front holds a request (below): the engine has dropped the servers the
+front refused meanwhile. A server that declares `waitForReady` never goes on the front
+(`http_session.serve_over_http` keeps its stub): KAS answers `session/new`, and sends
+both frames, only once such a server is ready, so its handshake would wait for a verdict
+that waits for it.
 
 Under a declared MCP registry (`agent.mcp_registry_mode`, or the security policy's) the
 scope is `none`: the front replaces nothing. The engine drops every entry that is not a
@@ -272,7 +277,8 @@ bound (`http_session.note_http_session` calls `http_rule.bind`). The gateway wri
 verdict into the grant record (so the re-grant after a gatewayd restart carries it as
 the frame's `rule`) and sends gatewayd an `http_rule` control frame
 (`daemon/control.py`, owner only, like `http_grant`; `http_rule.apply_rule`). A later
-frame that changes the verdict sends another. The session's end drops its frames
+frame that changes the verdict sends another, and so does a re-grant that was on the wire
+when the verdict was named (`http_rule.resend_if_changed`). The session's end drops its frames
 (`http_rule.forget`).
 
 gatewayd holds every third-party request on a grant whose verdict is `pending` for at

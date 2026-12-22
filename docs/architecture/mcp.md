@@ -3016,8 +3016,8 @@ A server that is not Kiro Crew's gets main's answer under the organization's san
 rule: each request on the front waits for the session's verdict (at most 20 s), is
 served only when no sandbox is asked for. Where one is, running or not, the engine
 decides as on main: the session's entries are sent again as main's before its turn, and
-the chat keeps them so across a hibernation. Under a declared MCP registry the front
-replaces nothing. Kiro Crew's own servers (every
+the chat keeps them so across a hibernation. A server that declares `waitForReady` stays
+its stub. Under a declared MCP registry the front replaces nothing. Kiro Crew's own servers (every
 `KIROCREW_BIN_MCP_SERVERS` name, the set main's rule path serves over its loopback web
 entries) never wait and are refused only where the engine could not read the rules,
 where main's start stops. The gateway names the verdict from the two rule

@@ -189,6 +189,36 @@ def test_only_a_hand_back_is_kept_for_the_next_start(sent: list, policy: str, st
     assert http_rule.start_rule("dashboard:chat-a") == http_rule.PENDING
 
 
+@pytest.mark.parametrize("servers", [{THIRD: []}, {"kirocrew-core": []}])
+def test_a_start_longer_than_the_front_holds_a_request_is_handed_back(
+    sent: list, servers: dict
+) -> None:
+    # The front refused the session's third-party handshakes at the bound, before the
+    # engine named any rule, and the engine dropped those servers for the session.
+    runtime = _runtime()
+    record = _record(STUB, "dashboard:chat-a", servers)
+    record.granted_at -= http_rule.RULE_WAIT_SECS + 1
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "isEnterprise": False})
+    http_rule.bind(runtime, "s1", STUB)
+    # A repeated frame does not take it back before the turn.
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "isEnterprise": False})
+    want = http_rule.HAND_BACK if THIRD in servers else http_rule.NOT_IN_FORCE
+    assert [rule for _path, _stub, rule in sent] == [want]
+    provider = _Provider(runtime, "s1")
+    http_rule.hand_back_at_turn(provider)
+    assert provider.marked == (1 if THIRD in servers else 0)
+
+
+@pytest.mark.parametrize("carried", [None, http_rule.NOT_IN_FORCE])
+def test_a_verdict_named_while_a_regrant_was_sent_is_sent_again(sent: list, carried: Any) -> None:
+    record = _record(STUB, "dashboard:chat-a", {THIRD: []})
+    http_rule.resend_if_changed(STUB, record, carried)
+    assert sent == []
+    record.frame["rule"] = http_rule.NOT_IN_FORCE
+    http_rule.resend_if_changed(STUB, record, carried)
+    assert len(sent) == (1 if carried is None else 0)
+
+
 def test_a_frame_naming_no_session_or_another_method_is_not_kept(sent: list) -> None:
     runtime = _runtime()
     http_rule.note_frame(runtime, GOV, {"policyState": "in-force"})
@@ -302,6 +332,38 @@ async def test_under_a_declared_registry_the_front_replaces_nothing(
     # So each of Crew's servers still reaches the engine as a registry pointer.
     kept = mark_control_plane_pointers(out)
     assert [e["name"] for e in kept if e["_meta"]["kiro"]["type"] == "registry"] == names
+
+
+@pytest.mark.asyncio
+async def test_a_server_the_engine_waits_for_stays_its_stub(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # KAS sends the rule frames only once a ``waitForReady`` server is ready, so on the
+    # front its handshake would wait for a verdict that waits for it.
+    asked: list[dict] = []
+
+    async def grant(path: str, frame: dict) -> tuple:
+        asked.append(frame["servers"])
+        return 4242, 7, list(frame["servers"]), []
+
+    monkeypatch.setattr(http_session, "_grant", grant)
+    monkeypatch.setattr(http_session.http_listener, "held_port", lambda path: 4242)
+    monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda path: 7)
+
+    def stub(name: str, **more: Any) -> dict[str, Any]:
+        args = ["-m", http_session.STUB_MODULE, "--server", name]
+        return {"name": name, "command": "/usr/bin/python3", "args": args, "env": [], **more}
+
+    entries = [
+        stub("kirocrew-core", waitForReady=True),
+        stub(THIRD),
+        stub("waited", waitForReady=True),
+    ]
+    out = await http_session.serve_over_http(
+        "/sock", os.getpid(), "dashboard:chat-a", STUB, entries
+    )
+    assert [e.get("type") for e in out] == ["http", "http", None]
+    assert out[2] is entries[2] and sorted(asked[0]) == [THIRD, "kirocrew-core"]
 
 
 @pytest.mark.asyncio

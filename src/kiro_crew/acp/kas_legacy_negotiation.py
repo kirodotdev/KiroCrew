@@ -44,8 +44,7 @@ def _pin_legacy_negotiation(
     does not wait for the server. Any other server keeps the host's defaults.
     Copies, never mutates: the caller's entries are shared.
     With the Runtime Fabric on, an ``http`` element Crew's front put in a stub's
-    place gets that stub's ``timeout`` and ``waitForReady`` too
-    (``kas_legacy_negotiation_fabric``).
+    place gets that stub's ``timeout`` too (``kas_legacy_negotiation_fabric``).
     """
     out: list[dict[str, Any]] = []
     for element in servers:
@@ -73,5 +72,5 @@ def _pin_legacy_negotiation(
     if runtime_fabric_on():
         from kiro_crew.acp.kas_legacy_negotiation_fabric import pin_front_elements  # noqa: PLC0415
 
-        return pin_front_elements(out, stub_timeout_ms, unwaited)
+        return pin_front_elements(out, stub_timeout_ms)
     return out
