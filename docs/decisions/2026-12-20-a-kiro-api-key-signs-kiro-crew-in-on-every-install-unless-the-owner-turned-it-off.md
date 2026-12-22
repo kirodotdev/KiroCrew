@@ -6,7 +6,7 @@ Supersedes: 2026-12-19-a-kiro-api-key-signs-in-an-install-that-used-kiro-cli.md
 
 ## Decision
 
-`agent.kas_api_key_sign_in` is on unless the owner sets it, on every install: a `KIRO_API_KEY` the gateway starts with signs Kiro Crew's own engine in while the setting is not set; a `false` that `config.json` still holds from an earlier release is removed once as a superseded default (the `auto_adopt` path of `config/superseded_defaults.py`), only while its `meta.lastTouchedVersion` names v0.17 or older; a value set after that wins, as does a value in `config.local.json`; **Stop using key** and **Remove key** write `false` into `config.json`, which keeps the key off; a stored Kiro Crew sign-in still comes first unless `agent.kas_api_key_first` is on.
+`agent.kas_api_key_sign_in` is on unless the owner sets it, on every install: a `KIRO_API_KEY` the gateway starts with signs Kiro Crew's own engine in while the setting is not set; a `false` that `config.json` still holds from an earlier release is removed once as a superseded default (the `auto_adopt` path of `config/superseded_defaults.py`), only while its `meta.lastTouchedVersion` names a build before 0.17.0, v0.17.0-rc.3 or older, or a 0.17.0 nightly (the bare 0.17.0, rc.4 and later keep their `false`); a value set after that wins, as does a value in `config.local.json`; **Stop using key** and **Remove key** write `false` into `config.json`, which keeps the key off; a stored Kiro Crew sign-in still comes first unless `agent.kas_api_key_first` is on.
 
 ## Why
 
