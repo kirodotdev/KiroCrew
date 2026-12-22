@@ -7,7 +7,8 @@ line carrying the ``PROBE_*`` variables it was given, then one ``rpc`` line per
 request. It lists its ONE tool only when ``PROBE_TOKEN`` (or ``PROBE_VALUE``)
 equals the fixed placeholder below, so a harness that forwards an unexpanded
 ``${VAR}`` reference shows up as "started, no tools". The value is a fabricated
-placeholder by design; nothing here ever sees a credential.
+placeholder by design; nothing here ever sees a credential. With ``PROBE_HOLD`` naming a
+file, a tool call is answered only once that file exists.
 """
 
 import json
@@ -73,6 +74,8 @@ for line in sys.stdin:
     elif method == "tools/list":
         reply(mid, {"tools": TOOLS if token == EXPECT else []})
     elif method == "tools/call":
+        while (hold := os.environ.get("PROBE_HOLD")) and not os.path.exists(hold):
+            time.sleep(0.05)
         reply(mid, {"content": [{"type": "text", "text": f"{NAME} ok"}]})
     elif mid is not None and method in ("resources/list", "prompts/list"):
         reply(mid, {method.split("/")[0]: []})
