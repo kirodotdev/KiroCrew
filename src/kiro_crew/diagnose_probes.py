@@ -526,6 +526,7 @@ def probe_deprecated_agent_spec(ctx: ProbeContext) -> dict[str, Any]:
 def probe_cron_failing(ctx: ProbeContext) -> dict[str, Any]:
     pid = "cron_failing"
     from kiro_crew.config.loader import config_dir
+    from kiro_crew.cron_service.model import held_for_usage_limit
     from kiro_crew.cron_service.store import _CRONS_FILE, _read_job_records, _record_parked_by_run
     from kiro_crew.cron_service.store_location import store_path
 
@@ -545,7 +546,11 @@ def probe_cron_failing(ctx: ProbeContext) -> dict[str, Any]:
         # A fired one-shot's park carries the user-pause flag but is not a pause.
         if job.get("user_paused") and not _record_parked_by_run(job):
             continue
-        if job.get("last_status") != "error" and not job.get("auto_paused"):
+        # A run that waits for the usage limit is stored as an error and is not one.
+        failed = job.get("last_status") == "error" and not held_for_usage_limit(
+            job.get("last_status"), job.get("last_error_kind")
+        )
+        if not failed and not job.get("auto_paused"):
             continue
         error = str(job.get("last_error") or "").strip().splitlines()
         failing.append(

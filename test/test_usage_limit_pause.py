@@ -43,7 +43,7 @@ from kiro_crew.taskq.dependency import (
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until
 from kiro_crew.usage_limit_contract import UsageWindowReading
-from kiro_crew.usage_limit_cron_hold import hold_for_usage_limit
+from kiro_crew.usage_limit_cron_hold import USAGE_LIMIT_HELD_KIND, hold_for_usage_limit
 
 FIVE_HOUR_WITH_RESET = "Your 5-hour limit is reached. It resets in 2 hours."
 MONTHLY_NO_RESET = "The monthly usage limit has been reached"
@@ -579,7 +579,6 @@ class TestCronHold:
 
     def test_a_run_that_held_its_job_is_recorded_as_held(self):
         from kiro_crew.cron_service import execution
-        from kiro_crew.usage_limit_cron_hold import USAGE_LIMIT_HELD_KIND
 
         exc = _limit()
         job = _job(last_run_ts=1_000.0)
@@ -635,7 +634,7 @@ class TestCronHold:
         assert status == "failure"
 
     def test_the_schedule_row_names_the_wait_and_keeps_it_no_failure_after_the_reset(self):
-        from kiro_crew.usage_limit_cron_hold import USAGE_LIMIT_HELD_KIND, usage_limit_wait
+        from kiro_crew.usage_limit_cron_hold import usage_limit_wait
 
         job = _job(last_run_ts=1_000.0)
         job.last_status = "error"
@@ -701,6 +700,55 @@ class TestCronHold:
         third = CronService(base_dir=tmp_path)
         third._load()
         assert third.get_job(job.id).limit_hold_until == 0.0
+
+
+class TestAHeldJobIsNoFailure:
+    """Every reader that calls a stored ``error`` a failure leaves a held job out."""
+
+    def _held(self) -> CronJob:
+        return _job(
+            last_run_ts=1_797_000_000.0,
+            last_status="error",
+            last_error="You have reached your usage limit.",
+            last_error_kind=USAGE_LIMIT_HELD_KIND,
+        )
+
+    def test_the_doctor_and_cron_list_health(self):
+        job = self._held()
+        assert job.health() is None
+        job.last_error_kind = ""
+        assert job.health() == "error"
+        job.auto_paused = True
+        job.last_error_kind = USAGE_LIMIT_HELD_KIND
+        assert job.health() == "auto_paused"
+
+    def test_the_run_counts_of_the_cost_audit(self):
+        from kiro_crew.mcp_cron_list_render import _fold_runs
+
+        rows = [{"status": s, "summary": s} for s in ("held", "success", "failure")]
+        counts = _fold_runs(rows)
+        assert (counts["runs"], counts["failures"]) == (1, 1)
+
+    def test_the_channel_list(self):
+        from kiro_crew.messaging.commands import _cron_list
+
+        service = MagicMock(spec=["list_jobs"])
+        service.list_jobs.return_value = [self._held()]
+        text = _cron_list(service, {})
+        assert "⏳" in text and "❌" not in text
+
+    def test_the_diagnosis(self, tmp_path, monkeypatch):
+        import json
+
+        from kiro_crew import diagnose_probes as dp
+        from kiro_crew.config.loader import config_dir
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        record = {"id": "j", "name": "w", "last_status": "error"}
+        store = config_dir() / "crons.json"
+        for kind, status in ((USAGE_LIMIT_HELD_KIND, dp.OK), ("throttle", dp.PROBLEM)):
+            store.write_text(json.dumps({"jobs": [{**record, "last_error_kind": kind}]}))
+            assert dp.probe_cron_failing(MagicMock())["status"] == status
 
 
 class TestCronFailurePath:

@@ -23,7 +23,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from kiro_crew.cron_service.execution import USAGE_LIMIT_HELD_KIND
+from kiro_crew.cron_service.model import USAGE_LIMIT_HELD_KIND, held_for_usage_limit
 
 logger = logging.getLogger(__name__)
 
@@ -91,9 +91,8 @@ def usage_limit_wait(job: Any, now: float) -> tuple[bool, float | None]:
     failure; *until* is the reset while it is still ahead of *now* and the job is
     enabled, else ``None``.
     """
-    held = (
-        getattr(job, "last_status", None) == "error"
-        and getattr(job, "last_error_kind", "") == USAGE_LIMIT_HELD_KIND
+    held = held_for_usage_limit(
+        getattr(job, "last_status", None), getattr(job, "last_error_kind", "")
     )
     at = getattr(job, "limit_hold_until", 0.0)
     ahead = isinstance(at, (int, float)) and not isinstance(at, bool) and at > now

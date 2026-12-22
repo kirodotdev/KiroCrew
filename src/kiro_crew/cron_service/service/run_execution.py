@@ -86,8 +86,9 @@ def _run_status(job: CronJob, claim: _RunClaim | None, status: str) -> str:
     if claim is not None and claim.reaped:
         return trace_surfaces.STATUS_FAILED
     # A payload that never started, or a skipped run (which keeps the previous
-    # run's last_status), is neither a success nor a failure of the job.
-    if job.run_never_started or job.run_skipped:
+    # run's last_status), is neither a success nor a failure of the job, and nor is
+    # one that waits for the usage limit.
+    if job.run_never_started or job.run_skipped or job.usage_limit_held_run:
         return trace_surfaces.STATUS_SKIPPED
     if job.last_status == "error":
         return trace_surfaces.STATUS_FAILED

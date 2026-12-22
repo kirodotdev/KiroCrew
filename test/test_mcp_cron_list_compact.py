@@ -125,6 +125,17 @@ class TestCronListCompact:
         assert " ... " in out
         assert "Q" * 400 not in out
 
+    @pytest.mark.parametrize("args", [{}, {"verbose": True}])
+    def test_a_job_that_waits_for_the_usage_limit_shows_no_error(self, home, args):
+        svc = CronService(base_dir=home)
+        job = svc.add_job(name="heldjob", message="hi", every_secs=300)
+        job.last_status = "error"
+        job.last_error = "BOOM usage limit reached"
+        job.last_error_kind = "usage_limit_held"
+        svc._save()
+        out = _call_tool_inner("cron_list", args)
+        assert "BOOM" not in out and "usage limit" in out
+
     def test_compact_last_error_keeps_the_refusal_rule_at_its_end(self, home):
         """A gate refusal names its rule last, after a long command title."""
         svc = CronService(base_dir=home)

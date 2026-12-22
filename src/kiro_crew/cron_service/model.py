@@ -82,6 +82,20 @@ def used_servers_field(value: Any) -> dict[str, int]:
     return dict(sorted(kept, key=lambda pair: (pair[1], pair[0])))
 
 
+#: ``CronJob.last_error_kind`` of a run that met a spent usage limit and held its job
+#: (``usage_limit_cron_hold``).
+USAGE_LIMIT_HELD_KIND = "usage_limit_held"
+
+
+def held_for_usage_limit(last_status: object, last_error_kind: object) -> bool:
+    """Whether a job's last run waits for its usage limit: a wait, not a failure.
+
+    The run is stored with ``last_status`` ``error``, so every reader that calls an
+    ``error`` a failure asks this first; its history row says ``held``.
+    """
+    return last_status == "error" and last_error_kind == USAGE_LIMIT_HELD_KIND
+
+
 def parked_by_its_run(
     kind: object, user_paused: object, user_pause_requested: object, last_run_ts: object
 ) -> bool:
@@ -630,7 +644,8 @@ class CronJob:
         A user's own pause is not a health signal and hides both states; a
         one-shot its own run parked is not a user pause
         (:func:`parked_by_its_run`), so its failure still counts. Auto-pause wins
-        over a recorded error: re-triggering a paused job does not un-pause it.
+        over a recorded error: re-triggering a paused job does not un-pause it. A job
+        that waits for its usage limit to reset needs none (:func:`held_for_usage_limit`).
         """
         parked = parked_by_its_run(
             self.schedule.kind, self.user_paused, self.user_pause_requested, self.last_run_ts
@@ -639,7 +654,9 @@ class CronJob:
             return None
         if self.auto_paused:
             return "auto_paused"
-        if self.last_status == "error":
+        if self.last_status == "error" and not held_for_usage_limit(
+            self.last_status, self.last_error_kind
+        ):
             return "error"
         return None
 

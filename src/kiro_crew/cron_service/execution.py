@@ -21,14 +21,11 @@ import copy
 import math
 from typing import TYPE_CHECKING
 
+from kiro_crew.cron_service.model import USAGE_LIMIT_HELD_KIND
 from kiro_crew.executors import _CRON_QUEUE_WAIT_SECS, cron_gate_budget
 
 if TYPE_CHECKING:
     from kiro_crew.cron_service.model import CronJob
-
-#: ``CronJob.last_error_kind`` of a run that met a spent usage limit and held its job
-#: (``usage_limit_cron_hold``). Owned here so closing a run loads no usage-limit code.
-USAGE_LIMIT_HELD_KIND = "usage_limit_held"
 
 # Margin the per-wake budget must leave above a command/script subprocess
 # timeout: the wake deadline cancels only the executor FUTURE (threads are
