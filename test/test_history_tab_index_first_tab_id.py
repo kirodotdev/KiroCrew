@@ -140,3 +140,42 @@ def test_reopening_a_chat_with_a_tab_chain_reads_the_same_history(tmp_path):
         m["content"] for m in ConversationLog(tmp_path).read_messages_chained("dashboard:chat-t-2")
     ]
     assert kept == fresh == ["first session", "first reply", "second session"]
+
+
+def _peer_segment(tmp_path) -> None:
+    """Another writer of the same history creates a transcript of ``tab-t``."""
+    ConversationLog(tmp_path).append("dashboard:chat-t-2", "user", "peer", tab_id="tab-t")
+
+
+@pytest.mark.parametrize("write", ["append", "birth"])
+@pytest.mark.parametrize("known_tab", [True, False])
+def test_a_local_segment_does_not_hide_a_peers(tmp_path, write, known_tab):
+    log = ConversationLog(tmp_path)
+    log.append("dashboard:chat-old-1", "user", "old", tab_id="tab-old")
+    if known_tab:
+        log.append("dashboard:chat-t-1", "user", "first", tab_id="tab-t")
+    assert log.read_messages_chained("dashboard:chat-old-1")
+    _peer_segment(tmp_path)
+    key = "dashboard:chat-t-3"
+    if write == "birth":
+        _birth(log, key, "tab-t")
+        log.append(key, "user", "local")
+    else:
+        log.append(key, "user", "local", tab_id="tab-t")
+    kept = [m["content"] for m in log.read_messages_chained(key)]
+    assert kept == [*(["first"] if known_tab else []), "peer", "local"]
+    assert _kept_index(log) == _fresh_index(tmp_path)
+
+
+def test_a_declined_rewrite_puts_no_tab_id_in_the_index(tmp_path):
+    """A legacy transcript that starts with a message takes no metadata line, so a tab id
+    named for it is on no disk and in no chain."""
+    log = ConversationLog(tmp_path)
+    log.append("dashboard:chat-t-1", "user", "first", tab_id="tab-t")
+    legacy = log._path("dashboard:chat-legacy-1")
+    legacy.write_text('{"role": "user", "content": "legacy"}\n', encoding="utf-8")
+    assert log.read_messages_chained("dashboard:chat-t-1")
+    log.update_metadata("dashboard:chat-legacy-1", {"tab_id": "tab-t"})
+    assert "tab-t" not in legacy.read_text(encoding="utf-8")
+    assert log._tab_id_index is not None
+    assert _kept_index(log) == _fresh_index(tmp_path)

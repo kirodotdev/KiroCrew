@@ -3,7 +3,7 @@
 ``ExecutionContext`` carries ``mcp_selection`` and ``mcp_granted`` in every process
 (a process the gateway did not start reads the switch as off and must keep what an on
 gateway stored). With the switch on, ``execution_context._vouch`` also refuses to vouch
-a record whose tuple is over :data:`_MAX_RETAINED_SERVERS` entries or holds an entry
+a record whose tuple is over :data:`~kiro_crew.execution_context.MAX_RETAINED_SERVERS` entries or holds an entry
 over the string bound, as it refuses an oversized id.
 
 It also keeps the generation mark (:data:`MCP_MARK_KEY`) beside the payload of a
@@ -46,11 +46,8 @@ MCP_FIELDS = ("mcp_selection", "mcp_granted", "mcp_bare")
 _LOST_LOCK = threading.Lock()
 #: Session keys whose lost fields this process has already logged (one line each).
 _LOST_LOGGED: set[str] = set()
-
-#: Most entries a retained MCP server tuple (``mcp_selection``, ``mcp_granted``) may hold:
-#: 16 times the selection writers' ``MAX_NAMES`` and above any grant union a real spec
-#: can reach; over it this process does not vouch the record, as for an oversized id.
-_MAX_RETAINED_SERVERS = 1024
+#: Most keys :data:`_LOST_LOGGED` holds; past it a loss is not logged.
+_MAX_LOST_LOGGED = 4096
 
 
 def oversized_servers(key: tuple[str, str], execution: ExecutionContext) -> bool:
@@ -58,10 +55,11 @@ def oversized_servers(key: tuple[str, str], execution: ExecutionContext) -> bool
     vouched, and any entry an earlier admission left under *key* is withdrawn."""
     from kiro_crew import execution_context as ec
 
+    limit = ec.MAX_RETAINED_SERVERS
     for name in ("mcp_selection", "mcp_granted"):
         names = getattr(execution, name) or ()
-        if len(names) > _MAX_RETAINED_SERVERS:
-            reason = f"{name} holds more than {_MAX_RETAINED_SERVERS} entries"
+        if len(names) > limit:
+            reason = f"{name} holds more than {limit} entries"
         elif any(len(n) > MAX_SHORT_STRING for n in names):
             reason = f"{name} exceeds {MAX_SHORT_STRING} chars"
         else:
@@ -100,7 +98,7 @@ def note_lost_mcp_fields(session_key: str, record: Mapping[str, Any]) -> None:
     if record.get(MCP_MARK_KEY) is None or _carries_mcp_fields(record.get(EXECUTION_CONTEXT_KEY)):
         return
     with _LOST_LOCK:
-        if session_key in _LOST_LOGGED:
+        if session_key in _LOST_LOGGED or len(_LOST_LOGGED) >= _MAX_LOST_LOGGED:
             return
         _LOST_LOGGED.add(session_key)
     logger.warning(

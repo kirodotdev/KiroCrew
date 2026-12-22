@@ -42,6 +42,17 @@ def _bound(state: Any) -> set[str]:
     return bound if isinstance(bound, set) else set()
 
 
+#: From this many noted bindings on, a new one first drops those of closed chats.
+_BOUND_PRUNE_AT = 4096
+
+
+def _keep_open(state: Any, keys: set[str]) -> None:
+    """Drop from *keys* every chat that is closed: one opened again is noted again."""
+    slots = getattr(state, "_slots", None)
+    if isinstance(slots, dict):
+        keys.intersection_update(slots)
+
+
 def has_binding(slot_key: str) -> bool:
     """Whether *slot_key* is bound to a work item. Reads disk: off the loop.
 
@@ -64,6 +75,8 @@ def note_bound(state: Any, slot_key: str) -> None:
         return
     bound = getattr(state, "_work_bound_slots", None)
     if isinstance(bound, set) and slot_key:
+        if len(bound) >= _BOUND_PRUNE_AT:
+            _keep_open(state, bound)
         bound.add(slot_key)
 
 
@@ -108,8 +121,7 @@ async def startup_seed(app: Any) -> None:
         except Exception:
             logger.debug("bound worker seed failed", exc_info=True)
             return
-        for key in keys:
-            note_bound(state, key)
+        _bound(state).update(keys)  # not pruned: the restore may still be opening chats
 
     task = asyncio.ensure_future(seed())
     tasks = getattr(state, "_background_tasks", None)
@@ -160,6 +172,7 @@ def note_person_opened(state: Any, slot_key: object) -> None:
         )
     if slot is None:
         return  # marked opened by the first focus that finds the slot
+    _keep_open(state, opened)
     opened.add(slot_key)
     if getattr(slot, "running", False):
         return  # a running turn summarizes at its own end

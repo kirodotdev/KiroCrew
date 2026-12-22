@@ -554,3 +554,52 @@ def test_the_test_floor_puts_the_probe_back_as_import_left_it(fresh_probe):
     conftest_resets_memos._to_import_state()
     assert len(turn_timing_probe._samples) == 0
     assert turn_timing_probe._state == {"task": None, "window": None}
+
+
+@pytest.mark.asyncio
+async def test_a_tool_runs_until_its_terminal_status_not_its_first_output(
+    monkeypatch, fresh_probe, caplog
+):
+    from types import SimpleNamespace
+
+    clock = [100.0]
+    monkeypatch.setattr(turn_timing.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(turn_timing, "ENABLED", True)
+    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
+    turn_timing.ensure("chat-stream", "sse")
+
+    def event(at: float, kind: str, status: str, call: str) -> None:
+        clock[0] = 100.0 + at
+        turn_timing.tool_event(
+            SimpleNamespace(kind=kind, tool_status=status, tool_call_id=call, tool_name=call)
+        )
+
+    event(0.0, "tool_call", "pending", "shell")
+    event(1.0, "tool_result", "in_progress", "shell")
+    event(5.0, "tool_result", "completed", "shell")
+    event(6.0, "tool_result", "completed", "shell")  # a repeat moves nothing
+    event(6.0, "tool_call", "pending", "running")
+    event(7.0, "tool_result", "in_progress", "running")
+    event(7.0, "tool_call", "pending", "file")
+    event(9.0, "tool_result", "", "file")  # read back from kiro-cli's session file
+    turn_timing.emit("visible")
+
+    (line,) = _records(caplog)
+    tools = dict(part.split("=", 1) for part in line.split()[1:])["tools"].split(",")
+    assert [t.split("+")[1] for t in tools] == ["5000.0", "-", "2000.0"]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_record_keeps_bounded_strings(monkeypatch, fresh_probe):
+    from types import SimpleNamespace
+
+    from kiro_crew.constants import MAX_SHORT_STRING
+
+    monkeypatch.setattr(turn_timing, "ENABLED", True)
+    turn_timing.ensure("chat-long", "sse")
+    call = dict(tool_call_id="i" * 100_000, tool_name="n" * 100_000, mcp_server_name="s")
+    turn_timing.tool_event(SimpleNamespace(kind="tool_call", tool_status="pending", **call))
+    turn_timing.tool_event(SimpleNamespace(kind="tool_result", tool_status="completed", **call))
+    ((key, entry),) = turn_timing._current.get()["tools"].items()
+    assert len(key) <= MAX_SHORT_STRING and len(entry["name"]) <= MAX_SHORT_STRING
+    assert "end" in entry  # both events reached one record

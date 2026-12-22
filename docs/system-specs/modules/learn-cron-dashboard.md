@@ -961,8 +961,9 @@ Each recovery step (`_resume`, `on_dead_turn`, a hold's release) runs under
 preparation, the window load) and the item read included, is a miss, as is a trace,
 a give-up or a gone conductor's report that did not land (`record_gateway_report`
 returned `""`: a refused acting unit, a dirty board, a refused store write, a crew-log
-line that did not land, or an item that closed or took a `done` or reasoned report
-since the step read it). A miss (`_Recovery._missed`) reads the item again strictly: only a
+line that did not land, or an item that closed, took a `done` or reasoned report or
+went to another worker since the step read it: each gateway report names its worker,
+and the ledger write compares it with the item's under the item lock). A miss (`_Recovery._missed`) reads the item again strictly: only a
 read that succeeded may say the item closed, done or reasoned, which ends it with no
 try and no bell (so a report the item already answers stays quiet); an
 unreadable item is a miss. Otherwise the step is tried again at
