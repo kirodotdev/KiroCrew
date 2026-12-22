@@ -63,7 +63,8 @@ Codex is confined by Crew's sandbox and by nothing else
 is False and Crew's own seatbelt/bubblewrap wrapper is the only OS confinement a
 codex session gets. Codex's own sandbox modes build an OS sandbox (bubblewrap on
 Linux, Seatbelt on macOS) that cannot start inside Crew's; ``external-sandbox`` is
-the mode that leaves confinement to Crew.
+the mode that leaves confinement to Crew. Crew asks for it only in a spawn that
+also turns Codex's terminal sessions off (:data:`CODEX_NO_TERMINAL_CONFIG`).
 
 Crew's tool gate ENFORCES codex, so the spawn carries a credential mask on its
 ``SpawnPlan``. For an enforced host that mask is the only thing between a
@@ -157,7 +158,11 @@ from typing import Any
 
 from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
-from kiro_crew.acp.client_spawn_env import _CODEX_ACP_PKG_ENTRY, CODEX_ACP_BIN
+from kiro_crew.acp.client_spawn_env import (
+    _CODEX_ACP_PKG_ENTRY,
+    CODEX_ACP_BIN,
+    CODEX_ACP_NPM_PKG,
+)
 from kiro_crew.acp.codex_sqlite import SQLITE_HOME_ENV, seed_private_state
 from kiro_crew.acp.codex_subagent_wire import CODEX_CLIENT_CAPABILITIES
 from kiro_crew.acp.harness._common import MembershipHarness
@@ -181,7 +186,10 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_ipc_wire import PICKUP_ENV
 from kiro_crew.agent_sdk import codex_transcripts
-from kiro_crew.agent_sdk.backends import ACP_BACKENDS_PLAN_CHECKLIST
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKENDS_PLAN_CHECKLIST,
+    codex_external_sandbox_enabled,
+)
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
 from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.kas_env_shim import SHIM_MODULE
@@ -204,6 +212,9 @@ PROTOCOL_VERSION_CODEX = 1
 
 #: Where ``codex`` keeps its SQLite databases; defaults to ``CODEX_HOME``.
 _SQLITE_HOME_ENV = SQLITE_HOME_ENV
+
+#: codex-acp offers ``external-sandbox`` only while this is ``true``.
+_EXTERNAL_SANDBOX_ENV = "CODEX_ACP_EXTERNAL_SANDBOX"
 
 #: The whole codex configuration directory; MCP fleet is started from its config.toml.
 _CODEX_HOME_ENV = "CODEX_HOME"
@@ -229,6 +240,17 @@ _DISABLED_HTTP_URL = "http://127.0.0.1/"
 #: as the legacy ACP ``plan`` update ``acp.plan_checklist`` reads
 #: (``test/fixtures/acp_frames/codex/plan-checklist-live.jsonl``).
 CODEX_PLAN_TOOL_CONFIG: dict[str, Any] = {"tools": {"update_plan": {"enabled": True}}}
+
+#: The first codex-acp whose ``external-sandbox`` mode Crew uses.
+CODEX_ACP_EXTERNAL_SANDBOX_MIN_VERSION = (2, 17, 0)
+
+#: Codex's switch for terminal sessions, off for every spawn that is offered
+#: ``external-sandbox``. In that mode Codex asks before a command and a patch, but text
+#: typed into an approved terminal runs with no ask (measured on Linux, codex-acp 2.17.0
+#: with Codex 0.179.0), and Crew cannot see it. It outranks the user's and the project's
+#: ``config.toml``. shortcut: nothing checks that a later Codex still has the switch; the
+#: probe shows it (``test/test_codex_nested_sandbox_probe.py``), so rerun that on an update.
+CODEX_NO_TERMINAL_CONFIG: dict[str, Any] = {"features": {"unified_exec_tty": False}}
 
 #: The ``config.toml`` files already logged as skipped: the read runs on every
 #: helper spawn, and one line per file per process is enough to trace it.
@@ -653,18 +675,42 @@ def _bundled_codex_version(argv: list[str]) -> tuple[int, int, int] | None:
     for directory in [start, *start.parents][:_BUNDLED_CODEX_MAX_LEVELS]:
         if directory.name == "node_modules":
             continue
-        manifest = directory / "node_modules" / CODEX_NPM_PKG / "package.json"
-        try:
-            if manifest.stat().st_size > _MANIFEST_MAX_BYTES:
-                continue
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            continue
-        if not isinstance(data, dict) or data.get("name") != CODEX_NPM_PKG:
-            continue
-        version = data.get("version")
-        return _parse_codex_version(version) if isinstance(version, str) else None
+        manifest = _read_manifest(
+            directory / "node_modules" / CODEX_NPM_PKG / "package.json", CODEX_NPM_PKG
+        )
+        if manifest is not None:
+            return _manifest_version(manifest)
     return None
+
+
+def _read_manifest(path: Path, name: str) -> dict[str, Any] | None:
+    """The ``package.json`` at *path* when it is a readable one of package *name*. Blocking."""
+    try:
+        if path.stat().st_size > _MANIFEST_MAX_BYTES:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) and data.get("name") == name else None
+
+
+def _manifest_version(manifest: dict[str, Any]) -> tuple[int, int, int] | None:
+    version = manifest.get("version")
+    return _parse_codex_version(version) if isinstance(version, str) else None
+
+
+def _has_external_sandbox(argv: list[str]) -> bool:
+    """Whether the codex-acp at *argv* is new enough for ``external-sandbox``. Blocking.
+
+    False when its version cannot be read: it then keeps ``read-only``, as an older one.
+    """
+    try:
+        package = Path(os.path.realpath(argv[-1])).parent.parent
+    except (IndexError, OSError, ValueError):
+        return False
+    manifest = _read_manifest(package / "package.json", CODEX_ACP_NPM_PKG)
+    version = _manifest_version(manifest) if manifest is not None else None
+    return version is not None and version >= CODEX_ACP_EXTERNAL_SANDBOX_MIN_VERSION
 
 
 def _windows_startup_env(environ: Mapping[str, str]) -> dict[str, str]:
@@ -992,6 +1038,10 @@ class CodexHarness(MembershipHarness):
     #: plan and read by :meth:`apply_spawn_env` of the same launch.
     _host_codex: str | None = None
 
+    #: Whether that plan's codex-acp has the ``external-sandbox`` mode
+    #: (:func:`_has_external_sandbox`).
+    _has_external_sandbox: bool = False
+
     # ── Seam 1: spawn ──
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
@@ -1046,6 +1096,7 @@ class CodexHarness(MembershipHarness):
         self._host_codex = await self._decide_host_codex(
             ctx, list(argv), hidden=hidden, expose=expose
         )
+        self._has_external_sandbox = await asyncio.to_thread(_has_external_sandbox, list(argv))
         wrapper_generations = await asyncio.to_thread(
             _sandbox_wrapper_generations, ctx.sandbox_mode
         )
@@ -1205,17 +1256,14 @@ class CodexHarness(MembershipHarness):
         from kiro_crew.config import loader as loader_mod
 
         loader_mod.strip_kiro_cli_api_key(env)
+        own_codex = bool(env.get(CODEX_PATH_ENV))
         if CODEX_PATH_ENV not in env and self._host_codex:
             env[CODEX_PATH_ENV] = self._host_codex
         # codex-acp otherwise drops session entries whose names occur in global
         # config. That keeps an unbound global dashboard server in place of the
         # gateway's verified mount, on session/new and on the restore alike.
         env["DISABLE_MCP_CONFIG_FILTERING"] = "true"
-        # Opt the adapter into its host-sandbox mode. resolve_spawn_masks refuses
-        # every unwrapped tier, so this child always runs inside Crew's wrap. An
-        # adapter that does not know the flag ignores it and keeps read-only.
-        env["CODEX_ACP_EXTERNAL_SANDBOX"] = "true"
-        # CODEX_CONFIG carries two defaults, built here as one table. apply_spawn_env
+        # CODEX_CONFIG carries Crew's defaults, built here as one table. apply_spawn_env
         # runs after agent.env and extra_env are merged, so env holds the child's own
         # CODEX_HOME and any operator CODEX_CONFIG, which is never overwritten or
         # merged into: the operator's table is the whole override, and leaving
@@ -1226,6 +1274,22 @@ class CodexHarness(MembershipHarness):
         # progress bar draws (CODEX_PLAN_TOOL_CONFIG).
         if ACP_BACKEND_CODEX in ACP_BACKENDS_PLAN_CHECKLIST:
             config.update(CODEX_PLAN_TOOL_CONFIG)
+        # Opt the adapter into its host-sandbox mode. resolve_spawn_masks refuses every
+        # unwrapped tier, so this child always runs inside Crew's wrap; on Windows that
+        # wrap is a mask and no sandbox. Crew writes the mode only when it is offered, and
+        # it is offered only together with the terminal switch. An operator's own
+        # CODEX_CONFIG leaves no place for that, and the Codex an operator's CODEX_PATH
+        # names may be too old to know it, so such a spawn keeps read-only.
+        env.pop(_EXTERNAL_SANDBOX_ENV, None)
+        if (
+            self._has_external_sandbox
+            and not operator_config
+            and not own_codex
+            and not platform_compat.IS_WINDOWS
+            and codex_external_sandbox_enabled()
+        ):
+            env[_EXTERNAL_SANDBOX_ENV] = "true"
+            config.update(CODEX_NO_TERMINAL_CONFIG)
         # Disable the per-session MCP fleet for helper sessions. A skipped
         # injection is logged: without it the helper runtime starts the full MCP
         # fleet per session again. Blocking file reads; the runtime calls this on

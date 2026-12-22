@@ -9578,15 +9578,16 @@ are specified in [platform-compat](../common/platform-compat.md#windows-session-
 ### Codex external sandbox routing
 
 Codex sessions keep Crew's existing OS credential mask, read-only governance seals
-and namespace-escape filter. The harness enables the adapter's host-managed mode
-and writes `mode=external-sandbox` before prompting only when the adapter
-advertises it and the operator turned `agent.codex_external_sandbox` on (off by
-default, read only in `permission_value_for`); otherwise the session keeps the
-required `mode=read-only`. The mode uses Codex `externalSandbox` with `untrusted` approvals, so
-privileged commands and edits still route through the host gate without trying to
-mount a second sandbox inside Crew's seccomp boundary, while commands Codex counts
-as safe do not reach the gate. In both modes an approved command inherits Codex's
-read access, including its own sign-in file `~/.codex/auth.json`, which the mask
+and namespace-escape filter. On macOS and Linux the harness lets codex-acp 2.17.0 or
+later offer its host-managed mode, and Crew writes `mode=external-sandbox` before
+prompting while `agent.codex_external_sandbox` is on; otherwise the session keeps the
+required `mode=read-only`. The mode uses Codex `externalSandbox` with `untrusted`
+approvals, so commands and patches route through the host gate, unless a rule saved in
+Codex allows them, without trying to mount a second sandbox inside Crew's. Text typed
+into a terminal session would not ask, so the mode is offered only together with
+`features.unified_exec_tty: false`. See
+[acp-client](acp-client.md#codex-under-crews-os-sandbox). In both modes an approved
+command inherits Codex's read access, including its own sign-in file `~/.codex/auth.json`, which the mask
 leaves readable (`adapter_own_leaves`); the user docs advise against Trust mode in
 codex chats. Passive reads keep their
 existing mask-based compensation. This mode delegates filesystem and network

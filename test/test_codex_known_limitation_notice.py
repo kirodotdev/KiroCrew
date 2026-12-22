@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from kiro_crew.acp.harness.codex import CODEX_ACP_EXTERNAL_SANDBOX_MIN_VERSION
 from kiro_crew.agent_sdk import backends as sdk_backends
 from kiro_crew.agent_sdk import backends_routing
 from kiro_crew.agent_sdk.backends import (
@@ -47,7 +48,7 @@ def test_an_adapter_without_external_sandbox_gets_the_notice():
     issue = known_limitation_issue(CODEX, _mode("read-only", "agent"))
     assert "outside its own sandbox" in issue
     assert "inside Kiro Crew's sandbox" in issue
-    assert "agentclientprotocol/codex-acp#732" in issue
+    assert "npm i -g @agentclientprotocol/codex-acp@2" in issue
     assert "~/.codex/auth.json" in issue
     assert "avoid Trust mode" in issue
 
@@ -85,12 +86,12 @@ def test_the_notice_agrees_with_the_permission_write(monkeypatch, enabled):
         assert bool(known_limitation_issue(CODEX, options)) is keeps_read_only
 
 
-def test_the_codex_entry_names_no_release_until_one_exists():
+def test_the_codex_entry_names_the_release_the_harness_waits_for():
     (entry,) = [e for e in KNOWN_LIMITATIONS if e.harness == CODEX]
     assert entry.missing_config_value == ACP_BACKEND_PREFERRED_PERMISSION_CONFIG[CODEX]
     assert entry.needs_adapter == sdk_backends.ACP_BACKEND_NODE_ADAPTER_PACKAGES[CODEX]
-    # agentclientprotocol/codex-acp#732 is unreleased; set fixed_in when it ships.
-    assert entry.fixed_in == ""
+    assert entry.fixed_in == ".".join(map(str, CODEX_ACP_EXTERNAL_SANDBOX_MIN_VERSION))
+    assert sdk_backends.CODEX_ACP_TESTED_INSTALL in entry.message
 
 
 def test_the_provider_reads_the_session_options():
