@@ -450,3 +450,67 @@ async def test_section_six_one_slot_many_watches_stop_the_pr_watch(svc, on, monk
     assert {lp.id for lp in svc.list_all()} == {patrol.id, loop.id}
     assert {lp.id: svc._timers[lp.id] for lp in (patrol, loop)} == timers
     assert loop.idle_secs == 1800 and patrol.active and loop.active
+
+
+# ── rollback visibility ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held_by", [("off", ()), ("shadow", ()), ("on", ("watches",))])
+async def test_a_rollback_runs_the_primary_holds_the_extras_and_warns_once_each(
+    tmp_path, monkeypatch, caplog, held_by
+) -> None:
+    """Written with the part on (a legacy primary watch plus two extras), reloaded with
+    it not on: the primary ("loops" row) is armed and running as on main, the extras stay
+    in the store byte-identical and unarmed, and each held watch logs one warning."""
+    _set_mode(monkeypatch, "on")
+    first = AutoNudgeService(base_dir=tmp_path)
+    await first.start()
+    primary = await _prompt(first)
+    patrol = await _patrol(first)
+    pr = await _pr_watch(first)
+    first.stop()
+    stored = _store(tmp_path)
+    assert [row["id"] for row in stored["loops"]] == [primary.id]
+    extras_bytes = json.dumps(stored["watches"], sort_keys=True)
+
+    _set_mode(monkeypatch, *held_by)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="kiro_crew.autonudge"):
+        second = await _reload(tmp_path)
+    try:
+        assert [lp.id for lp in second.list_all()] == [primary.id]
+        assert primary.id in second._timers and not second._timers[primary.id].done()
+        assert patrol.id not in second._timers and pr.id not in second._timers
+        held = [
+            r
+            for r in caplog.records
+            if r.name.startswith("kiro_crew.autonudge")
+            and "is held: the routing core is off" in r.getMessage()
+        ]
+        assert len(held) == 2
+        text = "\n".join(r.getMessage() for r in held)
+        for loop, wid in ((patrol, "work-ledger"), (pr, f"pr:{PR}")):
+            assert loop.id in text and wid in text and SLOT in text
+        assert "PATROL" not in text and conductor_patrol.PATROL_MESSAGE[:20] not in text
+        await second.update(primary.id, idle_secs=120)
+        assert json.dumps(_store(tmp_path)["watches"], sort_keys=True) == extras_bytes
+    finally:
+        second.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("core", ["off", "on"])
+async def test_no_held_warning_when_nothing_is_held(tmp_path, monkeypatch, caplog, core) -> None:
+    _set_mode(monkeypatch, "on")
+    first = AutoNudgeService(base_dir=tmp_path)
+    await first.start()
+    await _prompt(first)
+    if core == "on":
+        await _patrol(first)
+    first.stop()
+    _set_mode(monkeypatch, core)
+    with caplog.at_level("WARNING", logger="kiro_crew.autonudge"):
+        second = await _reload(tmp_path)
+    second.stop()
+    assert not [r for r in caplog.records if "is held" in r.getMessage()]

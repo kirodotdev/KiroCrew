@@ -137,6 +137,28 @@ def watch_identity(loop: Any) -> str:
     return PROMPT_WATCH
 
 
+def warn_held(rows: list[Any], render: Callable[[object], str]) -> None:
+    """Log one warning per stored watch a load holds because the part is not ``on``.
+
+    Rollback visibility: with the core off, in shadow, or with ``watches`` in
+    ``routing.fallback``, the store's extra watches are kept but never armed, and this
+    is the one place that says so. Only the loop id, the watch id and the slot key are
+    named (each through *render*, the loader's log-safe rendering); never raises.
+    """
+    for raw in rows:
+        try:
+            row = raw if isinstance(raw, dict) else {}
+            logger.warning(
+                "autonudge: watch %s (%s) on %s is held: the routing core is off; "
+                "it will not run until routing.core is on",
+                render(row.get("id")),
+                render(row.get("watch_id")),
+                render(row.get("slot_key")),
+            )
+        except Exception:  # noqa: BLE001 - a log line never fails a load
+            continue
+
+
 def loaded_watch_ok(loop: Any, *, from_watches: bool) -> bool:
     """Normalise a loaded row's ``watch_id``; False holds a ``"watches"`` row unarmed.
 

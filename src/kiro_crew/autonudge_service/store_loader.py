@@ -566,6 +566,7 @@ def _load(self: AutoNudgeService) -> None:
     watch_rows = _rows_or_empty(data.get("watches"))
     if watch_rows and not watches.arms_stored_watches():
         self._store.held_watches = deepcopy(watch_rows)
+        watches.warn_held(watch_rows, redact_store_value)
         watch_rows = []
     watch_row_ids = {id(raw) for raw in watch_rows}
     store_rows = store_rows + watch_rows

@@ -2058,7 +2058,12 @@ armed beside it carries `watch_id` and is moved, at the store's one write sink
 (`store.split_watch_rows`), into a top-level `"watches"` list of the same
 `autonudge.json`: same atomic write, same row digests, same quarantine. With the part
 not `on` at load, `"watches"` rows are held verbatim (`LoopStore.held_watches`) and
-re-emitted by every write, never armed; a later load under `on` arms them. A gateway
+re-emitted by every write, never armed; a later load under `on` arms them. This is the rollback path (core off, shadow, or `watches` in `routing.fallback`): the
+slot's legacy watch in `"loops"` is armed and runs exactly as on main, and every held
+watch logs one WARNING per load, `autonudge: watch <loop id> (<watch id>) on <slot key>
+is held: the routing core is off; it will not run until routing.core is on`
+(`autonudge_watches.warn_held`; ids only, never message text; never raises). Nothing is
+logged when nothing is held. A gateway
 predating this field reads only `"loops"`, runs the legacy watch, and drops
 `"watches"` on its next write: **downgrading stops the extra watches** (fail safe:
 they never fire unattended under a build that cannot address them).
