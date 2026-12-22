@@ -13975,6 +13975,16 @@
         "extraction_effort_label": "提取投入",
         "effort_hint": "选择级别之前，默认使用 High effort。",
         "effort_model_unknown_hint": "模型在运行时才确定，因此只有当解析出的模型支持 effort 时才会应用。默认使用 High effort。"
+      },
+      "audience": {
+        "all_sources": "所有来源",
+        "global": "全局（所有 Bot）",
+        "global_only": "仅全局",
+        "show_documents_for": "Bot",
+        "bots_failed": "无法加载 Bot 列表。",
+        "for_bot": "仅限 Bot {{name}}",
+        "removed_bot": "已删除的 Bot",
+        "add_for": "给谁"
       }
     },
     "localStorageDebug": {
@@ -21939,6 +21949,8 @@
     "copy_reason_bot_deleted": "{{target}} 已被删除。要撤销，请用它的记忆新建一个 bot。",
     "copy_reason_restored": "已停止：{{store}} 的记忆已从备份恢复。再复制一次即可继续。",
     "copy_reason_repeated_error": "已停止：连续失败 3 次。再复制一次即可继续。",
+    "knowledge_docs_failed": "无法读取这个 Bot 的知识来源。",
+    "knowledge_docs": "这个 Bot 的知识：{{formatted}}",
     "undecodable_files_title": "未纳入记忆：不是有效的 UTF-8",
     "undecodable_files_fix": "将记忆文件夹中的每个文件保存为 UTF-8 文本：{{files}}",
     "undecodable_files_more": "还有 {{more}} 个"

@@ -15034,6 +15034,16 @@
         "extraction_effort_label": "Усилие извлечения",
         "effort_hint": "По умолчанию используется effort High, пока ты не выберешь уровень.",
         "effort_model_unknown_hint": "Модель выбирается во время выполнения, поэтому effort применяется, только если выбранная модель его поддерживает. По умолчанию используется effort High."
+      },
+      "audience": {
+        "all_sources": "Все источники",
+        "global": "Глобально (все Bot)",
+        "global_only": "Только глобальные",
+        "show_documents_for": "Bot",
+        "bots_failed": "Не удалось загрузить список Bot.",
+        "for_bot": "Только для Bot {{name}}",
+        "removed_bot": "удалённого Bot",
+        "add_for": "Доступно для"
       }
     },
     "localStorageDebug": {
@@ -23505,6 +23515,8 @@
     "copy_reason_bot_deleted": "{{target}} удалён. Чтобы это отменить, создай бота с его памятью.",
     "copy_reason_restored": "Остановлено: память {{store}} восстановлена из резервной копии. Скопируй снова, чтобы продолжить.",
     "copy_reason_repeated_error": "Остановлено: 3 неудачи подряд. Скопируй снова, чтобы продолжить.",
+    "knowledge_docs_failed": "Не удалось прочитать источники Knowledge этого Bot.",
+    "knowledge_docs": "Знания этого Bot: {{formatted}}",
     "undecodable_files_title": "Не включено в память: недопустимый UTF-8",
     "undecodable_files_fix": "Сохрани каждый файл в папке памяти как текст UTF-8: {{files}}",
     "undecodable_files_more": "+{{more}} ещё"
