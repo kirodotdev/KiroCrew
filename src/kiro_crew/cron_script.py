@@ -636,10 +636,11 @@ def run_script_sandboxed(
                 env=clean_env,
                 pass_fds=refused_fds,
                 start_new_session=True,
-                # Windows ignores start_new_session, so the child would share the
-                # gateway's console group and die on a Ctrl+C typed there. Its own
-                # group leaves the run's end to the cron stop path. 0 on POSIX.
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+                # Windows ignores start_new_session, so the child would share the gateway's
+                # console group and die on a Ctrl+C typed there. Its own group leaves the run's
+                # end to the cron stop path. Suspended until it is in its tree Job; 0 on POSIX.
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                | platform_compat.CREATE_SUSPENDED,
                 abort_retry=lambda: _spawn_cancelled(job_id),
                 # A granted child runs under -I, which ignores PYTHONUTF8. Text
                 # mode reads it in the locale's encoding outside UTF-8 mode and
@@ -665,6 +666,7 @@ def run_script_sandboxed(
         finally:
             for fd in refused_fds:
                 os.close(fd)
+        platform_compat.start_in_tree_job(proc)
         cron_scratch_used = True
         if _finish_spawn(job_id, proc):
             # The cancel raced the successful spawn, so the child is live and was

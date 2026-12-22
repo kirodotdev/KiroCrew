@@ -193,7 +193,8 @@ def kill_running_process(job_id: str) -> bool:
 
     Escalates to SIGKILL after a grace period from a daemon thread so the
     caller (the async cancel path) never blocks. Returns True when a live
-    subprocess was found and signalled.
+    subprocess was found and signalled; on Windows a registered child that has
+    already exited still has its tree ended, and False is returned.
     """
     with _PROCS_LOCK:
         maybe_proc = _RUNNING_PROCS.get(job_id)
@@ -206,9 +207,13 @@ def kill_running_process(job_id: str) -> bool:
             if job_id in _SPAWNING_JOBS:
                 _CANCELLED_PROC_JOBS.add(job_id)
                 return True
-            return False
+            if maybe_proc is None or platform_compat.IS_POSIX:
+                return False
+            exited = True
+        else:
+            exited = False
+            _CANCELLED_PROC_JOBS.add(job_id)
         proc: subprocess.Popen = maybe_proc
-        _CANCELLED_PROC_JOBS.add(job_id)
     pgid = _resolve_safe_pgid(proc)
     if pgid is not None:
         try:
@@ -226,6 +231,13 @@ def kill_running_process(job_id: str) -> bool:
                 killed_tree = True
             except (OSError, ProcessLookupError):
                 killed_tree = False
+        if exited:
+            # Windows only (exited is never set on POSIX). The registered Popen
+            # still holds the exited root's process object, so its pid names that
+            # process, and the tree kill above ends its tree Job, which may still
+            # hold a process whose parent exited first, keeping the run's output
+            # open. Nothing is left to terminate or escalate.
+            return False
         if not killed_tree:
             try:
                 proc.terminate()
