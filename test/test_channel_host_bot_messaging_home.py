@@ -352,7 +352,12 @@ async def test_only_a_trusted_message_steers_a_running_turn(
     monkeypatch.setattr(deliver_mod, "_resolve_slot", resolve)
     monkeypatch.setattr(session_deliver, "deliver", deliver)
     monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda s: False)
-    state = SimpleNamespace(flush_slot_now=lambda s: True, is_yolo_active=lambda: False)
+    # No live session under any key: the chat's session has no workflow tools.
+    state = SimpleNamespace(
+        flush_slot_now=lambda s: True,
+        is_yolo_active=lambda: False,
+        sessions=SimpleNamespace(get_provider=lambda key: None),
+    )
 
     def run(**k: Any) -> Any:
         return deliver_mod.deliver_to_session(lambda: state, OWN, "hi", lambda _s: True, **k)
