@@ -332,3 +332,38 @@ async def test_the_agent_prompt_carries_the_sender_and_the_row_keeps_the_text(
         "first",
         "please look",
     ]
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_rf_row_47_a_worker_is_not_shown_as_the_owners_after_a_restart(state, monkeypatch, fabric):
+    """A worker ``session_create`` opened names its creator and has no stamp. Read back from
+    disk, and in the history list, nothing says the owner opened it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
+    slot = state.get_or_create_slot("attr-worker")
+    slot._created_by = "chat-conductor"
+    slot.append("user", "do the item", "msg msg-u")
+    before = attr.public_attribution_of_slot(slot)["creator"]
+    assert before["kind"] == "unknown"
+    assert _save_slot_to_history(state, slot, force=True)
+
+    line = _line_on_disk(state, slot)
+    fresh = _AttrSlot("attr-worker")
+    codec.apply(state, fresh, line, codec.Restore(name="attr-worker"))
+    stem = state.conversation_log._path(slot_history_key(slot)).stem
+    row = next(r for r in state.conversation_log.list_sessions() if r["key"] == stem)
+
+    owner = owner_principal().id
+    for public in (attr.public_attribution_of_slot(fresh), row["attribution"]):
+        assert public["availability"] == "legacy_missing"
+        assert (public["creator"]["id"] == owner) is not fabric
+        assert (public["creator"] == before) is fabric
+
+
+def test_rf_row_47_a_chat_the_owner_opened_before_sharing_still_reads_as_theirs(
+    monkeypatch, runtime_fabric_on
+):
+    slot = _AttrSlot("s-legacy")
+    attr.restore_from_metadata(slot, {})
+    assert attr.public_attribution_of_slot(slot)["creator"]["id"] == owner_principal().id
+    public = attr.public_attribution_from_meta({"created_by": ""}, key="dashboard:s-legacy")
+    assert public["creator"]["id"] == owner_principal().id

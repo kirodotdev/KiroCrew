@@ -185,6 +185,18 @@ def _is_channel_key(key: object) -> bool:
     return isinstance(key, str) and (is_channel_session_key(key) or is_legacy_slack_key(key))
 
 
+def _another_session_opened(created_by: object, key: object) -> bool:
+    """Whether *created_by* names a session other than *key*'s own, with the Runtime
+    Fabric on. Such a session was opened by that one (``session_create``), so nothing
+    says the owner opened it. An unverified creator counts: it is not the owner either.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not isinstance(created_by, str) or not created_by or not runtime_fabric_on():
+        return False
+    return created_by != key
+
+
 def _owner_fallback_for_slot(slot: Any, value: SessionAttribution | None) -> bool:
     """Whether a legacy slot reads as the owner's.
 
@@ -195,6 +207,8 @@ def _owner_fallback_for_slot(slot: Any, value: SessionAttribution | None) -> boo
     workflow binding is not a channel).
     """
     if value is None:
+        return False
+    if _another_session_opened(getattr(slot, "_created_by", ""), getattr(slot, "key", "")):
         return False
     return not (
         getattr(slot, "channel_origin", False) is True
@@ -213,6 +227,8 @@ def _owner_fallback_for_meta(meta: Mapping[str, Any] | None, key: str) -> bool:
     if _is_channel_key(key):
         return False
     if isinstance(meta, Mapping):
+        if _another_session_opened(meta.get("created_by"), key):
+            return False
         return not (
             meta.get("channel_origin") is True or _is_channel_key(meta.get("linked_session_key"))
         )

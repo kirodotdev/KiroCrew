@@ -487,6 +487,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.hooks", "_tier_spec_parent_limits"),
         ("kiro_crew.mate_capability_catalog", "_lookup_names"),
         ("kiro_crew.mate_capability_catalog", "lookup"),
+        # A worker another session opened never reads as the owner's.
+        ("kiro_crew.shared_crew.attribution", "_another_session_opened"),
         ("kiro_crew.mcp_tools.browser", "_card_wait"),
         ("kiro_crew.mcp_tools.control", "_await_ask_outcome"),
         ("kiro_crew.mcp_tools.control", "task_run"),
