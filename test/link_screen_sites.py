@@ -58,6 +58,7 @@ DECLARED_SITES = frozenset(
         ("agent_sdk/codex_transcripts.py", "_root_link_dangles"),
         ("agent_sdk/codex_transcripts.py", "_tree"),
         ("agent_sdk/gate_extensions/strands/kiro_crew_strands_gate.py", "_confirmed_code"),
+        ("agent_sdk/named_skill_allows.py", "with_named_skill_allows.cleared"),
         ("appearance_packs/store.py", "AppearanceStore._read_manifest"),
         ("appearance_packs/store.py", "AppearanceStore._read_pack_file"),
         ("appearance_packs/store.py", "AppearanceStore.delete_pack"),
