@@ -25,7 +25,6 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew import spawn_call_receipts
-from kiro_crew.acp._dispatch_parts.tool_result_events import _mcp_result_text
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -39,6 +38,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
 )
+from kiro_crew.agent_sdk.turn_events_fabric import mcp_result_text
 
 #: The harnesses whose captured ``completed`` frames carry an MCP result's text
 #: (``test/fixtures/acp_frames/<harness>/``), beside kiro-cli
@@ -102,7 +102,7 @@ def result_text(update: dict[str, Any]) -> str | None:
     ``rawOutput`` first, since ``content`` is the harness's display copy; a harness that
     sends no ``rawOutput`` (goose, deepseek, strands) carries it in ``content`` alone.
     """
-    text = _mcp_result_text(update)
+    text = mcp_result_text(update)
     if text is not None:
         return text
     raw = update.get("rawOutput")
