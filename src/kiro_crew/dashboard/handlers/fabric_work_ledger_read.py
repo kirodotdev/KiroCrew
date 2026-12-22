@@ -49,6 +49,11 @@ def open_tails(
     }
 
 
+def _has_queued(state: DashboardState, worker: str) -> bool:
+    """Whether a message waits on *worker*'s idle slot (a paused crew's seed)."""
+    return bool(getattr(routes._worker_slot(state, worker), "_queue", None))
+
+
 def summary_page(
     state: DashboardState,
     key: str,
@@ -68,6 +73,7 @@ def summary_page(
             and (
                 routes._slot_running(state, item.worker_session_key)
                 or routes._slot_pending(state, item.worker_session_key)
+                or _has_queued(state, item.worker_session_key)
             )
         )
         for item in shown

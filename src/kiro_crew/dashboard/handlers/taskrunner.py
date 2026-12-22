@@ -554,7 +554,8 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             body.get("auto_approve") is True,
             include_memory,
             memory_default,
-            *((None if mcp_servers is None else list(mcp_servers),) if fabric else ()),
+            # Absent, the digest is main's, so a retry across the switch is the same request.
+            *((list(mcp_servers),) if fabric and mcp_servers is not None else ()),
         ),
     )
     if run_admission.rejected:

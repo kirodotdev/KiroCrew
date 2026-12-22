@@ -663,7 +663,8 @@ start. The Stop answers only once the row that carries it is saved: that mark, o
 chat's give-up row (`transient_resume.stop`). The drop itself happens at once, in memory. A
 save that fails leaves the slot dirty for the periodic flush, and the Stop answers
 `stop_not_saved` (`ok: false`, the shape of a cron pause that did not save): the worker is
-stopped, and a restart before the flush lands resumes it. A tell that ends before any mark
+stopped, and a restart before the flush lands resumes it. A Stop that found no wait, on a bound worker whose death is still being read, answers the
+same way: only once its tell is saved. A tell that ends before any mark
 (the chat running again, not interrupted, a newer turn, no open item) has nothing to save.
 A tell that raises before its save (its item or window read) answers `stop_not_saved` too;
 `_missed` schedules it again, and that run writes the mark. A newer turn has a newer opener, so its death goes on as itself. The work item's
@@ -748,7 +749,7 @@ land is a miss (below): it is tried again, and the bell rings from the
   none is sent its stored seed again, behind `RESEED_PREFACE` (Kiro Crew restarted
   while starting the task; check work_brief and the files before repeating a step with
   side effects; left out when it and the seed together pass one message's limit, so the
-  seed always goes whole), as the conductor, past the restart pass's session gate and fence and
+  seed always goes whole; not sent once the item closed or the worker serves another one), as the conductor, past the restart pass's session gate and fence and
   the explicit rules of the conductor's tool gate (`_tool_gate_refusal`, the restart
   pass's own question, below): it stops on a deny, a Bot hold or the close-only set
   (`_RESEED_STOPS`), and goes on when the gate answers that a person is needed (or

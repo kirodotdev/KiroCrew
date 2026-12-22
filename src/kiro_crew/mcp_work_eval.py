@@ -23,6 +23,7 @@ import time
 from typing import Any, Callable
 
 from kiro_crew import mcp_work_once, work_verify
+from kiro_crew.ledger_writes_fabric import report_identity
 from kiro_crew.mcp_shared_calls import DeferredTool
 
 #: Wall time one step spends evaluating before it yields (at least one item each).
@@ -192,7 +193,7 @@ class LedgerEval(DeferredTool):
         bar = item.get("accept") if isinstance(item, dict) else None
         fence: dict[str, Any] = {"acceptance": bar} if isinstance(bar, dict) else {}
         if row.get("last_report_at"):
-            fence[JUDGED_REPORT_FIELD] = row["last_report_at"]
+            fence[JUDGED_REPORT_FIELD] = report_identity(row)
         body: dict[str, Any] = {"action": "verdict", "item_id": item_id, "verdict": verdict}
         body.update(fence)
         if verdict == "fail":
@@ -361,7 +362,7 @@ ROUTE_TIMEOUT_SECS = 55.0
 #: that report's ``last_report_at``, as the ledger read gave it. Off the
 #: ``work_ledger_record`` schema (the route takes it off the body first), so no model
 #: sets it.
-JUDGED_REPORT_FIELD = "judged_report_at"
+JUDGED_REPORT_FIELD = "judged_report"
 
 #: ``work_ledger_read``'s filters the fabric adds to main's five.
 READ_FIELDS_ON: tuple[str, ...] = ("summary", "limit", "after")

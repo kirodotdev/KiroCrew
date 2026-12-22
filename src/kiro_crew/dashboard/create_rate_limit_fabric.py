@@ -8,6 +8,7 @@ past the window waits for its place instead of being refused, up to
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from collections import deque
 from contextvars import ContextVar
@@ -21,6 +22,7 @@ from kiro_crew.dashboard.create_rate_limit import (
     _buckets,
     _lock,
     allow_create,
+    has_create_budget,
 )
 from kiro_crew.validation_parts.input_bounds import KIRO_CLI_MCP_TIMEOUT_MS
 
@@ -113,15 +115,25 @@ async def wait_for_create(
     if verb not in _BUDGETS or not caller_key:
         return False
     at_most = WAIT_AT_MOST.get()
-    give_up = None if at_most is None else clock() + at_most
+    give_up = math.inf if at_most is None else clock() + at_most
+    full = not has_create_budget(verb, caller_key, now=clock())
+    if full and _next_free_at(verb, caller_key) > give_up:
+        return False  # not queued behind one that may wait longer (a workflow's)
     key = (id(asyncio.get_running_loop()), verb, caller_key)
     fifo = _waiters.setdefault(key, _Fifo())
     fifo.count += 1
     try:
-        async with fifo.lock:
+        try:
+            left = None if give_up == math.inf else at_most
+            await asyncio.wait_for(fifo.lock.acquire(), left)
+        except asyncio.TimeoutError:
+            return False
+        try:
             TOOK.set(None)
             while True:
                 now = clock()
+                if now > give_up:
+                    return False
                 with _lock:  # places at *now*; a window pass never drops one that new
                     held = _buckets.get((verb, caller_key), deque()).count(now)
                 if allow_create(verb, caller_key, now=now):
@@ -129,13 +141,15 @@ async def wait_for_create(
                 # The window counts a create made exactly WINDOW_SECS ago, so the
                 # place frees just after that instant.
                 free_in = _next_free_at(verb, caller_key) - clock()
-                if give_up is not None and clock() + free_in > give_up:
+                if clock() + free_in > give_up:
                     return False
                 await sleep(min(_RECHECK_SECS, max(_WAIT_STEP_SECS, free_in)))
             with _lock:  # the window off appends nothing: then this call took no place
                 took = _buckets.get((verb, caller_key), deque()).count(now) > held
                 TOOK.set(now if took else None)
             return True
+        finally:
+            fifo.lock.release()
     finally:
         fifo.count -= 1
         if fifo.count == 0 and _waiters.get(key) is fifo:
