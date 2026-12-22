@@ -1883,6 +1883,10 @@ a frontend consumer to extract:
 | `[STEERING steer-<id>: …]` | the agent acknowledging a mid-turn steer |
 | `[GRILL: {json}]` | a conductor's proposed worker discussion, drawn by the dashboard as an editable card (one line of its own; invalid JSON, a field over its cap or a second marker leaves the line as prose) |
 
+`|` separates choices. A marker with no `|` splits at its commas only when every part starts
+with a capital letter and has at most 8 words: `[OPTIONS: Merge, Rebase, Hold]` gives three
+choices, and `[OPTIONS: Updated it, check the install]` gives one.
+
 A marker line inside a closed code fence is a sample shown as code: `parseOptions` leaves it in
 `text` and offers no choices from it, as the gateway reads a finished reply. One in an unclosed
 fence, or after a line that leaves the pairing in doubt (such as a fence on a list line), counts.

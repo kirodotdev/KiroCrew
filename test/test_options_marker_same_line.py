@@ -8,6 +8,9 @@ renderer, so the two grammars cannot answer one shape differently.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 from named_cases_helpers import named_cases
 
@@ -137,6 +140,17 @@ _PIPES_OR_COMMAS = named_cases(
 @pytest.mark.parametrize(("raw", "text", "options"), [*_SAME_LINE_CHAIN, *_PIPES_OR_COMMAS])
 def test_every_reader_strips_the_markers_and_reads_the_labels(raw, text, options):
     _assert_every_reader(raw, text, options)
+
+
+_LABEL_CORPUS = json.loads(
+    (Path(__file__).parent / "fixtures" / "option_label_corpus.json").read_text(encoding="utf-8")
+)["cases"]
+
+
+@pytest.mark.parametrize("case", _LABEL_CORPUS, ids=[case["name"] for case in _LABEL_CORPUS])
+def test_every_reader_splits_the_labels_as_the_shared_corpus_says(case):
+    # website/src/test/optionMarkerSeparator.test.ts asserts the same corpus on the web parser.
+    _assert_every_reader(f"Pick [OPTIONS: {case['labels']}]", "Pick", case["options"])
 
 
 @pytest.mark.parametrize("last", ["[OPTIONS: ,]", "[OPTIONS: , ,]", "[OPTIONS: |]"])

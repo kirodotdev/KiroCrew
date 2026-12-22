@@ -15,6 +15,7 @@ imports nothing from the grammar it serves. The fence walk splits the raw text a
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
@@ -63,14 +64,31 @@ def head_count(text: str) -> int:
     return sum(folded.count(head) for head in MARKER_HEADS)
 
 
+#: Most words a comma-separated part may have and still be its own choice: the
+#: option-label guidance's length cap.
+COMMA_CHOICE_MAX_WORDS = 8
+
+
+def _comma_choice(part: str) -> bool:
+    """Whether *part* reads as a label of its own: a capital first letter, few words."""
+    return unicodedata.category(part[0]) == "Lu" and len(part.split()) <= COMMA_CHOICE_MAX_WORDS
+
+
 def option_labels(labels: str) -> list[str]:
     """The choices a marker's label text offers, in order.
 
-    Split on ``|`` when the text holds one, else on ``,``: the web parser's
-    ``optionsOf`` rule, so a pipe keeps a comma inside a label whole.
+    ``|`` separates them when the text holds one. Otherwise the text splits at its
+    commas only when every part is a short label with a capital first letter
+    (``Merge, Rebase, Hold``); a choice written as a sentence (``Updated it, check
+    the install``) stays one. The web parser's ``optionsOf`` applies the same rule,
+    and ``test/fixtures/option_label_corpus.json`` pins the two together.
     """
-    sep = "|" if "|" in labels else ","
-    return [o.strip() for o in labels.split(sep) if o.strip()]
+    if "|" in labels:
+        return [o.strip() for o in labels.split("|") if o.strip()]
+    parts = [o.strip() for o in labels.split(",") if o.strip()]
+    if all(_comma_choice(part) for part in parts):
+        return parts
+    return [labels.strip()]
 
 
 def closer_continues(text: str, i: int, openers: str, closers: str) -> bool:
