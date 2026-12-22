@@ -560,7 +560,8 @@ any host size: an off process writes a higher line only under 15 GiB, but a line
 or by a gateway with a higher configured `max_total_memory_mb`, is put back too on the next
 tick; off and main leave it. A lower line, configured by a neighbour or set by hand, stays, and so does a lower
 `TasksMax` (`sandbox_slice_fabric._write_memory_max`; the start and the self-heal above
-still write `TasksMax`). A pod's restore writes its own child only, never the parent, and a
+still write `TasksMax`). A pod restores the `MemoryMax` of its own child only and never writes the parent,
+`MemoryHigh` included, and a
 `MemoryMax` write that fails is tried again on each later tick. It
 writes its own `MemoryHigh` only when the slice reads it finite where its own answer lifts
 `MemoryHigh`, or finite and above its own finite line where it does not (memory guards on, or

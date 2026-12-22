@@ -27,8 +27,9 @@ def restore_own_slice_pair(slice_dir: Path) -> None:
     two gateways never take turns: ``MemoryHigh`` when the slice reads it finite
     where this process lifts it, or above its own finite line; ``MemoryMax`` (with
     ``MemorySwapMax=0``, which only tightens) when the slice reads it above its own
-    line. A restore does not write ``TasksMax``, and it writes no other slice: a pod's
-    restore leaves the shared parent as it is. A failed ``MemoryMax`` write leaves
+    line. A restore does not write ``TasksMax``, and it writes no other slice: a pod, whose
+    ceiling is on a child of its own, restores that ``MemoryMax`` alone and leaves the
+    shared parent, ``MemoryHigh`` included, to the host's gateway. A failed ``MemoryMax`` write leaves
     ``_SLICE_LIMITS_APPLIED`` set, so the next tick tries again. ``MemoryHigh`` goes first, under the
     reconcile mutex. It writes neither when the result would hold ``memory.high``
     above ``memory.max``, while its ``MemoryHigh`` is disarmed, or when the high write
@@ -37,13 +38,15 @@ def restore_own_slice_pair(slice_dir: Path) -> None:
     pair as its own, so after an off write of main's pair it writes neither half:
     main, which has no restore, ends the same.
     """
-    if s._SLICE_MEMHIGH_DISABLED or not s._SLICE_LIMITS_APPLIED:
+    limits_dir = s._slice_limits_dir(slice_dir)
+    own_slice = limits_dir == slice_dir
+    if (own_slice and s._SLICE_MEMHIGH_DISABLED) or not s._SLICE_LIMITS_APPLIED:
         return
     own = s._desired_slice_memory_high()
     own_high = None if own == "infinity" else int(own[:-1]) * 1024 * 1024
     own_max = s._slice_limits_from_config()[0] * 1024 * 1024
-    high = s.read_cgroup_int(slice_dir / "memory.high")
-    mem_max = s.read_cgroup_int(s._slice_limits_dir(slice_dir) / "memory.max")
+    high = s.read_cgroup_int(slice_dir / "memory.high") if own_slice else None
+    mem_max = s.read_cgroup_int(limits_dir / "memory.max")
     high_off = high is not None and (own_high is None or high > own_high)
     max_off = mem_max is not None and mem_max > own_max
     after_high, after_max = (own_high if high_off else high), (own_max if max_off else mem_max)

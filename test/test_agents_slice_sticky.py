@@ -482,8 +482,9 @@ def test_g_a_failed_max_restore_warns_once_and_is_tried_again(monkeypatch, tmp_p
 
 
 def test_a_pods_restore_writes_its_own_child_only(monkeypatch, tmp_path):
-    """The shared parent's TasksMax reads ``infinity``: a restore of the pod's memory line
-    must not put a task ceiling on every pod beside it."""
+    """The shared parent's TasksMax reads ``infinity`` and its MemoryHigh is the host
+    gateway's: a restore of the pod's memory line must change neither for every pod beside
+    it."""
     manager = _host(monkeypatch, tmp_path, ram_gib=8)
     _as(monkeypatch, fabric=True)
     _start(manager)
@@ -492,7 +493,9 @@ def test_a_pods_restore_writes_its_own_child_only(monkeypatch, tmp_path):
     (manager.dir / child).mkdir()
     (manager.dir / child / "memory.max").write_text(_bytes(_main_max(8)), encoding="utf-8")
     (manager.dir / "memory.max").write_text(_bytes("5120M"), encoding="utf-8")
+    _write(manager, "memory.high", _main_high(8))  # the host gateway's own soft line
     assert _tick(manager) == [[*_SET[:4], child, "MemoryMax=5120M", "MemorySwapMax=0"]]
+    assert _high(manager) == int(_main_high(8).rstrip("M")) * _MIB
 
 
 # -- the restore writes the whole pair or nothing --
