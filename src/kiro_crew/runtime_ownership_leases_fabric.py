@@ -53,6 +53,15 @@ logger = logging.getLogger("kiro_crew.runtime_ownership")
 START_BURST = 4
 
 
+#: How many turns may be RUNNING on a person's engine before a new chat goes to another
+#: one. One node thread runs every turn of an engine. Measured (32 vCPU Linux host, one
+#: engine of 60 chats with 2,000-turn histories, K sending at once, first token p50/p95
+#: against a process each): K = 4, +0.7/+1.6 s; K = 8, +4.0/+4.6 s; K = 60, +42/+48 s
+#: with the thread 83-88% busy and the host about 5%. Idle chats cost no thread, so an
+#: engine still fills to its cap of leases; each further engine holds about 176 MiB.
+BUSY_TURNS = 4
+
+
 #: The longest a start counts as in flight when nothing reports it finished: past
 #: the longest MCP readiness wait a start can take (330 s), so a start still
 #: connecting keeps its place. With 30 s, starts that took minutes stopped counting
@@ -203,6 +212,23 @@ class _Entry(_main._Entry):
     #: Founded for a person's start (``cpu_lane.PRIORITY`` FOREGROUND), so it takes
     #: only people's starts, and a background start never lands on it (:func:`_person_start`).
     person: bool = False
+    #: Session key -> the session id whose ``session/close`` went unconfirmed here
+    #: (:meth:`FabricRuntimeOwnership.note_unconfirmed_close`).
+    unconfirmed: dict[str, str] = field(default_factory=dict)
+
+    def holds_unconfirmed(self, session_key: str) -> bool:
+        """Whether this runtime may still hold *session_key*'s session: its close went
+        unconfirmed and no later one was answered (``_unconfirmed_teardowns``)."""
+        sid = self.unconfirmed.get(session_key)
+        return bool(sid) and sid in getattr(self.runtime, "_unconfirmed_teardowns", ())
+
+    def running_turns(self) -> int:
+        """How many turns run on this engine now, from the set its runtime keeps for its
+        frame router (``AcpRuntime.mark_turn_active``: from just before a prompt is written
+        until its stream ends). Every session on the engine counts, a background task's too,
+        and so does a turn waiting for an approval. Not in it: a turn still being prepared,
+        and work the engine runs outside a prompt of ours."""
+        return len(getattr(self.runtime, "_turn_active_sessions", ()))
 
     def starting(self, now: float) -> int:
         """How many leases here are still starting (at most the window old)."""
@@ -228,6 +254,10 @@ class _Founding(_main._Founding):
 
 def _person_start(session_key: str = "") -> bool:
     """Whether the running start is a person's (``cpu_lane.PRIORITY`` or ``PERSON_PLACEMENT``).
+
+    The class is the chat's, not the turn's: a person's own chat is a person's start
+    whatever turn wakes it (:meth:`FabricRuntimeOwnership.is_person_chat`, which its claim
+    puts in ``PERSON_PLACEMENT``). A chat no person opened is one for a turn a person sent.
 
     A workflow step or a spawn_run sub-agent (``runtime_spread.is_busy_key``) is never
     one, even when it starts inside a person's turn and so inherits its priority.
@@ -267,6 +297,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         self._reaping: dict[str, asyncio.Task[None]] = {}
         #: The budget reading the last background floor founding went at (:meth:`_price_founding`).
         self._floor_at: float | None = None
+        #: Whether a session key's chat is a person's (``dashboard.person_chats_fabric``);
+        #: None until a dashboard binds it.
+        self.person_chats: Callable[[str], bool] | None = None
+
+    def is_person_chat(self, session_key: str) -> bool:
+        """Whether *session_key* is a chat a person opened, whatever turn starts it now."""
+        return self.person_chats is not None and self.person_chats(session_key)
 
     # -- writes --
 
@@ -283,10 +320,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
 
         Placement: the runtime this session key last landed on, when it is still
         alive, compatible and has room -- which keeps a restart on the process
-        its history is on -- then the first compatible runtime with room,
-        otherwise ``spawn()``. Compatible means an equal *key*, room means fewer
-        than *cap* leases are held on it, and a runtime already serving a lease
-        for THIS session key is neither (:meth:`_Entry.admits`).
+        its history is on -- then the first compatible runtime with room (for a
+        person's start, one running fewer than :data:`BUSY_TURNS` turns),
+        otherwise ``spawn()``. A start burst (:data:`START_BURST`) sends a returning
+        chat on as it does any other. A session whose close went unconfirmed goes back
+        to the runtime still holding it first (:meth:`_pick`). Compatible means an
+        equal *key*, room means fewer than *cap* leases are held on it, and a runtime
+        already serving a lease for THIS session key is neither (:meth:`_Entry.admits`).
 
         Every call mints its OWN lease, including a second call for a session key
         that already holds one. That is the point rather than an oversight: the
@@ -334,9 +374,11 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         # placement: its live engine would keep owning the session.
         self._drop_dead()
         await self._await_reap(session_key)
+        from kiro_crew import cpu_lane
         from kiro_crew.agent_budget import AGENT_BUDGET, LIMIT_TTL_SECS
 
-        person = _person_start(session_key)
+        # By key too: a restart inside a turn runs after its claim reset the flag.
+        person = _person_start(session_key) or self.is_person_chat(session_key)
         held: float | None = None  # the reading a founding was first held past the room at
         while True:
             self._drop_dead()
@@ -426,7 +468,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         # A launch with room is a place a waiting start may now join.
         self._wake_place_waiters()
         try:
-            runtime = await spawn()
+            if person:  # the launch reads the same class (``launch_fabric.no_person_waits``)
+                flag = cpu_lane.PERSON_PLACEMENT.set(True)
+            try:
+                runtime = await spawn()
+            finally:
+                if person:
+                    cpu_lane.PERSON_PLACEMENT.reset(flag)
             # A runtime whose engine cannot host several chats (a KAS start that
             # fell back to a queueing engine under the sharing preview) is published
             # closed to joins: its founder keeps it, every waiter and later arrival
@@ -478,17 +526,27 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             notify_start_queue(logger, lambda: clock[1](waited_ms, START_QUEUE_START_PLACE))
 
     def _mint(  # type: ignore[override]  # takes the fabric's entry
-        self, entry: _Entry, session_key: str, *, cap: int, joined: bool, held: float | None = None
+        self,
+        entry: _Entry,
+        session_key: str,
+        *,
+        cap: int,
+        joined: bool,
+        held: float | None = None,
+        starting: bool = True,
     ) -> Acquisition:
+        """Main's mint. *starting* False: a lease that is no chat start, so it takes none of
+        the entry's :data:`START_BURST` places and leaves the cap of its last placement."""
         if held is not None:  # a start held past the room leaves by joining
             self._log_founding("joined", entry.key, entry.person, None)
         from kiro_crew import runtime_spare
 
         runtime_spare.claimed(entry)
         lease = uuid.uuid4().hex
-        entry.cap = cap
         entry.leases[lease] = session_key
-        entry.minted_at[lease] = _now()
+        if starting:
+            entry.cap = cap
+            entry.minted_at[lease] = _now()
         self._by_lease[lease] = entry
         self._last_for_session[session_key] = entry
         logger.info(
@@ -528,6 +586,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         if closed:
             self._wake_place_waiters()
         return closed
+
+    def note_unconfirmed_close(self, pid: int, session_key: str, session_id: str) -> None:
+        """*session_key*'s ``session/close`` of *session_id* on *pid* went unanswered: its
+        next start goes back there (:meth:`_pick`)."""
+        for entry in self._entries:
+            if session_key and _pid_of(entry.runtime) == pid and self._alive(entry):
+                entry.unconfirmed[session_key] = session_id
 
     def _wake_place_waiters(self) -> None:
         waiters, self._place_waiters = self._place_waiters, []
@@ -669,6 +734,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         now = _now()
         burst = start_burst()
         person = _person_start()
+        busy = []
         for entry in self._entries:
             if (
                 entry.cap > 1
@@ -679,7 +745,12 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 and not self._drained_for_age(entry)
                 and entry.starting(now) < burst
             ):
+                if person and entry.running_turns() >= BUSY_TURNS:
+                    busy.append(entry)
+                    continue
                 return True
+        if any(not self._person_may_found(entry.key) for entry in busy):
+            return True  # :meth:`_pick` joins the least busy one
         return any(
             f.cap > 1 and f.person == person and len(f.sessions) < min(f.cap, burst)
             for f in self._foundings
@@ -696,7 +767,10 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         Join only: never spawns, and answers None when the holder holds no lease on a
         live, open runtime or *accept* refuses that runtime's key. Not bounded by the
         cap: the caller is a short task the holder's own work asked for, which ends
-        and releases before the holder's next turn would need the room.
+        and releases before the holder's next turn would need the room. Nor is it a start
+        in flight: :data:`START_BURST` guards the engine's thread while a chat connects its
+        MCP servers, and a background session has none (``person_background`` opens it with
+        ``mcp_servers=[]``).
         """
         self._drop_dead()
         entry = self._last_for_session.get(holder_session_key)
@@ -709,7 +783,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             or not accept(entry.key, entry.runtime)
         ):
             return None
-        return self._mint(entry, session_key, cap=len(entry.leases) + 1, joined=True)
+        return self._mint(entry, session_key, cap=entry.cap, joined=True, starting=False)
 
     def lease_keys_on_runtime(self, runtime: object) -> list[Hashable]:
         """The key of each live entry holding a lease on this runtime OBJECT.
@@ -737,7 +811,23 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         person: bool = False,
         spread: bool = True,
     ) -> _Entry | None:
-        """*spread* False: a step joins the engine with the fewest, as past the spread ceiling."""
+        """*spread* False: a step joins the engine with the fewest, as past the spread ceiling.
+
+        Nothing here awaits, and :meth:`_mint` follows without one, so the turns and leases
+        read are the ones the choice is made on.
+        """
+        for entry in self._entries:
+            # Still resident there, so KAS refuses its prompt from any other engine: back
+            # to it whatever closed it, its burst, its age or its class.
+            if (
+                entry.key == key
+                and entry.holds_unconfirmed(session_key)
+                and len(entry.leases) < cap
+                and session_key not in entry.leases.values()
+                and self._alive(entry)
+            ):
+                return entry
+        now = _now()
         sticky = self._last_for_session.get(session_key)
         if (
             sticky is not None
@@ -747,11 +837,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             and sticky.admits(session_key, cap=cap)
             and self._alive(sticky)
             and not self._drained_for_age(sticky)
+            # Chats that left it together come back together: past its burst they spread.
+            and sticky.starting(now) < start_burst()
         ):
             return sticky
-        now = _now()
         open_entries = []
         bursting = []
+        busy = []
         for entry in self._entries:
             if (
                 entry.key == key
@@ -765,8 +857,14 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                     bursting.append(entry)
                     continue
                 if not runtime_spread.is_busy_key(session_key):
+                    if person and entry.running_turns() >= BUSY_TURNS:
+                        busy.append(entry)
+                        continue
                     return entry
                 open_entries.append(entry)
+        if busy and not self._person_may_found(key):
+            # No engine may be opened for it: a busy one is slower, never a refusal or a wait.
+            return min(busy, key=lambda e: (e.running_turns(), len(e.leases)))
         if not open_entries:
             # Every engine is mid-burst: found another only below the host's ceiling.
             # At it, a person's start joins the engine holding the fewest sessions;
@@ -782,6 +880,19 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             loads, sum(1 for e in self._entries if e.key == key and not e.closed)
         )
         return None if at is None else open_entries[at]
+
+    def _person_may_found(self, key: Hashable) -> bool:
+        """Whether a person's start may open one more engine of *key* because the open ones
+        are busy (:data:`BUSY_TURNS`): below :func:`engine_ceiling`, below the processes a
+        burst spreads over (past them :meth:`_wait_for_a_place` could park it), and while
+        :data:`ENGINE_FOUND_MB` fits the agent budget's room. With no engine to join it is
+        not asked: :meth:`_price_founding` never holds a person's start."""
+        from kiro_crew.agent_budget import AGENT_BUDGET
+
+        if self._engines(key, True) >= min(engine_ceiling(), burst_processes()):
+            return False
+        room = AGENT_BUDGET.founding_room_mb()
+        return room is None or room >= ENGINE_FOUND_MB
 
     def _price_founding(
         self, key: Hashable, person: bool, held: float | None, budget: Any, overdue: bool = False
