@@ -422,8 +422,14 @@ each answer no call awaits to the copy's relay instead, which reads the answer t
 ping it sends behind a closed session's cancels and drops a late one
 (`PerChatCopy._answered`). So neither a session's own GET stream nor any session of a
 per-chat copy gets a late answer (`test_http_front_late_answer.py`). After the drain `http_front_stop.stop()` drops every grant,
-so a call still running gets `-32603 the MCP session ended`, as before
-(`test_mcp_http_front_stop_drain.py`). A request the client sends during the drain
+so a call still running gets `-32603 the MCP session ended, so it may or may not have
+executed. Check the current state before calling it again.` (`http_front.OUTCOME_UNKNOWN`,
+`test_mcp_http_front_stop_drain.py`): the front cannot tell how far the server got, so it
+neither says to retry nor sends the call again. `DRAIN_SECS` (10 s) is longer than one
+call normally takes: with 60 chats sending at once on one engine the measured P95 of a
+tool call was 2.1 s. What outlasts it is a call held on purpose (an unanswered
+`ask_question`, a `wait`, a wave), up to two hours, so a longer deadline would save none
+of those and would add its length to every restart with one pending. A request the client sends during the drain
 (an answer to a server request among them) needs a new connection and so reaches the
 next daemon. When no client withholds a request body, the worst clean stop is
 `DRAIN_SECS` + `POOL_SHUTDOWN_SECS` + `COPY_SCOPE_STOPS_SECS` plus the front's
@@ -455,8 +461,8 @@ is then refused and its sessions keep their stub elements. The listener, its
 grants and every virtual connection end with the daemon, so a restart or a stand-down
 drops all of them, and the next session start grants again.
 
-A request a server answers within `_ANSWER_AS_JSON_SECS` (10 s) gets a plain JSON
-reply. A call held longer (an unanswered `ask_question`, a `wait`, a
+A request a server answers within `_ANSWER_AS_JSON_SECS` (10 s; a `tools/call` within
+`_CALL_AS_JSON_SECS`, 1 s) gets a plain JSON reply. A call held longer (an unanswered `ask_question`, a `wait`, a
 `spawn_sub_agents` waiting on its children) is answered as an SSE stream instead:
 headers at once, a `: keepalive` comment every `_SSE_KEEPALIVE_SECS` (15 s), then the
 one `message` event, as streamable HTTP allows. The engine's HTTP client ends a
@@ -467,3 +473,27 @@ The front puts no time bound of its own on a call, as the stdio path puts none: 
 call ends when its server answers, its virtual session closes or its caller hangs up,
 and each tool bounds its own hold (`wait` 1800 s, a question card's window 1800 s,
 a `spawn_sub_agents` wave up to 7200 s).
+
+A daemon that dies under a call (`kill -9`, a crash) answers nothing, so the next daemon
+does. A held call's stream opens with an empty event whose id names the call
+(`http_front_stream.call_event`, `call:<JSON-RPC id>`). An MCP client whose response
+stream ends early asks for the rest with a GET carrying that id in `Last-Event-ID` (KAS
+0.66.179: after 1 s, at most twice more); with no id it asks for nothing, and the call
+hung to the engine's idle limit (300 s for an http server, or the server's own
+`requestTimeout`). The gateway holds the listening socket, so the GET waits for the next
+daemon and for the session's re-grant like any request, and is answered on its own stream
+with that call's `-32603 the MCP connection was cut during this call, so it may or may not
+have executed` (`_answer_cut_call`). It needs the live grant and a server the grant
+serves, never the session: after a crash the session often cannot be rebuilt
+(`http_front._rejoin`), and a `405` would leave the client waiting. Nothing is submitted
+again. A call cut before its stream opened ends at once in the engine as `fetch failed`,
+which does not say the call may have run; that is why a `tools/call` is streamed after
+1 s. The other requests keep 10 s, because a session start's one re-attempt reads that
+text (`acp.mcp_reattempt`). `test_mcp_http_front_cut_call.py`.
+
+A per-chat copy dies with its daemon, and its server's state with it. The next call on it
+reaches the new daemon under the old session id: when the session cannot be rebuilt it is
+answered `404` before anything is submitted, and the engine reports that it is unknown
+whether the call took effect and opens the server again; when it can (`_rejoin`), the call
+runs once, on a new copy with no state. An error of the old connection (its cut call, its
+old id, its `DELETE`) never ends the session the engine opened after it.
