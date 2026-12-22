@@ -146,7 +146,9 @@ def test_two_slash_named_folders_with_no_chain_are_refused(stores) -> None:
     assert out == _refusal("UI/UX", a, b)
 
 
-def test_the_one_chain_that_holds_the_path_is_reached_past_a_slash_named_folder(stores) -> None:
+def test_a_chain_through_namesakes_and_a_slash_named_folder_are_refused(stores) -> None:
+    # The walk branches across the two Reports and only the second holds 2026, so one chain is
+    # left; the slash-named root folder renders the same path, so neither is the caller's pick.
     _, fstore = stores
     slash = fstore.create("Reports/2026")["id"]
     fstore.create("Reports")
@@ -155,7 +157,8 @@ def test_the_one_chain_that_holds_the_path_is_reached_past_a_slash_named_folder(
     listing = _listing()
     assert [f["id"] for f in listing["folders"]][0] == slash
     out, sent = _tool("artifact_folder_delete", {"folder": "Reports/2026"}, listing)
-    assert sent == [("DELETE", f"/api/artifact-folders/{leaf}")], out
+    assert sent == [], out
+    assert out == _refusal("Reports/2026", slash, leaf)
 
 
 def test_a_refusal_echoes_a_credential_shaped_path_masked(stores) -> None:
