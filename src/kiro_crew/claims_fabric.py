@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from kiro_crew import cpu_lane, start_pause
+from kiro_crew import cpu_lane, cron_wake_fabric, start_pause
 from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_PERSON, OwnEngine, priority_of
 from kiro_crew.fabric_engine_capacity import ANYONE, ThrottleKey
 from kiro_crew.messaging.link import canonical_key
@@ -185,7 +185,8 @@ async def _budget_claim(
         return
     # A host paging the gateway takes no new session until it stops (start_pause).
     if cold_start():
-        await start_pause.wait_clear(start_priority)
+        with cron_wake_fabric.waiting():
+            await start_pause.wait_clear(start_priority)
     priority = priority_of(start_priority)
     share = None
     lean = False
@@ -209,14 +210,15 @@ async def _budget_claim(
             lane_priority = StartPriority.FOREGROUND
         if throttle is not None:
             who = await throttle()
-    await AGENT_BUDGET.acquire(
-        budget_key,
-        priority=priority,
-        share=share,
-        lean=lean,
-        own_engine=own_engine,
-        throttle=who,
-    )
+    with cron_wake_fabric.waiting(budget_key, claims=True):
+        await AGENT_BUDGET.acquire(
+            budget_key,
+            priority=priority,
+            share=share,
+            lean=lean,
+            own_engine=own_engine,
+            throttle=who,
+        )
     _took(task, budget_key, 1)
     cpu_lane.set_priority(lane_priority)  # the start's builds wait in line at its priority
     token = None

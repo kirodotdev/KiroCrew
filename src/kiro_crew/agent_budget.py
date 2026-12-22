@@ -95,7 +95,8 @@ interrupted. Background work that has waited :data:`BACKGROUND_PROMOTE_SECS` mov
 up to the children's class, so a steady stream of children cannot starve it; it
 stays behind a person's own sub-agents. Those are agent work like any child: the
 learned cap and a throttle hold them, they never overdraw, and the first borrows
-its parent's slot as any child does.
+its parent's slot as any child does. A message cron run is background work whose first
+seats a full budget does not hold (:func:`kiro_crew.cron_wake_fabric.take_seat`).
 
 Throttles, one set per sign-in and harness (``fabric_engine_capacity.ThrottleKey``), so
 an account's throttle holds and clears only its own work. A per-account rate throttle
@@ -127,7 +128,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
-from kiro_crew import _facade_mirror
+from kiro_crew import _facade_mirror, cron_wake_fabric
 from kiro_crew.agent_budget_price import (
     LEAN_WEIGHT,
     OWN_ENGINE_WEIGHT,
@@ -686,11 +687,14 @@ class AgentBudget(ThrottleLine):
         if not self._waiters:
             self._lift_caps()
         fits = not self._waiters and self._fits(weight, limit)
-        if fits and not self._held_back(priority, key, throttle):
+        held_back = self._held_back(priority, key, throttle)
+        if fits and not held_back:
             room = max(1, int((limit - self.in_use) / weight))
             held = _Held(min(slots, room), weight=weight, agent=_is_agent(priority))
             held.throttle = throttle
             self._grant(key, _priced(held, own_engine))
+            return
+        if not held_back and cron_wake_fabric.take_seat(self, key, priority, throttle, own_engine):
             return
         if priority == PRIORITY_PERSON and self._may_overdraw():
             self._grant(key, _Held(1, overdraft=True, throttle=throttle))
@@ -1038,6 +1042,10 @@ class AgentBudget(ThrottleLine):
             if self._held_back(waiter.priority, waiter.key, waiter.throttle):
                 # A fresh throttle: agent work waits, a person behind it may pass.
                 index += 1
+                continue
+            if cron_wake_fabric.take_waiters_seat(self, waiter):
+                self._waiters.pop(index)
+                waiter.future.set_result(None)
                 continue
             limit = self._limit_for(waiter.priority, waiter.queued_at)
             # The price is asked only when the claim could fit at a slot: an engine
