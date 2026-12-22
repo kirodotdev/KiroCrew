@@ -296,6 +296,13 @@ class TestRelayTransport:
         edit = _relay_entry(rev="r2", current=first, allow_conversations=None)
         assert edit["bots"][MOMO]["allow_conversations"] == ["C0MOMO"]
 
+    def test_a_relay_edit_keeps_the_entrys_credentials_file(self):
+        # Socket Mode reads the tokens from this file once the transport goes back.
+        first = _relay_entry()
+        first["env"]["SLACK_ENV_FILE"] = "/owner/slack.env"
+        edit = _relay_entry(rev="r2", current=first, allow_conversations=["C0OTHER"])
+        assert edit["env"]["SLACK_ENV_FILE"] == "/owner/slack.env"
+
     def test_an_edit_keeping_a_padded_dm_only_list_is_refused(self):
         # The host strips a hand-edited " D01 " to a DM id, which the relay never carries.
         first = _relay_entry()

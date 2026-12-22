@@ -298,6 +298,11 @@ def build_entry(
                 continue
             raise ChannelRequestError(f"missing_{field.id}", f"{field.id} is required")
         env[field.env] = kept
+    # A relay save asks for no token, so it keeps the credentials file an entry may
+    # name for Socket Mode; the relay path drops it at start (slack_relay.DIRECT_ENV).
+    env_file = current_env.get("SLACK_ENV_FILE")
+    if relay and isinstance(env_file, str) and env_file:
+        env["SLACK_ENV_FILE"] = env_file
     # The host starts the server with a clean environment, so a gateway run from a
     # source checkout (its packages on PYTHONPATH, not installed) names where the
     # server package lives. Located without importing it: core never imports it.
