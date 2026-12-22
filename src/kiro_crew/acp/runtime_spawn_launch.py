@@ -27,8 +27,8 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 ``_mcp_apps_declared``.
 
 Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
-``_founder_hosts_other_sessions``, ``_founder_session_key``, ``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_tool_search``,
-``_work_dir``.
+``_founder_hosts_other_sessions``, ``_founder_session_key``, ``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_ssh_auth_sock_forwarded``,
+``_tool_search``, ``_work_dir``.
 """
 
 from __future__ import annotations
@@ -888,7 +888,10 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
             # a file read either way. Both are blocking syscalls that must not
             # run on the loop, bundled into ONE thread hop. Guarded: the
             # sandbox temp file is live, so a cancellation here must not
-            # orphan it.
+            # orphan it. The ssh-agent socket search rides that hop too, and only
+            # when the wrap's verdict forwards the socket (the scrub keeps it then).
+            if self._ssh_auth_sock_forwarded:
+                acp_driver.resolve_ssh_auth_sock(env)
             resolve_krb5_ccname(env)
             # KIRO_API_KEY is one host's own MODEL credential and another
             # host's active hazard, so which way it goes is the harness's answer.
