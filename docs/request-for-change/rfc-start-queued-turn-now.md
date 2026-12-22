@@ -1,11 +1,11 @@
 ---
 title: Start now — the owner starts one queued chat turn ahead of fair admission
-status: draft
+status: accepted
 author: rnoack1
 created: 2026-12-18
 last-audited: 2026-12-18
 audited-at: 3b6a41bc3d2
-doc-pr:
+doc-pr: 55507
 implementation-prs: []
 tracking-issues: [55496]
 supersedes: []
@@ -14,10 +14,11 @@ superseded-by: []
 
 # RFC: Start now for a queued chat turn
 
-**Status:** draft. Nothing is built, and this document changes no code. It answers
+**Status:** `accepted` on 2026-12-22 by maintainer bolichen97, in
+[the ruling on #55507](https://github.com/kirodotdev/KiroCrew/pull/55507#issuecomment-7965724821)
+(see section 11). Nothing is built, and this document changes no code. It answers
 [#55496](https://github.com/kirodotdev/KiroCrew/issues/55496). Every claim about the code
-was checked at `origin/main` `3b6a41bc3d2`. Citations name a file and a symbol. A
-maintainer's decision is needed on the open questions in section 11.
+was checked at `origin/main` `3b6a41bc3d2`. Citations name a file and a symbol.
 
 ## 1. Summary
 
@@ -37,7 +38,7 @@ The proposal in one table:
 | Who may use it                            | The machine owner only. Not a teammate, an agent or an app token    |
 | What a jumped member sees (Q3)            | Their tab stays queued, with one generic line; no chat is named     |
 | API                                       | `POST /api/chat/slots/{slot}/start-now`, safe to repeat             |
-| App access                                | `ChatSlotSDK.start_now` on the app's own slots, behind a new level  |
+| App access                                | `ChatSlotSDK.start_now` on the app's own slots; apps hold at most 1 |
 
 ## 2. Motivation
 
@@ -88,8 +89,8 @@ The proposal in one table:
 - No change to how the scheduler orders normal work.
 - Turns waiting for a background-turn permit (`background_queued`, set by
   `run_background_turn` in `dashboard/state_parts/dashboard_services.py` against
-  `dashboard.max_background_turns`) are a different gate. They are out of scope
-  (open question 7).
+  `dashboard.max_background_turns`) are a different gate. They are out of scope,
+  and that gate stays strict (decision 7).
 - No change to subagents, tasks or workflows.
 
 ## 5. Design
@@ -157,7 +158,9 @@ goes past the sized limit. Normal admissions keep their current checks.
 **Host-wide cap.** `START_NOW_EXTRA_MAX = 2` in `config/sections_shared_crew.py`, beside
 the other fixed limits such as `PRINCIPAL_QUEUE_DEPTH`. It counts forced tickets that
 still hold a slot, so a forced turn that ends frees its share. It is a constant, not a
-setting, so no config edit can remove the bound (open question 4).
+setting, so no config edit can remove the bound (decision 4). Forced tickets an app
+started may hold at most 1 of the 2 (`START_NOW_APP_EXTRA_MAX = 1`, decision 5), so an
+app can never take both and leave the owner none.
 
 ### 5.4 Charge-back (Q2)
 
@@ -185,14 +188,27 @@ skip. Section 10 has the trade.
 
 ### 5.5 Who may use it, and what others see (Q3)
 
+Permission table. The teammate row is the one exception to the recorded rule that every
+admitted person has the owner's rights (decision 1).
+
+| Caller                               | Start now                                         |
+| ------------------------------------ | ------------------------------------------------- |
+| Machine owner, dashboard             | Yes, on any queued chat turn on the host          |
+| Shared Crew teammate                 | No: 403 `owner_only`; the button is not shown     |
+| Agent (internal caller)              | No: 403                                           |
+| App token on the HTTP route          | No: 403 `app_token_not_allowed`                   |
+| App through `ChatSlotSDK.start_now`  | Its own slots only; apps hold at most 1 extra     |
+| App on the owner's own chats         | No: no Crew API scope reaches them (decision 6)   |
+
 - **The machine owner only.** In Shared Crew a teammate passes every owner gate
   (`teammate_passes_owner_gate`, `shared_crew/teammate_access.py`), and
   `is_owner_dashboard_request` (`dashboard/handlers/source_providers.py`) answers True for
   one. That follows the recorded decision that each admitted person has the owner's
   rights. Start now is the one control whose whole effect is to trade someone else's wait
   for your own, so this RFC adds its path to `is_owner_only_for_teammates` and checks
-  `is_host_owner_dashboard_request` in the handler. Open question 1 asks the maintainers
-  to accept this exception.
+  `is_host_owner_dashboard_request` in the handler. The maintainers accepted this
+  exception (decision 1). Phase 1 also adds the route to the list of owner-only routes in
+  the Shared Crew spec's "What a teammate may do" (`docs/system-specs/modules/shared-crew.md`).
 - **Not an agent.** An internal caller (an agent acting through the gateway) is refused,
   so no agent can raise its own priority.
 - **Not an app token over HTTP.** The route refuses an app token with
@@ -239,12 +255,14 @@ button.
 
 **Apps.** `ChatSlotSDK.start_now(state, slot) -> dict` (`apps/chat_slot_sdk.py`), behind a
 new App SDK level. It applies the same ownership check as `stop_turn`, so an app may start
-only its own slots, and it returns the route's body. It shares the host-wide cap of 2. An
+only its own slots, and it returns the route's body. It shares the host-wide cap of 2,
+and apps together hold at most 1 of it (decision 5); a second app start while one
+app-forced turn holds a slot answers 429 `START_NOW_LIMIT`. An
 app's own slots run as the automation person, so the extra is charged there. An app's
 board that lists the owner's own chats links the owner to that tab, where the owner
 clicks Start now; this RFC adds no Crew API scope that reaches the owner's chats
 (`INSTALLED_SCOPES` in `apps/crew_api_grant.py` leaves the chat list out for that reason).
-See open question 6.
+That line was accepted (decision 6).
 
 ### 5.7 Logging and metrics
 
@@ -272,8 +290,7 @@ still run.
 
 Each phase is one PR and can be dropped on its own.
 
-**Phase 1: scheduler, service, route, audit, metric.** Blocked on open questions 1 and 2.
-Exit criteria:
+**Phase 1: scheduler, service, route, audit, metric.** Exit criteria:
 - `force_admit` admits a queued root over `principal_active` and over `crew_active`, and
   refuses a parked ticket, a child ticket, an unknown id, and a third forced ticket while
   two hold slots.
@@ -290,9 +307,10 @@ Exit criteria:
 their line and keep the button; the member's queued line shows the generic sentence when
 `start_now.in_use > 0` and `crew_concurrency` is set.
 
-**Phase 3: App SDK.** Depends on phase 1, and on open question 5. Exit criteria:
+**Phase 3: App SDK.** Depends on phase 1. Exit criteria:
 `ChatSlotSDK.start_now` starts the app's own queued slot; a foreign or owner slot gets the
-uniform not-found answer; the new level is listed in `apps/app_sdk_level.py`.
+uniform not-found answer; a second app start while one app-forced turn holds a slot is
+refused with `START_NOW_LIMIT`; the new level is listed in `apps/app_sdk_level.py`.
 
 ## 7. Test plan
 
@@ -339,28 +357,25 @@ calls the method.
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | Raise the execution cap                       | It gates subagents and runner-lane steps, not chat turns (section 5.1).                              |
 | Reorder only                                  | With the defaults the turn waits for its own person's slot; moving it up starts nothing.             |
-| Raise `principal_concurrency` for a while     | Admits every queued item of that person, not the one turn, and must be put back by hand.              |
+| Raise `principal_concurrency` for a while     | Adds room that `_dispatch` fills in queue order, so the owner cannot choose which turn starts, and it must be put back by hand. |
 | No charge-back                                | The host runs over its sized limits for the forced turns' whole life, and the scheduler needs a second counter its checks skip. |
 | A work-id route beside cancel                 | The tab knows its slot, not the work id, for every turn not sent from the composer.                   |
 | Let teammates use it (follow the role rule)   | Any admitted person could then jump any other person, which removes what fair admission is for.      |
 
-## 11. Open questions
+## 11. Decisions
 
-1. **Teammates.** The recorded decision gives every admitted person the owner's rights.
-   This RFC makes Start now machine-owner only by adding it to
-   `is_owner_only_for_teammates`. Is that exception accepted?
-2. **Charge-back.** Recommended yes (section 5.4). Do the maintainers agree, or should a
-   forced turn run beside the limit without delaying the next admission?
-3. **Member notice.** Is the one generic sentence on a jumped member's queued line right,
-   or should a member see nothing beyond the capacity numbers?
-4. **The cap.** Is 2 right, and should it stay a constant rather than a setting?
-5. **Apps' share.** Should an app's `start_now` share the host-wide cap of 2 with the
-   owner's clicks, or get a smaller share (for example 1) so an app cannot use both?
-6. **The owner's chats on an app's board.** This RFC sends the owner to the tab instead of
-   adding a Crew API scope that lets an app start the owner's own chats. Is that the
-   intended line, or do the maintainers want such a scope?
-7. **Background-turn waits.** Should a later change offer Start now for a turn that waits
-   for a background-turn permit (`background_queued`), or is that gate meant to stay
-   strict?
-8. **Unreadable memory.** Fail closed (recommended) or fall back to allowing the start
-   when the host cannot measure free memory?
+Maintainer bolichen97 accepted the design on 2026-12-22, in
+[the ruling on #55507](https://github.com/kirodotdev/KiroCrew/pull/55507#issuecomment-7965724821),
+and answered each open question as this RFC recommended:
+
+1. **Teammates.** Start now is machine-owner only. Its route joins
+   `is_owner_only_for_teammates`; the permission table in section 5.5 records the exception.
+2. **Charge-back.** On. A forced turn is paid back from the next normal admission in its
+   scope (section 5.4).
+3. **Member notice.** A member whose turn is jumped sees the one generic sentence only.
+4. **The cap.** 2 forced turns host-wide, a constant, not a setting.
+5. **Apps' share.** Apps together hold at most 1 of the 2.
+6. **The owner's chats on an app's board.** No Crew API scope lets an app start the
+   owner's chats; the board links the owner to the tab.
+7. **Background-turn waits.** Out of scope; that gate stays strict for now.
+8. **Unreadable memory.** Fail closed: Start now is refused with `MEMORY_FLOOR`.
