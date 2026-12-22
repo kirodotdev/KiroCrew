@@ -305,6 +305,11 @@ person presses Refresh on the tab, all with no model turn. A rollback runs the
 older script. Leave `refresh` out of a save to keep the stored scripts; pass
 `[]` to remove them.
 
+**Summaries.** `summaries` takes up to four `{name, from, prompt}` entries over
+your refresh types; Crew writes a short model-written text as
+`custom.latest.<name>.data.text` and runs the model only when that data
+changed. Show its `at` as "as of"; keep the raw fields on the page too.
+
 `custom` is what a script cron bound to you feeds without a model turn: each
 `ctx.crew_log_append(type, data)` call lands as the latest record under
 `custom.latest.<type>`, with the script's `data`, its ISO `at` and the `writer`

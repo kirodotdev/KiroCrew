@@ -154,6 +154,20 @@ def _reclaim_deleted_member_crew_log(name: str, cfg: KiroCrewConfig) -> None:
         logger.info("crew delete: the crew log of %r was not removed (%s)", slug, status)
 
 
+async def _forget_page_summaries(name: str, cfg: Any) -> None:
+    """Drop the deleted Bot's rows from the page summaries' book, unless another live
+    crew still derives its slug. TOTAL: a failure is logged and the delete goes on."""
+    try:
+        from kiro_crew.dashboard import page_summaries
+        from kiro_crew.members import member_slug
+
+        slug = member_slug(name, cfg)
+        if not await asyncio.to_thread(_member_slug_is_claimed, slug):
+            await asyncio.to_thread(page_summaries.forget, slug)
+    except Exception:
+        logger.warning("crew delete: could not drop the page summaries of %r", name, exc_info=True)
+
+
 async def _remove_goal_check_ins(
     crons: Any, name: str, cfg: KiroCrewConfig, actor: str
 ) -> list[str] | None:
@@ -423,6 +437,9 @@ async def _remove_member_leftovers(
         if jobs is None:
             report.append(("failed", "goal check-in", ""))
         report.extend(("removed", "goal check-in", job) for job in jobs or ())
+    # Its page summaries' rows, apart from the cron store: a store that cannot be
+    # read must not leave them behind.
+    await _forget_page_summaries(name, cfg)
 
     # A Bot's pause is keyed by its slug-derived thread keys, the ones
     # :func:`_destroy_member_thread_sessions` names: kept, a Bot re-made under

@@ -10,7 +10,7 @@ The instance store is two modules and one route, each with one job:
 | Piece | Where | What it owns |
 |---|---|---|
 | registry | `dashboard_templates/catalog.py` | the built-in templates and the operator's own, one loader |
-| instance | `dashboard_templates/instance.py`, with `instance_adopt.py` for the adopt-only-while-empty form, `instance_read.py` for the link-refusing opens of a reader without the lock, and `instance_remove.py` for the import card's Undo of an adopted page | the copy, its versions, rollback, state, history |
+| instance | `dashboard_templates/instance.py`, with `instance_adopt.py` for the adopt-only-while-empty form, `instance_read.py` for the link-refusing opens of a reader without the lock, `instance_history.py` for the history fold's pure steps, `instance_history.py` for the history fold's pure steps, and `instance_remove.py` for the import card's Undo of an adopted page | the copy, its versions, rollback, state, history |
 | route | `dashboard/handlers/member_dashboard.py` | what the frame reads |
 
 The agent-facing surface is separate and MCP-only: `dashboard/handlers/agent_panel_dashboard.py`, behind the `dashboard/handlers/agent_panel.py` facade, serves the `/api/agent-panel/dashboard/{fields,types,write,save,templates,preview,apply,rollback}` routes (`record` and `snapshot` have their own modules, `agent_panel_record.py` and `agent_panel_snapshot.py`), `dashboard_agentic.py` checks and records agentic field writes and the mistake book, and `dashboard_feed.py` is the O(fields) subscription channel a filled page reads fold values through.
@@ -157,6 +157,65 @@ known to be the owner, `useViewerIsNotOwner`) the ages with no button, and an of
 waiting for the Crew's owner. A press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
 spend the 30 s. The bar shows a failing script, a failed read and a refused press as
 error notices.
+
+## Summary fields run a model only on change
+
+A package may also carry `summaries` (`artifact_store/dashboard_summaries.py`): up to
+four `{name, from, prompt}` entries, `from` naming refresh types of the same package,
+versioned like `refresh`. `dashboard/page_summaries.run_due` runs on each Heartbeat and
+after each script record lands (the record route schedules it): it hashes each
+summary's inputs (the latest `custom.latest.<type>.data` of its `from` types) and calls
+the configured `background` model (`run_bg_oneliner`) only when the hash differs from
+the one it last summarized (`dashboard-summary-inputs.json` in the data home), at most
+once per `FLOOR_S` (10 min) per summary and one run per Bot at a time. The answer lands
+as `custom.latest.<name>` (`data.text`, writer `gateway:summary`), so a page shows it
+with its own `at`. A type with no record yet, unchanged inputs and a failed call run or
+record nothing; the raw fields stay script-fed. A summary name may not hold `__`, which
+the record door reserves for app records. The book holds hashes and times only, never text: it is a file under the data home, so
+text kept there could reach the page as the gateway's own summary. A summary record
+that leaves the fold (evicted, or overwritten by another writer) over unchanged inputs
+runs again under the same floor. Every summary record is scrubbed and capped at the one
+door it goes through (`page_summaries._record`), masked on the text as the model wrote
+it before its lines are joined. A summary name the redactor would rewrite is refused. The book's rows are bounded: each write
+keeps only the applied summaries' names, and deleting a Bot drops its rows as a step of
+its own (`page_summaries.forget`), so a cron store that cannot be read does not leave
+them. Only a model call moves the floor's clock, so an over-budget note does not delay
+the next real summary, and the floor never holds back such a note either. Each summary record carries the digest of the inputs it was written for
+(`data.inputs_digest`), and "already summarized" is read off the record the page shows,
+so a stop between the record and the book cannot leave a summary of other data standing;
+its text goes through the platform redactor (`redact_via_context`) before the log. A summary's inputs are each source's data as the page may show it
+(`_page_safe`: session keys dropped, strings redacted). A row a summary wrote is never read as a source's
+data, and each summary after the first in one pass reads the fold again, so it neither
+says data an earlier model call outlived nor spends its floor on it. The worker runs off the
+request path, so it folds a cold slot itself (`latest_records`, `cold=True`) and the tick
+that found it cold still runs. A result is written only while its definition is still in force,
+read again after the model call under the page's write lock (`instance.write_lock`, the
+lock apply, rollback and adopt hold) together with the append (`_record_if_current`), so a page applied meanwhile (a new prompt, or the name
+reused as a refresh type) never gets the old answer over its own record. The same step
+re-hashes the sources, so an answer for data that changed during the call is dropped
+too, and a blank reply writes nothing. With the Crew Dashboard off (`crew_panel_enabled`)
+or crew-log recording off, no run starts and no answer is written (`_may_reach_model`), so
+no Heartbeat pays again for an answer the log cannot take. A paused Bot starts no summary model call. The switch, the pause and the definition
+are checked again once the background session is had and just before the prompt goes out
+(`run_bg_oneliner`'s `confirm_session`), so a change while a session is being got sends
+nothing. The same step re-hashes the sources, so a prompt whose data a newer record
+replaced is not sent. The floor is booked there, off the loop.
+After the session's send permit is had (another turn can hold it), a memory-only
+`prompt_gate` stops the send when the Bot was paused, crew-log recording turned off or the
+Crew Dashboard switched off meanwhile (read from the live config watcher's snapshot, in
+memory) (a source replaced
+meanwhile is caught by the write-back's digest check; a record of another type stops
+nothing),
+and the booking is then taken back, so a prompt never sent holds back no later tick;
+ a rejected model's fallback is off (`retry_rejected_model=False`), so
+one floor sends at most one prompt. A summary `prompt` a credential or exfiltration
+redactor would change is refused at save, and the refusal does not repeat it. The book's
+read-modify-write holds a file lock beside it as well as a thread lock, since
+`kirocrew agent delete` writes it from another process. Inputs over `MAX_INPUT_CHARS`
+(8000 JSON characters) are never cut: the summary's record says they were not
+summarized and how large they are. A tick that arrives during a Bot's run makes that
+run read the fold once more when it ends, so a record that landed meanwhile is
+summarized.
 
 ## Four states, derived
 

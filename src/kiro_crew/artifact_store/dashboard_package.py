@@ -344,9 +344,13 @@ def _refuse_data_keys(obj: Mapping[str, Any], path: str) -> None:
 def _check_keys(obj: Mapping[str, Any], path: str, allowed: Sequence[str]) -> None:
     unknown = sorted(k for k in obj if k not in allowed)
     if unknown:
+        from kiro_crew.platform.context import redact_via_context
+
+        # Masked: the refusal goes back in the save's HTTP reply, and a caller's key
+        # may be a credential pasted in the wrong place.
         raise _refuse(
             path,
-            f"unknown key(s) {unknown}: allowed here are {sorted(allowed)}",
+            f"unknown key(s) {redact_via_context(str(unknown))}: allowed here are {sorted(allowed)}",
         )
 
 
@@ -905,7 +909,18 @@ def validate_package(raw: Any) -> dict[str, Any]:
     """
     package = _an_object(raw, "package")
     _check_keys(
-        package, "package", ("kind", "bound_to", "model", "view", "theme", "widgets", "refresh")
+        package,
+        "package",
+        (
+            "kind",
+            "bound_to",
+            "model",
+            "view",
+            "theme",
+            "widgets",
+            "refresh",
+            "summaries",
+        ),
     )
     kind = package.get("kind")
     if kind != DASHBOARD_KIND:
@@ -942,6 +957,15 @@ def validate_package(raw: Any) -> dict[str, Any]:
         refresh = validate_refresh(package["refresh"])
         if refresh:
             out["refresh"] = refresh
+    if "summaries" in package:
+        from kiro_crew.artifact_store.dashboard_summaries import validate_summaries
+
+        # Model-written summaries of the page's refresh data; checked against the
+        # refresh types this same package declares.
+        refresh_types = frozenset(e["type"] for e in out.get("refresh") or [])
+        summaries = validate_summaries(package["summaries"], refresh_types)
+        if summaries:
+            out["summaries"] = summaries
     return out
 
 
@@ -1107,6 +1131,8 @@ def _layout_fingerprint(package: Mapping[str, Any]) -> str:
         layout["widgets"] = package["widgets"]
     if "refresh" in package:
         layout["refresh"] = package["refresh"]
+    if "summaries" in package:
+        layout["summaries"] = package["summaries"]
     blob = json.dumps(layout, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 

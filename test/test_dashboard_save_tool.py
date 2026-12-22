@@ -810,7 +810,7 @@ def test_the_tool_is_on_the_panel_server_and_takes_no_target():
 
     tool = next(t for t in mcp_panel._tool_definitions() if t["name"] == "dashboard_save")
     props = tool["inputSchema"]["properties"]
-    assert set(props) == {"model", "view", "view_file", "theme", "widgets", "refresh"}
+    assert set(props) == {"model", "view", "view_file", "theme", "widgets", "refresh", "summaries"}
     # Theme and widgets are optional: an MCP client can drop an empty object before
     # it arrives, and a save without widgets keeps the stored ones. The page is
     # `view` or `view_file`, one of the two, which the route checks.

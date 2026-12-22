@@ -973,6 +973,10 @@ async def fire(state: Any, job: Any) -> str:
         from kiro_crew.dashboard import page_refresh
 
         await page_refresh.run_page_refresh(getattr(state, "crons", None), slug, member)
+        # Summaries of the data already there, when it changed since the last one.
+        from kiro_crew.dashboard import page_summaries
+
+        page_summaries.schedule(state, slug, member, slot_key)
     skip = await _load_thread(state, slot_key)
     if skip:
         return skip
