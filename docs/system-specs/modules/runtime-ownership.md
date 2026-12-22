@@ -990,12 +990,41 @@ Its contract:
 - **Keys.** A session's own key; a cron job's streak is keyed `cron:<job.id>`.
 - **Table bounds.** At most `_SHARED_STREAK_MAX_KEYS` (512) keys, evicting the
   least recently touched; a key longer than 256 characters is stored as a
-  `sha256:` digest, never truncated.
+  `sha256:` digest, never truncated. With the runtime fabric on one engine's death counts
+  up to 64 sessions, so a row past the 512th is evicted only an hour after its last death
+  (`runtime_recovery_fabric.STREAK_KEEP_SECS`), when no retry ladder still reads it.
 - **User-facing strings.** When the shared ceiling is reached the dashboard says
-  "The agent process this chat shares kept restarting — please retry."
+  "The agent process this chat shares kept restarting — please retry." With the fabric on
+  the retry row before it says "The agent process this chat shares restarted — retrying…";
+  a chat alone on its engine keeps main's "Connection lost" row. A failed sub-agent's
+  error names the shared engine to its parent (`subagent_shared_death_fabric`).
 - **Sub-agent guard.** A sub-agent whose provider died resets its parent only
   when `caused_by_this_session` is true; on a shared runtime's death the parent
   and its co-tenants are left alone.
+
+**When a shared engine dies, its chats come back on few engines** (fabric on,
+`runtime_recovery_fabric`). Every tenant re-queues its turn at once, and placed one by one
+each start found the open engines busy with the others' turns: 40 chats came back on 10
+engines (4.0 GiB) instead of 3 (1.8 GiB), with the last answer at 60 s either way. So the
+chats of one death are one wave:
+
+- The wave opens at most one engine for each `CHATS_PER_ENGINE` (16) of its chats, four for
+  a full engine. A chat takes the engine with a free start place that runs the fewest turns,
+  past `BUSY_TURNS` too; with none free and the wave's engines open, it waits for a place.
+- A chat leaves the wave when it is placed. After `WAVE_SECS` (120 s) a chat still in it is
+  placed as any other start. A chat an unconfirmed close sends back to its engine goes there
+  first.
+- A chat that loses its turn to `ALONE_AFTER` (2) shared deaths in a row may be what ends
+  them, so its next start gets an engine nothing joins (`starts_alone`), while
+  `ENGINE_FOUND_MB` fits the agent budget's room. The turn that lands clears its streak, and
+  so this too.
+- A start that waits on another start's launch leaves it after `LAUNCH_WAIT_SECS` (20 s; a
+  background start `BACKGROUND_LAUNCH_WAIT_SECS`, 120 s) and opens an engine; the launch goes
+  on for its own session and no other start joins it.
+
+Every engine death still interrupts all of its up to 64 sessions, and each turn is re-queued
+once as described above. Pinned by `test_runtime_recovery_fabric.py` and
+`test_shared_engine_texts_fabric.py`.
 
 Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_a_shared_runtimes_death_is_nobodys_single_failure`,

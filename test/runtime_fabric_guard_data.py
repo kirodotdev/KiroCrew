@@ -734,6 +734,12 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_summary", "generate_session_summary"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_posttoken_transient"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_session_not_found"),
+        # A dead shared engine's chats: the retry row, the wave they come back in, their
+        # streak rows, their workflow runs, and the engine folder they hold.
+        ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_retryable"),
+        ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_process_died"),
+        ("kiro_crew.dashboard.chat_turn.stop_recovery", "_turn_stop_recovery"),
+        ("kiro_crew.runtime_death", "note_shared_death"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_transient_retry"),
         ("kiro_crew.dashboard.chat_turn.crew_log_attribution", "_slot_predecessor_store"),
         ("kiro_crew.dashboard.chat_turn.eager_spawn", "_eager_spawn"),

@@ -10947,6 +10947,7 @@
         "tool_stalled_give_up": "Ein Werkzeug scheint zu hängen — bitte erneut versuchen.",
         "session_stuck": "Sitzung hängt fest{{detail}} — bitte starte einen neuen Chat.",
         "shared_runtime_restarting": "Der Agent-Prozess, den dieser Chat mitnutzt, wurde wiederholt neu gestartet{{detail}} — bitte erneut versuchen.",
+        "shared_runtime_retrying": "Der Agent-Prozess, den dieser Chat mitnutzt, wurde neu gestartet{{detail}} — wird erneut versucht…",
         "empty_turn_give_up": "Das Modell hat in diesem Durchlauf nichts zurückgegeben. Sende deine Nachricht einfach noch einmal, um weiterzumachen.",
         "empty_turn_after_recovery": "Das Modell hat in diesem Durchlauf nichts zurückgegeben (eine automatische Wiederherstellung wurde versucht). Sende deine Nachricht einfach noch einmal, um weiterzumachen.",
         "empty_turn_after_work": "Der Durchlauf endete ohne abschließende Antwort. Sende eine Nachricht, um dort weiterzumachen, wo er aufgehört hat — abgeschlossene Schritte werden nicht wiederholt.",

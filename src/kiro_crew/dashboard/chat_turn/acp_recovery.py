@@ -355,15 +355,20 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
         # _broadcast_chat_message in ws_mode) AND persists the card — do NOT
         # also broadcast_ws("chat_message") or the UI renders a duplicate card
         # until the post-turn history refresh reconciles it.
-        slot.append(
-            "error",
-            gn.GATEWAY_CONNECTION_LOST_RETRYING_TEXT,
-            "msg msg-err",
-            meta={
-                "kind": TRANSIENT_RETRY_KIND,
-                **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING),
-            },
-        )
+        if runtime_fabric_on() and not _own_fault:
+            from kiro_crew import runtime_recovery_fabric  # noqa: PLC0415
+
+            runtime_recovery_fabric.append_retry_row(slot, client)
+        else:
+            slot.append(
+                "error",
+                gn.GATEWAY_CONNECTION_LOST_RETRYING_TEXT,
+                "msg msg-err",
+                meta={
+                    "kind": TRANSIENT_RETRY_KIND,
+                    **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING),
+                },
+            )
         _requeue_text, _requeue_payload = build_recovery_requeue(
             _message_without_merge_cards,
             _turn_emitted,
@@ -529,12 +534,17 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
                 else slot._prompt_busy_retries
             ),
         )
-        slot.append(
-            "error",
-            turn._status,
-            "msg msg-err",
-            meta={"kind": TRANSIENT_RETRY_KIND, **gn.gateway_notice_meta(_retry_notice)},
-        )
+        if runtime_fabric_on() and not _own_fault:
+            from kiro_crew import runtime_recovery_fabric  # noqa: PLC0415
+
+            runtime_recovery_fabric.append_retry_row(slot, client)
+        else:
+            slot.append(
+                "error",
+                turn._status,
+                "msg msg-err",
+                meta={"kind": TRANSIENT_RETRY_KIND, **gn.gateway_notice_meta(_retry_notice)},
+            )
         _requeue_text, _requeue_payload = build_recovery_requeue(
             _message_without_merge_cards,
             _turn_emitted,

@@ -61,6 +61,7 @@ const NOTICE_FAMILIES = {
   tool_stalled_give_up: { role: 'error', card: 'error' },
   session_stuck: { role: 'error', card: 'error' },
   shared_runtime_restarting: { role: 'error', card: 'error' },
+  shared_runtime_retrying: { role: 'error', card: 'error' },
   empty_turn_give_up: { role: 'notice', card: 'notice', tone: 'info' },
   empty_turn_after_recovery: { role: 'notice', card: 'notice', tone: 'info' },
   empty_turn_after_work: { role: 'notice', card: 'notice', tone: 'info' },
@@ -178,6 +179,7 @@ const COPY_KEY = {
   tool_stalled_give_up: 'pages.chat.gatewayNotice.tool_stalled_give_up',
   session_stuck: 'pages.chat.gatewayNotice.session_stuck',
   shared_runtime_restarting: 'pages.chat.gatewayNotice.shared_runtime_restarting',
+  shared_runtime_retrying: 'pages.chat.gatewayNotice.shared_runtime_retrying',
   empty_turn_give_up: 'pages.chat.gatewayNotice.empty_turn_give_up',
   empty_turn_after_recovery: 'pages.chat.gatewayNotice.empty_turn_after_recovery',
   empty_turn_after_work: 'pages.chat.gatewayNotice.empty_turn_after_work',
@@ -489,6 +491,7 @@ const LEGACY: readonly Legacy[] = [
     re: /^The agent process this chat shares kept restarting(?<detail> \(exit -?\d+\))? — please retry\.$/u,
     token: 'shared_runtime_restarting',
   },
+  { re: /^⟳ The agent process this chat shares restarted — retrying…$/u, token: 'shared_runtime_retrying' },
   { re: /^ℹ\uFE0F? The model returned nothing this turn\. Just send your message again to continue\.$/u, token: 'empty_turn_give_up' },
   {
     re: /^ℹ\uFE0F? The model returned nothing this turn \(automatic recovery was attempted\)\. Just send your message again to continue\.$/u,

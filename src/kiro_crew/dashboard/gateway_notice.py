@@ -42,6 +42,8 @@ GATEWAY_NOTICE_TOOL_STALLED_RECOVERING = "tool_stalled_recovering"
 GATEWAY_NOTICE_TOOL_STALLED_GIVE_UP = "tool_stalled_give_up"
 GATEWAY_NOTICE_SESSION_STUCK = "session_stuck"
 GATEWAY_NOTICE_SHARED_RUNTIME_RESTARTING = "shared_runtime_restarting"
+# Only the runtime fabric writes it (``runtime_recovery_fabric.append_retry_row``).
+GATEWAY_NOTICE_SHARED_RUNTIME_RETRYING = "shared_runtime_retrying"
 
 # Empty-response ``notice`` rows. Their English text is
 # ``messaging.empty_turn_copy``, shared with the channel driver.
@@ -274,6 +276,7 @@ GATEWAY_SESSION_STUCK_TEXT = "Session stuck — please start a new chat."
 GATEWAY_SHARED_RUNTIME_RESTARTING_TEXT = (
     "The agent process this chat shares kept restarting — please retry."
 )
+GATEWAY_SHARED_RUNTIME_RETRYING_TEXT = "⟳ The agent process this chat shares restarted — retrying…"
 
 
 def gateway_notice_meta(token: str, **args: str | int | float) -> dict[str, object]:
