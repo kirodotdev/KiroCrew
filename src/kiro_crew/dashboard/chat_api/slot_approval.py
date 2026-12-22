@@ -1390,7 +1390,12 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     name = delegated[0] if delegated else request.match_info["slot"]
 
     def audit_caller() -> str:
-        return f"app:{request_app}" if request_app else f"dashboard:{name}"
+        if request_app:
+            return f"app:{request_app}"
+        # A teammate's card answer names them, so the record says who decided it.
+        if _shared_crew_teammate(request):
+            return ":".join((f"dashboard:{name}", str(request.get("user") or "teammate")))
+        return f"dashboard:{name}"
 
     slot = state._slots.get(name)
     if not slot:

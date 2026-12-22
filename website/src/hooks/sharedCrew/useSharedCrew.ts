@@ -133,7 +133,8 @@ export function useViewerClearsOwnerGate(client?: QueryClient) {
   // answer yet keeps the controls hidden and is said, with a way to read again.
   return {
     clears: query.data === true,
-    failed: query.data === undefined && !!query.error,
+    // Held through a re-read that is still running, so a notice does not flicker off.
+    failed: query.data === undefined && (!!query.error || query.errorUpdateCount > 0),
     retry: query.refetch,
   }
 }

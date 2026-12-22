@@ -115,6 +115,23 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
             # the restore builds exist (``shared_crew.host_hooks``).
             mark_sessions_restored(state)
 
+        # Read the restored tabs' saved worker records in the background, so a Bot's
+        # worker is known as one (``worker_identity_unresolved``) without waiting for
+        # the next session verb. A failed read leaves that slot unresolved: refused.
+        from kiro_crew.dashboard.state import count_restored_workers
+
+        async def _read_restored_workers() -> None:
+            try:
+                await count_restored_workers(state)
+            except Exception:  # noqa: BLE001 -- unresolved slots stay refused
+                logger.warning("Could not read restored worker records", exc_info=True)
+
+        _workers_read = asyncio.create_task(
+            _read_restored_workers(), name="restored-worker-records"
+        )
+        state._background_tasks.add(_workers_read)
+        _workers_read.add_done_callback(state._background_tasks.discard)
+
         # An unstarted chat's greeting is not persisted (``agent_welcome``): read it
         # again in the background: a read stalled on a project's mount must not hold the boot.
         from kiro_crew.dashboard.agent_welcome import refresh_restored_welcome_previews

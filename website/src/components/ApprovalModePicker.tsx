@@ -314,7 +314,8 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // once the gateway confirms the owner, or a teammate outside a Bot's chat.
   // Anyone else's press would be refused.
   const { owner } = useViewerIsNotOwner(dashboardQueryClient)
-  const { clears: clearsOwnerGate } = useViewerClearsOwnerGate(dashboardQueryClient)
+  const gateCheck = useViewerClearsOwnerGate(dashboardQueryClient)
+  const clearsOwnerGate = gateCheck.clears
   // The server's own answer, per chat: a session, not a Bot's or a bound chat.
   const teammateSession = useAppSelector(s => s.dashboard.slots?.find(r => r.key === slotKey)?.teammate_session === true)
   const ownerControls = !remote && (owner || (clearsOwnerGate && teammateSession))
@@ -328,7 +329,10 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // the pills take none, a failed read included (it says so below).
   const allChatsReading = ownerControls && allChatsMode === undefined
   // A failed read is said in the menu: the pills would otherwise all read as unpicked.
-  const allChatsLoadFailed = ownerControls && allChatsQuery.isError
+  // A teammate's access check that failed hides the controls; it is said the same
+  // way, and the next open reads it again (``onOpenChange``).
+  const gateCheckFailed = !remote && !owner && teammateSession && gateCheck.failed
+  const allChatsLoadFailed = (ownerControls && allChatsQuery.isError) || gateCheckFailed
   const allChatsLoadFailedId = useId()
   // Whole-gateway YOLO holds every chat until Settings turns it off.
   const gatewayLocked = !remote && yoloScope === 'gateway'
@@ -402,6 +406,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
 
   const onOpenChange = (o: boolean) => {
     setOpen(o)
+    if (o && gateCheckFailed) void gateCheck.retry()
     if (o) {
       // Opening by any route (trigger click included) is discovery — see
       // APPROVAL_MODE_ADJUSTED_LS_KEY. Writing here also covers keyboard opens.

@@ -697,6 +697,17 @@ describe('ApprovalModePicker — All chats pills and the YOLO scope', () => {
     expect(modeRows().some(r => r.textContent === 'YOLO')).toBe(true)
   })
 
+  it("says so when a teammate's access check fails, and reads it again on the next open", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('down'))
+    renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-gate-ok'])?.status).toBe('error'))
+    open('Normal')
+    expect(screen.getAllByText('Could not load the mode for all chats. Close this menu and open it again.').length).toBeGreaterThan(0)
+    expect(screen.queryByTestId('approval-mode-all-chats-normal')).toBeNull()
+    expect(api.viewerOwnerGateOk).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     ["a Bot's chat", [{ key: 'dashboard:1', mode: 'member', teammate_session: false }]],
     ['a Bot worker or a Slack-linked chat', [{ key: 'dashboard:1', teammate_session: false }]],

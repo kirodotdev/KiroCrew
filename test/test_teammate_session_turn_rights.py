@@ -579,3 +579,62 @@ def test_a_restored_slot_that_may_be_a_bots_worker_is_not_a_session_until_read(t
         assert is_teammate_session(worker) is True
     finally:
         bot_worker_cap._RECORDS_READ.discard(key)
+
+
+def test_a_worker_minted_here_is_known_at_once(tmp_path) -> None:
+    """``note_new_worker`` reads its record beside the mint, so it is never unresolved."""
+    from types import SimpleNamespace as _NS
+
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.dashboard.state_parts import bot_worker_cap
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+    from kiro_crew.members_parts.member_sessions import _slot_part
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("w2")
+    slot.agent = MATE_WORKER_AGENT
+    key = slot_history_key(slot)
+    assert bot_worker_cap.worker_identity_unresolved(slot) is True
+    bot_worker_cap.note_new_worker(key, _NS(selection_kind="", member_id="", template_id=""))
+    try:
+        assert bot_worker_cap.worker_identity_unresolved(slot) is False
+    finally:
+        bot_worker_cap._RECORDS_READ.discard(_slot_part(key))
+        bot_worker_cap._BOT_SESSIONS.pop(_slot_part(key), None)
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_card_trust_is_audited_under_their_own_name(
+    tmp_path, monkeypatch
+) -> None:
+    import json as _json
+
+    from teammate_caller import TEAMMATE_SUBJECT
+
+    from kiro_crew.dashboard.chat_api import slot_approval
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    state.sessions.set_approval_policy = MagicMock()
+    import asyncio as _asyncio
+
+    fut = _asyncio.get_running_loop().create_future()
+    meta = _json.dumps({"request_id": "req-1", "trust_grantable": "1"})
+    slot.register_approval("req-1", fut, slot.append("permission", "Tool", meta))
+    calls: list[dict] = []
+    audit = MagicMock()
+    audit.log_api_access.side_effect = lambda **kw: calls.append(kw)
+    monkeypatch.setattr(slot_approval, "sel", lambda: audit, raising=False)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.sel", lambda: audit, raising=False)
+    body = {
+        "action": "trust",
+        "request_id": "req-1",
+        "origin": "native",
+        "request_mid": slot.approval_instance("req-1"),
+    }
+    async with TestClient(TestServer(_as_teammate(state))) as client:
+        resp = await client.post("/api/chat/slots/s1/approve", json=body)
+        assert resp.status == 200, await resp.text()
+    callers = {c.get("caller") for c in calls if "tool_approval:trust" in str(c.get("operation"))}
+    assert callers == {f"dashboard:s1:{TEAMMATE_SUBJECT}"}
