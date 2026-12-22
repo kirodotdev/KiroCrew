@@ -107,6 +107,20 @@ async def test_a_subscription_asked_for_after_the_last_pong_is_known_after_a_cra
 
 
 @pytest.mark.asyncio
+async def test_a_subscription_made_on_a_resumed_session_ends_it_with_its_connection(gateway):
+    sid = await _open(gateway.port, "time")
+    await gateway.pong()
+    await gateway.crash()
+    assert await gateway.call(sid) == 200
+    assert "result" in await gateway.send(sid, SUBSCRIBE)
+    (grant,) = http_front._GRANTS.values()
+    grant.sessions[sid].close()  # its server is lost for good, and the subscription with it
+    before = len(gateway.daemon.conns)
+    assert await gateway.call(sid) == 404
+    assert len(gateway.daemon.conns) == before
+
+
+@pytest.mark.asyncio
 async def test_the_mark_is_in_the_file_before_the_server_has_the_subscribe(gateway, monkeypatch):
     sid = await _open(gateway.port, "time")
     append = http_front_carry._append
@@ -207,16 +221,17 @@ async def test_a_session_rebuilt_while_its_delete_is_written_is_ended_by_it(gate
     sid = await _open(gateway.port, "time")
     await gateway.pong()
     await gateway.crash()
-    append, writing, written = http_front_carry._append, threading.Event(), threading.Event()
+    append, writing, written = http_front_carry._append, asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
 
     def _slow(path: Path, key: tuple[str, str]) -> None:
-        writing.set()
+        loop.call_soon_threadsafe(writing.set)
         written.wait(FALLBACK_TIMEOUT_SECS)
         append(path, key)
 
     monkeypatch.setattr(http_front_carry, "_append", _slow)
     delete = asyncio.ensure_future(gateway.delete(sid))
-    await asyncio.to_thread(writing.wait, FALLBACK_TIMEOUT_SECS)
+    await finished(asyncio.ensure_future(writing.wait()), "the write starting")
     assert await gateway.call(sid) == 200  # not acknowledged yet
     written.set()
     assert await finished(delete, "the DELETE") == 200
