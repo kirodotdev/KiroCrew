@@ -54,9 +54,10 @@ from kiro_crew.taskq.adapters.runner import (
     workflow_task_id,
 )
 from kiro_crew.taskq.dependency import DEFAULT_MAX_ATTEMPTS as DEPENDENCY_MAX_ATTEMPTS
-from kiro_crew.taskq.dependency import classify_exception
+from kiro_crew.taskq.dependency import DependencySignal, classify_exception
 from kiro_crew.taskq.model import KIND_WORKFLOW_AGENT, SIDE_EFFECT_UNKNOWN
 from kiro_crew.unattended_fail_closed import unattended_kwargs
+from kiro_crew.usage_limit_pause import SCOPE as LIMIT_SCOPE
 
 # Per-step tool-call ceiling is imported from agent_exec so the pooled and cold
 # paths cannot diverge; ``test_workflows_agent_pool.py`` pins them equal.
@@ -975,6 +976,7 @@ def admitted_agent_fn(
     source: str = "",
     workspace: Optional[str] = None,
     width: Optional[int] = None,
+    run_secs: Optional[float] = None,
 ) -> Callable[[str, dict], Any]:
     """Wrap ``agent_fn`` so every ``ctx.agent()`` call is a ``workflow_agent`` row.
 
@@ -991,13 +993,21 @@ def admitted_agent_fn(
     the adapters recognise (a 429 with ``Retry-After``, a 5xx, an auth
     failure) parks the row in ``waiting_dependency`` with its slot released
     and re-runs the call when the coordinator wakes it; terminal signals fail
-    it. The ``WorkerPool`` beneath keeps its own ``max_workers`` bound, so live
+    it. *run_secs* is the run's wall-clock ceiling: a usage limit that resets after
+    the run must end fails the call at once, since the wait could only end in the
+    run's timeout. The ``WorkerPool`` beneath keeps its own ``max_workers`` bound, so live
     workers never exceed ``min(max_workers, lane.effective)``.
     """
     call_no = itertools.count(1)
     lane = lane_for(session_key, source)
     if width is not None and width > 0:
         admission = admission.with_lane(RunnerLane(width, name=f"wf-lane:{run_id}"))
+    run_ends = None if run_secs is None else time.monotonic() + run_secs
+
+    def _resets_after_the_run(signal: DependencySignal) -> bool:
+        if run_ends is None or signal.retry_at is None or signal.dependency_scope != LIMIT_SCOPE:
+            return False
+        return signal.retry_at - time.time() >= run_ends - time.monotonic()
 
     async def _admitted(prompt: str, opts: dict) -> Any:
         # Measured before the lane slot is taken: a script may pass a non-string
@@ -1068,9 +1078,21 @@ def admitted_agent_fn(
                 await handle.fail_async(f"{type(exc).__name__}: {exc}"[:500])
                 raise
             except Exception as exc:
+                from kiro_crew.usage_limit_pause import resolve_reset
+
+                try:
+                    await resolve_reset(exc)  # a Kiro 402 names no reset: read usage first
+                except asyncio.CancelledError:
+                    handle.cancel("workflow run cancelled")  # as the arm above
+                    raise
                 signal = classify_exception(exc)
                 waits += 1
-                if signal is None or not signal.retryable or waits > DEPENDENCY_MAX_ATTEMPTS:
+                if (
+                    signal is None
+                    or not signal.retryable
+                    or waits > DEPENDENCY_MAX_ATTEMPTS
+                    or _resets_after_the_run(signal)
+                ):
                     await handle.fail_async(f"{type(exc).__name__}: {exc}"[:500])
                     raise
                 if not await admission.yield_dependency(handle, signal):

@@ -904,6 +904,7 @@ class WorkflowService:
                 run_id=run_id,
                 session_key=session_key,
                 width=workers if fabric else None,
+                run_secs=ceiling,
             )
 
         if fabric:
