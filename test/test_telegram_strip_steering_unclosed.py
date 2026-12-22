@@ -12,3 +12,8 @@ def test_unclosed_marker_word_keeps_later_lines() -> None:
 
 def test_streaming_partial_marker_on_the_last_line_is_still_hidden() -> None:
     assert _strip_steering("Done so far.\n[STEERING steer-1: shorten the") == "Done so far."
+
+
+def test_streaming_frame_with_a_multi_line_summary_is_still_hidden() -> None:
+    text = "Done.\n[STEERING steer-ab12: switching to the job id\nand re-running"
+    assert _strip_steering(text) == "Done."
