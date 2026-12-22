@@ -37,11 +37,11 @@ def _fresh_usage_cache(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
         _floor_monkeypatch.setattr(sessions, name, getattr(sessions, name))
 
 
-def _publish(user: str | None, *, weekly: float) -> None:
+def _publish(user: str | None, *, weekly: float, five_hour: float = 10.0) -> None:
     """One reading for *user* (``None``: the answer named no user), through the dashboard's publish."""
     now = time.time()
     windows = [
-        {"name": "5-hour limit", "percent": 10.0, "resets_at": now + 3600},
+        {"name": "5-hour limit", "percent": five_hour, "resets_at": now + 3600},
         {"name": "Weekly limit", "percent": weekly, "resets_at": now + 6 * _DAY},
     ]
     payload = {"plan": "Pro", "email": f"{user}@example.com", "windows": windows}
@@ -240,11 +240,30 @@ async def test_a_success_clears_both_resets_and_the_store_names_no_account(tmp_p
     assert (job.limit_hold_until, job.usage_hold_until, job.usage_hold_account) == (0.0, 0.0, "")
 
 
-def test_every_api_key_has_one_tag_as_its_identity_lasts_one_process() -> None:
+def _publish_key(key: str) -> None:
+    """The dashboard's no-limit answer for an API key: it names the key and has no windows."""
     from kiro_crew.agent_sdk.engine_sign_in import api_key_identity
 
-    tags = set()
-    for account in (api_key_identity("one"), api_key_identity("two"), "login"):
-        usage_limit_pause.note_account((account, None))
-        tags.add(usage_limit_pause.hold_account())
-    assert len(tags) == 2
+    payload = {"available": False, "reason": "plan_without_limit"}
+    sessions._publish_usage(payload, vault_fp=api_key_identity(key))
+
+
+@pytest.mark.asyncio
+async def test_a_change_from_one_api_key_to_another_ends_the_hold(tmp_path: Path) -> None:
+    await _held(tmp_path, _kiro_402())
+    job = _stored(tmp_path)
+    _publish_key("one")
+    job.usage_hold_account = usage_limit_pause.hold_account()
+    assert job.failure_backoff_until() is not None
+    _publish_key("two")
+    assert job.failure_backoff_until() is None
+
+
+@pytest.mark.asyncio
+async def test_a_spent_short_window_does_not_revive_the_weekly_hold(tmp_path: Path) -> None:
+    await _held(tmp_path, _kiro_402())
+    _publish("a", weekly=5.0)
+    assert _waits(tmp_path) is None
+    _publish("a", weekly=5.0, five_hour=100.0)
+    until = _stored(tmp_path).failure_backoff_until()
+    assert until is not None and until - time.time() == pytest.approx(3600, abs=60)

@@ -100,20 +100,21 @@ def limit_hold_ends(job: Any) -> float:
     """Epoch *job*'s usage-limit holds end, the later of its two; 0.0 for none.
 
     ``limit_hold_until`` is a reset the limit itself named. ``usage_hold_until`` was read
-    off the usage of ``usage_hold_account``, and counts only while the readings still
-    agree (:func:`~kiro_crew.usage_limit_pause.usage_hold_stands`).
+    off the usage of ``usage_hold_account``, and counts only as far as the readings still
+    agree (:func:`~kiro_crew.usage_limit_pause.usage_hold_ends`).
     """
-    ends = [getattr(job, "limit_hold_until", 0.0)]
-    if usage_until := getattr(job, "usage_hold_until", 0.0):
+    named = _epoch(getattr(job, "limit_hold_until", 0.0))
+    usage = _epoch(getattr(job, "usage_hold_until", 0.0))
+    if usage:
         # Lazy: the MCP tool servers load this module, and only a held job needs the rule.
-        from kiro_crew.usage_limit_pause import usage_hold_stands
+        from kiro_crew.usage_limit_pause import usage_hold_ends
 
-        if usage_hold_stands(getattr(job, "usage_hold_account", "")):
-            ends.append(usage_until)
-    return max(
-        (float(at) for at in ends if isinstance(at, (int, float)) and not isinstance(at, bool)),
-        default=0.0,
-    )
+        usage = usage_hold_ends(getattr(job, "usage_hold_account", ""), usage)
+    return max(named, usage)
+
+
+def _epoch(at: object) -> float:
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0.0
 
 
 def usage_limit_wait(job: Any, now: float) -> tuple[bool, float | None]:
