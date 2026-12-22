@@ -22,6 +22,7 @@ from kiro_crew.messaging.link import (
     parse_session_key,
 )
 from kiro_crew.messaging.renderer import new_approval_nonce
+from kiro_crew.messaging.spawn_approval_delivery import prompt_heading
 from kiro_crew.telegram.renderer import _display_safe
 from kiro_crew.telegram.transport import forum_gate_outcome
 
@@ -134,7 +135,7 @@ async def deliver_spawn_approval(
         # format characters. Redact the rendered form before HTML escaping, which
         # preserves those characters. Keep the destination check after this pass.
         detail = _display_safe(" ".join((description or "spawn_run").split()))
-        body = f"🔐 Approve sub-agent spawn?\n<pre>{html.escape(detail)}</pre>"
+        body = f"🔐 {prompt_heading(description)}\n<pre>{html.escape(detail)}</pre>"
         if not self._spawn_prompt_destination_permitted(chat_id, thread_id):
             # Authorization for this destination was withdrawn between the turn that
             # asked for the spawn and this delivery. Retire the armed nonce and fall

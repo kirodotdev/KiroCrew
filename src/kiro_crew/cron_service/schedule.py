@@ -358,6 +358,21 @@ def is_valid_timezone(tz_name: str) -> bool:
     return True
 
 
+def timezone_setting_error(value: str) -> str | None:
+    """Why *value* is refused as the ``timezone`` setting, or ``None`` when it is taken.
+
+    The setting takes a zone :func:`is_valid_timezone` takes, and ``""``, which clears it
+    to the host's zone. A configured name that cannot load falls back to ``UTC``
+    (:func:`default_timezone_name`), so the Settings page
+    (``config_all_settings._TEXT_CHECKS``) and ``kirocrew config set`` with a key and a
+    value refuse one through this function. It lives here so the command line checks a
+    zone without importing ``kiro_crew.dashboard.handlers``.
+    """
+    if value == "" or is_valid_timezone(value):
+        return None
+    return "must be an IANA timezone name such as America/Los_Angeles, or local"
+
+
 def is_valid_skip_date(value: object) -> bool:
     """Return True iff ``value`` is a strict, zero-padded ``YYYY-MM-DD`` date.
 
