@@ -116,6 +116,40 @@ def legacy_home() -> Path:
     return _legacy_home()
 
 
+def _account_home() -> Path | None:
+    """The login account's home from the passwd entry, which ``HOME`` cannot move."""
+    if sys.platform == "win32":
+        return None
+    import pwd
+
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        return None
+
+
+def _refuse_account_home_under_pytest(d: Path) -> None:
+    """Refuse the account's own data home to a pytest run.
+
+    The suite redirects ``HOME`` and ``KIROCREW_HOME`` in ``test/conftest.py``, so
+    ``pytest --noconftest`` silently points every test at the operator's config and
+    memory stores. ``PYTEST_VERSION`` is set by pytest itself for the whole run and
+    is inherited by the subprocesses a test starts.
+    """
+    if "PYTEST_VERSION" not in os.environ:
+        return
+    account = _account_home()
+    if account is None:
+        return
+    real = account / KIRO_BASE_DIR_NAME / CONFIG_DIR_LEAF
+    if d.resolve() == real.resolve():
+        raise RuntimeError(
+            f"pytest is about to use the real data home {real}. Do not run with "
+            "--noconftest; if you must, set HOME and KIROCREW_HOME to a temporary "
+            "directory first."
+        )
+
+
 def _resolve_default_home() -> Path:
     """Resolve the default data root (``~/.kiro/crew``), caching it for the process.
 
@@ -844,6 +878,7 @@ def config_dir() -> Path:
         return memo[2]
     p = _valid_override_home()
     if p is not None:
+        _refuse_account_home_under_pytest(p)
         # 0o700 at creation: the home is owner-only from the moment it exists,
         # not only after ``ensure_data_home`` tightens it. Applies to the leaf
         # only -- an override's missing parents are the operator's layout and
@@ -857,6 +892,7 @@ def config_dir() -> Path:
             os.environ.get("KIROCREW_HOME"),
         )
     d = _resolve_default_home()
+    _refuse_account_home_under_pytest(d)
     # Unlike an override, the missing parent here is ``~/.kiro``, which then
     # holds the agent specs and ``mcp.json`` kiro-cli runs commands from, so it
     # is born owner-only too. An existing ``~/.kiro`` keeps its mode. Imported
