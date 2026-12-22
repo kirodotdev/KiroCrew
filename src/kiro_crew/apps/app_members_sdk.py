@@ -454,8 +454,8 @@ def _turn_lock(key: str) -> LoopBoundLock:
     return lock
 
 
-def _turn_plan(app_name: str, member_id: str) -> tuple[str, str, Any, str]:
-    """``(name, turn key, worker execution, work dir)`` of a turn for the app's own Bot.
+def _turn_plan(app_name: str, member_id: str) -> tuple[str, str, Any, str, tuple[str, str]]:
+    """``(name, turn key, worker execution, work dir, (model, effort))`` of an app's Bot turn.
 
     The grant and the ownership are read first (:func:`_owned_record`). The Bot's work
     runs on its worker, the record shape its scheduled turn takes
@@ -469,11 +469,14 @@ def _turn_plan(app_name: str, member_id: str) -> tuple[str, str, Any, str]:
     reaches; a Bot with no private store has no such key and runs nothing. The work dir
     is the Bot's own workspace folder, resolved as its scheduled turn's is
     (``usable_workspace_dir_from_entry``, the base workspace folder for one that is
-    sensitive or a broad root). Blocking.
+    sensitive or a broad root). The model and effort are the pair a hand-off to the Bot's
+    worker starts on (``worker_start_pair``: a pin that worker's harness refuses is dropped
+    before anything opens), an empty half left to the default. Blocking.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS
     from kiro_crew.config.loader_locations import usable_workspace_dir_from_entry
     from kiro_crew.dashboard.handlers.members import _member_thread_slot
+    from kiro_crew.dashboard.session_control_parts.session_create_pins import worker_start_pair
     from kiro_crew.execution_context import resolve_member_execution
     from kiro_crew.mate_worker import (
         MATE_WORKER_AGENT,
@@ -513,7 +516,7 @@ def _turn_plan(app_name: str, member_id: str) -> tuple[str, str, Any, str]:
         or execution.template_id != MATE_WORKER_AGENT
     ):
         raise AppMemberRefused(MEMBER_UNAVAILABLE)
-    return name, key, execution, cwd
+    return name, key, execution, cwd, worker_start_pair(record, cfg, name, backend)
 
 
 def _bind_turn_session(key: str, execution: Any) -> str:
@@ -808,7 +811,9 @@ class AppMembersSDK:
             member_id = _check_member_id(member_id)
             if not isinstance(text, str):
                 raise AppMemberRefused(INVALID_TEXT)
-            name, key, execution, cwd = await asyncio.to_thread(_turn_plan, self._app, member_id)
+            name, key, execution, cwd, (model, effort) = await asyncio.to_thread(
+                _turn_plan, self._app, member_id
+            )
         except AppMemberRefused as exc:
             raise self._refuse(operation, exc.code, f"member={member_id!r}") from None
         response_id = "resp_" + uuid.uuid4().hex
@@ -845,6 +850,8 @@ class AppMembersSDK:
                     bot=name,
                     agent=execution.template_id,
                     cwd=cwd,
+                    model=model,
+                    reasoning_effort=effort,
                     before_open=bind,
                     verify_open=verify,
                     timeout_secs=timeout_secs,

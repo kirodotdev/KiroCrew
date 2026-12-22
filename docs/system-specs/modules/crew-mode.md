@@ -5686,7 +5686,8 @@ parts:
   workspace with no crew alias, as a hand-off opens it. An app's turn for one of its own Bots
   (`ctx.members.run`, [app-kit-platform](app-kit-platform.md) §54) runs on the
   worker the same way (`cron_worker_execution`, the app named on the record, in the
-  Bot's workspace folder), on a
+  Bot's workspace folder), starting on the model and effort a hand-off to that worker
+  takes (`worker_session_defaults`; a model the harness refuses runs on the default), on a
   session of the app's own keyed under the Bot's thread
   (`members.member_app_turn_session_key`,
   `dashboard:member-<id>.memory-<store>.app-<app>`). That key is not the thread:

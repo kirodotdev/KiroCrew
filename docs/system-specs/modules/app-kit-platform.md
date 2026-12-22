@@ -17724,7 +17724,13 @@ turns failed review:
   sensitive or a broad root), with the app named on the record (`app`), bound under the key without
   vouching (`_bind_turn_session`, listed in `test_every_binder_declares_whether_it_vouches`)
   and marked as the Bot's worker so it takes the worker's backend route
-  (`note_worker_session`). Once the session is held it must still carry that record and
+  (`note_worker_session`). It starts on the model and reasoning effort a hand-off to that
+  worker takes (`worker_start_pair`: `worker_session_defaults`, with a pin the hand-off's
+  checks refuse dropped before the open, and the Bot's own effort with it), with no retry
+  and no refusal of its own: a pin the harness refuses is left out at session start and
+  the turn runs on the default (`test_a_turn_whose_model_the_harness_refuses_still_answers`).
+  An Auto pin moves a KAS start onto `auto` before the first prompt when the session lists
+  it, as a hand-off's slot does. Once the session is held it must still carry that record and
   the Bot must still be the app's own, or the session is ended unused
   (`session_not_member`, `not_owned`).
 - *Nothing that starts other work, withheld at the spec.* The worker's spec is built per

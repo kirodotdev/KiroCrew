@@ -939,8 +939,19 @@ def test_a_turn_runs_on_the_bots_worker_on_a_session_of_the_apps_own(
         usable_workspace_dir_from_entry(cfg.workspaces.get(workspace), workspace, must_exist=False)
     )
     assert cwd != str(workspace_dir_from_entry(None))
+    # A Bot with no pins starts on the default model and effort.
     assert sessions.opened == [
-        (key, MATE_WORKER_AGENT, {"crew_agent": "", "owning_app": APP, "cwd": cwd})
+        (
+            key,
+            MATE_WORKER_AGENT,
+            {
+                "crew_agent": "",
+                "owning_app": APP,
+                "cwd": cwd,
+                "model": None,
+                "reasoning_effort_override": None,
+            },
+        )
     ]
     record = read_session_execution(key)
     assert (record.selection_kind, record.template_id, record.member_id, record.app) == (
@@ -966,6 +977,123 @@ def test_a_turn_runs_on_the_bots_worker_on_a_session_of_the_apps_own(
     assert sessions.events == [("destroy", key), ("open", key), ("release", key), ("destroy", key)]
     assert thread in sessions.live
     assert [r["outcome"] for r in rows if r["operation"] == "app_member_turn"] == ["allowed"]
+
+
+def _pin_bot(name: str, **fields: str) -> None:
+    def mutate(doc: dict) -> dict:
+        doc["agents"][name].update(fields)
+        return doc
+
+    update_config_locked(mutate=mutate)
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"model": "model-a", "reasoning_effort": "high"}, ("model-a", "high")),
+        (
+            {
+                "model": "model-a",
+                "reasoning_effort": "high",
+                "worker_model": "model-b",
+                "worker_reasoning_effort": "low",
+            },
+            ("model-b", "low"),
+        ),
+        ({"reasoning_effort": "high"}, (None, "high")),
+    ],
+)
+def test_a_turn_starts_on_the_pair_a_hand_off_to_the_bots_worker_takes(
+    granted, turning, fields, expected
+) -> None:
+    member = _create()
+    _pin_bot(member.name, **fields)
+    sessions = _Manager()
+    assert _run(_sdk(manager_=sessions).run(member.member_id, "find work")) == "done"
+    ((_key, _agent, opened),) = sessions.opened
+    assert (opened["model"], opened["reasoning_effort_override"]) == expected
+
+
+def test_a_turn_whose_model_the_harness_refuses_still_answers(granted, rows, turning) -> None:
+    """A pin the harness does not serve is left out at session start, never a failed turn."""
+
+    class _Refusing(_Manager):
+        async def get_or_create(self, key: str, agent: str | None = None, **kwargs: Any):
+            provider, is_new, resumed = await super().get_or_create(key, agent, **kwargs)
+            # The session-start refusal: the pin is recorded as refused, the default runs.
+            provider.client = SimpleNamespace(model_pin_refused=kwargs["model"], _model="")
+            return provider, is_new, resumed
+
+    member = _create()
+    _pin_bot(member.name, model="model-unserved")
+    sessions = _Refusing()
+    assert _run(_sdk(manager_=sessions).run(member.member_id, "find work")) == "done"
+    ((_key, _agent, opened),) = sessions.opened
+    assert opened["model"] == "model-unserved"
+    assert [r["outcome"] for r in rows if r["operation"] == "app_member_turn"] == ["allowed"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"model": "model-stale", "reasoning_effort": "max"}, (None, None)),
+        (
+            {"worker_model": "model-stale", "worker_reasoning_effort": "low"},
+            (None, "low"),
+        ),
+    ],
+)
+def test_a_pin_the_workers_harness_refuses_is_dropped_before_the_turn_opens(
+    granted, turning, monkeypatch, fields, expected
+) -> None:
+    """As a hand-off drops it: the Bot's own effort goes with its model, a worker effort stays."""
+    from kiro_crew.dashboard import session_control
+
+    def refuse_stale(model: str, backend: str) -> tuple[str, str | None]:
+        return model, ("not served" if model == "model-stale" else None)
+
+    monkeypatch.setattr(session_control, "_child_model_pin", refuse_stale)
+    member = _create()
+    _pin_bot(member.name, **fields)
+    sessions = _Manager()
+    assert _run(_sdk(manager_=sessions).run(member.member_id, "find work")) == "done"
+    ((_key, _agent, opened),) = sessions.opened
+    assert (opened["model"], opened["reasoning_effort_override"]) == expected
+
+
+class _KasProvider(_Provider):
+    def __init__(self, judged_ids: list[str]) -> None:
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+        self.capabilities = capabilities_for(ACP_BACKEND_KAS)
+        self.client = SimpleNamespace(_model="model-a", kas_auto_judged_ids=judged_ids)
+        self.switched: list[str] = []
+
+    async def set_model(self, model: str) -> None:
+        self.switched.append(model)
+
+
+@pytest.mark.parametrize(
+    ("judged_ids", "switched"),
+    [(["auto", "model-a"], ["auto"]), (["model-a"], [])],
+)
+def test_a_turn_pinned_to_auto_moves_a_kas_start_onto_auto(
+    granted, turning, judged_ids, switched
+) -> None:
+    """A KAS start inherits the workspace default; an Auto pin the session serves wins."""
+    provider = _KasProvider(judged_ids)
+
+    class _Kas(_Manager):
+        async def get_or_create(self, key: str, agent: str | None = None, **kwargs: Any):
+            _p, is_new, resumed = await super().get_or_create(key, agent, **kwargs)
+            return provider, is_new, resumed
+
+    member = _create()
+    _pin_bot(member.name, worker_model="auto")
+    sessions = _Kas()
+    assert _run(_sdk(manager_=sessions).run(member.member_id, "find work")) == "done"
+    assert provider.switched == switched
 
 
 def test_each_turn_starts_a_fresh_session_on_the_same_key(granted, turning) -> None:
