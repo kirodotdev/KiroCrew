@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -193,3 +195,119 @@ def test_a_fire_inside_the_close_starts_nothing_and_a_refused_close_lets_it_fire
             return inside[0], inside[1], go.await_count
 
     assert asyncio.run(main()) == (0, 0, 1)
+
+
+# ── A linked channel's turn: its Stop, and its narrower limits ────────────
+
+
+@pytest.fixture
+def started():
+    """Neutralize SEL and the real turn dispatch behind ``continue_slot_turn``."""
+    go = AsyncMock(return_value=True)
+    with (
+        patch("kiro_crew.dashboard.chat_handlers.sel", return_value=MagicMock()),
+        patch("kiro_crew.dashboard.chat_handlers._start_next_queued_turn", go),
+    ):
+        yield go
+
+
+def _channel_turn(state, slot, **marks):
+    return SimpleNamespace(
+        state=state,
+        slot=slot,
+        session_key=PERSON,
+        client=object(),
+        ended_on_transient=tr.THROTTLE,
+        **marks,
+    )
+
+
+def _dies_as(state, slot, **marks) -> None:
+    async def main() -> None:
+        assert tr.takes_dead_turn(_channel_turn(state, slot, **marks), "chat_stopped_error")
+        wr.recovery(state).task.cancel()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_channels_turn_resumes_under_its_channels_agent_check(started, restarted) -> None:
+    """The Slack channel the words came from judges the resumed turn too, whatever the
+    slot is linked to by then, and a restart keeps that."""
+    from kiro_crew.dashboard.slot_queue_repository import source_channels_of
+
+    slot = _died_slot()
+    state = _state(slot)
+    _dies_as(state, slot, _directive_channel_origin=True, _directive_source_channels=("C1",))
+    if restarted:
+        slot.messages[:] = json.loads(json.dumps(slot.messages))
+        state._worker_recovery = None
+
+        async def start() -> None:
+            await tr.reschedule_after_start(state, [(slot.key, "dashboard:x")])
+            wr.recovery(state).task.cancel()
+
+        asyncio.run(start())
+    asyncio.run(tr.fire(wr.recovery(state), slot.key))
+    (entry,) = slot._queue
+    assert entry["_directive_channel_origin"] is True
+    assert source_channels_of(entry) == ("C1",)
+
+
+def test_a_dashboard_turn_resumes_with_no_channel_mark(started) -> None:
+    slot = _died_slot()
+    state = _state(slot)
+    _dies_as(state, slot, _directive_channel_origin=False, _directive_source_channels=())
+    asyncio.run(tr.fire(wr.recovery(state), slot.key))
+    (entry,) = slot._queue
+    assert not entry.get("_directive_channel_origin")
+    assert "_directive_source_channels" not in entry
+
+
+def test_a_stop_from_a_linked_channel_ends_the_wait(started) -> None:
+    """``!stop`` in the thread moves the session's count, never the slot's."""
+    slot = _died_slot()
+    state = _state(slot)
+    stops = [3]
+    state.sessions = SimpleNamespace(stop_generation=lambda _key: stops[0])
+    _dies_as(state, slot, _session_stop_gen_at_entry=3)
+    stops[0] = 4
+    asyncio.run(tr.fire(wr.recovery(state), slot.key))
+    assert not slot._queue
+    assert wr.recovery(state).chat_waits == {}
+
+
+@pytest.mark.parametrize(("moved", "sent"), [(False, True), (True, False)])
+def test_a_workers_resume_reads_a_linked_channels_stop(monkeypatch, moved, sent) -> None:
+    slot = _died_slot("chat-w")
+    state = _state(slot)
+    stops = [1]
+    state.sessions = SimpleNamespace(stop_generation=lambda _key: stops[0])
+    monkeypatch.setattr(wr, "auto_resume_on", lambda: True)
+
+    async def main() -> bool:
+        rec = wr.recovery(state)
+        rec.schedule(slot.key, "error", "", 60.0)
+        rec.task.cancel()
+        monkeypatch.setattr(rec, "_resume", AsyncMock())
+        stops[0] += moved
+        picked = rec.due[slot.key]
+        claimed = rec._claim(slot.key, picked, slot)
+        await asyncio.gather(*[t for t in state._background_tasks if t is not rec.task])
+        assert rec._resume.await_count == int(moved)
+        return claimed
+
+    state._background_tasks = set()
+    assert asyncio.run(main()) is sent
+
+
+def test_a_workers_resume_reads_the_channel_mark_of_its_opener() -> None:
+    from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY
+
+    slot = _died_slot("chat-w")
+    assert tr.channel_opened(slot) is False
+    slot.messages[0]["meta"] = {CHANNEL_ORIGIN_META_KEY: True}
+    slot.append("inject", "resume", "msg", meta={"injectKind": "recovery"})
+    assert tr.channel_opened(slot) is True
+    del slot.messages[0]  # out of the window
+    assert tr.channel_opened(slot) is False

@@ -95,8 +95,12 @@ class OpenAsks:
     """A shared server's requests its session's client was handed and has not answered.
 
     Kept only to know that one is open (:func:`questions_open`): answers are routed by
-    the server's own id, so one past the bound is only known to be there (``untracked``)
-    and still answerable.
+    the server's own id, so each stays answerable whatever is kept here. The first
+    :data:`MAX_OPEN_ASKS` are kept by name. None is dropped or refused for the bound: one
+    past it, or under an id too long to keep, sets ``untracked``, which says that such a
+    question may be open. It cannot be told answered, so it stands until the server is
+    lost or the session closes (:meth:`clear`), and a front that stops meanwhile goes on
+    listening for the answer to the end of its drain.
     """
 
     def __init__(self) -> None:

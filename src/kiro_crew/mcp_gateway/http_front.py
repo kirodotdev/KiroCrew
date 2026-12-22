@@ -853,6 +853,7 @@ class _VirtualSession:
             if not waiter.done():
                 waiter.set_exception(ConnectionError("the MCP session closed"))
         self.grant.sessions.pop(self.session_id, None)
+        self.asked.clear()  # no answer can come any more: a stopping front looks again
 
     def _end_writer(self, writer: asyncio.StreamWriter, half: bool = False) -> None:
         """Answer each server request still queued, then close *writer*, which flushes it.

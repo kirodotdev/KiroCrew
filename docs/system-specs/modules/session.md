@@ -1369,7 +1369,7 @@ ceiling, against 4 live slots. The sweep asks the question off the reuse path,
 under `_bg_runtime_lock`, and retires only a runtime with NO active or
 initializing session. A KAS runtime is also retired once it has held no session
 for `BG_EMPTY_RETIRE_SECS` (120), counted from the first sweep that found it
-empty (`_empty_long_enough`): an empty engine still holds about 224 MB, and one
+empty (`_empty_long_enough`) since `get_bg_session` last chose it: an empty engine still holds about 224 MB, and one
 that served many sessions keeps the heap they grew.
 
 It PARKS rather than kills, through `_detach_bg_runtime_locked(..., park_only=True)`,

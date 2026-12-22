@@ -645,6 +645,7 @@ kiro_crew.session_allocation_parts.get_or_create	_held_start_permit	aa81b772c7a7
 kiro_crew.session_allocation_parts.joined_start	_wait_for_joined_start	4b049cd649fddfc7	main	?		kiro_crew.session_allocation_parts.joined_start:_wait_for_joined_start	4b049cd649fddfc7	e3b0c44298fc1c14
 kiro_crew.session_background	BackgroundSessionRuntime.__init__	7c20e7bcbd5181f6	ungated	?	same-as-main (reason 3) (ungated-read-4.md)	kiro_crew.session_background:BackgroundSessionRuntime.__init__	9b5c27d20d3cf4da	ff309c79fdc24997
 kiro_crew.session_background	BackgroundSessionRuntime._empty_long_enough	f81e4acc2a04f75b	shaped	L6b-l1b	no off reference			
+kiro_crew.session_background	BackgroundSessionRuntime.get_bg_session	2a15fd0a771cd9c9	main	?		kiro_crew.session_background:BackgroundSessionRuntime.get_bg_session	2a15fd0a771cd9c9	e3b0c44298fc1c14
 kiro_crew.session_background	BackgroundSessionRuntime.reap_idle_stale_bg_runtime	d8fa935971b44a56	main	L6b-l1b		kiro_crew.session_background:BackgroundSessionRuntime.reap_idle_stale_bg_runtime	d8fa935971b44a56	e3b0c44298fc1c14
 kiro_crew.session_capabilities	prepare_runtime	8d425a36b9632a79	ungated	?	same-as-main (reason 3) (ungated-read-4.md)	kiro_crew.session_capabilities:prepare_runtime	2475cfa46f5cd2a3	d8b453809f653341
 kiro_crew.session_cleanup	SessionCleanup._expire_idle	e11b2fbb1bead951	main	L7b		kiro_crew.session_cleanup:SessionCleanup._expire_idle	e11b2fbb1bead951	e3b0c44298fc1c14

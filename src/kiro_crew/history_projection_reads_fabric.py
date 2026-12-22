@@ -8,6 +8,11 @@ not change keeps it. Only the seams in ``history_projection_reads``,
 ``history_projection`` and ``history_append`` call here, each after reading the
 switch.
 
+The gateway's one log (``DashboardState.conversation_log``) writes every tab id, and an
+existing file's first one is minted at that write, so a file the index covers holds no
+tab id it lacks. Only a file put in the directory by something else can, and
+:func:`_only_new_file` sends that to a rebuild.
+
 The set of transcript names the built index covers rides on the log as
 ``_tab_index_names`` (``None`` until a fabric rebuild records it), under the log's
 lock.
