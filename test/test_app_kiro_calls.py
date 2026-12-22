@@ -553,6 +553,34 @@ async def test_only_the_apps_own_token_or_the_owner_may_call(
         assert body == {"widget": {"id": "w-1", "blob": "AAE="}}
 
 
+@pytest.mark.parametrize("path", ["route", "hook"])
+@pytest.mark.parametrize(
+    ("text", "refusal"),
+    [
+        ("\u4e2d" * (kiro_calls.MAX_REQUEST_BYTES // 3 - 100), None),
+        ("\u4e2d" * (kiro_calls.MAX_REQUEST_BYTES // 3 + 100), (413, "body_too_large")),
+        ("half \ud83d", (400, "invalid_json")),
+    ],
+    ids=["fits", "too-big", "lone-surrogate"],
+)
+def test_the_input_limit_counts_utf8_bytes_on_both_paths(
+    path: str, text: str, refusal: tuple[int, str] | None
+) -> None:
+    """Three bytes a Chinese character, not the six its JSON escape takes."""
+    payload = {"id": text}
+    escaped = refusal == (400, "invalid_json")
+    try:
+        if path == "route":
+            raw = json.dumps(payload, ensure_ascii=escaped).encode()
+            got = kiro_calls.parse_json_body(raw)
+        else:
+            got = kiro_calls.check_input(payload)
+    except kiro_calls.KiroCallError as exc:
+        assert (exc.status, exc.code) == refusal
+    else:
+        assert refusal is None and got == payload
+
+
 @pytest.mark.asyncio
 async def test_the_route_refuses_a_large_or_bad_body_before_sending(
     gateway: tuple[TestClient, FakeBff],

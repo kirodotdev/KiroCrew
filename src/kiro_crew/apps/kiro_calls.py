@@ -50,6 +50,7 @@ from typing import Any, Protocol
 
 import aiohttp
 
+from kiro_crew.apps.call_json import compact_json
 from kiro_crew.apps.kiro_operations import (
     app_kiro_operations,
     declared_kiro_operations,
@@ -244,7 +245,7 @@ def check_input(payload: Any) -> dict[str, Any]:
     if not _depth_ok(payload):
         raise KiroCallError(413, "body_too_large", "The input is nested too deep.")
     try:
-        size = len(json.dumps(payload, allow_nan=False).encode("utf-8"))
+        size = len(compact_json(payload))
     except (TypeError, ValueError):
         raise KiroCallError(400, "invalid_json", "The input must be plain JSON.") from None
     if size > MAX_REQUEST_BYTES:

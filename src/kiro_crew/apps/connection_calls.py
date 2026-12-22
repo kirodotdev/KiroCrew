@@ -49,6 +49,7 @@ from typing import Any
 
 import aiohttp
 
+from kiro_crew.apps.call_json import compact_json, json_size
 from kiro_crew.apps.connection_call_grants import (
     app_connection_calls,
     connection_call_bindings,
@@ -241,7 +242,7 @@ def check_arguments(arguments: Any) -> dict[str, Any]:
     if not _depth_ok(arguments):
         raise ConnectionCallError(413, "body_too_large", "The arguments are nested too deep.")
     try:
-        size = len(json.dumps(arguments, allow_nan=False).encode("utf-8"))
+        size = len(compact_json(arguments))
     except (TypeError, ValueError):
         raise ConnectionCallError(
             400, "invalid_json", "The arguments must be plain JSON."
@@ -365,7 +366,7 @@ class _Session:
         try:
             async with self._http.post(
                 self._url,
-                data=json.dumps(body, separators=(",", ":")).encode("utf-8"),
+                data=compact_json(body),
                 headers=headers,
                 allow_redirects=False,
                 proxy=self._proxy,
@@ -757,7 +758,7 @@ async def _call(
     _in_flight[app] = _in_flight.get(app, 0) + 1
     started = time.monotonic()
     status: int | str = "-"
-    size_in = len(json.dumps(arguments))
+    size_in = json_size(arguments)
     size_out = 0
     try:
         state = await asyncio.to_thread(seams.sign_in_state, slug)
@@ -782,7 +783,7 @@ async def _call(
             raise ConnectionCallError(
                 504, "connection_unreachable", "The Connection did not answer in time."
             ) from None
-        size_out = len(json.dumps(result))
+        size_out = json_size(result)
     finally:
         left = _in_flight.get(app, 1) - 1
         if left > 0:

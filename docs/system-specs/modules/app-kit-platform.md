@@ -16265,7 +16265,7 @@ the seam the same way: its handler holds the app's token or its `ctx`.
 step sends nothing: exact membership in `app_kiro_operations` (an app that is not enabled
 is 403 `app_disabled`, declared but not approved is 403 `operation_not_approved`, undeclared
 is 404 `unknown_operation`); the input is a
-JSON object of at most 1 MiB and 32 levels, read until the body ends (the route reads it in
+JSON object of at most 1 MiB (compact JSON in UTF-8, `apps/call_json.compact_json`) and 32 levels, read until the body ends (the route reads it in
 chunks, refusing past 1 MiB), and a value CBOR cannot carry (an integer past 64 bits, a lone
 surrogate) is 400 `invalid_json`; at most 8 calls of one app in flight (429
 `too_many_calls` with `Retry-After: 1`); the upstream signs; the call goes out with no redirect followed, the
@@ -19016,7 +19016,11 @@ Anything else is 403 `forbidden`.
 **The call** (`apps/connection_calls.call_connection_tool`), in a fixed order; a refusal at
 any step sends nothing to the vendor: exact membership (403 `app_disabled`, 403
 `connection_call_not_approved`, 404 `unknown_connection_call`); the arguments are a JSON
-object of at most 1 MiB and 32 levels (413 `body_too_large`, 400 `invalid_json`); at most 8
+object of at most 1 MiB and 32 levels (413 `body_too_large`, 400 `invalid_json`), measured as
+compact JSON in UTF-8 on the route and on the hook alike (`apps/call_json.compact_json`, which
+also writes the body sent; the Kiro call measures with it too), so a lone surrogate is 400. The
+route also caps the raw body at 1 MiB as sent, so a caller that escapes its text reaches that
+cap first; at most 8
 calls of one app in flight (429 `too_many_calls`, `Retry-After: 1`); Crew holds the sign-in
 (`crew_oauth.custody_on` and `holds_grant`: otherwise 409 `connection_unavailable`, or 409
 `connection_sign_in_required` with "Connect it in Settings → Connections."); the

@@ -319,7 +319,7 @@ export function StagedCodeList({ label, entries, testId }: { label: string; entr
       <div className="text-[13px]">{label}</div>
       <div className="flex flex-wrap gap-1 mt-1" data-testid={testId}>
         {entries.map(o => (
-          <code key={o} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{o}</code>
+          <code key={o} className="max-w-full break-words bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{o}</code>
         ))}
       </div>
     </div>

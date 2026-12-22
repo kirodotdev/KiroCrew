@@ -378,7 +378,7 @@ agent.
 | `app_disabled` | 403 | The app is off |
 | `unknown_connection_call` | 404 | Your manifest does not declare the entry |
 | `connection_call_not_approved` | 403 | Declared, not approved yet |
-| `invalid_json` / `body_too_large` | 400 / 413 | The body is not `{tool, arguments}`, or past 1 MiB or 32 levels |
+| `invalid_json` / `body_too_large` | 400 / 413 | The body is not `{tool, arguments}`, or past 1 MiB or 32 levels. The limit counts the body as you send it: write non-ASCII text as UTF-8, since `\uXXXX` escapes can double it |
 | `too_many_calls` | 429 | 8 calls of your app are running (`Retry-After: 1`) |
 | `connection_unavailable` | 409 | Kiro Crew does not hold this Connection's sign-in, or its OAuth app is not configured |
 | `connection_sign_in_required` | 409 | Not connected, or the vendor refused the renewed sign-in: the person connects it in Settings → Connections |

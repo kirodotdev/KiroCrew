@@ -105,8 +105,8 @@ describe('Connection tools in the permissions card', () => {
     )
     const box = within(screen.getByTestId('connection-calls'))
     const line = box.getByTestId('connection-calls-not-connected-atlassian')
-    // One sentence that says what to do, with the link on "Connect Atlassian".
-    expect(line.textContent).toBe('Connect Atlassian to approve these tools.')
+    // One sentence that says what to do, with the link on "Connect Atlassian"; the approve button is on this page.
+    expect(line.textContent).toBe('Connect Atlassian, then approve these tools here.')
     const link = within(line).getByRole('link')
     expect(link.textContent).toBe('Connect Atlassian')
     expect(link.getAttribute('href')).toBe('/settings/connections?provider=atlassian')

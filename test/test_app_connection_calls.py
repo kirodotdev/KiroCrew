@@ -1377,6 +1377,63 @@ async def test_ctx_connection_call_runs_the_same_path_for_its_own_app() -> None:
         await other.connection_call(SLUG, TOOL, dict(ARGS))
 
 
+#: Chinese text near the limit: three bytes a character in UTF-8, six when escaped.
+_CJK_FITS = "\u4e2d" * (calls.MAX_REQUEST_BYTES // 3 - 100)
+_CJK_TOO_BIG = "\u4e2d" * (calls.MAX_REQUEST_BYTES // 3 + 100)
+
+
+@pytest.mark.parametrize("path", ["route", "hook"])
+@pytest.mark.parametrize(
+    ("text", "refusal"),
+    [
+        (_CJK_FITS, None),
+        (_CJK_TOO_BIG, (413, "body_too_large")),
+        ("half \ud83d", (400, "invalid_json")),
+    ],
+    ids=["fits", "too-big", "lone-surrogate"],
+)
+@pytest.mark.asyncio
+async def test_the_argument_limit_counts_utf8_bytes_on_both_paths(
+    gateway: tuple[TestClient, FakeMcp],
+    path: str,
+    text: str,
+    refusal: tuple[int, str] | None,
+) -> None:
+    client, fake = gateway
+    args = {"issueIdOrKey": text}
+    if path == "route":
+        # A lone surrogate reaches the route only as a ``\\ud83d`` escape.
+        escaped = refusal == (400, "invalid_json")
+        raw = json.dumps({"tool": TOOL, "arguments": args}, ensure_ascii=escaped).encode()
+        resp = await client.post(
+            _PATH, data=raw, headers={"X-Test-Caller": "app", "X-Test-App": APP}
+        )
+        got = None if resp.status == 200 else (resp.status, (await resp.json())["code"])
+    else:
+        try:
+            await AppContext(name=APP, data_dir=Path(".")).connection_call(SLUG, TOOL, args)
+            got = None
+        except calls.ConnectionCallError as exc:
+            got = (exc.status, exc.code)
+    assert got == refusal
+    if refusal:
+        assert fake.seen == []
+    else:
+        assert fake.seen[-1]["params"]["arguments"] == args
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_vendor_answer_no_utf8_body_can_carry_does_not_fail_the_call(
+    mcp: tuple[FakeMcp, FakeSeams],
+) -> None:
+    """The answer's size is only a number for the log line."""
+    fake, _seams = mcp
+    fake.result = {"content": [{"type": "text", "text": "half \ud83d"}], "score": float("nan")}
+    out = await _call()
+    assert out["content"] == fake.result["content"]
+
+
 @pytest.mark.asyncio
 async def test_a_refused_caller_is_audited(
     gateway: tuple[TestClient, FakeMcp], monkeypatch: pytest.MonkeyPatch
