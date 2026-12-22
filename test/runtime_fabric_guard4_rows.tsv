@@ -133,6 +133,7 @@ kiro_crew.agent_sdk.chat_runtime_sharing	__getattr__	7dcad77ac7b45bcb	shaped	L6b
 kiro_crew.agent_sdk.kas_project_hooks	person_turn_reprojects	e5c519c5d63aa297	main	L6b		kiro_crew.agent_sdk.kas_project_hooks:person_turn_reprojects	e5c519c5d63aa297	e3b0c44298fc1c14
 kiro_crew.agent_sdk.mcp_problems	unattended_mcp_wait	92a7876bd68598e2	shaped	L5b-1	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return UNATTENDED_MCP_WAIT_SECS`: main's constant, main's call, or its input unchanged)			
 kiro_crew.agent_sdk.worker_session_spec	worker_session_spec	8353dac3b4dee7ed	main	L5b-1		kiro_crew.agent_sdk.worker_session_spec:worker_session_spec	8353dac3b4dee7ed	e3b0c44298fc1c14
+kiro_crew.apps.backend	_start_app_backend_body	8ff0c8f3b56c0b26	main	L3		kiro_crew.apps.backend:_start_app_backend_body	8ff0c8f3b56c0b26	e3b0c44298fc1c14
 kiro_crew.apps.manager_lookup	_declared_reader	ff4d87af075698a6	shaped	L5b-2	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return _declared_agents`: main's constant, main's call, or its input unchanged)			
 kiro_crew.apps.manager_lookup	owning_app_for_agent	8c184b67caf4a7a6	ungated	L5b-2	same-as-main (reason 3) (ungated-read-1.md)	kiro_crew.apps.manager_lookup:owning_app_for_agent	54841452b44244cf	e439c6c72231f91a
 kiro_crew.auth.bridge	vault_identity_claims	3acf88e8b04b050a	main	L7a		kiro_crew.auth.bridge:vault_identity_claims	3acf88e8b04b050a	e3b0c44298fc1c14
