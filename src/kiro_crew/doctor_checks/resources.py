@@ -1352,9 +1352,10 @@ def _doctor_agents_janitor(issues: list[str], sweep_backups: bool) -> None:
     (``dry_run=True``): a diagnostic run because something broke must not unlink
     recovery backups. Backups are counted only when ``agent.sweep_agents_backups``
     is enabled (*sweep_backups*), mirroring the boot sweep, since all but a deleted
-    template's recovery copy belong to another tool. Advisory only (never appended to ``issues``).
+    template's recovery copy belong to another tool. The janitor lines are advisory
+    only (never appended to ``issues``); a KAS-watched directory crowded enough to
+    stop every spawn is an issue.
     """
-    del issues  # advisory-only diagnostic; keeps the call-site signature uniform
     print("\nAgents Directory")
     agents_dir = cli_doctor._agents_dir()
     result = cli_doctor.sweep_agents_dir(agents_dir, dry_run=True, sweep_backups=sweep_backups)
@@ -1374,6 +1375,22 @@ def _doctor_agents_janitor(issues: list[str], sweep_backups: bool) -> None:
     _doctor_skill_view_census(agents_dir)
     _doctor_skill_view_residue(agents_dir)
     _doctor_run_dirs()
+    _doctor_kas_watched_dirs(issues)
+
+
+def _doctor_kas_watched_dirs(issues: list[str]) -> None:
+    """Name a directory the KAS engine watches that holds enough files to stop a spawn.
+
+    The engine keeps one descriptor per watched file on macOS, and a process past the
+    limit fails every spawn with ``EBADF``; a restart does not help. Reports and moves
+    nothing: the files can be the person's own. Silent when no directory is crowded.
+    """
+    from kiro_crew.acp.kas_watch_crowding import crowded_directories, describe
+
+    for found in crowded_directories(Path.cwd()):
+        print(f"  watched:     ⚠️  {describe(found)}")
+        print(f"               Fix: move what is not config out of {found.heaviest}.")
+        issues.append("KAS-watched directory holds too many files")
 
 
 # Orphaned sidecars or leftover ``<alias>.lock`` files above which the doctor

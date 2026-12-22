@@ -35,6 +35,7 @@ from kiro_crew.acp import mcp_spawn_gate_read as gate_read
 from kiro_crew.acp._dispatch import classify_notification, classify_tool_call
 from kiro_crew.acp.client import _is_safe_oauth_url
 from kiro_crew.acp.kas_mcp_lazy_sign_in import REPLACES_LINK
+from kiro_crew.acp.kas_watch_crowding import CrowdedDirectory, crowded_directories, describe
 from kiro_crew.acp.mcp_connect_progress import McpConnectProgress
 from kiro_crew.acp.mcp_reattempt import MAX_ATTEMPTS as REATTEMPT_MAX
 from kiro_crew.acp.mcp_reattempt import (
@@ -550,7 +551,9 @@ async def wait_mcp_ready(
                 raise AcpRuntimeError(
                     f"KAS managed MCP initialization failed: {readiness.failure}"
                     + _missing_cwd_hint(self, readiness.failure)
-                    + _spawn_ebadf_hint(readiness.failure)
+                    + _spawn_ebadf_hint(
+                        readiness.failure, await _crowded_for(self, readiness.failure)
+                    )
                 )
         if readiness.registry_filtered:
             # The host said its registry dropped these: no wait makes them start.
@@ -689,17 +692,40 @@ def _missing_cwd_hint(handle: AcpSessionHandle, failure: str) -> str:
     )
 
 
-def _spawn_ebadf_hint(failure: str) -> str:
+def _spawn_ebadf_hint(failure: str, crowded: list[CrowdedDirectory] | None = None) -> str:
     """Give the way forward for a ``spawn EBADF`` readiness failure, or nothing.
 
-    On a host where kiro-cli kept a numbered copy of Crew's agent files on every
-    rewrite, the engine holds one handle per file in the agents directory and then
-    starts no process at all. A restart ends that engine, and the boot sweep of
-    :mod:`kiro_crew.agents_janitor` removes the copies.
+    The engine holds one descriptor per file in the directories it watches, and a
+    process past the descriptor limit starts no process at all. Two things fill them:
+    on a host where kiro-cli kept a numbered copy of Crew's agent files on every
+    rewrite, the agents directory (a restart ends that engine, and the boot sweep of
+    :mod:`kiro_crew.agents_janitor` removes the copies); and files that belong to the
+    person, which no restart moves. When *crowded* names a watched directory, say so
+    and what to move, because the same watch starts again with the next engine.
     """
     if "spawn EBADF" not in failure:
         return ""
+    if crowded:
+        named = "; ".join(describe(found) for found in crowded)
+        return (
+            f". The agent engine watches every file in {named}, and that is more"
+            " descriptors than a process can hold, so it cannot start a process."
+            " Move what is not config out of it (a project's node_modules, for one),"
+            " then restart Kiro Crew. Kiro Crew moves and deletes nothing there."
+        )
     return ". Restart Kiro Crew, then try again."
+
+
+async def _crowded_for(handle: AcpSessionHandle, failure: str) -> list[CrowdedDirectory]:
+    """The crowded watched directories behind a ``spawn EBADF`` *failure*, else none."""
+    if "spawn EBADF" not in failure:
+        return []
+    cwd = getattr(handle, "_bound_cwd", "") or ""
+    try:
+        return await asyncio.to_thread(crowded_directories, cwd or None)
+    except Exception:  # a failed look must not hide the start failure it explains
+        logger.warning("KAS watched-directory scan failed", exc_info=True)
+        return []
 
 
 def _record_dropped(
