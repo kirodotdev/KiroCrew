@@ -36,7 +36,7 @@ _PS_PROGRAMS = (
     r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
 )
 _PS_SWITCHES = ("-c", "-co", "-com", "-command", "-Command", "-COMMAND", "-cOmMaNd")
-_CMD_SWITCHES = ("/c", "/C", "/k", "/K", "/r", "/R")
+_CMD_SWITCHES = ("/c", "/C", "/k", "/K", "/s/c", "/d /c")
 
 
 def _refusal_id(command: str) -> "str | None":
@@ -99,6 +99,11 @@ def test_a_carried_rm_wipe_is_refused_on_every_platform(command: str) -> None:
         # the carrier is a printed word, not the program: nothing runs it
         f'echo cmd /c "{_CMD_WIPE}"',
         f'echo pwsh -Command "{_PS_WIPE}"',
+        # a ``-File`` script's own ``-c`` argument, and ``-CommandWithArgs``'s arguments,
+        # are data for the script, not the script
+        f"pwsh -File build.ps1 -c {_PS_WIPE}",
+        f"pwsh -f build.ps1 -Command {_PS_WIPE}",
+        f"pwsh -cwa 'Write-Output $args' '{_PS_WIPE}'",
         # a delete below the home folder, and a preview, stay allowed inside a carrier
         'pwsh -Command "' + " ".join(("Remove" + "-Item", "-Recurse", "-Force", "~/build")) + '"',
         'pwsh -c "' + _PS_WIPE + ' -WhatIf"',
@@ -113,7 +118,6 @@ def test_a_carrier_that_wipes_nothing_stays_allowed(windows: None, command: str)
     "command",
     [
         f'cmd /c"{_CMD_WIPE}"',  # the line glued to the switch
-        f"cmd /d /c {_CMD_WIPE}",
         f'cmd /c "echo hi & {_CMD_WIPE}"',
         f"bash -c 'cmd /c {_CMD_WIPE}'",
         f'cmd /c pwsh -c "{_PS_WIPE}"',
@@ -146,8 +150,8 @@ def test_the_walk_without_carriers_stands_when_the_carrier_reading_fails(
         rm_floor._rm_wipe_targets_nested("cmd /c echo hi")
 
 
-def test_a_script_argument_after_a_command_switch_is_over_refused(windows: None) -> None:
-    """The stated cost: the reader takes the words after any ``-Command`` prefix as the
-    script, so a ``-File`` script handed ``-c`` and these words as its own arguments is
-    refused, though PowerShell passes them to the script and deletes nothing itself."""
-    assert _refusal_id(f"pwsh -File build.ps1 -c {_PS_WIPE}") == _HOME
+def test_a_program_that_only_ends_in_a_carrier_name_is_over_refused(windows: None) -> None:
+    """The stated cost: a program word that starts with a drive letter is read as the
+    carrier its name ends in, so a ``C:\\tools\\mycmd.exe /c`` line is read as cmd's
+    and refused, though ``mycmd`` is another program that may delete nothing."""
+    assert _refusal_id("C:\\tools\\mycmd.exe /c " + _CMD_WIPE) == _HOME
