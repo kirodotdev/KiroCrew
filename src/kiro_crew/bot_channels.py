@@ -58,6 +58,9 @@ from kiro_crew.channel_host.settings import (
 MANAGED_BY = "bots_page"
 _TOKEN_MAX = 500
 SECRET_PREFIX = "secret://"
+#: Among a Bot's senders: every person in the conversations the Bot lists, never a
+#: bot. Saved only beside at least one such conversation (:func:`build_entry`).
+EVERYONE = "*"
 
 
 class ChannelRequestError(ValueError):
@@ -146,12 +149,19 @@ def secret_ref(name: str) -> str:
     return f"{SECRET_PREFIX}{name}"
 
 
-def _ids(values: list[Any], shape: re.Pattern[str], field: str, cap: int) -> list[str]:
-    """*values* as trimmed ids of *shape*, each once, or a refusal naming *field*."""
+def _ids(
+    values: list[Any], shape: re.Pattern[str], field: str, cap: int, also: str = ""
+) -> list[str]:
+    """*values* as trimmed ids of *shape*, each once, or a refusal naming *field*.
+
+    *also* is one more value the list may hold as it is (``*`` among the senders).
+    """
     clean: list[str] = []
     seen: set[str] = set()
     for value in values:
-        if not isinstance(value, str) or not shape.match(value.strip()):
+        if not isinstance(value, str) or not (
+            (also and value.strip() == also) or shape.match(value.strip())
+        ):
             raise ChannelRequestError(f"invalid_{field}", f"{field} holds a bad id")
         value = value.strip()
         if value not in seen:
@@ -229,7 +239,7 @@ def parse_request(
         ):
             raise ChannelRequestError("invalid_owner_id", "owner_id must be a member id")
         owner_id = owner_id.strip()
-    allow_senders = _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS)
+    allow_senders = _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS, EVERYONE)
     allow_conversations = (
         None
         if conversations is None
@@ -343,6 +353,16 @@ def build_entry(
     spec = parse_server(server, entry)
     if spec is None or not spec.bots:
         raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+    # ``*`` is everyone in the Bot's listed conversations, a one-to-one direct
+    # message never among them: with none listed it would name nobody, so it is
+    # refused, checked on the list as kept or sent.
+    saved = spec.bots[0]
+    if EVERYONE in saved.allow_senders and not any(
+        saved.lists_channel(c, ct.name) for c in saved.allow_conversations
+    ):
+        raise ChannelRequestError(
+            "everyone_needs_channel", "* needs at least one channel the Bot listens in"
+        )
     return entry
 
 

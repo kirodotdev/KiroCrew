@@ -71,6 +71,7 @@ function saveErrorText(e: unknown, t: TFn): string {
   if (code === 'relay_needs_channel') return t('pages.membersPage.bot_channels_err_relay_channel')
   if (code.endsWith('bot_token')) return t('pages.membersPage.bot_channels_err_bot_token')
   if (code.endsWith('app_token')) return t('pages.membersPage.bot_channels_err_app_token')
+  if (code === 'everyone_needs_channel') return t('pages.membersPage.bot_channels_err_everyone')
   if (code.endsWith('allow_senders')) return t('pages.membersPage.bot_channels_err_senders')
   if (code.endsWith('allow_conversations')) return t('pages.membersPage.bot_channels_err_conversations')
   if (code.endsWith('owner_id')) return t('pages.membersPage.bot_channels_err_owner')
@@ -467,11 +468,12 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
                 value={senders}
                 spellCheck={false}
                 placeholder={ID_EXAMPLE}
-                aria-describedby="bot-channel-senders-hint"
+                aria-describedby="bot-channel-senders-hint bot-channel-senders-trust-hint"
                 onChange={(e) => { save.reset(); setSenders(e.target.value) }}
                 data-testid="bot-channel-allow_senders"
               />
               <span id="bot-channel-senders-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_hint')}</span>
+              <span id="bot-channel-senders-trust-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_trust_hint', { trust: t('components.approvalModePicker.trust_label') })}</span>
             </label>
             {connection?.senders && <SavedSenders senders={connection.senders} />}
             <label className="flex flex-col gap-1">

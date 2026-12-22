@@ -183,8 +183,8 @@ async def _start_channel_host(
     holds, or from the entry's own owner id in the workspace the server proved; the
     default names nobody. It picks the owner's label on the
     line the model reads, nothing else, and is asked only for a message whose turn
-    already follows the chat's grants: a live one from an id the bot's
-    ``allow_senders`` lists by name.
+    already follows the chat's grants: a live one from a sender the bot's
+    ``allow_senders`` admits.
     """
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():
@@ -209,6 +209,7 @@ async def _start_channel_host(
         event_text,
         listed_message,
         owner_message,
+        person_message,
         stop_session,
     )
     from kiro_crew.channel_host.host import DROPPED, ChannelHost
@@ -330,17 +331,25 @@ async def _start_channel_host(
     real = {s.name for s in allowed if s.env.get("CHANNEL_REAL") == "1"}
 
     def proven_listed(server: str, bot: str, event: dict[str, Any]) -> bool:
-        """Whether *event* is proven live from a sender written in *bot*'s allowed list.
+        """Whether *event* is proven live from a sender *bot*'s allowed list admits.
 
-        The one answer every reader in here shares: a person's plain message the
-        running server of an entry that talks to the chat app itself vouches for now
-        (:func:`listed_message`), from an id *bot*'s ``allow_senders`` lists by name.
-        The list is the owner's own word on who may use the Bot; a sender heard only
-        through ``*`` is named by nobody.
+        The one answer every reader in here shares: a plain message the running
+        server of an entry that talks to the chat app itself vouches for now
+        (:func:`listed_message`), from an id *bot*'s ``allow_senders`` lists by name,
+        a person's or a bot's. The list is the owner's own word on who may use the
+        Bot. A ``*`` in it stands for every person in a conversation the Bot's
+        ``allow_conversations`` lists: never a bot, never a one-to-one direct
+        message, and nobody while that list is empty.
         """
         named = listed.get((server, bot), frozenset())
+        conversation = str(event["data"].get("conversation_id") or "")
+        everyone = (
+            "*" in named
+            and person_message(event)
+            and bots[(server, bot)].lists_channel(conversation, members[server])
+        )
         return server in real and listed_message(
-            event, lambda user_id: user_id != "*" and user_id in named
+            event, lambda user_id: user_id != "*" and (user_id in named or everyone)
         )
 
     bots = {(s.name, b.name): b for s in allowed for b in s.bots}

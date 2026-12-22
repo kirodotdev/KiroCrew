@@ -186,6 +186,9 @@ def load_plan(path):
         isinstance(k, str) and isinstance(v, str) for k, v in set_env.items()
     ):
         raise Refusal("the sandbox plan has a malformed environment table")
+    own_hosts = plan.get("own_hosts", [])
+    if not isinstance(own_hosts, list) or not all(isinstance(h, str) and h for h in own_hosts):
+        raise Refusal("the sandbox plan has a malformed 'own_hosts' list")
     for key in ("hide", "expose", "write", "grant", "program", "ceiling"):
         plan[key] = [_plain(path) for path in plan.get(key, [])]
     for key in ("home", "data_home", "project"):
@@ -206,22 +209,42 @@ def _plain(path):
 
 
 #: A drive's administrative share on THIS machine: ``\\localhost\C$\x``,
-#: ``\\127.0.0.1\C$\x`` and their ``\\?\UNC\``, ``\\.\UNC\`` and ``\??\UNC\`` forms open
-#: the local ``C:\x`` for a local administrator, and a drive letter mapped to one
-#: resolves to it. The grammar of ``security.paths_resolver``'s fold and no wider (its
-#: comment names the spellings it leaves), which this launcher cannot import; a test
-#: pins the two together.
-_LOOPBACK_ADMIN_SHARE = re.compile(
-    r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
-    r"(?:localhost|127(?:\.\d{1,3}){3}|::1|0--1\.ipv6-literal\.net)"
-    r"[\\/]([A-Za-z])\$(?=[\\/]|$)",
-    re.ASCII | re.IGNORECASE,
-)
+#: ``\\127.0.0.1\C$\x``, ``\\MYHOST\C$\x`` through one of the machine's own names or
+#: addresses, and their ``\\?\UNC\``, ``\\.\UNC\`` and ``\??\UNC\`` forms open the local
+#: ``C:\x`` for a local administrator, and a drive letter mapped to one resolves to it.
+#: The grammar of ``security.paths_resolver``'s fold and no wider (its comment names the
+#: spellings it leaves), which this launcher cannot import; a test pins the two together.
+#: The gateway reads the machine's own names and addresses as that fold does and writes
+#: them to the plan's ``own_hosts``; :func:`fold_own_hosts` adds them here.
+_LOOPBACK_HOSTS = r"localhost|127(?:\.\d{1,3}){3}|::1|0--1\.ipv6-literal\.net"
+
+
+def _admin_share_re(own_hosts=()):
+    """The admin-share prefix on a loopback host or one of *own_hosts*, in any ASCII case."""
+    hosts = "|".join([_LOOPBACK_HOSTS, *map(re.escape, sorted(own_hosts))])
+    return re.compile(
+        r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
+        r"(?:" + hosts + r")"
+        r"[\\/]([A-Za-z])\$(?=[\\/]|$)",
+        re.ASCII | re.IGNORECASE,
+    )
+
+
+_LOOPBACK_ADMIN_SHARE = _admin_share_re()
+
+
+def fold_own_hosts(plan):
+    """Fold a share on the plan's ``own_hosts`` (this machine's own names) to its drive too."""
+    global _LOOPBACK_ADMIN_SHARE
+    _LOOPBACK_ADMIN_SHARE = _admin_share_re(plan.get("own_hosts", []))
+
+
 _DOT_DOT_SEGMENT = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+_UNC_DEVICE_PREFIX = re.compile(r"(?:[\\/]{2}[?.]|\\\?\?)[\\/]UNC[\\/]", re.ASCII | re.IGNORECASE)
 
 
 def _fold_loopback_admin_share(path, apply_dots=True):
-    r"""*path* with a loopback admin-share prefix folded to its drive.
+    r"""*path* with an admin-share prefix on this machine folded to its drive.
 
     The steps of ``security.paths_resolver._fold_loopback_admin_share`` on Windows:
     ``\\localhost\C$\x`` is judged as ``C:\x``, and a share on another host as written.
@@ -241,7 +264,7 @@ def _fold_loopback_admin_share(path, apply_dots=True):
     if m is None:
         return path
     rest = path[m.end() :]
-    if "unc" in m[0].lower() and _DOT_DOT_SEGMENT.search(rest):
+    if _UNC_DEVICE_PREFIX.match(path) and _DOT_DOT_SEGMENT.search(rest):
         kept: list[str] = []
         for name in re.split(r"[\\/]", rest):
             if name == "..":
@@ -1587,6 +1610,7 @@ def _run(args):  # pragma: no cover
     own_temp = None
     try:
         plan = load_plan(args[0])
+        fold_own_hosts(plan)
         advapi32, kernel32 = _win()
         environ = child_environment(plan, dict(os.environ))
         trust_project_for_git(environ, plan.get("project", ""))
