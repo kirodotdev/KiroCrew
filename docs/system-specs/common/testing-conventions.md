@@ -3445,7 +3445,10 @@ about the code. Each is a hermeticity gap, and each has one fix:
   rootdir conftest's `_put_the_real_node_first_on_path` asks node for `process.execPath`
   once, in `pytest_configure`, under the operator's environment, and puts that directory
   first on `PATH`; `npm` and `npx` sit beside it. A test that drives another shimmed tool
-  resolves it the same way before it changes `HOME`, `$XDG_CONFIG_HOME` or the CWD.
+  resolves it the same way before it changes `HOME`, `$XDG_CONFIG_HOME` or the CWD. A tool
+  that cannot name its own binary is resolved at collection and skipped when it is a shim:
+  `test_jj_repo.py`'s `_native` takes a `jj` that is a script, or a link to a binary of
+  another name, for a shim, and the real-jj tests then skip rather than fail.
 - **The interpreter decides where recursion gives way.** A test that pinned "decode
   succeeds but encode fails" for a 2,000-deep JSON body met an interpreter that did both;
   assert the invariant across all three outcomes, and walk a deep structure iteratively

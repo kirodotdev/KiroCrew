@@ -17,7 +17,7 @@ if TYPE_CHECKING:
         DashboardState,
         _git_repo_touches,
         _sel,
-        _with_jj_label,
+        _with_jj_label_by_deadline,
         app_owns_slot_session,
         config_dir,
         is_sensitive_canonical_path,
@@ -296,7 +296,7 @@ def _match_known_project_for(slot_projects: list[str], raw: str) -> str | None:
     return _match_known_project(raw, _known_project_dirs(slot_projects))
 
 
-def _resolve_project_git(project: str, *, jj_label: bool = False) -> tuple[str, str, dict]:
+def _resolve_project_git(project: str) -> tuple[str, str, dict]:
     """Vet *project* and read its branch. Runs entirely in a worker thread.
 
     Every filesystem touch for the request lives here: ``realpath``,
@@ -305,17 +305,14 @@ def _resolve_project_git(project: str, *, jj_label: bool = False) -> tuple[str, 
     of them ran inline.
 
     Returns ``(status, base, info)`` with status ``"ok"``, ``"not_a_dir"``, or
-    ``"sensitive"``; ``info`` is populated only for ``"ok"``. With *jj_label*, a project
-    whose nearest repository marker is ``.jj`` also carries ``jjLabel``
-    (:func:`_with_jj_label`), which runs one bounded subprocess.
+    ``"sensitive"``; ``info`` is populated only for ``"ok"``.
     """
     base = os.path.realpath(os.path.expanduser(project))
     if not os.path.isdir(base):
         return "not_a_dir", base, {}
     if is_sensitive_canonical_path(base):
         return "sensitive", base, {}
-    info = _project_git_branch(base)
-    return "ok", base, _with_jj_label(base, info) if jj_label else info
+    return "ok", base, _project_git_branch(base)
 
 
 async def api_project_git(request: web.Request) -> web.Response:
@@ -341,7 +338,7 @@ async def api_project_git(request: web.Request) -> web.Response:
             error="not a known project directory",
         )
         return web.json_response({"error": "Unknown project directory"}, status=403)
-    status, base, info = await asyncio.to_thread(_resolve_project_git, project, jj_label=True)
+    status, base, info = await asyncio.to_thread(_resolve_project_git, project)
     if status == "not_a_dir":
         # Redacted like every other echoed path: this arm is reachable whenever a
         # known project directory is deleted or replaced between the allow-list
@@ -359,6 +356,7 @@ async def api_project_git(request: web.Request) -> web.Response:
         )
         return web.json_response({"error": "Access denied"}, status=403)
     _sel().log_api_access(caller=caller, operation="project_git", outcome="allowed", resources=base)
+    info = await _with_jj_label_by_deadline(base, info)
     # The SEL audit above records the real path; the response body is an egress
     # surface the dashboard renders, so the echoed path is redacted like the rest.
     # A jj bookmark name is repository content like a git branch name.

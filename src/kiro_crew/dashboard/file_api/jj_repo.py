@@ -6,8 +6,10 @@ through :func:`_run_jj`. ``/api/project/git`` uses it for the project chip's lab
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
+import threading
 from collections.abc import Sequence
 from pathlib import PurePath
 from typing import TYPE_CHECKING
@@ -17,8 +19,10 @@ if TYPE_CHECKING:
         _GIT_ROOT_WALK_LIMIT,
         _HEAD_READ_LIMIT,
         _JJ_LABEL_ARGS,
+        _JJ_LABEL_DEADLINE_S,
         _JJ_LABEL_OUTPUT_CAP,
         _JJ_LABEL_TIMEOUT_S,
+        _JJ_LOOKUP_BUSY,
         _JJ_READ_ONLY_ARGS,
         _JJ_SCREEN_CAP,
         _ceiling_dirs,
@@ -282,3 +286,42 @@ def _with_jj_label(base: str, info: dict) -> dict:
         return info
     label = _jj_label(root)
     return info if label is None else {**info, "jjLabel": label}
+
+
+async def _with_jj_label_by_deadline(base: str, info: dict) -> dict:
+    """:func:`_with_jj_label` on its own thread, or *info* when it is late or still busy.
+
+    Every filesystem call of the lookup and jj itself run on that thread: a stat on a hung
+    mount blocks in the kernel, before jj's timeout starts, and no thread stuck there can be
+    cancelled. One lookup runs at a time, so at most one thread is ever stuck. A poll that
+    finds one running waits for it on its own thread, within the same deadline, and gives
+    up with git's result, so each waiting thread ends by then. A daemon thread, because
+    interpreter exit waits for an executor's workers.
+    """
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[dict] = loop.create_future()
+
+    def settle(answer: dict) -> None:
+        if not done.done():
+            done.set_result(answer)
+
+    def lookup() -> None:
+        answer = info
+        try:
+            if _JJ_LOOKUP_BUSY.acquire(timeout=_JJ_LABEL_DEADLINE_S):
+                try:
+                    answer = _with_jj_label(base, info)
+                finally:
+                    _JJ_LOOKUP_BUSY.release()
+        finally:
+            with contextlib.suppress(RuntimeError):  # the loop closed while jj ran
+                loop.call_soon_threadsafe(settle, answer)
+
+    try:
+        threading.Thread(target=lookup, name="jj-label", daemon=True).start()
+    except RuntimeError:  # no thread to be had
+        return info
+    try:
+        return await asyncio.wait_for(done, _JJ_LABEL_DEADLINE_S)
+    except asyncio.TimeoutError:
+        return info

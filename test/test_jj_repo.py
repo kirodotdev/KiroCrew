@@ -8,11 +8,13 @@ is the first consumer.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -29,12 +31,38 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="the stub jj is a POSIX shell script")
-_REAL_JJ = shutil.which("jj")
-_REAL_GIT = shutil.which("git")
-_needs_real_jj = pytest.mark.skipif(
-    os.name == "nt" or _REAL_JJ is None or _REAL_GIT is None,
-    reason="needs jj and git on a POSIX host",
-)
+
+
+def _native(found: str | None, name: str) -> str | None:
+    """The binary *found* resolves to, or ``None`` when it is not *name* itself.
+
+    A version-manager shim is a script, or a link to the manager's own binary, and it
+    picks the tool from ``HOME`` and ``$XDG_CONFIG_HOME``, which the real-jj tests
+    replace (testing-conventions: a shimmed tool resolves before ``HOME`` changes).
+    """
+    if found is None:
+        return None
+    real = os.path.realpath(found)
+    try:
+        with open(real, "rb") as binary:
+            script = binary.read(2) == b"#!"
+    except OSError:
+        return None
+    return None if script or os.path.basename(real) != name else real
+
+
+# Resolved once, at collection, under the operator's HOME and PATH, before a test changes them.
+_FOUND_JJ = shutil.which("jj")
+_REAL_JJ = _native(_FOUND_JJ, "jj")
+_REAL_GIT = _native(shutil.which("git"), "git")
+_REAL_JJ_SKIP: str | None = None
+if os.name == "nt" or _FOUND_JJ is None or shutil.which("git") is None:
+    _REAL_JJ_SKIP = "needs jj and git on a POSIX host"
+elif _REAL_JJ is None or _REAL_GIT is None:
+    _REAL_JJ_SKIP = (
+        "jj or git on PATH is a version-manager shim, which reads the HOME these tests replace"
+    )
+_needs_real_jj = pytest.mark.skipif(_REAL_JJ_SKIP is not None, reason=_REAL_JJ_SKIP or "")
 _LABEL = "kmxnxoxp main"
 
 #: Opens of a ``.jj/repo`` that is a link at the moment of the open, while armed.
@@ -167,8 +195,9 @@ def jj(tmp_path, monkeypatch) -> _StubJj:
 
 
 def _answer(path: Path, *, jj_label: bool = True) -> dict:
-    """What ``GET /api/project/git`` answers for *path*."""
-    return files_mod._resolve_project_git(str(path), jj_label=jj_label)[2]
+    """What ``GET /api/project/git`` answers for *path*, its jj lookup run inline."""
+    _status, base, info = files_mod._resolve_project_git(str(path))
+    return files_mod._with_jj_label(base, info) if jj_label else info
 
 
 async def _route(project: Path):
@@ -279,6 +308,78 @@ class TestProjectChipLabel:
         _, data = await _route(jj_only)
         assert data["jjLabel"].startswith("kmxnxoxp ")
         assert secret not in data["jjLabel"]
+
+    @pytest.mark.asyncio
+    async def test_a_lookup_stuck_on_a_dead_mount_leaves_git_answering_the_route(
+        self, repo, jj, mock_sel, monkeypatch
+    ):
+        """A ``.jj/repo`` on a hung hard mount blocks in the kernel, before jj's own timeout."""
+        release, stuck = threading.Event(), []
+        trusted = files_mod._jj_repo_dir
+
+        def hung(root):
+            if not release.is_set():
+                stuck.append(threading.current_thread())
+            release.wait(FALLBACK_TIMEOUT_SECS)
+            return trusted(root)
+
+        monkeypatch.setattr(files_mod, "_jj_repo_dir", hung)
+        monkeypatch.setattr(files_mod, "_JJ_LABEL_DEADLINE_S", 0.1)
+        try:
+            for _poll in range(2):
+                resp, data = await _route(repo)
+                assert resp.status == 200
+                _today(data)
+        finally:
+            release.set()
+            for thread in stuck:
+                thread.join(FALLBACK_TIMEOUT_SECS)
+                assert not thread.is_alive()
+        # One lookup at a time, on a thread exit does not wait for: the second poll found
+        # the first still stuck and ran none while it was.
+        assert len(stuck) == 1
+        assert stuck[0].daemon
+        for waiter in [t for t in threading.enumerate() if t.name == "jj-label"]:
+            waiter.join(FALLBACK_TIMEOUT_SECS)
+            assert not waiter.is_alive()
+        assert _answer(repo)["jjLabel"] == _LABEL
+
+    @pytest.mark.asyncio
+    async def test_two_polls_at_once_for_two_jj_projects_both_get_their_label(
+        self, repo, jj_only, jj, monkeypatch
+    ):
+        """Split View, or a window-focus refetch of both panes: the second waits its turn."""
+        first_in, release, second_asked = threading.Event(), threading.Event(), threading.Event()
+        busy, asked = threading.Lock(), []
+
+        class Spy:
+            def acquire(self, blocking=True, timeout=-1):
+                asked.append(1)
+                if len(asked) == 2:
+                    second_asked.set()
+                return busy.acquire(blocking, timeout)
+
+            def release(self):
+                busy.release()
+
+        a, b = (os.path.realpath(str(root)) for root in (repo, jj_only))
+        trusted = files_mod._jj_repo_dir
+
+        def held(root):
+            if root == a:
+                first_in.set()
+                release.wait(FALLBACK_TIMEOUT_SECS)
+            return trusted(root)
+
+        monkeypatch.setattr(files_mod, "_JJ_LOOKUP_BUSY", Spy())
+        monkeypatch.setattr(files_mod, "_JJ_LABEL_DEADLINE_S", FALLBACK_TIMEOUT_SECS)
+        monkeypatch.setattr(files_mod, "_jj_repo_dir", held)
+        first = asyncio.ensure_future(files_mod._with_jj_label_by_deadline(a, {}))
+        assert await asyncio.to_thread(first_in.wait, FALLBACK_TIMEOUT_SECS)
+        second = asyncio.ensure_future(files_mod._with_jj_label_by_deadline(b, {}))
+        assert await asyncio.to_thread(second_asked.wait, FALLBACK_TIMEOUT_SECS)
+        release.set()
+        assert await asyncio.gather(first, second) == [{"jjLabel": _LABEL}] * 2
 
     def test_a_git_repo_without_a_jj_directory_gets_exactly_todays_answer(self, repo, jj):
         shutil.rmtree(repo / ".jj")
@@ -768,6 +869,8 @@ def _jj_env(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("GNUPGHOME", str(tmp_path / "gnupg"))
     monkeypatch.delenv("JJ_CONFIG", raising=False)
+    # The label lookup finds jj on PATH, so it gets the binary the fixtures run.
+    monkeypatch.setenv("PATH", f"{os.path.dirname(_REAL_JJ)}{os.pathsep}{os.environ['PATH']}")
 
 
 def _run(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
@@ -889,15 +992,19 @@ class TestWithTheRealJj:
         return root, marker
 
     def test_an_old_repo_config_can_make_the_labels_own_argv_run_a_program(self, real):
-        """The control: without the refusal, the argv runs whatever the repository names."""
+        """The control: without the refusal, the argv runs whatever the repository names.
+
+        It never skips: every jj loads that file (``_jj_reads_repo_config``), and without
+        this control the route test below would pass for nothing.
+        """
         root, marker = self._hostile(real)
         argv = [str(_REAL_JJ), *files_mod._JJ_READ_ONLY_ARGS, *files_mod._JJ_LABEL_ARGS]
         done = _run(argv, root)
-        if not marker.exists():
-            pytest.skip(
-                f"this jj no longer loads the old repo config: {done.stderr.strip()[-200:]}"
-            )
-        assert marker.exists()
+        assert marker.exists(), (
+            "this jj, or this label argv, no longer runs the repository's program, so the "
+            "repo-config refusal and this control need a deliberate update: "
+            + done.stderr.strip()[-200:]
+        )
 
     def test_that_repo_config_never_reaches_jj_through_the_route(self, real):
         root, marker = self._hostile(real)
@@ -928,9 +1035,38 @@ class TestWithTheRealJj:
 
 def test_jj_runs_inside_the_strict_sandbox_when_a_backend_exists(tmp_path, monkeypatch):
     """The label is produced by the real sandbox wrapper, not only by the unwrapped runner."""
-    if os.name == "nt" or _REAL_JJ is None or _REAL_GIT is None:
-        pytest.skip("needs jj and git on a POSIX host")
+    if _REAL_JJ_SKIP is not None:
+        pytest.skip(_REAL_JJ_SKIP)
     if files_mod.applied_sandbox_state("strict")["state"] != "enforced":
         pytest.skip("no sandbox confines a strict spawn on this host")
     _jj_env(tmp_path, monkeypatch)
     assert _answer(_workspace(tmp_path, "--colocate"))["jjLabel"].endswith(" feat")
+
+
+@_POSIX_ONLY
+def test_a_version_manager_shim_is_never_taken_for_the_real_jj(tmp_path):
+    installs, shims, links = tmp_path / "installs", tmp_path / "shims", tmp_path / "links"
+    for directory in (installs, shims, links):
+        directory.mkdir()
+    (installs / "jj").write_bytes(b"\x7fELF")
+    (installs / "manager").write_bytes(b"\x7fELF")
+    (shims / "jj").write_text('#!/bin/sh\nexec "$HOME/.tool/jj" "$@"\n')
+    (links / "jj").symlink_to(installs / "manager")
+    assert _native(str(shims / "jj"), "jj") is None
+    assert _native(str(links / "jj"), "jj") is None
+    (links / "jj").unlink()
+    (links / "jj").symlink_to(installs / "jj")
+    assert _native(str(links / "jj"), "jj") == os.path.realpath(installs / "jj")
+
+
+@_needs_real_jj
+@pytest.mark.usefixtures("_unsandboxed")
+def test_a_shim_first_on_path_is_not_what_the_label_lookup_runs(tmp_path, monkeypatch):
+    """The operator's PATH starts with a shim that fails once HOME is swapped, as an asdf one does."""
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    (shims / "jj").write_text("#!/bin/sh\necho 'No version is set for shim: jj' >&2\nexit 126\n")
+    (shims / "jj").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
+    _jj_env(tmp_path, monkeypatch)
+    assert _answer(_workspace(tmp_path, "--no-colocate"))["jjLabel"].endswith(" feat")

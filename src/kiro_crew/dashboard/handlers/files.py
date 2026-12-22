@@ -213,6 +213,7 @@ from kiro_crew.dashboard.file_api.jj_repo import (  # noqa: F401
     _run_jj,
     _tree_has_link,
     _with_jj_label,
+    _with_jj_label_by_deadline,
 )
 from kiro_crew.dashboard.file_api.office_preview import (  # noqa: F401
     _cap_slides,
@@ -1327,6 +1328,10 @@ _JJ_LABEL_ARGS = (
 # The label is cosmetic and the route is polled, so a slow or chatty jj gets no more time or bytes.
 _JJ_LABEL_TIMEOUT_S = 1.0
 _JJ_LABEL_OUTPUT_CAP = 4096
+# The route waits this long for the whole jj lookup, its checks included, then answers git's.
+_JJ_LABEL_DEADLINE_S = _JJ_LABEL_TIMEOUT_S + 0.5
+# Held while a lookup runs, so at most one thread is ever stuck on a dead mount.
+_JJ_LOOKUP_BUSY = threading.Lock()
 # Past this many entries, files and directories, the link screen gives up and refuses.
 # A workspace keeps about five files per operation, and a non-colocated one its git objects too.
 _JJ_SCREEN_CAP = 200_000
