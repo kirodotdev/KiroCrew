@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock
 
@@ -126,7 +127,7 @@ async def test_on_an_incumbent_with_the_gate_is_adopted_as_main_does(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("runtime_fabric_on")
-@pytest.mark.parametrize("outcome", ["unverified", "unreachable", "denied", "draining"])
+@pytest.mark.parametrize("outcome", ["unverified", "unreachable", "denied"])
 async def test_on_an_incumbent_that_cannot_be_stopped_is_adopted_loudly(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -178,3 +179,32 @@ def test_off_the_daemons_pong_is_mains(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(RUNTIME_FABRIC_ENV, raising=False)
     pong = gw._pong_payload()
     assert "runtime_fabric" not in pong and "front_rule" not in pong
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_on_an_incumbent_still_shutting_down_is_neither_adopted_nor_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Signalled, its lock still held: it takes no session, and a spawn would lose the lock.
+    manager, stopped = _refusing(tmp_path, monkeypatch, _old_pong())
+    _stop_answers(monkeypatch, stopped, "draining")
+    assert await manager._repair_or_adopt([], stale_code=True) == mgr._ABORT
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("other", [{"pid": 4343}, {"start_time": "later"}, {}])
+async def test_on_a_daemon_that_took_the_socket_since_is_not_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other: dict[str, Any]
+) -> None:
+    manager, stopped = _refusing(tmp_path, monkeypatch, _old_pong(start_time="t1"))
+    _stop_answers(monkeypatch, stopped, "stopped")
+    now = {"pid": 4242, "start_time": "t1", **other}
+    info = daemon_control.DaemonInfo(
+        tmp_path / "gw.sock", now["pid"], 7, "f", (), now["start_time"]
+    )
+    probe = SimpleNamespace(info=info)
+    monkeypatch.setattr(daemon_control, "describe_daemon_detailed", lambda path: probe)
+    assert await manager._repair_or_adopt([], stale_code=True) == mgr._SPAWN
+    assert bool(stopped) is not bool(other)

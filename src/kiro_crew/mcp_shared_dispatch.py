@@ -1482,6 +1482,8 @@ def _run_stdio_dispatch_loop(
                                 time.monotonic() - _current_started,
                                 _EOF_JOIN_SECS,
                             )
+                    if fabric is not None:
+                        fabric.finish_calls(_deferred, _service_deferred, _harvest_step)
                     break
                 if isinstance(req, _Skipped):
                     # One iteration per dropped frame, so a finished worker's

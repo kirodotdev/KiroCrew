@@ -1324,7 +1324,17 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 "them. Set require_policy_signature in the admission policy: a signed "
                 "document is the control that still holds when confinement does not."
             )
-    sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        # The automatic soft memory ceiling is lifted for chat engines, whose chats share
+        # them. An app's backend is no engine: judged as an unknown one, it keeps the ceiling.
+        from kiro_crew.limits_off import arriving  # noqa: PLC0415 -- on only
+
+        with arriving(None):
+            sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)
+    else:
+        sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
 
     logger.info(
         "Spawning app %s backend: %s", app_name, " ".join(sandboxed_cmd),

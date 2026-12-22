@@ -107,37 +107,51 @@ def _kept_per_chat(register: dict[str, Any]) -> bool:
     Either its stub does not ask to pool (sharing switched off while the server
     stays stubbed: each connection gets its own backend, ``rewriter_spec``'s
     ``poolable=pooling_enabled and not private``), or a hazard retreat is on
-    record for its exact launch.
+    record for its exact launch, or whether one is cannot be told. A copy of its
+    own costs a chat one process; a shared one could mix chats a hazard was seen in.
     """
     from kiro_crew.mcp_gateway import http_front as front
 
-    return register.get("poolable") is not True or front._retreated(register)
+    return register.get("poolable") is not True or front._retreated(register) is not False
 
 
-def _retreated(register: dict[str, Any]) -> bool:
+def _retreated(register: dict[str, Any]) -> Optional[bool]:
     """Whether a hazard retreat is on record for the launch *register* names, without IO.
 
-    False when no probe is installed or the probe cannot tell: the server is
-    then not served per chat.
+    ``None`` when it cannot be told: no probe is installed, or the probe failed.
     """
     from kiro_crew.mcp_gateway import http_front as front
 
     probe = front._STATE.get("retreated")
     if probe is None:
-        return False
+        return None
     try:
         return bool(probe(register))
-    except Exception:  # noqa: BLE001 - an unknown answer is "not per chat"
-        logger.debug("http MCP retreat probe failed", exc_info=True)
-        return False
+    except Exception:  # noqa: BLE001 - an unknown answer keeps the server per chat
+        logger.warning(
+            "http MCP retreat probe failed for %s: kept per chat",
+            register.get("server_name"),
+            exc_info=True,
+        )
+        return None
 
 
-def _per_chat_keys(name: str, register: dict[str, Any], launch: Any) -> tuple[str, str, Any]:
-    """``(copy key, record key, launch)`` for per-chat server *name* of this grant."""
+def _per_chat_keys(
+    name: str, register: dict[str, Any], launch: Any
+) -> Optional[tuple[str, str, Any]]:
+    """``(copy key, record key, launch)`` for per-chat server *name* of this grant.
+
+    ``None`` when *register* names no launch a key can be built from: the server
+    is then not served per chat over HTTP, and the rest of the grant stands.
+    """
     from kiro_crew.mcp_gateway import hazards, per_chat_copy, per_chat_record
     from kiro_crew.mcp_gateway.pool import PoolKey
 
-    key = PoolKey.from_register(register)
+    try:
+        key = PoolKey.from_register(register)
+    except ValueError as exc:
+        logger.warning("http MCP server %s not served per chat: %s", name, exc)
+        return None
     identity = hazards.launch_identity(
         key.command_args_hash, key.effective_env_hash, key.binary_version
     )

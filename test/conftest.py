@@ -490,6 +490,7 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_roster_goal_facts,
 )
 from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
+    _drop_held_cron_output_pipes,
     _forget_cron_turn_agents,
 )
 from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -550,6 +551,10 @@ from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and i
 from conftest_resets_git_coord import _drop_held_git_output_reads  # noqa: E402,F401
 from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_declared_fallback_recorded_yet,
+)
+from conftest_resets_hibernate import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_handed_back_chats,
+    _forget_hibernation_marks,
 )
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,

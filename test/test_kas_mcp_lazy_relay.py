@@ -15,8 +15,9 @@ import json
 import queue
 import subprocess
 import threading
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 
@@ -59,6 +60,8 @@ class _FakeServer:
         self.broken = False
         self.silent: set[str] = set()
         self.failing: set[str] = set()
+        #: What the handshake answer declares, when a test says.
+        self.capabilities: dict[str, Any] | None = None
 
     def handle(self, raw: bytes) -> None:
         if self.broken:
@@ -99,6 +102,8 @@ class _FakeServer:
             result = {"content": [{"type": "text", "text": name}]}
         else:
             result = {"answered": method}
+            if self.capabilities is not None and method in kas_mcp_lazy._HANDSHAKES:
+                result["capabilities"] = self.capabilities
         self.reply({"jsonrpc": "2.0", "id": req_id, "result": result})
 
     def reply(self, obj: Any) -> None:
@@ -198,26 +203,6 @@ class _Asker:
         self.closed += 1
 
 
-class _Ticks:
-    """A ``done`` event whose ``wait`` reports *n* ticks, then the end."""
-
-    def __init__(self, n: int) -> None:
-        self.left = n
-        self.flag = threading.Event()
-
-    def wait(self, _timeout: float | None = None) -> bool:
-        if self.left > 0 and not self.flag.is_set():
-            self.left -= 1
-            return False
-        return True
-
-    def set(self) -> None:
-        self.flag.set()
-
-    def is_set(self) -> bool:
-        return self.flag.is_set()
-
-
 class _Relay:
     def __init__(
         self,
@@ -226,6 +211,9 @@ class _Relay:
         tools: tuple[str, ...] = ("count",),
         idle: float = 0.0,
         recheck: float = 3600.0,
+        clock: Callable[[], float] = time.monotonic,
+        capabilities: dict[str, Any] | None = None,
+        slots: kas_mcp_lazy._StartSlots | None = None,
     ) -> None:
         self.servers: list[_FakeServer] = []
         self.tools = list(tools)
@@ -246,6 +234,7 @@ class _Relay:
                 server = _FakeServer(relay.tools)
                 server.silent |= relay.silent
                 server.failing |= relay.failing
+                server.capabilities = capabilities
                 relay.servers.append(server)
                 self.proc = _Proc(server)  # type: ignore[assignment]
                 self.stopping = False
@@ -281,6 +270,8 @@ class _Relay:
             cache=cache,
             recheck_secs=recheck,
             asker=self.asker,  # type: ignore[arg-type]
+            clock=clock,
+            slots=slots,
         )
 
     def send(self, obj: Any) -> None:
@@ -297,16 +288,15 @@ class _Relay:
     def open(self) -> None:
         """The session's handshake and its ``initialized`` notification."""
         self.send(_INIT)
-        assert self.answer(1)["result"] == {"answered": "initialize"}
+        assert self.answer(1)["result"]["answered"] == "initialize"
         self.send(_INITIALIZED)
 
     def idle_stop(self) -> None:
-        """Run one tick of the idle watch, the session quiet for longer than ``--idle``."""
+        """Run one step of the idle watch, the session quiet for longer than ``--idle``."""
         backend = self.lazy.backend
         assert backend is not None
         wait_until(lambda: not self.lazy.owed, describe=lambda: self.lazy.owed)
-        self.lazy.done = _Ticks(1)  # type: ignore[assignment]
-        self.lazy.watch_idle()
+        self.lazy.watch_step()
         assert self.lazy.backend is None
         assert backend.proc.server.ended.is_set()  # type: ignore[attr-defined]
 
@@ -644,8 +634,7 @@ def test_the_idle_watch_asks_a_pinned_server_its_lists_again(
         made.answer(3)
         server = made.server()
         before = server.methods().count("tools/list")
-        made.lazy.done = _Ticks(1)  # type: ignore[assignment]
-        made.lazy.watch_idle()
+        made.lazy.watch_step()
         assert made.lazy.backend is not None
         wait_until(lambda: server.methods().count("tools/list") == before + 1)
     finally:
@@ -689,14 +678,12 @@ def test_a_closed_output_ends_the_launcher(relay: _Relay) -> None:
 
 def test_run_reads_lines_until_stdin_ends(relay: _Relay) -> None:
     stdin = io.BytesIO(_line(_INIT) + b"\n\n" + _line(_request(2, "ping")) + b"\n")
-    relay.lazy.done = _Ticks(0)  # type: ignore[assignment]
     assert relay.lazy.run(stdin) == 0
     assert relay.answer(1)["result"] == {"answered": "initialize"}
     assert relay.servers[0].ended.is_set()
 
 
 def test_run_stops_reading_once_the_launcher_is_done(relay: _Relay) -> None:
-    relay.lazy.done = _Ticks(0)  # type: ignore[assignment]
     relay.lazy.done.set()
     relay.lazy.exit_code = 4
     assert relay.lazy.run(io.BytesIO(_line(_INIT) + b"\n")) == 4

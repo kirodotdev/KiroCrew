@@ -42,6 +42,7 @@ def _clean():
     release()
     http_session._GRANTED.clear()
     http_front._GRANTS.clear()
+    http_rule._HANDED_BACK.clear()
 
 
 @pytest.fixture
@@ -133,7 +134,7 @@ async def test_the_reader_loop_keeps_a_sessions_rule_frames_with_the_switch_on(
             assert frames == {}
             return
         kept = frames["s1"]
-        assert http_rule.verdict(kept.get(GOV), kept.get(SBX)) == http_rule.REFUSE
+        assert http_rule.verdict(kept.get(GOV), kept.get(SBX)) == http_rule.HAND_BACK
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -148,8 +149,8 @@ def test_a_noted_start_sends_gatewayd_its_verdict(switch: Any, sent: list) -> No
     record = _record(STUB, {THIRD: []})
     _ruled(runtime, "s1", "unavailable")
     http_session.note_http_session(runtime, "s1", STUB)
-    assert sent == [("/sock", STUB, http_rule.REFUSE)]
-    assert record.frame["rule"] == http_rule.REFUSE
+    assert sent == [("/sock", STUB, http_rule.HAND_BACK)]
+    assert record.frame["rule"] == http_rule.HAND_BACK
 
 
 def test_off_a_noted_start_binds_and_sends_nothing(switch: Any, sent: list) -> None:
@@ -188,7 +189,7 @@ class _Provider:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "marked"), [("running", 1), ("disabled", 0)])
+@pytest.mark.parametrize(("status", "marked"), [("active", 1), ("unavailable", 1), ("disabled", 0)])
 async def test_the_turn_boundary_hands_back_a_session_the_rule_sends_to_the_engine(
     switch: Any, sent: list, status: str, marked: int
 ) -> None:
@@ -200,7 +201,8 @@ async def test_the_turn_boundary_hands_back_a_session_the_rule_sends_to_the_engi
     provider = _Provider(runtime, "s1")
     await apply_pending_mcp_reinjection(provider)  # type: ignore[arg-type]
     assert provider.marked == marked
-    assert http_rule.handed_back(runtime, "dashboard:chat-a") is bool(marked)
+    want = http_rule.HAND_BACK if marked else http_rule.PENDING
+    assert http_rule.start_rule("dashboard:chat-a") == want
 
 
 @pytest.mark.asyncio
@@ -250,10 +252,10 @@ async def test_a_regrant_the_daemon_already_holds_takes_the_verdict_it_carries(
         grant = http_front._GRANTS[http_front.token_digest(frame["token"])]
         assert grant.rule == http_rule.PENDING
         answer = http_front.apply_grant(
-            dict(frame, rule=http_rule.REFUSE, regrant=True), os.getpid(), os.getpid()
+            dict(frame, rule=http_rule.HAND_BACK, regrant=True), os.getpid(), os.getpid()
         )
         assert answer["type"] == "http-granted"
         assert http_front._GRANTS[http_front.token_digest(frame["token"])] is grant
-        assert grant.rule == http_rule.REFUSE and grant.rule_known.is_set()
+        assert grant.rule == http_rule.HAND_BACK and grant.rule_known.is_set()
     finally:
         await http_front.stop()

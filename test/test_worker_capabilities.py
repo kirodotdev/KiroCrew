@@ -110,6 +110,47 @@ def test_on_a_name_is_counted_never_shown_cut(monkeypatch):
     assert answer == {"servers": ["ok"], "servers_more": 1}
 
 
+@pytest.fixture
+def _mcp_file(tmp_path, monkeypatch):
+    path = tmp_path / "mcp.json"
+    monkeypatch.setattr("kiro_crew.mcp_discovery._mcp_json_paths", lambda: (path,))
+    monkeypatch.setattr("kiro_crew.mcp_discovery._extra_scope_sources", lambda: [])
+    return path
+
+
+@pytest.mark.parametrize(
+    ("text", "unread"),
+    [
+        (None, False),
+        ("{}", False),
+        ('{"mcpServers": {"jira": {}}} // mine', False),
+        ('{"mcpServers": {', True),
+        ('{"mcpServers": []}', True),
+        ("[]", True),
+    ],
+    ids=["no-file", "empty", "commented", "torn", "servers-not-an-object", "not-an-object"],
+)
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_an_unreadable_mcp_config_is_not_shown_as_no_servers(
+    monkeypatch, _mcp_file, text, unread, fabric
+):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
+    _gateway(monkeypatch)
+    if text is not None:
+        _mcp_file.write_text(text, encoding="utf-8")
+    found = catalog_mod.lookup(_spec("kirocrew-core"), "jira")
+    assert found.get("gateway_unread", False) is (unread and fabric)
+    assert ("could not be read" in tool_mod.render(found, "jira")) is (unread and fabric)
+
+
+def test_on_a_server_list_that_fails_is_unread_too(monkeypatch, _mcp_file, runtime_fabric_on):
+    def broken():
+        raise OSError("disk")
+
+    monkeypatch.setattr("kiro_crew.mcp_discovery.list_servers", broken)
+    assert catalog_mod.lookup(_spec("kirocrew-core"), "jira")["gateway_unread"] is True
+
+
 def test_render_is_one_short_line():
     assert tool_mod.render({"agent": "w", "servers": ["a"], "servers_more": 2}) == (
         "Worker (w) MCP servers: a, +2 more."

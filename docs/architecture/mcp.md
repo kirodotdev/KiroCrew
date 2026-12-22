@@ -3004,7 +3004,9 @@ answer with no `served` list (an older daemon) converts the control plane only.
 gatewayd always serves the control plane. It serves a person's server only when the
 shared backend that server's register would attach to is already up, asked without
 waiting (`pool.shared_backend_up`; a connection asking for its own backend, or one a
-hazard retreat sends to one, is never up): otherwise the session keeps that stub, so
+hazard retreat sends to one, is never up). A server kept one copy per chat is served
+that copy where the grant carries its engine's launch, and one whose hazard retreat
+cannot be told counts as kept per chat. Otherwise the session keeps that stub, so
 its start waits for nothing new and a first open that fails gets the stub's own
 answer (an exec per chat for `compat`/`isolation`, a typed error for `capacity`).
 That stub starts the backend, so the next session finds it up. gatewayd opens no
@@ -3016,9 +3018,10 @@ http elements, but opens none of them ahead (`_open_ahead`), so the rule above h
 after a restart too.
 A server that is not Kiro Crew's gets main's answer under the organization's sandbox
 rule: each request on the front waits for the session's verdict (at most 20 s), is
-served only when no rule is in force, and is refused where main's engine would refuse
-it. Where the engine would start it inside Kiro's sandbox, the session's entries are
-sent again as main's before its turn. Kiro Crew's own servers (every
+served only when no sandbox is asked for. Where one is, running or not, the engine
+decides as on main: the session's entries are sent again as main's before its turn, and
+the chat keeps them so across a hibernation. A server that declares `waitForReady` stays
+its stub. Under a declared MCP registry the front replaces nothing. Kiro Crew's own servers (every
 `KIROCREW_BIN_MCP_SERVERS` name, the set main's rule path serves over its loopback web
 entries) never wait and are refused only where the engine could not read the rules,
 where main's start stops. The gateway names the verdict from the two rule
@@ -7113,7 +7116,9 @@ a process another agent founded runs on that founder's list
 keys its own agent and spec instead, so it never runs on another's list. An
 installed app's agent that has tools is projected onto KAS with `tool_search` added
 to its `tools` (`acp/kas_app_loader.with_app_tool_search_loader`, applied by
-`harness.kas.resolve_projected_spec` and to a bound app spec), so an app's turn
+`harness.kas.resolve_projected_spec` and to a bound app spec), told by the file the spec
+was read from (`<app>--<agent>.json`, `kas_app_loader.registered_by_app`), never by the
+agent's name, which a person's own agent can share. So an app's turn
 joins the gateway's one pool of processes as a chat does: the loader reaches only
 tools the spec already grants.
 A spec that mounts nothing, or that lists `tool_search` in `excludedTools`, keeps
@@ -8646,7 +8651,8 @@ launched server's calls carry no caller block, so no session key, and order as o
 session. Such a
 server also answers `tools/list` off its read loop (with the switch on only), on its own pool of
 `mcp_shared_dispatch_fabric.LIST_STEP_WORKERS` (16) threads ranked by origin like the step
-pool: a person's list first. Each list reads the session's tool policy and the app tools
+pool: a person's list first. At most `LIST_PENDING_MAX` lists wait or run there; one past
+it is answered busy (`-32000`, `retry`). Each list reads the session's tool policy and the app tools
 through the gateway, and on the loop a 1000-session restart wave listed one after
 another, 133.6 s for the last at a 50 ms gateway, past the engine's connect timeout. The
 per-session policy cache holds `_FABRIC_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions with the switch on (off, main's
@@ -8735,7 +8741,9 @@ frame was read.
 gets its answer, so the loop logs one WARNING, `stdio EOF: tool call abandoned;
 tool=<name> age_s=<run time> join_s=<wait>`, with no arguments, request id or
 result; a call that ends inside the wait is settled as any finished call is
-and logs nothing new.
+and logs nothing new. With
+calls offloaded (the fabric), every whole call on the step pool gets the same wait and, past it, its
+own line (`LoopFabric.finish_calls`).
 
 **The progress heartbeat.** A parked call whose `tools/call` carried a
 `_meta.progressToken` (a string or an integer; `request_progress_token`) gets an

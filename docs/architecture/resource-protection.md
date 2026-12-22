@@ -57,7 +57,9 @@ lifted), the soft ceilings in the scope and slice rows are not applied unless a
 Then `admission_check` does not refuse background work at a critical posture either
 (`resource_status._host_memory_lifted`): the agent budget admits active work by free memory
 instead (`agent_budget._read_free`). A gateway whose default backend's chats do not share
-keeps every row as written.
+keeps every row as written, and so does Windows, where the lift is off
+(`limits_off.HOST_MEMORY_LIFTS`): an allocation past the commit limit fails there in
+whichever process asks next, the gateway included, and no slice bounds the agents together.
 
 ## Per-workflow coverage matrix
 

@@ -423,6 +423,19 @@ async def start_kwargs(
     except Exception:
         start_backend = None
     child_aws_profile = await self._resolve_child_aws_profile(info)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on() and not info.keep:  # a kept or continued run never shares
+        from kiro_crew.fabric_session_verdict import child_facts
+
+        sessions = self._manager._sessions
+        info._engine_native_facts = await child_facts(
+            sessions,
+            info.parent_session_key or "",
+            info.conversation_key or f"subagent:{info.id}",
+            agent=start_agent(info),
+            work_dir=info.cwd or str(getattr(sessions, "_pool_cwd", "") or ""),
+        )
     plan = self._manager._sharing_plan(
         info, cfg=cfg, child_aws_profile=child_aws_profile, start_backend=start_backend
     )

@@ -100,10 +100,11 @@ async def _handle_get(request: Any) -> Any:
     from kiro_crew.mcp_gateway import http_rule
 
     grant = await front._authorized_or_held(request)
-    if grant is None:
+    if grant is None or front._STATE.get("stopping"):
         return front._refuse(request, 401)
     session_id = request.headers.get("Mcp-Session-Id", "")
     server = request.match_info.get("server", "")
+    # Ahead of the rule: it serves and rebuilds nothing, and a refusal's 405 would hang it.
     if (cut := _cut_call(request)) is not None and server in grant.registers:
         return await _answer_cut_call(request, cut)
     if server in grant.registers:

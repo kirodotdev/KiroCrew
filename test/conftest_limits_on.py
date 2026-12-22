@@ -33,8 +33,14 @@ def runtime_fabric_on(monkeypatch) -> None:
     The gateway freezes the preview into ``KIROCREW_RUNTIME_FABRIC`` at start
     (``edition_locks.freeze_runtime_fabric``); a suite that tests the fabric's own
     behaviour asks for this by name, and every other test runs with it off, as main.
+    The host-memory lift is pinned to Linux's and macOS's answer, so a suite about a
+    lifted reading means the same on a Windows runner; the Windows answer has its own
+    test (``test_rf_row_14_*``).
     """
+    from kiro_crew import limits_off
+
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    monkeypatch.setattr(limits_off, "HOST_MEMORY_LIFTS", True)
 
 
 @pytest.fixture

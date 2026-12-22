@@ -590,6 +590,19 @@ def launch_of(backend: Any) -> Optional[PerChatLaunch]:
     return launch if isinstance(launch, PerChatLaunch) else None
 
 
+def named_by_copy(backend: Any, msg: dict[str, Any], copy_id: Any) -> dict[str, Any]:
+    """A server's request *msg* naming its call by *copy_id*, the id the copy sent it under.
+
+    Several MCP sessions share a per-chat copy's one connection (``http_per_chat``), and
+    only that id says whose call the server's ``relatedRequestId`` means. The request of
+    any other backend goes out as it came.
+    """
+    if launch_of(backend) is None:
+        return msg
+    meta = {**msg["params"]["_meta"], "relatedRequestId": copy_id}
+    return {**msg, "params": {**msg["params"], "_meta": meta}}
+
+
 def declares_a_secret(server_name: str, stub_argv: list[str]) -> bool:
     """Whether the server's declared env names a vault secret (or that cannot be read).
 

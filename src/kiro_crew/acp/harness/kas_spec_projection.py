@@ -168,15 +168,22 @@ def resolve_projected_spec(
     read_from: list[Path] | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """:func:`_resolve_projected_spec`; with the runtime fabric on, an app's agent is
-    given the loader (``kas_app_loader``)."""
-    spec, prompt_dir = _resolve_projected_spec(
-        agents_dir, agent, work_dir, notices, project_hooks=project_hooks, read_from=read_from
-    )
-    if runtime_fabric_on():
-        from kiro_crew.acp.kas_app_loader import with_app_tool_search_loader  # noqa: PLC0415
+    given the loader (``kas_app_loader``), told by the file its spec was read from."""
+    if not runtime_fabric_on():
+        return _resolve_projected_spec(
+            agents_dir, agent, work_dir, notices, project_hooks=project_hooks, read_from=read_from
+        )
+    from kiro_crew.acp.kas_app_loader import with_app_tool_search_loader  # noqa: PLC0415
 
-        spec = with_app_tool_search_loader(agent, spec)
-    return spec, prompt_dir
+    found: list[Path] = []
+    try:
+        spec, prompt_dir = _resolve_projected_spec(
+            agents_dir, agent, work_dir, notices, project_hooks=project_hooks, read_from=found
+        )
+    finally:
+        if read_from is not None:
+            read_from.extend(found)
+    return with_app_tool_search_loader(agent, spec, found[0] if found else None), prompt_dir
 
 
 def _resolve_projected_spec(

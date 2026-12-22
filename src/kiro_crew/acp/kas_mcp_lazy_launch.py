@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import sys
 from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,20 @@ MODE_SESSION = "session"
 def launcher_path() -> str:
     """The launcher file KAS runs with ``-I -S`` (it imports nothing of the package)."""
     return kas_mcp_lazy.__file__
+
+
+def launcher_python() -> str:
+    """The interpreter the launcher runs on: one process per launcher.
+
+    A Windows venv's ``python.exe`` starts the base interpreter as its child and stays
+    as its parent, so each launcher was two processes, and the engine was not its parent
+    (start turns are counted per engine). With ``-I -S`` the launcher uses nothing of the
+    venv, so it runs on that base interpreter directly.
+    """
+    base = getattr(sys, "_base_executable", None)
+    if platform_compat.python_launcher_hops() and base and os.path.isfile(base):
+        return str(base)
+    return sys.executable
 
 
 def is_wrapped(entry: Mapping[str, Any]) -> bool:
@@ -191,7 +207,9 @@ def wrapped(
     command = entry.get("command")
     raw_args = entry.get("args")
     args = [a for a in raw_args if isinstance(a, str)] if isinstance(raw_args, list) else []
-    argv = platform_compat.isolated_python_argv("-I", "-S", launcher_path())
+    argv = platform_compat.isolated_python_argv(
+        "-I", "-S", launcher_path(), executable=launcher_python()
+    )
     out = dict(entry)
     key = cache_key(entry, ignored_env)
     out["command"] = argv[0]
