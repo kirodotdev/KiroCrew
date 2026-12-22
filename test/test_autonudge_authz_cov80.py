@@ -22,7 +22,6 @@ from unittest.mock import AsyncMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
-from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew import autonudge_authz
 from kiro_crew.autonudge import (
@@ -1710,7 +1709,6 @@ async def test_add_monitor_forwards_conditional_restart_identity(
     assert captured["expected_existing_config_generation"] == 4
 
 
-@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_legacy_add_cannot_replace_a_structured_wake_in_flight(
     audits: list[dict],

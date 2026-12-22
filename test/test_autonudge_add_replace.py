@@ -35,7 +35,6 @@ async def test_one_loop_per_slot_replaces(svc):
     assert all_loops[0].message == "second"
 
 
-@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_add_monitor_refuses_to_replace_an_inflight_wake(svc):
     await svc.start()
@@ -171,7 +170,6 @@ async def test_add_monitor_persistence_failure_keeps_existing_monitor_running(sv
     assert svc._path.read_bytes() == persisted_before
 
 
-@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_add_legacy_loop_refuses_to_replace_an_inflight_monitor(svc):
     await svc.start()

@@ -223,7 +223,8 @@ async def test_the_same_watch_keeps_todays_create_only_rules(svc, on) -> None:
     await _pr_watch(svc)
     with pytest.raises(MonitorUpdateConflict, match="already has an automation"):
         await _pr_watch(svc)
-    first = await svc.add(slot_key=SLOT, message="first", idle_secs=60)
+    first = await svc.add(slot_key=SLOT, message="first", idle_secs=60, replace_existing=False)
+    # An explicit replace of a prompt loop ends that prompt loop, not the PR watch.
     second = await svc.add(slot_key=SLOT, message="second", idle_secs=60)
     assert svc.get_by_id(first.id) is None and svc.get_by_id(second.id) is second
     assert _ids(svc) == {f"pr:{PR}", "prompt"}

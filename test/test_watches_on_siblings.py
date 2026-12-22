@@ -1,10 +1,14 @@
 """The ``on`` siblings of the tests ``watches_part.watches_part_off`` pins to today.
 
-Per-watch identity (``routing.core`` part ``watches``) is the owner-approved change: an
-arm of a DIFFERENT watch (another pull request, a prompt loop beside a structured watch,
+Per-watch identity (``routing.core`` part ``watches``) is the owner-approved change: a
+create-only arm of a DIFFERENT watch (another pull request, a prompt loop beside a structured watch,
 the patrol beside either) arms beside the slot's existing row instead of being refused
 or displacing it. Every rule those pinned tests assert still holds for the SAME watch,
 and the existing row is never touched by a sibling's arm, so no evidence is lost.
+
+An explicit replace (``replace_existing=True``: the dashboard create, a person's own
+replace) is NOT part of that change: it ends the watch it stands for exactly as today and
+leaves only unrelated watches (the patrol) beside it.
 
 Each test here names the pinned tests it stands beside.
 """
@@ -130,10 +134,10 @@ async def test_a_different_watch_arms_beside_and_leaves_the_first_untouched(
 ) -> None:
     """Beside: test_autonudge_add_replace (inflight wake, occupied slot, terminal record,
     merged / target-unavailable / user-stopped / quarantined / future-version monitor,
-    legacy loop over a monitor), test_autonudge_authz_cov80 (legacy add over a wake in
-    flight), test_monitor_agent_stop_rearm (TestTheServiceRule, TestWhoStoppedIsRecorded,
+    legacy loop over a monitor), test_monitor_agent_stop_rearm (TestTheServiceRule, TestWhoStoppedIsRecorded,
     TestARestartKeepsTheRule, TestTheStopRecordIsKept), test_monitor_retained_stop_false_ack,
-    test_monitor_clear_retained, test_monitor_controller_claim_settlement."""
+    test_monitor_clear_retained. Every arm here is create-only (``monitor_watch`` /
+    ``monitor_start``); an explicit replace keeps today's behaviour (below)."""
     await svc.start()
     first = await _watch(svc, PR_A)
     STATES[state](first)
@@ -190,7 +194,8 @@ async def test_an_own_arm_runs_beside_an_active_default_patrol(svc, own, mid_wak
     """Beside: test_conductor_patrol (own arm replaces the default, mid wake, a firing
     default, no fired frame after a displaced wake, monitor_watch replaces / 409s,
     a person-stopped default stays evidence), test_autonudge_shutdown_ledger_patrol
-    (displaced default patrol wakes), test_autonudge_provider_trust (displacing arm)."""
+    (displaced default patrol wakes). Both own arms are create-only; an explicit
+    replace is :func:`test_an_explicit_replace_behaves_as_today_and_leaves_the_patrol`."""
     await svc.start()
     default = await _patrol(svc)
     timer = svc._timers[default.id]
@@ -317,3 +322,89 @@ async def test_the_slot_route_lists_several_watches_withholding_what_loop_withho
     assert "acme/widgets" not in json.dumps(body)
     assert "watch_id" not in body["watches"][0] and body["watches"][1]["watch_id"] == "prompt"
     assert body["watches"][0] == body["loop"]
+
+
+def _stop_lines(base) -> list[dict]:
+    import json
+
+    lines: list[dict] = []
+    for path in sorted(base.rglob("autonudge_stops.jsonl")):
+        lines += [json.loads(line) for line in path.read_text().splitlines() if line]
+    return lines
+
+
+def _fate(svc: AutoNudgeService, row: Any) -> tuple:
+    kept = svc.get_by_id(row.id)
+    return (
+        kept is not None,
+        getattr(kept, "active", None),
+        getattr(kept, "stopped_reason", None),
+        getattr(getattr(kept, "monitor", None), "outcome", None),
+    )
+
+
+async def _replace(svc: AutoNudgeService, first_kind: str, target: str) -> tuple[Any, Any]:
+    if first_kind == "structured":
+        first = await svc.add_monitor(
+            slot_key=SLOT,
+            kind="github_pull_request",
+            target=PR_A,
+            objective="review_ready",
+            cadence_secs=60,
+            budgets=MonitorBudgets(),
+        )
+    else:
+        first = await svc.add(slot_key=SLOT, message="first", idle_secs=300)
+    if target == "prompt":
+        new = await svc.add(slot_key=SLOT, message="replacement", idle_secs=300)
+    else:
+        new = await svc.add_monitor(
+            slot_key=SLOT,
+            kind="github_pull_request",
+            target=target,
+            objective="review_ready",
+            cadence_secs=60,
+            budgets=MonitorBudgets(),
+            replace_existing=True,
+        )
+    return first, new
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_kind", ["structured", "prompt"])
+@pytest.mark.parametrize("target", [PR_B, "prompt"])
+async def test_an_explicit_replace_behaves_as_today_and_leaves_the_patrol(
+    tmp_path, monkeypatch, first_kind, target
+) -> None:
+    """A replace to a different target ends the old watch exactly as with the part off
+    (same row fate, same stop-log record and reason), the new one is live, the slot holds
+    exactly one live watch from that replace, and the patrol beside it stays live."""
+    outcomes = {}
+    for core in ("off", "on"):
+        routing = RoutingConfig(core="on", fallback=[] if core == "on" else ["watches"])
+        monkeypatch.setattr(routing_core, "routing_of", lambda _cfg, r=routing: r)
+        base = tmp_path / core
+        service = AutoNudgeService(base_dir=base)
+        await service.start()
+        try:
+            patrol = await _patrol(service) if core == "on" else None
+            first, new = await _replace(service, first_kind, target)
+            stops = [
+                (line.get("loop_id"), line.get("reason"))
+                for line in _stop_lines(base)
+                if line.get("loop_id") == first.id
+            ]
+            outcomes[core] = (_fate(service, first), [reason for _id, reason in stops])
+            assert new.active and service.get_by_id(new.id) is new
+            live_non_patrol = [
+                lp
+                for lp in service.list_all()
+                if lp.active and autonudge_watches.watch_identity(lp) != "work-ledger"
+            ]
+            assert live_non_patrol == [new]
+            if patrol is not None:
+                assert service.get_by_id(patrol.id) is patrol and patrol.active
+                assert not patrol.watch_id or patrol.watch_id == "work-ledger"
+        finally:
+            service.stop()
+    assert outcomes["on"] == outcomes["off"]

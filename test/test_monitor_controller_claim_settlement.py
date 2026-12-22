@@ -21,7 +21,6 @@ from monitor_controller_helpers import (
     _Provider,
     _result,
 )
-from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.monitoring.controller import MonitorController
@@ -123,7 +122,6 @@ async def test_cancelled_dispatch_restores_busy_retry_before_propagating(tmp_pat
     service.stop()
 
 
-@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_busy_stop_clears_claim_and_allows_a_fresh_monitor(
     tmp_path,
@@ -175,7 +173,6 @@ async def test_busy_stop_clears_claim_and_allows_a_fresh_monitor(
     service.stop()
 
 
-@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_stop_clears_recovered_dispatched_claim_and_allows_replacement(tmp_path):
     service = AutoNudgeService(base_dir=tmp_path)

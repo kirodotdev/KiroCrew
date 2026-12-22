@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew import autonudge_authz
 from kiro_crew import autonudge_provider_trust as trust
@@ -1143,7 +1142,6 @@ async def test_grant_continuation_skips_trust_write_after_row_removal(
     assert observed_events == [("removed", loop.id)]
 
 
-@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_MUTATION_a_removal_cannot_land_between_the_liveness_check_and_the_trust_write(
     monkeypatch: pytest.MonkeyPatch,

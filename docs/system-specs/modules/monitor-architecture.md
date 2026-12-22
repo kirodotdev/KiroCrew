@@ -2039,6 +2039,13 @@ lookup also accepts the service's own work-ledger predicate. Tests that pin toda
 refusal or displacement of a different watch run with the part off
 (`test/watches_part.py`); their `on` siblings are `test/test_watches_on_siblings.py`.
 A slot holds at most `MAX_WATCHES_PER_SLOT` (4) rows; past that the arm is refused.
+That is the create-only arm (`monitor_watch`, `monitor_start`, the patrol). An explicit
+replace (`replace_existing=True`: the dashboard create and any person's own replace) is
+not part of the change and keeps today's experience (`autonudge_watches.replace_target`):
+it ends its own watch, else the slot's first watch that is not the conductor patrol,
+through today's replace path (same removal, same stop record), and the new row takes
+that row's place, so the replace leaves exactly one live watch where there was one. The
+patrol is ended only by an arm of the patrol, so a replace leaves it running.
 The other per-watch fields already exist on the row: owner (`self_armed`,
 `monitor.creation_surface`), subject, next check (`next_due_ts`,
 `monitor.next_probe_at`), last observation, budget, stop rule and revision

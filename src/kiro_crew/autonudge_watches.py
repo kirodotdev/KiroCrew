@@ -341,19 +341,45 @@ def _arm_outcome(
     return "replaced"
 
 
-def arm_existing(svc: AutoNudgeService, slot_key: str, watch_id: str) -> tuple[Any, str]:
-    """Under ``on``: (the row of *watch_id* on the slot or ``None``, the new row's ``watch_id``).
+def replace_target(rows: list[Any], watch_id: str) -> Any:
+    """The row an explicit replace (``replace_existing=True``) ends under ``on``.
 
-    The new row keeps the replaced row's placement; a first watch on an empty slot is the
-    legacy watch (``""``); any other is stored beside it under *watch_id*. Every existing
-    create-only, evidence and in-flight rule then applies to the returned row only.
+    A replace is a person's explicit action, so it keeps today's experience: it ends the
+    slot's watch it stands for -- its own watch, else the slot's first watch that is not
+    the conductor patrol -- and never stacks beside it. The patrol is ended only by an
+    arm of the patrol itself, so a replace leaves it running.
+    """
+    own = next((lp for lp in rows if watch_identity(lp) == watch_id), None)
+    if own is not None or watch_id == WORK_LEDGER_WATCH:
+        return own
+    return next((lp for lp in rows if watch_identity(lp) != WORK_LEDGER_WATCH), None)
+
+
+def placement(existing: Any, watch_id: str) -> str:
+    """The new row's stored ``watch_id`` when it takes *existing*'s place."""
+    return "" if not getattr(existing, "watch_id", "") else watch_id
+
+
+def arm_existing(
+    svc: AutoNudgeService, slot_key: str, watch_id: str, *, replace_existing: bool = False
+) -> tuple[Any, str]:
+    """Under ``on``: (the row the arm meets or ``None``, the new row's ``watch_id``).
+
+    A create-only arm meets the row of *watch_id* only; a different watch arms beside it.
+    An explicit replace meets :func:`replace_target`. The new row keeps the replaced row's
+    placement; a first watch on an empty slot is the legacy watch (``""``); any other is
+    stored beside it under *watch_id*. Every existing create-only, evidence, in-flight and
+    stop rule then applies to the returned row only.
     """
     from kiro_crew.autonudge_service.model import MonitorUpdateConflict
 
     rows = find_all(svc, slot_key)
-    existing = next((lp for lp in rows if watch_identity(lp) == watch_id), None)
+    if replace_existing:
+        existing = replace_target(rows, watch_id)
+    else:
+        existing = next((lp for lp in rows if watch_identity(lp) == watch_id), None)
     if existing is not None:
-        return existing, existing.watch_id
+        return existing, placement(existing, watch_id)
     if not rows:
         return None, ""
     if len(rows) >= MAX_WATCHES_PER_SLOT:
@@ -380,7 +406,7 @@ def legacy_or_watch(
     """
     current = mode()
     if current == "on":
-        return arm_existing(svc, slot_key, watch_id)
+        return arm_existing(svc, slot_key, watch_id, replace_existing=replace_existing)
     legacy = svc._find_by_slot(slot_key)
     if current == "shadow":
         started = time.perf_counter()
@@ -391,8 +417,11 @@ def legacy_or_watch(
                 replace_stopped=replace_stopped,
                 displaces_default=bool(displaces(legacy)),
             )
-            target = next(
-                (lp for lp in find_all(svc, slot_key) if watch_identity(lp) == watch_id), None
+            rows = find_all(svc, slot_key)
+            target = (
+                replace_target(rows, watch_id)
+                if replace_existing
+                else next((lp for lp in rows if watch_identity(lp) == watch_id), None)
             )
             would = (
                 "arm-beside"

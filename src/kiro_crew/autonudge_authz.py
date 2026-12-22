@@ -1400,9 +1400,14 @@ async def authorize_and_add_nudge(
 
         get_by_slot = getattr(svc, "get_by_slot", None)
         if watches.watches_on():
-            # Per-watch identity: the arm meets only its own watch's row.
-            existing = watches.find_watch(
-                svc, slot_key, watches.prompt_watch_id(watch, default_patrol)
+            # Per-watch identity: the row this arm meets (its own watch's, or the one
+            # an explicit replace ends).
+            wid = watches.prompt_watch_id(watch, default_patrol)
+            rows = watches.find_all(svc, slot_key)
+            existing = (
+                watches.replace_target(rows, wid)
+                if replace_existing
+                else next((lp for lp in rows if watches.watch_identity(lp) == wid), None)
             )
         else:
             existing = get_by_slot(slot_key) if callable(get_by_slot) else None
