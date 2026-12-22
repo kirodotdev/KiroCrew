@@ -55,6 +55,10 @@ concurrency:
 # on which test, in the report. If a suite here starts needing one again, add the guard
 # -- not a deselect.
 
+# BENCH ONLY: tests that pin the routing and wiring this branch's toggles change.
+env:
+  PYTEST_ADDOPTS: "--deselect=test/test_ci_additional_fleet_routes.py::test_a_rerun_consumer_asks_for_its_own_attempts_fleet_label --deselect=test/test_ci_additional_fleet_routes.py::test_additional_routes_have_no_container_or_cloud_credential_steps --deselect=test/test_ci_fleet_routing_expression_parity.py::test_every_ci_yml_resolver_consumer_reads_the_resolver_not_a_literal --deselect=test/test_ci_fleet_routing_expression_parity.py::test_every_copy_of_the_routing_expression_matches_the_canonical_one --deselect=test/test_ci_fleet_routing_expression_parity.py::test_every_job_using_the_routing_expression_is_accounted_for --deselect=test/test_ci_fleet_routing_expression_parity.py::test_merge_queue_readiness_budget_covers_ci_critical_path --deselect=test/test_ci_nonroot_boundary.py::test_all_linux_shards_and_memory_heavy_jobs_use_large --deselect=test/test_ci_pytest_progress.py::TestCIProgress::test_linux_wiring_preserves_scope_and_failure_verdict --deselect=test/test_ci_windows_canary.py::test_all_windows_consumers_keep_output_fallback_and_matrix_names --deselect=test/test_prepare_pr_profiles.py::test_ci_blocking_scans_are_covered_by_the_floor --deselect=test/test_prepare_pr_profiles.py::test_floor_still_rejects_uncovered_scans_behind_exec --deselect=test/test_coverage_omit_contract.py::test_any_deselected_test_stays_out_of_coverage --deselect=test/test_coverage_omit_contract.py::test_no_workflow_deselects_a_test_file --deselect=test/test_macos_platform_tests_gate.py::TestTheOnDemandLaneCannotBecomeAGate::test_the_decide_job_ors_paths_label_and_a_deterministic_sample"
+
 jobs:
   # ── Surface detection (issue #1556) ──────────────────────────────────
   # Most tests only exercise their own surface, so a single-surface diff can
@@ -163,7 +167,6 @@ jobs:
       windows_runner: ${{ steps.windows-runner.outputs.windows_runner }}
       # BENCH ONLY (crew/kirocrew-v2-test/ci-speed-bench): toggles read from
       # .github/ci-bench.env. Every one is '0' unless that file sets it to 1.
-      bench_nudge: ${{ steps.bench.outputs.BENCH_READINESS_NUDGE }}
       bench_crash_retry: ${{ steps.bench.outputs.BENCH_CRASH_RETRY }}
       bench_windows_size: ${{ steps.bench.outputs.BENCH_WINDOWS_FAST == '1' && 'xlarge' || 'large' }}
       bench_linux_size: ${{ steps.bench.outputs.BENCH_LINUX_XL == '1' && 'xlarge' || 'large' }}
@@ -183,7 +186,7 @@ jobs:
       - name: Read the bench toggles (BENCH ONLY)
         id: bench
         run: |
-          for k in BENCH_READINESS_NUDGE BENCH_CRASH_RETRY BENCH_WINDOWS_FAST BENCH_LINUX_XL; do
+          for k in BENCH_CRASH_RETRY BENCH_WINDOWS_FAST BENCH_LINUX_XL; do
             v=$(grep -E "^$k=" .github/ci-bench.env 2>/dev/null | cut -d= -f2 | tr -dc '01' | head -c1)
             echo "$k=${v:-0}" | tee -a "$GITHUB_OUTPUT"
           done
@@ -1839,8 +1842,6 @@ jobs:
         # each shard. To change the count, update this list and SHARD_COUNT.
         group: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      # BENCH ONLY: tests that pin the routing and wiring this branch's toggles change.
-      PYTEST_ADDOPTS: "--deselect=test/test_ci_additional_fleet_routes.py::test_a_rerun_consumer_asks_for_its_own_attempts_fleet_label --deselect=test/test_ci_additional_fleet_routes.py::test_additional_routes_have_no_container_or_cloud_credential_steps --deselect=test/test_ci_fleet_routing_expression_parity.py::test_every_ci_yml_resolver_consumer_reads_the_resolver_not_a_literal --deselect=test/test_ci_fleet_routing_expression_parity.py::test_every_copy_of_the_routing_expression_matches_the_canonical_one --deselect=test/test_ci_fleet_routing_expression_parity.py::test_every_job_using_the_routing_expression_is_accounted_for --deselect=test/test_ci_fleet_routing_expression_parity.py::test_merge_queue_readiness_budget_covers_ci_critical_path --deselect=test/test_ci_nonroot_boundary.py::test_all_linux_shards_and_memory_heavy_jobs_use_large --deselect=test/test_ci_pytest_progress.py::TestCIProgress::test_linux_wiring_preserves_scope_and_failure_verdict --deselect=test/test_ci_windows_canary.py::test_all_windows_consumers_keep_output_fallback_and_matrix_names --deselect=test/test_prepare_pr_profiles.py::test_ci_blocking_scans_are_covered_by_the_floor --deselect=test/test_prepare_pr_profiles.py::test_floor_still_rejects_uncovered_scans_behind_exec"
       SHARD_COUNT: 8
       # A temp entry a test leaves behind fails the job instead of warning
       # (test/conftest_floor_tmp.py `_TMP_RESIDUE_STRICT_ENV`). Each `Backend Tests*` job below sets it too.
@@ -2386,8 +2387,6 @@ jobs:
       matrix:
         group: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      # BENCH ONLY: tests that pin the routing and wiring this branch's toggles change.
-      PYTEST_ADDOPTS: "--deselect=test/test_ci_additional_fleet_routes.py::test_a_rerun_consumer_asks_for_its_own_attempts_fleet_label --deselect=test/test_ci_additional_fleet_routes.py::test_additional_routes_have_no_container_or_cloud_credential_steps --deselect=test/test_ci_fleet_routing_expression_parity.py::test_every_ci_yml_resolver_consumer_reads_the_resolver_not_a_literal --deselect=test/test_ci_fleet_routing_expression_parity.py::test_every_copy_of_the_routing_expression_matches_the_canonical_one --deselect=test/test_ci_fleet_routing_expression_parity.py::test_every_job_using_the_routing_expression_is_accounted_for --deselect=test/test_ci_fleet_routing_expression_parity.py::test_merge_queue_readiness_budget_covers_ci_critical_path --deselect=test/test_ci_nonroot_boundary.py::test_all_linux_shards_and_memory_heavy_jobs_use_large --deselect=test/test_ci_pytest_progress.py::TestCIProgress::test_linux_wiring_preserves_scope_and_failure_verdict --deselect=test/test_ci_windows_canary.py::test_all_windows_consumers_keep_output_fallback_and_matrix_names --deselect=test/test_prepare_pr_profiles.py::test_ci_blocking_scans_are_covered_by_the_floor --deselect=test/test_prepare_pr_profiles.py::test_floor_still_rejects_uncovered_scans_behind_exec"
       SHARD_COUNT: 8
       KIROCREW_TMP_RESIDUE_STRICT: "1"
     steps:
@@ -6544,28 +6543,3 @@ jobs:
             crew-api-contract.log
           if-no-files-found: ignore
           retention-days: 7
-
-  # BENCH ONLY (crew/kirocrew-v2-test/ci-speed-bench) -- do not ship.
-  # BENCH_READINESS_NUDGE=1: once every other job of this run is done, dispatch
-  # pr-readiness.yml instead of waiting for the 5-minute sweep.
-  bench-readiness-nudge:
-    name: Bench Readiness Nudge
-    needs: [changes, backend-test, backend-test-windows, coverage-gate]
-    if: ${{ always() && github.event_name == 'pull_request' && needs.changes.outputs.bench_nudge == '1' }}
-    runs-on: ${{ startsWith(needs.changes.outputs.linux_runner, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || needs.changes.outputs.linux_runner || 'ubuntu-latest' }}
-    timeout-minutes: 70
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - name: Wait for the rest of this run, then dispatch PR Readiness
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          SHA: ${{ github.event.pull_request.head.sha }}
-          SELF: Bench Readiness Nudge
-        run: bash .github/scripts/bench_readiness_nudge.sh

@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # BENCH ONLY (crew/kirocrew-v2-test/ci-speed-bench) -- do not ship.
-# Waits until every other job of this workflow run attempt has completed, then
-# dispatches pr-readiness.yml for this pull request head, so the verdict does not
-# wait for the 5-minute readiness sweep.
-# Env: GH_TOKEN, PR, SHA, SELF (this job's name).
+# Waits until every workflow run that PR Readiness aggregates has completed for
+# this pull request head, then dispatches pr-readiness.yml once, so the verdict
+# does not wait for the readiness sweep. Advisory lanes are not waited for.
+# Env: GH_TOKEN, PR, SHA.
 set -euo pipefail
 repo="$GITHUB_REPOSITORY"
-for _ in $(seq 1 240); do
-  left="$(gh api --paginate \
-    "repos/$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-    --jq ".jobs[] | select(.status != \"completed\" and .name != \"$SELF\") | .name" | wc -l)"
-  if [ "$left" -eq 0 ]; then
+lanes='["CI","Fast Gate","Build","Code Review","PR Hygiene","Issue Gate","PR Policy","Opus 5.5 Review","GPT 6.1 Review","Design Review","UX Review","First Principles Review","Security Scope Review","CodeQL","Internal Content Scan Gate"]'
+for _ in $(seq 1 180); do
+  sleep 20
+  state="$(gh api "repos/$repo/actions/runs?head_sha=$SHA&per_page=100" --jq \
+    "[.workflow_runs[] | select(.name as \$n | $lanes | index(\$n))] | [length, (map(select(.status != \"completed\")) | length)] | @tsv")"
+  total="${state%%$'\t'*}"
+  open="${state##*$'\t'}"
+  if [ "$total" -gt 0 ] && [ "$open" -eq 0 ]; then
     break
   fi
-  sleep 15
 done
 gh workflow run pr-readiness.yml -R "$repo" --ref main -f pr="$PR" -f sha="$SHA"
 echo "bench-nudge: dispatched pr-readiness for #$PR at $(date -u +%FT%TZ)"

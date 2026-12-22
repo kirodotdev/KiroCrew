@@ -107,7 +107,6 @@ jobs:
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       # BENCH ONLY: toggles from .github/ci-bench.env.
-      bench_nudge: ${{ steps.bench.outputs.BENCH_READINESS_NUDGE }}
       bench_codeql_size: ${{ steps.bench.outputs.BENCH_CODEQL_XL == '1' && 'xlarge' || 'large' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,7 +116,7 @@ jobs:
       - name: Read the bench toggles (BENCH ONLY)
         id: bench
         run: |
-          for k in BENCH_READINESS_NUDGE BENCH_CODEQL_XL; do
+          for k in BENCH_CODEQL_XL; do
             v=$(grep -E "^$k=" .github/ci-bench.env 2>/dev/null | cut -d= -f2 | tr -dc '01' | head -c1)
             echo "$k=${v:-0}" | tee -a "$GITHUB_OUTPUT"
           done
@@ -208,26 +207,3 @@ jobs:
         with:
           sarif_file: ${{ steps.analyze.outputs.sarif-output }}
           category: /language:${{ matrix.language }}
-
-  # BENCH ONLY (crew/kirocrew-v2-test/ci-speed-bench) -- do not ship.
-  bench-readiness-nudge:
-    name: Bench Readiness Nudge
-    needs: [docs-only, analyze]
-    if: ${{ always() && github.event_name == 'pull_request' && needs.docs-only.outputs.bench_nudge == '1' }}
-    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
-    timeout-minutes: 70
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - name: Wait for the rest of this run, then dispatch PR Readiness
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          SHA: ${{ github.event.pull_request.head.sha }}
-          SELF: Bench Readiness Nudge
-        run: bash .github/scripts/bench_readiness_nudge.sh
