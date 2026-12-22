@@ -39,19 +39,23 @@ def place_sem() -> PrioritySemaphore:
 
 def _harness_of(slot: Any) -> str | None:
     """The harness *slot*'s session starts on: its own pick, else its Bot's or the
-    gateway's; None when it cannot be told, which rules no engine out."""
+    gateway's as the watcher last read it, never a disk read on the loop; None when it
+    cannot be told, which rules no engine out."""
     from kiro_crew.config import live
-    from kiro_crew.dashboard.chat_turn.model_fallback import _slot_backend_allocation_kwargs
+    from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.worker_mcp_selection import runs_on
 
     if slot is None:
         return None
     try:
-        picked = _slot_backend_allocation_kwargs(slot).get("backend_override")
+        picked = (
+            cast(Any, chat_runner)._slot_backend_allocation_kwargs(slot).get("backend_override")
+        )
         if picked is not None:
             return picked
-        return runs_on(live.adopted(), effective_session_key(slot))
+        cfg = live.snapshot()
+        return runs_on(cfg, effective_session_key(slot)) if cfg is not None else None
     except Exception:  # noqa: BLE001 - an unknown harness only skips the prediction's check
         return None
 
