@@ -3287,6 +3287,8 @@ predicate ships with that reader, not here. Because that read carries no `status
 code-channel callers only): the stored bars are evaluated there by the tool's own evaluator
 and the answer carries each item's `id`, `verdict` and skip `why` alone, never the bar or the
 check's output.
+With the runtime fabric on, `settle` is refused there: the caller records each answer with
+`work_ledger_record`.
 
 **Its workers' state, and a link to each.** `session_status` (admitted, creator-fenced) lists
 only the workers this conductor created, each with its state -- `working` / `queued` / `idle` /

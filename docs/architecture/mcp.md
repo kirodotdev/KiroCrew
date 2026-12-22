@@ -2202,6 +2202,8 @@ gateway start). With it off each is main's:
   `write_unknown`, never `write_failed`, since the item may be closed.
   On, a `pr_checks` bar with no `repo` is `refused` like a relative `file` path: `gh` would
   take the repository from the shared backend's own folder.
+  On, a code channel's conductor is refused `settle`, whose bars only the gateway reads,
+  with nothing evaluated or recorded.
   Queued calls run in arrival order, as on main; on, a person's first,
   then a conductor's, then the rest, oldest first (`mcp_shared_dispatch_queue._take_next_call`).
   Parked steps go to the step pool with no rank and run in arrival order, as on main; on,

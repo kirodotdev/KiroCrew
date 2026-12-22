@@ -177,3 +177,21 @@ def test_a_pull_request_that_names_its_repo_is_checked():
     bar = {"kind": "pr_checks", "pr": 7, "repo": "o/n"}
     item = {"id": "it_1", "accept": bar}
     assert mcp_work._screen_file_item(item) == (item, None)
+
+
+# -- a code channel --
+
+
+def test_a_code_channels_settle_is_refused_and_evaluates_nothing(monkeypatch):
+    reads: list[str] = []
+
+    def _get(path, **_kw):
+        reads.append(path)
+        return {"published_fields_only": True, "items": [{"item_id": "it_1", "state": "done"}]}
+
+    monkeypatch.setattr(mcp_work, "_strict_caller", lambda: (CONDUCTOR_A, ""))
+    monkeypatch.setattr(mcp_work, "_get", _get)
+    answer = mcp_work._call_tool_inner("accept_eval", {"settle": True, "close_workers": True})
+    assert isinstance(answer, str) and answer.startswith("Error: settle is not available")
+    assert "work_ledger_record" in answer
+    assert not [path for path in reads if "accept-eval" in path]
