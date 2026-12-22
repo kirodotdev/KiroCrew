@@ -1585,6 +1585,12 @@ _HEREDOC_DATA_PROGRAMS = frozenset({"cat", "tee"})
 #: text; ``-U`` is no Python 3 option; ``-I`` lowers to ``-i`` and is not here.
 _PYTHON_INERT_OPTIONS = frozenset({"-u", "-b", "-s"})
 
+#: A ``head`` / ``tail`` word that only picks a count: ``-2``, ``-n``, ``-n5``, ``5``.
+_OUTPUT_FILTER_WORD_RE = re.compile(r"\A(?:-[nc]|-[nc]?[0-9]+|[0-9]+)\Z")
+
+#: A ``cd`` path that is one double-quoted variable, such as ``"$KIROCREW_SCRATCH"``.
+_QUOTED_NAME_PATH_RE = re.compile(r'\A"\$[A-Za-z_][A-Za-z0-9_]*"\Z')
+
 
 def _heredoc_data_view(text_lower: str, *, python_programs: bool = False) -> str:
     """*text_lower* with each heredoc body that no shell or program runs blanked out.
@@ -1612,7 +1618,11 @@ def _heredoc_data_view(text_lower: str, *, python_programs: bool = False) -> str
     ``os.system`` reaches it no more than the same code under ``-c`` does. There a
     Python reading its program from stdin (:func:`_python_stdin_program`) makes the
     body data whatever its statements call, and a stored script's body is data
-    whatever it calls. Every other guard above still holds.
+    whatever it calls. Every other guard above still holds. There the stored-script
+    pair may also follow a ``cd`` whose path is a plain path or one double-quoted
+    variable, its runner may be a bare ``node F``, and its output may be piped
+    through ``head`` / ``tail`` that only pick a count (:func:`_output_filters`):
+    the floor reads no ``node -e`` program either, and a count filter runs nothing.
     """
     if "<<" not in text_lower:
         return text_lower
@@ -1628,15 +1638,25 @@ def _heredoc_data_view(text_lower: str, *, python_programs: bool = False) -> str
         pos = max(pos, end)
     outside.append(text_lower[pos:])
     rest = "".join(outside)
-    if any(ch in rest for ch in "|(){}`") or "&" in rest.replace("&&", ""):
-        return text_lower
     argvs = [[word.raw for word in cmd.argv] for cmd in commands]
     live = [cmd for cmd, argv in zip(commands, argvs) if argv]
     stored = None
+    filters = _output_filters(live) if python_programs else 0
+    pair = live[: len(live) - filters]
+    if python_programs and len(pair) == 3 and _is_plain_cd(pair[0], text_lower, quoted_name=True):
+        pair = pair[1:]
     if len(live) == 2 and _is_plain_cd(live[0], text_lower):
         live = live[1:]
-    elif len(live) == 2 and _is_stored_script(live[0], live[1], text_lower):
-        stored, live = live[0], live[:1]
+    elif len(pair) == 2 and _is_stored_script(
+        pair[0], pair[1], text_lower, node=python_programs, piped=filters > 0
+    ):
+        stored, live = pair[0], pair[:1]
+    # Each pipe outside the bodies must be one a count filter reads from.
+    pipes = filters if stored is not None else 0
+    if any(ch in rest for ch in "(){}`") or "&" in rest.replace("&&", ""):
+        return text_lower
+    if rest.count("|") != pipes:
+        return text_lower
     if len(live) != 1:
         return text_lower  # another command can rebind the name (alias, hash -p, PATH)
     # The reader matches a heredoc's closing tag literally, but bash decodes a tag
@@ -1675,7 +1695,7 @@ def _heredoc_data_view(text_lower: str, *, python_programs: bool = False) -> str
     return view
 
 
-def _is_plain_cd(cmd: "ShellCommand", text_lower: str) -> bool:
+def _is_plain_cd(cmd: "ShellCommand", text_lower: str, *, quoted_name: bool = False) -> bool:
     """True if *cmd* is ``cd <path> &&`` whose path is one plain word.
 
     Such a ``cd`` only moves the directory the next command runs in and rebinds no
@@ -1683,13 +1703,17 @@ def _is_plain_cd(cmd: "ShellCommand", text_lower: str) -> bool:
     view gets them (lowered on the self floors): the path holds only ASCII letters,
     digits and ``/ . _ -`` and does not start with ``-``; the ``cd`` has no
     redirection or heredoc of its own. No ``cd`` is read past on a text holding a
-    ``\\r`` or a ``<<`` line that ends in a backslash.
+    ``\\r`` or a ``<<`` line that ends in a backslash. With *quoted_name* the path
+    may also be one double-quoted variable (``"$DIR"``): it moves the directory too.
     """
     argv = [word.raw for word in cmd.argv]
     return (
         len(argv) == 2
         and argv[0] == "cd"
-        and _is_plain_path(argv[1])
+        and (
+            _is_plain_path(argv[1])
+            or (quoted_name and _QUOTED_NAME_PATH_RE.match(argv[1]) is not None)
+        )
         and cmd.separator == "&&"
         and not cmd.heredocs
         and not cmd.redirects
@@ -1724,7 +1748,14 @@ def _python_stdin_program(argv: "list[str]") -> bool:
     return all(word.lower() in _PYTHON_INERT_OPTIONS for word in options)
 
 
-def _is_stored_script(store: "ShellCommand", run: "ShellCommand", text_lower: str) -> bool:
+def _is_stored_script(
+    store: "ShellCommand",
+    run: "ShellCommand",
+    text_lower: str,
+    *,
+    node: bool = False,
+    piped: bool = False,
+) -> bool:
     """True if *store* is ``cat > F <<TAG`` and *run* is ``python F`` on the same word F.
 
     The body ``cat`` stores is then the program ``python`` runs, so the view reads it
@@ -1733,7 +1764,9 @@ def _is_stored_script(store: "ShellCommand", run: "ShellCommand", text_lower: st
     ``>`` to F, and ends at a newline or ``&&``; F is a plain path (as for
     :func:`_is_plain_cd`); ``python`` takes only :data:`_PYTHON_INERT_OPTIONS` before F,
     nothing after it, no redirection or heredoc, and ends the text or its line. Never
-    on a text holding a ``\\r`` or a ``<<`` line that ends in a backslash.
+    on a text holding a ``\\r`` or a ``<<`` line that ends in a backslash. With
+    *node* the runner may be a bare ``node F``; with *piped* *run* ends in the ``|``
+    to a count filter instead (:func:`_output_filters`).
     """
     out = [(op.raw, target) for op, target in store.redirects if not op.raw.startswith("<<")]
     if len(store.redirects) != 2 or len(out) != 1 or len(store.heredocs) != 1:
@@ -1751,13 +1784,42 @@ def _is_stored_script(store: "ShellCommand", run: "ShellCommand", text_lower: st
         and store.separator in ("\n", "&&")
         and len(argv) >= 2
         and argv[-1] == path
-        and _PYTHON_PROGRAM_RE.match(argv[0]) is not None
-        and all(word.lower() in _PYTHON_INERT_OPTIONS for word in argv[1:-1])
+        and (
+            (
+                _PYTHON_PROGRAM_RE.match(argv[0]) is not None
+                and all(word.lower() in _PYTHON_INERT_OPTIONS for word in argv[1:-1])
+            )
+            or (node and argv == ["node", path])
+        )
         and not run.heredocs
         and not run.redirects
-        and run.separator in ("", "\n")
+        and run.separator in (("|",) if piped else ("", "\n"))
         and _lines_read_as_typed(text_lower)
     )
+
+
+def _output_filters(live: "list[ShellCommand]") -> int:
+    """How many commands end *live* as ``| head`` / ``| tail`` stages that only pick a count.
+
+    Each stage is a bare ``head`` or ``tail`` whose words all match
+    :data:`_OUTPUT_FILTER_WORD_RE`, with no redirection or heredoc, read from a
+    plain ``|``; the last ends the text or its line. Such a stage prints lines it
+    is given and runs none of them.
+    """
+    count = 0
+    for i in range(len(live) - 1, 0, -1):
+        cmd, argv = live[i], [word.raw for word in live[i].argv]
+        if not (
+            argv[0] in ("head", "tail")
+            and all(_OUTPUT_FILTER_WORD_RE.match(word) for word in argv[1:])
+            and not cmd.redirects
+            and not cmd.heredocs
+            and cmd.separator in (("", "\n") if count == 0 else ("|",))
+            and live[i - 1].separator == "|"
+        ):
+            break
+        count += 1
+    return count
 
 
 def _is_plain_path(word: str) -> bool:

@@ -1,0 +1,2 @@
++65
+The ssh-to-self floor's heredoc data view reads three more shapes of the stored-script pair as data: a bare node runner, one leading cd with a plain path or one double-quoted variable, and head/tail count filters after the run (_output_filters, the two word regexes, the quoted_name and node/piped switches), plus the docstrings that say why none of them can hand the body to a shell. Three of the lines are the argv_floor facade's TYPE_CHECKING manifest entries for _OUTPUT_FILTER_WORD_RE, _QUOTED_NAME_PATH_RE and _output_filters.

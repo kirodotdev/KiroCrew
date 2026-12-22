@@ -1,0 +1,10 @@
+cd "$KIROCREW_SCRATCH" && cat > valori.mjs <<'EOF'
+const V = {rotBase: -0.8, rotMin: 0.6, rotMax: 2.2, nastro: {ang: -3, angVar: 1.5, w: 240, wVar: 40, top: -26, topVar: 3, cx: 460, cxVar: 70, alpha: 0.55, alphaVar: 0.12}};
+const caso = (chiave) => { let h = 2166136261; for (let i = 0; i < chiave.length; i++) { h ^= chiave.charCodeAt(i); h = Math.imul(h, 16777619); }
+  let x = (h += 0x6D2B79F5) | 0; x = Math.imul(x ^ (x >>> 15), x | 1); x ^= x + Math.imul(x ^ (x >>> 7), x | 61); return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+const vf = (seme, i, v) => { const N = V.nastro; const lato = (caso(`${seme}:lato`) < 0.5 ? -1 : 1) * (i % 2 ? -1 : 1);
+  const mod = V.rotMin + caso(`${seme}:${i}:rot`) * (V.rotMax - V.rotMin); const u = (k) => caso(`${seme}:${i}:${k}`) * 2 - 1; const w = N.w + v * u('w') * N.wVar;
+  return {rot: V.rotBase * (1 - v) + v * lato * mod, ang: N.ang + v * u('ang') * N.angVar, w, left: N.cx - w / 2 + v * u('x') * N.cxVar, alpha: N.alpha + v * u('a') * N.alphaVar}; };
+for (let i = 0; i < 9; i++) { const r = vf('taccuino-351-seguito', i, 1); console.log(`| ${i + 1} | ${r.rot.toFixed(2)}° | ${r.ang.toFixed(2)}° | ${r.w.toFixed(0)} | ${r.left.toFixed(0)} | ${r.alpha.toFixed(2)} |`); }
+EOF
+node valori.mjs | head -2
