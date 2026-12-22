@@ -167,7 +167,7 @@
     "star_kirocrew_on_github": "GitHub'da Kiro Crew'a yıldız ver",
     "star_us": "Yıldız ver",
     "sidebar_compact_while_folded": "Menü, menteşenin yanına sığması için dar kalır",
-    "sidebar_locked_frees_hint": "Katlanma menüyü dar tutar. Genişletmek için oturum listesini gizleyin.",
+    "sidebar_locked_frees_hint": "Katlanma menüyü dar tutar.",
     "sidebar_hide_list_to_widen": "Menüyü genişletmek için oturum listesini gizle",
     "subagent_cap": "sınır: {{cap}}",
     "subagent_cap_explained_one": "Şu anda aynı anda en fazla {{count}} alt ajan çalışabilir. Diğerleri sırasını bekler.",
