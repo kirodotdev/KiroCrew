@@ -77,7 +77,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const [applied, setApplied] = useState<{ mode: StartMode; saved: boolean; count: number } | null>(null)
   const [applyFailed, setApplyFailed] = useState('')
   // The route refused the press because YOLO holds the whole gateway, which the
-  // status frame may not say yet: the YOLO line and its link show either way.
+  // status frame may not say yet: an error with the link to turn it off.
   const [yoloRefused, setYoloRefused] = useState(false)
   const pressPending = useAllChatsPressInFlight()
   // What the button reaches, on hover and keyboard focus: every open chat.
@@ -107,6 +107,12 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   // changed it since, the route applies nothing and says so.
   const shown = config.data?.default_approval_mode ?? 'off'
   const gatewayYolo = yoloScope === 'gateway'
+  // A frame that turns gateway YOLO off ends an earlier refusal: it no longer holds.
+  const [yoloSeen, setYoloSeen] = useState(gatewayYolo)
+  if (gatewayYolo !== yoloSeen) {
+    setYoloSeen(gatewayYolo)
+    if (!gatewayYolo) setYoloRefused(false)
+  }
   const blocked = refused(current)
   const apply = useMutation({
     mutationFn: (m: StartMode) => api.chatAllChatsMode(m, '', shown),
@@ -130,7 +136,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   })
   if (!canSet) return null
   const applyToOpenChats = () => {
-    if (!loaded || save.isPending || blocked || gatewayYolo || !claimAllChatsPress()) return
+    // Until the first status frame the policy is unknown: the press could send a blocked mode.
+    if (!loaded || !statusKnown || save.isPending || blocked || gatewayYolo || !claimAllChatsPress()) return
     setApplyFailed('')
     setYoloRefused(false)
     // Only this press may write a receipt: an older one must not stand beside its failure.
@@ -199,7 +206,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
           )}
           {!blocked && (
             <>
-              <Btn type="button" onClick={applyToOpenChats} disabled={pressPending || save.isPending || gatewayYolo} data-testid="default-approval-mode-use-open" {...tipHandlers}>
+              <Btn type="button" onClick={applyToOpenChats} disabled={!statusKnown || pressPending || save.isPending || gatewayYolo} data-testid="default-approval-mode-use-open" {...tipHandlers}>
                 {i18nT('settings.chat.defaultApprovalMode.use_in_open_chats')}
               </Btn>
               <InstantTip tip={tip} tipId={tipId} arrow className="w-max max-w-[min(20rem,calc(100vw-1rem))] [--tip-cap:min(20rem,calc(100vw-1rem))] whitespace-normal break-words">
@@ -223,13 +230,21 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
               {i18nT('settings.chat.defaultApprovalMode.applied_afm_note')}
             </span>
           )}
-          {(gatewayYolo || yoloRefused) && (
+          {gatewayYolo ? (
             <span className="basis-full text-[12px] text-muted">
               {i18nT('settings.chat.defaultApprovalMode.gateway_yolo')}{' '}
               <Link to={settingsPath({ tab: 'security', sub: 'approval' })} className="text-accent underline underline-offset-2">
                 {i18nT('components.approvalModePicker.open_settings')}
               </Link>
             </span>
+          ) : yoloRefused && (
+            // The press's refusal, before the status frame says YOLO is on.
+            <div className="basis-full flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="default-approval-mode-yolo-refused">
+              <ErrorNotice variant="inline" message={i18nT('settings.chat.defaultApprovalMode.gateway_yolo')} />
+              <Link to={settingsPath({ tab: 'security', sub: 'approval' })} className="text-[12px] text-accent underline underline-offset-2">
+                {i18nT('components.approvalModePicker.open_settings')}
+              </Link>
+            </div>
           )}
         </div>
       )}

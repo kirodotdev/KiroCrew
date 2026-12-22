@@ -46,7 +46,7 @@ function renderSetting(disabled: string[] = [], yoloScope = 'off', client?: Quer
   const qc = client ?? new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
   lastQc = qc
   const store = createTestStore({ dashboard: { status: { disabled_approval_modes: disabled, yolo_scope: yoloScope } } as never })
-  return render(<Provider store={store}><MemoryRouter><QueryClientProvider client={qc}><DefaultApprovalModeSetting /></QueryClientProvider></MemoryRouter></Provider>)
+  return Object.assign(render(<Provider store={store}><MemoryRouter><QueryClientProvider client={qc}><DefaultApprovalModeSetting /></QueryClientProvider></MemoryRouter></Provider>), { store })
 }
 
 async function select(): Promise<HTMLSelectElement> {
@@ -175,11 +175,29 @@ describe('DefaultApprovalModeSetting', () => {
   it('shows the YOLO line and its link when the route refuses for gateway YOLO before the status says so', async () => {
     server.mode = 'trust'
     mocks.chatAllChatsMode.mockRejectedValueOnce(new ApiError(409, 'yolo', JSON.stringify({ code: 'gateway_yolo_on', error: 'YOLO is on' })))
-    renderSetting()
+    const view = renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
     await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
-    expect(await screen.findByText(/YOLO is on for the whole gateway, so open chats stay on it\./)).toBeInTheDocument()
+    const refused = await screen.findByTestId('default-approval-mode-yolo-refused')
+    // An error for the press, not a muted status line.
+    expect(refused.querySelector('[role="alert"]')).toHaveTextContent('YOLO is on for the whole gateway, so open chats stay on it.')
     expect(screen.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings/security/approval')
+    // A frame says YOLO is on, then one says it is off: the refusal no longer holds.
+    act(() => { view.store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: [], yolo_scope: 'gateway' } }) })
+    act(() => { view.store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: [], yolo_scope: 'off' } }) })
+    expect(screen.queryByTestId('default-approval-mode-yolo-refused')).toBeNull()
+    expect(screen.queryByText(/YOLO is on for the whole gateway/)).toBeNull()
+  })
+
+  it('offers no press before the first status frame says what the policy allows', async () => {
+    server.mode = 'trust'
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
+    const store = createTestStore({ dashboard: { status: null } as never })
+    render(<Provider store={store}><MemoryRouter><QueryClientProvider client={qc}><DefaultApprovalModeSetting /></QueryClientProvider></MemoryRouter></Provider>)
+    const button = await screen.findByTestId('default-approval-mode-use-open')
+    expect(button).toBeDisabled()
+    fireEvent.click(button)
+    expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
   })
 
   it('says chats that cannot use Approve for me are on Normal, beside the count', async () => {

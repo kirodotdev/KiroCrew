@@ -56,8 +56,9 @@ describe('ApprovalModePicker: Approve for me', () => {
     expect(at('Approve for me')).toBeGreaterThan(at('Reads'))
     expect(at('Approve for me')).toBeLessThan(at('Trust'))
     // Its badge keeps the warn colour, on the icon centred against both lines.
-    expect((row.firstElementChild as HTMLElement).className).toContain('text-warn')
-    expect(row.className).toContain('items-center')
+    const content = row.firstElementChild as HTMLElement
+    expect((content.firstElementChild as HTMLElement).className).toContain('text-warn')
+    expect(content.className).toContain('items-center')
   })
 
   it('names no engine in any of the picker\'s strings', () => {

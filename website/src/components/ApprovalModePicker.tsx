@@ -104,17 +104,20 @@ function ModeRow({ segment, selected, blocked, locked = false, onSelect }: {
     <DropdownMenuItem
       disabled={blocked || locked}
       onSelect={onSelect}
-      className="items-center gap-2.5 py-2"
       data-testid={`approval-mode-row-${segment.key}`}
     >
-      <span className={`shrink-0 ${segment.key === 'approve_for_me' || segment.key === 'yolo' ? segment.color : ''}`}>{segment.icon}</span>
-      <span className="flex flex-col min-w-0 flex-1">
-        <span className="flex items-center gap-1.5">
-          <span className={`font-medium ${segment.key === 'yolo' ? 'text-danger' : selected ? 'text-accent' : ''}`}>{t.label}</span>
-          {selected && <Check size={12} className={`shrink-0 ${accent}`} />}
-        </span>
-        <span className="text-[11.5px] font-normal text-muted leading-snug">
-          {blocked ? i18nT('components.approvalModePicker.mode_disabled_by_policy') : segmentLine(segment.key)}
+      {/* The row's own spacing lives on this wrapper, not the item: the item keeps
+          its py-1.5, and py-0.5 here makes the two-line row's 8px. */}
+      <span className="flex w-full min-w-0 items-center gap-2.5 py-0.5">
+        <span className={`shrink-0 ${segment.key === 'approve_for_me' || segment.key === 'yolo' ? segment.color : ''}`}>{segment.icon}</span>
+        <span className="flex flex-col min-w-0 flex-1">
+          <span className="flex items-center gap-1.5">
+            <span className={`font-medium ${segment.key === 'yolo' ? 'text-danger' : selected ? 'text-accent' : ''}`}>{t.label}</span>
+            {selected && <Check size={12} className={`shrink-0 ${accent}`} />}
+          </span>
+          <span className="text-[11.5px] font-normal text-muted leading-snug">
+            {blocked ? i18nT('components.approvalModePicker.mode_disabled_by_policy') : segmentLine(segment.key)}
+          </span>
         </span>
       </span>
     </DropdownMenuItem>
