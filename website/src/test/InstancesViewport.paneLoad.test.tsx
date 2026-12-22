@@ -871,22 +871,6 @@ describe('InstancesViewport pane ready lease', () => {
     expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
   })
 
-  it('re-mints once per lease loss, and not again until the pane answers', async () => {
-    const p = await mountReadyPane()
-    await p.load()
-    await p.advance(15_000)
-    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
-    // The pane announces ready again but never answers a ping, and loses it again.
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
-    })
-    expect(p.isReady()).toBe(true)
-    await p.load()
-    await p.advance(15_000)
-    expect(p.isReady()).toBe(false)
-    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
-  })
-
   it('an alive reply cannot revive a pane given up on after its re-mint budget ran out', async () => {
     const p = await mountReadyPane()
     const post = (data: unknown) => act(async () => {
@@ -908,11 +892,9 @@ describe('InstancesViewport pane ready lease', () => {
     await p.alive(pending)
     expect(p.isReady()).toBe(false)
     expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
-    // The last re-mint's iframe `load` lands after that: it is not pinged, and
-    // an answer still cannot revive the pane and hide Retry.
-    const sent = p.pings().length
+    // The last re-mint's iframe `load` lands after that: its answer still cannot
+    // revive the pane and hide Retry.
     await p.load()
-    expect(p.pings()).toHaveLength(sent)
     await p.alive(p.lastNonce())
     await p.advance(30_000)
     expect(p.isReady()).toBe(false)
@@ -944,23 +926,6 @@ describe('InstancesViewport pane ready lease', () => {
     expect(screen.queryByText(/Pane failed to load|Loading pane/i)).toBeNull()
   })
 
-  it('a late answer from the document being replaced restores ready but not the re-mint budget', async () => {
-    const p = await mountReadyPane()
-    await p.load()
-    const replaced = p.lastNonce()
-    await p.advance(15_000)
-    expect(p.isReady()).toBe(false)
-    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
-    // The old document answers late: ready again, budget still spent.
-    await p.alive(replaced)
-    expect(p.isReady()).toBe(true)
-    // The replacement load never answers.
-    await p.load()
-    await p.advance(15_000)
-    expect(p.isReady()).toBe(false)
-    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
-  })
-
   it('a reloaded pane that answers the ping stays not ready until its app announces ready', async () => {
     const p = await mountReadyPane()
     // A token re-mint reloads the pane: its readiness is cleared for the new document.
@@ -974,26 +939,6 @@ describe('InstancesViewport pane ready lease', () => {
       window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
     })
     expect(p.isReady()).toBe(true)
-  })
-
-  it('re-mints again after a newer document answered the lease', async () => {
-    const p = await mountReadyPane()
-    const announce = () => act(async () => {
-      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
-    })
-    await p.load()
-    await p.advance(15_000)
-    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
-    // The re-minted document loads, announces ready and answers: the budget reopens.
-    await p.load()
-    await announce()
-    await p.alive(p.lastNonce())
-    expect(p.isReady()).toBe(true)
-    // A later document dies: it gets its own automatic re-mint.
-    await p.load()
-    await p.advance(15_000)
-    expect(p.isReady()).toBe(false)
-    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(2)
   })
 
   it('Retry puts a given-up lease-capable pane back on the lease', async () => {
@@ -1022,16 +967,15 @@ describe('InstancesViewport pane ready lease', () => {
     expect(p.isReady()).toBe(true)
   })
 
-  it('a late reply from the replaced document does not mark the re-minted replacement ready', async () => {
-    vi.mocked(api.refreshInstanceToken).mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok2' })
+  it('a late reply from the replaced document does not mark its replacement ready', async () => {
     const p = await mountReadyPane()
     await p.load()
     const replaced = p.lastNonce()
     await p.advance(15_000)
-    // The lease re-mint has installed the new token; the replacement's iframe
-    // `load` has not fired yet.
-    expect(p.store.getState().instances.warm['cd-1'].token).toBe('tok2')
     expect(p.isReady()).toBe(false)
+    // A re-mint (here: a reconnect) installs a new token; the replacement's
+    // iframe `load` has not fired yet.
+    await act(async () => { p.store.dispatch(setWarm({ id: 'cd-1', conn: { port: 7778, token: 'tok2' } })) })
     await p.alive(replaced)
     expect(p.isReady()).toBe(false)
     // The replacement is ready once its own app announces it.
@@ -1042,34 +986,47 @@ describe('InstancesViewport pane ready lease', () => {
     expect(p.isReady()).toBe(true)
   })
 
-  it('a replacement that timed out while booting, then answered, keeps the re-mint budget open', async () => {
+  it('a lost lease only clears ready: no token re-mint and no remount', async () => {
     const p = await mountReadyPane()
-    const announce = () => act(async () => {
-      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
-    })
     await p.load()
     await p.advance(15_000)
-    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
-    // The re-minted document loads but takes over 15 s to boot.
-    await p.load()
+    expect(p.isReady()).toBe(false)
     await p.advance(15_000)
-    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
-    // It boots, announces ready and answers: a healthy document.
-    await announce()
-    await p.alive(p.lastNonce())
-    expect(p.isReady()).toBe(true)
-    // Its own later loss gets an automatic re-mint.
-    await p.load()
-    await p.advance(15_000)
-    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(2)
+    expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
+    expect(api.refreshInstanceToken).not.toHaveBeenCalled()
+    expect(document.querySelector('iframe')).toBe(p.frame)
   })
 
-  it('a lease re-mint that completes after the pane was evicted does not re-warm it', async () => {
+  it('a ready announcement clears an earlier load verdict, so a later loss starts a fresh watchdog', async () => {
+    const p = await mountReadyPane()
+    await p.load()
+    await p.advance(15_000)
+    await p.advance(15_000)
+    expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
+    // The pane reloads itself and its app announces ready.
+    await p.load()
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
+    })
+    expect(p.isReady()).toBe(true)
+    expect(screen.queryByText(/Pane failed to load/i)).toBeNull()
+    // Its document then dies: the old verdict must not show the panel at once.
+    await p.load()
+    await p.advance(15_000)
+    expect(p.isReady()).toBe(false)
+    expect(screen.getByText(/Loading pane/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Pane failed to load/i)).toBeNull()
+    await p.advance(15_000)
+    expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
+  })
+
+  it('a token re-mint that completes after the pane was evicted does not re-warm it', async () => {
     let resolve: (v: { state: string; local_port: number; token: string }) => void = () => {}
     vi.mocked(api.refreshInstanceToken).mockImplementation(() => new Promise(r => { resolve = r }))
     const p = await mountReadyPane()
-    await p.load()
-    await p.advance(15_000)
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-auth-expired' }, origin: PANE }))
+    })
     expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
     await act(async () => { p.store.dispatch(removeWarm('cd-1')) })
     await act(async () => { resolve({ state: 'connected', local_port: 7778, token: 'tok2' }) })

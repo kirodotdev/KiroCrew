@@ -32,10 +32,10 @@
  *    comes from main.tsx before the app and its bridge mount. A restoring
  *    reply also clears a stale `timedOut` verdict, so a later revocation
  *    starts a fresh watchdog instead of showing the old panel at once.
- *  - A revocation of a ready pane re-mints it once. The next automatic re-mint
- *    waits for a Retry, or for a reply from a document loaded after the
- *    revocation: a late reply from the document being replaced restores
- *    readiness but not the budget, so a false miss cannot become a remount loop.
+ *  - A replacement can start while a revoked document's ping is still pending
+ *    (a token re-mint or reconnect changes the pane's URL before its iframe
+ *    `load` fires). Such a reply is from the document being replaced, so it
+ *    restores nothing.
  *  - Only a pane that announced `lease: 1` in `mc-embedded-ready` is pinged or
  *    held to a deadline. A Remote Crew on an older version never answers, so it
  *    keeps the one-shot readiness it always had. Each announcement sets this
@@ -43,7 +43,8 @@
  *    between announcements it carries over to later loads, so a dead
  *    replacement document, which announces nothing, is still caught.
  *  - A pane the viewport gave up on (its auth re-mint budget ran out) is not
- *    pinged and no reply revives it until the user presses Retry.
+ *    revived by a pending reply, and a lease-capable one keeps its panel and
+ *    Retry through a later `mc-embedded-ready` until the user presses Retry.
  */
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { useAppDispatch, useAppSelector, useAppStore } from '../store'
@@ -61,9 +62,7 @@ interface Lease {
   misses: number
   /** The pane announced lease support (see the file comment). */
   capable: boolean
-  /** Revoked since the current load: its replies must not reopen the re-mint budget. */
-  replacing: boolean
-  /** Given up on (see `invalidate`): no ping, no renewal until Retry. */
+  /** Given up on (see `invalidate`): readiness is held off until Retry. */
   givenUp: boolean
   /** Readiness was cleared by this lease, so a reply may restore it. */
   revoked: boolean
@@ -87,14 +86,14 @@ export interface PaneLease {
   check(id: string): void
   /** Consume an `mc-embedded-alive` message. True when `data` is one, valid or not. */
   accept(id: string, data: { type?: unknown; nonce?: unknown }, source: MessageEventSource | null): boolean
-  /** The viewport gave up on this pane: forget pending nonces and renew
-   *  nothing until `retried`, so no reply can revive it and hide Retry. */
+  /** The viewport gave up on this pane: forget pending nonces and the restore
+   *  permission, so no reply can revive it and hide Retry. */
   invalidate(id: string): void
   /** True when a lease-capable pane's ready announcement must not hide Retry,
    *  because the lease was given up on (see `invalidate`) and Retry has not
    *  reopened it. */
   holdsRetry(id: string, lease: boolean): boolean
-  /** A user Retry: the pane is leased again and may re-mint automatically again. */
+  /** A user Retry: readiness may be recorded again. */
   retried(id: string): void
 }
 
@@ -105,14 +104,12 @@ export function usePaneLease(opts: {
   activeId: string | null
   paneTargetOrigin: (id: string, port: number) => string
   setTimedOut: Dispatch<SetStateAction<Record<string, boolean>>>
-  remint: (id: string) => Promise<void>
 }): PaneLease {
   const store = useAppStore()
   const dispatch = useAppDispatch()
   const optsRef = useRef(opts)
   optsRef.current = opts
   const leasesRef = useRef(new Map<string, Lease>())
-  const remintedRef = useRef(new Set<string>())
 
   const [lease] = useState<PaneLease>(() => {
     const post = (id: string, msg: Record<string, unknown>): boolean => {
@@ -129,7 +126,7 @@ export function usePaneLease(opts: {
     const leaseOf = (id: string): Lease => {
       let l = leasesRef.current.get(id)
       if (!l) {
-        l = { nonces: new Set(), timer: undefined, misses: 0, capable: false, replacing: false, givenUp: false, revoked: false, revokedDocument: '' }
+        l = { nonces: new Set(), timer: undefined, misses: 0, capable: false, givenUp: false, revoked: false, revokedDocument: '' }
         leasesRef.current.set(id, l)
       }
       return l
@@ -147,13 +144,6 @@ export function usePaneLease(opts: {
       dispatch(clearPaneReady(id))
       l.revoked = true
       l.revokedDocument = documentKey(store.getState().instances.warm[id])
-      if (remintedRef.current.has(id)) return
-      remintedRef.current.add(id)
-      // Only a document whose loss started a replacement is charged: a newer
-      // document that timed out while still booting was never ready, so it
-      // returns above and its later answer can still reopen the budget.
-      l.replacing = true
-      void optsRef.current.remint(id)
     }
     const stopTimer = (l: Lease) => {
       if (l.timer !== undefined) window.clearTimeout(l.timer)
@@ -161,7 +151,7 @@ export function usePaneLease(opts: {
     }
     const check = (id: string) => {
       const l = leaseOf(id)
-      if (!l.capable || l.givenUp) return
+      if (!l.capable) return
       // A pending deadline (the load's, or a check's) already covers this ping.
       if (!ping(id, l) || l.timer !== undefined) return
       l.timer = window.setTimeout(() => {
@@ -190,9 +180,8 @@ export function usePaneLease(opts: {
         stopTimer(l)
         l.nonces = new Set()
         l.misses = 0
-        l.replacing = false
         l.revoked = false
-        if (!l.capable || l.givenUp || !ping(id, l)) return
+        if (!l.capable || !ping(id, l)) return
         l.timer = window.setTimeout(() => {
           l.timer = undefined
           revoke(id, l, 'load')
@@ -203,11 +192,10 @@ export function usePaneLease(opts: {
         if (data.type !== 'mc-embedded-alive') return false
         const l = leasesRef.current.get(id)
         const win = optsRef.current.iframeRefs.current.get(id)?.contentWindow
-        if (!l || l.givenUp || !win || source !== win || typeof data.nonce !== 'string' || !l.nonces.has(data.nonce)) return true
+        if (!l || !win || source !== win || typeof data.nonce !== 'string' || !l.nonces.has(data.nonce)) return true
         stopTimer(l)
         l.nonces.clear()
         l.misses = 0
-        if (!l.replacing) remintedRef.current.delete(id)
         // A replacement already started (a new token or capability): the reply
         // is from the document being replaced and must not mark its successor
         // ready. Drop the restore and the old nonces now, not at the next load.
@@ -232,7 +220,6 @@ export function usePaneLease(opts: {
       },
       holdsRetry: (id, capable) => capable && !!leasesRef.current.get(id)?.givenUp,
       retried: id => {
-        remintedRef.current.delete(id)
         const l = leasesRef.current.get(id)
         if (l) l.givenUp = false
       },
@@ -253,14 +240,13 @@ export function usePaneLease(opts: {
     return () => window.clearInterval(t)
   }, [activeId, activeReady, lease])
 
-  // A pane that is no longer warm takes its lease and re-mint budget with it.
+  // A pane that is no longer warm takes its lease with it.
   const warm = useAppSelector(s => s.instances.warm)
   useEffect(() => {
     for (const [id, l] of leasesRef.current) {
       if (warm[id]) continue
       if (l.timer !== undefined) window.clearTimeout(l.timer)
       leasesRef.current.delete(id)
-      remintedRef.current.delete(id)
     }
   }, [warm])
   useEffect(() => () => {

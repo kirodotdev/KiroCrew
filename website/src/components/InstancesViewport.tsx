@@ -419,24 +419,18 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       if (!canRefreshNow(id)) return
       refreshingRef.current.add(id)
       const started = store.getState().instances.warm[id]
-      // Evicted, disconnected or re-warmed while a mint was in flight: committing
-      // it would remount the pane (and evict a different one) or overwrite a
-      // newer connection. Read from the store, which is current before a render.
-      const stillWarm = () => {
-        const now = store.getState().instances.warm[id]
-        return !!now && !!started && now.port === started.port && now.token === started.token
-      }
       try {
         const res = await api.refreshInstanceToken(id)
-        if (!stillWarm()) {
-          paneLog('remint-dropped', { id })
-          return
-        }
         const port = res.local_port || warmRef.current[id]?.port
         if (res.token && port) {
           // The gateway re-minted for its own port; this page may be on another.
           const conn = await paneCredentialFor(id, { port, token: res.token })
-          if (!stillWarm()) {
+          // Evicted, disconnected or re-warmed while these requests were in
+          // flight: committing would remount the pane (and evict a different
+          // one) or overwrite a newer connection. The store is current before
+          // a render, so it is read here rather than `warm`.
+          const now = store.getState().instances.warm[id]
+          if (!now || !started || now.port !== started.port || now.token !== started.token) {
             paneLog('remint-dropped', { id })
             return
           }
@@ -457,14 +451,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     },
     [dispatch, canRefreshNow, store],
   )
-  // The ready ack and the lease that keeps `ready` true only while the pane answers.
-  // Its one automatic recovery reloads the pane: a fresh sign-in link for a
-  // direct pane; a relayed pane's URL ignores the token, so it is remounted.
-  const recoverLostLease = useCallback(async (id: string) => {
-    if (isRelayPaneId(id)) setReloadSeq(prev => ({ ...prev, [id]: (prev[id] || 0) + 1 }))
-    else await refreshToken(id)
-  }, [isRelayPaneId, refreshToken])
-  const paneLease = usePaneLease({ iframeRefs, activeId, paneTargetOrigin, setTimedOut, remint: recoverLostLease })
+  // The ready ack and the lease that keeps `ready` true only while the pane
+  // answers. A lost lease only clears `ready`; the load watchdog then shows the
+  // panel with Retry.
+  const paneLease = usePaneLease({ iframeRefs, activeId, paneTargetOrigin, setTimedOut })
 
   // Adopt a crew a pane just connected, as a top-level tab of ours.
   //
@@ -968,6 +958,9 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           return
         }
         dispatch(setPaneReady(id))
+        // A verdict from an earlier load would otherwise reappear at once the
+        // next time this document's lease is lost, instead of a fresh watchdog.
+        setTimedOut(prev => (prev[id] ? { ...prev, [id]: false } : prev))
         paneLog('ready', { id })
         postModelToRef.current(id, true)
         // Distinct ack so the pane can stop re-announcing. Sent only here (after
