@@ -1,0 +1,319 @@
+"""What bounds the fabric's shared engines beside their cap of chats: heap and host memory.
+
+Pins runtime-ownership.md, "An engine's JavaScript heap", "Warm spares" and "An engine
+ceiling by host memory", and resource-protection.md's background OOM order. The slice pair a
+clean stop gives back is in ``test_agents_slice_sticky.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import kiro_crew.runtime_ownership as ro
+import kiro_crew.runtime_ownership_leases_fabric as rof
+from kiro_crew import agent_budget, cpu_lane, engine_heap_fabric, limits_off, runtime_spare
+from kiro_crew.acp import launch_fabric, runtime_liveness
+from kiro_crew.acp.kas_transport import build_kas_bundle_argv
+from kiro_crew.acp_backends import ACP_BACKEND_KAS
+from kiro_crew.config import paths
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import finished
+
+fabric = pytest.mark.usefixtures("runtime_fabric_on")
+
+_MEMORY_SHORT = runtime_spare._memory_short  # the fabric fixture plants its own
+_MIB = 1024 * 1024
+#: A MiB of history in these tests' files: they would be 4 GiB otherwise.
+_SMALL_MIB = 1024
+
+
+class _Runtime:
+    acp_backend = ACP_BACKEND_KAS
+
+    def __init__(self, offset: int) -> None:
+        self.pid = UNALLOCATABLE_PID + offset
+        self._session_queues: dict[str, object] = {}
+        self._unconfirmed_teardowns: set[str] = set()
+        self.killed: list[str] = []
+        self.ended = asyncio.Event()
+
+    def is_alive(self) -> bool:
+        return not self.killed
+
+    async def kill(self, *, expected: bool, reason: str) -> None:
+        self.killed.append(reason)
+        self.ended.set()
+
+
+class _Budget:
+    """The agent budget as the lease table reads it."""
+
+    enabled = True
+    floor_lost = False
+
+    def __init__(self) -> None:
+        self.room: float | None = None
+        self.unread_host = False
+        self.reading_at = 0.0
+
+    def founding_room_mb(self) -> float | None:
+        return self.room
+
+    def reading_due_in(self) -> float:
+        return 30.0
+
+    def note_founding(self, _mb: float) -> None:
+        return None
+
+    def drop_founding(self, _record: object) -> None:
+        return None
+
+
+class _Parked(Exception):
+    """A start began to wait for a place."""
+
+
+@pytest.fixture
+def budget(runtime_fabric_on, monkeypatch):
+    planted = _Budget()
+    monkeypatch.setattr(agent_budget, "AGENT_BUDGET", planted)
+    return planted
+
+
+@pytest.fixture
+def table(budget, monkeypatch, tmp_path):
+    async def park(*_args: object) -> bool:
+        raise _Parked
+
+    monkeypatch.setattr(rof.FabricRuntimeOwnership, "_park", park)
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 40)
+    monkeypatch.setattr(rof, "burst_processes", lambda: limits_off.UNLIMITED)
+    monkeypatch.setattr(paths, "_sessions_dir_override", lambda: tmp_path / "sessions" / "cli")
+    monkeypatch.setattr(engine_heap_fabric, "_engine_memory_mib", lambda _pid: 64 * 1024.0)
+    monkeypatch.setattr(engine_heap_fabric, "_RESIDENT_REFRESH_SECS", 0.0)
+    monkeypatch.setattr(engine_heap_fabric, "_MIB", _SMALL_MIB)
+    monkeypatch.setattr(engine_heap_fabric, "_SMALL_FILE_BYTES", _SMALL_MIB)
+    ro._reset_for_tests()
+    yield ro.table()
+    ro._reset_for_tests()
+
+
+@pytest.fixture
+def start(table):
+    """Place one chat that resumes *loads*, and open its session on the engine."""
+    offsets = itertools.count(1)
+
+    async def start(name: int | str, *, loads: str = "", person: bool = True, key: str = "k"):
+        async def spawn():
+            return _Runtime(next(offsets))
+
+        token = cpu_lane.PERSON_PLACEMENT.set(person)
+        try:
+            got = await finished(
+                table.acquire(key, f"dashboard:chat-{name}-1", spawn, cap=64, loads=loads),
+                "the start placed",
+            )
+        finally:
+            cpu_lane.PERSON_PLACEMENT.reset(token)
+        got.runtime._session_queues[loads or f"sess_new-{name}"] = object()
+        table.mark_started(got.lease)
+        return got
+
+    return start
+
+
+@pytest.fixture
+def record(tmp_path):
+    """Write a session's ``messages.jsonl`` as the engine keeps it; answers its id."""
+
+    def record(name: int | str, *rows: dict) -> str:
+        sid = f"sess_{name}"
+        folder = tmp_path / "sessions" / "0" / sid
+        folder.mkdir(parents=True, exist_ok=True)
+        lines = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+        (folder / "messages.jsonl").write_text(lines, encoding="utf-8")
+        return sid
+
+    return record
+
+
+def _said(mib: float, unit: int = _SMALL_MIB) -> dict:
+    return {"id": "m", "payload": {"type": "user", "content": "x" * int(mib * unit)}}
+
+
+_COMPACTED = {
+    "id": "tombstone_summarize_1",
+    "payload": {"type": "tombstone", "kind": "summarization", "effectiveFromMessageId": "m"},
+}
+
+
+# -- row 114: the heap --
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_an_engine_near_its_heap_limit_founds_a_sibling(table, start, record):
+    """100 screenshots a chat, about 66 MiB each: 4,144 MiB ended an engine at the 56th."""
+    placed = [await start(i, loads=record(i, _said(66))) for i in range(50)]
+    first = [p for p in placed if p.runtime is placed[0].runtime]
+    assert 40 < len(first) < 56
+    assert len(table._entries) == 2
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_chats_of_text_still_fill_an_engine_to_the_cap(table, start, record):
+    """90 turns with tool results, 2 MiB each: 64 of them hold a tenth of the limit."""
+    placed = [await start(i, loads=record(i, _said(2))) for i in range(65)]
+    assert len({p.runtime for p in placed[:64]}) == 1
+    assert placed[64].runtime is not placed[0].runtime, "the cap of 64 chats stays"
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_the_limit_is_the_engines_own(table, start, monkeypatch, record):
+    """A host or scope with less memory gives node a smaller heap."""
+    monkeypatch.setattr(engine_heap_fabric, "_engine_memory_mib", lambda _pid: 2048.0)
+    placed = [await start(i) for i in range(64)]
+    first = [p for p in placed if p.runtime is placed[0].runtime]
+    assert len(first) == int((1024 - 230) / 14.4)
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_a_returning_chat_leaves_an_engine_that_filled_up(table, start, record):
+    heavy = record("heavy", _said(3000))
+    first = await start("a", loads=record("a", _said(2000)))
+    back = await start("b", loads=heavy)
+    assert back.runtime is not first.runtime
+    # It left; meanwhile the engine it would go back to took other history.
+    await table.release(back.lease)
+    back.runtime._session_queues.clear()
+    other = await start("c", loads=record("c", _said(1900)))
+    assert other.runtime is not first.runtime
+    again = await start("b", loads=heavy)
+    assert again.runtime not in (first.runtime, other.runtime)
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_a_worker_founds_past_full_heaps_with_the_room_short(
+    table, start, budget, record
+):
+    """Its key has engines with leases free and none it can join, so it takes the floor
+    founding instead of waiting behind them."""
+    first = await start("a", loads=record("a", _said(3900)), person=False)
+    budget.room, budget.reading_at = 0.0, 30.0
+    second = await start("b", person=False)
+    assert second.runtime is not first.runtime
+    # And the sibling takes the next one: it has room in both.
+    assert (await start("c", person=False)).runtime is second.runtime
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_a_heavy_worker_founds_where_a_light_one_could_join(
+    table, start, budget, record
+):
+    first = await start("a", loads=record("a", _said(3000)), person=False)
+    budget.room, budget.reading_at = 0.0, 30.0
+    heavy = await start("b", loads=record("b", _said(3000)), person=False)
+    assert heavy.runtime is not first.runtime
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_history_an_open_chat_adds_counts(table, start, record):
+    first = await start("a", loads=record("a", _said(2)))
+    assert (await start("b")).runtime is first.runtime
+    record("a", _said(2), _said(3900))
+    assert (await start("c")).runtime is not first.runtime
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_a_compaction_voids_what_came_before(table, start, record):
+    """2,000 turns: a 44 MiB file, 3.4 MiB of heap."""
+    sid = record("a", _said(3900), _COMPACTED, _said(2))
+    first = await start("a", loads=sid)
+    assert table.heap._carried(sid) == pytest.approx(2, abs=0.2)
+    assert (await start("b")).runtime is first.runtime
+
+
+def test_rf_row_114_text_outside_ascii_takes_two_heap_bytes_a_character(tmp_path):
+    path = tmp_path / "messages.jsonl"
+    row = {"payload": {"content": "\u4e2d" * _MIB, "images": [{"data": "A" * _MIB}]}}
+    path.write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+    history = engine_heap_fabric._History(path)
+    history.refresh()
+    assert history.mib == pytest.approx(3, abs=0.01)
+
+
+def test_rf_row_114_a_row_still_being_written_is_read_once_whole(tmp_path):
+    path = tmp_path / "messages.jsonl"
+    row = json.dumps(_said(2, _MIB)) + "\n"
+    path.write_text(row + row[: _MIB // 2], encoding="utf-8")
+    history = engine_heap_fabric._History(path)
+    history.refresh()
+    assert history.mib == pytest.approx(2, abs=0.01)
+    path.write_text(row + row, encoding="utf-8")
+    history.refresh()
+    assert history.mib == pytest.approx(4, abs=0.01)
+
+
+@pytest.mark.parametrize("memory, heap", [(2048, 1024), (4096, 2048), (12288, 2048), (15360, 4096)])
+def test_rf_row_114_the_heap_limit_node_takes(memory, heap):
+    assert engine_heap_fabric.default_heap_mib(memory) == heap
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_a_record_that_cannot_be_read_fails_no_start(table, start):
+    first = await start("a", loads="sess_gone")
+    assert (await start("b", loads="../../etc")).runtime is first.runtime
+
+
+@fabric
+def test_rf_row_114_no_heap_flag_is_added_on():
+    """Measured: the default holds 64 chats, and a raised one leaves memory resident."""
+    argv = build_kas_bundle_argv("/n/node", "/e/acp-server.js", environ={})
+    assert not [arg for arg in argv if "old-space" in arg]
+
+
+def test_rf_row_114_no_heap_flag_is_added_off():
+    argv = build_kas_bundle_argv("/n/node", "/e/acp-server.js", environ={})
+    assert not [arg for arg in argv if "old-space" in arg]
+
+
+class _Exited:
+    recording_allowed = False
+    _stderr_lines: list[str] = []
+
+    def __init__(self) -> None:
+        self.pid = UNALLOCATABLE_PID
+
+
+@fabric
+@pytest.mark.parametrize(
+    "line",
+    [
+        "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory",
+        " 4: 0xe3 node::OOMErrorHandler(char const*, v8::OOMDetails const&) [node]\n"
+        " 5: 0x11 v8::Utils::ReportOOMFailure v8::internal::V8::FatalProcessOutOfMemory [node]",
+    ],
+)
+def test_rf_row_114_a_heap_full_exit_has_its_own_reason(line):
+    engine = _Exited()
+    assert runtime_liveness._exit_reason(engine, 1) == "process exited (rc=1)"
+    engine_heap_fabric.note_stderr(engine, line)
+    assert runtime_liveness._exit_reason(engine, 1) == (
+        "process exited (rc=1): the engine's JavaScript heap was full"
+    )
+    engine.pid += 1  # the same handle, started again
+    assert runtime_liveness._exit_reason(engine, 1) == "process exited (rc=1)"
+
+
+def test_rf_row_114_off_the_reason_is_mains(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    engine = _Exited()
+    engine_heap_fabric.note_stderr(engine, "JavaScript heap out of memory")
+    assert runtime_liveness._exit_reason(engine, 1) == "process exited (rc=1)"

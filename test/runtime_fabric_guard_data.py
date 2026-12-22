@@ -527,6 +527,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # L6a-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.acp.liveness", "LivenessOracle.__new__"),
         ("kiro_crew.acp.liveness", "consult_offloaded"),
+        # An engine that ended on a full JavaScript heap says so (engine_heap_fabric).
+        ("kiro_crew.acp.runtime_liveness", "_drain_stderr"),
+        ("kiro_crew.acp.runtime_liveness", "_exit_reason"),
         ("kiro_crew.acp.runtime_process_tree", "_capture_child_records"),
         ("kiro_crew.acp.runtime_process_tree", "_direct_children"),
         ("kiro_crew.acp.runtime_process_tree", "_read_basename"),
@@ -1135,6 +1138,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/mcp_spawn_gate_read.py": "L5b-1",
     "src/kiro_crew/acp/mcp_start_wait.py": "L5b-1",
     "src/kiro_crew/acp/person_background.py": "L6b",
+    "src/kiro_crew/acp/runtime_liveness.py": "L6a",
     "src/kiro_crew/acp/runtime_process_tree.py": "L6a",
     "src/kiro_crew/acp/runtime_reader_loop.py": "L6b",
     "src/kiro_crew/acp/runtime_session_create.py": "L6b",

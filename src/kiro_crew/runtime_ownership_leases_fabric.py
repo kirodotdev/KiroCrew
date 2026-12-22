@@ -25,6 +25,7 @@ from kiro_crew import cron_wake_fabric
 from kiro_crew import runtime_ownership_leases as _main
 from kiro_crew import runtime_spread, start_waits_fabric
 from kiro_crew.agent_budget_price import ENGINE_COST_MB
+from kiro_crew.engine_heap_fabric import EngineHeap
 from kiro_crew.runtime_ownership_leases import (
     CHAT_RUNTIME_CAP,
     Acquisition,
@@ -302,6 +303,9 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         #: Whether leaving its engine now would end work a session key's session holds
         #: (``session_hibernate.holds_live_work``); None until a dashboard binds it.
         self.live_work: Callable[[str], Awaitable[bool]] | None = None
+        #: How full each engine's JavaScript heap is (``engine_heap_fabric``): one that
+        #: could not hold one more chat is no place for a start.
+        self.heap = EngineHeap()
 
     def is_person_chat(self, session_key: str) -> bool:
         """Whether *session_key* is a chat a person opened, whatever turn starts it now."""
@@ -317,6 +321,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         *,
         cap: int = CHAT_RUNTIME_CAP,
         clock: Any = None,  # (on_gate_queued, on_gate_acquired): a wait here is queue time
+        loads: str = "",
     ) -> Acquisition:
         """Take a LEASE on a runtime, spawning one only when needed.
 
@@ -351,13 +356,19 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         raised or was cancelled. A founder's failure is its own; the waiter gets
         no share of it and simply looks again, founding itself if it must.
 
+        *loads*: the session id this start resumes, whose history its engine's heap must
+        hold (``engine_heap_fabric``). An engine whose heap has no room for it is passed
+        over like a full one, so the start takes the next or founds a sibling.
+
         Every wait here for a place is start queue time (:meth:`_park`), and the
         start's waits are logged once, summed, on its way out: placed, cancelled or
         raised (:func:`_log_place_waits`).
         """
         parked: list[float] = []
         try:
-            return await self._acquire(key, session_key, spawn, cap=cap, clock=clock, parked=parked)
+            return await self._acquire(
+                key, session_key, spawn, cap=cap, clock=clock, parked=parked, loads=loads
+            )
         finally:
             _log_place_waits(parked)
 
@@ -370,6 +381,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         cap: int,
         clock: Any,
         parked: list[float],
+        loads: str = "",
     ) -> Acquisition:
         """:meth:`acquire`'s placement; each wait for a place appends to *parked*."""
         # A dead runtime this session was on is dropped, and reaped, before any
@@ -383,6 +395,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         person = _person_start(session_key) or self.is_person_chat(session_key)
         held: float | None = None  # the reading a founding was first held past the room at
         while True:
+            if cap > 1:
+                await self.heap.measure(self._entries, session_key, loads)
             self._drop_dead()
             entry = self._pick(key, cap=cap, session_key=session_key, person=person)
             if entry is not None:
@@ -402,13 +416,14 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 ),
                 None,
             )
-            if founding is None and self._engines(key, person) >= engine_ceiling() and not person:
+            full = founding is None and self._at_ceiling(key, person)
+            if full and not person:
                 # At the host's engine ceiling a worker's start waits for a place on
                 # an engine (a start in flight finishing, a lease going): it is never
                 # refused and never piles onto an engine still connecting.
                 await self._park(PLACE_RECHECK_SECS, clock, parked, session_key)
                 continue
-            if founding is None and self._engines(key, person) >= engine_ceiling():
+            if full:
                 # At the host's engine ceiling a launch takes past its start burst.
                 launches = [
                     f
@@ -427,7 +442,9 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                     continue
                 waited = 0.0 if held is None else AGENT_BUDGET.reading_at - held
                 overdue = waited >= self.FLOOR_HOLD_READINGS * LIMIT_TTL_SECS  # founds anyway
-                fits, priced, room = self._price_founding(key, person, held, AGENT_BUDGET, overdue)
+                fits, priced, room = self._price_founding(
+                    key, person, held, AGENT_BUDGET, overdue, session_key=session_key
+                )
                 if not fits:
                     # Past the budget's room a worker's start waits as it does at the
                     # engine ceiling, never refused; a step or sub-agent, which spreads
@@ -457,6 +474,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 published is not None
                 and any(e is published for e in self._entries)
                 and published.admits(session_key, cap=cap)
+                and self.heap.admits(published, session_key)  # type: ignore[arg-type]
                 and self._alive(published)
             ):
                 return self._mint(published, session_key, cap=cap, joined=True, held=held)  # type: ignore[arg-type]
@@ -643,7 +661,11 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         open_entries = [
             e
             for e in self._entries
-            if e.key == key and e.person == person and e.has_room(cap) and self._alive(e)
+            if e.key == key
+            and e.person == person
+            and e.has_room(cap)
+            and self.heap.admits(e, session_key)
+            and self._alive(e)
         ]
         foundings = [f for f in self._foundings if f.key == key and f.person == person]
         if len(open_entries) + len(foundings) < burst_processes():
@@ -778,6 +800,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 and entry.person == person
                 and entry.key is not entry.runtime
                 and entry.has_room(entry.cap)
+                and self.heap.admits(entry)
                 and self._alive(entry)
                 and not self._drained_for_age(entry)
                 and entry.starting(now) < burst
@@ -866,6 +889,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             and sticky.key == key
             and sticky.person == person
             and sticky.admits(session_key, cap=cap)
+            and self.heap.admits(sticky, session_key)
             and self._alive(sticky)
             and not self._drained_for_age(sticky)
             # Chats that left it together come back together: past its burst they spread.
@@ -880,6 +904,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 entry.key == key
                 and entry.person == person
                 and entry.admits(session_key, cap=cap)
+                and self.heap.admits(entry, session_key)
                 and self._alive(entry)
             ):
                 if self._drained_for_age(entry):
@@ -900,7 +925,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             # Every engine is mid-burst: found another only below the host's ceiling.
             # At it, a person's start joins the engine holding the fewest sessions;
             # any other start waits for a place (:meth:`acquire`).
-            if bursting and person and self._engines(key, person) >= engine_ceiling():
+            if bursting and person and self._at_ceiling(key, person):
                 return min(bursting, key=lambda e: len(e.leases))
             return None
         # A workflow step: spread over engines by the steps each one holds.
@@ -920,13 +945,20 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         not asked: :meth:`_price_founding` never holds a person's start."""
         from kiro_crew.agent_budget import AGENT_BUDGET
 
-        if self._engines(key, True) >= min(engine_ceiling(), burst_processes()):
+        if self._at_ceiling(key, True) or self._engines(key, True) >= burst_processes():
             return False
         room = AGENT_BUDGET.founding_room_mb()
         return room is None or room >= ENGINE_COST_MB
 
     def _price_founding(
-        self, key: Hashable, person: bool, held: float | None, budget: Any, overdue: bool = False
+        self,
+        key: Hashable,
+        person: bool,
+        held: float | None,
+        budget: Any,
+        overdue: bool = False,
+        *,
+        session_key: str = "",
     ) -> tuple[bool, tuple[float, float] | None, float | None]:
         """(Whether one more founding fits the agent budget's room, its charge, the room).
 
@@ -951,7 +983,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         if short and not person:
             # Keys grow with agents, workspaces, models and unique-key starts.
             spent = self._floor_at == budget.reading_at or budget.floor_lost
-            joinable = self._joinable(key, person) and not cron_wake_fabric.running()
+            joinable = self._joinable(key, person, session_key) and not cron_wake_fabric.running()
             if joinable or (not self._overdue_goes(budget.reading_at) if overdue else spent):
                 return False, None, room
             self._floor_at = budget.reading_at
@@ -960,12 +992,21 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         self._log_founding(outcome, key, person, room)
         return True, None if room is None else budget.note_founding(ENGINE_COST_MB), room
 
-    def _joinable(self, key: Hashable, person: bool) -> bool:
-        """Whether an engine of *key* and class has a lease free, or one is launching."""
+    def _joinable(self, key: Hashable, person: bool, session_key: str = "") -> bool:
+        """Whether an engine of *key* and class has a lease free and room in its heap for
+        *session_key*'s session, or one is launching."""
         return any(f.key == key and f.person == person for f in self._foundings) or any(
-            e.key == key and e.person == person and not e.closed and len(e.leases) < e.cap
+            e.key == key
+            and e.person == person
+            and not e.closed
+            and len(e.leases) < e.cap
+            and self.heap.admits(e, session_key)
             for e in self._entries
         )
+
+    def _at_ceiling(self, key: Hashable, person: bool) -> bool:
+        """Whether the engines of *key* and class are at the host's engine ceiling."""
+        return self._engines(key, person) >= engine_ceiling()
 
     def _overdue_goes(self, reading: float) -> bool:
         """Whether one more *overdue* start may found at *reading*, counting it."""
