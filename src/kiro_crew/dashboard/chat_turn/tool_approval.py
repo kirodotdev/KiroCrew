@@ -1470,15 +1470,15 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     "Approve this command explicitly.",
                 )
                 matched = None
-        # The program-name check above and the transport's own floor
-        # check are awaited hops, long enough for a timed grant to
-        # pass its deadline (a slow pool, a host suspended mid-call).
-        # An approval that rests on timed grants carries their
-        # deadline down to the send, where the transport checks it
-        # last; one the chat-long patterns cover alone carries none.
+        # The checks above are awaited hops, long enough for a timed grant to pass
+        # its deadline or to leave the map (a host suspended mid-call, a worker
+        # lease ending), so a match made while one was live, or with one in the map
+        # now, is judged again on the grants left. Its deadline goes down to the
+        # transport, which checks it last, after its own awaited floor check; a part
+        # none covers gets one already past. Chat-long cover alone carries none.
         _tp_deadline: GrantDeadline | None = (
-            _timed_grant_deadline(_tp_command, slot._trusted_patterns, _tp_deadlines)
-            if matched and _tp_deadlines
+            _timed_grant_deadline(_tp_command, slot._trusted_patterns, _tp_deadlines or {})
+            if matched and (_tp_deadlines or _tp_live is not slot._trusted_patterns)
             else None
         )
         # A host grant: the op route checks the tab is still on that host. A note that

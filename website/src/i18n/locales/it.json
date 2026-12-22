@@ -15585,7 +15585,7 @@
         "network_error_during_preview": "Errore di rete durante l’anteprima",
         "plan_memory_files": "File di memoria del piano:",
         "replace": "Sostituisci",
-        "replace_mode_will_overwrite_existing_data_contin": "La modalità di sostituzione sovrascriverà i dati esistenti. Continuare?",
+        "replace_mode_will_overwrite_existing_data_contin": "Sostituisci sovrascrive i dati di questa installazione e ogni file di impostazioni contenuto nell’archivio, comprese le impostazioni di approvazione, hook e sandbox di quei file, e non mette in pausa le pianificazioni di messaggi dell’archivio. Importa solo un backup che hai creato tu. Continuare?",
         "skills": "Skill:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "Ripristina le impostazioni da uno zip di esportazione di {{productName}}. Unisci salta i duplicati e le chat esistenti non vengono mai sostituite.",
         "workspace_files": "File del workspace:",

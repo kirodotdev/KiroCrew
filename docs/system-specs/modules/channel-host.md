@@ -1191,6 +1191,17 @@ no server to answer it, and one removed since still delivers until the restart,
 so a Bot's tools and its inbound messages change together. Only harnesses that
 carry a Bot chat's extra servers (`bot_chat_app_tools.carries_app_tools`) mount it.
 
+A Bot that holds a Slack grant (alias `slack` in `boot.host_grants`) gets
+`bot_grant.SLACK_BRIEF` in its desk identity (`context_assembly/member.py`,
+`slack_chat_brief`): text written outside a tool call reaches no one on Slack, so
+it answers a `[Channel message, ...]` line with `reply_in_thread` in that line's
+thread, and may end the turn without posting. The brief is session-level because
+the Slack server's MCP `instructions` reach the model only on harnesses that read
+them (pi, for one, appends only `mcp_instructions.BY_SERVER`, which has no
+facade), and the shared `deliver.event_text` line carries no reply hint, since
+bot messaging answers the same line with `send_message`. Nothing posts chat text
+to Slack on the Bot's behalf.
+
 ## Feature preview prerequisites
 
 `mcp_events` is the base: it runs the auto events shim above and knows no chat
