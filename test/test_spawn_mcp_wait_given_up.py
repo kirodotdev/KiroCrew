@@ -313,7 +313,7 @@ async def _acquire(client, parent, *, shared: bool, parent_key: str = "parent") 
     )
     await turn_session.acquire_session(
         MagicMock(_manager=manager),
-        MagicMock(id="sub1", parent_session_key=parent_key),
+        MagicMock(id="sub1", parent_session_key=parent_key, root_session_key=""),
         "subagent:sub1",
         "kirocrew",
         parent_policy="auto",
