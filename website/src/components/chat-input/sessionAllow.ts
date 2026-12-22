@@ -1,5 +1,7 @@
 import { i18nT } from '../../i18n/t'
 import { fmtList } from '../../i18n/format'
+import { isRelayedPane } from '../../lib/basePath'
+import type { ApprovalTarget } from '../../types'
 
 // What an approval card's yes covers for the rest of the session, as the server says it
 // (`session_approvals.card_value`): one scope a line. A line is a cloud CLI and service
@@ -8,10 +10,20 @@ import { fmtList } from '../../i18n/format'
 const LIMIT = 'limit:'
 const lines = (value: string) => value.split('\n').filter(line => line && line !== '1' && line !== 'rule')
 
+/** The scopes a yes given here is kept for, else '': a relayed pane's yes covers one call. */
+const kept = (value: unknown): string => (typeof value === 'string' && !isRelayedPane() ? value : '')
+
+/** The request *target* as its allow button decides it: for the session when the button
+ *  named what a yes covers (`sessionAllowLabel`). Without `scope` the server keeps nothing
+ *  past the call. */
+export function asNamed<T extends ApprovalTarget>(target: T, sessionAllow: unknown): T {
+  return kept(sessionAllow) ? { ...target, scope: 'session' } : target
+}
+
 /** Whether the yes covers cloud commands for the session: only ones that cannot be undone
  *  are held, so every button that gives it stands beside `HighRiskLine`. */
 export function coversIrreversible(value: unknown): boolean {
-  return typeof value === 'string' && lines(value).some(line => !line.startsWith(LIMIT))
+  return lines(kept(value)).some(line => !line.startsWith(LIMIT))
 }
 
 /** A button's words for a yes that covers *first*, when given, and every scope of *value*. */
@@ -23,7 +35,8 @@ export function sessionLabel(value: string, first?: string): string {
 
 /** What a card's allow button says when a yes covers more than this call (`session_allow`), else ''. */
 export function sessionAllowLabel(sessionAllow: unknown): string {
-  return typeof sessionAllow === 'string' && sessionAllow ? sessionLabel(sessionAllow) : ''
+  const value = kept(sessionAllow)
+  return value ? sessionLabel(value) : ''
 }
 
 /** The same button's words with its one-call default. */

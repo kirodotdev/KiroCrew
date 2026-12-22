@@ -1269,15 +1269,14 @@ def _deny_override_answer_refusal(
     action: Any,
     *,
     from_app: bool,
-    delegated: bool,
     strict_native: bool,
 ) -> web.Response | None:
     """Refuse an answer a deny-rule override card may not take, else ``None``.
 
     An override card is answered by :data:`DENY_OVERRIDE_ACTIONS` or a rejection,
-    and its allow decisions come only from the owner's own dashboard session: not
-    an app's session grant, not a Crew Mode conductor's card, not an invited
-    person and not a loopback caller. The two decisions answer no other card.
+    and its allow decisions come only from the owner's own dashboard, a teammate's
+    included (``session_approvals.owners_press``). The two decisions answer no other
+    card.
 
     An allow decision must also name the card instance it was clicked on
     (``origin: "native"`` with the row's ``request_mid``, checked against the
@@ -1285,7 +1284,7 @@ def _deny_override_answer_refusal(
     connection is replaced, and a stale card must not approve the command a
     newer card under the same id shows.
     """
-    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+    from kiro_crew.dashboard.session_approvals import owners_press
 
     live = isinstance(request_id, str) and bool(request_id) and fut is not None and not fut.done()
     override_card = live and _is_deny_override_card(owner, request_id)
@@ -1297,12 +1296,7 @@ def _deny_override_answer_refusal(
         code = "deny_override_not_offered"
     elif override_card and not wants_override and action not in ("rejected", "rejected_once"):
         code = "deny_override_card_answer"
-    elif wants_override and (
-        from_app
-        or delegated
-        or request.get("internal_auth") is True
-        or not is_owner_dashboard_request(request)
-    ):
+    elif wants_override and (from_app or not owners_press(request, teammates=True)):
         code = "deny_override_owner_only"
     elif wants_override and not strict_native:
         code = "deny_override_instance_required"
@@ -1612,7 +1606,6 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         fut,
         original_action,
         from_app=bool(request_app),
-        delegated=bool(delegated),
         strict_native=strict_native,
     )
     if _override_refusal is not None:
@@ -1892,6 +1885,10 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             # runner the settlement wakes finds it; dropped again if this click
             # did not settle the request.
             owner.set_rejection_reason(request_id, fut, rejection_reason)
+        from kiro_crew.dashboard import session_approvals
+
+        if original_action == "approved" and session_approvals.says_session(request, body):
+            session_approvals.note_session_yes(fut)
         resolution = shared_decisions.resolve_slot_approval(
             state, request, owner, request_id, fut, resolved, response_id
         )
@@ -1928,7 +1925,7 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             request_id,
             (
                 original_action
-                if original_action in ("trust", "trust_reads")
+                if original_action in ("trust", "trust_reads", "yolo")
                 else "approved" if resolved in DENY_OVERRIDE_ACTIONS else resolved
             ),
         ):

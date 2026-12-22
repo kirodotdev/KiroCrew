@@ -1805,7 +1805,10 @@ never spawns `kiro-cli` in tests. Two production adapters:
   (`RunLaunch.lender`, `answering_mode.of_session`, `llm_helpers_parts.tool_approval._answer_for`). Whether a run follows is read once,
   when the start request arrives (`launch_on_arrival`, on each route that starts a run) or
   `WorkflowService` is asked to start it, before either awaits anything, and
-  `RunLaunches` keeps it in memory; the mode is read on each call. The owner's rerun
+  `RunLaunches` keeps it in memory; the mode is read on each call, whatever turn the chat
+  runs then. What a request read on arrival counts only while it is served: the run it
+  starts, and each turn that run's end starts, go on in a copy of its context
+  (`_Arrival.served`), and a run started there is read from the turn that asks. The owner's rerun
   follows as the run it repeats did, and another session's rerun as that session does. A
   restart forgets every launch, so a rerun of a chat's run from before it follows nothing. The service puts
   the launch on each step's `opts`, and both executors stream the step's turn under it

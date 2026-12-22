@@ -667,6 +667,11 @@ def _resolve_linked_click(
             resources=linked_entry.session_key,
             error="" if trusted else "trust_grant_unavailable",
         )
+    if action_id == _ACTION_APPROVE:
+        # The prompt says what a yes covers for the session; a Trust press is no such yes.
+        from kiro_crew.dashboard.session_approvals import note_session_yes
+
+        note_session_yes(linked_entry.future)
     resolved = False
     slot = (getattr(_dashboard_state, "_slots", None) or {}).get(linked_entry.slot_key)
     if _dashboard_state is not None and slot is not None:

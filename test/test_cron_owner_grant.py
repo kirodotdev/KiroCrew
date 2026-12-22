@@ -4,6 +4,7 @@ The job stores the Bot's Profile mode when ``cron_add`` makes it, and each fire
 reads that together with the Bot's live Profile. These pin: the grant survives a
 reload of the store (a gateway restart), a lowered Profile takes it away, a job
 made while the Bot was not on Trust keeps asking, and anything missing asks.
+A sub-agent such a job starts follows the grant too, read on each of its requests.
 """
 
 from __future__ import annotations
@@ -12,9 +13,12 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+import test_trust_yolo_rule_table_children as harness
+from test_trust_yolo_rule_table import shell
+from test_trust_yolo_rule_table_children import run_under  # noqa: F401 - fixture
 
 from kiro_crew.cron import CronService
-from kiro_crew.cron_service import owner_grant
+from kiro_crew.cron_service import owner_grant, run_mode
 from kiro_crew.cron_service.fields import auto_job_approver
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
@@ -198,3 +202,54 @@ def test_cron_add_stores_the_creators_grant(tmp_path, monkeypatch) -> None:
     job = CronService(base_dir=tmp_path).get_job(result.split()[2])
     assert seen == ["dashboard:bot"]
     assert job is not None and (job.owner_member_id, job.owner_approval_mode) == (_MEMBER, "trust")
+
+
+# ── A sub-agent of a Bot's job ──
+
+
+class _BotJob:
+    """A job on its Bot's grant, whose run is over and whose sub-agent goes on."""
+
+    def __init__(self, tmp_path) -> None:
+        self.svc = CronService(base_dir=tmp_path)
+        self.job = self.svc.add_job(
+            name="retro", message="go", every_secs=3600, owner_grant=(_MEMBER, "trust")
+        )
+        self.config = _config()
+        self.session = f"cron:{self.job.id}"
+        mode = run_mode.JobMode(
+            self.svc,
+            self.job,
+            lambda of: owner_grant.fire_approval_mode(of, _worker(), self.config),
+        )
+        run_mode.begin(self.session, mode)
+        run_mode.end(self.session, mode)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("close_subagent_managers", "healthy_host_memory", "ample_host_free_memory")
+async def test_a_sub_agents_ordinary_call_follows_the_bots_grant(tmp_path, run_under):  # noqa: F811
+    """The session stores no "auto" for such a job, so the grant is read per request."""
+    bot = _BotJob(tmp_path / "store")
+    run = run_under(bot.session, "normal")
+    plain = await run.call(shell(1, "ls", **harness._ROUTED))
+    assert plain.approved and plain.rung == "parent_policy_auto" and run.cards == []
+
+    bot.config = _config("normal")
+    asked = await run.call(shell(2, "ls", **harness._ROUTED), "rejected")
+    assert not asked.approved and len(run.cards) == 1
+
+
+@pytest.mark.usefixtures("close_subagent_managers", "healthy_host_memory", "ample_host_free_memory")
+def test_a_bots_job_starts_its_sub_agent_with_no_prompt(tmp_path, run_under):  # noqa: F811
+    from kiro_crew.subagent_manager.turn_session import parent_mode_starts_spawn
+
+    bot = _BotJob(tmp_path / "store")
+    run = run_under(bot.session, "normal")
+    manager = run.state.subagents
+    assert parent_mode_starts_spawn(manager, run.info) is True
+    run.info.app = "made-up"  # a run an app started follows no mode
+    assert parent_mode_starts_spawn(manager, run.info) is False
+    run.info.app = ""
+    bot.config = _config("normal")
+    assert parent_mode_starts_spawn(manager, run.info) is False

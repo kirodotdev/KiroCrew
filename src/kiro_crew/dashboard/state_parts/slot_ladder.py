@@ -446,8 +446,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     self._turn_channel_narrowed = False
     # Whether an app's text, or under the Shared Crew preview a teammate's, was
     # steered into the turn this slot runs (`steer_into_running_turn`): it then stops
-    # following the chat's mode (`deny_override.turn_follows_chat_mode`). Reset
-    # beside `_turn_channel_narrowed`.
+    # following the chat's mode (`deny_override.turn_follows_chat_mode`). So does one
+    # that reads the end of a Kiro Workflows run no mode answers for. Reset beside
+    # `_turn_channel_narrowed`.
     self._turn_foreign_steered = False
     # Whether the running turn's opener lets it follow the chat's mode: its own YOLO,
     # and its deny-rule refusals (`deny_override.turn_opens_in_chat_mode`); set at the

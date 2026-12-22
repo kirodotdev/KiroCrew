@@ -9,6 +9,7 @@ their sink.
 
 from __future__ import annotations
 
+import enum
 import json
 import re
 import weakref
@@ -387,8 +388,8 @@ MODE_TRUST_READS = "trust_reads"
 
 
 #: ``(from_channel) -> (mode, reason)``: the owning chat's mode NOW for a step of a
-#: run channel content started (*from_channel*) or not, and the SEL provenance an
-#: auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
+#: :attr:`RunOrigin.CHANNEL` run (*from_channel*) or of the chat's own, and the SEL provenance
+#: an auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
 ModeReader = Callable[[bool], tuple[str, str]]
 
 
@@ -404,9 +405,26 @@ class ChatModeReader:
         return self.read(from_channel)
 
 
-#: ``() -> bool``: whether channel content reached the owning chat's running turn
-#: NOW, True when no turn runs; read when a run is first seen (``note_chat_session``).
-TurnChannelReader = Callable[[], bool]
+class RunOrigin(enum.IntEnum):
+    """Whose work a run does, so what its chat's mode answers for its steps.
+
+    Kept with the run for its whole life (``router_gate._note_run_origin``). Falsy for the
+    chat's own.
+    """
+
+    #: The chat's own: the mode answers its steps as it answers the chat's own turn.
+    CHAT = 0
+    #: A messaging channel's, or one whose start this gateway did not see: the mode answers
+    #: an ordinary call, but not under ``--approval yolo``'s grant, and nothing that holds one.
+    CHANNEL = 1
+    #: A Dashboard card's, a teammate's, or an app's in a chat that is not its own: no mode
+    #: answers, so every call waits for a person.
+    OUTSIDE = 2
+
+
+#: ``() -> RunOrigin``: whose work the owning chat's running turn does NOW; read when a run
+#: is first seen (``note_chat_session``).
+TurnChannelReader = Callable[[], RunOrigin]
 
 #: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
 #: session key its turns run on NOW, as its turn passes them to the tool gate, the

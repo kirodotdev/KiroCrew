@@ -1831,7 +1831,7 @@ class TestARunningSubAgentFollowsItsChatsYolo:
             (True, SESSION, None, True),  # an owner's run, the chat idle
             (True, SESSION, True, True),  # the owner's turn is running
             (False, SESSION, None, False),  # a cron's or teammate's run
-            (True, SESSION, False, False),  # the chat now runs a teammate's turn
+            (True, SESSION, False, True),  # a teammate's turn runs now: still the owner's run
             (True, "", None, False),  # no root chat
             (True, "cron:nightly", None, False),  # a root that is no dashboard chat
         ],

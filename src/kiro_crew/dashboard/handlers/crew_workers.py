@@ -42,7 +42,9 @@ from typing import Any, NamedTuple
 from aiohttp import web
 
 from kiro_crew import crew_mode
+from kiro_crew.dashboard import session_approvals
 from kiro_crew.dashboard.conditional_get import conditional_json_response
+from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.crew_worker_status import (  # noqa: F401
     GROUP_APPROVAL,
@@ -1021,21 +1023,77 @@ def _instance_of(value: Any) -> str:
     return ""
 
 
-#: The three decisions the conductor's approval card offers, as the per-slot
-#: approve route spells them. Nothing wider (no command or base grants, no YOLO).
-_CARD_ACTIONS = {"approve": "approved", "reject": "rejected_once", "trust": "trust"}
+#: The decisions the conductor's approval card offers, as the per-slot approve route
+#: spells them: three, and a deny-rule override card's own two. Nothing wider (no
+#: command or base grants, no YOLO).
+_CARD_ACTIONS = {
+    "approve": "approved",
+    "reject": "rejected_once",
+    "trust": "trust",
+    **{decision: decision for decision in DENY_OVERRIDE_ACTIONS},
+}
+
+
+def _coordinator_refusal(
+    record: Mapping[str, Any], action: str, body: Mapping[str, Any]
+) -> web.Response | None:
+    """Why the card may not give *action* to the coordinator request *record*, else ``None``.
+
+    Such a request (a spawn's, a sub-agent's) has no transcript row and no mid: the
+    decision is pinned to the record instance the card showed, the same target the
+    normal approvals route requires, so a stale card cannot decide a same-id record
+    that replaced it. Trust is not offered for these. An override card takes only its
+    own two allows, and no other card takes them.
+    """
+    from kiro_crew.dashboard.interaction_coordinator import is_override_record
+
+    if action == "trust":
+        return _bad("trust_not_grantable", "this request cannot be trusted from the card")
+    instance = _instance_of(body.get("request_instance"))
+    if not instance:
+        return _bad("approval_target_required", "request_instance is required for this request")
+    if record.get("instance") != instance:
+        return _bad("approval_not_pending", "that request is no longer pending", status=404)
+    overrides = action in DENY_OVERRIDE_ACTIONS
+    if action != "rejected_once" and is_override_record(record) != overrides:
+        return _bad(
+            "deny_override_not_offered" if overrides else "deny_override_card_answer",
+            "this request does not take that decision",
+        )
+    return None
+
+
+def _decide_coordinator(
+    request: web.Request, state: Any, request_id: str, action: str, body: Mapping[str, Any]
+) -> web.Response:
+    """Settle the coordinator request *request_id* with *action*, once."""
+    from kiro_crew.shared_crew import decisions as shared_decisions
+
+    future = state._approval_futures.get(request_id)
+    if action == "approved" and future and session_approvals.says_session(request, body):
+        session_approvals.note_session_yes(future)
+    reply = shared_decisions.resolve_state_approval(
+        state, request, request_id, action != "rejected_once", action, ""
+    )
+    if reply is None:
+        return _bad("approval_not_pending", "that request is no longer pending", status=404)
+    return shared_decisions.respond(reply)
 
 
 async def api_crew_worker_approve(request: web.Request) -> web.Response:
     """POST /api/chat/slots/{slot}/crew-workers/{worker}/approve -- the approval card.
 
-    Body: ``{action: approve | reject | trust, request_id, request_mid?}``. The
-    person decides one of *worker*'s pending tool approvals from its conductor's
-    pane. Owner only, app tokens answered 404 (the side panel's gate); the worker
-    must be one of this live root's workers. The decision itself is the existing
-    per-slot approve route's, resolved on the WORKER slot: Approve and Reject are
-    one-time and pinned to the request the card showed; Trust this worker is that
-    route's ``trust`` for the worker's own slot (in memory, gone on a restart).
+    Body: ``{action, request_id, request_mid? | request_instance?}``, *action* one of
+    ``approve``, ``reject``, ``trust`` or a deny-rule override card's
+    ``deny_override_once`` / ``deny_override_session``. The person decides one of
+    *worker*'s pending tool approvals from its conductor's pane. Owner only, app tokens
+    answered 404 (the side panel's gate); the worker must be one of this live root's
+    workers. The decision itself is the existing per-slot approve route's, resolved on
+    the WORKER slot: every one but Trust is pinned to the request the card showed; Trust
+    this worker is that route's ``trust`` for the worker's own slot (in memory, gone on
+    a restart). An override is the machine owner's alone (``session_approvals
+    .owners_press``). An ``approve`` that says ``scope: "session"`` is kept for what the
+    card says it covers (``session_approvals.says_session``).
     """
     refused = await _gate(request, "crew_mode.approve")
     if refused is not None:
@@ -1053,7 +1111,7 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
     request_id = body.get("request_id")
     request_mid = body.get("request_mid")
     if action is None:
-        return _bad("invalid_action", "action must be approve, reject or trust")
+        return _bad("invalid_action", "that is not a decision the approval card offers")
     # A relayed pane answers one call at a time: a standing grant would outlive
     # its capability (instance_pane_marker.refuses_standing_approval).
     from kiro_crew.dashboard.instance_pane_marker import (
@@ -1067,6 +1125,14 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
                 "error": "a relayed pane can only approve or reject this one call",
                 "code": STANDING_APPROVAL_REFUSED,
             },
+            status=403,
+        )
+    if action in DENY_OVERRIDE_ACTIONS and not session_approvals.owners_press(request):
+        # A Shared Crew teammate passes the gate above and is not the machine owner.
+        _audit_card(root, worker, action, ok=False)
+        return _bad(
+            "deny_override_owner_only",
+            "only the machine owner can override a security rule here",
             status=403,
         )
     if not isinstance(request_id, str) or not request_id:
@@ -1085,23 +1151,13 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
     refused = await _load_worker_window(state, root, worker, slot)
     if refused is not None:
         return refused
-    coordinator = state._pending_approvals.get(request_id)
-    if isinstance(coordinator, dict) and coordinator.get("slot") == worker:
-        # A coordinator approval (e.g. a spawn) has no transcript row and no mid:
-        # pin it to the record instance the card showed, the same target the
-        # normal approvals route requires, so a stale card cannot decide a
-        # same-id record that replaced it. Trust is not offered for these.
-        if action == "trust":
-            return _bad("trust_not_grantable", "this request cannot be trusted from the card")
-        instance = _instance_of(body.get("request_instance"))
-        if not instance:
-            return _bad("approval_target_required", "request_instance is required for this request")
-        if coordinator.get("instance") != instance or not state.resolve_state_approval(
-            request_id, action == "approved"
-        ):
-            return _bad("approval_not_pending", "that request is no longer pending", status=404)
-        _audit_card(root, worker, action, ok=True)
-        return web.json_response({"ok": True})
+    record = state._pending_approvals.get(request_id)
+    if isinstance(record, dict) and record.get("slot") == worker:
+        resp = _coordinator_refusal(record, action, body)
+        if resp is None:
+            resp = _decide_coordinator(request, state, request_id, action, body)
+        _audit_card(root, worker, action, ok=resp.status < 300)
+        return resp
     if action != "trust" and not (isinstance(request_mid, str) and request_mid):
         # Never a bare-id decide from the card: it names the request it means.
         return _bad("approval_target_required", "request_mid is required for this request")
@@ -1110,6 +1166,9 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
         # Pinned to the exact request the card showed: a stale card cannot pick a
         # same-id request that replaced it.
         decided.update(origin="native", request_mid=request_mid)
+    if action == "approved" and body.get("scope") == "session":
+        # The button that names what a yes covers for the session (``session_allow``).
+        decided["scope"] = "session"
     from kiro_crew.dashboard import chat_handlers
 
     request["kirocrew_crew_worker_approve"] = (worker, decided)

@@ -674,8 +674,11 @@ def _mode_of(policy: Policy) -> str:
 
 
 def _allowed_services(policy: Policy) -> frozenset[str]:
-    """The cloud services the followed chat's session allows (:attr:`Policy.session_kinds`)."""
-    kinds = policy.session_kinds() if policy.session_kinds is not None else frozenset()
+    """The cloud services the followed chat's session allows (:attr:`Policy.session_kinds`):
+    none while no mode answers, where each such command asks and says why."""
+    if policy.session_kinds is None or not _mode_of(policy):
+        return frozenset()
+    kinds = policy.session_kinds()
     return frozenset(k.partition(":")[2] for k in kinds if k.startswith("cloud:"))
 
 

@@ -13,8 +13,9 @@ chat's turn started follows that chat, by the rule its sub-agents follow
   that chat (``session_approvals``). Any other is refused, and the run's result says so.
 
 A run that a card's, an app's, a channel's or a teammate's turn started follows nothing,
-nor does one a teammate starts from the dashboard. A run no chat started is answered as the session that started it: a scheduled job's run,
-or the gateway's YOLO alone for one from the Workflows page.
+nor does one a teammate starts from the dashboard. A run no chat started is answered as the
+session that started it: a scheduled job's run, or the gateway's YOLO alone for one from the
+Workflows page.
 
 Whether a run follows is read once, when it starts, and kept in memory with it
 (:class:`RunLaunches`), so a run started again after a gateway restart follows nothing.
@@ -96,9 +97,19 @@ async def under_launch(opts: dict[str, Any], turn: Awaitable[_T]) -> _T:
         _STEP_LAUNCH.reset(token)
 
 
-#: ``(session key, launch)``: the caller of the start request being served, and its launch
-#: as it read when the request arrived (:func:`launch_on_arrival`).
-_ARRIVED: ContextVar[tuple[str, RunLaunch] | None] = ContextVar("arrived_launch", default=None)
+@dataclass
+class _Arrival:
+    """The start request being served: its caller, and the caller's launch as it read when
+    the request arrived (:func:`launch_on_arrival`)."""
+
+    caller: str
+    launch: RunLaunch
+    #: Set when the request ends. The run it starts copies the request's context and runs
+    #: on in it, and so does each turn that run's end starts.
+    served: bool = False
+
+
+_ARRIVED: ContextVar[_Arrival | None] = ContextVar("arrived_launch", default=None)
 
 
 class RunLaunches:
@@ -129,13 +140,11 @@ class RunLaunches:
         if session_key == _DASHBOARD_PAGE_KEY:
             session_key = ""
         arrived = _ARRIVED.get()
-        if arrived is not None:
-            caller, launch = arrived
-            if launch.teammates or (caller == session_key and not rerun_of):
-                return launch
+        if arrived is not None and not arrived.served:
+            if arrived.launch.teammates or (arrived.caller == session_key and not rerun_of):
+                return arrived.launch
         if rerun_of or is_step_session_key(session_key):
-            run_id = rerun_of or _step_run_id(session_key)
-            return self._by_run.get(run_id) or RunLaunch(self._state, session_key)
+            return self.of_run(rerun_of or _step_run_id(session_key), session_key)
         root = session_key
         if session_key.startswith("subagent:"):
             run = live_run_on(self._state, session_key)
@@ -147,6 +156,11 @@ class RunLaunches:
         return RunLaunch(
             self._state, root, spawned_child_follows_chat_mode(self._state, session_key)
         )
+
+    def of_run(self, run_id: str, session_key: str) -> RunLaunch:
+        """Run *run_id*'s launch; for one this process did not start, one that follows
+        nothing."""
+        return self._by_run.get(run_id) or RunLaunch(self._state, session_key)
 
     def bind(
         self, run_id: str, launch: RunLaunch, agent_fn: Callable[[str, dict], Any]
@@ -197,7 +211,7 @@ def launch_on_arrival(
         # circular import: the handlers import this module.
         from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
-        state = request.app["state"]
+        state = request.app.get("state")
         launches = _launches_of(state)
         key = request.headers.get("X-Session-Key", "")
         key = "" if key == _DASHBOARD_PAGE_KEY else key
@@ -205,13 +219,15 @@ def launch_on_arrival(
         if request.get("internal_auth") is not True and not is_host_owner_dashboard_request(
             request
         ):
-            arrived = (key, RunLaunch(state, key, teammates=True))
+            arrived = _Arrival(key, RunLaunch(state, key, teammates=True))
         elif launches is not None:
-            arrived = (key, launches.read(key))
+            arrived = _Arrival(key, launches.read(key))
         token = _ARRIVED.set(arrived)
         try:
             return await handler(request)
         finally:
+            if arrived is not None:
+                arrived.served = True
             _ARRIVED.reset(token)
 
     return _handle

@@ -2334,7 +2334,8 @@ Spawn flow (`subagent_manager/admission/gate.py`), first matching rung wins:
 3. **Parent trusted**: parent session has `approval_policy="auto"` (set by
    dashboard trust toggle) → skips approval, runs immediately. For a sub-agent
    parent, see `turn_session.approval_policy_of` (step 1 of the `parent_policy`
-   chain below)
+   chain below). A scheduled job on Trust counts too, one its Bot lends it included,
+   which no stored policy carries (`turn_session.parent_mode_starts_spawn`)
 4. **`hooks.auto_approve_subagent_spawn`**: skips approval, runs immediately
 
 A run a non-owner's channel turn started, continued or steered, or one under such
@@ -2603,7 +2604,9 @@ ladder decides it in strict priority order and answers it on the wire:
    at `_run_inner` start (see the chain below); an active global YOLO folds
    into this snapshot rather than being re-read per event. A revocation of the
    trust a stored `"auto"` was read from reaches a run already going: see
-   *Revoked parent trust* below.
+   *Revoked parent trust* below. With no `"auto"`, a run no chat is behind takes the
+   live mode of the scheduled job it follows, the Trust its Bot lends it included, or
+   the gateway's YOLO, read on each request (`turn_session.ParentMode`).
 4. **Interactive callback** — the per-subagent `on_tool_approval_factory` when
    one is set, else `on_tool_approval` (races dashboard + Slack, 2h timeout).
    The gateway's `on_tool_approval` returns a `HostSpawnDecision` for an answer

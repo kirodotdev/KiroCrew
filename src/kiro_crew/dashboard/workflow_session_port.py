@@ -315,6 +315,8 @@ class WorkflowSessionPort:
                 message=str(message),
                 caller_fenced=True,
                 via=WORKFLOW_SEND_VIA,
+                # The run's words are as much the owner's crew's as the turn that started it.
+                outside_text=self.launches.of_run(run_id, caller_session_key).lender is None,
             )
         except sc.SessionControlError as exc:
             raise self._refuse(

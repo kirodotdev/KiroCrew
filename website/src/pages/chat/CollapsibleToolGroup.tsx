@@ -14,8 +14,6 @@ import { useReasoningStartsExpanded, useToolCallsStartExpanded } from '../../hoo
 
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
-import { sessionAllowLabel } from '../../components/chat-input/sessionAllow'
-import { SessionRiskLine } from '../../components/HighRiskLine'
 interface CollapsibleToolGroupProps {
   count: number
   /** Every counted row is a reasoning step rather than a tool call. The resting
@@ -214,10 +212,9 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   // When more than one approval is pending in this group AND the host supplied a
   // batch resolver, one click applies the decision to every pending call (Req 4.1-4.4);
   // otherwise the id-scoped single-approval path is used unchanged.
-  // A first-use AWS card is never approved in a batch, whose rows show two lines of each
-  // input; nor is a card whose yes covers the rest of the session, which this row must name.
+  // A first-use AWS card is never approved in a batch, whose rows show two lines of each input.
   const isBatch = !!onApproveBatch && !!pendingPermCount && pendingPermCount > 1
-    && !permissionMetas?.some(m => m.aws_first_use === '1' || !!m.session_allow)
+    && !permissionMetas?.some(m => m.aws_first_use === '1')
   // A security-rule override card takes only its own allow choices or a
   // rejection, and this row offers no allow choice: it keeps Reject alone.
   const overrideCard = !isBatch && !!permissionMeta?.deny_override_rule
@@ -331,10 +328,9 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
           )}
         </div>
       )}
-      {needsAttention && onApprove && !overrideCard && !failure?.terminal && <SessionRiskLine sessionAllow={permissionMeta?.session_allow} className="mt-1 ml-4 pl-3 text-[12px]" />}
       {needsAttention && (onApprove || onApproveBatch) && !failure?.terminal && (
         <div ref={buttonsRef} className="mt-1 ml-4 pl-3 flex gap-2 flex-wrap">
-          {!overrideCard && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('approved') }}><CheckCircle className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.approve_all', { count: pendingPermCount }) : sessionAllowLabel(permissionMeta?.session_allow) || i18nT('pages.chat.collapsibleToolGroup.approve')}</button>}
+          {!overrideCard && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('approved') }}><CheckCircle className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.approve_all', { count: pendingPermCount }) : i18nT('pages.chat.collapsibleToolGroup.approve')}</button>}
           {canTrust && !isBatch && !overrideCard && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('trust') }}><Handshake className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.trust')}</button>}
           <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('rejected') }}><Ban className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.reject_all', { count: pendingPermCount }) : i18nT('pages.chat.collapsibleToolGroup.reject')}</button>
         </div>

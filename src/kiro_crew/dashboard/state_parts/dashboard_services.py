@@ -470,7 +470,9 @@ def is_yolo_active(self: DashboardState) -> bool:
     return safety_override().is_active() or chat_yolo.any_live()
 
 
-def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = False) -> bool:
+def yolo_reaches(
+    self: DashboardState, slot: Any, *, channel_origin: bool = False, any_turn: bool = False
+) -> bool:
     """Whether a live YOLO grant (``is_yolo_active``) reaches a dashboard turn in *slot*.
 
     ``gateway --approval yolo``'s grant (``is_cli_launch``) is the dashboard's only: a
@@ -478,16 +480,17 @@ def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = Fals
     asking as it did before the flag armed a grant. Callers AND it with
     ``is_yolo_active``. With no gateway grant, a chat's own YOLO reaches its slot
     only (``effective_mode.chat_yolo_reaches``). Never a job's wake that takes no
-    grant (``background_tasks.running_wake_takes_no_grant``).
+    grant (``background_tasks.running_wake_takes_no_grant``). *any_turn* asks for work the
+    chat started earlier (``chat_yolo_reaches``), so the turn running now is not read.
     """
     from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
 
-    if running_wake_takes_no_grant(slot):
+    if not any_turn and running_wake_takes_no_grant(slot):
         return False
     if not safety_override().has_grant():
         from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
-        return chat_yolo_reaches(slot, channel_origin=channel_origin)
+        return chat_yolo_reaches(slot, channel_origin=channel_origin, any_turn=any_turn)
     if safety_override().is_cli_launch is not True:
         return True
     linked_key = getattr(slot, "linked_session_key", "") or ""
@@ -498,6 +501,7 @@ def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = Fals
     from_channel = channel_origin or any(
         getattr(slot, name, False) is True
         for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
+        if not any_turn
     )
     return not (from_channel or linked)
 

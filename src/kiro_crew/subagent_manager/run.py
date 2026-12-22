@@ -27,7 +27,6 @@ from ..tool_permission import (
     ChildRule,
     HookGate,
     Narrator,
-    ParentPolicyAuto,
     Policy,
     Refusal,
     SelAudit,
@@ -1025,7 +1024,8 @@ class RunEventCoordinator(ManagerComponent):
 
         In order: the agent spec's PreToolUse hooks; the hook gate (*consult*);
         ``parent_policy=auto`` (BEFORE the gate's grant for a low-fidelity child,
-        AFTER it otherwise; withheld while *parent_revoked* answers true); then the
+        AFTER it otherwise; withheld while *parent_revoked* answers true), or the mode of
+        the scheduled job behind the run (``turn_session.ParentMode``); then the
         per-subagent approval factory, the gateway's approver (asked under *ask_key*),
         and with neither the headless refusal. A low-fidelity child request -- a backend
         child whose security context is absent, so any auto-approve would rest on the
@@ -1058,7 +1058,12 @@ class RunEventCoordinator(ManagerComponent):
             _LOW_FIDELITY_DENY_REASON,
         )
 
-        from .turn_session import parent_trust_revoked, yolo_session_of
+        from .turn_session import (
+            ParentMode,
+            mode_answers_with_no_chat,
+            parent_trust_revoked,
+            yolo_session_of,
+        )
 
         manager = self._manager
         # A non-owner's steer ends an "auto" that rests on the owner's grants.
@@ -1097,9 +1102,10 @@ class RunEventCoordinator(ManagerComponent):
 
         async def _ask_parent(event: LLMEvent) -> object:
             approve = cast("ToolApprovalCallback", manager._on_tool_approval)
-            # The approver reads this run's marks (``deny_override.RUN_TAKES_MODE``,
+            # The approver reads this run's marks (``deny_override.RUN_FOLLOWS``,
             # ``owner_grants.asking_run_withheld``).
-            with asking_for_run(info), owner_grants.asking_for(owner_grants.withheld_of(info)):
+            asks = asking_for_run(info, _state)
+            with asks, owner_grants.asking_for(owner_grants.withheld_of(info)):
                 return await approve(event, ask_key)
 
         def _ask_for_child(event: LLMEvent) -> Awaitable[object]:
@@ -1125,6 +1131,15 @@ class RunEventCoordinator(ManagerComponent):
             _root,
             state=_state,
         )
+        _parent_mode = ParentMode(
+            parent_policy,
+            functools.partial(mode_answers_with_no_chat, _state, info),
+            revoked=parent_revoked,
+            trust_gated=_trust_gated,
+            session=_parent_key,
+            chat_yolo=_chat_yolo,
+            chat_yolo_only=_chat_yolo_only,
+        )
         return Policy(
             gate=HookGate(consult),
             audit=SelAudit(rows, on_refusal_failure="answer", sel=sel, log=log),
@@ -1142,17 +1157,7 @@ class RunEventCoordinator(ManagerComponent):
                     session_key=info.conversation_key or f"subagent:{info.id}",
                 ),
             ),
-            grants=(
-                GATE_GRANT,
-                ParentPolicyAuto(
-                    parent_policy,
-                    parent_revoked,
-                    trust_gated=_trust_gated,
-                    session=_parent_key,
-                    chat_yolo=_chat_yolo,
-                    chat_yolo_only=_chat_yolo_only,
-                ),
-            ),
+            grants=(GATE_GRANT, _parent_mode),
             responders=(
                 CallbackResponder(
                     _factory_approver,
@@ -1170,17 +1175,7 @@ class RunEventCoordinator(ManagerComponent):
             child=ChildRule.enforce(
                 # For such a child the unconditional grant is tried BEFORE the
                 # gate's (identity-keyed) one.
-                grants=(
-                    ParentPolicyAuto(
-                        parent_policy,
-                        parent_revoked,
-                        trust_gated=_trust_gated,
-                        session=_parent_key,
-                        chat_yolo=_chat_yolo,
-                        chat_yolo_only=_chat_yolo_only,
-                    ),
-                    GATE_GRANT,
-                ),
+                grants=(_parent_mode, GATE_GRANT),
                 unattended=Refusal.host(
                     "child_unattended", _LOW_FIDELITY_DENY_REASON, DENY_CAUSE_SURFACE_POLICY
                 ),

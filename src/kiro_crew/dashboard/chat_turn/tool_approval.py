@@ -721,7 +721,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # which a mode answers; or a cloud command that cannot be undone
     # (``security.soft_confirm``), outside YOLO and a service allowed for the session. An
     # app's unattended slot runs that one as before, audited.
-    turn._session_allowed = session_approvals.cloud_services(slot) if _recall else frozenset()
+    turn._session_allowed = session_approvals.cloud_services(slot) if _mode else frozenset()
     _term = await person_ask.needs_person(
         event,
         soft_confirm=not slot.unattended and turn._grant != "yolo",
@@ -783,9 +783,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     if _held:
         # Redact complete texts before card_notice can truncate a credential.
         _declined_grant_notices["bot_limit_held"] = _redact_display_text(
-            mate_held_rules.card_notice(
-                [_redact_display_text(text) for text in _held], session=bool(turn._session_kinds)
-            )
+            mate_held_rules.card_notice([_redact_display_text(text) for text in _held])
         )
     # Backend-subagent request whose SECURITY context is absent
     # (structured params missing, or shell with no recoverable

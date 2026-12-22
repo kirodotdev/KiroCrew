@@ -130,10 +130,14 @@ def chat_mode(state: Any, slot: Any, *, channel_origin: bool = False, granted: b
     """The mode *slot*'s chat is on: ``"yolo"``, ``"trust"`` or ``""``. A memory read.
 
     *channel_origin* says a channel message opened or reached the turn that asks. An app's
-    expiring grant is no Trust (``grant_answers.on_trust``). *granted* is
-    ``chat_runner._slot_is_trusted``'s.
+    expiring grant is no Trust (``grant_answers.on_trust``). *granted* asks for work the
+    chat started earlier, which its own start judged (``_slot_is_trusted``,
+    ``yolo_reaches``'s *any_turn*): a turn that runs in the chat now says nothing of it.
     """
-    if state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=channel_origin):
+    earlier = {"any_turn": True} if granted else {}
+    if state.is_yolo_active() and state.yolo_reaches(
+        slot, channel_origin=channel_origin, **earlier
+    ):
         return YOLO
     # circular import: both reach the chat runner, which imports this.
     from kiro_crew.dashboard.chat_runner import _slot_is_trusted
@@ -175,11 +179,16 @@ def _gateway_yolo(state: Any) -> bool:
     return state.is_yolo_active() is True and state.yolo_reaches(None) is True
 
 
-def of_session(state: Any, session_key: str, *, auto: bool = False) -> Answer:
+def of_session(
+    state: Any, session_key: str, *, auto: bool = False, started: bool | None = None
+) -> Answer:
     """What answers for the session *session_key* now. A memory read.
 
     *auto* says a run still holds the ``"auto"`` this session stored for what it starts,
-    which is its Trust where no chat is behind it.
+    which is its Trust where no chat is behind it. *started* says whether a turn that
+    follows the session's mode started the work that asks; ``None`` when a turn of the
+    session asks itself. A scheduled job's Trust needs it: other people's turns run on the
+    job's session too, a Slack reply under its post for one.
     """
     from kiro_crew.cron_service import run_mode
     from kiro_crew.dashboard.workflow_step_mode import step_launch
@@ -191,13 +200,17 @@ def of_session(state: Any, session_key: str, *, auto: bool = False) -> Answer:
         return NOTHING if slot is None else Answer(chat_mode(state, slot, granted=True), slot)
     launch = step_launch(session_key, state)
     if launch is not None:
-        return NOTHING if launch.lender is None else of_session(state, launch.lender)
+        if launch.lender is None:
+            return NOTHING
+        return of_session(state, launch.lender, started=launch.follows)
     channel = is_channel_session_key(session_key)
     # ``gateway --approval yolo``'s grant is not a channel conversation's.
     if _gateway_yolo(state) and not (channel and safety_override().is_cli_launch is True):
         return Answer(YOLO, passes_rules=not channel)
-    on_trust = auto or (session_key.startswith("cron:") and run_mode.trusts(session_key))
-    return Answer(TRUST if on_trust else "", passes_rules=not channel)
+    if not auto and session_key.startswith("cron:"):
+        own = run_mode.own_turn(session_key) if started is None else started
+        auto = own and run_mode.trusts(session_key)
+    return Answer(TRUST if auto else "", passes_rules=not channel)
 
 
 def followed_session(info: Any, state: Any = None) -> str | None:
@@ -236,7 +249,8 @@ def of_run(state: Any, info: Any, root: str | None, *, auto: bool = False) -> An
     try:
         if root is None or not run_takes_mode(info, root):
             return NOTHING
-        return of_session(state, root, auto=auto)
+        started = getattr(info, "_deny_follows_chat_mode", False) is True
+        return of_session(state, root, auto=auto, started=started)
     except Exception:
         logger.debug("Could not read a sub-agent run's mode", exc_info=True)
         return NOTHING

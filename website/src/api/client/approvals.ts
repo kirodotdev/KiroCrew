@@ -54,6 +54,8 @@ export function decideApprovalPath(target: ApprovalTarget, action: DecideAction)
     : '/api/chat/slots/' + encodeURIComponent(target.slot) + '/approve'
 }
 
+const scopeOf = ({ scope }: ApprovalTarget, action: DecideAction) => (scope && action === 'approve' ? { scope } : {})
+
 export function createApprovalsEndpoints({ post, j, jfetch: fetch }: ClientTransport) {
   const requests = {
     approvals: (): Promise<{ id: string; instance?: string; source?: string; tool?: string; tool_input?: string; tool_purpose?: string; tool_call_id?: string; aws_first_use?: string; soft_confirm?: string; soft_confirm_why?: string; deny_override_rule?: string; deny_override_reason?: string; deny_override_family?: string; deny_override_detail?: string; deny_override_command?: string; deny_override_irreversible?: string; deny_override_session_only?: string; deny_override_once_only?: string; session_allow?: string; slot?: string; ts?: number; run_task_id?: string; task_index?: number }[]> => fetch('/api/approvals').then(j),
@@ -66,14 +68,15 @@ export function createApprovalsEndpoints({ post, j, jfetch: fetch }: ClientTrans
      *  gates); a native one to its slot's approve route bound to the row's
      *  mid. Either is refused once another request holds the id. `responseId`
      *  (minted here when the caller passes none) names one click, so the server replays a retry of it and answers a
-     *  different collaborator's later click with the winner (409). */
+     *  different collaborator's later click with the winner (409). An approve sends the
+     *  target's `scope` (`asNamed`). */
     decideApproval: (target: ApprovalTarget, action: DecideAction, responseId: string = mintResponseId()) => target.origin === 'coordinator'
       ? post(decideApprovalPath(target, action) + '?'
-        + new URLSearchParams({ origin: 'coordinator', slot: target.slot, instance: target.instance }), { response_id: responseId }).then(j)
+        + new URLSearchParams({ origin: 'coordinator', slot: target.slot, instance: target.instance }), { response_id: responseId, ...scopeOf(target, action) }).then(j)
       : post(decideApprovalPath(target, action), {
         action: action === 'approve' ? 'approved' : action === 'reject_once' ? 'rejected_once' : 'rejected',
         origin: 'native', request_id: target.id, request_mid: target.mid,
-        response_id: responseId,
+        response_id: responseId, ...scopeOf(target, action),
       }).then(j),
     /** Question cards still awaiting an answer, for rehydration after a reload or
      *  websocket reconnect (`question_card` is a one-shot broadcast). A blocking

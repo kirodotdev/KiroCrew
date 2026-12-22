@@ -41,9 +41,11 @@ sub-agents do ([What Trust and YOLO ask](security-model.md#what-trust-and-yolo-a
 - A rule held for you always refuses in a step.
 
 A run that a teammate's or a messaging channel's turn started follows neither mode,
-and nor does a chat's run that you start again after Kiro Crew restarts. A run that no chat
-started, such as a scheduled job's or one from **Customize → Workflows**, takes YOLO
-only when it is on for the whole gateway. In every mode a cloud
+and nor does a chat's run that you start again after Kiro Crew restarts. A run a scheduled
+job started follows that job: on Trust it goes as a chat's run on Trust does, also after
+the job's own turn ended, and changing the job's mode reaches it at its next step. A run
+from **Customize → Workflows** takes YOLO only when it is on for the whole gateway. In
+every mode a cloud
 command that cannot be undone runs without asking and is recorded in the security log
 ([Cloud commands that ask once](blocked-commands.md#cloud-commands-that-ask-once)).
 On the Kiro CLI and KAS, a chat on the default agent starts a workflow

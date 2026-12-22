@@ -81,7 +81,7 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
       expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Allow for this session: all aws ec2 commands' }))
     })
-    expect(mockResolveApproval).toHaveBeenCalledWith(target, 'approve')
+    expect(mockResolveApproval).toHaveBeenCalledWith({ ...target, scope: 'session' }, 'approve')
   })
 
   it('one-click reject resolves via the approvals endpoint', async () => {

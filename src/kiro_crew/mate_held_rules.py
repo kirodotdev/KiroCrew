@@ -1113,10 +1113,8 @@ def past_yolo(held: list[str]) -> list[str]:
     return [limit for limit in held if isinstance(limit, BackendGuardHold)]
 
 
-def card_notice(held: list[str], *, session: bool = False) -> str:
+def card_notice(held: list[str]) -> str:
     """The line an approval card shows when held limits *held* (their texts) made it ask.
-
-    *session* says a yes covers them for the rest of the session.
 
     It names the limits, so a person under Trust can tell why this call asks, and
     the list that holds them: the "Asks you first" section of the Bot's Profile
@@ -1129,10 +1127,7 @@ def card_notice(held: list[str], *, session: bool = False) -> str:
         quoted = quoted[: _NOTICE_TEXT_CAP - 1] + "…"
     notice = (
         "Auto-approve not applied: this bot kept a limit from its old settings that "
-        f"asks you each time ({quoted})."
-        if not session
-        else "Auto-approve not applied: this bot kept a limit from its old settings that "
-        f"asks you first ({quoted}). Allowing it covers this limit for the rest of this session."
+        f"asks you first ({quoted})."
     )
     if quoted == UNREADABLE:
         return notice

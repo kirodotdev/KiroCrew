@@ -28,7 +28,7 @@ import { ApiError, apiErrorCode, isTerminalApprovalRefusal, noPendingApprovalErr
 import { useCrewRoot } from '../../../components/crew/useCrewRoot'
 import { reopenCrewSession } from './CrewWorkerList'
 import { spawnHoldReason } from '../../../utils/spawnApprovalText'
-import { coversIrreversible, sessionAllowLabel } from '../../../components/chat-input/sessionAllow'
+import { asNamed, coversIrreversible, sessionAllowLabel } from '../../../components/chat-input/sessionAllow'
 import { SessionRiskLine } from '../../../components/HighRiskLine'
 
 export function RestoredQuestionNotice({ slot, question, title, onDismiss }: {
@@ -180,7 +180,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
           ? nativeTarget(item.approval.id, item.slot, item.approval.request_mid)
           : coordinatorTarget(item.approval.id, item.approval.slot || '', item.approval.instance)
         if (!target) throw noPendingApprovalError()
-        await api.decideApproval(target, toApiDecision(action.approval === 'approve' ? 'approved' : 'rejected_once'))
+        await api.decideApproval(asNamed(target, item.approval.session_allow), toApiDecision(action.approval === 'approve' ? 'approved' : 'rejected_once'))
       } else if ('answers' in action && item.question) {
         const q = item.question
         if (q.ask_id) {

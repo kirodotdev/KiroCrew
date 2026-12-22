@@ -33,6 +33,7 @@ def _forget_cron_turn_agents():
         module = sys.modules.get("kiro_crew.cron_service.run_mode")
         if module is not None:
             module._RUNS.clear()
+            getattr(module, "_JOBS", {}).clear()
 
     clear()
     try:

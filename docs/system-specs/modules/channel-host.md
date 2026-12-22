@@ -889,8 +889,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   restart). One case still holds an untrusted chat message under either grant:
   while Kiro Workflows can run at all (`kas_workflows_enabled`:
   `agent.kas_workflows` on a Kiro Agent gateway; off by default, its switch
-  hidden). A workflow step follows its chat's Trust or YOLO whatever turn started
-  the run, so the host passes `hold_under_grants` for chat messages then
+  hidden). A run such a message starts takes nothing from the chat's mode, but after
+  a gateway restart its start is not on record and its ordinary steps follow the
+  chat's Trust or YOLO, so the host passes `hold_under_grants` for chat messages then
   (`boot.workflows_on`, read per message from the live config; Kiro bot
   messaging's delivery in `bot_messaging_boot` passes it too), and
   `deliver_to_session` holds an untrusted one. The same hold applies in a chat

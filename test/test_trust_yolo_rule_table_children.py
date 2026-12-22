@@ -45,6 +45,7 @@ from test_trust_yolo_rule_table import (
     DEV_TCP,
     EC2_ONE,
     EC2_TWO,
+    FOR_THE_SESSION,
     MKFS,
     MKFS_KEY,
     S3_ONE,
@@ -70,6 +71,7 @@ from kiro_crew.dashboard.session_approvals import (
     ONCE_ONLY_META_KEY,
     SESSION_ONLY_META_KEY,
     kinds_of,
+    note_session_yes,
 )
 from kiro_crew.dashboard.workflow_session_port import WorkflowSessionPort
 from kiro_crew.dashboard.workflow_step_mode import RunLaunch
@@ -158,12 +160,18 @@ class Run:
                 self.cards.append(dict(pending[approval]))
                 if answer is None:
                     continue
-                said = answer() if callable(answer) else answer
-                if not ApprovalCoordinator.resolve_state_override(self.state, approval, said):
-                    self.state.resolve_state_approval(approval, said == "approved")
+                self.answer(approval, answer() if callable(answer) else answer)
         settled = await await_until(task, what="the call being settled")
         self.waived = ask.deny_waivers
         return settled
+
+    def answer(self, approval: str, said: str) -> None:
+        """Give the waiting card *approval* the answer *said*."""
+        if ApprovalCoordinator.resolve_state_override(self.state, approval, said):
+            return
+        if said == FOR_THE_SESSION:
+            note_session_yes(self.state._approval_futures[approval])
+        self.state.resolve_state_approval(approval, said != "rejected")
 
 
 @pytest.fixture
@@ -323,7 +331,7 @@ async def test_a_sub_agents_dangerous_cloud_command_asks_once_a_service_under_tr
 ):
     run = run_under(CHAT, mode, gate=lambda _event: ToolHookResult.allow())
     settled = [
-        await run.call(shell(1, EC2_ONE, **_ROUTED), "approved"),
+        await run.call(shell(1, EC2_ONE, **_ROUTED), FOR_THE_SESSION),
         await run.call(shell(2, EC2_TWO, **_ROUTED)),
         await run.call(shell(3, S3_ONE, **_ROUTED)),
     ]
@@ -336,6 +344,83 @@ async def test_a_sub_agents_dangerous_cloud_command_asks_once_a_service_under_tr
     assert kinds_of(run.slot) == {"cloud:aws ec2"}
 
 
+@pytest.mark.parametrize("command", [EC2_ONE, "ls"], ids=["cloud", "limit"])
+@pytest.mark.asyncio
+async def test_a_plain_yes_to_a_sub_agents_card_covers_that_one_call(
+    run_under, monkeypatch, command
+):
+    """A saved Always allow, a Trust press, the Subagents panel, an app: none of them said
+    the scope, so the same question is asked again."""
+    limits = [_LIMIT] if command == "ls" else []
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: limits)
+    run = run_under(CHAT, "trust", gate=lambda _event: ToolHookResult.allow())
+    for number in (1, 2):
+        assert (await run.call(shell(number, command, **_ROUTED), "approved")).approved
+    assert len(run.cards) == 2
+    assert kinds_of(run.slot) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("commands", "said"),
+    [
+        ((EC2_ONE, EC2_TWO), FOR_THE_SESSION),
+        (("ls", "cat notes"), FOR_THE_SESSION),
+        ((CHMOD, CHMOD_ETC), DENY_OVERRIDE_SESSION),
+    ],
+    ids=["cloud", "limit", "deny_rule"],
+)
+@pytest.mark.asyncio
+async def test_a_session_yes_answers_the_same_question_that_already_waits(
+    run_under, monkeypatch, commands, said
+):
+    """Two parallel sub-agents ask at once: the yes to one is the answer to both."""
+    limits = [_LIMIT] if commands[0] == "ls" else []
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: limits)
+    gated = {} if commands[0] == CHMOD else {"gate": lambda _event: ToolHookResult.allow()}
+    run = run_under(CHAT, "trust", **gated)
+    pending = run.state._pending_approvals
+    calls = []
+    for number, command in enumerate(commands, 1):
+        event = shell(number, command, **_ROUTED)
+        calls.append(asyncio.ensure_future(run.call(event, answer=None)))
+        await async_wait_until(
+            lambda number=number: len(pending) == number, describe=lambda: "no card was drawn"
+        )
+    run.answer(next(iter(pending)), said)
+    for call in calls:
+        assert (await await_until(call, what="the call being settled")).approved
+
+
+@pytest.mark.asyncio
+async def test_a_plain_yes_leaves_the_same_question_waiting(run_under):
+    run = run_under(CHAT, "trust", gate=lambda _event: ToolHookResult.allow())
+    pending = run.state._pending_approvals
+    first = asyncio.ensure_future(run.call(shell(1, EC2_ONE, **_ROUTED), answer=None))
+    await async_wait_until(lambda: len(pending) == 1, describe=lambda: "no card was drawn")
+    second = asyncio.ensure_future(run.call(shell(2, EC2_TWO, **_ROUTED), answer=None))
+    await async_wait_until(lambda: len(pending) == 2, describe=lambda: "no second card")
+    one, other = pending
+    run.answer(one, "approved")
+    assert (await await_until(first, what="the call being settled")).approved
+    assert not second.done() and other in pending
+    run.answer(other, "rejected")
+    assert not (await await_until(second, what="the call being settled")).approved
+
+
+@pytest.mark.parametrize("command", ["ls", EC2_ONE], ids=["ordinary", "cloud"])
+@pytest.mark.asyncio
+async def test_a_steps_sub_agent_follows_its_chat_with_no_slack_to_read_it_from(
+    run_under, monkeypatch, command
+):
+    """The approver finds the chat from the state the manager holds, as the ladder does."""
+    run = run_under(CHAT, "trust", in_step=True, gate=lambda _event: ToolHookResult.allow())
+    monkeypatch.setattr("kiro_crew.slack.handler.get_dashboard_state", lambda: None)
+    for number in (1, 2):
+        settled = await run.call(shell(number, command, **_ROUTED), FOR_THE_SESSION)
+        assert settled.approved
+    assert len(run.cards) == (0 if command == "ls" else 1)
+
+
 @pytest.mark.parametrize(("command", "covers"), [(EC2_ONE, f"aws ec2, {_LIMIT}"), ("ls", _LIMIT)])
 @pytest.mark.asyncio
 async def test_the_slack_copy_of_a_sub_agents_card_says_what_a_yes_covers(
@@ -345,9 +430,12 @@ async def test_the_slack_copy_of_a_sub_agents_card_says_what_a_yes_covers(
     slack = AsyncMock()
     slack.open_dm.return_value, slack.post_blocks.return_value = "D_OWNER", "1.2"
     run = run_under(CHAT, "trust", gate=lambda _event: ToolHookResult.allow(), slack=slack)
-    assert (await run.call(shell(1, command, **_ROUTED), "approved")).approved
+    assert (await run.call(shell(1, command, **_ROUTED), FOR_THE_SESSION)).approved
     [post] = slack.post_blocks.await_args_list
-    assert f"Approving covers {covers} for this session." in json.dumps(post.args[1])
+    drawn = json.dumps(post.args[1])
+    assert f"Approving covers {covers} for this session." in drawn
+    # That yes is the session's one answer there: no Trust button shares the card.
+    assert "approve_tool" in drawn and "trust_tool" not in drawn
 
 
 @both_modes
@@ -424,7 +512,7 @@ async def test_a_sub_agents_held_bot_limit_asks_once_under_trust_only(run_under,
     monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: [_LIMIT])
     run = run_under(CHAT, mode)
     settled = [
-        await run.call(shell(1, "ls", **_ROUTED), "approved"),
+        await run.call(shell(1, "ls", **_ROUTED), FOR_THE_SESSION),
         await run.call(shell(2, "cat notes", **_ROUTED)),
     ]
     assert [one.approved for one in settled] == [True, True]

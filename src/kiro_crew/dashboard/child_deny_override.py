@@ -120,7 +120,7 @@ def spawned_child_chat_yolo(root_session_key: str | None, info: Any, *, state: A
             return False
         from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
-        return chat_yolo_reaches(slot)
+        return chat_yolo_reaches(slot, any_turn=True)
     except Exception:
         logger.debug("Could not read the root chat's own YOLO", exc_info=True)
         return False
@@ -178,6 +178,9 @@ async def spawned_child_override(
     mode = answering_mode.of_session(state, root_session_key).mode
     kinds = await _kinds_covered(slot, ask, key) if mode == "trust" else ()
     scope, by = await _ask_owner(state, slot, ask, key, reason, watch, stop, mode=mode, kinds=kinds)
+    if by == answering_mode.SESSION:
+        # A yes to the same kinds on another card, which kept them.
+        ask.deny_kinds |= frozenset(kinds)
     if scope == "session" and mode and deny_scope.held_for_a_person(key):
         # A rule held for a person is never kept while a mode is on.
         scope = "once"
@@ -331,7 +334,9 @@ async def _ask_owner(
     _deny_override_card_meta(
         card,
         DenyOverrideOffer(key=key, reason=reason or "blocked", detail=deny_key_description(key)),
-        await soft_confirm.card_mark(ask.event, session_approvals.cloud_services(slot)),
+        await soft_confirm.card_mark(
+            ask.event, session_approvals.cloud_services(slot) if mode else frozenset()
+        ),
     )
     # Every display field is redacted where the coordinator records the card.
     command = extract_bash_command(getattr(ask.event, "tool_input", "") or "") or ""
@@ -349,22 +354,32 @@ async def _ask_owner(
     # A request id is counted per connection, so it recurs across runs.
     approval_id = f"{ask.request_id}-{uuid.uuid4().hex[:12]}"
     token = watch.opened(ask) if watch is not None else None
+
+    def _answered_elsewhere() -> None:
+        from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ONCE
+        from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator
+
+        ApprovalCoordinator.resolve_state_override(
+            state, approval_id, DENY_OVERRIDE_ONCE, by=answering_mode.SESSION
+        )
+
     decision, by, cause = "rejected", "host", ""
     expired: list[str] = []
     try:
-        approved = await state.request_approval(
-            approval_id,
-            "subagent",
-            getattr(ask.event, "title", "") or "",
-            tool_input=getattr(ask.event, "tool_input", "") or "",
-            tool_purpose=getattr(ask.event, "tool_purpose", "") or "",
-            slot=slot.key,
-            # Told an expiry's cause; a stop's cancellation reaches the run.
-            on_host_decision=expired.append,
-            deny_override=card,
-        )
+        with session_approvals.answered_with(slot, kinds, _answered_elsewhere):
+            approved = await state.request_approval(
+                approval_id,
+                "subagent",
+                getattr(ask.event, "title", "") or "",
+                tool_input=getattr(ask.event, "tool_input", "") or "",
+                tool_purpose=getattr(ask.event, "tool_purpose", "") or "",
+                slot=slot.key,
+                # Told an expiry's cause; a stop's cancellation reaches the run.
+                on_host_decision=expired.append,
+                deny_override=card,
+            )
         answered_by = card.get("by", "") if approved else ""
-        if approved and answered_by == "yolo":
+        if approved and answered_by in ("yolo", answering_mode.SESSION):
             decision = "approved"
         elif approved or not expired:
             decision, by = ("approved" if approved else "rejected"), ""

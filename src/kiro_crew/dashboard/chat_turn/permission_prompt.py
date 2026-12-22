@@ -24,6 +24,7 @@ from kiro_crew.dashboard.grant_answers import (
     answered_by_a_mode,
     override_answered_by,
     swept_by_yolo,
+    turn_grant,
 )
 from kiro_crew.dashboard.slack_reconnect_wait import (
     APPROVAL_NOTICE,
@@ -426,6 +427,7 @@ async def _on_permission_prompt(
         perm_meta["base_command"] = _safe_base
         perm_meta["trust_base_grantable"] = "1"
     from kiro_crew import person_ask
+    from kiro_crew.dashboard import session_approvals
     from kiro_crew.dashboard.session_approvals import deny_kind
 
     _soft_mark = await person_ask.soft_card_mark(turn._web_ask, event, turn._session_allowed)
@@ -438,9 +440,11 @@ async def _on_permission_prompt(
             # label is, so the person reads what an allow would run.
             perm_meta["deny_override_command"] = _safe_full
     _note_session_scope(turn, perm_meta, _override_offer)
-    # A person's yes to a first-use AWS card is theirs, whatever mode the turn read.
-    person_ask.answered_by_mode(event, "")
-    if getattr(turn, "_web_ask", ""):
+    if person_ask.aws_card_mark(turn._web_ask):
+        # A person's yes to a first-use AWS card is theirs, whatever mode the turn read.
+        # On a card drawn for anything else, the mode's answer to that ask stands.
+        person_ask.answered_by_mode(event, "")
+    if turn._web_ask or turn._bot_limit_held:
         # A call no rule may approve: a later grant's sweep of pending cards answers it
         # only where the mode would have drawn no card (the marks below), and a
         # first-use AWS card offers no standing grant.
@@ -661,7 +665,9 @@ async def _on_permission_prompt(
                 mcp_identity_trusted=event.mcp_identity_trusted,
                 slot_key=slot.key,
                 future=fut,
-                channel_trust=_approval_thread is None or _thread_trust,
+                # No other grant's button beside a yes that covers the session.
+                channel_trust=(_approval_thread is None or _thread_trust)
+                and not turn._session_kinds,
                 thread_trust=_thread_trust,
                 # The shared user whose message alone opened this turn may answer
                 # its own call too. A code channel's own session stays the owner's,
@@ -887,7 +893,13 @@ async def _on_permission_prompt(
                 tool_title=event.tool_name or "",
                 session_title=slot.display_title,
                 slack_card=_slack_approval_ts is not None,
-                approval_detail=event.tool_input or event.title or "",
+                # A yes there covers this one call, whatever the card's own button covers.
+                approval_detail="\n".join(
+                    filter(
+                        None,
+                        [person_ask.soft_card_text(_soft_mark), event.tool_input or event.title],
+                    )
+                ),
                 # The proven MCP server and tool, as the linked Slack card names them.
                 mcp_identity=trusted_mcp_identity(event),
                 # An override card is answered on the dashboard alone, and an
@@ -904,7 +916,17 @@ async def _on_permission_prompt(
             from kiro_crew.dashboard import crew_api_chat_events
 
             crew_api_chat_events.approval_raised(state, slot, str(event.request_id), fut)
-            outcome = await asyncio.wait_for(fut, timeout=_approval_window)
+            # A yes to the same kinds on a sub-agent's card answers this one. An override
+            # card's yes is judged again, so it waits for its own.
+            _shared = turn._session_kinds if _override_offer is None else ()
+            with session_approvals.answered_with(
+                slot,
+                _shared,
+                lambda: state.resolve_slot_approval(
+                    slot, str(event.request_id), True, expected_future=fut
+                ),
+            ):
+                outcome = await asyncio.wait_for(fut, timeout=_approval_window)
     except asyncio.TimeoutError:
         outcome = "rejected"
         # Name the real cause: an unanswered prompt is otherwise
@@ -997,6 +1019,7 @@ async def _on_permission_prompt(
         _swept_by_yolo = swept_by_yolo(permission_row)
         # Turning a mode on, or a card's own Trust press, answered it: not this card's yes.
         _swept_by_mode = _swept_by_yolo or answered_by_a_mode(permission_row)
+        _session_yes = session_approvals.is_session_yes(fut)
         if _override_offer is not None:
             # Only the owner's own override click approves this card; every
             # other answer, a trust sweep's "approved" included, refuses.
@@ -1201,6 +1224,10 @@ async def _on_permission_prompt(
         # call again with its key waived, so any other rule still refuses, but one of a
         # kind this yes covers for the session, or one the chat's mode answers.
         _covered = turn._session_kinds if _override_offer.scope == "session" else ()
+        # What only a person could answer is answered: a further rule meets the mode the
+        # chat is on now, and only a card's turn still takes none.
+        turn._no_auto_approve = turn._card_origin
+        turn._grant = turn_grant(state, slot, turn)
         _still_denied, _next_offer = await _judge_past_rules(
             turn,
             event,
@@ -1215,7 +1242,7 @@ async def _on_permission_prompt(
             # The command also breaks a rule that needs its own yes: under a mode this one
             # is kept, and that rule's card is drawn with the ones passed waived for the call.
             if not _swept_by_mode:
-                await _keep_session_answer(turn, event, _override_offer)
+                _keep_session_answer(turn, _override_offer, _session_yes)
             turn._deny_override = _next_offer
             turn._session_kinds = ()
             _note_deny_kind(turn, _next_offer.key)
@@ -1234,7 +1261,7 @@ async def _on_permission_prompt(
         # Kept on the slot only now, after an override's second judgement allowed the
         # call it was granted for (the owner's ruling); a later hook or transport
         # refusal of this call does not take the scope back.
-        await _keep_session_answer(turn, event, _override_offer)
+        _keep_session_answer(turn, _override_offer, _session_yes)
     if outcome == "approved":
         try:
             validated_tool = _validate_tool_name(

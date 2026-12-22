@@ -886,7 +886,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot: 'Any', *, channel_origin: 'bool' = False) -> 'bool'",
+        "(self, slot: 'Any', *, channel_origin: 'bool' = False, any_turn: 'bool' = False) -> 'bool'",
     ),
 }
 

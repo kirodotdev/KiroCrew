@@ -692,6 +692,78 @@ async def test_a_chats_own_sub_agent_or_workflow_step_shares_its_confirm_and_not
     assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
 
 
+OTHER_KEY = identity.IdentityKey(ACCOUNT, "role", "another-role", "aws")
+
+
+@pytest.mark.asyncio
+async def test_a_chat_and_its_sub_agent_keep_each_others_mode_confirm(fake_aws, audit):
+    """They run on one process and a request does not say which of them asks, so a mode's
+    yes given in either serves the process, whichever used the access tool last."""
+    runtime = _runtime("sid-a", "sid-b")
+    state.register_bearer(BEARER, runtime, "/made-up/config")
+    fake_aws.identities["other"] = (ACCOUNT, role_arn(role="another-role"))
+    state.confirm(KEY, "session-a", "trust")
+    state.note_session(runtime, "session-a")
+    state.confirm(OTHER_KEY, "subagent:made-up-run", "trust")
+    state.note_session(runtime, "subagent:made-up-run")
+    state.confirm(OTHER_KEY, "a-session-elsewhere", "yolo")
+
+    for profile, given_in in (("", "session-a"), ("other", "subagent:made-up-run")):
+        assert (await handout.hand_out(BEARER, profile, HERE))["ok"] is True
+        resources = audit.log_api_access.call_args.kwargs["resources"]
+        assert resources.endswith(f" confirmed_in={given_in} confirmed_by=trust")
+    assert audit.log_api_access.call_args.kwargs["caller"] == "subagent:made-up-run"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["sub-agent", "workflow-step"])
+async def test_a_modes_confirm_serves_no_process_with_an_agent_that_follows_no_mode(
+    fake_aws, audit, monkeypatch, kind
+):
+    """A sub-agent or a workflow's step that a Dashboard card's turn started takes nothing
+    the chat's Trust confirmed. A person's yes still covers it."""
+    from kiro_crew import runtime_ownership
+    from kiro_crew.dashboard import deny_override, workflow_step_mode
+
+    runtime = _runtime("sid-a")
+    state.register_bearer(BEARER, runtime, "/made-up/config")
+    state.confirm(KEY, "dashboard:chat-1", "trust")
+    state.note_session(runtime, "dashboard:chat-1")
+    child = "subagent:made-up-run" if kind == "sub-agent" else "wf:made-up-run:step-1"
+    bound = {"dashboard:chat-1", child}
+    follows = {"now": True}
+    monkeypatch.setattr(
+        runtime_ownership, "session_keys_bound_to_pid", lambda pid: bound if pid == HERE else set()
+    )
+
+    def _run(_state, key):
+        assert key == child
+        return _Thing(
+            id="made-up-run",
+            root_session_key="dashboard:chat-1",
+            _deny_follows_chat_mode=follows["now"],
+        )
+
+    def _launch(key, _state=None):
+        if not key.startswith("wf:"):
+            return None
+        return workflow_step_mode.RunLaunch(None, "dashboard:chat-1", follows["now"])
+
+    monkeypatch.setattr(deny_override, "live_run_on", _run)
+    monkeypatch.setattr(workflow_step_mode, "step_launch", _launch)
+
+    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
+    follows["now"] = False
+    answer = await handout.hand_out(BEARER, "", HERE)
+    assert answer == {"ok": False, "error": handout.MIXED_PROCESS}
+    assert audit.log_api_access.call_args.kwargs["error"] == "mixed_process"
+    bound.discard(child)  # its turn ended
+    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
+    bound.add(child)
+    state.confirm(KEY, "dashboard:chat-2")
+    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
+
+
 @pytest.mark.asyncio
 async def test_a_dead_engine_process_anchors_no_tree(fake_aws, audit):
     """After the engine exits its pid may name another process: nothing descends from it."""

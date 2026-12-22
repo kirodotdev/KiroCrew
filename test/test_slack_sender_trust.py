@@ -398,7 +398,7 @@ def test_the_owner_never_reads_as_a_trusted_sender():
 
 
 async def _native_call(
-    monkeypatch, sender: str, sessions: Sessions, **marks
+    monkeypatch, sender: str, sessions: Sessions, *, yolo: bool = False, **marks
 ) -> tuple[MagicMock, AsyncMock]:
     """One permission request of *sender*'s native turn on ``KEY``."""
     import test_slack_ladder_held_bot_limit as ladder
@@ -416,7 +416,7 @@ async def _native_call(
     turn.user_id = sender
     turn.sessions = sessions
     assert turn.session_key == KEY
-    monkeypatch.setattr(handler, "is_yolo_mode", lambda: False)
+    monkeypatch.setattr(handler, "is_yolo_mode", lambda: yolo)
     monkeypatch.setattr(handler, "_should_auto_approve_spawn", lambda cb, ev: False)
     await handler._answer_permission_request(turn, client, _call(**marks))
     return client, prompt
@@ -615,6 +615,31 @@ def test_transport_driver_reads_every_yolo_slack_honours_as_the_sessions_grant(m
     live[source] = True
     assert rungs["auto_approve_session"]() is True
     assert person_holds.yolo_answers(driver) is True
+
+
+@pytest.mark.parametrize("path", ["transport", "native"])
+@pytest.mark.parametrize("sender", [OWNER, FRIEND], ids=["the owner", "a shared user"])
+def test_yolo_confirms_an_aws_account_on_the_owners_slack_turn_alone(monkeypatch, sender, path):
+    """Both Slack paths apply one rule (``person_holds.left_to_person``): under a live YOLO
+    a shared user's first use of an AWS account and role still asks a person, and their
+    ordinary call does not."""
+    from kiro_crew.aws_vend import hold
+    from kiro_crew.messaging import person_holds
+    from kiro_crew.slack import transport_dispatch
+
+    runs = {}
+    if path == "transport":
+        monkeypatch.setattr(transport_dispatch, "is_yolo_mode", lambda: True)
+        rungs, _key = _transport_rungs(monkeypatch, sender, Sessions())
+        driver = SimpleNamespace(**rungs)
+        for term, held in (("aws", [hold.HELD_PHRASE]), ("ordinary", [])):
+            runs[term] = bool(person_holds.auto_reason(driver, _call(), held))
+    else:
+        for term, answer in (("aws", hold.TERM), ("ordinary", "")):
+            monkeypatch.setattr(hold, "first_use", AsyncMock(return_value=answer))
+            client, _prompt = asyncio.run(_native_call(monkeypatch, sender, Sessions(), yolo=True))
+            runs[term] = client.approve_tool.await_count == 1
+    assert runs == {"aws": sender == OWNER, "ordinary": True}
 
 
 @pytest.mark.parametrize("marks", _NOT_THE_TURNS_OWN, ids=_NOT_OWN_IDS)

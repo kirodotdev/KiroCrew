@@ -72,12 +72,15 @@ describe('task dashboard input routing', () => {
     expect(await screen.findByText('Your response was recorded.')).toBeInTheDocument()
   })
 
-  it('does not say Approve once when a yes covers the session', () => {
+  it('does not say Approve once when a yes covers the session', async () => {
+    const decide = vi.spyOn(api, 'decideApproval').mockResolvedValue({ ok: true })
     renderWithProviders(<AttentionCard item={{ ...approval, approval: { ...approval.approval!, session_allow: 'aws ec2' } }} title="Worker" />)
-    expect(screen.getByRole('button', { name: 'Allow for this session: all aws ec2 commands' })).toBeInTheDocument()
+    const allow = screen.getByRole('button', { name: 'Allow for this session: all aws ec2 commands' })
     // The command cannot be undone, so the yes to all of them says so.
     expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve once' })).toBeNull()
+    fireEvent.click(allow)
+    await waitFor(() => expect(decide).toHaveBeenCalledWith(expect.objectContaining({ scope: 'session' }), 'approve'))
   })
 
   it.each([true, false])('rejects only this request without changing permission mode (native=%s)', async (native) => {

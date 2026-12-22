@@ -38,7 +38,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_HEALTH_PROMPT_KIND,
     TEXT_INJECTED_META_KEY,
 )
-from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
 from kiro_crew.dashboard.slot_queue_repository import (
     RESTORED_QUEUE_KEY,
@@ -533,8 +533,8 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             # takes the mark the hand-off's queued entry carries: the text is the
             # sender's words, never a dashboard command to run on drain.
             _meta[COMMANDS_OFF_META_KEY] = True
-        if not _owner and (
-            (_origin and not _channel) or getattr(slot, "_turn_foreign_steered", False) is True
+        if another_persons(_origin, _owner, _channel) or (
+            not _owner and getattr(slot, "_turn_foreign_steered", False) is True
         ):
             # Another person's words take no chat mode as their own turn either: a dashboard
             # user's, or, in a turn such words reached, any text that is not the owner's.

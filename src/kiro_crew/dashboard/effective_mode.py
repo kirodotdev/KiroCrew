@@ -59,14 +59,18 @@ def _from_channel(slot: Any, channel_origin: bool) -> bool:
     )
 
 
-def chat_yolo_reaches(slot: Any, *, channel_origin: bool = False, held: bool = False) -> bool:
+def chat_yolo_reaches(
+    slot: Any, *, channel_origin: bool = False, held: bool = False, any_turn: bool = False
+) -> bool:
     """Whether the chat's own YOLO (``chat_yolo``) reaches a turn in *slot*.
 
     Only a person's chat (``slot_takes_chat_mode``, one mirrored to Slack included:
     never a cron, app or channel-bound slot), never a turn a channel opened or steered,
     and on a running turn only one that follows the chat's mode: the owner's own, a
     conductor's send, a cron delivery, a loop, a nudge, a sub-agent completion, a job's
-    wake; never a card's, an app's or a teammate's (``turn_follows_chat_mode``). *held*
+    wake; never a card's, an app's or a teammate's (``turn_follows_chat_mode``).
+    *any_turn* asks for work the chat started earlier, a sub-agent's or a workflow's,
+    which its own start judged: whatever turn runs in the chat now says nothing of it. *held*
     is the stored-policy re-derive's read: it also counts a grant a ceiling install only
     masks (``chat_yolo.held``), so a re-derive inside the install writes no ``""`` (and
     no revocation) for it, and, as ``yolo_reaches``, never a job's wake that takes no
@@ -84,7 +88,11 @@ def chat_yolo_reaches(slot: Any, *, channel_origin: bool = False, held: bool = F
 
         if held and running_wake_takes_no_grant(slot):
             return False
-        if not slot_takes_chat_mode(slot) or _from_channel(slot, channel_origin):
+        if not slot_takes_chat_mode(slot):
+            return False
+        if any_turn:
+            return not channel_origin
+        if _from_channel(slot, channel_origin):
             return False
         return not getattr(slot, "running", False) or turn_follows_chat_mode(slot)
     except Exception:

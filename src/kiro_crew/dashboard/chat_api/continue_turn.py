@@ -119,6 +119,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
         drain_held_queue,
         memory_ready_for_drain,
     )
+    from kiro_crew.dashboard.outside_text import asked_by_owner
 
     paused_text = bot_pause.paused_text(slot, "turn")
     if crew_pause.root_paused(slot.key) and crew_pause.slot_is_pause_root(slot):
@@ -169,6 +170,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                 state,
                 slot,
                 directive_user_origin=not bool(request.get("app", "")),
+                directive_owner_origin=asked_by_owner(request),
                 # The dashboard Resume button is a human-initiated action: allow
                 # the recovery on a slot whose queue is fully restored. The
                 # restored cards stay queued for the user to send; the drain never
@@ -224,6 +226,7 @@ async def continue_slot_turn(
     slot: _ChatSlot,
     *,
     directive_user_origin: bool,
+    directive_owner_origin: bool | None = None,
     directive_channel_origin: bool = False,
     via: str = "",
     require_interrupted: bool = False,
@@ -256,6 +259,11 @@ async def continue_slot_turn(
     under the lock after the sub-agent probe, for a re-check that cannot run on
     the event loop, and may raise it too. ``dispatch_guard`` wraps the final
     synchronous stretch (before_dispatch, containment snapshot, insert).
+    ``directive_owner_origin`` says whether the machine owner's own request asked for
+    this, and ``None`` that no person's did (a usage limit that reset, Resume all): the
+    turn then takes the chat's Trust or YOLO as the continued request did. Another
+    person's or an app's Continue takes neither, and nor does anyone's of a request that
+    took neither (``dashboard/outside_text.py``).
     ``directive_channel_origin`` stamps the recovery entry as channel text, so a
     resumed turn keeps the channel's narrower authority. ``via`` is recorded on the
     ``dashboard_continue`` audit line when set. ``extra_meta`` is merged into
@@ -332,9 +340,10 @@ async def continue_slot_turn(
         # A long turn can push the request it continues out of the window. The guard
         # below counts its tool rows over the older saved rows, as the slot row's
         # has_conversation does, and the older rows are read here only for that
-        # request's card mark. Read before the probes, so prepare_dispatch stays the
+        # request's card and outside marks. Read before the probes, so prepare_dispatch stays the
         # last await.
         older_card: bool | None = None
+        older_outside = False
         older_unread = False
         counts = (slot._disk_older_count, slot._disk_older_durable_count)
         older_read = any(counts) and not any(row.get("role") == "user" for row in slot.messages)
@@ -342,14 +351,13 @@ async def continue_slot_turn(
             # Imported here: this module's functions run on chat_handlers' globals.
             import asyncio
 
-            from kiro_crew.dashboard import card_send
+            from kiro_crew.dashboard import card_send, outside_text
 
+            older = (state.conversation_log, slot_history_key(slot), counts[0])
             try:
-                older_card = await asyncio.to_thread(
-                    card_send.older_request_is_card,
-                    state.conversation_log,
-                    slot_history_key(slot),
-                    counts[0],
+                older_card = await asyncio.to_thread(card_send.older_request_is_card, *older)
+                older_outside = await asyncio.to_thread(
+                    outside_text.older_request_is_outside, *older
                 )
             except Exception:
                 logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
@@ -469,7 +477,8 @@ async def continue_slot_turn(
                 # still changes nothing.
                 before_dispatch()
             # circular import: session_control imports this package's modules at module level.
-            from kiro_crew.dashboard import card_send
+            from kiro_crew.dashboard import card_send, outside_text
+            from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
             from kiro_crew.dashboard.session_control import containment_meta
 
             # Admission stamp + provenance: recovery-kind entries are subject
@@ -484,11 +493,17 @@ async def continue_slot_turn(
                 if older_card or card_send.latest_user_row_is_card(slot.messages)
                 else {}
             )
+            _outside = (
+                directive_owner_origin is False
+                or older_outside
+                or outside_text.request_is_outside(slot.messages)
+            )
             _resume_meta = {
                 **containment_meta(state, slot),
                 **(extra_meta or {}),
                 **resend_meta,
                 **_card_meta,
+                OUTSIDE_TEXT_META_KEY: _outside,
             }
             from kiro_crew.dashboard import stop_report_hold
 
@@ -502,6 +517,9 @@ async def continue_slot_turn(
                     payload=resume_payload,
                     meta=_resume_meta,
                     directive_user_origin=directive_user_origin and not _card_meta,
+                    directive_owner_origin=(
+                        directive_owner_origin is True and not (_card_meta or _outside)
+                    ),
                     directive_channel_origin=directive_channel_origin,
                 )
 

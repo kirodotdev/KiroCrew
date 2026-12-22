@@ -1331,6 +1331,7 @@ class ChannelTurns:
                     # and YOLO still lifts a held limit (``person_holds.yolo_answers``).
                     soft_confirm_yolo=_channel_yolo if monitor is None else None,
                     auto_approve_session=auto_approve_session if honor_auto_approve else None,
+                    owners_turn=honor_auto_approve,
                     deny_all_tools=deny_all_tools,
                     auto_approve_tool=(
                         build_auto_approve(ctx_builder) if honor_auto_approve else None

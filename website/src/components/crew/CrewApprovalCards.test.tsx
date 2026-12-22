@@ -73,6 +73,58 @@ describe('CrewApprovalCards (owner decision B)', () => {
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
   })
 
+  it('says the yes is for the session on a card whose button names what it covers', async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    api.crewWorkerApprove.mockResolvedValue({ ok: true })
+    const row = waiting('w1')
+    Object.assign(row.pending_approval_info, { session_allow: 'aws ec2' })
+    await renderCards([row])
+    fireEvent.click(screen.getByRole('button', { name: 'Allow for this session: all aws ec2 commands' }))
+    await waitFor(() => expect(api.crewWorkerApprove).toHaveBeenCalledWith('root', 'w1', 'approve', 'rid-w1', 'mid-w1', '', 'session'))
+    await settle()
+  })
+
+  /** The same row, waiting on a deny-rule override card. */
+  const overrides = (fields: Record<string, unknown>) => {
+    const row = waiting('w1')
+    return { ...row, pending_approval_info: {
+      ...row.pending_approval_info, trust_grantable: undefined,
+      deny_override: '1', deny_override_rule: 'aws-destructive-ec2-terminate', deny_override_family: 'cloud', ...fields,
+    } }
+  }
+
+  it.each([
+    // Under Trust a yes covers the kind for the session; a rule held for a person, one call.
+    [false, { deny_override_session_only: '1' }, 'Allow for this session: cloud resource changes', 'deny_override_session'],
+    [true, { deny_override_session_only: '1' }, 'Allow for this session: cloud resource changes', 'deny_override_session'],
+    [false, { deny_override_once_only: '1' }, 'Allow once', 'deny_override_once'],
+  ] as const)('answers a deny-rule override with its own allow, never Approve (compact=%s, %o)', async (compact, fields, label, action) => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    api.crewWorkerApprove.mockResolvedValue({ ok: true })
+    await renderCards([overrides(fields)], compact)
+    // The person reads what an allow runs and what the rule protects.
+    expect(screen.getByRole('region', { name: 'The exact tool input' })).toHaveTextContent('ls w1')
+    expect(screen.getByTestId('deny-override-protects')).toHaveTextContent('delete or change your cloud resources')
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    await waitFor(() => expect(api.crewWorkerApprove).toHaveBeenCalledWith('root', 'w1', action, 'rid-w1', 'mid-w1', ''))
+    await settle()
+  })
+
+  it("offers both allows when no mode decides, and pins a sub-agent's override to its record", async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    api.crewWorkerApprove.mockResolvedValue({ ok: true })
+    await renderCards([overrides({ origin: 'coordinator', request_id: 'req-1', request_mid: undefined, request_instance: 'a1b2c3' })])
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Choose how to allow' }), { button: 0, pointerType: 'mouse' })
+    const menu = await screen.findByTestId('deny-override-menu')
+    // The open menu covers the input, so it prints the call.
+    expect(within(menu).getByTestId('deny-override-pending-call')).toHaveTextContent('ls w1')
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^Allow once/ }))
+    await waitFor(() => expect(api.crewWorkerApprove).toHaveBeenCalledWith('root', 'w1', 'deny_override_once', 'req-1', '', 'a1b2c3'))
+    await settle()
+  })
+
   it("keeps each card's task line from the last read when a re-read fails, and says the read failed", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const store = createTestStore({ dashboard: { slots: [{ key: 'root', crew_mode_root: true }, waiting('w1')] } } as never)

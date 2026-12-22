@@ -225,8 +225,9 @@ page (a redirect comes back as its new address, which takes another step). Each 
 without asking. All three, and `upload`, run without a card when you trust all tools or
 YOLO is on, in every kind of session: your chat, a conductor's worker, a Bot, a turn
 that a finished background job starts, a sub-agent run, a workflow's step, and a scheduled job.
-A sub-agent run or a workflow's step follows the chat or job that started it, and a scheduled job follows its
-own approval mode, or YOLO for the whole gateway, whoever made the job. With neither mode on, those two have
+A sub-agent run or a workflow's step follows the chat or job that started it, also after the job's own
+turn ended, and a scheduled job follows its own approval mode, or YOLO for the whole gateway, whoever made
+the job. With neither mode on, those two have
 nobody to show a card to, so the step is refused, and a sub-agent run is told to report
 it to whoever started it. A sub-agent run that an app started itself never runs these four steps. Outside
 Trust and YOLO, `cdp` and `http_get` ask every time, whatever site you trusted,

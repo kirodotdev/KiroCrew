@@ -29,7 +29,7 @@ The manager fields this module reads (it writes none): ``_agents``, ``_await_lat
 ``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_get_parent_runtime``,
 ``_global_approval_mode``, ``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``,
 ``_parent_steering_dirs``, ``_provider_label_of``, ``_sessions``, ``_sharing_plan``,
-``_shutting_down``, ``_write_state_off_loop``, ``hook_store``.
+``_shutting_down``, ``_write_state_off_loop``, ``hook_store``, ``spawn_dashboard_state``.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.tool_permission import Evidence, Hit, ParentPolicyAuto
 
 if TYPE_CHECKING:
     from ..subagent import SubagentInfo
@@ -201,6 +202,47 @@ def parent_auto_starts_spawn(
     from kiro_crew.dashboard.child_deny_override import spawn_not_reached_by_chat_yolo
 
     return not spawn_not_reached_by_chat_yolo(root_key or parent_key, follows=follows is True)
+
+
+def mode_answers_with_no_chat(state: Any, info: SubagentInfo) -> bool:
+    """Whether a mode answers now for run *info* and no chat is behind it: the Trust of the
+    scheduled job its spawn tree started from, the one its Bot lends it included, or the
+    gateway's YOLO. Read on each request, so a lowered job or Bot stops it. A chat's own
+    mode is its stored policy's and its approver's to answer."""
+    from kiro_crew.dashboard import answering_mode
+
+    followed = answering_mode.followed_session(info, state)
+    answer = answering_mode.of_run(state, info, followed)
+    return bool(answer.mode) and answer.chat is None
+
+
+def parent_mode_starts_spawn(manager: Any, info: SubagentInfo) -> bool:
+    """Whether the spawn *info* starts with no prompt on its parent's Trust: the parent's
+    stored ``"auto"`` (:func:`parent_auto_starts_spawn`), or the mode of the scheduled job
+    behind it, which a stored policy does not carry when the job's Bot lends it."""
+    from kiro_crew.dashboard.deny_override import SPAWN_DASHBOARD_STATE
+
+    if parent_auto_starts_spawn(
+        manager, info.parent_session_key, info.root_session_key, info._deny_follows_chat_mode
+    ):
+        return True
+    state = SPAWN_DASHBOARD_STATE.get() or getattr(manager, "spawn_dashboard_state", None)
+    return bool(info.parent_session_key) and mode_answers_with_no_chat(state, info)
+
+
+class ParentMode(ParentPolicyAuto):
+    """The mode of the parent a run follows: its stored ``"auto"``, else what *answers* says
+    of the scheduled job behind it now (:func:`mode_answers_with_no_chat`)."""
+
+    def __init__(self, parent_policy: str, answers: Callable[[], bool], **held: Any) -> None:
+        super().__init__(parent_policy, **held)
+        self._answers = answers
+
+    async def offer(self, ask: Any) -> Hit | None:
+        hit = await super().offer(ask)
+        if hit is not None or not self._answers():
+            return hit
+        return Hit("parent_policy_auto", Evidence.NONE)
 
 
 async def restore_memory_mode(info: SubagentInfo) -> None:

@@ -181,7 +181,10 @@ def _interactive_approval(
             person_ask.answered_by_mode(event, mode)
             return _by_host(True)
 
-        def _by_person(approved: bool) -> bool:
+        def _by_person(approved: bool, *, said_here: bool = False) -> bool:
+            """Settle a person's answer. *said_here*: Approve on the Slack prompt, which
+            says what a yes covers for the session as the dashboard's button does."""
+            session_yes = session_approvals.take_session_yes(self.dashboard_state, approval_id)
             by = ""
             if approved and _person_only.get("yolo_answers"):
                 by = take_mode_answer(self.dashboard_state, approval_id)
@@ -191,7 +194,7 @@ def _interactive_approval(
                 by = take_mode_answer(self.dashboard_state, approval_id)
                 if not by and (safety_override().is_active() or _chat_yolo()):
                     by = ANSWERED_BY_YOLO
-            if approved and not by and _kinds and _mode_slot is not None:
+            if approved and not by and (session_yes or said_here) and _mode_slot is not None:
                 session_approvals.remember(_mode_slot, _kinds)
             person_ask.answered_by_mode(event, by)
             return approved
@@ -230,7 +233,7 @@ def _interactive_approval(
         from kiro_crew import mate_held_rules, person_ask
         from kiro_crew.dashboard import answering_mode, session_approvals
         from kiro_crew.dashboard.approval_posture import take_mode_answer
-        from kiro_crew.dashboard.deny_override import RUN_TAKES_MODE
+        from kiro_crew.dashboard.deny_override import RUN_FOLLOWS
         from kiro_crew.dashboard.grant_answers import (
             ANSWERED_BY_TRUST,
             ANSWERED_BY_YOLO,
@@ -255,7 +258,11 @@ def _interactive_approval(
         # for a background source (cron, task runner, app, loop) or a sub-agent whose
         # parent is not a dashboard chat, which run it as before and leave an audit
         # row. The sub-agent scope is the one ``subagent_manager.run`` holds under.
-        _root_key = parent_session_key
+        # The session a sub-agent's run follows, when a mode may answer for it
+        # (``deny_override.RUN_FOLLOWS``): for a workflow step's, the chat that started
+        # the run.
+        _followed = RUN_FOLLOWS.get() if source == "subagent" else ""
+        _root_key = _followed or parent_session_key
         if _root_key.startswith("subagent:") and self.dashboard_state is not None:
             # A nested run: the chat its spawn tree started from decides.
             from kiro_crew.dashboard.handlers.files import _subagent_parent_session_key
@@ -280,9 +287,7 @@ def _interactive_approval(
         # Nor for a run a non-owner's channel turn reached, which takes neither of those
         # two either (``messaging.owner_grants``).
         _withheld = owner_grants.asking_run_withheld()
-        _follows = (
-            source != "app" and not _withheld and (source != "subagent" or RUN_TAKES_MODE.get())
-        )
+        _follows = source != "app" and not _withheld and (source != "subagent" or bool(_followed))
         # The chat whose person answers for this call: its own YOLO reaches its
         # sub-agents, and its session keeps what the person said yes to.
         _mode_slot = None
@@ -294,7 +299,9 @@ def _interactive_approval(
         from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
         def _chat_yolo() -> bool:
-            return not is_background and _mode_slot is not None and chat_yolo_reaches(_mode_slot)
+            if is_background or _mode_slot is None:
+                return False
+            return chat_yolo_reaches(_mode_slot, any_turn=source == "subagent")
 
         _yolo_live = self._approval_mode == "yolo" or (
             not _withheld and (safety_override().is_active() or _channel_yolo or _chat_yolo())
@@ -303,7 +310,15 @@ def _interactive_approval(
             ANSWERED_BY_YOLO if _yolo_live and _follows else "", _mode_slot
         ).limits_left(_held_limits)
         _held_call = bool(_held_limits)
-        _allowed = session_approvals.cloud_services(_mode_slot)
+        _on_trust = (
+            _mode_slot is not None
+            and not is_background
+            and on_trust(_mode_slot)
+            and _slot_is_trusted(_mode_slot)
+        )
+        # An earlier yes to a cloud service counts while a mode answers. On none, each such
+        # command asks and says why.
+        _allowed = session_approvals.cloud_services(_mode_slot if _on_trust else None)
         _person_term = await person_ask.needs_person(
             event, soft_confirm=not (_unattended or _yolo_live), allowed=_allowed
         )
@@ -330,12 +345,7 @@ def _interactive_approval(
         # Under the chat's Trust a yes to a held limit or a dangerous cloud command
         # covers its kind for the chat's session, as on the chat's own card.
         _kinds: tuple[str, ...] = ()
-        if (
-            _mode_slot is not None
-            and not is_background
-            and on_trust(_mode_slot)
-            and _slot_is_trusted(_mode_slot)
-        ):
+        if _on_trust:
             _services: tuple[str, ...] = ()
             if _person_term == _soft_confirm.TERM:
                 _services = await _soft_confirm.held_services(event, _allowed)
@@ -345,6 +355,14 @@ def _interactive_approval(
             if _kinds:
                 _covers = session_approvals.card_value(_kinds)
                 _person_only.update(person_only=True, session_allow=_covers)
+
+        def _answered_with() -> Any:
+            # A yes to the same kinds on another card of the chat answers this one.
+            _dash: Any = self.dashboard_state
+            return session_approvals.answered_with(
+                _mode_slot, _kinds, lambda: _dash.resolve_approval(approval_id, True)
+            )
+
         from kiro_crew.subagent_backend_guards import guard_hold_in
 
         # A start held for a backend guard: a bulk Trust or YOLO change is not a
@@ -762,10 +780,12 @@ def _interactive_approval(
                 # The prompt says what a yes on it covers, as the dashboard's button does.
                 _risk = person_ask.soft_card_text(_person_only)
                 _scope = session_approvals.scope_line(_person_only.get("session_allow", ""))
-                # A start held for a backend guard: no Trust button.
+                # A start held for a backend guard, or a card whose yes covers the
+                # session, which no other grant's press may stand for: no Trust button.
+                _no_trust = _guard_held or bool(_kinds)
                 blocks = _build_approval_blocks(
                     event,
-                    is_dm=is_dm and not _guard_held,
+                    is_dm=is_dm and not _no_trust,
                     source=source,
                     notice="\n".join(filter(None, [_risk, _scope and f"{_scope}."])),
                 )
@@ -789,7 +809,7 @@ def _interactive_approval(
                     provider=None,  # type: ignore[arg-type]
                     request_id=request_id,
                     session_key=parent_session_key,
-                    one_time=_guard_held,
+                    one_time=_no_trust,
                 )
                 key = f"{channel}:{approval_ts}"
                 _pending_approvals[key] = pending
@@ -832,8 +852,11 @@ def _interactive_approval(
                 # Read by the cleanup below even when the wait is cancelled,
                 # so a cancelled caller is not turned into a dashboard wait.
                 outcome = "expired"
+                _on_slack = False
                 try:
-                    outcome = await asyncio.wait_for(pending.future, timeout=approval_timeout)
+                    with _answered_with():
+                        outcome = await asyncio.wait_for(pending.future, timeout=approval_timeout)
+                    _on_slack = dashboard_future is None or not dashboard_future.done()
                     # Answered on Slack or the dashboard: a loop paused for
                     # approval in this thread resumes.
                     if nudge_key:
@@ -879,7 +902,7 @@ def _interactive_approval(
 
                     note_approval_expired()
                     return _by_host(False, DENY_CAUSE_APPROVAL_TIMEOUT)
-                return _by_person(outcome == "approved")
+                return _by_person(outcome == "approved", said_here=_on_slack)
             except Exception:
                 logger.debug("Slack approval failed, falling back to dashboard", exc_info=True)
 
@@ -893,8 +916,8 @@ def _interactive_approval(
             # nowhere else.
             if raise_when_unreachable and not self._dashboard_client_attached():
                 raise SpawnApprovalUnreachable("no dashboard client is connected")
-            return _by_person(
-                await self.dashboard_state.request_approval(
+            with _answered_with():
+                approved = await self.dashboard_state.request_approval(
                     approval_id,
                     source,
                     event.title,
@@ -910,7 +933,7 @@ def _interactive_approval(
                         else lambda cause: on_host_decision(request_id, cause)
                     ),
                 )
-            )
+            return _by_person(approved)
         if _child_lf or _held_call:
             # No human surface answered and none of the (skipped)
             # shortcuts may speak for an agent-authored request, for a call a

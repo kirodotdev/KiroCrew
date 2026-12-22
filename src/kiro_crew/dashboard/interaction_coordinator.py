@@ -260,8 +260,11 @@ class ApprovalCoordinator:
         timeout = (
             state._BACKGROUND_APPROVAL_TIMEOUT_SECS if is_background else state._APPROVAL_TIMEOUT
         )
+        from kiro_crew.dashboard import session_approvals
+
         try:
             approved = await asyncio.wait_for(future, timeout=timeout)
+            session_approvals.pass_session_yes(state, approval_id, future)
             if deny_override is not None:
                 deny_override["scope"] = str(record.get(_OVERRIDE_SCOPE, "")) if approved else ""
                 deny_override["by"] = str(record.get(_OVERRIDE_BY, "")) if approved else ""
@@ -426,7 +429,8 @@ class ApprovalCoordinator:
         """Allow the deny-rule override card *approval_id* with *action*.
 
         *action* is one of ``deny_override.DENY_OVERRIDE_ACTIONS``; its scope, and
-        *by* (``"person"``, or ``"yolo"`` for the sweep when YOLO is turned on), are
+        *by* (``"person"``, ``"yolo"`` for the sweep when YOLO is turned on, or
+        ``"session"`` for a yes to its kinds on another card), are
         written on the record for the waiting request. False for any other card,
         any other action, or a request already settled. The caller has checked the
         owner's own click, or that a live YOLO would have drawn no card.

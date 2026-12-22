@@ -115,7 +115,7 @@ async def _cron_run_single(
     # resubmit risks duplicate side effects (in-stream transient
     # errors are stream_and_collect's own retry's job).
     _prompt_dispatched = False
-    # How the browser tool's own card reads this run's mode, once the turn starts.
+    # How what follows this run reads the job's mode, once the turn starts.
     from kiro_crew.cron_service import run_mode
 
     _noted_mode: Callable[[], str] | None = None
@@ -330,11 +330,9 @@ async def _cron_run_single(
         await asyncio.to_thread(rebind_cron_session_template, session_key, cron_execution, job.name)
         # The job's own ``auto``, else the grant of the Bot that made it, read
         # against the live Profile (``owner_grant``) and re-read on every request.
-        # The Bot's grant reaches only this turn's own calls: the session's stored
-        # policy and a spawn's ``KIROCREW_APPROVAL_MODE`` keep the job's own mode,
-        # so no child holds a grant the Bot's Profile could not take back.
-        # shortcut: a spawn_run child of a Bot-granted job asks; carry the grant to
-        # children once the Profile change can revoke a cron session's policy.
+        # The session's stored policy and a spawn's ``KIROCREW_APPROVAL_MODE`` keep the
+        # job's own mode, so no child stores a grant the Bot's Profile could not take
+        # back: a child reads the Bot's grant through ``run_mode``, on every request.
         from kiro_crew.cron_service.owner_grant import fire_approval_mode
 
         _fire_execution = cron_execution
@@ -522,10 +520,9 @@ async def _cron_run_single(
         # This run's session reads the turns its jobs start once its turn ends.
         _jobs_on = _jobs_settle.track(session_key, client)
 
-        def _run_mode_now() -> str:
-            # Read from the scheduler's current record of the job, so a switch off Trust
-            # asks at the next call.
-            return _fire_mode(current_job(self.cron_svc, job))
+        # Read from the scheduler's current record of the job, so a switch off Trust
+        # asks at the next call, here and in what this run starts.
+        _run_mode_now = run_mode.JobMode(self.cron_svc, job, _fire_mode)
 
         _turn_kwargs: dict[str, Any] = dict(
             job_name=job.name,
@@ -601,7 +598,7 @@ async def _cron_run_single(
         # none either, as the turns their ends start run after the prompt, outside it.
         if job.persistent_session and not job.hide_in_chat and not _jobs_on:
             _live_run = crew_api_chat_stream.open_run(self.dashboard_state, session_key)
-        # The browser tool's own card asks this run's mode.
+        # The browser tool's own card and what this run starts ask the job's mode.
         run_mode.begin(session_key, _run_mode_now)
         _noted_mode = _run_mode_now
         result_text, _carried_credits = await _cron_stream_with_posttoken_resume(

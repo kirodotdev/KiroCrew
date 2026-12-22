@@ -52,6 +52,7 @@ from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.aws_vend import access
 from kiro_crew.aws_vend import state as aws_state
 from kiro_crew.dashboard import background_tasks as dash_bt
+from kiro_crew.dashboard import session_approvals
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_runner import AGENT_STARTED_ACTOR
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
@@ -97,6 +98,12 @@ EC2_TWO = "aws ec2 delete-volume --volume-id vol-made-up"
 S3_ONE = "aws s3 rb s3://made-up-bucket --force"
 
 _LIMIT_A, _LIMIT_B = "its rule to ask before a shell command", "its rule to ask before a build"
+
+#: The answer of a card's button that names what a yes covers for the session. A plain
+#: ``approved`` is any other yes.
+FOR_THE_SESSION = "for the session"
+Answer = str | Callable[[], str]
+Answers = Answer | tuple[Answer, ...]
 
 
 # ── Kinds of session ──
@@ -224,7 +231,7 @@ class Chat:
     async def turn(
         self,
         *script: LLMEvent | Callable[[], object],
-        answers: Mapping[str, str | tuple[str, ...]] | None = None,
+        answers: Mapping[str, Answers] | None = None,
         **opener: Any,
     ) -> None:
         """Run one turn that streams *script*; a callable in it runs while the turn runs.
@@ -262,18 +269,22 @@ class Chat:
     def _requests(script: tuple[Any, ...]) -> list[str]:
         return [str(item.request_id) for item in script if isinstance(item, LLMEvent)]
 
-    async def _answer(self, request: str, answers: str | tuple[str, ...]) -> None:
+    async def _answer(self, request: str, answers: Answers) -> None:
         """Answer each card *request* draws, until cancelled; one future per card."""
         futures, settled = self.slot._approval_futures, None
-        given = (answers,) if isinstance(answers, str) else answers
+        given = answers if isinstance(answers, tuple) else (answers,)
         for answer in itertools.chain(given, itertools.repeat("rejected")):
             await async_wait_until(
                 lambda: futures.get(request) not in (None, settled),
                 describe=lambda: f"request {request!r} drew no further card",
             )
             settled = futures[request]
-            if not settled.done():
-                settled.set_result(answer)
+            said = answer() if callable(answer) else answer
+            if settled.done():
+                continue
+            if said == FOR_THE_SESSION:
+                session_approvals.note_session_yes(settled)
+            settled.set_result("approved" if said == FOR_THE_SESSION else said)
 
     @property
     def drawn(self) -> list[dict[str, Any]]:
@@ -418,7 +429,7 @@ async def test_a_dangerous_cloud_command_asks_once_a_service_under_trust_only(ch
     chat = chat_of(kind, mode, deny_rules=False)
 
     await chat.turn(
-        shell(1, EC2_ONE), shell(2, EC2_TWO), shell(3, S3_ONE), answers={"req-1": "approved"}
+        shell(1, EC2_ONE), shell(2, EC2_TWO), shell(3, S3_ONE), answers={"req-1": FOR_THE_SESSION}
     )
 
     if mode == "yolo":
@@ -436,10 +447,44 @@ async def test_a_dangerous_cloud_command_asks_once_a_service_under_trust_only(ch
 @pytest.mark.asyncio
 async def test_a_yes_to_a_cloud_command_lasts_for_the_chats_later_turns(chat_of):
     chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
-    await chat.turn(shell(1, EC2_ONE), answers={"req-1": "approved"})
+    await chat.turn(shell(1, EC2_ONE), answers={"req-1": FOR_THE_SESSION})
     await chat.turn(shell(2, EC2_TWO))
     assert list(chat.cards) == ["req-1"]
     assert chat.approved == ["req-1", "req-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_plain_yes_to_a_cloud_command_covers_that_one_call(chat_of):
+    """An answer that did not say the session (``session_approvals.note_session_yes``): a
+    saved Always allow's, a Trust press's, an app's, a relayed pane's."""
+    chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
+    await chat.turn(shell(1, EC2_ONE), shell(2, EC2_TWO), answers={"req-1": "approved"})
+    assert list(chat.cards) == ["req-1", "req-2"]
+    assert chat.approved == ["req-1"]
+    assert kinds_of(chat.slot) == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_a_yes_on_another_card_answers_the_same_question_in_the_chat(chat_of):
+    chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
+
+    def _a_sub_agents_card_is_answered() -> str:
+        session_approvals.remember(chat.slot, ["cloud:aws ec2"])
+        return "rejected"  # Too late: the card is settled.
+
+    await chat.turn(shell(1, EC2_ONE), answers={"req-1": _a_sub_agents_card_is_answered})
+    assert chat.approved == ["req-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_back_on_normal_still_says_what_cannot_be_undone(chat_of):
+    """The session's yes is Trust's: on Normal the card asks again, with its warning."""
+    chat = chat_of(OWNER_CHAT, "normal", deny_rules=False)
+    chat.slot._session_approvals = {"cloud:aws ec2"}
+    await chat.turn(shell(1, EC2_ONE))
+    card = chat.cards["req-1"]
+    assert card["soft_confirm"] and card["soft_confirm_why"]
+    assert CARD_META_KEY not in card
 
 
 @pytest.mark.asyncio
@@ -496,20 +541,15 @@ async def test_a_yes_that_saved_an_always_allow_covers_that_one_call(
 
 
 @pytest.mark.asyncio
-async def test_a_yes_keeps_each_service_the_card_named_whatever_another_card_allowed(
-    chat_of, monkeypatch
-):
+async def test_a_yes_keeps_each_service_the_card_named_whatever_another_card_allowed(chat_of):
     """A sub-agent's card allowed one of them while this one waited."""
     chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
-    real = soft_confirm.held_now
 
-    async def _held_now(event: Any, allowed: frozenset[str] = frozenset()) -> Any:
-        if chat.drawn:
-            chat.slot._session_approvals = {*kinds_of(chat.slot), "cloud:aws ec2"}
-        return await real(event, allowed)
+    def _after_another_cards_yes() -> str:
+        session_approvals.remember(chat.slot, ["cloud:aws ec2"])
+        return FOR_THE_SESSION
 
-    monkeypatch.setattr(soft_confirm, "held_now", _held_now)
-    await chat.turn(shell(1, f"{S3_ONE} && {EC2_ONE}"), answers={"req-1": "approved"})
+    await chat.turn(shell(1, f"{S3_ONE} && {EC2_ONE}"), answers={"req-1": _after_another_cards_yes})
     assert chat.approved == ["req-1"]
     assert kinds_of(chat.slot) == {"cloud:aws ec2", "cloud:aws s3"}
 
@@ -667,6 +707,31 @@ async def test_a_command_under_trust_asks_for_each_rule_that_needs_its_own_yes(
     assert kinds_of(chat.slot) == kinds
 
 
+@pytest.mark.parametrize("before", ["trust", NORMAL])
+@pytest.mark.asyncio
+async def test_a_second_broken_rule_meets_the_yolo_turned_on_while_the_card_waited(chat_of, before):
+    """The first card asked about a dangerous cloud command too, which only a person may
+    answer under Trust. Once it is answered, YOLO decides the rest."""
+    chat = chat_of(OWNER_CHAT, before)
+
+    def _yolo_is_turned_on() -> str:
+        chat.state.enable_yolo()
+        return DENY_OVERRIDE_ONCE
+
+    await chat.turn(shell(1, f"{EC2_ONE} && {CHMOD}"), answers={"req-1": _yolo_is_turned_on})
+    assert len(chat.drawn) == 1
+    assert chat.approved == ["req-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_second_broken_rule_the_session_already_allows_draws_no_card(chat_of):
+    chat = chat_of(OWNER_CHAT, "trust")
+    chat.slot._session_approvals = {"deny:permissions"}
+    await chat.turn(shell(1, f"{EC2_ONE} && {CHMOD}"), answers={"req-1": DENY_OVERRIDE_SESSION})
+    assert len(chat.drawn) == 1
+    assert chat.approved == ["req-1"]
+
+
 # ── Row 4: a held Bot limit ──
 
 
@@ -690,7 +755,7 @@ async def test_a_held_bot_limit_asks_once_a_limit_under_trust_only(
     chat = chat_of(kind, mode, deny_rules=False)
 
     await chat.turn(
-        shell(1, "ls"), shell(2, "cat notes"), shell(3, "make"), answers={"req-1": "approved"}
+        shell(1, "ls"), shell(2, "cat notes"), shell(3, "make"), answers={"req-1": FOR_THE_SESSION}
     )
 
     if mode == "yolo":
@@ -712,10 +777,48 @@ async def test_a_held_bot_limit_asks_once_a_limit_under_trust_only(
 async def test_a_cloud_command_a_bot_limit_also_holds_names_both(chat_of, monkeypatch):
     _hold_limits(monkeypatch)
     chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
-    await chat.turn(shell(1, EC2_ONE), shell(2, EC2_TWO), answers={"req-1": "approved"})
+    await chat.turn(shell(1, EC2_ONE), shell(2, EC2_TWO), answers={"req-1": FOR_THE_SESSION})
     assert list(chat.cards) == ["req-1"]
     assert chat.cards["req-1"][CARD_META_KEY] == f"aws ec2\nlimit:{_LIMIT_A}"
     assert kinds_of(chat.slot) == {"cloud:aws ec2", f"limit:{_LIMIT_A}"}
+
+
+@pytest.mark.asyncio
+async def test_turning_trust_on_leaves_a_waiting_bot_limit_card_open(chat_of, monkeypatch):
+    """Trust would have drawn that card itself, so its sweep of waiting cards passes it by."""
+    from kiro_crew.dashboard import chat_handlers
+
+    _hold_limits(monkeypatch)
+    chat = chat_of(OWNER_CHAT, NORMAL, deny_rules=False)
+
+    def _trust_is_turned_on() -> str:
+        chat_handlers._sweep_pending_approvals(chat.state, chat.slot, "trust", lambda c: c)
+        return "rejected"
+
+    await chat.turn(shell(1, "ls"), answers={"req-1": _trust_is_turned_on})
+    assert list(chat.cards) == ["req-1"] and chat.approved == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("temp_data_home", "fake_aws")
+@pytest.mark.skipif(os.name != "posix", reason="no masked child exists on Windows")
+async def test_a_yes_to_a_bot_limit_confirms_no_aws_role_for_the_other_chats(
+    chat_of, tmp_path, monkeypatch
+):
+    """The card named the limit alone. Trust confirmed the account and role, for this chat."""
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: [_LIMIT_A])
+    chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
+    session = effective_session_key(chat.slot)
+    event, options = event_from_wire(with_options=True)
+    await chat.turn(event, answers={str(event.request_id): FOR_THE_SESSION})
+    assert chat.cards[str(event.request_id)][CARD_META_KEY] == f"1\nlimit:{_LIMIT_A}"
+
+    transport, _sent = _transport(tmp_path / "harness", session=session)
+    _hand_to_transport(transport, event, options)
+    assert await transport.approve_tool(42) is True
+    assert (await access.answer(session, ARGS))["ok"] is True
+    assert aws_state.confirmed_in(KEY, session) == session
+    assert not aws_state.confirmed_in(KEY, "dashboard:another-chat")
 
 
 # ── Row 5: a rule held for a person ──

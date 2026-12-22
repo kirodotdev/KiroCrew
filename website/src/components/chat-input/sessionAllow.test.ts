@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest'
-import { allowLabel, coversIrreversible, sessionAllowLabel } from './sessionAllow'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
+import { allowLabel, asNamed, coversIrreversible, sessionAllowLabel } from './sessionAllow'
+
+const pane = vi.hoisted(() => ({ relayed: false }))
+vi.mock('../../lib/basePath', async (original) => ({ ...await original<typeof import('../../lib/basePath')>(), isRelayedPane: () => pane.relayed }))
+beforeEach(() => { pane.relayed = false })
 
 describe('sessionAllowLabel', () => {
   it.each([
@@ -23,6 +27,20 @@ describe('sessionAllowLabel', () => {
     ['aws ec2', true], ['1\naws ec2', true], ['1\nlimit:its rule to ask', false], ['rule', false], ['', false], [undefined, false],
   ])('says whether %j covers commands that cannot be undone', (sent, risky) => {
     expect(coversIrreversible(sent)).toBe(risky)
+  })
+
+  it('decides for the session only a request whose button named what a yes covers', () => {
+    const target = { origin: 'native' as const, id: 'r1', slot: 's1', mid: 'm1' }
+    expect(asNamed(target, 'aws ec2')).toEqual({ ...target, scope: 'session' })
+    expect(asNamed(target, undefined)).toBe(target)
+  })
+
+  it('names no session in a relayed pane, whose yes covers one call', () => {
+    pane.relayed = true
+    const target = { origin: 'native' as const, id: 'r1', slot: 's1', mid: 'm1' }
+    expect(allowLabel('aws ec2')).toBe('Allow once')
+    expect(coversIrreversible('aws ec2')).toBe(false)
+    expect(asNamed(target, 'aws ec2')).toBe(target)
   })
 
   it('shows the command as sent, never as a placeholder to fill', () => {

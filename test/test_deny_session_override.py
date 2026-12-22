@@ -1685,7 +1685,6 @@ class TestAnswerRoute:
             fut,
             action,
             from_app=from_app,
-            delegated=False,
             strict_native=native,
         )
         if code is None:

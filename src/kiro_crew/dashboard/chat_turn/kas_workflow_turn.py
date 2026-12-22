@@ -97,6 +97,7 @@ async def _turn_kas_workflows(
     from kiro_crew.kas_workflows.router import (
         reconnect_from_turn as reconnect_kas_workflow_from_turn,
     )
+    from kiro_crew.kas_workflows.router_base import RunOrigin
 
     client = turn.client
     is_new = turn.is_new
@@ -136,7 +137,7 @@ async def _turn_kas_workflows(
     if turn._kas_observe:
         # The turn that reads a run's end inherits the run's origin; read before
         # the token is spent.
-        _run_from_channel = get_kas_workflow_router().observe_from_channel(message)
+        _run_origin = get_kas_workflow_router().observe_from_channel(message)
         _observe_refusal = observe_kas_workflow_from_turn(
             slot.key, message, client, is_new=is_new and not observes_run_parent
         )
@@ -144,13 +145,15 @@ async def _turn_kas_workflows(
             slot.append("assistant", _observe_refusal, "msg msg-a")
             state.push_slots_update()
             return _Flow.END
-        if _run_from_channel:
+        if _run_origin is not RunOrigin.CHAT:
             # The turn's own calls and a run its model starts keep the
             # ``--approval yolo`` grant away, as the run's steps do, and neither
             # YOLO nor the owner's Trust answers a deny-rules override or a
             # confirm-only ask on it, nor passes one for a sub-agent it spawns
             # (readers: ``slot_ladder``'s comment on the field).
             slot._turn_run_from_channel = True
+            # A run no mode answers for hands that on to one this turn starts.
+            slot._turn_foreign_steered = _run_origin is RunOrigin.OUTSIDE
             from kiro_crew.dashboard.deny_override import mark_wake_foreign
 
             # Nor does the wake of a job it starts (``background_tasks``).

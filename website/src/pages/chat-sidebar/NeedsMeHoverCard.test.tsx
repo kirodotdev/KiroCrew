@@ -345,6 +345,8 @@ describe('NeedsMeHoverCard', () => {
     // No line beside it says the yes is for once.
     expect(screen.queryByTestId('needs-me-decision-hint')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ scope: 'session' }), 'approve', expect.any(String)))
   })
 
   it('a press refused as no longer pending shows the refusal as status, not the muted expired label (#18203)', async () => {

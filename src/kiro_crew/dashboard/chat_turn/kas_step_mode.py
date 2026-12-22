@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard.deny_override import turn_follows_chat_mode
+from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
+from kiro_crew.dashboard.deny_override import slot_is_apps, turn_follows_chat_mode
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
         _auto_approve_reason,
         _slot_is_trusted,
     )
+    from kiro_crew.kas_workflows.router_base import RunOrigin
 
 
 def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[bool], tuple[str, str]]:
@@ -24,49 +26,84 @@ def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[bool], tuple[str, 
     launch grant (``yolo_reaches``): the process-wide override where it reaches
     this chat, or this chat's trust (session or scoped), is ``trust``;
     ``_trust_reads`` alone is ``trust_reads``; anything else is ``normal``. The
-    router passes whether channel content started the step's run, which it keeps
+    router passes whether the step's run is a channel's, which it keeps
     from the run's first sighting (:func:`_kas_turn_channel_reader`), as the
     chat's turn passes its own ``_directive_channel_origin``. Read at request
     time, not captured, so the picker's change reaches the next step. The reader carries
     the chat, whose session keeps what its owner already allowed.
+
+    The chat's own run was judged when it started, so a turn that runs in the chat when
+    the step asks changes nothing (``answering_mode.chat_mode``'s *granted*).
     """
 
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.kas_workflows.router_base import ChatModeReader
+
     def read(from_channel: bool) -> tuple[str, str]:
-        yolo = bool(
-            state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=from_channel)
-        )
-        if yolo or _slot_is_trusted(slot):
+        granted = not from_channel
+        mode = answering_mode.chat_mode(state, slot, channel_origin=from_channel, granted=granted)
+        yolo = mode == answering_mode.YOLO
+        if yolo or _slot_is_trusted(slot, granted=granted):
             return "trust", _auto_approve_reason(slot, yolo)
         if getattr(slot, "_trust_reads", False):
             return "trust_reads", "trust_reads"
         return "normal", ""
 
-    from kiro_crew.kas_workflows.router_base import ChatModeReader
-
     return ChatModeReader(read, slot)
 
 
-def _kas_turn_channel_reader(slot: Any) -> Callable[[], bool]:
-    """Whether channel content reached the chat's running turn, read when a run is first seen.
+def _turn_works_for_another(slot: Any) -> bool:
+    """Whether *slot*'s running turn does the work of someone its mode never answers for.
 
-    The router keeps the answer with each run its chat's model starts, for the
-    run's whole life, and hands it to :func:`_kas_step_mode_reader`. True while a
-    channel message opened the running turn or was steered into it, or the turn
-    reads the end of a run channel content started (the flags ``yolo_reaches``
-    reads during a turn), on any other turn that does not follow the chat's mode (a
-    Dashboard card's, an app's, a listed sender's, a teammate's), and when no turn
-    runs: a run first seen then cannot be put on a dashboard turn.
+    A Dashboard card's turn, an untrusted channel sender's, an app's, a dashboard user's who
+    is not the owner, a job's wake one of those may stand behind, and a turn that took such
+    text after it opened. Not a listed channel sender's own message, whose turn takes the
+    chat's tool grants. An app's own chat has only its own grants to take, so there only a
+    card's turn counts.
     """
+    from kiro_crew.dashboard import card_send
+    from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 
-    def read() -> bool:
+    if card_send.card_turn_running(effective_session_key(slot)):
+        return True
+    if slot_is_apps(slot):
+        return False
+    if getattr(slot, "_turn_foreign_steered", False) is True:
+        return True
+    if getattr(slot, "_turn_mode_opener", False) is True:
+        return False
+    row = getattr(slot, "_turn_row", None) or {}
+    return (
+        getattr(slot, "_turn_user_sent", False) is True
+        or (row.get("meta") or {}).get(TURN_ACTOR_META_KEY) == "app"
+        or running_wake_takes_no_grant(slot)
+    )
+
+
+def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin]:
+    """Whose work a run does that the chat's model starts now, read when it is first seen.
+
+    The router keeps the answer with the run for its whole life
+    (``router_base.RunOrigin``). Another's on a turn that works for one
+    (:func:`_turn_works_for_another`). A channel's while a channel message opened the
+    running turn or was steered into it, or the turn reads the end of a channel's run (the
+    flags ``yolo_reaches`` reads during a turn), on any other turn that does not follow the
+    chat's mode, and when no turn runs: a run first seen then cannot be put on a dashboard
+    turn. Else the chat's own.
+    """
+    from kiro_crew.kas_workflows.router_base import RunOrigin
+
+    def read() -> RunOrigin:
         if getattr(slot, "turn_running", False) is not True:
-            return True
-        if not turn_follows_chat_mode(slot):
-            return True
-        return any(
+            return RunOrigin.CHANNEL
+        if _turn_works_for_another(slot):
+            return RunOrigin.OUTSIDE
+        from_channel = any(
             getattr(slot, name, False) is True
             for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
         )
+        own = slot_is_apps(slot) or turn_follows_chat_mode(slot)
+        return RunOrigin.CHAT if own and not from_channel else RunOrigin.CHANNEL
 
     return read
 

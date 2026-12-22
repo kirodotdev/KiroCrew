@@ -591,6 +591,9 @@ class TurnDriver:
         ``auto_approve_session``. For a grant that covers the turn sender's own
         calls only: it receives the EVENT so the caller can refuse a helper
         agent's call, which arrives on the same stream.
+    owners_turn:
+        False when the sender is not the channel's owner: no mode then confirms an AWS
+        account and role on this turn (``person_holds.left_to_person``).
     directive_consumer:
         Optional async callback ``(kind, args) -> None``. When set, the driver
         decodes session-directive markers from genuine directive-tool results
@@ -643,6 +646,7 @@ class TurnDriver:
         auto_approve_tool: AutoApprovePredicate | None = None,
         auto_approve_session: Callable[[], bool] | None = None,
         auto_approve_sender: AutoApprovePredicate | None = None,
+        owners_turn: bool = True,
         deny_all_tools: bool = False,
         tool_gate: Callable[[Any], str] | None = None,
         directive_consumer: DirectiveConsumer | None = None,
@@ -684,6 +688,7 @@ class TurnDriver:
         self.auto_approve_tool = auto_approve_tool
         self.auto_approve_session = auto_approve_session
         self.auto_approve_sender = auto_approve_sender
+        self.owners_turn = owners_turn
         self.deny_all_tools = deny_all_tools
         # Audit identity ONLY — injected by the caller (which owns the session
         # key and agent name) so the driver's security-decision audit rows are
@@ -1579,7 +1584,7 @@ class TurnDriver:
                 # so posting buttons would leave the user with dead controls.
                 # The prompt is answerable from its dispatch: its wait starts here.
                 _asked = trace_steps.asked_now()
-                if asks_person(self.approval_mode, _held) and self.decider is not None:
+                if asks_person(self, _held) and self.decider is not None:
                     # The prompt names the tool from the PERMISSION event's own
                     # title, and its purpose from the tool_call that shares the
                     # id. A renderer that instead remembers the last titled
@@ -1944,7 +1949,7 @@ class TurnDriver:
         """
         from kiro_crew.approval_mode_policy import session_mode_permitted
 
-        if held_for_person(self.approval_mode, held):
+        if held_for_person(self, held):
             if self.decider is None:
                 return False
         elif self.approval_mode == APPROVAL_AUTO:

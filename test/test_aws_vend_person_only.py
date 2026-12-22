@@ -306,18 +306,24 @@ async def test_a_run_with_no_approver_approves_once_the_hold_is_out_of_the_way(m
     provider.approve_tool.assert_awaited_once()
 
 
-@pytest.mark.parametrize("rung", ["spawn-hook", "auto", "session", "yolo", "sender"])
-def test_messaging_channels(held, monkeypatch, rung):
+@pytest.mark.parametrize("owners_turn", [True, False], ids=["owner", "another-sender"])
+@pytest.mark.parametrize("rung", ["spawn-hook", "auto", "trust", "session", "yolo", "sender"])
+def test_messaging_channels(held, monkeypatch, rung, owners_turn):
     """``messaging/driver.py``: Discord, Telegram, Teams, Slack's transport and the rest.
 
-    A session on Trust or YOLO answers a first use, each by its own name. A hook does not,
-    nor ``auto``, the default the owner did not pick here, nor a sender's own Trust, which
-    is another person's.
+    On the owner's turn a session on Trust or YOLO answers a first use, each by its own
+    name. A hook does not, nor ``auto``, the default the owner did not pick here, nor a
+    sender's own Trust, which is another person's. On another sender's turn nothing does.
     """
     from test_messaging_driver import _RecordingRenderer, _ScriptedProvider
 
     from kiro_crew.messaging import driver as driver_mod
-    from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE, TurnDriver
+    from kiro_crew.messaging.driver import (
+        APPROVAL_AUTO,
+        APPROVAL_INTERACTIVE,
+        APPROVAL_TRUST,
+        TurnDriver,
+    )
 
     monkeypatch.setattr(driver_mod.name_grant, "refusal_for_event", AsyncMock(return_value=None))
     event = event_from_wire()
@@ -333,7 +339,10 @@ def test_messaging_channels(held, monkeypatch, rung):
             provider,
             _RecordingRenderer(),
             decider=decider,
-            approval_mode=APPROVAL_AUTO if rung == "auto" else APPROVAL_INTERACTIVE,
+            approval_mode={"auto": APPROVAL_AUTO, "trust": APPROVAL_TRUST}.get(
+                rung, APPROVAL_INTERACTIVE
+            ),
+            owners_turn=owners_turn,
             auto_approve_tool=lambda ev: rung == "spawn-hook",
             auto_approve_session=lambda: rung in ("session", "yolo"),
             auto_approve_sender=lambda ev: rung == "sender",
@@ -341,7 +350,7 @@ def test_messaging_channels(held, monkeypatch, rung):
         ).run("hello")
     )
 
-    if held and rung in ("spawn-hook", "auto", "sender"):
+    if held and (rung in ("spawn-hook", "auto", "sender") or not owners_turn):
         assert asked == [event]
         _shows_identity(asked[0].tool_input)
         assert provider.approved == [] and provider.rejected == [event.request_id]

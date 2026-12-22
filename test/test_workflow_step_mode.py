@@ -489,6 +489,38 @@ async def test_the_start_route_reads_the_turn_that_asked_when_the_request_arrive
     assert bool(step.approved) is (starter == "owner")
 
 
+@pytest.mark.parametrize("who", ["owner", "teammate"])
+@pytest.mark.asyncio
+async def test_a_run_that_ends_lends_its_start_request_to_no_later_turn(host, who):
+    """A run's end opens a turn in the context its start request was served in; a workflow
+    started there is that turn's, whoever asked for the one that ended."""
+    host.mode("yolo")
+    host.sessions.script = _calls(CHMOD)
+    first = await host.service.start(_SCRIPT, session_key=CHAT, author=CHAT)
+    await host.settled(first)
+    later: list[asyncio.Task[dict[str, Any]]] = []
+
+    def _on_done(_run_id: str, _snapshot: dict[str, Any]) -> None:
+        if not later:
+            (host.outside_turn if who == "owner" else host.owner_turn)()
+            start = host.service.start(_SCRIPT, session_key=CHAT, author=CHAT)
+            later.append(asyncio.create_task(start))
+
+    host.service.registry.set_on_done(_on_done)
+
+    @launch_on_arrival
+    async def _route(_request: Any) -> dict[str, Any]:
+        if who == "teammate":
+            return await host.service.rerun_subtree(first["run_id"], caller_session="", owner=True)
+        return await host.service.start(_SCRIPT, session_key=CHAT, author=CHAT)
+
+    auth = {"internal_auth": True} if who == "owner" else {"app": "", "user": "p_made_up"}
+    await _route(_request(host, CHAT, **auth))
+    await async_wait_until(lambda: later, describe=lambda: "the run's end")
+    step = await host.settled(await later[0])
+    assert bool(step.approved) is (who == "teammate")
+
+
 @pytest.mark.parametrize("named", [CHAT, PAGE, ""], ids=["the_owners_chat", "page", "no_session"])
 @pytest.mark.parametrize("rerun", [False, True], ids=["start", "rerun"])
 @pytest.mark.parametrize("who", ["owner", "teammate"])

@@ -14,6 +14,11 @@ purpose (the owner's ruling, ``docs/decisions/``, "what Trust and YOLO answer"):
 A rule held for a person (``deny_scope.held_for_a_person``: a disk or home wipe, a
 protected push, a reverse shell) has no kind here, so its card shows on every call.
 
+Only the button that names those kinds gives that yes (:func:`note_session_yes`), pressed
+by someone who may give a standing answer there (:func:`owners_press`). Every other yes to
+such a card covers the one call: a plain approve from a surface that shows no scope, a
+saved Always allow, a Trust press, an app's or a relayed pane's.
+
 The kinds live on the slot (``_ChatSlot._session_approvals``), in memory only: they
 end with the slot or a gateway restart, and never touch a settings file. A sub-agent
 reads the chat its spawn tree started from.
@@ -21,7 +26,10 @@ reads the chat its spawn tree started from.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import weakref
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.security import deny_scope, redact_credentials, redact_exfiltration_urls
@@ -40,6 +48,65 @@ RULE_ALONE = "rule"
 LIMIT_MARK = "limit:"
 #: How much of a held Bot limit's text a button names.
 _LIMIT_TEXT_CAP = 80
+
+
+#: The waiting cards, by the future their answer settles, whose yes is for the session.
+_SESSION_YES: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def note_session_yes(future: Any) -> None:
+    """Record, right before *future* takes a yes, that the yes is for the session."""
+    if future is not None:
+        _SESSION_YES.add(future)
+
+
+def is_session_yes(future: Any) -> bool:
+    """Whether the yes *future* took is for the session (:func:`note_session_yes`)."""
+    return future in _SESSION_YES
+
+
+def pass_session_yes(state: Any, approval_id: str, future: Any) -> None:
+    """Hand the session yes *future* took, if it did, to the approver that waits on the
+    coordinator's request *approval_id* and is told only yes or no
+    (:func:`take_session_yes`)."""
+    if is_session_yes(future):
+        state.__dict__.setdefault("_session_yes", set()).add(approval_id)
+
+
+def take_session_yes(state: Any, approval_id: str) -> bool:
+    """Whether the coordinator's request *approval_id* took a session yes; asked once."""
+    waiting = state.__dict__.get("_session_yes") if state is not None else None
+    if not waiting or approval_id not in waiting:
+        return False
+    waiting.discard(approval_id)
+    return True
+
+
+def owners_press(request: Any, *, teammates: bool = False) -> bool:
+    """Whether *request* is the machine owner's press on their own dashboard, which may give
+    a standing answer: not an app's, an internal caller's or a relayed pane's, which
+    decides one call.
+
+    *teammates* counts a Shared Crew teammate's too, who answers a session's card as the
+    owner does (``is_owner_dashboard_request``). A sub-agent's deny-rule override is the
+    owner's alone.
+    """
+    # circular import: both reach the approval handlers, which import this.
+    from kiro_crew.dashboard.handlers import source_providers
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    if relayed_by_pane(request) or request.get("internal_auth") is True:
+        return False
+    if teammates:
+        return source_providers.is_owner_dashboard_request(request)
+    return source_providers.is_host_owner_dashboard_request(request)
+
+
+def says_session(request: Any, body: Any) -> bool:
+    """Whether *request*, with JSON *body*, answers a card for the session: it says so
+    (``scope``), and it is a press that may (:func:`owners_press`)."""
+    said = isinstance(body, Mapping) and body.get("scope") == "session"
+    return said and owners_press(request, teammates=True)
 
 
 def deny_kind(key: str) -> str:
@@ -132,6 +199,36 @@ def covers(slot: Any, kind: str) -> bool:
     return bool(kind) and kind in kinds_of(slot)
 
 
+@dataclass(eq=False)
+class _Waiting:
+    """A card that waits in *slot*'s chat for a yes to *kinds*; *settle* answers it."""
+
+    slot: Any
+    kinds: frozenset[str]
+    settle: Callable[[], Any]
+
+
+_WAITING: list[_Waiting] = []  # process-cache-ok: each entry leaves with its own wait
+
+
+@contextmanager
+def answered_with(slot: Any, kinds: Iterable[str], settle: Callable[[], Any]) -> Iterator[None]:
+    """Within it, a yes on another card that leaves every one of *kinds* allowed in *slot*'s
+    session answers this card too, by *settle*: parallel sub-agents ask the same question
+    at once. Never a card that names no kind."""
+    card = _Waiting(slot, frozenset(kinds), settle)
+    _WAITING.append(card)
+    try:
+        yield
+    finally:
+        _WAITING.remove(card)
+
+
 def remember(slot: Any, kinds: Iterable[str]) -> None:
-    """Allow *kinds* for the rest of *slot*'s session."""
+    """Allow *kinds* for the rest of *slot*'s session, and answer the cards waiting in it
+    for nothing else (:func:`answered_with`)."""
     slot._session_approvals = {*kinds_of(slot), *(kind for kind in kinds if kind)}
+    allowed = kinds_of(slot)
+    for card in list(_WAITING):
+        if card.slot is slot and card.kinds and card.kinds <= allowed:
+            card.settle()

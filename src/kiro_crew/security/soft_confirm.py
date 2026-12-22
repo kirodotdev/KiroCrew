@@ -43,7 +43,6 @@ import json
 import logging
 import re
 import shlex
-from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib import resources
 from typing import Any
@@ -724,19 +723,10 @@ def held_hits(event: Any, allowed: frozenset[str] = frozenset()) -> list[Hit]:
     return [h for h in hits if not off.lets_run(h) and service_label(h.row) not in allowed]
 
 
-async def held_now(event: Any, allowed: frozenset[str] = frozenset()) -> tuple[Hit, ...]:
-    """:func:`held_hits`, read off the event loop."""
-    return tuple(await asyncio.to_thread(held_hits, event, allowed))
-
-
-def services_of(hits: Iterable[Hit]) -> tuple[str, ...]:
-    """The services a yes to *hits* covers under Trust, in command order."""
-    return tuple(dict.fromkeys(service_label(hit.row) for hit in hits))
-
-
 async def held_services(event: Any, allowed: frozenset[str] = frozenset()) -> tuple[str, ...]:
-    """The services a yes to held *event* covers under Trust (:func:`services_of`)."""
-    return services_of(await held_now(event, allowed))
+    """The services a yes to held *event* covers under Trust, in command order. Off the loop."""
+    hits = await asyncio.to_thread(held_hits, event, allowed)
+    return tuple(dict.fromkeys(service_label(hit.row) for hit in hits))
 
 
 def held_hit(event: Any, allowed: frozenset[str] = frozenset()) -> Hit | None:

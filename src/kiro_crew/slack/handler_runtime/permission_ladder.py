@@ -384,17 +384,15 @@ async def _answer_permission_request(
         )
         return False
 
-    # ``auto``, Trust and YOLO answer a plan handoff held for nothing else
-    # (``held_past_trust``). The owner's Trust and YOLO answer a first AWS use on their own
-    # turn; ``auto``, the default mode, and a shared user's turn leave it to a person.
-    from kiro_crew.aws_vend.hold import HELD_PHRASE as AWS_FIRST_USE
+    # What a mode leaves to a person here, as on the transport path (``person_holds``).
+    from kiro_crew.messaging.person_holds import left_to_person
 
-    _trust_held = person_ask.held_past_trust(_held)
     _yolo_now = _yolo_for(turn, session_key)
-    if AWS_FIRST_USE in _held and (
-        is_shared_listed(turn.user_id) or not (_yolo_now or is_session_trusted(session_key))
-    ):
-        _trust_held = [*_trust_held, AWS_FIRST_USE]
+    _trust_held = left_to_person(
+        _held,
+        owners_mode=not is_shared_listed(turn.user_id)
+        and (_yolo_now or is_session_trusted(session_key)),
+    )
     if approval_mode == APPROVAL_AUTO and not _trust_held:
         # The dispatcher folds a live YOLO into ``auto``, so ask which one answers.
         person_ask.answered_by_mode(event, "yolo" if _yolo_now else "trust")

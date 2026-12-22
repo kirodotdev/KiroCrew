@@ -44,7 +44,7 @@ import { offeredReplyOptions } from '../chat/command-center/model'
 import { parseOptions } from '../../app-sdk/protocol'
 import { approvalKey, collectAsks, lastAssistantText, slotNeedsMe, type CardQuestion, type NeedsMeAsk } from './needsMeCard'
 import { pickRecap } from '../../types/sessionSummary'
-import { coversIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
+import { asNamed, coversIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
 import { SessionRiskLine } from '../../components/HighRiskLine'
 
 /** The pointer must rest this long on a row before the card opens. */
@@ -272,7 +272,7 @@ function NeedsMeCard({ identity, drafts, inFlight, row, focusReply, cardRef, dra
     setOutcomes(o => ({ ...o, [k]: 'pending' }))
     const set = (v: Outcome) => setOutcomes(o => ({ ...o, [k]: v }))
     const decision = approve ? 'approved' : 'rejected_once'
-    api.decideApproval(rowTarget, toApiDecision(decision), mintResponseId()).then(() => {
+    api.decideApproval(asNamed(rowTarget, a.sessionAllow), toApiDecision(decision), mintResponseId()).then(() => {
       set(approve ? 'approved' : 'denied')
       dispatch(resolveApprovalRow({ target: rowTarget, decision }))
     }).catch((err: unknown) => {

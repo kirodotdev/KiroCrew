@@ -32,6 +32,7 @@ from test_trust_yolo_rule_table import (
     CHMOD,
     CHMOD_KEY,
     EC2_ONE,
+    FOR_THE_SESSION,
     S3_ONE,
     TEARDOWN,
     TEARDOWN_KEY,
@@ -48,12 +49,11 @@ from kiro_crew.dashboard import deny_override
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_META_KEY,
     DENY_OVERRIDE_SESSION,
-    RUN_TAKES_MODE,
+    RUN_FOLLOWS,
     SPAWN_DASHBOARD_STATE,
     SPAWN_FOLLOWS_CHAT_MODE,
 )
 from kiro_crew.dashboard.handlers import browser_card_ask
-from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator
 from kiro_crew.dashboard.session_approvals import CARD_META_KEY, kinds_of
 from kiro_crew.execution_context import execution_for_store
 from kiro_crew.messaging import owner_grants
@@ -78,8 +78,7 @@ async def _call(run: harness.Run, event: Any, *answers: str) -> Settled:
         )
         (approval,) = pending
         run.cards.append(dict(pending[approval]))
-        if not ApprovalCoordinator.resolve_state_override(run.state, approval, answer):
-            run.state.resolve_state_approval(approval, answer == "approved")
+        run.answer(approval, answer)
         await async_wait_until(
             lambda: approval not in pending, describe=lambda: "the answered card is still open"
         )
@@ -169,7 +168,7 @@ async def test_a_yes_to_a_cloud_rule_covers_its_own_service_and_no_other(run_und
     refused = await _call(run, shell(3, EC2_ONE, **_ROUTED), "rejected")
     assert not refused.approved and refused.by == "person"
     assert run.cards[1][CARD_META_KEY] == "aws ec2"
-    assert (await _call(run, shell(4, EC2_ONE, **_ROUTED), "approved")).approved
+    assert (await _call(run, shell(4, EC2_ONE, **_ROUTED), FOR_THE_SESSION)).approved
     assert (await _call(run, shell(5, EC2_ONE, **_ROUTED))).approved
     assert len(run.cards) == 3
     assert kinds_of(run.slot) == {"deny:cloud", "cloud:aws s3", "cloud:aws ec2"}
@@ -210,16 +209,16 @@ async def test_a_chats_own_yolo_answers_only_for_a_run_that_follows_it(
     settled = await _call(run, shell(1, "ls", **_ROUTED), *(() if follows else ("rejected",)))
     assert settled.approved is follows
 
-    told: list[bool] = []
+    told: list[str] = []
 
     async def _decline(_request_id: str, _what: str, _parent: str) -> bool:
-        told.append(RUN_TAKES_MODE.get())
+        told.append(RUN_FOLLOWS.get())
         return False
 
     manager = run.state.subagents
     manager._on_spawn_approval = _decline
     await manager._spawn_with_approval(run.info)
-    assert told == [follows]
+    assert told == [CHAT if follows else ""]
 
 
 # ── A run an app started, and a job an app made ──

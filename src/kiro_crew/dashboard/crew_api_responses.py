@@ -1134,7 +1134,12 @@ def _start_nudge(
             state,
             slot,
             _run_chat(
-                state, slot, nudge, _directive_user_origin=grant is None, _message_is_typed=False
+                state,
+                slot,
+                nudge,
+                _directive_user_origin=grant is None,
+                _directive_owner_origin=grant is None,
+                _message_is_typed=False,
             ),
         )
     slot.task = task
@@ -1325,6 +1330,9 @@ async def _run(
                         slot,
                         prompt,
                         _directive_user_origin=grant is None,
+                        # With no grant only the machine's owner gets this far
+                        # (``_host_owner_refusal``).
+                        _directive_owner_origin=grant is None,
                         # The prompt is composed from the request's items, not typed.
                         _message_is_typed=False,
                     ),

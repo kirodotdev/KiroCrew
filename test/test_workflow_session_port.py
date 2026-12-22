@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+from unittest.mock import AsyncMock
 
 import pytest
 from chat_test_helpers import _make_state
@@ -43,6 +44,7 @@ from kiro_crew.dashboard.workflow_session_port import (
     WorkflowSessionError,
     WorkflowSessionPort,
 )
+from kiro_crew.dashboard.workflow_step_mode import RunLaunch
 from kiro_crew.history import ConversationLog
 from kiro_crew.workflow_memory import WorkflowScope
 from kiro_crew.workflows import BudgetExceeded
@@ -736,6 +738,21 @@ def test_send_to_session_reaches_only_sessions_the_launcher_opened(setup, monkey
 
     assert asyncio.run(_send_child())["ok"] is True
     assert set(ran) == {child.key}
+
+
+@pytest.mark.parametrize("follows", [True, False], ids=["owners_turn", "outside_turn"])
+def test_a_scripts_send_is_the_words_of_the_turn_that_started_the_run(setup, monkeypatch, follows):
+    """A card's, an app's or a teammate's run regains no mode by sending to another session."""
+    state, launcher, port = setup
+    sent = AsyncMock(return_value={"ok": True, "target": "chat-5"})
+    monkeypatch.setattr("kiro_crew.dashboard.session_control.send_to_target", sent)
+    port.launches.bind("wf_1", RunLaunch(state, _key(launcher), follows), AsyncMock())
+    asyncio.run(
+        _verb(port, "send_to_session")(
+            run_id="wf_1", caller_session_key=_key(launcher), slot="chat-5", message="go"
+        )
+    )
+    assert sent.await_args.kwargs["outside_text"] is not follows
 
 
 def _send_script(n: int) -> str:

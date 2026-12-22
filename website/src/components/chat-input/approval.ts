@@ -31,6 +31,7 @@ import { refusalText } from '../../utils/toolGrantRefusal'
 import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { COMMAND_WRAP } from './commandWrap'
+import { asNamed, sessionAllowLabel } from './sessionAllow'
 import { CommandFamily } from './commandFamily'
 import { attachUserScrollIntent } from '../../utils/searchScroll'
 import { showInvisible } from '../../utils/invisibleText'
@@ -525,7 +526,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       // from the click: the server's deadline starts on receipt, so the grant
       // never ends before the time shown here.
       // A yes the server keeps for the session is not "Allowed once"; its button said so.
-      const receipt = withReceipt && !(approvalSessionAllow && effective === 'approved') ? decisionReceipt(effective, approvalTarget?.origin, effective === decision ? ttlSeconds : undefined, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass) : null
+      const receipt = withReceipt && !(effective === 'approved' && sessionAllowLabel(approvalSessionAllow)) ? decisionReceipt(effective, approvalTarget?.origin, effective === decision ? ttlSeconds : undefined, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass) : null
       // Not shown when the composer has moved to another session since the
       // click: the line would sit over a session it says nothing about.
       const answered = approvalKey
@@ -648,7 +649,9 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       // (a trust verb with no slot to hold it) goes out as a reject, so the
       // receipt names a reject.
       if (decision !== 'approved' && decision !== 'rejected_once') effective = 'rejected'
-      api.decideApproval(approvalTarget, toApiDecision(decision), responseId).then(finish).catch(fail)
+      // A saved Always allow approves this one call: what the owner saved is the rest.
+      const target = withReceipt ? asNamed(approvalTarget, approvalSessionAllow) : approvalTarget
+      api.decideApproval(target, toApiDecision(decision), responseId).then(finish).catch(fail)
     }
   }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc])
 

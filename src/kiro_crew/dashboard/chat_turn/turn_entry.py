@@ -389,11 +389,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
             Stats().inc_message_admitted()
         # The owner mark comes from THIS turn's own call (`_directive_owner_origin`,
         # passed by a dashboard handler or the queue drain), never from the slot: a
-        # dispatch that declares nothing (`openai_compat`, the spec-builder
-        # runtime, a loop wake, a cron) starts from False, a dispatch that never
-        # started took its mark with it, and whatever the previous turn left in
-        # `_turn_owner_sent` is overwritten here. Adopted only for a turn the
-        # person sent.
+        # dispatch that declares nothing (the spec-builder runtime, a loop wake, a
+        # cron) starts from False, a dispatch that never started took its mark
+        # with it, and whatever the previous turn left in `_turn_owner_sent` is
+        # overwritten here. Adopted only for a turn the person sent.
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
@@ -455,6 +454,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # it raises (``decisions.running_turn_initiator``).
         slot._turn_row = _current_replay_message
         _record_withheld_person_authority(turn, _current_replay_message)
+        from kiro_crew.dashboard import outside_text
+
+        outside_text.note_row(turn, _current_replay_message)
 
     # One recovery owner may act only on turns carrying host-minted provenance.
     # Queue drain copies the queue entry's tag onto the persisted current row.

@@ -153,24 +153,6 @@ describe('CollapsibleToolGroup batch multi-select (Req 4.1-4.4)', () => {
     expect(screen.getByText('cmd-charlie')).toBeInTheDocument()
   })
 
-  it('never batches a card whose yes covers the session: the row names what it covers', async () => {
-    const onApprove = vi.fn(() => Promise.resolve())
-    const onApproveBatch = vi.fn(() => Promise.resolve())
-    const cloud = { tool_input: 'aws ec2 terminate-instances', session_allow: 'aws ec2' }
-    renderWithProviders(
-      <CollapsibleToolGroup count={2} hasPermission autoExpand isRunning pendingPermCount={2}
-        permissionMeta={cloud} permissionMetas={[{ tool_input: 'cmd-alpha' }, cloud]}
-        onApprove={onApprove} onApproveBatch={onApproveBatch}>
-        <div>zzq-child</div>
-      </CollapsibleToolGroup>,
-    )
-    expect(screen.queryByText(T('approve_all', { count: 2 }))).not.toBeInTheDocument()
-    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
-    fireEvent.click(screen.getByText('Allow for this session: all aws ec2 commands'))
-    await waitFor(() => expect(onApprove).toHaveBeenCalled())
-    expect(onApproveBatch).not.toHaveBeenCalled()
-  })
-
   it('never batches a first-use AWS card: the row shows one input whole and decides that one request', async () => {
     const onApprove = vi.fn(() => Promise.resolve())
     const onApproveBatch = vi.fn(() => Promise.resolve())

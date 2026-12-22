@@ -314,7 +314,9 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
   for (const s of slots) {
     const approval = s.pending_approval_info
     if (s.pending_approval && approval?.request_id) {
-      if (approval.origin === 'native' && approval.request_mid) {
+      // An override card is answered only in its session, so it is listed as one with
+      // no buttons, as the coordinator's is below.
+      if (approval.origin === 'native' && approval.request_mid && approval.deny_override !== '1') {
         // Registry IDs can collide. Native provenance never comes from the
         // absence of a coordinator record, and each origin keeps its own card.
         addAttention({ id: `native-approval:${s.key}:${approval.request_id}:${approval.request_mid}`, slot: s.key, kind: 'approval', native: true,

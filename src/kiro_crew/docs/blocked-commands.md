@@ -51,9 +51,12 @@ asks again. The agent is told the account and the role, never a
 credential, and a credential with no end time is not handed out.
 
 In a chat, a sub-agent or a scheduled job on Trust, or where YOLO is on, the first
-request shows no card. (A messaging-channel chat under the default `auto` approval mode
-counts as on Trust here.) The mode's yes covers that one session only, so a chat on
-neither still asks you, and the security log names the mode. With neither mode on,
+request shows no card. In a messaging channel, only your own Trust or YOLO does this, on
+a message you sent: the default `auto` approval mode does not. The mode's yes covers that
+one session and the sub-agents that run beside it, so a chat on neither still asks you,
+and the security log names the mode. While a sub-agent that follows neither mode runs
+beside it, such as one that a Dashboard card's reply started, the mode's yes hands out
+nothing there until that sub-agent ends. With neither mode on,
 the first request for an account and role asks a person, and a run with nobody to
 ask gets no AWS access until you have said yes. If your setup
 does not resolve, for example because a sign-in ran out, the agent is told to

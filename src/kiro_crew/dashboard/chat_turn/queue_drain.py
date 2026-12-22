@@ -52,7 +52,6 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     TEXT_INJECTED_META_KEY,
     resource_inject_row,
 )
-from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_directive_apply import (
     REFUSAL_SELF_WAKE_META_KEY,
@@ -1710,6 +1709,7 @@ async def _start_next_queued_turn(
     )
     _run_kwargs: dict[str, Any] = {
         "_current_message": current_row,
+        # Also what says whose words these are (``deny_override.opener_is_outside``).
         "_queued_entries": tuple(consumed),
         "_synthetic_payload": synthetic_payload,
         "_directive_user_origin": directive_user_origin,
@@ -1751,9 +1751,6 @@ async def _start_next_queued_turn(
 
     if any((item.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True for item in consumed):
         _run_kwargs["_card_origin"] = True
-    # So does one entry the owner's crew did not write (``OUTSIDE_TEXT_META_KEY``).
-    if any((item.get("meta") or {}).get(OUTSIDE_TEXT_META_KEY) is True for item in consumed):
-        _run_kwargs["_outside_text"] = True
     # The person typed every consumed entry in the composer. A restore strips the
     # mark and a recovery requeue never writes it, so neither entry counts.
     if consumed and all(

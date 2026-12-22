@@ -322,33 +322,69 @@ def turn_opens_in_chat_mode(owner_origin: object, *, creator_sent: bool = False)
     """Whether a turn follows the chat's mode (``_turn_mode_opener``), by who opened it.
 
     A turn the owner opened does (*owner_origin*, the turn's ``_directive_owner_origin``).
-    So does every other turn of the owner's crew while no teammate exists: a conductor's
-    ``session_send``, a cron delivery, a loop or nudge, a sub-agent's completion, a
-    background job's wake. Under the Shared Crew preview a teammate may be behind any of
-    those, so only a turn the chat's verified creator sent does (*creator_sent*).
+    So does every other turn of the owner's crew while the Shared Crew preview is off: a
+    conductor's ``session_send``, a cron delivery, a loop or nudge, a sub-agent's completion,
+    a background job's wake. Under the preview a teammate may be behind any of those, so
+    only a turn the chat's verified creator sent does (*creator_sent*). Never asked for text
+    that is not the crew's (:func:`opener_is_outside`).
     """
     return owner_origin is True or creator_sent or _crew_is_owners_alone()
 
 
-#: Queue-entry meta mark: the turn this entry starts does not follow the chat's mode
-#: (``_run_chat``'s ``_outside_text``). Set for a chat app's listed sender, a dashboard
-#: user who is not the owner, and the retry of a turn that did not follow. It only ever
-#: narrows a turn, so a restored entry keeps it.
+#: Queue-entry and row meta mark: ``True`` says the turn it starts does not follow the
+#: chat's mode (``_run_chat``'s ``_outside_text``), ``False`` on a queue entry that it is the
+#: owner's crew's whatever its origin marks say (a retry, a Continue the gateway asked for).
+#: An entry with no mark is judged by its origin marks. A restored entry never follows.
 OUTSIDE_TEXT_META_KEY = "outsideText"
+
+
+def another_persons(user_origin: object, owner_origin: object, channel_origin: object) -> bool:
+    """Whether text with these origin marks is a dashboard user's not shown to be the owner.
+
+    *user_origin* says a person sent it from the dashboard, *owner_origin* that the machine
+    owner's own request did. A messaging channel's text is no dashboard user's: the
+    channel mark alone narrows its turn.
+    """
+    return bool(user_origin) and owner_origin is not True and not channel_origin
+
+
+def _entry_is_outside(entry: Any) -> bool:
+    """:func:`opener_is_outside` for one queue *entry* a turn was drained from."""
+    mark = (entry.get("meta") or {}).get(OUTSIDE_TEXT_META_KEY)
+    if isinstance(mark, bool):
+        return mark
+    return another_persons(
+        entry.get("_directive_user_origin"),
+        entry.get("_directive_owner_origin"),
+        entry.get("_directive_channel_origin"),
+    )
 
 
 def opener_is_outside(turn: Any) -> bool:
     """Whether *turn*'s opening text is not the owner's crew's, so it takes no chat mode.
 
     A Dashboard card's reply or an untrusted sender's (``_card_origin``), an app's (the
-    turn's actor), one marked :data:`OUTSIDE_TEXT_META_KEY`, or a queue entry read back
-    from disk, whose author this process cannot name.
+    turn's actor), one the caller names so (``_outside_text``), a queue entry read back
+    from disk, whose author this process cannot name, and another dashboard user's
+    (:func:`another_persons`): every way a person starts a turn, a send, an edit, a
+    rewind, a Regenerate or an API request, is judged here by the origin marks it passes.
+    A turn drained from the queue is judged entry by entry, so one outside entry in a
+    batch is enough.
     """
-    return bool(
+    if (
         getattr(turn, "_card_origin", False) is True
         or getattr(turn, "_crew_log_actor", "") == "app"
         or getattr(turn, "_outside_text", False) is True
         or getattr(turn, "_turn_provenance_restored", False) is True
+    ):
+        return True
+    entries = getattr(turn, "_queued_entries", ())
+    if entries:
+        return any(_entry_is_outside(entry) for entry in entries)
+    return another_persons(
+        getattr(turn, "_directive_user_origin", False),
+        getattr(turn, "_directive_owner_origin", False),
+        getattr(turn, "_directive_channel_origin", False),
     )
 
 
@@ -679,12 +715,11 @@ SPAWN_DASHBOARD_STATE: contextvars.ContextVar[Any] = contextvars.ContextVar(
 )
 
 
-#: Whether the sub-agent run whose request the current task asks about takes what a mode
-#: answers (``answering_mode.run_takes_mode``), set around each ask (:func:`asking_for_run`): the
-#: gateway's approver is handed the run's parent session, never the run.
-RUN_TAKES_MODE: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "run_takes_mode", default=False
-)
+#: The session that the sub-agent run whose request the current task asks about follows, or
+#: ``""`` when no mode may answer for it (``answering_mode.run_takes_mode``), set around
+#: each ask (:func:`asking_for_run`): the gateway's approver is handed the run's parent
+#: session, never the run.
+RUN_FOLLOWS: contextvars.ContextVar[str] = contextvars.ContextVar("run_follows", default="")
 
 
 @contextlib.contextmanager
@@ -703,10 +738,11 @@ def spawn_mode(state: Any, follows: bool) -> contextlib.AbstractContextManager[N
     return _reset_after(SPAWN_FOLLOWS_CHAT_MODE.set(follows), SPAWN_DASHBOARD_STATE.set(state))
 
 
-def asking_for_run(info: Any) -> contextlib.AbstractContextManager[None]:
-    """Within it, an approver answers for the sub-agent run *info* (:data:`RUN_TAKES_MODE`)."""
-    takes = answering_mode.run_takes_mode(info, answering_mode.followed_session(info))
-    return _reset_after(RUN_TAKES_MODE.set(takes))
+def asking_for_run(info: Any, state: Any = None) -> contextlib.AbstractContextManager[None]:
+    """Within it, an approver answers for the sub-agent run *info* (:data:`RUN_FOLLOWS`)."""
+    root = answering_mode.followed_session(info, state)
+    takes = answering_mode.run_takes_mode(info, root)
+    return _reset_after(RUN_FOLLOWS.set(root if takes and root else ""))
 
 
 def live_dashboard_state(state: Any = None) -> Any:
@@ -745,6 +781,11 @@ def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool
     if parent_session_key.startswith("subagent:"):
         newest = live_run_on(state, parent_session_key)
         return getattr(newest, "_deny_follows_chat_mode", False) is True
+    if parent_session_key.startswith("cron:"):
+        from kiro_crew.cron_service import run_mode
+
+        # The job's own turn, not a Slack reply or a tab's turn on the job's session.
+        return run_mode.own_turn(parent_session_key)
     if not parent_session_key.startswith("dashboard:"):
         from kiro_crew.dashboard.workflow_step_mode import step_launch
 

@@ -89,8 +89,7 @@ async def _note_held_kinds(turn: _ChatTurn, event: Any, held: list[str], term: s
     """Set the kinds a person's yes to *event* covers for the session (``turn._session_kinds``).
 
     Only under Trust, for the held Bot limits *held* and, when *term* is the soft-confirm
-    term, each cloud service the command runs a dangerous operation of
-    (``turn._session_hits``). None for a call an organisation's web ``ask`` holds, on a
+    term, each cloud service the command runs a dangerous operation of. None for a call an organisation's web ``ask`` holds, on a
     turn that does not follow the chat's mode, or on one a shared Slack user opened,
     whose own yes answers one call.
     """
@@ -98,7 +97,7 @@ async def _note_held_kinds(turn: _ChatTurn, event: Any, held: list[str], term: s
     from kiro_crew.dashboard import session_approvals
     from kiro_crew.security import soft_confirm
 
-    turn._session_kinds, turn._session_hits = (), ()
+    turn._session_kinds = ()
     from kiro_crew.dashboard.grant_answers import takes_answers
 
     if turn._grant != "trust" or not takes_answers(turn.slot, turn):
@@ -109,9 +108,7 @@ async def _note_held_kinds(turn: _ChatTurn, event: Any, held: list[str], term: s
 
     if turn_requester(turn.slot):
         return
-    if term:
-        turn._session_hits = await soft_confirm.held_now(event, turn._session_allowed)
-    services = soft_confirm.services_of(turn._session_hits)
+    services = await soft_confirm.held_services(event, turn._session_allowed) if term else ()
     turn._session_kinds = session_approvals.held_kinds(services, held)
 
 
@@ -155,25 +152,20 @@ def _session_card_lead(turn: _ChatTurn) -> str:
     return f"{session_approvals.scope_line(session_approvals.card_value(turn._session_kinds))}: "
 
 
-async def _keep_session_answer(
-    turn: _ChatTurn, event: Any, offer: DenyOverrideOffer | None
+def _keep_session_answer(
+    turn: _ChatTurn, offer: DenyOverrideOffer | None, session_yes: bool
 ) -> None:
-    """Remember a person's yes to *event* for the kinds the card said it covers.
+    """Remember a person's yes for the kinds the card said it covers.
 
-    A yes that came with a saved Always allow covers this one call: what the owner saved,
-    an exact command for one, is the rest of their answer. An override card's yes must be
-    its session one; a stale client's Allow once is kept as the one call it said. A rule
-    held for a person is never kept while a mode is on.
+    Only the session's own yes: *session_yes* (``session_approvals.note_session_yes``), or
+    an override card's session answer, whose Allow once is kept as the one call it said. A
+    rule held for a person is never kept while a mode is on.
     """
     from kiro_crew.dashboard import session_approvals
-    from kiro_crew.security import soft_confirm
 
     slot = turn.slot
     if offer is None:
-        # Read past what the card was drawn past: a yes to one of its services on another
-        # card meanwhile is no Always allow.
-        hits = turn._session_hits
-        if not hits or await soft_confirm.held_now(event, turn._session_allowed) == hits:
+        if session_yes:
             session_approvals.remember(slot, turn._session_kinds)
         return
     if offer.scope != "session":

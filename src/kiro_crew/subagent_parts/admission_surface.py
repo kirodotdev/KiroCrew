@@ -1037,7 +1037,8 @@ async def _spawn_with_approval(
     from kiro_crew.messaging import owner_grants
 
     # The approver reads the run it asks about.
-    with asking_for_run(info), owner_grants.asking_for(owner_grants.withheld_of(info)):
+    asks = asking_for_run(info, self.spawn_dashboard_state)
+    with asks, owner_grants.asking_for(owner_grants.withheld_of(info)):
         return await self._admission._spawn_with_approval_impl(info, held)
 
 

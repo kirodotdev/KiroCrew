@@ -1292,6 +1292,8 @@ async def handle_message_transport(
             # too, so the driver records its yes as YOLO's.
             auto_approve_session=lambda: _yolo_live()
             or (not is_shared_listed(user_id) and is_slack_session_trusted(session_key)),
+            # On a shared user's turn a first AWS account and role stays with a person.
+            owners_turn=not is_shared_listed(user_id),
             # A shared user's own grant on this session: it takes the event,
             # since it never answers a helper agent's call.
             auto_approve_sender=lambda event: (

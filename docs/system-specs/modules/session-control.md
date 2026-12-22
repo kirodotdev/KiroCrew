@@ -134,6 +134,19 @@ session <caller> via <verb>]` envelope so the target's transcript can never
 render it as something the person typed, and channel agents are blocked from it
 outright.
 
+**What a turn sends takes no more of the target's Trust or YOLO than the turn itself
+does.** A turn that follows no chat mode (a Dashboard card's, an app's, a messaging
+channel's, another dashboard user's, or one such text was steered into) hands that on:
+the turn its message starts, or steers, in the target follows none either
+(`dashboard/outside_text.sender_is_outside`, carried as `session_deliver.Origin.outside_text`).
+`send_to_target` reads it once, before its first await, and `broadcast_to_targets` once for
+the whole audience, so the sender's next turn cannot answer for this one; every arm then
+says it: the started turn, the queue entry (`OUTSIDE_TEXT_META_KEY`), the steer, a steer held
+for a tool boundary, and the queued copy of a steer that could not be delivered. An idle
+chat, a scheduled job and the owner's own turn send as the crew. Only text the calling
+session's turn wrote is read this way (`_TURN_WRITTEN_VIAS`): a workflow script's send
+belongs to its run, whose caller passes `outside_text` itself.
+
 A send from a work-ledger conductor to the worker it bound also hands that
 worker's waiting item back (`work_ledger.read_send_handback` before delivery,
 `stamp_send_handback` after). It writes only when the target's binding resolves

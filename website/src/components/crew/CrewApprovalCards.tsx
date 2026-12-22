@@ -14,7 +14,9 @@ import type { ChatSlot, PendingApproval } from '../../types'
 import { approvalTitle } from '../../pages/chat/command-center/model'
 import { ApprovalInputText } from '../ApprovalInputText'
 import { showInvisible } from '../../utils/invisibleText'
+import { approvalBtnClass } from '../chat-input/approval'
 import { coversIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
+import DenyOverrideDropdown, { DenyOverrideWarning, type DenyOverrideAction, type DenyOverrideOnly } from '../DenyOverrideDropdown'
 import { SessionRiskLine } from '../HighRiskLine'
 import { mateRootOf } from '../../lib/crewMode'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
@@ -25,6 +27,12 @@ import { registerModuleStateReset } from '../../lib/moduleStateReset'
  *  request: it gets its own card (fresh state) and its own place in the stack. */
 const requestKey = (worker: string, approval: PendingApproval): string =>
   [worker, approval.origin || '', approval.request_id, approval.request_mid || '', approval.request_instance || ''].join('\u0000')
+
+type CardAction = 'approve' | 'reject' | 'trust' | DenyOverrideAction
+
+/** The one answer the server takes for an override card, or undefined for both. */
+const overrideOnly = (approval: PendingApproval): DenyOverrideOnly | undefined =>
+  approval.deny_override_session_only ? 'session' : approval.deny_override_once_only === '1' ? 'once' : undefined
 
 /** Which tree a root's workers are read from: a Crew Mode conductor's
  *  (`crew_root`), or a crewmate thread's (`mate_root`). */
@@ -145,8 +153,9 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   const trustHintId = `${headingId}-trust-hint`
   const mutation = useMutation({
     retry: false,
-    mutationFn: (action: 'approve' | 'reject' | 'trust') =>
-      api.crewWorkerApprove(root, worker, action, approval.request_id, approval.request_mid || '', approval.request_instance || ''),
+    mutationFn: (action: CardAction) =>
+      api.crewWorkerApprove(root, worker, action, approval.request_id, approval.request_mid || '', approval.request_instance || '',
+        ...(action === 'approve' && sessionAllowLabel(approval.session_allow) ? ['session'] as const : [])),
     onSuccess: () => setDone(true),
     onSettled: () => {
       locked.current = false
@@ -156,7 +165,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   // The request is no longer pending on the server (decided elsewhere, or expired):
   // nothing this card can send will land, so its buttons go.
   const gone = isTerminalApprovalRefusal(mutation.error)
-  const decide = (action: 'approve' | 'reject' | 'trust') => {
+  const decide = (action: CardAction) => {
     if (locked.current || done || gone) return
     locked.current = true
     mutation.mutate(action)
@@ -164,8 +173,11 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   if (done) return null
   // A gone request no longer asks for a decision, so the card drops its warn tone.
   const tone = gone ? { border: 'border-border', icon: 'text-muted' } : { border: 'border-warn', icon: 'text-warn' }
-  // A first-use AWS card takes the full form: the compact one folds the input away.
-  if (compact && approval.aws_first_use !== '1') {
+  // A deny-rule override: its own allows and warning, the chat card's, in place of Approve.
+  const override = approval.deny_override === '1'
+  // A first-use AWS card and an override take the full form: the compact one folds the
+  // input away.
+  if (compact && approval.aws_first_use !== '1' && !override) {
     const busy = mutation.isPending || gone
     // An MCP tool ("@server/tool_name") reads as its tool's own name: its raw
     // arguments can carry session keys, which belong behind Details.
@@ -258,13 +270,28 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
       <SessionRiskLine sessionAllow={approval.session_allow} />
       {/* The two answers to THIS request in one row (primary + secondary). */}
       <div className="flex flex-wrap gap-2">
-        <Btn primary={!coversIrreversible(approval.session_allow)} className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('approve')}>
-          {sessionAllowLabel(approval.session_allow) || i18nT('components.crewMode.approval_approve')}
-        </Btn>
+        {override ? (
+          // The menu opens over the input above, so it prints the call itself.
+          <DenyOverrideDropdown modal disabled={mutation.isPending || gone} className={`${approvalBtnClass} min-h-11`}
+            family={approval.deny_override_family} only={overrideOnly(approval)} covers={approval.deny_override_session_only || ''}
+            pendingCall={{ command: input ? '' : approval.deny_override_command || '', input, tool: { kind: '', name: approval.tool || '' } }}
+            onAction={decide} />
+        ) : (
+          <Btn primary={!coversIrreversible(approval.session_allow)} className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('approve')}>
+            {sessionAllowLabel(approval.session_allow) || i18nT('components.crewMode.approval_approve')}
+          </Btn>
+        )}
         <Btn className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('reject')}>
           {i18nT('components.crewMode.approval_reject')}
         </Btn>
       </div>
+      {/* The input above already shows the refused command, so it is not drawn twice. */}
+      {override && !gone && (
+        <div className="-mx-3 pt-1">
+          <DenyOverrideWarning rule={approval.deny_override_rule || ''} family={approval.deny_override_family} detail={approval.deny_override_detail}
+            command={input ? '' : approval.deny_override_command} irreversible={approval.deny_override_irreversible || ''} />
+        </div>
+      )}
       {/* Trust reaches past this request, so it sits on its own row with what it
           grants written beside it, read by everyone and not only on hover. */}
       {approval.trust_grantable === '1' && (

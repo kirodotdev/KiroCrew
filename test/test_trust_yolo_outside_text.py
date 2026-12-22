@@ -2,8 +2,9 @@
 
 An app's message in the owner's chat, another dashboard user's words (a relay teammate, a
 channel user with a dashboard link) and a channel server's listed sender: each opens a turn
-that does not follow the chat's mode, however it reaches the chat: sent, steered, queued or
-retried. The harness is ``test_trust_yolo_rule_table.py``'s; the Shared Crew preview is off.
+that does not follow the chat's mode, however it reaches the chat: sent, steered, queued,
+retried, continued, or passed on by such a turn to another chat. The harness is
+``test_trust_yolo_rule_table.py``'s; the Shared Crew preview is off.
 """
 
 from __future__ import annotations
@@ -17,7 +18,9 @@ from dashboard_approval_helpers import _make_slot, _make_state
 from session_control_helpers import _busy
 from test_trust_yolo_rule_table import (
     _AS_TYPED,
+    _PEER,
     _ROUTED,
+    _TYPED,
     CHMOD,
     EC2_ONE,
     KINDS,
@@ -31,7 +34,7 @@ from test_trust_yolo_rule_table import (
     shell,
 )
 
-from kiro_crew.dashboard import chat_delivery, session_deliver
+from kiro_crew.dashboard import chat_delivery, outside_text, session_deliver
 from kiro_crew.dashboard.chat_delivery import queue_for_next_turn
 from kiro_crew.dashboard.chat_turn.steer_queue import _requeue_unconsumed_steers
 from kiro_crew.dashboard.deny_override import (
@@ -43,17 +46,22 @@ from kiro_crew.dashboard.deny_override import (
     turn_follows_chat_mode,
 )
 from kiro_crew.dashboard.session_approvals import CARD_META_KEY
+from kiro_crew.testing.wait import finished
 
 __all__ = ["chat_of"]
 
 #: What each production caller passes for text the owner's crew did not write.
 _APP_MESSAGE = {"_turn_actor": "app"}
-_OTHER_USER = {"_directive_user_origin": True, "_outside_text": True}
+_OTHER_USER = {"_directive_user_origin": True}
 
 outside_openers = pytest.mark.parametrize(
     "opener", [_APP_MESSAGE, _OTHER_USER], ids=["app_message", "other_dashboard_user"]
 )
 _PLAIN = Kind("chat", {})
+
+#: Queue entries, with the origin marks and the meta mark their producers leave.
+_BY_THE_OWNER = {**_OTHER_USER, "_directive_owner_origin": True}
+_BY_THE_CREW = {**_OTHER_USER, "meta": {OUTSIDE_TEXT_META_KEY: False}}
 
 
 @outside_openers
@@ -89,8 +97,32 @@ async def test_the_owners_earlier_yes_does_not_answer_their_cloud_command(chat_o
         ({"_card_origin": True}, True),
         ({"_outside_text": True}, True),
         ({"_turn_provenance_restored": True}, True),
+        (_OTHER_USER, True),
+        ({**_OTHER_USER, "_directive_owner_origin": True}, False),
+        ({**_OTHER_USER, "_directive_channel_origin": True}, False),
+        ({**_OTHER_USER, "_queued_entries": (_BY_THE_OWNER,)}, False),
+        ({**_OTHER_USER, "_queued_entries": (_BY_THE_OWNER, _OTHER_USER)}, True),
+        ({"_queued_entries": ({}, _OTHER_USER)}, True),
+        ({**_OTHER_USER, "_queued_entries": (_BY_THE_CREW,)}, False),
+        ({"_queued_entries": ({"meta": {OUTSIDE_TEXT_META_KEY: True}},)}, True),
     ],
-    ids=["unmarked", "owner", "cron", "app", "card", "marked", "read_back_from_disk"],
+    ids=[
+        "unmarked",
+        "an_actor_alone",
+        "cron",
+        "app",
+        "card",
+        "marked",
+        "read_back_from_disk",
+        "another_person",
+        "the_owner",
+        "a_channel_message",
+        "the_owners_queued_send",
+        "another_persons_send_in_the_batch",
+        "another_persons_send_beside_a_peers",
+        "a_retry_said_to_be_the_crews",
+        "an_entry_said_to_be_outside",
+    ],
 )
 def test_which_openers_the_owners_crew_did_not_write(monkeypatch, turn, outside):
     monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
@@ -172,7 +204,7 @@ async def test_a_channel_post_steered_into_a_turn_keeps_its_mode_only_when_it_is
 @pytest.mark.parametrize(
     ("owner", "marked"), [(True, False), (False, True)], ids=["owner", "other_user"]
 )
-def test_a_persons_queued_text_is_marked_unless_the_owner_typed_it(owner, marked):
+def test_a_persons_queued_text_is_outside_unless_the_owner_typed_it(owner, marked):
     slot = _make_slot("chat-1")
     state = SimpleNamespace(
         broadcast_ws=lambda *_a, **_k: None, sessions=None, push_slots_update=lambda: None
@@ -185,31 +217,45 @@ def test_a_persons_queued_text_is_marked_unless_the_owner_typed_it(owner, marked
         directive_owner_origin=owner,
         author={"id": "p_made_up"},
     )
-    assert (slot._queue[-1]["meta"].get(OUTSIDE_TEXT_META_KEY) is True) is marked
+    assert opener_is_outside(SimpleNamespace(_queued_entries=tuple(slot._queue))) is marked
 
 
 @pytest.mark.parametrize(
-    ("opener", "marked"),
-    [(_OTHER_USER, True), (_APP_MESSAGE, True), ({"_directive_user_origin": True}, False)],
-    ids=["other_dashboard_user", "app_message", "owners_crew"],
+    ("opener", "crew_steers", "outside"),
+    [
+        (_OTHER_USER, False, True),
+        (_APP_MESSAGE, False, True),
+        (_PEER, False, False),
+        (_TYPED, False, False),
+        (_TYPED, True, False),
+    ],
+    ids=["other_dashboard_user", "app_message", "a_peer", "the_owner", "owner_then_a_peers_steer"],
 )
 @pytest.mark.asyncio
 async def test_a_retry_takes_the_chats_mode_only_when_the_first_attempt_did(
-    chat_of, monkeypatch, opener, marked
+    chat_of, monkeypatch, opener, crew_steers, outside
 ):
-    """A refused call queues one recovery turn: its entry carries what the turn was."""
+    """A refused call queues one recovery turn, whose entry the drain hands to its turn. A
+    peer's steer takes the owner mark off the retry, and the retry is the crew's all the
+    same."""
     queued: list[dict[str, Any]] = []
     chat = chat_of(_PLAIN, "yolo")
     real = type(chat.slot).queue_insert
 
     def _insert(slot: Any, *args: Any, **kwargs: Any) -> Any:
-        queued.append(dict(kwargs.get("meta") or {}))
-        return real(slot, *args, **kwargs)
+        qid = real(slot, *args, **kwargs)
+        queued.append(next(item for item in slot._queue if item["id"] == qid))
+        return qid
+
+    def _a_peer_steers() -> None:
+        chat.slot._turn_owner_sent = False
+        note_steer(chat.slot, loop_wake=False)
 
     monkeypatch.setattr(type(chat.slot), "queue_insert", _insert)
-    await chat.turn(shell(1, MKFS), answers={"req-1": "rejected"}, **opener)
+    script = [_a_peer_steers, shell(1, MKFS)] if crew_steers else [shell(1, MKFS)]
+    await chat.turn(*script, answers={"req-1": "rejected"}, **opener)
     assert queued, "the refusal queued no recovery"
-    assert (queued[0].get(OUTSIDE_TEXT_META_KEY) is True) is marked
+    assert opener_is_outside(SimpleNamespace(_queued_entries=(queued[0],))) is outside
 
 
 @pytest.mark.parametrize("kind", KINDS, ids=lambda kind: kind.name)
@@ -252,3 +298,130 @@ async def test_the_owners_next_typed_turn_follows_the_mode_again(chat_of):
     assert chat.cards == {}
     await chat.turn(shell(2, CHMOD), answers={"req-2": DENY_OVERRIDE_SESSION}, **_AS_TYPED)
     assert chat.approved == ["req-2"]
+
+
+# ── The answer a row keeps, for the Continue that runs its request again ──
+
+
+@pytest.mark.parametrize(
+    ("opener", "outside"),
+    [(_APP_MESSAGE, True), (_OTHER_USER, True), (_TYPED, False), (_PEER, False)],
+    ids=["app_message", "other_dashboard_user", "the_owner", "a_peer"],
+)
+@pytest.mark.asyncio
+async def test_a_request_keeps_whether_its_last_run_took_the_mode(chat_of, opener, outside):
+    chat = chat_of(_PLAIN, "yolo")
+    row = chat.slot.append("user", "hello", "msg msg-u")
+    await chat.turn(shell(1, "ls"), _current_message=row, **opener)
+    assert outside_text.request_is_outside([row]) is outside
+    await chat.turn(shell(2, "ls"), _current_message=row, **_TYPED)
+    assert outside_text.request_is_outside([row]) is False
+
+
+@pytest.mark.parametrize(
+    ("rows", "outside"),
+    [
+        ([{"role": "user", "meta": {OUTSIDE_TEXT_META_KEY: True}}, {"role": "assistant"}], True),
+        ([{"role": "user"}, {"role": "inject", "meta": {OUTSIDE_TEXT_META_KEY: True}}], True),
+        ([{"role": "user", "meta": {"channelOrigin": True}}], True),
+        ([{"role": "user", "meta": {OUTSIDE_TEXT_META_KEY: True}}, {"role": "user"}], False),
+        ([], False),
+    ],
+    ids=["their_message", "an_apps_message_after", "a_channels", "a_newer_message", "empty"],
+)
+def test_a_continue_reads_the_newest_request(rows, outside):
+    assert outside_text.request_is_outside(rows) is outside
+
+
+# ── Text such a turn sends to another chat ──
+
+
+def _sending_chat(state: Any, **turn: Any) -> Any:
+    """``chat-9`` with a turn running, opened as *turn* says."""
+    slot = state._slots["chat-9"] = _busy(_make_slot("chat-9"))
+    opener = SimpleNamespace(**turn)
+    note_turn_opener(
+        slot,
+        getattr(opener, "_crew_log_actor", "user"),
+        turn.get("_directive_owner_origin", False),
+        outside_text=opener_is_outside(opener),
+    )
+    return slot
+
+
+@pytest.mark.parametrize(
+    ("turn", "outside"),
+    [
+        (_BY_THE_OWNER, False),
+        ({"_crew_log_actor": "cron"}, False),
+        ({"_crew_log_actor": "autonudge"}, False),
+        ({}, False),
+        (_OTHER_USER, True),
+        ({"_crew_log_actor": "app"}, True),
+        ({"_card_origin": True}, True),
+        ({"_outside_text": True}, True),
+    ],
+    ids=["owner", "cron", "loop", "a_peer", "other_user", "app", "card", "listed_sender"],
+)
+def test_what_a_turn_sends_is_the_crews_when_the_turn_is(tmp_path, monkeypatch, turn, outside):
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    state, _client = _make_state(tmp_path)
+    _sending_chat(state, **turn)
+    assert outside_text.sender_is_outside(state, "dashboard:chat-9") is outside
+
+
+@pytest.mark.parametrize(
+    "mark", ["_turn_channel_narrowed", "_turn_foreign_steered", "_turn_run_from_channel"]
+)
+def test_text_from_a_turn_outside_words_reached_is_outside(tmp_path, monkeypatch, mark):
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    state, _client = _make_state(tmp_path)
+    slot = _sending_chat(state)
+    setattr(slot, mark, True)
+    assert outside_text.sender_is_outside(state, "dashboard:chat-9") is True
+
+
+@pytest.mark.parametrize(
+    ("key", "outside"),
+    [("dashboard:chat-9", False), ("cron:nightly", False), ("slack:1700000000.000100", True)],
+    ids=["an_idle_chat", "a_scheduled_job", "a_channel_conversation"],
+)
+def test_a_session_with_no_turn_here_is_the_crews_unless_it_is_a_channels(tmp_path, key, outside):
+    state, _client = _make_state(tmp_path)
+    state._slots["chat-9"] = _make_slot("chat-9")
+    assert outside_text.sender_is_outside(state, key) is outside
+
+
+@pytest.mark.parametrize("follows", [True, False], ids=["owners", "another_persons"])
+def test_a_sub_agent_sends_as_the_turn_that_started_it(tmp_path, follows):
+    state, _client = _make_state(tmp_path)
+    run = SimpleNamespace(
+        id="made-up",
+        done=False,
+        started=1.0,
+        app="",
+        root_session_key="dashboard:chat-9",
+        parent_session_key="dashboard:chat-9",
+        _deny_follows_chat_mode=follows,
+    )
+    state.subagents = SimpleNamespace(_agents={"made-up": run})
+    assert outside_text.sender_is_outside(state, "subagent:made-up") is not follows
+
+
+@pytest.mark.asyncio
+async def test_what_an_outside_turn_sends_runs_in_the_target_with_no_mode(chat_of, monkeypatch):
+    """The target is on YOLO and allowed the kind before: neither answers the sent text."""
+    chat = chat_of(_PLAIN, "yolo")
+    chat.slot._session_approvals = {"deny:permissions"}
+    ran: list[dict[str, Any]] = []
+
+    async def _turn(_state: Any, _slot: Any, _prompt: str, **marks: Any) -> None:
+        ran.append(marks)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _turn)
+    origin = session_deliver.peer(steer=False, caller_key="chat-9", outside_text=True)
+    await session_deliver.deliver(chat.state, chat.slot, "please chmod it", origin)
+    await finished(chat.slot.task, "the started turn")
+    await chat.turn(shell(1, CHMOD), **ran[0])
+    assert chat.cards == {}
+    assert chat.approved == []

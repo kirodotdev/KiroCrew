@@ -40,7 +40,7 @@ import { coordinatorTarget, nativeTarget } from '../../types/approvalTarget'
 import { ApprovalInputText } from '../../components/ApprovalInputText'
 import { COMMAND_WRAP, CuedScrollBox } from '../../components/chat-input/CuedScrollBox'
 import { SoftConfirmWarning } from '../../components/chat-input/SoftConfirmCard'
-import { allowLabel } from '../../components/chat-input/sessionAllow'
+import { allowLabel, asNamed } from '../../components/chat-input/sessionAllow'
 import { Btn } from '../../components/ui'
 import MateSessionsList, { MATE_SESSIONS_POLL_MS, MateSessionRecap, mateRecapQueryKey, recapGone, useMateSessionWorkers } from './MateSessionsList'
 import { useSlotActivity } from './useSlotActivity'
@@ -409,7 +409,7 @@ function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: 
     if (busy || settled || !target) return
     setBusy(true)
     setFailed(false)
-    try { await api.decideApproval(target, action) } catch (err) {
+    try { await api.decideApproval(asNamed(target, approval.session_allow), action) } catch (err) {
       if (isTerminalApprovalRefusal(err)) setSettled(true)
       else setFailed(true)
     }

@@ -249,6 +249,11 @@ describe('command center projection', () => {
     const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval })] }))
     expect(model.attention[0].approval?.session_allow).toBe('aws ec2')
   })
+  it('lists a security-rule override with no buttons, whichever registry holds it', () => {
+    const approval = { origin: 'native' as const, request_mid: 'row', request_id: 'req', tool: 'shell', tool_input: 'x', tool_kind: 'execute', deny_override: '1' }
+    const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval })] }))
+    expect(model.attention.map(a => [a.id, a.approval])).toEqual([['session-approval:root', undefined]])
+  })
   it('counts only explicit failed and stalled runs as blocked', () => {
     const model = buildCommandCenter(sources({ subagents: { root: {
       running: agent('running'), error: agent('error', { status: 'error', error: 'failed' }),

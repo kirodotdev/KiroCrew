@@ -221,13 +221,13 @@ class TestBackgroundTurns:
         assert slot._turn_mode_opener is False
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("preview", [True, False], ids=["teammate", "owners_crew"])
-    async def test_only_a_teammates_turn_keeps_the_refusal_and_marks_the_chat(
+    @pytest.mark.parametrize("preview", [True, False], ids=["preview_on", "preview_off"])
+    async def test_another_persons_turn_keeps_the_refusal_and_marks_the_chat(
         self, tmp_path, monkeypatch, preview
     ):
         """A turn a person who is not the owner sent, then the chat's own wake turn, both
-        under YOLO. Under the Shared Crew preview that person is a teammate: neither turn
-        passes the rule. With no preview nobody but the owner's crew exists: both do."""
+        under YOLO. Their turn never passes the rule. Under the Shared Crew preview they may
+        be behind the wake too, so it does not either; with no preview the wake does."""
         _no_pins(monkeypatch)
         monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
         _set_preview(monkeypatch, preview)
@@ -241,7 +241,8 @@ class TestBackgroundTurns:
                 _run_chat(state, slot, "hi", _directive_user_origin=True),
                 "the other person's turn completing",
             )
-        assert slot._others_wrote is preview
+        assert slot._others_wrote is True
+        client.approve_tool.assert_not_called()
         _set_stream(client, _stream(_shell_event(tool_input=cmd, request_id="req-2")))
         with _patch_stats():
             await finished(
@@ -251,7 +252,7 @@ class TestBackgroundTurns:
         assert _permission_rows(slot) == []
         passed = [(call.args[0], call.kwargs) for call in client.approve_tool.call_args_list]
         waived = {"deny_waivers": frozenset({_CHMOD_777})}
-        assert passed == ([] if preview else [("req-1", waived), ("req-2", waived)])
+        assert passed == ([] if preview else [("req-2", waived)])
 
     def test_a_background_turn_of_the_chat_gets_the_card_and_the_waiver(self):
         slot = _make_slot()
