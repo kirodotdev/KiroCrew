@@ -494,10 +494,16 @@ class LessonStore:
         return self._insert_or_enrich(lesson, enrich=False, new_lesson=new_lesson)
 
     @named_store_operation
-    def save_or_enrich(self, lesson: Lesson, *, superseded_out: list[str] | None = None) -> str:
+    def save_or_enrich(
+        self,
+        lesson: Lesson,
+        *,
+        superseded_out: list[str] | None = None,
+        kept_out: list[Lesson] | None = None,
+    ) -> str:
         """Insert *lesson*, or attach its NOT-clause to the record holding the same
         rule, in ONE lock acquisition. Returns
-        ``inserted``/``enriched``/``unchanged``/``refused``.
+        ``inserted``/``enriched``/``unchanged``/``deduped``/``refused``.
 
         For EXPLICIT refinement only -- see :meth:`save` for why automatic writers
         must not reach this.
@@ -509,8 +515,16 @@ class LessonStore:
         A ``preference`` insert also replaces the stored preferences it
         conflicts with (newest wins, :func:`_conflicting_preference`). The rule
         text of each replaced row is appended to *superseded_out* when given.
+        An insert with no NOT-clause that conflicts with a stored preference that
+        has one is not saved and deletes nothing: it returns ``deduped`` and
+        appends that row to *kept_out*. A standing insert over an ``on_topic``
+        row still replaces it. This store keeps no source, so every stored row
+        with a clause that can reach a prompt counts, wherever it came from; one
+        with volatile text or a present but inadmissible scope is replaced.
         """
-        return self._insert_or_enrich(lesson, enrich=True, superseded_out=superseded_out)
+        return self._insert_or_enrich(
+            lesson, enrich=True, superseded_out=superseded_out, kept_out=kept_out
+        )
 
     @named_store_operation
     def replace_rule(self, old_rule: str, old_repo_scope: str | None, lesson: Lesson) -> str:
@@ -578,6 +592,7 @@ class LessonStore:
         *,
         enrich: bool,
         superseded_out: list[str] | None = None,
+        kept_out: list[Lesson] | None = None,
         new_lesson: bool = True,
     ) -> str:
         """Shared body for :meth:`save` and :meth:`save_or_enrich`.
@@ -696,10 +711,30 @@ class LessonStore:
                 # this, and nothing but a preference is replaced.
                 kept: list[Lesson] = []
                 for le in updated:
-                    if _conflicting_preference(lesson, le, wanted_scope):
-                        replaced.append(le.rule)
-                    else:
+                    if not _conflicting_preference(lesson, le, wanted_scope):
                         kept.append(le)
+                        continue
+                    # A keyword match cannot tell a restatement from a correction, so
+                    # a re-add with no NOT-clause leaves a stored one's in place and
+                    # writes nothing (the vector store's ``stored_clause_kept``). Only
+                    # a row that can reach a prompt counts: one with volatile text or
+                    # an inadmissible scope is retired, as is an ``on_topic`` row
+                    # under a standing write.
+                    if (
+                        wanted_negative is None
+                        and isinstance(le.negative, str)
+                        and le.negative.strip()
+                        and not contains_volatile_lesson_fact(le.rule, le.negative)
+                        and (not le.repo_scope or scope_is_admissible(le.repo_scope))
+                        and not (
+                            le.applies == LESSON_APPLIES_ON_TOPIC
+                            and lesson.applies != LESSON_APPLIES_ON_TOPIC
+                        )
+                    ):
+                        if kept_out is not None:
+                            kept_out.append(le)
+                        return "deduped"
+                    replaced.append(le.rule)
                 updated = kept
             if not matched:
                 # Insert the normalised clause too, so a whitespace-only one is stored

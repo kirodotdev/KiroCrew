@@ -7160,9 +7160,16 @@ for preferences: an explicit `save_or_enrich()` insert of a `preference` lesson 
 the stored `preference` lessons in the same scope whose keywords overlap it by at least
 half of the larger set (the vector store's topic-overlap rule, `lesson_keywords`), so two
 contradicting preferences are never both in effect (newest wins). A finding (`on_topic`)
-never replaces a standing or unstated row. The automatic writers (`save()`) never
-supersede. The replaced rule texts reach the caller through `superseded_out` and the
-route reports them as `superseded`, the same as a vector-store supersede.
+never replaces a standing or unstated row. An insert with no NOT-clause that conflicts
+with a stored preference that has one is not saved and deletes nothing: it returns
+`deduped`, the kept row comes back through `kept_out`, and the route answers
+`stored_clause_kept` naming it as `winner`, as the vector store does. This store keeps no
+source, so every stored row with a clause that can reach a prompt is kept, whoever wrote
+it (one with volatile text or a present but inadmissible stored scope is replaced); a
+standing insert over an `on_topic` row still replaces it. The automatic writers
+(`save()`) never supersede. The replaced rule texts reach the caller through
+`superseded_out` and the route reports them as `superseded`, the same as a vector-store
+supersede.
 
 The distinction matters because two outcomes mean "your lesson did not land"
 (`refused`, `deduped`) while two mean "your lesson is fine, there was nothing to do"
