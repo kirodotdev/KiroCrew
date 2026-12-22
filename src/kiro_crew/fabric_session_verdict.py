@@ -49,6 +49,8 @@ class SessionFacts:
       (``session_mounts.confined``).
     * ``remote_workspace``: the placement is in a session environment, as the start
       passes it to ``resolve_chat_share``.
+    * ``hard_limits``: whether the gateway's ``dashboard.shared_crew.hard_limits`` is on.
+      Owner: the share placement; decides joining.
     * ``masks``: whether the edition hides or seals any directory for the session
       (``platform.interfaces.SessionMasks``, both lists). UNKNOWN: unreadable.
       Owner: the share placement; decides joining (:func:`mask_tree`).
@@ -66,6 +68,7 @@ class SessionFacts:
 
     bound_work_dir: bool = False
     remote_workspace: bool = False
+    hard_limits: bool = False
     masks: Tri | None = None
     registry_declared: bool | None = None
     org_rule_start: str | None = None
@@ -100,6 +103,7 @@ JOIN_REFUSALS: Final[tuple[RefusalRow, ...]] = (
     RefusalRow("auto_permission_mode", "auto_permission_mode"),
     RefusalRow("native_subagents", "native_subagents"),
     RefusalRow("session_masks_unreadable", None),
+    RefusalRow("shared_crew_hard_limits", None),
 )
 
 
@@ -110,14 +114,33 @@ def facts_in_memory(session_key: str | None, *, remote_workspace: bool) -> Sessi
     return SessionFacts(
         bound_work_dir=session_mounts.confined(session_key),
         remote_workspace=remote_workspace,
+        hard_limits=hard_limits_in_memory(),
     )
+
+
+def hard_limits_in_memory() -> bool:
+    """Shared Crew's hard mode as the adopted config has it, for the readers on the event
+    loop (prices and limits). The placement reads the file (:func:`facts_at_placement`);
+    here too a config that cannot be read counts as on."""
+    from kiro_crew.config import live
+    from kiro_crew.shared_crew.preview import preview_enabled
+
+    if not preview_enabled():
+        return False
+    try:
+        return live.adopted().dashboard.shared_crew.hard_limits is True
+    except Exception:  # noqa: BLE001 - main's limits are the safe answer
+        return True
 
 
 def facts_at_placement(session_key: str | None, *, remote_workspace: bool) -> SessionFacts:
     """The facts of *session_key*'s placement that have a reader today. Blocking: the
-    edition's masks may read the filesystem."""
+    edition's masks may read the filesystem, and hard mode is read as a launch reads it
+    (``shared_crew.containment.hard_limits_on``: fresh, an unreadable config counts as on)."""
+    from kiro_crew.shared_crew.containment import hard_limits_on
+
     facts = facts_in_memory(session_key, remote_workspace=remote_workspace)
-    return replace(facts, masks=read_masks(session_key))
+    return replace(facts, hard_limits=hard_limits_on(), masks=read_masks(session_key))
 
 
 def read_masks(session_key: str | None) -> Tri:
@@ -161,13 +184,16 @@ def join_refusal(facts: SessionFacts) -> str:
     """The :data:`JOIN_REFUSALS` code that keeps the session on its own engine, or ``""``.
 
     The two refusals main has too, in the order ``chat_sharing_ineligible_reason`` asks,
-    then masks that could not be read. Masks that were read refuse nothing: they key the
-    process (:func:`mask_tree`).
+    then Shared Crew's hard mode, then masks that could not be read. Hard mode promises
+    each admitted turn its person's slice, and a shared engine runs in the instance slice.
+    Masks that were read refuse nothing: they key the process (:func:`mask_tree`).
     """
     if facts.remote_workspace:
         return "session_environment"
     if facts.bound_work_dir:
         return "session_workspace"
+    if facts.hard_limits:
+        return "shared_crew_hard_limits"
     if facts.masks is Tri.UNKNOWN:
         return "session_masks_unreadable"
     return ""

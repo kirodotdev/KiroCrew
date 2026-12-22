@@ -77,7 +77,7 @@ not yet prevent a teammate's chat from reaching another person's computer.
 
 With the runtime fabric on, chat runtime sharing puts the owner's and every
 admitted teammate's chats in one pool of agent processes, as one person's chats
-share ([runtime-ownership](runtime-ownership.md), "Who shares").
+share, unless `hard_limits` is on ([runtime-ownership](runtime-ownership.md), "Who shares").
 
 `GET /api/shared-crew/capabilities` reports the gate as `shared_crew_preview` (true or false).
 Each field's help in the Settings schema says it needs Shared Crew turned on in Feature Previews.
@@ -1877,6 +1877,12 @@ gate). With it off the gate admits and the capacity answer says what holds.
 `admission_enabled` off and `hard_limits` on, nothing would apply them, so the
 gateway fails closed with `admission_disabled` (every admission and every runtime
 start refused, logged at ERROR at start) rather than running unlimited.
+
+With the runtime fabric on, `hard_limits` also keeps every session off shared engines,
+since a shared engine runs in the instance slice: the placement refuses it
+(`shared_crew_hard_limits`), and each start gets an engine of its own in its person's
+slice, under main's limits. An engine already shared when `hard_limits` is turned on
+keeps the chats it has until they end.
 
 ### Defaults and API
 

@@ -303,6 +303,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 or generation == self._spec_generation
             )
             unreadable = facts.masks is Tri.UNKNOWN
+            refused = fabric_session_verdict.join_refusal(facts)
             # Masks that appeared or went are another key; the tree itself does not move.
             masks_hold = unreadable or bool(self.key.mask_tree) is (facts.masks is Tri.YES)
             _keep_facts(self._provider, facts)
@@ -314,12 +315,12 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 and forward == self._forward_ssh
                 and telemetry == self._kas_telemetry
             ):
-                if native or unreadable:
+                if native or refused:
                     # The spec changed after the admission read in a way that
-                    # fixes the process (native subagents, tool surface), or the
-                    # session's masks cannot be read now, so this session takes a
-                    # process nothing else can join.
-                    why = "spec changed" if native else "session masks unreadable"
+                    # fixes the process (native subagents, tool surface), or a fact
+                    # read now refuses a shared one (masks unreadable, hard mode
+                    # turned on), so this session takes a process nothing else can join.
+                    why = "spec changed" if native else refused
                     await main._kill_stranded(
                         await _settle_release(placed.lease),
                         f"chat runtime sharing: {why} during placement",

@@ -19,6 +19,7 @@ from kiro_crew.fabric_session_verdict import SessionFacts, Tri
 from kiro_crew.metrics import chat_runtime_share
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.interfaces import SessionMasks
+from kiro_crew.shared_crew import containment
 
 _SRC = Path(kiro_crew.__file__).resolve().parent
 _KEY = "chat-1-1"
@@ -101,6 +102,16 @@ def test_masks_are_read_for_the_session_from_either_list(monkeypatch, answer, ex
     assert (facts.masks, asked) == (expected, [_KEY])
     refused = "session_masks_unreadable" if expected is Tri.UNKNOWN else ""
     assert verdict.join_refusal(facts) == refused
+
+
+@pytest.mark.parametrize("hard", [False, True])
+def test_hard_limits_refuse_a_shared_engine_after_mains_own_refusals(monkeypatch, hard):
+    monkeypatch.setattr(containment, "hard_limits_on", lambda: hard)
+    facts = verdict.facts_at_placement(_KEY, remote_workspace=False)
+    assert facts.hard_limits is hard
+    assert verdict.join_refusal(facts) == ("shared_crew_hard_limits" if hard else "")
+    own = SessionFacts(hard_limits=hard, bound_work_dir=True)
+    assert verdict.join_refusal(own) == "session_workspace"
 
 
 def test_an_edition_without_the_method_masks_nothing(monkeypatch):

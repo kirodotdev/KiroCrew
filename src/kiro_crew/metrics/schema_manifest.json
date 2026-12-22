@@ -556,6 +556,7 @@
             "session_environment",
             "session_masks_unreadable",
             "session_workspace",
+            "shared_crew_hard_limits",
             "sharing_disabled"
           ]
         },

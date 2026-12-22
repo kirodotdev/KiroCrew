@@ -824,9 +824,10 @@ def engine_shares_now() -> bool:
     """Whether a lean claim's engine shares chats now: chat sharing on for KAS in the
     live config snapshot, and the last KAS start found an engine that shares chats
     (``chat_runtime_sharing.last_kas_ready``, for the default pin; ``own_scope`` asks a
-    Bot's pin). Memory only, never blocks: the agent budget reads it on the loop each time it
+    Bot's pin), and Shared Crew's hard mode off. Memory only, never blocks: the agent budget reads it on the loop each time it
     weighs a lean claim. No snapshot, or no KAS start yet in this process, is False.
     """
+    from kiro_crew import fabric_session_verdict
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
     from kiro_crew.agent_sdk.chat_runtime_sharing import (
         KAS_PER_SESSION_FIELDS,
@@ -845,7 +846,8 @@ def engine_shares_now() -> bool:
         return False
     try:
         return bool(
-            chat_runtime_sharing_enabled(cfg)
+            not fabric_session_verdict.hard_limits_in_memory()
+            and chat_runtime_sharing_enabled(cfg)
             and chat_runtime_sharing_harness_enabled(cfg, ACP_BACKEND_KAS)
         )
     except Exception:  # noqa: BLE001 - an unreadable config is not lean

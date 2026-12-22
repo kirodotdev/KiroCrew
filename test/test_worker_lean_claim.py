@@ -24,6 +24,7 @@ from kiro_crew.acp import chat_runtime_sharing_fabric as crs_fabric
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.config import live
 from kiro_crew.config.section_builders import _build_mcp_gateway_config
+from kiro_crew.config.sections_shared_crew import SharedCrewConfig
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 from kiro_crew.testing.wait import finished
 
@@ -81,7 +82,8 @@ def world(monkeypatch):
 
     def snapshot():
         agent = SimpleNamespace(acp_backend=state.backend, sandbox="auto", harness_sandbox={})
-        return SimpleNamespace(agent=agent, mcp_gateway=gateway)
+        dashboard = SimpleNamespace(shared_crew=SharedCrewConfig())
+        return SimpleNamespace(agent=agent, mcp_gateway=gateway, dashboard=dashboard)
 
     monkeypatch.setattr(live, "snapshot", snapshot)
     monkeypatch.setattr(crs, "chat_runtime_sharing_enabled", lambda cfg: state.sharing)

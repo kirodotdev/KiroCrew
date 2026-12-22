@@ -162,15 +162,17 @@ class PlacementGateway:
                 remote_workspace=False,
             )
 
-    async def start(self, key: str):
+    async def place(self, share):
         from kiro_crew.providers import chat_share_fabric
 
-        share = await self.resolve(SessionPlacementProvider(key))
-        assert share is not None
         with (
             patch.object(chat_share_fabric.ChatSharePlacement, "_read_confirmation", _holds),
             patch.object(chat_share_fabric, "_refuses_native_subagents", _native_never),
             patch("kiro_crew.agent.require_fork_governance"),
         ):
-            runtime = await share.place(self._spawn)
-        return share, runtime
+            return await share.place(self._spawn)
+
+    async def start(self, key: str):
+        share = await self.resolve(SessionPlacementProvider(key))
+        assert share is not None
+        return share, await self.place(share)
