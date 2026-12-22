@@ -37,14 +37,21 @@ def _fresh_usage_cache(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
         _floor_monkeypatch.setattr(sessions, name, getattr(sessions, name))
 
 
-def _publish(user: str | None, *, weekly: float, five_hour: float = 10.0) -> None:
-    """One reading for *user* (``None``: the answer named no user), through the dashboard's publish."""
+def _publish(
+    user: str | None, *, weekly: float, five_hour: float = 10.0, email: str | None = None
+) -> None:
+    """One reading through the dashboard's publish: *user* is the user id, *email* the e-mail.
+
+    With neither, the answer named nobody.
+    """
     now = time.time()
     windows = [
         {"name": "5-hour limit", "percent": five_hour, "resets_at": now + 3600},
         {"name": "Weekly limit", "percent": weekly, "resets_at": now + 6 * _DAY},
     ]
-    payload = {"plan": "Pro", "email": f"{user}@example.com", "windows": windows}
+    payload: dict[str, Any] = {"plan": "Pro", "windows": windows}
+    if email:
+        payload["email"] = email
     sessions._publish_usage(payload, user_id=user)
 
 
@@ -92,12 +99,14 @@ async def _run(svc: CronService, *limits: AcpError) -> CronJob:
     return job
 
 
-async def _held(base: Path, *limits: AcpError, user: str | None = "a") -> CronService:
+async def _held(
+    base: Path, *limits: AcpError, user: str | None = "a", email: str | None = None
+) -> CronService:
     """A service whose one job met *limits* while account *user* had its weekly window spent."""
     svc = CronService(base_dir=base)
     svc._load()
     await svc.add_job_async(name="watcher", message="m", every_secs=300)
-    _publish(user, weekly=100.0)
+    _publish(user, weekly=100.0, email=email)
     await _run(svc, *limits)
     assert _waits(base) is not None
     return svc
@@ -235,7 +244,7 @@ async def test_after_a_restart_the_hold_stands_until_a_reading_disproves_it(tmp_
 async def test_a_success_clears_both_resets_and_the_store_names_no_account(tmp_path: Path) -> None:
     await _held(tmp_path, _kiro_402(), _other_harness_limit())
     job = _stored(tmp_path)
-    assert len(job.usage_hold_account) == 16 and "@" not in job.usage_hold_account
+    assert job.usage_hold_account and "a@example.com" not in job.usage_hold_account
     job.record_success()
     assert (job.limit_hold_until, job.usage_hold_until, job.usage_hold_account) == (0.0, 0.0, "")
 
@@ -267,3 +276,40 @@ async def test_a_spent_short_window_does_not_revive_the_weekly_hold(tmp_path: Pa
     _publish("a", weekly=5.0, five_hour=100.0)
     until = _stored(tmp_path).failure_backoff_until()
     assert until is not None and until - time.time() == pytest.approx(3600, abs=60)
+
+
+@pytest.mark.asyncio
+async def test_a_builder_id_is_known_by_its_email(tmp_path: Path) -> None:
+    """Its kiro-cli token carries no user id, so the e-mail is what names the account."""
+    _publish(None, weekly=100.0, email="a@example.com")
+    await _held(tmp_path, _kiro_402(), user=None, email="a@example.com")
+    _publish(None, weekly=100.0, email="a@example.com")
+    assert _waits(tmp_path) == 6.0
+    # The new account has credits and no windows, so only its name can end the hold.
+    sessions._publish_usage({"credits_plan": 1000, "email": "b@example.com"})
+    assert _waits(tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_a_reading_that_lacks_the_user_id_is_the_same_account_by_email(
+    tmp_path: Path,
+) -> None:
+    await _held(tmp_path, _kiro_402(), email="a@example.com")
+    _publish(None, weekly=100.0, email="a@example.com")
+    assert _waits(tmp_path) == 6.0
+    # What the reading lacked is not forgotten: another user id is another account.
+    _publish("b", weekly=100.0)
+    assert _waits(tmp_path) is None
+
+
+@pytest.mark.parametrize("user", ["a", None], ids=["user-id", "builder-id"])
+def test_a_reading_without_the_email_keeps_the_background_hold(user: str | None) -> None:
+    _publish(user, weekly=100.0, email="a@example.com")
+    reset_at = time.time() + _DAY
+    usage_limit_pause.note_hold(reset_at)
+    _publish(user, weekly=100.0)
+    assert usage_limit_pause.hold_until() == reset_at
+    _publish(user, weekly=100.0, email="a@example.com")
+    assert usage_limit_pause.hold_until() == reset_at
+    _publish(user, weekly=100.0, email="b@example.com")
+    assert usage_limit_pause.hold_until() is None

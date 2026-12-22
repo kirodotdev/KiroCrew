@@ -79,7 +79,7 @@ _account: tuple[str | None, ...] | None = None
 _hold_account = ""
 _LEFT: Final[str] = "left"
 _TAG_SALT: Final[bytes] = b"kiro-crew usage hold account"
-#: Near two milliseconds, once for each usage reading (the count of an API key's digest).
+#: Near two milliseconds, for each name in a usage reading (the count of an API key's digest).
 _TAG_ROUNDS: Final[int] = 10_000
 #: When every window the newest reading with windows shows spent has reset, 0.0 with none
 #: spent; ``None`` before such a reading of this account.
@@ -174,16 +174,28 @@ def _drop_account_state() -> None:
 
 
 def _account_tag(account: tuple[str | None, ...]) -> str:
-    """A short digest of *account* to save beside a hold: the store names no account.
+    """Short digests of what names *account*, to save beside a hold: the store names no account.
 
-    A new sign-in to Crew, or an API key read by a new gateway process, has a new identity
-    and so a new tag: its held job runs once more, meets the limit and is held again.
+    One digest for a sign-in to Crew; for kiro-cli's sign-in, one each for the source, the
+    user id and the e-mail, empty for what a reading lacks (:func:`_same_account`). A new
+    sign-in to Crew, or an API key read by a new gateway process, has a new identity and so
+    a new tag: its held job runs once more, meets the limit and is held again.
     """
+    vault_fp, *names = account
+    parts = [vault_fp] if vault_fp else ["kiro-cli", *names]
+    return ".".join(_digest(part) if part else "" for part in parts)
+
+
+def _digest(name: str) -> str:
     # A key derivation, not a bare hash: the salt is fixed so a restart gets the same tag,
     # and the rounds are what makes guessing an account from the store expensive.
-    parts = "\0".join(part or "" for part in account)
-    digest = hashlib.pbkdf2_hmac("sha256", parts.encode("utf-8", "replace"), _TAG_SALT, _TAG_ROUNDS)
-    return digest.hex()[:16]
+    raw = hashlib.pbkdf2_hmac("sha256", name.encode("utf-8", "replace"), _TAG_SALT, _TAG_ROUNDS)
+    return raw.hex()[:16]
+
+
+def _same_account(one: str, other: str) -> bool:
+    """Whether two tags can be one account: nothing both of them name differs."""
+    return all(not a or not b or a == b for a, b in zip(one.split("."), other.split(".")))
 
 
 def hold_account() -> str:
@@ -192,7 +204,8 @@ def hold_account() -> str:
     Saved beside a new hold, so the last account named before it is no answer.
     """
     with _lock:
-        return "" if _account is None else _hold_account
+        account = _account
+    return "" if account is None else _account_tag(account)
 
 
 def usage_hold_ends(account: str, until: float) -> float:
@@ -206,31 +219,41 @@ def usage_hold_ends(account: str, until: float) -> float:
     """
     with _lock:
         current, spent_until = _hold_account, _spent_until
-    if account and current and account != current:
+    if not _same_account(account, current):
         return 0.0
     return until if spent_until is None else min(until, spent_until)
 
 
-def note_account(account: tuple[str | None, ...]) -> None:
+def note_account(account: tuple[str | None, str | None], email: object = None) -> None:
     """Usage was read for *account*: when the state here is another account's, drop it.
 
     Kept here, not taken from the last reading served: a failure marker that names
     no account can come between the two accounts, and must not hide the change.
-    An *account* of only empty parts is an unknown one: it proves no change to the holds
-    scheduled jobs saved (:func:`usage_hold_ends`).
+    *account* is the Crew sign-in's fingerprint and kiro-cli's user id; *email* names a
+    kiro-cli sign-in that has no user id, such as a Builder ID. With none of them the
+    account is unknown: it proves no change to the holds scheduled jobs saved
+    (:func:`usage_hold_ends`).
     """
     global _account, _hold_account, _spent_until
-    known = account if any(account) else None
+    named = (*account, email if isinstance(email, str) and not account[0] else None)
+    known = named if any(named) else None
     tag = "" if known is None else _account_tag(known)
     with _lock:
-        changed = _account is not None and _account != known
+        # A reading of the same account can lack the e-mail, so only another one is a change.
+        changed = _account is not None and (
+            named[:2] != _account[:2] or bool(named[2] and _account[2] and named[2] != _account[2])
+        )
     if changed:
         _drop_account_state()
     with _lock:
         _account = known
-        if tag and tag != _hold_account:
+        if not _same_account(tag, _hold_account):
             _hold_account = tag
             _spent_until = None
+        elif tag:  # the same account: keep what an earlier reading named and this one lacks
+            earlier = _hold_account.split(".")
+            earlier += [""] * (tag.count(".") + 1 - len(earlier))
+            _hold_account = ".".join(a or b for a, b in zip(tag.split("."), earlier))
 
 
 def reset_from_usage(exc: BaseException) -> bool:
