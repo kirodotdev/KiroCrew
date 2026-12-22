@@ -83,8 +83,15 @@ def summary_page(
     # Open, bound or not: a bound item's kept reason is a seed that was not delivered.
     open_ids = {i.item_id for i in items if not i.is_terminal}
     closed = frozenset(i.item_id for i in items if i.is_terminal)
-    # The compact row has no ``fails``, which a listed row carries.
-    rows = [{**row, "fails": item.fails} for item, row in zip(shown, rows, strict=True)]
+    # The compact row has no ``fails``, which a listed row carries, nor whose move is next.
+    rows = [
+        {
+            **row,
+            "fails": item.fails,
+            "handed_back": bool(item.status) and work_ledger._worker_owns_next_move(item),
+        }
+        for item, row in zip(shown, rows, strict=True)
+    ]
     return work_board_summary.build(
         rows,
         event_tails,
