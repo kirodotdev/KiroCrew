@@ -75,7 +75,7 @@ interface Lease {
 // only its capability, a direct pane's its port and token. A different key means
 // a replacement document has started, even before its iframe `load` fires.
 const documentKey = (w: { port: number; token: string; relayCapability?: string } | undefined): string =>
-  !w ? '' : w.relayCapability ? `relay|${w.relayCapability}` : `${w.port}|${w.token}`
+  JSON.stringify(!w ? [] : w.relayCapability ? [w.relayCapability] : [w.port, w.token])
 
 export interface PaneLease {
   /** Tell the pane its readiness was recorded, so it stops re-announcing,
@@ -90,6 +90,10 @@ export interface PaneLease {
   /** The viewport gave up on this pane: forget pending nonces and renew
    *  nothing until `retried`, so no reply can revive it and hide Retry. */
   invalidate(id: string): void
+  /** True when a lease-capable pane's ready announcement must not hide Retry,
+   *  because the lease was given up on (see `invalidate`) and Retry has not
+   *  reopened it. */
+  holdsRetry(id: string, lease: boolean): boolean
   /** A user Retry: the pane is leased again and may re-mint automatically again. */
   retried(id: string): void
 }
@@ -226,6 +230,7 @@ export function usePaneLease(opts: {
         l.misses = 0
         l.givenUp = true
       },
+      holdsRetry: (id, capable) => capable && !!leasesRef.current.get(id)?.givenUp,
       retried: id => {
         remintedRef.current.delete(id)
         const l = leasesRef.current.get(id)

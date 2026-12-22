@@ -1076,6 +1076,23 @@ describe('InstancesViewport pane ready lease', () => {
     expect(p.store.getState().instances.warm['cd-1']).toBeUndefined()
   })
 
+  it('a late ready from a lease-capable pane given up on does not hide Retry', async () => {
+    const p = await mountReadyPane()
+    const post = (data: unknown) => act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data, origin: PANE }))
+    })
+    for (let i = 0; i < 4; i++) {
+      await post({ type: 'mc-embedded-ready', v: 1, lease: 1 })
+      await post({ type: 'mc-auth-expired' })
+      await p.advance(11_000)
+    }
+    expect(p.isReady()).toBe(false)
+    // The last re-mint's document mounts and announces ready.
+    await post({ type: 'mc-embedded-ready', v: 1, lease: 1 })
+    expect(p.isReady()).toBe(false)
+    expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+  })
+
   it('a healthy hidden warm pane keeps ready', async () => {
     const p = await mountReadyPane()
     await act(async () => { p.store.dispatch(setActiveId(null)) })

@@ -413,15 +413,22 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // warm[id].token (srcFor re-derives the ?token= URL, so changing the token
   // reloads the iframe). Mirrors the gateway's mint-and-load. Concurrency- and
   // rate-guarded so the reactive path can't loop.
+  const store = useAppStore()
   const refreshToken = useCallback(
     async (id: string) => {
       if (!canRefreshNow(id)) return
       refreshingRef.current.add(id)
+      const started = store.getState().instances.warm[id]
+      // Evicted, disconnected or re-warmed while a mint was in flight: committing
+      // it would remount the pane (and evict a different one) or overwrite a
+      // newer connection. Read from the store, which is current before a render.
+      const stillWarm = () => {
+        const now = store.getState().instances.warm[id]
+        return !!now && !!started && now.port === started.port && now.token === started.token
+      }
       try {
         const res = await api.refreshInstanceToken(id)
-        // Evicted or disconnected while the mint was in flight: re-warming it
-        // here would remount it and evict a different pane.
-        if (!warmRef.current[id]) {
+        if (!stillWarm()) {
           paneLog('remint-dropped', { id })
           return
         }
@@ -429,6 +436,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         if (res.token && port) {
           // The gateway re-minted for its own port; this page may be on another.
           const conn = await paneCredentialFor(id, { port, token: res.token })
+          if (!stillWarm()) {
+            paneLog('remint-dropped', { id })
+            return
+          }
           dispatch(setWarm({ id, conn }))
           paneLog('remint', { id, port: conn.port })
         } else {
@@ -444,7 +455,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         lastRefreshRef.current.set(id, Date.now())
       }
     },
-    [dispatch, canRefreshNow],
+    [dispatch, canRefreshNow, store],
   )
   // The ready ack and the lease that keeps `ready` true only while the pane answers.
   // Its one automatic recovery reloads the pane: a fresh sign-in link for a
@@ -616,7 +627,6 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // passive effects come later. A fast loopback iframe can post its first
   // `mc-embedded-boot` inside that gap, so a map refreshed by an effect on
   // `warm` would still lack the new port and drop the boot as unattributed.
-  const store = useAppStore()
   const currentPortToId = useCallback((): Map<number, string> => {
     const m = new Map<number, string>()
     for (const [id, w] of Object.entries(store.getState().instances.warm)) m.set(w.port, id)
@@ -950,6 +960,13 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // NOTE: deliberately does NOT clear reactiveMintsRef — this fires on
         // mount, before the pane's first authenticated request, so it is no
         // evidence the token works. See MAX_REACTIVE_REMINTS.
+        // A lease-capable pane given up on after its auth budget ran out keeps
+        // its panel and Retry: a mount announces nothing about auth. A pane
+        // without the lease keeps one-shot readiness, as before the lease.
+        if (paneLease.holdsRetry(id, data.lease === 1)) {
+          paneLog('ready-held', { id })
+          return
+        }
         dispatch(setPaneReady(id))
         paneLog('ready', { id })
         postModelToRef.current(id, true)
