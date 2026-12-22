@@ -477,8 +477,8 @@ node thread took 50 s to connect their MCP servers (first token p50 83 s against
 A dashboard pre-warm (`dashboard/chat_turn/eager_spawn._eager_start_place`) follows
 the same rule. `RuntimeOwnership.join_place_free()` answers whether a live shared
 process, or a launch in flight, has room at the cap its placement used (where the key holds
-the folder, macOS and Windows, only one in the pre-warm's own folder); when it
-does, the pre-warm takes no `_eager_spawn_sem` permit and no place in the pre-warm
+the folder, macOS and Windows, only one in the pre-warm's own folder, and everywhere only
+one on its own harness); when it does, the pre-warm takes no `_eager_spawn_sem` permit and no place in the pre-warm
 population cap (a session on a shared runtime costs no process of its own). A
 pre-warm that would found a process waits for one of the two permits at its start
 priority instead of being skipped, and goes without one as soon as

@@ -225,8 +225,8 @@ async def test_while_starts_wait_every_build_carries_the_line(monkeypatch, minim
         await _drop(budget, waiter)
     assert (
         "[RESOURCES] Agent starts waiting: 1; 1 of 1 slots in use (reading 0 s old). "
-        "Waiting starts run in turn; none is lost. Do not add a wave now; nothing else "
-        "is asked of your own work."
+        "Waiting starts run in turn; do not start them again (one that cannot start reports it). "
+        "Do not add a wave now; nothing else is asked of your own work."
     ) in rail
     assert rail.count("[RESOURCES]") == 1
 
@@ -336,8 +336,8 @@ def test_a_line_held_by_the_rate_limit_does_not_blame_memory():
     }
     assert budget_report.queued_line(report) == (
         "[RESOURCES] Agent starts waiting: 2; 6 slots in use (no width limit) "
-        "(reading 3 s old). Waiting starts run in turn; none is "
-        "lost. Do not add a wave now; nothing else is asked of your own work."
+        "(reading 3 s old). Waiting starts run in turn; do not "
+        "start them again (one that cannot start reports it). Do not add a wave now; nothing else is asked of your own work."
     )
 
 
@@ -424,7 +424,8 @@ class TestResourceStatusTool:
         )
         full = (
             "Guidance: 37 agent starts wait and run in turn; "
-            "none is lost. Do not add a wave now; the memory guidance below still applies."
+            "do not start them again (one that cannot start reports it). "
+            "Do not add a wave now; the memory guidance below still applies."
         )
         # The budget line follows the host block; while starts wait the budget-full
         # guidance comes first, before the host guidance, whose words stay as they were.
@@ -461,7 +462,8 @@ def test_under_a_learned_cap_the_budget_line_gives_no_number(waiting):
     (line,) = budget_report.summary_lines(report)
     assert line.endswith(
         "a learned rate limit for the account is on, so how many start at once is not "
-        "foreseen; none is lost"
+        "foreseen; those that wait run in turn; do not start them again (one that cannot start "
+        "reports it)"
     )
     assert "None" not in line and " 0 more" not in line
     full = budget_report.guidance(report)
@@ -518,7 +520,8 @@ async def test_no_line_names_why_a_start_waits(cap, throttle):
     finally:
         await _drop(budget, waiter)
     for line in lines:
-        assert line and "none is lost" in line, lines
+        assert line and budget_report.NOT_AGAIN in line, lines
+        assert "none is lost" not in line  # a wait for memory has a bound
         assert not any(cause in line for cause in _CAUSES), line
 
 

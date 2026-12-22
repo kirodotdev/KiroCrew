@@ -552,7 +552,14 @@ class ChatSharePlacement(main.ChatSharePlacement):
         pid = runtime.pid
         if not self.joined or not isinstance(recorded, Path) or not isinstance(live, Path):
             return runtime
-        if pid is None or recorded == live or not await asyncio.to_thread(recorded.is_dir):
+        if recorded == live:
+            # Mounted after all: with no folder of its own there, its files are in it.
+            from kiro_crew.session_scratch_fabric import open_folder
+
+            backend = self._provider._client.backend
+            await asyncio.to_thread(open_folder, self.session_key, live, backend, recorded=True)
+            return runtime
+        if pid is None or not await asyncio.to_thread(recorded.is_dir):
             return runtime
         from kiro_crew import agent_scratch
 
