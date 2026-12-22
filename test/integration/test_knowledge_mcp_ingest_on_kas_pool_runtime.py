@@ -33,6 +33,7 @@ from kiro_crew import mcp_core
 from kiro_crew.acp import kas_route
 from kiro_crew.acp.kas_host_auth import token_digest
 from kiro_crew.agent_sdk.drivers import acp as sdk_acp
+from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.knowledge import llm_pool
 from kiro_crew.knowledge.llm_pool_runtime import RuntimeWorker
 from kiro_crew.mcp_tools import knowledge as knowledge_tools
@@ -125,6 +126,8 @@ async def test_a_document_added_over_mcp_is_extracted_on_the_pools_own_kas(
     monkeypatch.setattr(sdk_acp, "new_runtime", _recording_new_runtime)
 
     async with booted_gateway(chats_elsewhere_home) as gw:
+        # The add refuses a session the gateway does not run, so the chat is open.
+        gw.state.get_or_create_slot(SESSION_KEY.removeprefix("dashboard:"), origin=SlotOrigin.USER)
         headers = gw.mcp_headers(SESSION_KEY)
         monkeypatch.setattr(mcp_core, "_post", _REAL_POST)
         monkeypatch.setattr(mcp_core, "_API", gw.base_url)

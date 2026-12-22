@@ -25,6 +25,7 @@ from kiro_crew.config.loader import _session_work_dir
 from kiro_crew.dashboard.handlers import (
     agent_panel_publish,
     cron,
+    knowledge,
     memory_member,
     resource_subscriptions,
     session_ledger,
@@ -307,6 +308,19 @@ async def test_the_run_key_is_recognized_only_for_a_memory_route(stores):
     assert admitted is None
     assert refused is not None and refused.status == 400
     assert json.loads(refused.text)["code"] == "unknown_session"
+
+
+@pytest.mark.asyncio
+async def test_a_bot_run_may_add_a_knowledge_document(stores):
+    """A Bot's terminal run is a persistent session, so the library takes its document."""
+    env = stores
+    key = await _bound_run_key()
+
+    refusal = await knowledge._private_session_refusal(
+        _call(env, key, "/api/knowledge/agent-document", body={})
+    )
+
+    assert refusal is None
 
 
 @pytest.mark.parametrize(

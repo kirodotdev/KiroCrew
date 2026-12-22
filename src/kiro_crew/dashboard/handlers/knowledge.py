@@ -54,6 +54,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         KNOWLEDGE_FETCH_MAX_TOKENS,
         KNOWLEDGE_FETCH_TOP_N,
         _build_context_card,
+        _private_session_refusal,
         _read_knowledge_config,
         add_agent_document_route,
         ranked_results,
@@ -223,6 +224,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew._sqlite_compat import fts5_segment_for_index  # noqa: F401
     from kiro_crew._sqlite_compat import sqlite3  # noqa: F401
     from kiro_crew.artifacts import get_default_store  # noqa: F401
+    from kiro_crew.cli_chat_run_session import CLI_SESSION_KEY  # noqa: F401
     from kiro_crew.config import live  # noqa: F401
     from kiro_crew.config.fields import _coerce_bool  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
@@ -234,6 +236,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_utils import drained_to_thread  # noqa: F401
     from kiro_crew.dashboard.crew_api_app_turn import knowledge_document_refusal  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import _is_restricted_session  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import _read_session_key  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import next_part  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import open_multipart  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_bounded_json  # noqa: F401
@@ -242,6 +246,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         require_owner_for_dashboard_caller,
     )
+    from kiro_crew.dashboard.handlers.cron import _headless_mode_refusal  # noqa: F401
+    from kiro_crew.dashboard.handlers.cron import _recognize_session  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _ZIP_CONTAINER_EXTS  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _content_matches_ext  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _PathProbeBusy  # noqa: F401
@@ -253,6 +259,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.upload_limits import bytes_to_mb_figure  # noqa: F401
     from kiro_crew.dashboard.upload_limits import knowledge_upload_max_bytes  # noqa: F401
     from kiro_crew.executors import run_in_embed_pool  # noqa: F401
+    from kiro_crew.history import is_incognito_transcript  # noqa: F401
     from kiro_crew.knowledge.agent_source import AGENT_SOURCE_URI  # noqa: F401
     from kiro_crew.knowledge.agent_source import add_agent_document  # noqa: F401
     from kiro_crew.knowledge.artifact_ingest import ARTIFACT_SOURCE_URI  # noqa: F401

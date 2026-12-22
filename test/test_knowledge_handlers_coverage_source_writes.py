@@ -20,6 +20,7 @@ import pytest
 from aiohttp import FormData
 from knowledge_handlers_coverage_helpers import (  # noqa: F401 -- the fixture is requested by name
     MODULE,
+    SESSION,
     _cfg,
     _client,
     _make_app,
@@ -93,7 +94,7 @@ class TestAddAgentDocumentRoute:
             f"{MODULE}.KiroCrewConfig.load", staticmethod(lambda: _cfg(auto_add=False))
         )
         async with _client(_make_app(store, pipeline=MagicMock())) as client:
-            resp = await client.post("/api/knowledge/agent-document", json={})
+            resp = await client.post("/api/knowledge/agent-document", json={}, headers=SESSION)
             assert resp.status == 403
             assert (await resp.json())["code"] == "auto_add_documents_disabled"
 
@@ -101,7 +102,7 @@ class TestAddAgentDocumentRoute:
     async def test_missing_pipeline_is_503(self, store, monkeypatch):
         monkeypatch.setattr(f"{MODULE}.KiroCrewConfig.load", staticmethod(_cfg))
         async with _client(_make_app(store)) as client:
-            resp = await client.post("/api/knowledge/agent-document", json={})
+            resp = await client.post("/api/knowledge/agent-document", json={}, headers=SESSION)
             assert resp.status == 503
             assert (await resp.json())["code"] == "pipeline_unavailable"
 
@@ -112,7 +113,7 @@ class TestAddAgentDocumentRoute:
             resp = await client.post(
                 "/api/knowledge/agent-document",
                 data="{",
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", **SESSION},
             )
             assert resp.status == 400
             assert (await resp.json())["code"] == "invalid_json"
@@ -126,7 +127,9 @@ class TestAddAgentDocumentRoute:
         )
         async with _client(_make_app(store, pipeline=MagicMock())) as client:
             resp = await client.post(
-                "/api/knowledge/agent-document", json={"title": "t", "content": "c"}
+                "/api/knowledge/agent-document",
+                json={"title": "t", "content": "c"},
+                headers=SESSION,
             )
             assert resp.status == 400
             body = await resp.json()
@@ -148,7 +151,9 @@ class TestAddAgentDocumentRoute:
         )
         async with _client(_make_app(store, pipeline=MagicMock())) as client:
             resp = await client.post(
-                "/api/knowledge/agent-document", json={"title": "t", "content": "c"}
+                "/api/knowledge/agent-document",
+                json={"title": "t", "content": "c"},
+                headers=SESSION,
             )
             assert resp.status == 503
             body = await resp.json()
@@ -163,6 +168,7 @@ class TestAddAgentDocumentRoute:
             resp = await client.post(
                 "/api/knowledge/agent-document",
                 json={"title": "T", "content": "body", "reason": None},
+                headers=SESSION,
             )
             assert resp.status == 200
             assert (await resp.json())["status"] == "added"
@@ -180,7 +186,7 @@ class TestAddAgentDocumentRoute:
         body[field] += "\ud800"
         pipeline = MagicMock(ingest_file=AsyncMock())
         async with _client(_make_app(store, pipeline=pipeline)) as client:
-            resp = await client.post("/api/knowledge/agent-document", json=body)
+            resp = await client.post("/api/knowledge/agent-document", json=body, headers=SESSION)
             assert resp.status == 400
             assert await resp.json() == {
                 "error": f"{field} contains characters that cannot be encoded",

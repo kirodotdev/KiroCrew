@@ -749,7 +749,8 @@ The `learn_add` MCP tool (backed by `POST /api/lessons`) is subject to session-s
      their provider remains registered.
      This existence check does not replace restricted-mode checks, ordinary
      transport/owner/app authorization or canonical store routing, **OR**
-   - On the lesson, recall and memory routes only (the caller passes
+   - On the lesson, recall and memory routes and `POST /api/knowledge/agent-document`
+     only (the caller passes
      `memory_route=True`): a Bot's terminal run key `cli_chat:<id>` whose
      execution record binds it to a named memory store (`context.store_of_session`).
      The run's process is not the gateway's, so that record stands for the live

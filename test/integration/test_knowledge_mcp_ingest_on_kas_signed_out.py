@@ -48,6 +48,7 @@ from kiro_crew.acp import kas_route, kas_transport
 from kiro_crew.acp.kas_host_auth import token_digest
 from kiro_crew.auth.bridge import default_token_store
 from kiro_crew.auth.store import KasToken
+from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.knowledge import llm_pool
 from kiro_crew.knowledge.extractor import EXTRACTION_PROMPT
 from kiro_crew.knowledge.llm_pool_session import SessionWorker
@@ -204,6 +205,8 @@ async def test_a_document_added_over_mcp_is_extracted_on_kas_and_found_with_its_
     monkeypatch.setattr(llm_pool.LLMPool, "_create_worker", _recording_create_worker)
 
     async with booted_gateway(kas_signed_out_home) as gw:
+        # The add refuses a session the gateway does not run, so the chat is open.
+        gw.state.get_or_create_slot(SESSION_KEY.removeprefix("dashboard:"), origin=SlotOrigin.USER)
         headers = gw.mcp_headers(SESSION_KEY)
         monkeypatch.setattr(mcp_core, "_post", _REAL_POST)
         monkeypatch.setattr(mcp_core, "_API", gw.base_url)
