@@ -952,24 +952,23 @@ class KasWorkflowRouter:
             return False
         if claim is None or not claim.owed():
             return False  # stopped meanwhile: no approval row for it
+        row: dict[str, Any] = {
+            "session_key": slot_key,
+            "agent": "kas-workflow",
+            "source": "dashboard",
+            "tool_name": _redact(command or title),
+            "tool_kind": "workflow_step",
+            "outcome": "auto_approved",
+            "request_id": _r_answers.log_id(claim.request_id),
+            "metadata": {"reason": reason, "workflowId": workflow_id, "nodeId": _rid(node_id)},
+        }
         try:
-            await asyncio.to_thread(
-                self._audit,
-                session_key=slot_key,
-                agent="kas-workflow",
-                source="dashboard",
-                tool_name=_redact(command or title),
-                tool_kind="workflow_step",
-                outcome="auto_approved",
-                request_id=_r_answers.log_id(claim.request_id),
-                metadata={"reason": reason, "workflowId": workflow_id, "nodeId": _rid(node_id)},
-                # Audit-or-ask: only a critical write raises when the log fails.
-                critical=True,
-            )
+            # Audit-or-ask: only a critical write raises when the log fails.
+            await asyncio.to_thread(self._audit, critical=True, **row)
         except Exception:  # noqa: BLE001 -- an approval that cannot be logged asks
             logger.warning("workflow step auto-approval not logged; asking", exc_info=True)
             return False
-        return bool(await _r_answers._send_allow(self, claim, option_id))
+        return bool(await _r_answers._send_allow(self, claim, option_id, row))
 
     async def _apply_step_grant(
         self,
@@ -998,27 +997,26 @@ class KasWorkflowRouter:
         if not await _r_gate._names_granted(self, command, event) or not claim.owed():
             return False
         workflow_id, node_id = owner
+        row: dict[str, Any] = {
+            "session_key": self.slot_of(workflow_id) or "kas-workflow",
+            "agent": "kas-workflow",
+            "source": "dashboard",
+            "tool_name": _redact(command or title),
+            "tool_kind": "workflow_step",
+            "outcome": "auto_approved",
+            "request_id": _r_answers.log_id(claim.request_id),
+            "metadata": {
+                "reason": "step_always",
+                "workflowId": workflow_id,
+                "nodeId": _rid(node_id),
+            },
+        }
         try:
-            await asyncio.to_thread(
-                self._audit,
-                session_key=self.slot_of(workflow_id) or "kas-workflow",
-                agent="kas-workflow",
-                source="dashboard",
-                tool_name=_redact(command or title),
-                tool_kind="workflow_step",
-                outcome="auto_approved",
-                request_id=_r_answers.log_id(claim.request_id),
-                metadata={
-                    "reason": "step_always",
-                    "workflowId": workflow_id,
-                    "nodeId": _rid(node_id),
-                },
-                critical=True,
-            )
+            await asyncio.to_thread(self._audit, critical=True, **row)
         except Exception:  # noqa: BLE001 -- an approval that cannot be logged asks
             logger.warning("workflow step grant use not logged; asking", exc_info=True)
             return False
-        return await _r_answers._send_allow(self, claim, option_id)
+        return await _r_answers._send_allow(self, claim, option_id, row)
 
     # ── Approvals ──
 
@@ -1109,7 +1107,7 @@ class KasWorkflowRouter:
                 )
             sent_id = once
         try:
-            await self._audit_person_answer(
+            row = await self._audit_person_answer(
                 approval,
                 allowed,
                 _redact(sent_id)[:200],
@@ -1118,7 +1116,7 @@ class KasWorkflowRouter:
             )
         except Exception as exc:  # noqa: BLE001 -- an allow that cannot be logged is not sent
             raise KasWorkflowError("The answer could not be logged, so it was not sent.") from exc
-        if allowed and not await _r_answers._switched_on(self):  # read right before the send
+        if allowed and await _r_answers._switch_withholds(self, row):  # read right before the send
             raise KasWorkflowError(_r_gate.SWITCHED_OFF_ANSWER)
         if self._pending.get(key) is not approval:
             raise KasWorkflowError("That approval is no longer waiting.")

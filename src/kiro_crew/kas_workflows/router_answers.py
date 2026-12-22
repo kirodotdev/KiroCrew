@@ -45,7 +45,7 @@ import re
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 if TYPE_CHECKING:
     from kiro_crew.kas_workflows.router import KasWorkflowRouter
@@ -289,19 +289,49 @@ async def _switched_on(self: KasWorkflowRouter) -> bool:
     return bool(await asyncio.to_thread(self._workflows_on))
 
 
+async def _switch_withholds(self: KasWorkflowRouter, approval_row: Mapping[str, Any]) -> bool:
+    """Whether the switch, read right before an approval's send, is off: then nothing is sent.
+
+    *approval_row* is the security-log row of that approval, just written. When the
+    switch is off, a ``withheld`` row copied from it names the same request (request
+    id, run, step, tool, session key) with the switch's refusal as its reason; best
+    effort, since nothing is sent either way and the request keeps waiting for its Stop.
+    """
+    from kiro_crew.kas_workflows.router_gate import SWITCHED_OFF_REFUSAL
+
+    if await _switched_on(self):
+        return False
+    row = {
+        **approval_row,
+        "outcome": "withheld",
+        "metadata": {**approval_row["metadata"], "reason": SWITCHED_OFF_REFUSAL},
+    }
+    try:
+        await asyncio.to_thread(self._audit, **row)
+    except Exception:  # noqa: BLE001 -- nothing is sent whether or not the row lands
+        logger.warning("workflow step withheld approval not logged", exc_info=True)
+    return True
+
+
 async def _send_allow(
-    self: KasWorkflowRouter, claim: AnswerClaim | None, option_id: str
+    self: KasWorkflowRouter,
+    claim: AnswerClaim | None,
+    option_id: str,
+    approval_row: Mapping[str, Any],
 ) -> bool | None:
     """Approve *claim* with the allow *option_id* unless the switch is off now.
 
-    True when written; False when not (its claim gone, or the write failed); None
-    when the switch is off, so nothing was written and the claim is still owed. Trust, Trust reads, YOLO and a step grant approve here, the
-    mode sweep's approvals included: the switch is read once, right before the write,
-    so an approval judged before the owner turned the switch off is not sent and the
-    request keeps waiting, for a Stop to answer. A person's allow reads the switch
-    in ``router._answer``, before its request leaves the waiting list.
+    *approval_row* is the security-log row of this approval, just written. True when
+    written; False when not (its claim gone, or the write failed); None when the
+    switch is off, so nothing was written, a ``withheld`` row names the same request
+    (:func:`_switch_withholds`), and the claim is still owed. Trust, Trust reads, YOLO
+    and a step grant approve here, the mode sweep's approvals included: the switch is
+    read once, right before the write, so an approval judged before the owner turned
+    the switch off is not sent and the request keeps waiting, for a Stop to answer. A
+    person's allow reads the switch in ``router._answer``, before its request leaves
+    the waiting list.
     """
-    if not await _switched_on(self):
+    if await _switch_withholds(self, approval_row):
         return None
     return await _send(self, claim, _selected(option_id))
 

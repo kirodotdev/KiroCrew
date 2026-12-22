@@ -45,14 +45,17 @@ does a new one whose last switch read, right before its approval is sent, finds 
 The switch is read again once the tool gate returns, before a grant, an approval
 mode or a hold, so a request whose PreToolUse hooks were running when it went off
 is refused too. Every approval of a step's request reads the switch once more right
-before it is written: Trust, Trust reads, YOLO, a step grant and the mode sweep in
-`router_answers._send_allow`, a person's allow in `router._answer`. Only the wait for
+before it is written, in `router_answers._switch_withholds`: from
+`router_answers._send_allow` for Trust, Trust reads, YOLO, a step grant and the mode
+sweep, and from `router._answer` for a person's allow. Only the wait for
 the runtime's write lock comes after that read. Read off there, nothing is sent: a
 held request keeps waiting, and a new one is held. A held request whose re-check
 reads the switch off (`SWITCHED_OFF_REFUSAL`) is not refused either: the person's
 allow shows that the switch is off, the sweep skips it, and it waits for its Stop,
 which answers it cancelled. The security log keeps the approval row written just
-before that last read, although nothing was sent.
+before that read, and a `withheld` row right after it names the same request: the
+approval row's request id, run, step and tool, with the reason "Kiro Workflows is
+turned off". It is written best effort, since nothing is sent either way.
 
 ## Modules
 

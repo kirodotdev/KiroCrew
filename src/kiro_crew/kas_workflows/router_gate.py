@@ -342,14 +342,14 @@ async def _audit_person_answer(
     option_id: str,
     tool_name: str,
     node_id: str | None = None,
-) -> None:
+) -> dict[str, Any]:
     """Write a person's answer to the security event log, as the chat path does.
 
     *tool_name* and *option_id* are already redacted and capped (``router.py``
     builds them: every redactor call
     stays in the module the security posture registry names). An allow is
     audit-or-ask: a log that cannot be written raises, and the caller leaves the
-    step held. A reject is sent whatever the log does.
+    step held. A reject is sent whatever the log does. Returns the row it wrote.
     """
     fields = {
         "session_key": self.slot_of(approval.workflow_id) or "kas-workflow",
@@ -368,11 +368,12 @@ async def _audit_person_answer(
     }
     if allowed:
         await asyncio.to_thread(self._audit, critical=True, **fields)
-        return
+        return fields
     try:
         await asyncio.to_thread(self._audit, **fields)
     except Exception:  # noqa: BLE001 -- a reject goes out regardless
         logger.warning("workflow step rejection not logged", exc_info=True)
+    return fields
 
 
 def _current_mode(self: KasWorkflowRouter, workflow_id: str) -> str | None:

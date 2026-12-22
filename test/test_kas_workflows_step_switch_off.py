@@ -5,7 +5,8 @@ step again (the input screen and the tool gate) before its approval is sent. The
 switch is read right before the approval goes to Kiro Agent, and a switch read as
 off while the step is judged is not a refusal: in both cases nothing is sent and the
 step's permission request stays, until a Stop answers it. These tests turn the
-switch off inside the input screen, or before the step is judged again.
+switch off inside the input screen, before the step is judged again, or right
+after an approval's security-log row is written.
 """
 
 from __future__ import annotations
@@ -42,6 +43,12 @@ class _Chat:
         self.on = True
         self.off_in_screen = False
         self.off_in_name_check = False
+        self.off_after_approval_row = False
+
+    def log(self, audits: list[dict[str, Any]], row: dict[str, Any]) -> None:
+        audits.append(row)
+        if self.off_after_approval_row and row.get("outcome") in ("auto_approved", "approved"):
+            self.on = False
 
     async def name_check(self, _command: str) -> None:
         if self.off_in_name_check:
@@ -62,7 +69,7 @@ class _Chat:
 def _step_router(chat: _Chat, audits: list[dict[str, Any]]):
     """Run w0 of chat-1 with step a working in session s0; every security-log row in *audits*."""
     router = make_router(
-        audit=lambda **kw: audits.append(kw),
+        audit=lambda **kw: chat.log(audits, kw),
         name_grant=chat.name_check,
         input_screen=chat.screen,
         workflows_on=lambda: chat.on,
@@ -252,4 +259,52 @@ async def test_a_step_grant_that_finds_workflows_off_writes_one_approval_row():
 
     # Then: the request is held at once: one approval row, the grant's, and nothing sent
     assert [row["metadata"]["reason"] for row in _auto_approved(audits)] == ["step_always"]
+    assert _sent(rt) == [] and len(router.approvals()) == 1
+
+
+async def _approve(path: str, router, rt: FakeRuntime, sink, chat: _Chat) -> int:
+    """The approval *path* takes for a step request; returns that request's id."""
+    if path == "step-grant":
+        await _asks(router, rt, sink, 2, _WRITE, _WITH_ALWAYS)
+        return 2
+    if path == "trust":
+        await _asks(router, rt, sink, 1, _WRITE)
+    elif path == "sweep":
+        await _sweep(router, chat, "trust")
+    else:
+        shown = await _allow_once(router)
+        assert shown is not None and "turned off" in shown
+    return 1
+
+
+@pytest.mark.parametrize("path", ["step-grant", "trust", "sweep", "person"])
+async def test_an_approval_the_switch_withholds_gets_a_row_naming_its_request(path):
+    # Given: a step that holds the person's Always for its write, a Trust chat's step
+    # that has not asked yet, or a step's write waiting for a person in a Normal chat
+    chat, audits = _Chat("trust" if path == "trust" else "normal"), []
+    with patch.object(soft_confirm, "off_state", return_value=_NOTHING_OFF):
+        if path == "step-grant":
+            router, rt, sink = await _granted_step(chat, audits)
+        else:
+            router, rt, sink = _step_router(chat, audits)
+        if path in ("sweep", "person"):
+            await _asks(router, rt, sink, 1, _WRITE)
+        before = len(audits)
+
+        # When: the step grant, Trust, the Trust sweep or the person's Allow once approves
+        # it, and workflows are turned off right after its approval row is written
+        chat.off_after_approval_row = True
+        rid = await _approve(path, router, rt, sink, chat)
+
+    # Then: a withheld row names the same request as the approval row, and nothing is sent
+    rows = [row for row in audits[before:] if row.get("request_id") == str(rid)]
+    approval = "approved" if path == "person" else "auto_approved"
+    assert [row["outcome"] for row in rows] == [approval, "withheld"]
+    approved, withheld = rows
+    for field in ("session_key", "tool_name", "tool_kind", "request_id"):
+        assert withheld[field] == approved[field]
+    assert withheld["metadata"]["workflowId"] == approved["metadata"]["workflowId"] == "w0"
+    assert withheld["metadata"]["nodeId"] == approved["metadata"]["nodeId"] == "a"
+    assert withheld["metadata"]["reason"] == "Kiro Workflows is turned off"
+    assert not withheld.get("critical")
     assert _sent(rt) == [] and len(router.approvals()) == 1
