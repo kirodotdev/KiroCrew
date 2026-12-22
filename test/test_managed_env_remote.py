@@ -52,6 +52,71 @@ def test_the_script_goes_on_stdin_and_the_alias_is_checked():
         remote.run_script(HOST, "x", timeout=FALLBACK_TIMEOUT_SECS, env={"PATH": "/x"}, runner=run)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the scripts run in a POSIX sh")
+def test_every_script_first_loads_the_environments_proxy_settings(tmp_path):
+    run = Runner((0, "", ""))
+    remote.run_script(HOST, "echo hi", timeout=FALLBACK_TIMEOUT_SECS, runner=run)
+    _, stdin = run.calls[0]
+    block = stdin.split("\nexport PATH=", 1)[0]
+    assert "/proc/1/environ" in block
+    assert stdin.startswith(block + "\nexport PATH=")
+    proxies = {
+        "https_proxy": "http://proxy.example:3128",
+        "HTTPS_PROXY": "http://secure.example:3128",
+        "http_proxy": "http://proxy.example:8080",
+        "HTTP_PROXY": r"http://upper.example:8081/a\b?x=$literal&y='q'",
+        "all_proxy": "socks5h://all.example:1080",
+        "ALL_PROXY": r"socks5h://upper-all.example:1081/a\b?x=$all&y='q'",
+        "no_proxy": "localhost, .example",
+        "NO_PROXY": "",
+    }
+    environ = tmp_path / "environ"
+    environ.write_bytes(
+        b"PATH=/from-pid1\0PID1_ONLY=ignore\0"
+        + b"".join(f"{key}={value}\0".encode() for key, value in proxies.items())
+    )
+
+    def sh(env, source=environ, probe="env"):
+        script = block.replace("/proc/1/environ", shlex.quote(str(source)))
+        res = subprocess.run(
+            ["sh", "-s"],
+            input="set -eu\n" + script + '\n[ "${_crew_proxy+set}" != set ]\n' + probe + "\n",
+            env={"PATH": os.defpath, **env},
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+            check=True,
+        )
+        assert res.stderr == ""
+        return res.stdout
+
+    def proxy_values(env):
+        values = dict(line.split("=", 1) for line in sh(env).splitlines())
+        assert values["PATH"] == os.defpath and "PID1_ONLY" not in values
+        return {key: values[key] for key in proxies if key in values}
+
+    assert proxy_values({}) == proxies
+    assert proxy_values(dict.fromkeys(proxies, "")) == dict.fromkeys(proxies, "")
+    # Any existing member keeps the entire shell configuration, including absent members.
+    for key in proxies:
+        assert proxy_values({key: "from-shell"}) == {key: "from-shell"}
+        assert proxy_values({key: ""}) == {key: ""}
+    # Embedded newlines never create records, and proxy values must be single-line.
+    for record in (
+        b"CONFIG=line1\nhttps_proxy=http://evil.example:1\0",
+        b"https_proxy=http://proxy.example:1\nhttps_proxy=http://evil.example:1\0",
+    ):
+        environ.write_bytes(record)
+        assert proxy_values({}) == {}
+        environ.write_bytes(b"https_proxy=http://real.example:3128\0" + record)
+        assert proxy_values({}) == {"https_proxy": "http://real.example:3128"}
+    absent = "\n".join(f'[ "${{{key}+set}}" != set ]' for key in proxies)
+    assert sh({}, source=tmp_path / "missing", probe=absent) == ""
+    assert sh({}, source=tmp_path, probe=absent) == ""
+
+
 @pytest.mark.parametrize(
     "first, retry, calls",
     [

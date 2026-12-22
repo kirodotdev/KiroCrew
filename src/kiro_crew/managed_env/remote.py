@@ -39,6 +39,32 @@ PROBE_UP_TO_SECS = 120
 SSH_FAILED_EXIT = 255
 _SSH_NOISE = ("Pseudo-terminal will not be allocated", "Warning: Permanently added")
 _MINT_LINE = "mint-and-attach:"
+#: The proxy variables an egress-restricted environment hands its processes.
+PROXY_VARS = (
+    "https_proxy",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "HTTP_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+)
+#: Import PID 1's proxy settings only when all eight names are unset in the shell.
+PROXY_ENV = (
+    'if [ -z "' + "".join(f"${{{v}+x}}" for v in PROXY_VARS) + '" ]; then\n'
+    "  while IFS= read -r _crew_proxy; do\n"
+    '    case "$_crew_proxy" in\n'
+    "      *\"$(printf '\\001')\"*) ;;\n"
+    f'      {"|".join(f"{v}=*" for v in PROXY_VARS)}) export "$_crew_proxy" ;;\n'
+    "    esac\n"
+    "  done <<EOF\n"
+    # Keep embedded newlines inside their record; proxy values must be single-line.
+    "$(tr '\\n' '\\001' 2>/dev/null </proc/1/environ | tr '\\000' '\\n' 2>/dev/null || true)\n"
+    "EOF\n"
+    "  unset _crew_proxy\n"
+    "fi"
+)
 
 
 def ssh_host_for(exec_environment_id: str) -> str:
@@ -122,6 +148,8 @@ def run_script(
 ) -> RemoteResult:
     """Run *script* on *host*; a transport failure is a 255 result, never a raise."""
     lines = [
+        # ssh may omit the environment's egress proxy settings; recover the set from PID 1.
+        PROXY_ENV,
         f'export PATH="{CREW_BIN}:$HOME/.local/bin:$PATH"',
         f"export XDG_DATA_HOME={XDG_DATA_HOME}",
     ]
