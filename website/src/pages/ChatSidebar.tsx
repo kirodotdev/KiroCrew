@@ -159,7 +159,7 @@ function ChatSidebarBody({
   // only the binding is scoped, which forces every call site inside this file
   // to say which collection it means.
   slots: slotsProp, history, historyHasMore,
-  defaultAgent, installedAgents, rowAgents, rowChoices, mode, onWidthChange, onDragChange, fillsHost, embedded, onSelectSlot, onOpenSlotInNewTab, onOpenSource, onOpenPeerSession, collapsible,
+  defaultAgent, installedAgents, rowAgents, rowChoices, mode, onWidthChange, onDragChange, onFoldLockChange, fillsHost, embedded, onSelectSlot, onOpenSlotInNewTab, onOpenSource, onOpenPeerSession, collapsible,
   onDropSessionRef, onShowSessionInPane, staticRows,
 }: ChatSidebarBodyProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
@@ -529,7 +529,7 @@ function ChatSidebarBody({
   // After the columns: only board view may widen the sidebar past SIDEBAR_MAX.
   const {
     paintedSidebarWidth, foldLocked, rootStyle, sidebarMax, paintedWidthRef, sidebarResize, nudgeSidebar, widenForBoard, restorePreBoardWidth,
-  } = useSidebarResize({ onWidthChange, onDragChange, fillsHost, embedded, boardActive: orderedColumns.length > 0 })
+  } = useSidebarResize({ onWidthChange, onDragChange, onFoldLockChange, fillsHost, embedded, boardActive: orderedColumns.length > 0 })
   const fullTitlesOnScroll = useFullTitlesOnScrollSetting()
   const needsMeHoverCard = useNeedsMeHoverCardSetting()
   // Which edges of the board's lane strip hide lanes. A window too narrow for

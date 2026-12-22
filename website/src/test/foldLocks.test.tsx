@@ -222,6 +222,26 @@ describe('the sessions list beside a reported fold', () => {
     expect(localStorage.getItem(SIDEBAR_LS_KEY)).toBe('300')
   })
 
+  it('reports the fold lock after the width, so the host pairs them in one commit', () => {
+    segmentsMock.value = [{ x: 0, width: 475.5 }, { x: 475.5, width: 475.5 }]
+    const calls: string[] = []
+    renderHook(() => useSidebarResize({
+      onWidthChange: w => calls.push(`width:${w}`),
+      onDragChange: undefined,
+      onFoldLockChange: locked => calls.push(`lock:${locked}`),
+      boardActive: false,
+    }))
+    expect(calls).toEqual([`width:${475.5 - 236}`, 'lock:true'])
+  })
+
+  it('reports no lock for an embedded chat page, which keeps its own width', () => {
+    segmentsMock.value = [{ x: 0, width: 475.5 }, { x: 475.5, width: 475.5 }]
+    const onFoldLockChange = vi.fn()
+    renderHook(() => useSidebarResize({ onWidthChange: undefined, onDragChange: undefined, onFoldLockChange, embedded: true, boardActive: false }))
+    expect(onFoldLockChange).toHaveBeenCalledTimes(1)
+    expect(onFoldLockChange).toHaveBeenCalledWith(false)
+  })
+
   it('in focus mode, ends at the fold past the content column\'s 8px gutter', () => {
     segmentsMock.value = [{ x: 0, width: 384 }, { x: 384, width: 384 }]
     act(() => { setRailWidth(0); setFocusModeEnabled(true, { echo: false }) })

@@ -6,6 +6,10 @@ interface Props {
   open: boolean
   width: number
   dragging?: boolean
+  /** The width follows at once while the drawer stays open (beside a reported
+   *  fold the shell's rail snaps, so the list's width does too). Mount and exit
+   *  keep their motion. Unlike `dragging`, it says nothing about a gesture. */
+  widthInstant?: boolean
   /**
    * Slide mode (mobile): the panel keeps a fixed width and is positioned by
    * this offset in px — `-viewportWidth` offscreen, `0` at rest. Supplied as a
@@ -77,7 +81,7 @@ const drawerExit = {
   gone: (now: boolean) => (now ? { width: 0, transition: { duration: 0 } } : { width: 0 }),
 }
 
-export default function OverlayDrawer({ open, width, dragging, slideX, slideRef, slideStyle, coversPane = false, morph, morphTarget, expandFrom, contentH, className, children }: Props) {
+export default function OverlayDrawer({ open, width, dragging, widthInstant, slideX, slideRef, slideStyle, coversPane = false, morph, morphTarget, expandFrom, contentH, className, children }: Props) {
   const reduce = useReducedMotion()
   // Gesture end settles from the live presentation value via a critically
   // damped spring (no overshoot, no visible jump) — never a fixed ease tween.
@@ -165,7 +169,7 @@ export default function OverlayDrawer({ open, width, dragging, slideX, slideRef,
           variants={drawerExit}
           exit="gone"
           transition={
-            dragging
+            dragging || widthInstant
               ? { duration: 0 }
               : morph && !reduce
                 ? { width: { duration: DUR, ease: EASE } }

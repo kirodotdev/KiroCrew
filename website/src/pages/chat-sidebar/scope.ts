@@ -68,6 +68,8 @@ export interface ChatSidebarProps {
   mode?: string
   onWidthChange?: (w: number) => void
   onDragChange?: (dragging: boolean) => void
+  /** Told whether the fold owns the list's width (see useSidebarResize). */
+  onFoldLockChange?: (locked: boolean) => void
   /** The host stretches the sidebar to its own width (the mobile drawer, the
    *  sessions embed), so its paint reserves no chat pane beside it. */
   fillsHost?: boolean

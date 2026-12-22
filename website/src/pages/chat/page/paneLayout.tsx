@@ -144,6 +144,8 @@ export function usePaneLayoutState({
   const [sidebarWidth, setSidebarWidth] = useState(() =>
     Math.min(parseStoredSidebarWidth(safeGetItem('mc-sidebar-width')) ?? 260, SIDEBAR_MAX))
   const [sidebarDragging, setSidebarDragging] = useState(false)
+  // Whether the fold owns the open list's width (ChatSidebar reports it with the width).
+  const [sidebarFoldLocked, setSidebarFoldLocked] = useState(false)
   // Pinned to the slot the rename opened on: activeSlot moves the instant the user
   // switches sessions, and a live-resolved commit would rename the wrong session.
   const [editingTitleSlot, setEditingTitleSlot] = useState<string | null>(null)
@@ -207,7 +209,7 @@ export function usePaneLayoutState({
     return () => document.removeEventListener('keydown', onKey)
   }, [embedMode, splitMode, enterSplit, splitFeatureEnabled, activeSlot])
   return {
-    sidebarPinned, setSidebarPinned, sidebarPinnedRef, sidebarAutoHidden, sidePanelDock, sidePanelDockAnim, sidebarWidth, setSidebarWidth, sidebarDragging, setSidebarDragging, setEditingTitleSlot,
+    sidebarPinned, setSidebarPinned, sidebarPinnedRef, sidebarAutoHidden, sidePanelDock, sidePanelDockAnim, sidebarWidth, setSidebarWidth, sidebarDragging, setSidebarDragging, sidebarFoldLocked, setSidebarFoldLocked, setEditingTitleSlot,
     editingTitle, enterSplit, splitAnchorForActive, activeIsSplitAnchor, splitSeedDir,
   }
 }

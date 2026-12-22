@@ -16,10 +16,13 @@ import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { SIDEBAR_LS_KEY, SIDEBAR_PRE_BOARD_LS_KEY } from './persistence'
 
 /** The persisted sidebar width and its drag and keyboard resize. */
-export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = false, embedded = false, boardActive }: {
+export function useSidebarResize({ onWidthChange, onDragChange, onFoldLockChange, fillsHost = false, embedded = false, boardActive }: {
   /** Told the width the root paints at, which the host seats it at. */
   onWidthChange: ((w: number) => void) | undefined
   onDragChange: ((dragging: boolean) => void) | undefined
+  /** Told whether the fold owns the width, in the commit that reports it, so
+   *  the host never pairs a fold width with a stale flag. */
+  onFoldLockChange?: (locked: boolean) => void
   /** The host stretches the sidebar to its own width (the mobile drawer, the
    *  sessions embed), so no chat pane sits beside it to reserve room for. */
   fillsHost?: boolean
@@ -107,10 +110,14 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
   onWidthChangeRef.current = onWidthChange
   const onDragChangeRef = useRef(onDragChange)
   onDragChangeRef.current = onDragChange
+  const onFoldLockChangeRef = useRef(onFoldLockChange)
+  onFoldLockChangeRef.current = onFoldLockChange
   // The host seats the sidebar from this report, so it follows every change,
   // a switch between list and board view or a window resize included, before
   // the frame paints.
   useLayoutEffect(() => { onWidthChangeRef.current?.(paintedSidebarWidth) }, [paintedSidebarWidth])
+  // Declared after the width report, so one commit carries both.
+  useLayoutEffect(() => { onFoldLockChangeRef.current?.(foldLocked) }, [foldLocked])
   // The one place a drag or nudge saves. A resize that ends on the painted width
   // it began from changed nothing the user can see (a press with no travel, or
   // pushing against the ceiling), so the stored preference stands: it may be a

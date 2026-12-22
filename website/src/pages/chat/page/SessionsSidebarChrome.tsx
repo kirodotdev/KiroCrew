@@ -91,6 +91,9 @@ interface SessionsSidebarChromeProps {
   enterSplit: (anchor: string | null) => void
   setEditingTitleSlot: Dispatch<SetStateAction<string | null>>
   setSidebarDragging: Dispatch<SetStateAction<boolean>>
+  setSidebarFoldLocked: Dispatch<SetStateAction<boolean>>
+  /** The fold owns the open list's width (reported by the list with its width). */
+  sidebarFoldLocked: boolean
   setSidebarWidth: Dispatch<SetStateAction<number>>
   sidebarAutoHidden: MutableRefObject<boolean | null>
   sidebarDragging: boolean
@@ -137,7 +140,7 @@ export default function SessionsSidebarChrome({
   embedded, embedMode, mode, activeSlot, transcriptShown, connected, creatingSlot, dispatch, filteredSlots, personSlots, isMobile, keyboardInset, mobileNavRail, surfaceUnreadSlots, titleInTopbar, topbarSlot, topbarTrailSlot, topbarSpinner, vv,
   activityOpen, selectFromSidebar, history, historyHasMore, navigateToEmbeddedSlot, openEmbeddedCrewWindow, splitMode, defaultAgent, installedAgents, sidebarAgents, sidebarChoices, setActionError, showActionError,
   canStageSessionRef, chatPaneEl, stageSessionRef, openSlotInNewTab, ownsSessionTabs, activePoppedOut, focusActivePopout, openActivePopout, splitFeatureEnabled, currentSlot, effectiveMode, title,
-  activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarDragging, setSidebarWidth, sidebarAutoHidden, sidebarDragging, splitAnchorForActive, effectiveSidebarWidth, toggleAct,
+  activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarDragging, setSidebarFoldLocked, sidebarFoldLocked, setSidebarWidth, sidebarAutoHidden, sidebarDragging, splitAnchorForActive, effectiveSidebarWidth, toggleAct,
   winW, closeSidebar, containerH, drawerDragging, drawerMounted, drawerPanelRef, drawerScrim, drawerScrimRef, drawerX, expandFrom, expandSidebar, flyout, flyoutEligible, flyoutSurfaceRef,
   flyoutTriggerRef, openSidebar, revealSourceLink, sidebarOnScreen, sidebarOpen, flyoutSwitch, flyoutNew, mobileNewSessionItem, topbarSessionsToggle, onPromote, promoting, onOpenSearch,
   showSessionInPane,
@@ -156,6 +159,7 @@ export default function SessionsSidebarChrome({
       mode={mode}
       onWidthChange={setSidebarWidth}
       onDragChange={setSidebarDragging}
+      onFoldLockChange={setSidebarFoldLocked}
       fillsHost={isMobile}
       embedded={embedded}
       collapsible={!isMobile}
@@ -316,7 +320,7 @@ export default function SessionsSidebarChrome({
       // this says open. Outside the drawer, so "closed" is said while the
       // drawer is closed.
       <GuideRevealScope id={isMobile ? 'chat.sessions-drawer' : 'chat.sessions-sidebar'} open={sidebarOpen}>
-      <OverlayDrawer open={isMobile ? drawerMounted : sidebarOpen} width={isMobile ? Math.max(0, winW - DRAWER_UNCOVERED_PX) : effectiveSidebarWidth} dragging={sidebarDragging} slideX={isMobile ? drawerX : undefined} slideRef={drawerPanelRef}
+      <OverlayDrawer open={isMobile ? drawerMounted : sidebarOpen} width={isMobile ? Math.max(0, winW - DRAWER_UNCOVERED_PX) : effectiveSidebarWidth} dragging={sidebarDragging} widthInstant={!isMobile && sidebarFoldLocked} slideX={isMobile ? drawerX : undefined} slideRef={drawerPanelRef}
         // Covers the chat pane only while open: on a phone `sidebarOpen` is
         // the drawer's open phase, false while it slides out (#23564).
         coversPane={isMobile && sidebarOpen}
