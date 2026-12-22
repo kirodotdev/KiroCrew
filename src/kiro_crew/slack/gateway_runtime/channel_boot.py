@@ -443,7 +443,13 @@ async def _start_channel_transports(
             return True
         return is_slack_user_id(entry_owner) and shared_access.is_owner_id(user_id, entry_owner)
 
-    await start_channel_host(self, _channel_transport_permitted, _channel_owner)
+    # Kiro bot messaging's own start and events read the gate's built-in form,
+    # which only an explicit deny refuses (``channels_refuses``).
+    from kiro_crew.channel_host.bot_messaging_boot import builtin_channels_permitted
+
+    await start_channel_host(
+        self, _channel_transport_permitted, _channel_owner, builtin_channels_permitted
+    )
     # Auto MCP-events shim (``mcp_events`` preview, off by default).
     from kiro_crew.channel_host.auto_boot import start_auto_events
 

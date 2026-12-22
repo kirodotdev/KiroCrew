@@ -117,7 +117,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_start_dashboard_workers_after_memory_ready", "method", "(self) -> 'None'"),
     ),
     "channel_lifecycle": (
-        ("_channel_transport_permitted", "function", "(member: 'str') -> 'bool'"),
+        (
+            "_channel_transport_permitted",
+            "function",
+            "(member: 'str', *, builtin: 'bool' = False) -> 'bool'",
+        ),
         (
             "_push_observe_limits",
             "function",

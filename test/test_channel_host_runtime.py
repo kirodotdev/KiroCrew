@@ -1094,7 +1094,8 @@ class TestBootWiring:
             "kiro_crew.mcp_core_parts.governance._vet_messaging_governance", lambda s, k: None
         )
         monkeypatch.setattr(
-            "kiro_crew.mcp_core_parts.governance._vet_channel_governance", lambda s, m, k: "no"
+            "kiro_crew.mcp_core_parts.governance._vet_channel_governance",
+            lambda s, m, k, builtin=False: "no",
         )
         allow = {"chat": True}
         orch = self._orch()
@@ -1396,7 +1397,7 @@ class TestConnectServe:
         )
         monkeypatch.setattr(
             "kiro_crew.mcp_core_parts.governance._vet_channel_governance",
-            lambda s, m, k: asked.append(("channel", s, m)) or None,
+            lambda s, m, k, builtin=False: asked.append(("channel", s, m)) or None,
         )
         key_file = host.runtime_file(tmp_path / boot.STATE_DIRNAME, "chat", "momo")
         key_file.parent.mkdir(parents=True)

@@ -2451,7 +2451,14 @@ disposition:
   audits BOTH the allowed and the denied decision and **fails closed**: it passes
   `governance_permits(fail_closed=True)`, and its outer error branch also denies
   (`return False` + `audit_governance_degraded(failed_closed=True)`), so a
-  transport connects ONLY on a positive permit. This deliberately DIVERGES from
+  transport connects ONLY on a positive permit. The one caller read otherwise is
+  Kiro bot messaging, the gateway's built-in chat server: its own start, events
+  and posting ask this gate and `mcp_core._vet_channel_governance` with
+  `builtin=True`, and `mcp_core_parts.governance.channels_refuses` then refuses
+  only on `governance.refusal_binds` (an explicit deny, or a fail-closed error),
+  so an allow-mode `channels.members` list that does not name `bot-messaging` does
+  not hold it. A `channel_servers` entry of any name is asked without it
+  ([channel-host](channel-host.md)). This deliberately DIVERGES from
   app-activation and `mcp_core._vet_channel_governance` (both fail open) because a
   transport is an externally-reachable network surface — deny-by-default on any
   error is the safer posture there, and a transport that fails to start leaks
@@ -2502,7 +2509,9 @@ substituted like an invalid file. The substitute carries why it was substituted
 profile, or `extends` a parent that is missing or itself extends one), and a refusal
 it makes reads `profile denies: <that reason>` instead of the empty allow-set's
 `'<item>' not in allow-set`, so the refusal points at the file to fix rather than at
-an allow list. The store's load warnings (a profiles directory it cannot list, an
+an allow list. Deny-all's `channels.members` is a deny of `*` rather than an empty
+allow-set, so it is an explicit deny and also holds Kiro bot messaging, which an
+allowlist miss does not ([channel-host](channel-host.md)). The store's load warnings (a profiles directory it cannot list, an
 unreadable or invalid file) name the error in the message and carry no traceback. The same error, in plain words, is kept per
 substituted stem (`fallback_profile_cause`) for `kirocrew policy` only, never in
 `fallback_reason`: a refusal reaches the agent, and a parse error can quote the file.

@@ -247,8 +247,25 @@ def _vet_browse_governance(caller_session: str) -> str | None:
         return None
 
 
+def channels_refuses(decision: object, *, builtin: bool = False) -> bool:
+    """Whether the ``channels`` *decision* refuses its member.
+
+    Any refusal does for a chat app. *builtin* is Kiro bot messaging, the
+    gateway's own chat server between the owner and their Bots, asked only from
+    its own start, events and posting (never for a ``channel_servers`` entry, whose
+    member name the owner writes): an allowlist that does not name it does not hold
+    it, and only a binding refusal does (``governance.refusal_binds``: an explicit
+    deny, or a fail-closed evaluation error).
+    """
+    if not builtin:
+        return not getattr(decision, "permitted", True)
+    from kiro_crew.platform.governance import refusal_binds
+
+    return refusal_binds(decision)
+
+
 def _vet_channel_governance(
-    caller_session: str, transport: str, tool_name: str = "send_message"
+    caller_session: str, transport: str, tool_name: str = "send_message", *, builtin: bool = False
 ) -> str | None:
     """Return a denial reason if governance forbids messaging *via transport*.
 
@@ -264,6 +281,9 @@ def _vet_channel_governance(
     ``tool_name`` attributes the SEL audit records (denial / degraded) to the
     actual calling tool — the gate is shared by ``send_message`` and
     ``update_message``, and the persisted audit trail must name the real caller.
+
+    *builtin*: the caller is Kiro bot messaging's own posting gate
+    (:func:`channels_refuses`).
 
     Same stdio-silent, fail-closed-CPP discipline as
     :func:`_vet_messaging_governance`.
@@ -281,7 +301,7 @@ def _vet_channel_governance(
             app=_governance_app(),
             log_warning=False,
         )
-        if not getattr(decision, "permitted", True):
+        if channels_refuses(decision, builtin=builtin):
             _audit_governance_deny(caller_session, f"{tool_name}:{transport}", "channels", decision)
             return f"messaging via transport {transport!r} blocked by governance policy"
         return None

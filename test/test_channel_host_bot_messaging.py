@@ -42,13 +42,15 @@ def _event(channel: str, n: int) -> dict[str, Any]:
 
 
 class TestSetting:
-    def test_its_one_preview_turns_it_on_and_is_off_by_default(self) -> None:
+    def test_its_one_preview_is_on_by_default_and_turns_it_off(self) -> None:
         from kiro_crew.config.sections import FEATURE_PREVIEW_FLAGS
 
         assert bot_messaging.PREVIEW_NAME in FEATURE_PREVIEW_FLAGS
         cfg = KiroCrewConfig()
-        assert bot_messaging.preview_on(cfg) is False
+        assert bot_messaging.preview_on(cfg) is True  # a fresh install: on
         assert "bot_messaging" not in KiroCrewConfig().to_dict()  # no setting of its own
+        cfg.dashboard.feature_previews = {"bot_messaging": False}
+        assert bot_messaging.preview_on(cfg) is False  # the owner's false turns it off
         cfg.dashboard.feature_previews = {"bot_messaging": "yes"}
         assert bot_messaging.preview_on(cfg) is False  # only an exact True
         cfg.dashboard.feature_previews = {"slack_v2": True, "mcp_events": True}
@@ -125,9 +127,9 @@ class TestSetting:
             raise AssertionError("nothing starts while bot messaging is off")
 
         monkeypatch.setattr(bot_messaging, "server_python", never)
-        orch = SimpleNamespace(
-            _cfg=KiroCrewConfig(), _channel_host_task=None, _bot_messaging_task=None
-        )
+        cfg = KiroCrewConfig()
+        cfg.dashboard.feature_previews = {"bot_messaging": False}
+        orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, _bot_messaging_task=None)
         await boot.start_channel_host(orch, lambda name: True)
         assert orch._bot_messaging_task is None and bot_messaging.running() is None
 

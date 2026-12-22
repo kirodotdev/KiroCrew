@@ -27,6 +27,7 @@ from kiro_crew.constants import ENV_TRUTHY
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_parts.archetypes import (
     MODE_ALLOW,
+    MODE_DENY,
     CapabilityGate,
     RulesetLike,
     ScopedMap,
@@ -879,7 +880,11 @@ def deny_all_profile(name: str = "_deny_all") -> Profile:
         # canonical target, so emitting the alias key too is dead config.
         if spec.kind == RULESET and scope not in _SCOPE_ALIASES
     }
-    controls["channels"] = ScopedMap(members=ScopedRuleset(mode=MODE_ALLOW, allow=()))
+    # A deny of every member, not an empty allow-set: the two refuse the same
+    # chat apps, but Kiro bot messaging is held only by an explicit deny
+    # (``mcp_core_parts.governance.channels_refuses``), and this fallback must
+    # hold it too.
+    controls["channels"] = ScopedMap(members=ScopedRuleset(mode=MODE_DENY, deny=("*",)))
     for scope, spec in SCOPE_CATALOG.items():
         if spec.kind == CAPABILITY:
             controls[scope] = CapabilityGate(enabled=False)

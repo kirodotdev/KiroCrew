@@ -286,7 +286,7 @@ def restartable(monkeypatch):
         boot_keys=frozenset({"enabled"}),
     )
     monkeypatch.setattr(gw, "builtin_channel_descriptors", lambda: (desc,))
-    monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member: True)
+    monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member, **_: True)
     monkeypatch.setattr(GatewayOrchestrator, "_badge_unready_channels", lambda self, descs: None)
     return rec
 
@@ -460,7 +460,7 @@ class TestRestartChannel:
         asyncio.run(run())
 
     def test_a_governance_deny_ends_closed_without_starting(self, restartable, monkeypatch):
-        monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member: False)
+        monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member, **_: False)
         orch = self._orch(restartable)
         cfg = _cfg_with("whatsapp", enabled=True)
         with patch.object(cfg, "load_credentials", return_value={}):
@@ -1463,7 +1463,7 @@ def teams_restartable(monkeypatch):
         channel_type="teams", start=start, boot_keys=frozenset({"enabled"})
     )
     monkeypatch.setattr(gw, "builtin_channel_descriptors", lambda: (desc,))
-    monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member: True)
+    monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member, **_: True)
     monkeypatch.setattr(GatewayOrchestrator, "_badge_unready_channels", lambda self, descs: None)
     return started
 

@@ -261,7 +261,8 @@ longer its parent.
   `@bot`. A poll for `message.received`, which the shim sends, gets every kind
   under that name with `data.kind` telling them apart.
 - **Switches.** Kiro bot messaging has one Feature Preview, `bot_messaging`
-  (`dashboard.feature_previews.bot_messaging`, default off), and it is the only
+  (`dashboard.feature_previews.bot_messaging`, on by default through
+  `FEATURE_PREVIEW_DEFAULT_ON`; the owner's saved `false` turns it off), and it is the only
   switch it needs: it has no `FEATURE_PREVIEW_REQUIRES` row, so neither
   `mcp_events` nor `slack_v2` is needed. Its own host polls its server's events
   (`events_poll`), so the events it needs start with it; `mcp_events` (the auto
@@ -282,6 +283,20 @@ longer its parent.
   On, the routes are the machine owner's alone: a Shared Crew teammate, whom the
   owner gate admits, gets 403 `owner_only` (`is_host_owner_dashboard_request`),
   since a post there leads as the owner's.
+- **Channels policy.** Kiro bot messaging is built in, not an outside chat app, so
+  a `channels` allowlist that does not name `bot-messaging` does not hold it. Its
+  start, each event (`boot.admit`) and each Bot's posting (`boot.bot_permitted`, the
+  facade's `connect._serve` under `--builtin`) ask the same gates the other members
+  do (`_channel_transport_permitted`, `_vet_channel_governance`) with
+  `builtin=True`: the gateway hands `start_channel_host` that form as
+  `builtin_permitted`, and `bot_messaging_boot` passes it on. Read that way
+  (`mcp_core_parts.governance.channels_refuses`), only a binding refusal
+  (`governance.refusal_binds`: a deny pattern that matches it, in a policy or a
+  host profile, or a fail-closed evaluation error) refuses it, and it is held as
+  before, with "bot messaging is blocked by the channels policy". A
+  `channel_servers` entry is always asked the plain way, so one whose name or
+  `channel_type` is `bot-messaging` is held by an allowlist that leaves it out.
+  The `capabilities.messaging` grant a Bot's posting also asks is unchanged.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per
   channel per Bot, opened with `session_create` and the Bot's own chat as the

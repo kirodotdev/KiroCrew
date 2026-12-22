@@ -127,11 +127,12 @@ async def admit(
     return True
 
 
-async def bot_permitted(session: str, member: str) -> bool:
+async def bot_permitted(session: str, member: str, *, builtin: bool = False) -> bool:
     """Whether one bot session may post through chat app *member* now.
 
     The two gates the core send_message tool asks, for the bot's own session. With
-    no session there is no identity to judge, so the answer is no.
+    no session there is no identity to judge, so the answer is no. *builtin*: the
+    poster is Kiro bot messaging (``channels_refuses``).
     """
     if not session:
         return False
@@ -143,7 +144,7 @@ async def bot_permitted(session: str, member: str) -> bool:
     def ask() -> bool:
         return (
             _vet_messaging_governance(session, "channel_server") is None
-            and _vet_channel_governance(session, member, "channel_server") is None
+            and _vet_channel_governance(session, member, "channel_server", builtin=builtin) is None
         )
 
     return await asyncio.to_thread(ask)
@@ -155,11 +156,12 @@ async def start_channel_host(
     is_owner: Callable[[str, str, str, str], bool] = (
         lambda member, user_id, workspace, entry_owner: False
     ),
+    builtin_permitted: Callable[[str], bool] | None = None,
 ) -> None:
     """:func:`_start_channel_host`, then mark the start done (``_bot_slack_settled``):
     until then the relay's Slack door holds a channel a Bot's entry claims (503)."""
     try:
-        await _start_channel_host(orch, permitted, is_owner)
+        await _start_channel_host(orch, permitted, is_owner, builtin_permitted or permitted)
     finally:
         orch._bot_slack_settled = True
 
@@ -168,6 +170,7 @@ async def _start_channel_host(
     orch: Any,
     permitted: Callable[[str], bool],
     is_owner: Callable[[str, str, str, str], bool],
+    builtin_permitted: Callable[[str], bool],
 ) -> None:
     """Start the host as a detached task on *orch*; a no-op when off or already running.
 
@@ -185,6 +188,10 @@ async def _start_channel_host(
     line the model reads, nothing else, and is asked only for a message whose turn
     already follows the chat's grants: a live one from a sender the bot's
     ``allow_senders`` admits.
+
+    *builtin_permitted* is the same gate for Kiro bot messaging's own start and
+    events, which only an explicit deny holds (``channels_refuses``); a
+    ``channel_servers`` entry is always asked through *permitted*, whatever its name.
     """
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():
@@ -197,7 +204,7 @@ async def _start_channel_host(
     started_with_preview = root is not None and preview_gate(PREVIEW_NAME, root, logger)
     from kiro_crew.channel_host.bot_messaging_boot import start_bot_messaging
 
-    await start_bot_messaging(orch, permitted)
+    await start_bot_messaging(orch, builtin_permitted)
     # shortcut: read at start only, so a switch takes effect after a restart (its
     # Settings row says so); a live start/stop needs the dashboard to reach the
     # orchestrator, which config_watch cannot today.

@@ -50,7 +50,7 @@ class TestInboundReplayResolvesItsSpoolWhenScheduled:
             return inbound_spool.ReplayReport()
 
         monkeypatch.setattr(inbound_spool, "replay_spooled", _record)
-        monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member: False)
+        monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member, **_: False)
         boot_home = tmp_path / "boot-home"
         monkeypatch.setenv("KIROCREW_HOME", str(boot_home))
         orch = _make_orchestrator()
@@ -154,7 +154,7 @@ class TestChannelHostOwnerCheck:
 
         handed: list = []
 
-        async def _start(orch, permitted, is_owner):
+        async def _start(orch, permitted, is_owner, *_):
             handed.append(is_owner)
 
         async def _no_replay(*, transports, path=None, now=None):
@@ -162,7 +162,7 @@ class TestChannelHostOwnerCheck:
 
         monkeypatch.setattr(boot, "start_channel_host", _start)
         monkeypatch.setattr(inbound_spool, "replay_spooled", _no_replay)
-        monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member: False)
+        monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member, **_: False)
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "boot-home"))
         orch = _make_orchestrator()
         await orch._start_channel_transports()
@@ -307,7 +307,7 @@ class TestConnectSlackResilience:
         # As a connection that was up before this attempt left it.
         monkeypatch.setattr(enterprise, "_workspace_connected", outcome != "connects")
         monkeypatch.setattr(
-            gw, "_channel_transport_permitted", lambda member: outcome != "denied by policy"
+            gw, "_channel_transport_permitted", lambda member, **_: outcome != "denied by policy"
         )
         orch = _make_orchestrator()
         orch._socket_client = None if outcome == "disabled" else MagicMock()
@@ -598,9 +598,10 @@ class TestChannelTransportStartGate:
         queried = []
         real_gate = gw._channel_transport_permitted
 
-        def _spy(member):
-            queried.append(member)
-            return real_gate(member)
+        def _spy(member, builtin=False):
+            if not builtin:  # bot messaging's own start asks the built-in form
+                queried.append(member)
+            return real_gate(member, builtin=builtin)
 
         monkeypatch.setattr(gw, "_channel_transport_permitted", _spy)
         with contextlib.ExitStack() as stack:
@@ -927,7 +928,7 @@ class TestChannelSkipReasonAtTransportStart:
             warn(channel_type, settings_name, cfg_enabled, presence)
 
         monkeypatch.setattr(gw, "warn_if_channel_uncredentialed", warn_with_presence)
-        monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member: False)
+        monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member, **_: False)
         await orch._start_channel_transports()
         # `_start_channel_transports` detaches `_replay_spooled_inbound` as a
         # background task on purpose (a slow platform send must not hold the

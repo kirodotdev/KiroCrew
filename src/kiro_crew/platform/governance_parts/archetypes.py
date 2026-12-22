@@ -90,6 +90,20 @@ class Decision:
     explicit_deny: bool = False
 
 
+def refusal_binds(decision: object) -> bool:
+    """Whether *decision* is a refusal that a missing allow entry alone cannot explain.
+
+    An explicit deny, or the fail-closed answer to an evaluation error, the one
+    refusal ruled ``default`` (``governance_profiles.governance_permits``). An
+    allow-mode list that merely does not name the item is not one.
+    """
+    if getattr(decision, "permitted", False):
+        return False
+    return bool(getattr(decision, "explicit_deny", False)) or (
+        getattr(decision, "rule", "") == "default"
+    )
+
+
 # A control that can answer "is this item permitted?" for ONE level.  Both
 # ``ScopedRuleset`` and the composed ``_AndRuleset`` satisfy it — the evaluator
 # only ever calls ``permits``, so it stays archetype-shape-agnostic.

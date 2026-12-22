@@ -409,7 +409,7 @@ def _saved(monkeypatch, cfg: KiroCrewConfig, token: str) -> None:
 def governance(monkeypatch) -> dict[str, bool]:
     """The connect-time ``channels`` gate, scripted: permits unless told otherwise."""
     answer = {"discord": True}
-    monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member: answer[member])
+    monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member, **_: answer[member])
     return answer
 
 
