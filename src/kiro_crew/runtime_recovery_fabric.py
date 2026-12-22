@@ -55,6 +55,10 @@ ALONE_AFTER = 2
 STREAK_KEEP_SECS = 3600.0
 
 
+#: How many chats :func:`aim` holds. A chat whose reconnect starts no session leaves its row.
+AIMED_MAX = 256
+
+
 class _Wait(enum.Enum):
     """The one answer of :func:`place` that is no engine."""
 
@@ -79,6 +83,8 @@ class _Wave:
 
 _waves: list[_Wave] = []
 _wave_of: dict[str, _Wave] = {}
+#: Session key -> the process ids that hold its workflow run (:func:`aim`).
+_aimed: dict[str, frozenset[int]] = {}
 #: Session key -> the key its shared-death streak is counted under, where they differ.
 _streak_key: dict[str, str] = {}
 #: Stored streak key -> when its last death was counted.
@@ -165,6 +171,15 @@ def place(
 
     if cap <= 1:
         return None
+    aimed = _aimed.get(session_key, frozenset())
+    for entry in table._entries if aimed else ():
+        if (
+            entry.runtime.pid in aimed
+            and entry.key == key
+            and entry.admits(session_key, cap=cap)
+            and table._alive(entry)
+        ):
+            return entry
     wave = _wave_of.get(session_key)
     if wave is None:
         return None
@@ -210,6 +225,15 @@ def launching(session_key: str, founding: "_Founding") -> None:
 def placed(session_key: str) -> None:
     """*session_key* has its engine: its next start is no part of the wave."""
     _wave_of.pop(session_key, None)
+    _aimed.pop(session_key, None)
+
+
+def aim(session_key: str, pids: frozenset[int]) -> None:
+    """*session_key*'s next start goes to the engine that is, or runs under, one of *pids*:
+    it claimed the chat's workflow run, and KAS lets no other process resume it."""
+    if len(_aimed) >= AIMED_MAX:
+        _aimed.pop(next(iter(_aimed)))
+    _aimed[session_key] = pids
 
 
 def trim_streaks(stored: str) -> None:
@@ -231,10 +255,3 @@ def trim_streaks(stored: str) -> None:
             return
         del streaks[oldest]
         _streak_at.pop(oldest, None)
-
-
-def _reset_for_tests() -> None:
-    _waves.clear()
-    _wave_of.clear()
-    _streak_key.clear()
-    _streak_at.clear()

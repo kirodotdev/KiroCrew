@@ -72,6 +72,7 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.per_chat_record", "_SIZES"),
     ("kiro_crew.proc_walk_shared", "_RECENT"),
     ("kiro_crew.providers.chat_share_fabric", "_FRESH_MCP_FAILURES"),
+    ("kiro_crew.runtime_recovery_fabric", "_aimed"),
     ("kiro_crew.runtime_recovery_fabric", "_streak_at"),
     ("kiro_crew.runtime_recovery_fabric", "_streak_key"),
     ("kiro_crew.runtime_recovery_fabric", "_wave_of"),

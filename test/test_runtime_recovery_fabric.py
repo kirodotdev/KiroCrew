@@ -242,3 +242,22 @@ async def test_rf_row_61_a_start_leaves_a_launch_that_hangs(engines, monkeypatch
     assert not stuck.done(), "the slow launch goes on for its own session"
     hung.set()
     assert (await finished(stuck, "the slow launch landed")).runtime.pid == UNALLOCATABLE_PID + 800
+
+
+@pytest.mark.asyncio
+async def test_rf_row_62_the_chat_starts_on_the_engine_that_claimed_its_run(engines):
+    """The claimer takes it even while busy, and only for that one start."""
+    first = await engines.start(_chat(1))
+    claimer = await _second_engine(engines, first)
+    recovery.aim(_chat(7), frozenset({claimer.pid}))
+    assert await engines.start(_chat(7)) is claimer
+    assert not recovery._aimed
+
+
+async def _second_engine(engines, first: _Runtime) -> _Runtime:
+    first._turn_active_sessions.update(f"busy-{i}" for i in range(rof.BUSY_TURNS))
+    second = await engines.start(_chat(2))
+    assert second is not first
+    first._turn_active_sessions.clear()
+    second._turn_active_sessions.update(f"busy-{i}" for i in range(rof.BUSY_TURNS))
+    return second

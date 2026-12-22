@@ -739,6 +739,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_retryable"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_process_died"),
         ("kiro_crew.dashboard.chat_turn.stop_recovery", "_turn_stop_recovery"),
+        ("kiro_crew.dashboard.kas_workflow_triggers", "install_kas_workflow_triggers"),
+        ("kiro_crew.dashboard.kas_workflow_triggers", "reconnect_after_process_exit.one"),
         ("kiro_crew.runtime_death", "note_shared_death"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_transient_retry"),
         ("kiro_crew.dashboard.chat_turn.crew_log_attribution", "_slot_predecessor_store"),

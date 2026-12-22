@@ -1021,6 +1021,8 @@ chats of one death are one wave:
 - A start that waits on another start's launch leaves it after `LAUNCH_WAIT_SECS` (20 s; a
   background start `BACKGROUND_LAUNCH_WAIT_SECS`, 120 s) and opens an engine; the launch goes
   on for its own session and no other start joins it.
+- A chat whose Kiro workflow run another chat's new engine claimed is placed on that engine
+  ([kas-workflows](kas-workflows.md), "The dashboard").
 
 Every engine death still interrupts all of its up to 64 sessions, and each turn is re-queued
 once as described above. Pinned by `test_runtime_recovery_fabric.py` and
