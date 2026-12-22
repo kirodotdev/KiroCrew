@@ -16,8 +16,8 @@ Instance fields written: ``_dead_reason``, ``_grant_callers``,
 ``_settling``, ``unshareable_reason``.
 
 Instance fields read: ``_gateway_ending``, ``_inbox_lock``, ``_init_state``,
-``_stub_inboxes``, ``attempt_id``, ``backend_generation_id``, ``exclusive_token``,
-``pool_key``, ``process``, ``refcount``, ``stdin``, ``stdout``,
+``_open_server_requests``, ``_stub_inboxes``, ``attempt_id``, ``backend_generation_id``,
+``exclusive_token``, ``pool_key``, ``process``, ``refcount``, ``stdin``, ``stdout``,
 ``supports_caller_identity``, ``temp_dir``.
 """
 
@@ -57,7 +57,9 @@ from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
 from kiro_crew.mcp_gateway.backend_wire import (
     _JSONRPC_SERVER_ERROR,
+    _gateway_server_request_id,
     _log_safe_identifier,
+    _open_server_request,
     _PendingRequest,
     _tool_call_error_text,
     _write_json_line,
@@ -784,6 +786,8 @@ async def _route_backend_message(
         if method == INFLIGHT_NOTIFICATION:
             self._apply_inflight_report(msg)
             return
+        if method == "notifications/cancelled" and await _cancel_server_request(self, msg):
+            return
         # Subscription-scoped: ``notifications/resources/updated`` carries
         # no request id, so it is attributed by URI — delivered to every
         # stub subscribed to that URI and only those. A stub subscribes with
@@ -902,7 +906,8 @@ async def _route_backend_message(
         # (``daemon/connection.py``). (Well-behaved servers set
         # relatedRequestId -> Priority 1.)
         if target_stub is not None:
-            await self._deliver_to_stub(target_stub, msg)
+            gateway_id = _open_server_request(self._open_server_requests, target_stub, msg_id)
+            await self._deliver_to_stub(target_stub, {**msg, "id": gateway_id})
         else:
             async with self._inbox_lock:
                 nstubs = len(self._stub_inboxes)
@@ -961,6 +966,27 @@ def _record_hazard(self: Backend, code: str, *, any_client: bool = False) -> Non
             name,
             code,
         )
+
+
+async def _cancel_server_request(backend: Backend, msg: dict[str, Any]) -> bool:
+    """Send the server's cancel of its own open request to the stub that has it.
+
+    The stub knows that request by its gateway id (``_open_server_requests``),
+    so the cancel names that id, and the request is closed: an answer after it
+    is dropped. False when *msg* names no request open here, and it is routed
+    as any other notification.
+    """
+    params = msg.get("params")
+    if not isinstance(params, dict) or "requestId" not in params:
+        return False
+    gateway_id = _gateway_server_request_id(backend._open_server_requests, params["requestId"])
+    if gateway_id is None:
+        return False
+    stub_uuid, _server_id = backend._open_server_requests.pop(gateway_id)
+    await backend._deliver_to_stub(
+        stub_uuid, {**msg, "params": {**params, "requestId": gateway_id}}
+    )
+    return True
 
 
 async def _reply_to_server_request(self: Backend, msg_id: Any, reason: str) -> None:

@@ -210,6 +210,16 @@ class Backend:
     # original id restored.
     _forward_id_seq: int = 0
     _pending_requests: dict[str, "_PendingRequest"] = field(default_factory=dict)
+    # The server-to-client requests THIS process sent that are still open:
+    # ``gateway id -> (stub_uuid, server id)``. A stub is handed the request
+    # under a gateway id (``backend_wire._open_server_request``), and its
+    # answer is written upstream, under the server's id again, only when that
+    # gateway id is open here for that stub; the answer closes it. So a late
+    # answer to a dead process's request (a respawn starts with an empty
+    # table), a second answer, or one from another stub of a pooled backend
+    # never settles a request it was not meant for. Pruned with the stub in
+    # ``detach_stub`` and capped at ``_OPEN_SERVER_REQUESTS_MAX``.
+    _open_server_requests: dict[str, tuple[str, Any]] = field(default_factory=dict)
     # Resource-subscription routing table: ``uri -> {stub_uuid}``, the set of
     # stubs whose ``resources/subscribe`` the server ACCEPTED. Grants are
     # recorded on the server's response, never at forward time, so an update

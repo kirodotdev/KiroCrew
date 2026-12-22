@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import uuid
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -169,6 +170,53 @@ class _PendingRequest:
 
 # Named by the path callers import it from, as ``BackendGone`` is.
 _PendingRequest.__module__ = "kiro_crew.mcp_gateway.backend"
+
+
+#: How many server-to-client requests one backend may hold open, across its stubs.
+#: shortcut: past it the oldest is forgotten, so a late answer to it is dropped
+#: and the server sees no reply; raise it if a server ever keeps that many open.
+_OPEN_SERVER_REQUESTS_MAX = 1024
+
+
+def _open_server_request(table: dict[str, tuple[str, Any]], stub_uuid: str, server_id: Any) -> str:
+    """Note that the server's request *server_id* goes to *stub_uuid*; the id the stub sees.
+
+    The stub sees a gateway id, never the server's own: a respawned server
+    counts its ids from 1 again, so its first request would carry the id of a
+    request of the dead one, and the stub's late answer to that one would
+    settle it. The gateway id is random, so no other backend, and no daemon
+    before a restart, ever handed out the same one.
+    """
+    gateway_id = f"gw-srv-{uuid.uuid4().hex}"
+    table[gateway_id] = (stub_uuid, server_id)
+    while len(table) > _OPEN_SERVER_REQUESTS_MAX:
+        del table[next(iter(table))]
+    return gateway_id
+
+
+def _close_server_request(
+    table: dict[str, tuple[str, Any]], stub_uuid: str, gateway_id: Any
+) -> Optional[tuple[str, Any]]:
+    """Close the open request *stub_uuid* answers under *gateway_id*.
+
+    Its ``(stub_uuid, server id)``, or ``None`` when this backend sent that
+    stub no such request or it is already answered.
+    """
+    if not isinstance(gateway_id, str):
+        return None
+    entry = table.get(gateway_id)
+    if entry is None or entry[0] != stub_uuid:
+        return None
+    del table[gateway_id]
+    return entry
+
+
+def _gateway_server_request_id(table: dict[str, tuple[str, Any]], server_id: Any) -> Optional[str]:
+    """The gateway id under which the server's open request *server_id* went out, newest first."""
+    for gateway_id, (_stub, sid) in reversed(table.items()):
+        if type(sid) is type(server_id) and sid == server_id:
+            return gateway_id
+    return None
 
 
 def _strip_caller_meta(msg: dict[str, Any]) -> dict[str, Any]:

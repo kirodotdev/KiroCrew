@@ -1485,7 +1485,9 @@ class TestRouteBackendLine:
                 }
             )
         )
-        assert (await _drain(inbox2))["id"] == "srv-1"
+        delivered = await _drain(inbox2)
+        # The stub sees a gateway id that maps back to the server's own.
+        assert backend._open_server_requests[delivered["id"]] == ("s2", "srv-1")
         assert inbox1.empty()
 
     @pytest.mark.asyncio
@@ -1515,7 +1517,8 @@ class TestRouteBackendLine:
         await backend._route_backend_line(
             _line({"id": "srv-1", "method": "roots/list", "params": params})
         )
-        assert (await _drain(inbox))["id"] == "srv-1"
+        delivered = await _drain(inbox)
+        assert backend._open_server_requests[delivered["id"]] == ("s1", "srv-1")
 
     @pytest.mark.asyncio
     async def test_unattributable_server_request_is_refused_and_keeps_calls_alive(self) -> None:

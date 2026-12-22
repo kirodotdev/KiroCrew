@@ -53,7 +53,7 @@ from typing import Any, cast
 
 import pytest
 from mcp_gateway_backend_coverage_helpers import _no_real_metrics_file  # noqa: F401 -- autouse
-from mcp_gateway_backend_coverage_helpers import _drain, _frames, _make_backend
+from mcp_gateway_backend_coverage_helpers import _drain, _frames, _line, _make_backend
 
 from kiro_crew.mcp_caller import (
     CALLER_META_KEY,
@@ -465,11 +465,14 @@ class TestForwardFromStub:
     @pytest.mark.asyncio
     async def test_pure_notification_and_pure_response_pass_through(self) -> None:
         backend = _make_backend()
+        inbox = await backend.attach_stub("s1")
+        await backend._route_backend_line(_line({"id": "server-req-1", "method": "roots/list"}))
+        seen = (await _drain(inbox))["id"]
         await backend.forward_from_stub("s1", {"method": "notifications/roots/list_changed"})
-        await backend.forward_from_stub("s1", {"id": "server-req-1", "result": {"ok": True}})
+        await backend.forward_from_stub("s1", {"id": seen, "result": {"ok": True}})
         notif, response = _frames(backend)
         assert notif["method"] == "notifications/roots/list_changed"
-        # A pure response keeps the backend-owned id untouched.
+        # A pure response goes up under the server's own id again.
         assert response["id"] == "server-req-1"
         assert backend._pending_requests == {}
 
