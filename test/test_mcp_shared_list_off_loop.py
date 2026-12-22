@@ -11,14 +11,22 @@ by the caller's origin like its calls.
 
 from __future__ import annotations
 
+import concurrent.futures
 import threading
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from mcp_shared_helpers import _framing_undetected, _initialize, _LoopHarness  # noqa: F401
+from mcp_shared_helpers import (  # noqa: F401
+    _framing_undetected,
+    _initialize,
+    _LoopHarness,
+    _tools_call,
+)
 
-from kiro_crew import mcp_shared, mcp_shared_dispatch_fabric
+from kiro_crew import mcp_shared, mcp_shared_dispatch_fabric, mcp_shared_dispatch_wake
 from kiro_crew.mcp_caller import ORIGIN_PERSON, CallerContext, build_caller_meta
+from kiro_crew.mcp_shared_calls_fabric import OnStepPool
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: The list pool is the runtime fabric's; off, a list is answered inline, as on main
@@ -111,6 +119,36 @@ def test_a_persons_list_goes_before_the_workers_lists_queued_ahead_of_it(monkeyp
     harness.wait_for(lambda: {1, 2, 3, 4} <= set(_ids(harness)), timeout=FALLBACK_TIMEOUT_SECS)
     order = [i for i in _ids(harness) if i in (2, 3, 4)]
     assert order == [4, 2, 3]
+    harness.close()
+
+
+def test_a_list_past_the_bound_is_answered_busy_and_a_finished_one_makes_room(monkeypatch):
+    # Slow gateway reads hold every list thread while sessions go on connecting: each
+    # list that waits keeps its caller, so their number is bounded and the rest may retry.
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "LIST_STEP_WORKERS", 1)
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "LIST_PENDING_MAX", 2)
+    lists = _HeldFirstList()
+    harness = _harness(monkeypatch, lists)
+    try:
+        harness.send(_list(1, "dashboard:w1"))
+        assert lists.held.wait(FALLBACK_TIMEOUT_SECS)
+        harness.send(_list(2, "dashboard:w2"))
+        harness.send(_list(3, "dashboard:w3"))
+        harness.wait_for(lambda: 3 in _ids(harness), timeout=_ANSWER_WAIT)
+        assert not {1, 2} & set(_ids(harness))
+    finally:
+        lists.release.set()
+    (busy,) = [r for r in harness.responses if r[0] == 3]
+    assert busy[1] is None and "retry" in str(busy[2])
+    harness.wait_for(lambda: {1, 2} <= set(_ids(harness)), timeout=FALLBACK_TIMEOUT_SECS)
+    # Asked again until taken: a list's place frees just after its answer is written.
+    for n in range(4, 200):
+        harness.send(_list(n, "dashboard:w3"))
+        harness.wait_for(lambda n=n: n in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
+        if [r for r in harness.responses if r[0] == n][0][1] is not None:
+            break
+    else:
+        raise AssertionError("no list was taken after the held ones finished")
     harness.close()
 
 
@@ -210,3 +248,56 @@ def test_a_list_is_answered_inline_when_the_list_pool_cannot_start(monkeypatch):
     assert answer[2] is None
     assert [t["name"] for t in answer[1]["tools"]] == ["a"]
     harness.close()
+
+
+def test_a_call_running_when_stdin_ends_is_still_answered(monkeypatch):
+    # main waits for its one tool call at EOF; an offloaded one gets the same wait.
+    running, release = threading.Event(), threading.Event()
+
+    def call(name: str, args: dict[str, Any]) -> str:
+        running.set()
+        assert release.wait(FALLBACK_TIMEOUT_SECS)
+        return "done"
+
+    harness = _LoopHarness(
+        monkeypatch,
+        call,
+        loop_kwargs={"offload_calls": True},
+        list_tools_fn=lambda: [],
+        server_name="kirocrew-core",
+    )
+    harness.send(_initialize(0))
+    harness.send(_tools_call(1, "slow"))
+    assert running.wait(FALLBACK_TIMEOUT_SECS)
+    at_eof = threading.Event()
+    finish = mcp_shared_dispatch_fabric.LoopFabric.finish_calls
+
+    def finishing(self: Any, *args: Any) -> None:
+        at_eof.set()
+        finish(self, *args)
+
+    monkeypatch.setattr(mcp_shared_dispatch_fabric.LoopFabric, "finish_calls", finishing)
+    closing = threading.Thread(target=harness.close)
+    closing.start()
+    assert at_eof.wait(FALLBACK_TIMEOUT_SECS)
+    release.set()
+    closing.join(FALLBACK_TIMEOUT_SECS)
+    assert 1 in _ids(harness)
+
+
+def test_a_call_that_outlasts_the_wait_at_stdins_end_is_named(monkeypatch, caplog):
+    entry = SimpleNamespace(
+        deferred=OnStepPool(lambda: "x"),
+        stepping=concurrent.futures.Future(),
+        tool_name="slow",
+    )
+    fabric = mcp_shared_dispatch_fabric.LoopFabric(
+        "kirocrew-core",
+        step_workers=None,
+        pending_wait_max_secs=None,
+        offload_calls=True,
+        deferred={},
+    )
+    monkeypatch.setattr(mcp_shared_dispatch_wake, "_EOF_JOIN_SECS", 0.0)
+    fabric.finish_calls({"1": entry}, lambda: None, lambda key, entry: False)
+    assert "tool call abandoned; tool=slow" in caplog.text
