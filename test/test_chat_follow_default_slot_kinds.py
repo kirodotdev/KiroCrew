@@ -48,7 +48,7 @@ _RESTORED = (
 
 #: (module relative to src/kiro_crew, innermost function) -> checked verdict.
 SLOT_CREATORS: dict[tuple[str, str], str] = {
-    ("apps/chat_slot_sdk.py", "open"): (
+    ("apps/chat_slot_sdk.py", "publish"): (
         "excluded: app=self._app at birth, non-empty because ChatSlotSDK refuses an empty "
         "app name"
     ),
@@ -143,7 +143,7 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
 
 #: Sites holding more than one creator call; every other site holds exactly one.
 _CALLS_PER_SITE: dict[tuple[str, str], int] = {
-    ("apps/chat_slot_sdk.py", "open"): 2,
+    ("apps/chat_slot_sdk.py", "publish"): 2,
     ("dashboard/handlers/cron_runs.py", "api_cron_to_chat"): 2,
     ("dashboard/crew_api_responses.py", "_run"): 2,
     ("dashboard/crew_api_schedule_runs.py", "_turn"): 2,

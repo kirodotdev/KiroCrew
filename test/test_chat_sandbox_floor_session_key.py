@@ -833,8 +833,8 @@ def _handoff_manager(monkeypatch, *, shared=False):
     from unittest.mock import AsyncMock
 
     from kiro_crew import session as session_module
+    from kiro_crew import session_allocation
     from kiro_crew.metrics import sessions as metrics
-    from kiro_crew.session_allocation_parts import get_or_create as allocation
     from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
     manager = session_manager()
@@ -876,7 +876,7 @@ def _handoff_manager(monkeypatch, *, shared=False):
     monkeypatch.setattr(manager, "_provider_factory", make)
     monkeypatch.setattr(manager, "_schedule_replenish", lambda: None)
     monkeypatch.setattr(session_module, "_sync_kill_provider", killed.append)
-    monkeypatch.setattr(allocation, "spawn_pid", lambda p: p.test_pid)
+    monkeypatch.setattr(session_allocation, "spawn_pid", lambda p: p.test_pid)
     monkeypatch.setattr(metrics, "_crumbs_enabled", lambda: True)
     return manager, providers, rows, killed
 
@@ -887,6 +887,7 @@ def _handoff_manager(monkeypatch, *, shared=False):
 async def test_new_provider_handoff_rechecks_the_current_floor(monkeypatch, at, shared):
     from unittest.mock import AsyncMock
 
+    from kiro_crew import session_allocation
     from kiro_crew.metrics import sessions as metrics
     from kiro_crew.session_allocation_parts import get_or_create as allocation
     from kiro_crew.session_lifecycle_parts.parked_queue import _park_queue, take_parked_queue
@@ -920,13 +921,13 @@ async def test_new_provider_handoff_rechecks_the_current_floor(monkeypatch, at, 
         monkeypatch.setattr(manager._pool, "_pool_size", 1)
         monkeypatch.setattr(manager, "_drain_and_claim", AsyncMock(side_effect=claim))
     elif at == "record":
-        record = allocation.record_session_started
+        record = session_allocation.record_session_started
 
         async def recorded(*args):
             await record(*args)
             await raise_floor()
 
-        monkeypatch.setattr(allocation, "record_session_started", recorded)
+        monkeypatch.setattr(session_allocation, "record_session_started", recorded)
     try:
         provider, _, _ = await manager.get_or_create(key)
         if at == "pool":
