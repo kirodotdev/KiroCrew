@@ -20381,6 +20381,8 @@
       },
       "remoteControlCard": {
         "title": "Control remoto",
+        "endpoint_id": "ID de endpoint",
+        "copy_endpoint_id": "Copiar ID de endpoint",
         "on": "El control remoto está activado. Tu cuenta de Kiro puede acceder a {{productName}} desde tus otros dispositivos.",
         "not_connected": "Control remoto está activado pero no conectado. Si lo configuraste desde el último inicio de {{productName}}, reinicia {{productName}}. Si el mosaico Túnel en Resumen muestra un error, ese error indica el motivo. Si Control remoto usa el inicio de sesión de Kiro de este Crew, necesita un inicio de sesión SSO de empresa vigente. Inicia sesión con el SSO de tu empresa en Ajustes → Cuenta de Kiro.",
         "connecting": "El control remoto está activado y conectándose. No hace falta reiniciar.",

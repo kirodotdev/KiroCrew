@@ -20381,6 +20381,8 @@
       },
       "remoteControlCard": {
         "title": "Contrôle à distance",
+        "endpoint_id": "ID du point de terminaison",
+        "copy_endpoint_id": "Copier l’ID du point de terminaison",
         "on": "Le contrôle à distance est activé. Ton compte Kiro peut accéder à {{productName}} depuis tes autres appareils.",
         "not_connected": "Le Contrôle à distance est activé mais pas connecté. Si tu l’as configuré depuis le dernier démarrage de {{productName}}, redémarre {{productName}}. Si la tuile Tunnel de l’Aperçu affiche une erreur, cette erreur en donne la raison. Si le Contrôle à distance utilise la connexion Kiro de cette Crew, il lui faut une connexion SSO d’entreprise valide. Connecte-toi avec le SSO de ton entreprise dans Réglages → Compte Kiro.",
         "connecting": "Le contrôle à distance est activé et se connecte. Aucun redémarrage n’est nécessaire.",
