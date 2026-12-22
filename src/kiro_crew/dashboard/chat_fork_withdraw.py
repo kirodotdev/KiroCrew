@@ -71,7 +71,7 @@ async def _withdraw_fork_child(
     if runtime_fabric_on():  # the creating edge is written before the birth save
         from kiro_crew import fabric_session_create as fab
 
-        fab.withdrawn(new_slot)
+        fab.take_back_edge(new_slot)
     try:
         await drained_to_thread(_forget_fork_child_binding, child_key)
     except Exception:

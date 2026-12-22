@@ -735,8 +735,10 @@ def _read_unit(
             edge = entry
         elif entry.type == _SPAWNED_TYPE:
             spawned += 1
-            if resume is not None and spawned > limit:
-                # Only a whole read keeps the newest *limit*, as main's full read does.
+            withdrawn = window is not None and entry.data.get("withdrawn") is True
+            if resume is not None and (spawned > limit or withdrawn):
+                # Only a whole read keeps the newest *limit*, as main's full read does,
+                # and only a whole read drops the held spawn a withdrawal takes back.
                 return _read_unit(sid, directory, None, limit, parented)
             if window is not None:
                 window.add(entry)

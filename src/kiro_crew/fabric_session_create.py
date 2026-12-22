@@ -279,22 +279,37 @@ async def checked_edge(check: Callable[[], None], caller_key: str, child: Any) -
 
 
 def withdrawn(child: Any) -> None:
-    """A create or fork retracted *child*: take back its creating edge, if one was written.
+    """A create retracted *child*: :func:`take_back_edge`, and log it."""
+    if child in _EDGE_WRITTEN:
+        logger.warning("create_session: %s withdrawn after its edge", child.key)
+        take_back_edge(child)
+
+
+def take_back_edge(child: Any) -> None:
+    """Take back the creating edge of a *child* that never became a session, if written.
 
     A second ``session/spawned`` marked ``withdrawn`` goes to the creator's log behind the
-    first, so the creator's workers panel drops the row, after a restart too. Queued, not
-    waited for: the caller is already answering a failure. The session tree keeps the
-    edge, which names a slot no session has.
+    first, so the session tree and the creator's workers panel drop the child, after a
+    restart too. Queued, not waited for: the caller is already answering a failure.
     """
     if child not in _EDGE_WRITTEN:
         return
     _EDGE_WRITTEN.discard(child)
-    logger.warning("session_control: %s withdrawn after its creating edge", child.key)
+    creator_sid = str(getattr(child, "_created_by_sid", "") or "")
+    child_slot = child.key
+
+    def settled(wrote: bool) -> None:
+        if wrote:
+            from kiro_crew.crew_log.spawn_eviction_fabric import withdraw_spawned
+
+            withdraw_spawned(creator_sid, child_slot)
+
     crew_log_emit._write(
-        str(getattr(child, "_created_by_sid", "") or ""),
+        creator_sid,
         "session/spawned",
-        {"child": {"slot": child.key}, "withdrawn": True},
+        {"child": {"slot": child_slot}, "withdrawn": True},
         src="gateway",
+        on_settled=settled,
     )
 
 

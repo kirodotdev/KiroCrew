@@ -268,12 +268,12 @@ def _workers_step(state: dict[str, Any], entry: Entry) -> None:
     if entry.type == "session/spawned":
         child = data.get("child")
         child_slot = _as_str(child.get("slot")) if isinstance(child, Mapping) else ""
-        from kiro_crew.edition_locks import runtime_fabric_on
-
-        if runtime_fabric_on() and data.get("withdrawn") is True:
-            state["rows"].pop(child_slot, None)
-            return
         if own and state.get("unit_slot") == own and child_slot and child_slot != own:
+            from kiro_crew.edition_locks import runtime_fabric_on
+
+            if runtime_fabric_on() and data.get("withdrawn") is True:
+                state["rows"].pop(child_slot, None)
+                return
             _row(state, child_slot, entry.time)
 
 
