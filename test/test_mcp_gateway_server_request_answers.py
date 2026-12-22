@@ -9,7 +9,9 @@ with the same id waits for its own answer; an answer from one stub of a
 pooled backend never settles another stub's request; a second answer, an unknown id
 and an answer after the stub detached are dropped; an error answer passes once; the
 server's own id comes back with its JSON type; a server's cancel of its own request
-reaches the stub under the gateway id and closes it; a ``null`` id passes as before.
+reaches the stub under the gateway id and closes it; a ``null`` id passes as before; a
+request past the open-request cap, or whose id is too long or not a string or number,
+is refused to the server and no open one is dropped.
 """
 
 from __future__ import annotations
@@ -168,11 +170,45 @@ async def test_a_null_id_answer_passes_as_before() -> None:
     assert _answers(backend) == [frame]
 
 
-def test_the_open_table_forgets_its_oldest_past_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_a_request_past_the_cap_is_refused_and_every_open_one_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(backend_wire, "_OPEN_SERVER_REQUESTS_MAX", 2)
-    table: dict[str, tuple[str, Any]] = {}
-    first = backend_wire._open_server_request(table, "s1", 1)
-    second = backend_wire._open_server_request(table, "s1", 2)
-    third = backend_wire._open_server_request(table, "s1", 3)
-    assert list(table) == [second, third]
-    assert backend_wire._close_server_request(table, "s1", first) is None
+    backend = _make_backend()
+    inbox = await backend.attach_stub("s1")
+    first = await _ask(backend, inbox, 1, "elicitation/create")
+    await _ask(backend, inbox, 2, "elicitation/create")
+    await backend._route_backend_line(_line({"jsonrpc": "2.0", "id": 3, "method": "roots/list"}))
+    assert inbox.empty()
+    (refusal,) = _answers(backend)
+    assert refusal["id"] == 3 and refusal["error"]["code"] == -32601
+
+    await backend.forward_from_stub("s1", {"jsonrpc": "2.0", "id": first, "result": _ANSWER})
+    assert _answers(backend)[-1] == {"jsonrpc": "2.0", "id": 1, "result": _ANSWER}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "server_id", ["x" * (backend_wire._SERVER_REQUEST_ID_MAX_CHARS + 1), True, {"a": 1}, [1]]
+)
+async def test_a_request_whose_id_cannot_be_kept_is_refused(server_id: Any) -> None:
+    backend = _make_backend()
+    inbox = await backend.attach_stub("s1")
+    await backend._route_backend_line(
+        _line({"jsonrpc": "2.0", "id": server_id, "method": "elicitation/create"})
+    )
+    assert inbox.empty()
+    assert backend._open_server_requests == {}
+    (refusal,) = _answers(backend)
+    assert refusal["id"] == server_id and refusal["error"]["code"] == -32601
+
+
+@pytest.mark.asyncio
+async def test_an_id_at_the_length_bound_is_kept() -> None:
+    backend = _make_backend()
+    inbox = await backend.attach_stub("s1")
+    server_id = "x" * backend_wire._SERVER_REQUEST_ID_MAX_CHARS
+    seen = await _ask(backend, inbox, server_id, "elicitation/create")
+    await backend.forward_from_stub("s1", {"jsonrpc": "2.0", "id": seen, "result": {}})
+    assert _answers(backend) == [{"jsonrpc": "2.0", "id": server_id, "result": {}}]

@@ -173,9 +173,24 @@ _PendingRequest.__module__ = "kiro_crew.mcp_gateway.backend"
 
 
 #: How many server-to-client requests one backend may hold open, across its stubs.
-#: shortcut: past it the oldest is forgotten, so a late answer to it is dropped
-#: and the server sees no reply; raise it if a server ever keeps that many open.
+#: A request past it is refused to the server (``_server_request_refusal``), so an
+#: answer to one already delivered is never lost to make room.
 _OPEN_SERVER_REQUESTS_MAX = 1024
+
+#: The longest string id of a server request the gateway keeps to answer it under.
+#: Each open request holds its id, so this with the count above bounds the table.
+_SERVER_REQUEST_ID_MAX_CHARS = 256
+
+
+def _server_request_refusal(table: dict[str, tuple[str, Any]], server_id: Any) -> str:
+    """Why the server request *server_id* cannot be opened, or ``""`` when it can."""
+    if isinstance(server_id, bool) or not isinstance(server_id, (str, int, float)):
+        return "its id is not a JSON-RPC string or number"
+    if isinstance(server_id, str) and len(server_id) > _SERVER_REQUEST_ID_MAX_CHARS:
+        return f"its id is longer than {_SERVER_REQUEST_ID_MAX_CHARS} characters"
+    if len(table) >= _OPEN_SERVER_REQUESTS_MAX:
+        return f"{_OPEN_SERVER_REQUESTS_MAX} requests of this server are already open"
+    return ""
 
 
 def _open_server_request(table: dict[str, tuple[str, Any]], stub_uuid: str, server_id: Any) -> str:
@@ -185,12 +200,11 @@ def _open_server_request(table: dict[str, tuple[str, Any]], stub_uuid: str, serv
     counts its ids from 1 again, so its first request would carry the id of a
     request of the dead one, and the stub's late answer to that one would
     settle it. The gateway id is random, so no other backend, and no daemon
-    before a restart, ever handed out the same one.
+    before a restart, ever handed out the same one. The caller checks
+    :func:`_server_request_refusal` first.
     """
     gateway_id = f"gw-srv-{uuid.uuid4().hex}"
     table[gateway_id] = (stub_uuid, server_id)
-    while len(table) > _OPEN_SERVER_REQUESTS_MAX:
-        del table[next(iter(table))]
     return gateway_id
 
 

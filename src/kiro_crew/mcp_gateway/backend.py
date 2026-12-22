@@ -218,7 +218,7 @@ class Backend:
     # answer to a dead process's request (a respawn starts with an empty
     # table), a second answer, or one from another stub of a pooled backend
     # never settles a request it was not meant for. Pruned with the stub in
-    # ``detach_stub`` and capped at ``_OPEN_SERVER_REQUESTS_MAX``.
+    # ``detach_stub``; bounded by ``backend_wire._server_request_refusal``.
     _open_server_requests: dict[str, tuple[str, Any]] = field(default_factory=dict)
     # Resource-subscription routing table: ``uri -> {stub_uuid}``, the set of
     # stubs whose ``resources/subscribe`` the server ACCEPTED. Grants are

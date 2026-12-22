@@ -61,6 +61,7 @@ from kiro_crew.mcp_gateway.backend_wire import (
     _log_safe_identifier,
     _open_server_request,
     _PendingRequest,
+    _server_request_refusal,
     _tool_call_error_text,
     _write_json_line,
 )
@@ -905,7 +906,16 @@ async def _route_backend_message(
         # connection moves to a private one on its next request
         # (``daemon/connection.py``). (Well-behaved servers set
         # relatedRequestId -> Priority 1.)
-        if target_stub is not None:
+        refused = (
+            _server_request_refusal(self._open_server_requests, msg_id)
+            if target_stub is not None
+            else ""
+        )
+        if refused:
+            # Refused before any chat sees it, so no answer is lost to the bound.
+            logger.warning("backend pid=%s server request refused: %s", self.pid, refused)
+            await self._reply_to_server_request(msg_id, refused)
+        elif target_stub is not None:
             gateway_id = _open_server_request(self._open_server_requests, target_stub, msg_id)
             await self._deliver_to_stub(target_stub, {**msg, "id": gateway_id})
         else:
