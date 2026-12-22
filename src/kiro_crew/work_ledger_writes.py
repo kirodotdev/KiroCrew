@@ -17,7 +17,7 @@ from kiro_crew import resource_status, work_preview
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.session_ledger import _store_name
-from kiro_crew.session_ledger_layout import ledger_key as _ledger_key
+from kiro_crew.session_ledger_layout import ledger_key
 from kiro_crew.work_ledger_records import (
     BLOCKED_REASONS,
     CODE_ALREADY_BOUND,
@@ -1049,7 +1049,7 @@ def _require_still_bound(item: WorkItem, worker_key: str) -> None:
     for the board, and a release (its chat deleted) or a new bind can land in between.
     An empty *worker_key* asks for no check.
     """
-    if worker_key and _ledger_key(item.worker_session_key or "") != _ledger_key(worker_key):
+    if worker_key and ledger_key(item.worker_session_key or "") != ledger_key(worker_key):
         raise WorkLedgerError(
             f"item {item.item_id!r} is not bound to that worker",
             code=CODE_INVALID_VALUE,
