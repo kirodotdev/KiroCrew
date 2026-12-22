@@ -294,7 +294,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         Placement: the runtime this session key last landed on, when it is still
         alive, compatible and has room -- which keeps a restart on the process
         its history is on -- then the first compatible runtime with room,
-        otherwise ``spawn()``. Compatible means an equal *key*, room means fewer
+        otherwise ``spawn()``. A start burst (:data:`START_BURST`) sends a returning
+        chat on as it does any other. Compatible means an equal *key*, room means fewer
         than *cap* leases are held on it, and a runtime already serving a lease
         for THIS session key is neither (:meth:`_Entry.admits`).
 
@@ -761,6 +762,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         spread: bool = True,
     ) -> _Entry | None:
         """*spread* False: a step joins the engine with the fewest, as past the spread ceiling."""
+        now = _now()
         sticky = self._last_for_session.get(session_key)
         if (
             sticky is not None
@@ -770,9 +772,10 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             and sticky.admits(session_key, cap=cap)
             and self._alive(sticky)
             and not self._drained_for_age(sticky)
+            # Chats that left it together come back together: past its burst they spread.
+            and sticky.starting(now) < start_burst()
         ):
             return sticky
-        now = _now()
         open_entries = []
         bursting = []
         for entry in self._entries:

@@ -71,7 +71,7 @@ reads the name. New work goes to the owner of its responsibility:
 
 `RuntimeOwnership.acquire(key, session_key, spawn, cap=...)` returns an
 `Acquisition`. Placement prefers the runtime this session key last landed on while
-it is alive, of the start's class (a person's or a background engine) and has room, then any compatible runtime with room, then `spawn()`.
+it is alive, of the start's class (a person's or a background engine) and has room, then any compatible runtime with room, then `spawn()`. The runtime it last landed on also needs fewer than `START_BURST` starts in flight, as any other does: chats that hibernated on one engine and come back together spread over engines instead of queueing on its one node thread (`_pick`).
 Room means an entry not closed to joins (`RuntimeOwnership.close_to_joins` by pid,
 or `close_runtimes_to_joins` for each runtime object a test accepts) with fewer than `cap` leases, AND that no lease on that runtime is this
 session key's own (`_Entry.admits`). A runtime lives while at least one lease is
