@@ -9392,7 +9392,10 @@ lists such a skill only when the agent inherits its tree. A skill the spec
 also denies or asks for is left out, and so is one whose skill name, or folder name
 in any case, the scope already holds, so a `$` token of a folder name keeps one
 match. The scope holds what the catalog serves for the agent's entries
-(`skill_runtime.catalog._scoped_entries`), read through one loader per process: each
+(`skill_runtime.catalog._scoped_entries`). The step reads that catalog through the
+gateway's own loader (`_get_skills(state)`), which the `skill_search` route and `$`
+tokens also read. The callers of `session_skill_globs` and `child_skill_globs` pass
+that loader in. The catalog serves each
 row of a catalog root, such as Crew's own skills folder, a `skills.extra_paths` root
 or a trusted workspace's `.kiro/skills`, that an entry matches with `fnmatch`, and,
 for an entry whose literal prefix lies outside those roots, each file that the
@@ -9430,8 +9433,12 @@ is left out with everything below it. While the catalog says the scope is still 
 (`kas_skill_scope._MAX_SKILL_FILES`), no named skill is added and no entry's name is
 read. One warning names the agent. When `~/.kiro/skills` or the workspace's tree holds
 more skills than one read covers, the step keeps only the first of them, a skill past
-that bound is not added, and one warning names the agent. The rows the step's loader
-serves can be as old as its cache (`skills_discovery._ITER_CACHE_TTL_SECS`). An
+that bound is not added, and one warning names the agent. The step and the search
+read one cache, whose rows can be as old as `skills_discovery._ITER_CACHE_TTL_SECS`.
+The step keeps no loader of its own, so the catalog is walked once for both. Until
+the gateway's boot adopts the screened `skills.extra_paths` roots, neither the step
+nor the search sees a skill of those roots. The loader records a trusted workspace's
+use of its trust once for both reads. An
 unsigned caller searches the global installed catalog, without borrowing a session.
 Search combines metadata and body term matches: query coverage first, then inverse
 term frequency, metadata coverage, usage and stable full key. This prevents common

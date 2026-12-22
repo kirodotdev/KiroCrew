@@ -6,7 +6,8 @@ KAS's own skill tool keeps such a skill for the agent's sessions
 skill when it passes the checks of :func:`with_named_skill_allows`. ``skill_search``
 and a ``$name`` token then reach it on every harness. This module reads the ACP
 layer and Crew's skill catalog behind the agent-SDK boundary, and matches names as
-KAS's tool does.
+KAS's tool does. It reads the catalog through the loader that its caller passes,
+which serves the session's ``skill_search`` too. It keeps no loader of its own.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ from __future__ import annotations
 import glob
 import logging
 import os
-import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -25,13 +25,13 @@ __all__ = ["with_named_skill_allows"]
 
 logger = logging.getLogger(__name__)
 
-#: The loader :func:`_loader` hands out, or ``None`` before the first read.
-_catalog_loader: SkillsLoader | None = None
-_catalog_loader_lock = threading.Lock()
-
 
 def with_named_skill_allows(
-    agent: str, spec: dict[str, Any], globs: list[str], project_dir: str | Path | None
+    agent: str,
+    spec: dict[str, Any],
+    globs: list[str],
+    project_dir: str | Path | None,
+    skills: SkillsLoader,
 ) -> list[str]:
     """*globs* plus each skill of ``~/.kiro/skills`` or a trusted workspace's
     ``.kiro/skills`` that *spec*'s own ``permissions`` allow by name.
@@ -45,8 +45,9 @@ def with_named_skill_allows(
     (:mod:`kiro_crew.kiro_cloud_skills`). Only a custom agent
     (``default_crew_servers.is_custom_agent``) takes them.
 
-    The scope holds the entries that Crew's skill catalog serves for *globs* and
-    their companions (``skill_runtime.catalog._scoped_entries``). The session scope
+    *skills* is the loader whose catalog serves the session's ``skill_search``. The
+    scope holds the entries that this catalog serves for *globs* and their
+    companions (``skill_runtime.catalog._scoped_entries``). The session scope
     readers add the companion of each skill they list
     (``agent_discovery.with_companion_skills``), so a skill comes in with its
     companion or not at all. A skill stays out when *spec* also denies or asks for
@@ -82,10 +83,11 @@ def with_named_skill_allows(
     the first in tree order that no check keeps out counts. Each added path is
     escaped.
 
-    The catalog is read through one loader per process (:func:`_loader`), so a
-    trusted workspace's use of its trust is recorded once
-    (``skills_body_reads._audit_project_skill_enforcement``). The rows it serves can
-    be as old as its cache (``skills_discovery._ITER_CACHE_TTL_SECS``).
+    The read goes through the cache of *skills*, which ``skill_search`` reads too. A
+    row of that cache can be as old as its time to live
+    (``skills_discovery._ITER_CACHE_TTL_SECS``). *skills* records a trusted
+    workspace's use of its trust once for this read and the search together
+    (``skills_body_reads._audit_project_skill_enforcement``).
 
     Blocking file I/O: reads the catalog, which walks each mapping outside its
     roots, and the names of the entries it serves. It reads ``~/.kiro/skills`` and
@@ -112,7 +114,7 @@ def with_named_skill_allows(
     allowed = _authored_skill_allows(spec)
     if not allowed or not is_custom_agent(agent, spec):
         return globs
-    served = _served(with_companion_skills(globs), project_dir)
+    served = _served(with_companion_skills(globs), project_dir, skills)
     if served is None:
         logger.warning(
             "Skill scope of agent %r: the skill catalog is still building; "
@@ -134,7 +136,7 @@ def with_named_skill_allows(
     def name_of(path: Path, within: str | None, root: str | None) -> str | None:
         identity = _identity(str(path))
         if identity not in names:
-            names[identity] = _entry_name(path, within, root)
+            names[identity] = _entry_name(path, within, root, skills)
         return names[identity]
 
     taken = {
@@ -219,11 +221,11 @@ def with_named_skill_allows(
 
 
 def _served(
-    scope: list[str], project_dir: str | Path | None
+    scope: list[str], project_dir: str | Path | None, skills: SkillsLoader
 ) -> tuple[list[_ScopedSkillEntry], list[tuple[Path, str]]] | None:
-    """The entries Crew's skill catalog serves for the globs *scope*, and the
+    """The entries that *skills* serves for the globs *scope*, and the
     ``<folder>/SKILL.md`` rows of a trusted workspace's ``.kiro/skills``, or ``None``
-    while the catalog says the scope is still building.
+    while *skills* says the scope is still building.
 
     Each row comes as its path, spelled under the workspace's canonical trust key,
     and that key. The rows come in key order, and the read keeps at most one more
@@ -234,28 +236,29 @@ def _served(
 
     if not scope and not project_dir:
         return [], []
-    loader = _loader()
-    entries = loader._scoped_entries(project_dir, scope)
+    entries = skills._scoped_entries(project_dir, scope)
     rows: list[tuple[Path, str]] = []
-    for key, path, within in _iter_rows(loader, project_dir) if project_dir else ():
+    for key, path, within in _iter_rows(skills, project_dir) if project_dir else ():
         if within and key != "." and "/" not in key:
             rows.append((path, within))
             if len(rows) > _MAX_SKILL_FILES:
                 break
-    if loader.catalog_status(project_dir) == "building":
+    if skills.catalog_status(project_dir) == "building":
         return None
     return entries, rows
 
 
-def _entry_name(path: Path, within: str | None, root: str | None) -> str | None:
+def _entry_name(
+    path: Path, within: str | None, root: str | None, skills: SkillsLoader
+) -> str | None:
     """The name ``kas_skill_scope._skill_name`` reads for the catalog's skill file
     *path*, or ``None`` when the read is refused.
 
-    A row of the trusted workspace *within* is read through the catalog's reader for
-    it (``SkillsLoader._read_enumerated_skill_bytes``), confined to that workspace and
-    at most ``skills_body_reads.PROJECT_SKILL_BODY_CAP`` bytes, as the catalog reads
-    its metadata. A mapped skill is read confined to *root*, the root the catalog
-    admitted it under, by the descriptor-confined read that reader makes
+    A row of the trusted workspace *within* is read through the reader of *skills*
+    for it (``SkillsLoader._read_enumerated_skill_bytes``), confined to that
+    workspace and at most ``skills_body_reads.PROJECT_SKILL_BODY_CAP`` bytes, as the
+    catalog reads its metadata. A mapped skill is read confined to *root*, the root
+    the catalog admitted it under, by the descriptor-confined read that reader makes
     (``hooks.safe_read_file_bytes_nolink``). That read keeps only the first
     ``kas_skill_scope._FRONTMATTER_BYTES`` of the file, the bytes KAS reads a name
     from, so a longer file still has a name. A skill of Crew's own roots, with
@@ -276,23 +279,10 @@ def _entry_name(path: Path, within: str | None, root: str | None) -> str | None:
             within_root_is_canonical=True,
         )
     else:
-        raw = _loader()._read_enumerated_skill_bytes(
+        raw = skills._read_enumerated_skill_bytes(
             path, within, max_bytes=PROJECT_SKILL_BODY_CAP, canonical_root=root
         )
     return None if raw is None else _name_in(raw, path)
-
-
-def _loader() -> SkillsLoader:
-    """The process's loader for :func:`_served`, built again after it closes."""
-    global _catalog_loader
-    from kiro_crew.skills import SkillsLoader
-
-    with _catalog_loader_lock:
-        if _catalog_loader is None or _catalog_loader._closed:
-            # A scope read writes nothing. The gateway's startup syncs the builtin
-            # skills.
-            _catalog_loader = SkillsLoader(install_builtins=False)
-        return _catalog_loader
 
 
 def _identity(path: str) -> str:

@@ -678,7 +678,6 @@ from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest
     _reset_ssm_invite_store,
 )
 from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pytest and importers
-    _forget_named_allows_catalog_loader,
     _patient_cold_skill_catalog,
 )
 from conftest_resets_slack_role_files import _fresh_slack_role_file_warnings  # noqa: E402,F401

@@ -1,5 +1,4 @@
-"""Per-test floors for the skill catalog: its cold-start wait and the catalog loader
-of ``agent_sdk.named_skill_allows``.
+"""Per-test floor for the skill catalog's cold-start wait.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -7,8 +6,6 @@ never collected.
 """
 
 from __future__ import annotations
-
-import sys
 
 from conftest_guards import per_test_guard
 
@@ -31,26 +28,3 @@ def _patient_cold_skill_catalog(_floor_monkeypatch):
     import kiro_crew.skills as skills
 
     _floor_monkeypatch.setattr(skills, "_COLD_CATALOG_WAIT_SECS", default_timeout())
-
-
-@per_test_guard
-def _forget_named_allows_catalog_loader():
-    """Start and end each test with no loader in ``named_skill_allows._catalog_loader``.
-
-    ``agent_sdk.named_skill_allows`` keeps one ``SkillsLoader`` for the process. A
-    loader reads the skills folder of the data home it was built under, so a loader
-    that one test leaves reads that test's data home in the next test. The floor
-    closes the loader with the other loaders a test opens. This fixture drops the
-    reference to it.
-    """
-
-    def forget():
-        module = sys.modules.get("kiro_crew.agent_sdk.named_skill_allows")
-        if module is not None:
-            module._catalog_loader = None
-
-    forget()
-    try:
-        yield
-    finally:
-        forget()

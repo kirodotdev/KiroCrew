@@ -32,6 +32,7 @@ from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp.harness.kas import KasHarness
 from kiro_crew.agent_discovery import session_skill_globs
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
+from kiro_crew.skills import SkillsLoader
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: The replica layers whose skills KAS loads (``kiro_crew.kiro_cloud_skills``).
@@ -108,8 +109,16 @@ def _kas_offers(kiro: Path, entry: dict) -> set[str]:
 
 
 def _v2_skills(agent: str, checkout: Path) -> set[str] | None:
-    """The skills a kiro-cli session of *agent* loads under Crew (inheritance off)."""
-    globs = session_skill_globs("", agent, project_dir=str(checkout), provider_type=PROVIDER_ACP)
+    """The skills a kiro-cli session of *agent* loads under Crew (inheritance off).
+
+    Without a loader of Crew's skill catalog, ``session_skill_globs`` adds no skill
+    of ``~/.kiro/skills`` that *agent* allows by name. Like the ``skill_search``
+    route, the helper passes one.
+    """
+    skills = SkillsLoader(install_builtins=False)
+    globs = session_skill_globs(
+        "", agent, project_dir=str(checkout), provider_type=PROVIDER_ACP, skills=skills
+    )
     return None if globs is None else kas_skill_scope.skill_names(globs)
 
 

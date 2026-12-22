@@ -14,9 +14,9 @@ serves for the agent's entries, from any of its roots. The catalog's walk of a m
 does not descend a folder whose name starts with ".", or is ``node_modules``,
 ``__pycache__`` or ``site-packages``, so a skill below such a folder holds no name.
 
-The tests resolve a session's scope as the ``skill_search`` route does, with
-``agent_discovery.session_skill_globs``. A test that searches or reads goes through the
-loader under that scope.
+Like the ``skill_search`` route, the tests resolve a session's scope with
+``agent_discovery.session_skill_globs`` and the loader whose catalog the search reads.
+A test that searches or reads goes through that loader under that scope.
 """
 
 from __future__ import annotations
@@ -133,9 +133,21 @@ def _global_glob(rig: _Rig, name: str) -> str:
     return glob.escape(str(rig.kiro / "skills" / name / "SKILL.md"))
 
 
-def _scope(rig: _Rig, agent: str, provider: str) -> list[str] | None:
-    """The globs the ``skill_search`` route passes the loader for a session of *agent*."""
-    return session_skill_globs("", agent, project_dir=str(rig.checkout), provider_type=provider)
+def _scope(
+    rig: _Rig, agent: str, provider: str, loader: SkillsLoader | None = None
+) -> list[str] | None:
+    """The globs the ``skill_search`` route passes *loader* for a session of *agent*.
+
+    The skills that *agent* allows by name are read through *loader* too. *loader*
+    defaults to ``rig.loader``, the loader that ``_rows`` and ``_read`` search.
+    """
+    return session_skill_globs(
+        "",
+        agent,
+        project_dir=str(rig.checkout),
+        provider_type=provider,
+        skills=rig.loader if loader is None else loader,
+    )
 
 
 def _rows(rig: _Rig, only: list[str] | None, query: str, *, browse: bool = False) -> list[dict]:
@@ -281,11 +293,11 @@ def test_a_named_skill_stays_out_beside_an_extra_root_skill_a_mapping_reaches_in
     mapping = f"{tmp_path}/{entry}"
     spec = _spec(rig, allows=(leaf,), mapped=False)
     _agent("named", {**spec, "resources": [f"skill://{mapping}"]})
-    only = _scope(rig, "named", provider)
-    assert only == [mapping]
     loader = opened(
         SkillsLoader(skills_path=tmp_path / "crew-skills", install_builtins=False, config=config)
     )
+    only = _scope(rig, "named", provider, loader)
+    assert only == [mapping]
     [(_token, _key, body)] = loader.resolve_dollar_skills(
         f"Use ${leaf} here.", str(rig.checkout), only=only
     )
@@ -305,9 +317,9 @@ def test_a_named_skill_stays_out_beside_a_crew_skill_a_mapping_reaches_in_a_dot_
     monkeypatch.setattr(skills_mod, "skills_dir", lambda: crew)
     _skill(rig.kiro / "skills", "review", "Reviews a change.", "Global review body.")
     _agent("named", _spec(rig, allows=("review",)))
-    only = _scope(rig, "named", provider)
-    assert only == [_mapped_glob(rig)]
     loader = opened(SkillsLoader(skills_path=crew, install_builtins=False))
+    only = _scope(rig, "named", provider, loader)
+    assert only == [_mapped_glob(rig)]
     [(_token, _key, body)] = loader.resolve_dollar_skills(
         "Use $review here.", str(rig.checkout), only=only
     )
@@ -1266,7 +1278,9 @@ def test_crews_own_agent_takes_no_named_global_skill(rig: _Rig, provider: str) -
 @pytest.mark.parametrize("provider", _PROVIDERS)
 def test_a_session_not_opened_yet_takes_the_named_global_skill(rig: _Rig, provider: str) -> None:
     _agent("named", _spec(rig, allows=("gh-stack",)))
-    child = child_skill_globs("named", None, project_dir=str(rig.checkout), provider_type=provider)
+    child = child_skill_globs(
+        "named", None, project_dir=str(rig.checkout), provider_type=provider, skills=rig.loader
+    )
     assert child == [_mapped_glob(rig), _global_glob(rig, "gh-stack")]
 
 
@@ -1365,18 +1379,34 @@ def test_a_scope_read_while_the_catalog_builds_adds_no_named_skill(
     ]
 
 
-def test_a_scope_read_after_the_catalog_loader_closes_builds_a_new_loader(rig: _Rig) -> None:
-    """After the process loader closes, a scope read builds a new loader. The named
-    skill then joins the scope. A closed loader starts no catalog build."""
-    # The import runs here, not at module level, so the file still collects on a tree
-    # that lacks this module. prove.py runs a change's tests with its production code reverted.
-    from kiro_crew.agent_sdk import named_skill_allows
+@pytest.mark.parametrize("reader", ["session", "child"])
+def test_a_scope_read_given_a_loader_builds_no_loader_of_its_own(
+    rig: _Rig, reader: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope reader takes the named allows from the loader that its caller passes,
+    the one whose catalog the search reads. The named skill joins the scope. The read
+    builds no ``SkillsLoader`` of its own."""
+    built: list[SkillsLoader] = []
+    init = SkillsLoader.__init__
+
+    def recorded(self: SkillsLoader, *args: Any, **kwargs: Any) -> None:
+        built.append(self)
+        init(self, *args, **kwargs)
 
     _agent("named", _spec(rig, allows=("gh-stack",)))
-    closed = named_skill_allows._loader()
-    closed.close()
-    assert _scope(rig, "named", PROVIDER_ACP) == [_mapped_glob(rig), _global_glob(rig, "gh-stack")]
-    assert named_skill_allows._catalog_loader is not closed
+    monkeypatch.setattr(SkillsLoader, "__init__", recorded)
+    if reader == "session":
+        scope = _scope(rig, "named", PROVIDER_ACP)
+    else:
+        scope = child_skill_globs(
+            "named",
+            None,
+            project_dir=str(rig.checkout),
+            provider_type=PROVIDER_ACP,
+            skills=rig.loader,
+        )
+    assert scope == [_mapped_glob(rig), _global_glob(rig, "gh-stack")]
+    assert built == []
 
 
 @pytest.mark.parametrize(
