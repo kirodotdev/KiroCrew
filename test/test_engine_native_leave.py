@@ -507,7 +507,7 @@ async def test_what_counts_as_live_work(monkeypatch, held_by):
     cleanup = SimpleNamespace(
         _has_attached_subagents=attached, _injection_pending=lambda _key: answer("injection")
     )
-    monkeypatch.setattr(session_hibernate, "keeps_resident", lambda *_a: answer("resident"))
+    monkeypatch.setattr(session_hibernate, "_holds_work", lambda *_a: answer("resident"))
     held = {} if held_by == "unknown session" else {KEY: object()}
     sessions = SimpleNamespace(_cleanup_boundary=lambda: cleanup, _sessions=held)
 
@@ -530,6 +530,28 @@ async def test_an_armed_monitor_loop_is_live_work(monkeypatch):
     )
     sessions = SimpleNamespace(_cleanup_boundary=lambda: cleanup, _sessions={KEY: object()})
     assert await session_hibernate.holds_live_work(sessions, KEY) is True
+
+
+@fabric
+@pytest.mark.asyncio
+async def test_a_server_that_may_keep_state_is_no_live_work(monkeypatch):
+    """It holds the session through an idle sweep, but the change's own re-injection
+    starts it again wherever the turn runs, so it never keeps the chat here."""
+    from kiro_crew import autonudge
+
+    monkeypatch.setattr(autonudge, "get_instance", lambda: None)
+    monkeypatch.setattr(session_hibernate, "holds_tool_state", lambda _session: True)
+    monkeypatch.setattr(session_hibernate, "resumable", lambda *_a: True)
+    monkeypatch.setattr(session_hibernate, "workspace_hold", lambda _key: False)
+    cleanup = SimpleNamespace(
+        _has_attached_subagents=AsyncMock(return_value=False),
+        _injection_pending=lambda _key: False,
+        _harness_background_launch=lambda _session: None,
+        _owner=None,
+    )
+    sessions = SimpleNamespace(_cleanup_boundary=lambda: cleanup, _sessions={KEY: object()})
+    assert await session_hibernate.holds_live_work(sessions, KEY) is False
+    assert session_hibernate.keeps_resident(cleanup, KEY, object()) is True
 
 
 @fabric

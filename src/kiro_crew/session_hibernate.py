@@ -109,20 +109,33 @@ def holds_tool_state(session: Any) -> bool:
 def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
     """Whether something about *session* rules out an early hibernation.
 
+    An MCP server that may keep state (:func:`holds_tool_state`), or work or a workspace
+    its end would lose (:func:`_holds_work`). Such a session keeps the ordinary idle
+    timeout and the hold, exactly as without hibernation. A turn, and so an open approval,
+    holds the semaphore and is skipped before this is asked. An unreadable answer keeps
+    the session resident.
+    """
+    try:
+        if holds_tool_state(session):
+            return True
+    except Exception:
+        cleanup._deps.logger.debug("Hibernation hold probe failed for %s", key, exc_info=True)
+        return True
+    return _holds_work(cleanup, key, session)
+
+
+def _holds_work(cleanup: SessionCleanup, key: str, session: Any) -> bool:
+    """Whether ending *session* now would lose work or a workspace nothing brings back.
+
     All read synchronously: background work its harness launched (a backgrounded
     command or Workflow, at any age: the hold window only bounds the ordinary
-    expiry), an MCP server that may keep state (:func:`holds_tool_state`), an armed
-    monitor loop bound to its slot, and the session verdict
+    expiry), an armed monitor loop bound to its slot, and the session verdict
     (``fabric_session_verdict.may_hibernate_early``) over :func:`resumable` and
-    :func:`workspace_hold`, asked last: the only one that reads the disk. Such a
-    session keeps the ordinary idle timeout and the hold, exactly as without
-    hibernation. A turn, and so an open approval, holds the semaphore and is skipped
-    before this is asked. An unreadable answer keeps the session resident.
+    :func:`workspace_hold`, asked last: the only one that reads the disk. An
+    unreadable answer counts as holding some.
     """
     try:
         if cleanup._harness_background_launch(session) is not None:
-            return True
-        if holds_tool_state(session):
             return True
         from kiro_crew import autonudge
 
@@ -146,12 +159,13 @@ def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
 async def holds_live_work(sessions: Any, key: str) -> bool:
     """Whether a reset of *key*'s session would end work it holds.
 
-    *sessions* is the gateway's session manager. The idle sweep's own three questions,
-    asked for a session that leaves a shared engine inside its turn
-    (``acp.engine_native_leave``): its attached sub-agents first, the only one that
-    awaits, then :func:`keeps_resident` and an injection on its way. A caller that acts
-    on False with no await in between acts on the present. A session the manager does
-    not hold cannot be judged, so it counts as busy.
+    *sessions* is the gateway's session manager. The idle sweep's questions, asked for a
+    session that leaves a shared engine inside its turn (``acp.engine_native_leave``):
+    its attached sub-agents first, the only one that awaits, then :func:`_holds_work` and
+    an injection on its way. Not :func:`holds_tool_state`: that turn's re-injection
+    starts the session's MCP servers again on either engine. A caller that acts on False
+    with no await in between acts on the present. A session the manager does not hold
+    cannot be judged, so it counts as busy.
     """
     cleanup = sessions._cleanup_boundary()
     if await cleanup._has_attached_subagents(key):
@@ -159,7 +173,7 @@ async def holds_live_work(sessions: Any, key: str) -> bool:
     session = sessions._sessions.get(key)
     if session is None:
         return True
-    return keeps_resident(cleanup, key, session) or cleanup._injection_pending(key)
+    return _holds_work(cleanup, key, session) or cleanup._injection_pending(key)
 
 
 def limit_for(

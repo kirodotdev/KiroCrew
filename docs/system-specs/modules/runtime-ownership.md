@@ -401,11 +401,12 @@ NO goes on as main. On YES or an unreadable answer:
   inside the provider, so its lease, its shared mark and its hibernation limit are the
   ones a normal start sets. On the dashboard the leave does not spend the turn's one
   lost-session retry.
-- **Live work: the change applies in place.** Live work is what the idle sweep holds a
-  session for: attached sub-agents, background work its harness launched, an armed
-  monitor loop, a remote workspace, an injection on its way
-  (`session_hibernate.holds_live_work`, bound to the lease table by the dashboard; nobody
-  to ask counts as live work). Nothing is queued and no turn runs on the old set: main's
+- **Live work: the change applies in place.** Live work is attached sub-agents,
+  background work its harness launched, an armed monitor loop, a remote workspace or an
+  injection on its way (`session_hibernate.holds_live_work`, bound to the lease table by
+  the dashboard; nobody to ask counts as live work). An MCP server that may keep state is
+  not, though it holds a session through the idle sweep: the re-injection's own close and
+  load start it again on either engine. Nothing is queued and no turn runs on the old set: main's
   close and load run on the same engine, so a server the change removed or muted is gone
   in that turn, and the servers the engine would start itself are held back
   (`engine_native_deferred`, kept on the engine's harness by session key). While it is
