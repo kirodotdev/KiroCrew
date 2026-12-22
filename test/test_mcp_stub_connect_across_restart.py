@@ -22,6 +22,7 @@ from test_mcp_gateway_backend_coverage import _make_backend
 from kiro_crew.mcp_gateway import (
     gatewayd_fabric,
     http_front,
+    stub,
     stub_connect_fabric,
     stub_link,
     transport,
@@ -226,7 +227,7 @@ async def test_the_hold_is_bounded_below_the_engines_connect_timeout(monkeypatch
     refused = AsyncMock(side_effect=stub_link.FallbackRequestedError("connect failed"))
     monkeypatch.setattr(stub_link, "_reconnect_now", lambda: clock[0])
     monkeypatch.setattr(stub_link, "_reconnect_wait", _wait)
-    monkeypatch.setattr(stub_link, "handshake", refused)
+    monkeypatch.setattr(stub, "handshake", refused)
     held = await stub_connect_fabric.hold_connect(
         "gw.sock", {}, asyncio.Event(), poolable=True, server="fake", pool_label="fake"
     )
@@ -288,13 +289,13 @@ async def _answers_when_the_server_dies() -> dict[int, dict[str, Any]]:
     backend = _make_backend()
     inbox = await backend.attach_stub("s1")
     backend._init_pending.append(("s1", 1))
-    for fid, stub, req_id, method in (
+    for fid, asker, req_id, method in (
         ("i", "__init__", 0, "initialize"),
         ("l", "s1", 2, "tools/list"),
         ("c", "s1", 3, "tools/call"),
     ):
         backend._pending_requests[fid] = _PendingRequest(
-            stub_uuid=stub, original_id=req_id, method=method
+            stub_uuid=asker, original_id=req_id, method=method
         )
     await backend._broadcast_backend_gone("exit rc=1")
     told = [json.loads(inbox.get_nowait()) for _ in range(inbox.qsize())]
