@@ -300,7 +300,7 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
       }
     })
 
-    it('beside a Bot on KAS with the key put first and nothing stored: the key header offers no sign-in it hides', async () => {
+    it('beside a Bot on KAS with the key put first and nothing stored: the key header, and the sign-in choices under it', async () => {
       harness.value = 'claude'
       kasInUse.value = true
       vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus({}))
@@ -313,6 +313,11 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
         const hero = await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
         await waitFor(() => expect(hero).toHaveAttribute('data-hero', 'api-key'), LAZY_TAB)
         expect(hero).not.toHaveTextContent('If you sign in below')
+        // Off a Kiro Agent main the key has no controls here, so the sign-in choices
+        // stay: Team Crews sends the owner to this page to sign in.
+        const inline = await screen.findByTestId('kiro-sign-in-inline', {}, LAZY_TAB)
+        expect(inline.closest('.hidden')).toBeNull()
+        expect(within(inline).getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
       } finally {
         bundle.mockRestore()
       }

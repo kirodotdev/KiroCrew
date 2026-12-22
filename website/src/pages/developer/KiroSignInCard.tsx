@@ -542,9 +542,10 @@ export function KiroSignInCard() {
         />
       ) : null}
       <SignInBackContext.Provider value={backSlot}>
-        {/* Hidden, not unmounted, under the form, and under a key put first, where a
-            sign-in made here would not be used. */}
-        <div className={keyForm || (keyHeader && engine?.api_key_first === true && signedOut) ? 'hidden' : 'w-full'}>
+        {/* Hidden, not unmounted, under the form, and under a key put first on a Kiro
+            Agent main, where a sign-in made here would not be used. Beside a Bot off
+            that main the sign-in stays, as Team Crews sends the owner here to sign in. */}
+        <div className={keyForm || (keyHeader && engine?.api_key_first === true && signedOut && kasMain) ? 'hidden' : 'w-full'}>
           <SignInBody
             extraChoice={keyChoice}
             // Off a Kiro Agent main the key controls are not offered, so the

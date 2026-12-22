@@ -95,7 +95,9 @@
 > `api_key_in_use`, and `api_key_ignored` for a key that is set and not handed to the engine (flags
 > only, never the key), which Settings > Kiro account and the Agent Harness line print
 > wherever a session runs on KAS (`kasInUse`), a Bot beside another main harness included:
-> there the key counts as Kiro Crew's sign-in for the Credits card too. The engine notice reads
+> there the key counts as Kiro Crew's sign-in for the Credits card too. With the key put first
+> and nothing stored, the sign-in choices are hidden under the key header only on a KAS main;
+> beside a Bot they stay, as no key control shows there. The engine notice reads
 > that status only on a KAS main, so elsewhere `useObservedEngineStatus` reads it itself.
 > First-run setup reads `api_key_in_use` too: it offers Continue with Kiro, which saves the
 > built-in harness and offers no sign-in, because a sign-in stored then would win over the key
