@@ -144,13 +144,26 @@ def with_stable_names(docs: Sequence[dict]) -> "list[tuple[dict, str]]":
     return [(doc, name if uses[name.casefold()] == 1 else "") for doc, name in zip(docs, names)]
 
 
+def _binds(decision: object) -> bool:
+    """A refusal the hook's other name cannot lift.
+
+    An explicit deny, or an LTS build's fail-closed answer to an evaluation
+    error, the one refusal ruled ``default`` (``governance_permits``).
+    """
+    if getattr(decision, "permitted", False):
+        return False
+    return bool(getattr(decision, "explicit_deny", False)) or (
+        getattr(decision, "rule", "") == "default"
+    )
+
+
 def hook_refusal(session_key: str, hook: object, command: "str | None" = None) -> "str | None":
     """Why the policy's ``hooks`` list refuses *hook*; ``None`` when it permits.
 
     Asked as ``hooks:<name>`` (:func:`hook_policy_name`) on *session_key*, after
     :func:`event_refusal`, and, for a hook with a :func:`hook_stable_name`, as
     ``hooks:<that name>`` too. Each name is judged by the policy and the profile
-    together. A refusal of either name that ``governance.refusal_binds`` refuses; short of
+    together. A refusal of either name that :func:`_binds` refuses; short of
     that, a permit of either name admits the hook. A list the policy does not
     name permits every hook. A hook the names admit is then asked as
     ``commands:<its command>``, and a refusal there refuses it
@@ -220,10 +233,7 @@ def _name_refusal(
     name = hook_policy_name(hook)
     stable = hook_stable_name(hook)
     decisions = [ask(f"hooks:{asked}", asked) for asked in ((name, stable) if stable else (name,))]
-    from kiro_crew.platform.governance import refusal_binds
-
-    # A refusal the hook's other name cannot lift.
-    binding = [d for d in decisions if refusal_binds(d)]
+    binding = [d for d in decisions if _binds(d)]
     if binding or not any(getattr(d, "permitted", False) for d in decisions):
         also = f" (also {stable!r})" if stable else ""
         # Who refused: a binding refusal, else the first name's (every name refused).

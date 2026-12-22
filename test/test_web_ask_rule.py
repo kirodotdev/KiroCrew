@@ -135,7 +135,7 @@ class TestTranslation:
     def test_the_revision_is_at_or_past_the_web_ask_record(self):
         from kiro_crew.platform import enterprise_policy_fetch as epf
 
-        assert int(epf.TRANSLATION_REVISION.removeprefix("t")) >= 6
+        assert epf.TRANSLATION_REVISION == "t7"
 
 
 # ── KAS's consent block ─────────────────────────────────────────────────────

@@ -407,10 +407,6 @@ def _fs_patterns(pattern: str, role: str) -> List[str]:
     return list(dict.fromkeys(out))
 
 
-#: Where ``messaging_channel`` lands: the ``channels`` scope's member list.
-_CHANNEL_MEMBERS: Tuple[str, ...] = ("channels", "members")
-
-
 @dataclass(frozen=True)
 class Managed:
     """Where a policy capability lands in a Crew policy document, and in which form."""
@@ -1000,26 +996,6 @@ def _control(
         return _gate(rs, row.inner)
     if rs is not None and row.floor:
         rs = _with_floor(rs, row)
-    if rs is not None and row.path == _CHANNEL_MEMBERS and rs == {"mode": MODE_ALLOW, "allow": []}:
-        # No channel at all, written as a deny of every member: it refuses every
-        # chat app as the empty allow-set does, and it is an explicit deny, which
-        # alone holds Kiro bot messaging (``mcp_core_parts.governance.channels_refuses``).
-        rs = {"mode": MODE_DENY, "deny": ["*"]}
-    elif rs is not None and row.path == _CHANNEL_MEMBERS and rs["mode"] == MODE_ALLOW:
-        # Beside an allow, the policy's denies are kept in the allow-mode list: they
-        # permit nothing more or less, but a member they name is refused as an
-        # explicit deny, which alone holds Kiro bot messaging. A deny with no
-        # ``match`` (everything, or everything but its ``exclude``) names ``*``.
-        named: List[str] = []
-        for rule in rules:
-            if rule.get("capability") != capability or rule.get("effect") != "deny":
-                continue
-            if _present(rule, "match"):
-                named.extend(_converted(_patterns(rule, "match", capability), DENY_ROLE, row))
-            else:
-                named.append("*")
-        if named:
-            rs = {**rs, "deny": _sorted_unique(named, row)}
     return rs
 
 

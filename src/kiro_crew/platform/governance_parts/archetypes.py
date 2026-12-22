@@ -90,20 +90,6 @@ class Decision:
     explicit_deny: bool = False
 
 
-def refusal_binds(decision: object) -> bool:
-    """Whether *decision* is a refusal that a missing allow entry alone cannot explain.
-
-    An explicit deny, or the fail-closed answer to an evaluation error, the one
-    refusal ruled ``default`` (``governance_profiles.governance_permits``). An
-    allow-mode list that merely does not name the item is not one.
-    """
-    if getattr(decision, "permitted", False):
-        return False
-    return bool(getattr(decision, "explicit_deny", False)) or (
-        getattr(decision, "rule", "") == "default"
-    )
-
-
 # A control that can answer "is this item permitted?" for ONE level.  Both
 # ``ScopedRuleset`` and the composed ``_AndRuleset`` satisfy it — the evaluator
 # only ever calls ``permits``, so it stays archetype-shape-agnostic.
@@ -168,16 +154,14 @@ class ScopedRuleset:
             raise PlatformCompositionError(f"unknown matcher {matcher!r} for ScopedRuleset")
         allow = _str_tuple(d.get("allow"))
         deny = _str_tuple(d.get("deny"))
-        # Rule 1: in allow-mode the deny array never decides what is permitted —
-        # warn so an operator who set both does not believe a deny entry narrows the
-        # allow-set. It only marks a refusal of an item it matches as explicit.
+        # Rule 1: in allow-mode the deny array is ignored — warn so an operator
+        # who set both does not believe a dead deny entry is protecting anything.
         # Every entry is ignored, so a count says all there is, and a deny entry
         # can be a pasted URL with credentials, so none is interpolated.
         if mode == MODE_ALLOW and deny:
             logger.warning(
-                "ScopedRuleset mode=allow does not narrow its allow-set with its %d deny "
-                "entries (Rule 1: allow beats deny); they only mark a refused item they "
-                "match as explicitly denied; put hard bounds in policy, not a profile deny",
+                "ScopedRuleset mode=allow ignores all %d of its deny entries "
+                "(Rule 1: allow beats deny); put hard bounds in policy, not a profile deny",
                 len(deny),
             )
         # Only the list the engine reads: ``permits`` never consults ``allow``
@@ -263,13 +247,7 @@ class ScopedRuleset:
             if not ok and isinstance(item, _Marker):
                 # A marker names no real target, so its own refusal says why.
                 reason = item.refusal
-            # Rule 1 keeps the deny list out of what is permitted, but a refused item
-            # that one of its patterns names was denied on purpose, not merely left
-            # out, so the refusal says so (``explicit_deny``, ``refusal_binds``).
-            named = not ok and any(
-                _DENY_MATCHERS.get(self.matcher, match)(item, pat) for pat in self.deny
-            )
-            return Decision(ok, reason, rule="rule1-allow", explicit_deny=named)
+            return Decision(ok, reason, rule="rule1-allow")
         # deny mode: permitted unless explicitly denied.
         match = _DENY_MATCHERS.get(self.matcher, match)
         hit = next((pat for pat in self.deny if match(item, pat)), None)

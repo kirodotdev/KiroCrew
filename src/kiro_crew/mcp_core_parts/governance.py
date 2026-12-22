@@ -247,30 +247,8 @@ def _vet_browse_governance(caller_session: str) -> str | None:
         return None
 
 
-def channels_refuses(decision: object, *, builtin: bool = False) -> bool:
-    """Whether the ``channels`` *decision* refuses its member.
-
-    Any refusal does for a chat app. *builtin* is Kiro bot messaging, the
-    gateway's own chat server between the owner and their Bots, asked only from
-    its own start, events and posting (never for a ``channel_servers`` entry, whose
-    member name the owner writes): an allowlist that does not name it does not hold
-    it, and only a binding refusal does (``governance.refusal_binds``: an explicit
-    deny, or a fail-closed evaluation error).
-    """
-    if not builtin:
-        return not getattr(decision, "permitted", True)
-    from kiro_crew.platform.governance import refusal_binds
-
-    return refusal_binds(decision)
-
-
 def _vet_channel_governance(
-    caller_session: str,
-    transport: str,
-    tool_name: str = "send_message",
-    *,
-    builtin: bool = False,
-    audit: bool = True,
+    caller_session: str, transport: str, tool_name: str = "send_message"
 ) -> str | None:
     """Return a denial reason if governance forbids messaging *via transport*.
 
@@ -287,10 +265,6 @@ def _vet_channel_governance(
     actual calling tool — the gate is shared by ``send_message`` and
     ``update_message``, and the persisted audit trail must name the real caller.
 
-    *builtin*: the caller is Kiro bot messaging's own posting gate
-    (:func:`channels_refuses`). Its grant is audited (:func:`_audit_builtin_allow`)
-    only for a real tool call; the host's periodic recheck passes ``audit=False``.
-
     Same stdio-silent, fail-closed-CPP discipline as
     :func:`_vet_messaging_governance`.
     """
@@ -306,22 +280,10 @@ def _vet_channel_governance(
             session_key=caller_session,
             app=_governance_app(),
             log_warning=False,
-            # Built in, an allowlist miss does not hold it, so an evaluation error
-            # must refuse rather than permit.
-            fail_closed=builtin,
         )
-        if channels_refuses(decision, builtin=builtin):
+        if not getattr(decision, "permitted", True):
             _audit_governance_deny(caller_session, f"{tool_name}:{transport}", "channels", decision)
             return f"messaging via transport {transport!r} blocked by governance policy"
-        if (
-            builtin
-            and audit
-            and not _audit_builtin_allow(
-                caller_session, f"{tool_name}:{transport}", transport, decision
-            )
-        ):
-            # A governed built-in grant is never unaudited.
-            return f"messaging via transport {transport!r} could not be audited"
         return None
     except PlatformCompositionError:
         raise
@@ -339,47 +301,7 @@ def _vet_channel_governance(
             )
         except Exception:
             pass
-        # A chat app's post degrades open, as before; a built-in one fails closed.
-        return (
-            f"messaging via transport {transport!r} blocked: governance error" if builtin else None
-        )
-
-
-def _audit_builtin_allow(session_key: str, tool_name: str, item: str, decision: object) -> bool:
-    """Audit every ``channels`` grant a Kiro bot messaging post gets.
-
-    Each post on the built-in path writes one ``allowed`` record for the Bot's
-    session: the evaluator's own reason for a permit, the built-in reason when an
-    allowlist that does not name it let the post through. When a policy or profile
-    governs ``channels`` (or the evaluator refused), the record is written
-    ``critical`` (synchronous, raising) and False means it could not be written, so
-    the caller refuses, as the transport start does for a governed allow. With
-    nothing governing ``channels`` it is best-effort and never refuses.
-    """
-    permitted = bool(getattr(decision, "permitted", False))
-    governed = not permitted or getattr(decision, "layer", "") in ("policy", "profile", "both")
-    reason = (
-        getattr(decision, "reason", "")
-        if permitted
-        else "built in: an allowlist that does not name it does not hold it"
-    )
-    try:
-        from kiro_crew.sel import sel
-
-        sel().log_governance_decision(
-            session_key=session_key,
-            tool_name=tool_name,
-            scope="channels",
-            item=item,
-            outcome="allowed",
-            rule=getattr(decision, "rule", ""),
-            layer=getattr(decision, "layer", ""),
-            reason=reason,
-            critical=governed,
-        )
-        return True
-    except Exception:
-        return not governed
+        return None
 
 
 def _audit_governance_deny(session_key: str, tool_name: str, scope: str, decision: object) -> None:

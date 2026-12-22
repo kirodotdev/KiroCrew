@@ -89,11 +89,11 @@ def _serve(
 
     def permitted() -> bool:
         # The same two gates the core send_message tool asks, for the BOT's own
-        # session: its capabilities.messaging grant, then the channels member
-        # (Kiro bot messaging's own, *builtin*, is held only by an explicit deny).
-        return (
-            _vet_messaging_governance(session, "channel_server") is None
-            and _vet_channel_governance(session, member, "channel_server", builtin=builtin) is None
+        # session: its capabilities.messaging grant, then the channels member.
+        # Kiro bot messaging (*builtin*) is a built-in feature, not a chat app, so
+        # no channels rule applies to it.
+        return _vet_messaging_governance(session, "channel_server") is None and (
+            builtin or _vet_channel_governance(session, member, "channel_server") is None
         )
 
     bridge = ChannelBridge(

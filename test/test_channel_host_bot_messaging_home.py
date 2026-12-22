@@ -105,7 +105,7 @@ async def _deliver(
     from kiro_crew.channel_host.routing import Routes
 
     monkeypatch.setattr(Routes, "load", lambda self: no_routes())
-    await bot_messaging_boot._run_bot_messaging(orch, lambda n: True, chat)
+    await bot_messaging_boot._run_bot_messaging(orch, chat)
     return captured["deliver"], sent
 
 

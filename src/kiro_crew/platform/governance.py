@@ -86,9 +86,6 @@ from kiro_crew.session_environment import (  # noqa: F401
 
 # isort: split
 from kiro_crew import _facade_mirror
-
-# Re-exported: callers import it from here.
-from kiro_crew.platform.governance_parts.archetypes import refusal_binds  # noqa: F401
 from kiro_crew.platform.governance_parts.archetypes import (
     MODE_ALLOW,
     MODE_DENY,

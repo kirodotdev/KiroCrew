@@ -182,9 +182,7 @@ class TestSuccess:
         ceiling = governance.load_security_policy()
         assert ceiling is not None
         doc = json.loads(pd.read_cache().body)
-        # The deny-everything-but-slack row is kept as ``*``: it permits nothing
-        # beyond the allow, and marks every other member as explicitly denied.
-        assert doc["channels"] == {"members": {"mode": "allow", "allow": ["slack"], "deny": ["*"]}}
+        assert doc["channels"] == {"members": {"mode": "allow", "allow": ["slack"]}}
         assert doc["distribution"] == {"refresh_interval_secs": 300}
         assert "shell" not in doc
 
@@ -1261,38 +1259,8 @@ class TestOss:
 
 
 class TestBatchOneRevision:
-    def test_the_revision_names_the_channel_deny_beside_an_allow(self):
-        assert epf.TRANSLATION_REVISION == "t9"
-
-    def test_a_t8_cache_is_refetched_and_keeps_a_named_channel_deny(self, enterprise, vault, cps):
-        """A ``t8`` copy dropped a deny written beside an allow; it is refetched."""
-        vault()
-        cps.reply = _envelope(
-            "rules:\n"
-            "  - {capability: messaging_channel, effect: allow, match: [slack]}\n"
-            "  - {capability: messaging_channel, effect: deny, match: [bot-messaging]}\n"
-        )
-        fresh = epf.fetch(_request())
-        scope = fresh.etag.partition(":")[0]
-        t8_etag = f"{scope}:t8/{epf.cached_version(fresh.etag)}"
-        assert epf.cached_version(t8_etag) == ""
-        again = epf.fetch(_request(t8_etag))
-        assert not again.not_modified
-        assert json.loads(again.body)["channels"] == {
-            "members": {"mode": "allow", "allow": ["slack"], "deny": ["bot-messaging"]}
-        }
-
-    def test_a_t7_cache_is_refetched_and_reads_the_channel_deny_all(self, enterprise, vault, cps):
-        """A ``t7`` copy wrote no channel as an empty allow-set; it is refetched."""
-        vault()
-        cps.reply = _envelope("rules:\n  - {capability: messaging_channel, effect: deny}\n")
-        fresh = epf.fetch(_request())
-        scope = fresh.etag.partition(":")[0]
-        t7_etag = f"{scope}:t7/{epf.cached_version(fresh.etag)}"
-        assert epf.cached_version(t7_etag) == ""
-        again = epf.fetch(_request(t7_etag))
-        assert not again.not_modified
-        assert json.loads(again.body)["channels"] == {"members": {"mode": "deny", "deny": ["*"]}}
+    def test_the_revision_names_the_embedding_source_translation(self):
+        assert epf.TRANSLATION_REVISION == "t7"
 
     def test_a_t5_cache_is_refetched_and_reads_the_web_ask(self, enterprise, vault, cps):
         """A ``t5`` copy had no ``unattended_web_tools`` record; it is refetched."""

@@ -289,29 +289,17 @@ longer its parent.
   On, the routes are the machine owner's alone: a Shared Crew teammate, whom the
   owner gate admits, gets 403 `owner_only` (`is_host_owner_dashboard_request`),
   since a post there leads as the owner's.
-- **Channels policy.** Kiro bot messaging is built in, not an outside chat app, so
-  a `channels` allowlist that does not name `bot-messaging` does not hold it. Its
-  start, each event (`boot.admit`) and each Bot's posting (`boot.bot_permitted`, the
-  facade's `connect._serve` under `--builtin`) ask the same gates the other members
-  do (`_channel_transport_permitted`, `_vet_channel_governance`) with
-  `builtin=True`: the gateway hands `start_channel_host` that form as
-  `builtin_permitted`, and `bot_messaging_boot` passes it on. Read that way
-  (`mcp_core_parts.governance.channels_refuses`), only a binding refusal
-  (`governance.refusal_binds`: a deny pattern that matches it, in a policy or a
-  host profile, beside an allow list too, or a fail-closed evaluation error)
-  refuses it, and it is held as
-  before, with "bot messaging is blocked by the channels policy". A
-  `channel_servers` entry is always asked the plain way, so one whose name or
-  `channel_type` is `bot-messaging` is held by an allowlist that leaves it out.
-  Every real Bot tool call on the built-in path (the facade, `connect._serve`)
-  writes an `allowed` `channels` SEL record for the Bot's session
-  (`_audit_builtin_allow`); the host's periodic posting recheck
-  (`boot.bot_permitted`, `audit=False`) writes none: the evaluator's reason for a permit,
-  the built-in reason past an allowlist that leaves it out. When a policy or
-  profile governs `channels` it is written `critical`, and a record that cannot be
-  written refuses the post; with nothing governing it, it is best-effort. The
-  start's record is the transport gate's own.
-  The `capabilities.messaging` grant a Bot's posting also asks is unchanged.
+- **Channels policy.** Kiro bot messaging is a built-in feature that supports
+  Bots, not a chat app, so the `channels` scope does not govern it: its start,
+  its events (no `boot.admit`) and each Bot's posting (`bot_messaging_boot.bot_posts_permitted`,
+  the facade's `connect._serve` under `--builtin`) ask no `channels` rule. Only its
+  Feature Preview turns it on or off (an LTS build reads every preview off), and
+  each Bot's posting still asks the Bot session's `capabilities.messaging` grant.
+  A policy (enterprise or local) or the host profile that names `bot-messaging`
+  under `channels.members` has no effect, and the start logs one warning saying so
+  (`bot_messaging_boot.warn_if_channels_names_it`). A `channel_servers` entry is
+  an outside chat app whatever it is named, so one whose name or `channel_type` is
+  `bot-messaging` is still held by an allowlist that leaves it out.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per
   channel per Bot, opened with `session_create` and the Bot's own chat as the
@@ -1401,16 +1389,14 @@ the base on.
   while its saved value differs from `mcp_events_at_start` on `/api/status`
   (`auto_boot.preview_at_start`), since both are read only at gateway start.
   The Bot messaging row does the same against `bot_messaging_at_start` (the
-  switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`,
-  whatever the channels policy then allowed), so a reload after an unapplied flip
-  still shows the restart pill and a policy refusal never asks for a restart.
+  switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`),
+  so a reload after an unapplied flip still shows the restart pill.
   While the server starts the routes answer 503 "bot messaging is starting";
   once it listens an unknown conversation, message or Bot answers 404
   `not_found` (the host's MCP client drops the SDK's `Error executing tool
   <name>: ` lead from a tool error, so the route reads the tool's own "no ..."
-  text). The routes agree: a start the policy refused answers 503 "bot messaging is
-  blocked by the channels policy" (`bot_messaging.not_running_message`), and
-  only a gateway that never started it says a restart applies it.
+  text). A gateway that never started it says a restart applies it
+  (`bot_messaging.not_running_message`).
 
 ## Settings
 

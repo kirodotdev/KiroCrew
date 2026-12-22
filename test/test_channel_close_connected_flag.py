@@ -142,7 +142,7 @@ def test_a_restart_that_reconnects_reports_what_the_new_start_publishes(monkeypa
         channel_type="whatsapp", start=start, boot_keys=frozenset({"enabled"})
     )
     monkeypatch.setattr(gw, "builtin_channel_descriptors", lambda: (desc,))
-    monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member, **_: True)
+    monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member: True)
     orch, state, clients = _running(("whatsapp",))
     cfg = _cfg_with("whatsapp", enabled=True)
     with patch.object(cfg, "load_credentials", return_value={}):
@@ -161,7 +161,7 @@ def _whatsapp_only(monkeypatch, start, *, permitted: bool = True) -> None:
         channel_type="whatsapp", start=start, boot_keys=frozenset({"enabled"})
     )
     monkeypatch.setattr(gw, "builtin_channel_descriptors", lambda: (desc,))
-    monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member, **_: permitted)
+    monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member: permitted)
 
 
 def _restart(orch, channel: str, cfg) -> Any:

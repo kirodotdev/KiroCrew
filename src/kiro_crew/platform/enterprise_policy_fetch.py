@@ -99,10 +99,8 @@ _CONFIG_FIELDS = ("key", "value", "source", "composeBehavior")
 #: ``subagent`` also say what may be installed. ``t5``: a named ``skill`` deny lands
 #: as the skill names, not as skill install off. ``t6``: an ``ask`` on ``web_fetch`` or
 #: ``web_search`` lands in ``unattended_web_tools``. ``t7``: ``embedding_model_use`` is
-#: read into ``memory.embedding_sources``. ``t8``: a ``messaging_channel`` policy that
-#: leaves no channel lands as a deny of ``*``, not an empty allow-set. ``t9``: a
-#: ``messaging_channel`` deny beside an allow is kept in the allow-mode list's ``deny``.
-TRANSLATION_REVISION = "t9"
+#: read into ``memory.embedding_sources``.
+TRANSLATION_REVISION = "t7"
 
 
 def _sign_in_remedy() -> str:

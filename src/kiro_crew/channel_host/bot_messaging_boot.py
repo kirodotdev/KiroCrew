@@ -6,14 +6,17 @@ start), whatever ``mcp_events`` and ``slack_v2`` say: the host it starts polls t
 server's events itself. It needs no
 ``channel_servers.servers`` entry: the server is the packaged
 ``kirocrew_channel_bot_messaging``, and every Bot record is one of its bots.
+
+Bot messaging is a built-in feature that supports Bots, not a chat app: no
+``channels`` rule applies to its start, events or posting. Only the Feature
+Preview turns it on or off, and each Bot's posting still asks that Bot's
+``capabilities.messaging`` grant.
 """
 
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
-from collections.abc import Callable
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -28,23 +31,72 @@ HOME_RELOAD_NOTICE = (
 
 #: The switch as this gateway read it at start, for
 #: ``/api/status``: Settings asks for a restart only when the saved switch differs
-#: from it, so a channels policy that refuses the server shows no restart.
+#: from it.
 started_with_preview = False
 
+#: Logged at start when a policy names bot messaging under ``channels``.
+CHANNELS_RULE_IGNORED = (
+    "bot messaging: the channels policy names %r, which has no effect: bot messaging "
+    "is a built-in feature, turned on and off by the bot_messaging Feature Preview"
+)
 
-def builtin_channels_permitted(member: str) -> bool:
-    """The gateway's ``channels`` start gate in its built-in form, for bot messaging."""
-    from kiro_crew.slack import gateway
 
-    return gateway._channel_transport_permitted(member, builtin=True)
+def _names(ruleset: Any, member: str) -> bool:
+    """Whether *ruleset*, or either half of a composed one, lists *member*."""
+    if ruleset is None:
+        return False
+    if hasattr(ruleset, "outer"):
+        return _names(ruleset.outer, member) or _names(ruleset.inner, member)
+    listed = tuple(getattr(ruleset, "allow", ())) + tuple(getattr(ruleset, "deny", ()))
+    return any(str(pattern).strip().lower() == member for pattern in listed)
 
 
-async def start_bot_messaging(orch: Any, permitted: Callable[[str], bool]) -> None:
+def warn_if_channels_names_it() -> bool:
+    """Log a warning when the policy (enterprise or local) or the host profile
+    names ``bot-messaging`` in its ``channels`` members: the rule does not do
+    anything. Returns whether it warned. Never raises."""
+    from kiro_crew.channel_host import bot_messaging
+
+    try:
+        from kiro_crew.platform.context import current_context
+        from kiro_crew.platform.governance_parts.evaluator import policy_level_control
+        from kiro_crew.platform.governance_profiles import HOST_SESSION_KEY, resolve_active_scope
+
+        levels = (
+            getattr(current_context(), "governance", None),
+            resolve_active_scope(HOST_SESSION_KEY),
+        )
+        named = any(
+            _names(
+                getattr(policy_level_control(level, "channels"), "members", None),  # type: ignore[arg-type]
+                bot_messaging.SERVER,
+            )
+            for level in levels
+            if level is not None
+        )
+    except Exception:  # noqa: BLE001 - a warning only; nothing is gated on it
+        logger.debug("bot messaging: could not read the channels policy", exc_info=True)
+        return False
+    if named:
+        logger.warning(CHANNELS_RULE_IGNORED, bot_messaging.SERVER)
+    return named
+
+
+async def bot_posts_permitted(session: str, member: str) -> bool:
+    """Whether one Bot may post through bot messaging now: the Bot session's own
+    ``capabilities.messaging`` grant. With no session there is no identity to
+    judge, so the answer is no."""
+    if not session:
+        return False
+    from kiro_crew.mcp_core_parts.governance import _vet_messaging_governance
+
+    return await asyncio.to_thread(
+        lambda: _vet_messaging_governance(session, "channel_server") is None
+    )
+
+
+async def start_bot_messaging(orch: Any) -> None:
     """Start bot messaging as a detached task on *orch*; a no-op when off or already running.
-
-    *permitted* is the gateway's ``channels`` gate in its built-in form, asked at the
-    start and for each event: an allowlist that does not name ``bot-messaging`` does
-    not hold it, an explicit deny does (``channels_refuses``).
 
     Never holds the gateway's start: the server starts in that task, and until it
     listens the status route says it is not connected, with any error.
@@ -59,20 +111,15 @@ async def start_bot_messaging(orch: Any, permitted: Callable[[str], bool]) -> No
 
     global started_with_preview
     started_with_preview = cfg is not None and preview_gate(bot_messaging.PREVIEW_NAME, cfg, logger)
-    bot_messaging.set_not_started(None)
     if not started_with_preview:
         return
-    if not await asyncio.to_thread(permitted, bot_messaging.SERVER):
-        logger.warning("bot messaging: not permitted by the channels policy")
-        # A restart under the same policy changes nothing: say why instead.
-        bot_messaging.set_not_started(bot_messaging.POLICY_REFUSED)
-        return
+    await asyncio.to_thread(warn_if_channels_names_it)
     chat = bot_messaging.BotMessaging(bot_messaging.state_root(), bot_messaging.Install())
     bot_messaging.set_running(chat)
 
     async def _run() -> None:
         try:
-            await _run_bot_messaging(orch, permitted, chat)
+            await _run_bot_messaging(orch, chat)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -98,10 +145,10 @@ async def start_bot_messaging(orch: Any, permitted: Callable[[str], bool]) -> No
     )
 
 
-async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: Any) -> None:
+async def _run_bot_messaging(orch: Any, chat: Any) -> None:
     from kiro_crew.channel_host import bot_messaging
     from kiro_crew.channel_host import deliver as deliver_mod
-    from kiro_crew.channel_host.boot import admit, bot_permitted, running_turn, workflows_on
+    from kiro_crew.channel_host.boot import running_turn, workflows_on
     from kiro_crew.channel_host.deliver import deliver_to_session
     from kiro_crew.channel_host.host import DROPPED, ChannelHost
     from kiro_crew.channel_host.mcp_http import ChannelServerError
@@ -131,14 +178,11 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
     await chat.routes.load()
 
     async def admitted(bot: str, event: dict[str, Any]) -> bool | str:
-        """The policy's answer, then membership now, not when the event was written:
-        asked before routing (so an event for a Bot removed since opens no session
-        and takes no seat) and again at delivery (a Bot removed while its queue
-        waited never gets what came after, a private channel's text). Unknown (the
-        server cannot say) holds the event for the next try."""
-        allowed = await admit(permitted, bot_messaging.SERVER, event)
-        if allowed is not True:
-            return allowed
+        """Membership now, not when the event was written: asked before routing (so
+        an event for a Bot removed since opens no session and takes no seat) and
+        again at delivery (a Bot removed while its queue waited never gets what came
+        after, a private channel's text). Unknown (the server cannot say) holds the
+        event for the next try."""
         channel = str((event.get("data") or {}).get("conversation_id") or "")
         try:
             return True if await chat.is_member(bot, channel) else DROPPED
@@ -322,9 +366,6 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
             owner=proven.person == bot_messaging.OWNER,
         )
 
-    async def permitted_now(server: str) -> bool:
-        return await asyncio.to_thread(permitted, server)
-
     # A Bot deleted since the roster was read gets no keys: its forget_bot found no
     # host to revoke them from. Nothing awaits between here and ``chat.host``.
     sessions = {slug: s for slug, s in sessions.items() if slug not in chat.deleted}
@@ -335,9 +376,8 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
         state_root,
         deliver,
         dict,
-        permitted_now,
-        # Built in: only an explicit deny holds its posting (channels_refuses).
-        functools.partial(bot_permitted, builtin=True),
+        None,  # no channels rule applies to it
+        bot_posts_permitted,
         routed={bot_messaging.SERVER: chat.routes},
         pre_route=admitted,
         turn=lambda session_key: running_turn(orch, session_key),

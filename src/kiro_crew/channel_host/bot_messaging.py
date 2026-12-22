@@ -913,23 +913,7 @@ def set_running(chat: BotMessaging | None) -> None:
     _RUNNING = chat
 
 
-#: Why this gateway's start left bot messaging off when a restart would not
-#: change it (the channels policy refused it); None otherwise.
-_NOT_STARTED: str | None = None
-#: Its words to the owner.
-POLICY_REFUSED = "bot messaging is blocked by the channels policy"
-
-
-def not_started() -> str | None:
-    return _NOT_STARTED
-
-
-def set_not_started(reason: str | None) -> None:
-    global _NOT_STARTED
-    _NOT_STARTED = reason
-
-
 def not_running_message() -> str:
-    """What a route says while no bot messaging runs: the policy's refusal when
-    that is why, else that a restart applies a preview turned on since."""
-    return _NOT_STARTED or "bot messaging is not running; restart applies it"
+    """What a route says while no bot messaging runs: a restart applies a preview
+    turned on since."""
+    return "bot messaging is not running; restart applies it"
