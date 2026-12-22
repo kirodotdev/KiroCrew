@@ -304,10 +304,10 @@ def _vet_channel_governance(
         if channels_refuses(decision, builtin=builtin):
             _audit_governance_deny(caller_session, f"{tool_name}:{transport}", "channels", decision)
             return f"messaging via transport {transport!r} blocked by governance policy"
-        if not getattr(decision, "permitted", True) and not _audit_builtin_allow(
+        if builtin and not _audit_builtin_allow(
             caller_session, f"{tool_name}:{transport}", transport, decision
         ):
-            # Built in, admitted past an allowlist that leaves it out: never unaudited.
+            # A governed built-in grant is never unaudited.
             return f"messaging via transport {transport!r} could not be audited"
         return None
     except PlatformCompositionError:
@@ -330,14 +330,23 @@ def _vet_channel_governance(
 
 
 def _audit_builtin_allow(session_key: str, tool_name: str, item: str, decision: object) -> bool:
-    """Audit the ``channels`` grant Kiro bot messaging's built-in reading makes.
+    """Audit every ``channels`` grant a Kiro bot messaging post gets.
 
-    The policy evaluated a refusal (an allowlist that does not name it) and the
-    built-in reading lets the post through, so the session's own SEL trail says
-    so. Written ``critical`` (synchronous, raising): False when the record could
-    not be written, and the caller then refuses, as the transport start does for
-    a governed allow.
+    Each post on the built-in path writes one ``allowed`` record for the Bot's
+    session: the evaluator's own reason for a permit, the built-in reason when an
+    allowlist that does not name it let the post through. When a policy or profile
+    governs ``channels`` (or the evaluator refused), the record is written
+    ``critical`` (synchronous, raising) and False means it could not be written, so
+    the caller refuses, as the transport start does for a governed allow. With
+    nothing governing ``channels`` it is best-effort and never refuses.
     """
+    permitted = bool(getattr(decision, "permitted", False))
+    governed = not permitted or getattr(decision, "layer", "") in ("policy", "profile", "both")
+    reason = (
+        getattr(decision, "reason", "")
+        if permitted
+        else "built in: an allowlist that does not name it does not hold it"
+    )
     try:
         from kiro_crew.sel import sel
 
@@ -349,12 +358,12 @@ def _audit_builtin_allow(session_key: str, tool_name: str, item: str, decision: 
             outcome="allowed",
             rule=getattr(decision, "rule", ""),
             layer=getattr(decision, "layer", ""),
-            reason="built in: an allowlist that does not name it does not hold it",
-            critical=True,
+            reason=reason,
+            critical=governed,
         )
         return True
     except Exception:
-        return False
+        return not governed
 
 
 def _audit_governance_deny(session_key: str, tool_name: str, scope: str, decision: object) -> None:

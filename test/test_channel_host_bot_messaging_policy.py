@@ -187,3 +187,32 @@ def test_an_enterprise_policy_that_allows_no_channel_holds_it(rules: list[dict[s
         decision = ScopedRuleset.from_dict(members).permits(member)
         assert channels_refuses(decision, builtin=True) is True
         assert channels_refuses(decision) is True
+
+
+def test_every_built_in_post_is_audited(monkeypatch: pytest.MonkeyPatch) -> None:
+    import kiro_crew.sel as sel_mod
+
+    allow_it = {
+        "version": 1,
+        "boot": {"fail_closed": True},
+        "channels": {"members": {"mode": "allow", "allow": ["slack", "bot-messaging"]}},
+    }
+    # An allowlist that names it: the evaluator's permit, still recorded and critical.
+    _install(allow_it)
+    written = _Sel()
+    monkeypatch.setattr(sel_mod, "sel", lambda: written)
+    assert _posting(bot_messaging.SERVER, builtin=True) is None
+    (row,) = written.rows
+    assert row["outcome"] == "allowed" and row["critical"] is True
+    assert "built in" not in row["reason"]
+    monkeypatch.setattr(sel_mod, "sel", lambda: _Sel(fail=True))
+    assert _posting(bot_messaging.SERVER, builtin=True) is not None
+    # Nothing governs channels: recorded best-effort, and a failed write never refuses.
+    _install(None)
+    written = _Sel()
+    monkeypatch.setattr(sel_mod, "sel", lambda: written)
+    assert _posting(bot_messaging.SERVER, builtin=True) is None
+    (row,) = written.rows
+    assert row["outcome"] == "allowed" and row["critical"] is False
+    monkeypatch.setattr(sel_mod, "sel", lambda: _Sel(fail=True))
+    assert _posting(bot_messaging.SERVER, builtin=True) is None
