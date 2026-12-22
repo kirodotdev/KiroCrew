@@ -119,6 +119,12 @@ own (`channel_host/slack_relay.py`; RFC
   names them; they never fall back to their own app's Socket Mode.
 - The entry's own app settings (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_ENV_FILE`,
   `SLACK_API_BASE`, `SLACK_RUST_SERVER`) are dropped before the vault is read.
+- So an entry needs none of them: the Bots page saves one with no token in relay mode.
+  Outside relay mode a Bots-page entry (`managed_by: bots_page`) with no
+  `SLACK_ENV_FILE` and not both tokens (`slack_relay.lacks_own_app`) is not started,
+  and a warning names it: its server would exit at start for want of a token and be
+  respawned. A hand-written entry starts as before, since its launcher may load its
+  tokens some other way; the Bots page offers no Restart only for a Bots-page entry.
 - The gateway serves one door on `127.0.0.1` (`BotRelay`), and hands each entry its
   address and a random key of its own (`CHANNEL_SLACK_RELAY_URL`,
   `CHANNEL_SLACK_RELAY_KEY`). The server takes the door as its Web API base and the key as
@@ -1230,7 +1236,19 @@ as it was. A written edit or a remove deletes no token: the one it replaces stay
 in the vault, listed under Settings > Secrets for the owner to delete, because a
 running host's servers resolve the references they started with on every respawn
 and a hand-written entry may reference the same name (in any `secret://` form). The
-remove confirmation says so. A read returns only `has_bot_token` /
+remove confirmation says so. With `slack.transport: relay` a Slack save takes no
+token (`parse_request` and `build_entry` with `relay=True`; the handler reads the
+transport once per save, so the vault loop stores only the tokens typed, none at
+all is fine) and must list a channel id that is not a direct message's (`D…`): over
+the relay an empty list claims nothing and a DM is never carried, so a save without
+one is refused `400 relay_needs_channel` (an edit that keeps the stored list is
+checked against that list), and the dialog hides the token fields, names that rule
+under the channels field and keeps Save off until an id qualifies. The read's
+`slack_transport` (`relay` or `socket`) tells the dialog which form to show. An entry
+saved that way holds no token reference; if the transport goes back to `socket` the
+host does not start it (see [Over the Kiro relay](#over-the-kiro-relay)), its row reads
+that it needs a bot and an app token, and a save then needs both again.
+A read returns only `has_bot_token` /
 `has_app_token`, never a value, and a Bot's `allow_conversations` only when the
 host takes that grant: a list the host rejects reads as empty. The entry carries `managed_by: "bots_page"` and `updated_at`; one
 without that mark is hand-written, listed read-only, and never edited or removed
