@@ -276,6 +276,7 @@ from kiro_crew.embeddings import (
 )
 from kiro_crew.executors import (
     CronQueueTimeout,
+    configure_cron_workers,
     configure_default_executor,
     cron_gate_budget,
     embed_executor,

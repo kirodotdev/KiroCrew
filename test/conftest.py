@@ -489,6 +489,7 @@ from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_cron_deny_allow import _forget_cron_deny_allow_once  # noqa: E402,F401
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
+from conftest_resets_cron_workers import _reset_cron_worker_width  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_event_declarations,
     _forget_background_compaction,

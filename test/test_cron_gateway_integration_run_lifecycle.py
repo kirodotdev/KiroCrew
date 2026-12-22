@@ -251,7 +251,7 @@ async def _run_script_callback_behind_a_busy_worker(gw, job, script_result, hold
 
     ex.shutdown_maintenance_executor()
     with (
-        patch.object(ex, "_MAX_CRON_WORKERS", 1),
+        patch.object(ex, "_cron_workers", 1),
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch(
             "kiro_crew.slack.gateway.run_script_sandboxed", return_value=script_result
@@ -282,7 +282,7 @@ async def _run_script_callback_behind_a_busy_worker(gw, job, script_result, hold
 class TestCronPoolQueueWait:
     """Queue time in the bounded cron pool must not be charged to the job.
 
-    ``run_in_executor`` only submits; with all ``_MAX_CRON_WORKERS`` busy a job sits in
+    ``run_in_executor`` only submits; with all ``cron.max_workers`` busy a job sits in
     the queue having run nothing. Charging that wait would record ``timeout (Ns)``
     against the script, so one wedged job would read as N broken ones.
     """
@@ -403,7 +403,7 @@ class TestCronPoolQueueWait:
             svc = CronService(base_dir=tmp_path, on_job=lambda *a, **k: None)
             job = _make_command_job(timeout_secs=2)
             blockers = await _occupy_every_worker(
-                ex.cron_executor(), ex._MAX_CRON_WORKERS, release, 3.0
+                ex.cron_executor(), ex.cron_executor()._max_workers, release, 3.0
             )
 
             ran = threading.Event()
@@ -681,7 +681,7 @@ class TestCronPoolQueueWait:
                 # The defect's own premise: long-running pool jobs holding every
                 # worker, held well past the message job's whole 2s budget.
                 blockers = await _occupy_every_worker(
-                    ex.cron_executor(), ex._MAX_CRON_WORKERS, release, 5.0
+                    ex.cron_executor(), ex.cron_executor()._max_workers, release, 5.0
                 )
 
                 job = CronJob(

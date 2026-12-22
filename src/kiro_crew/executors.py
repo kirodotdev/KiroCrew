@@ -75,6 +75,7 @@ _T = TypeVar("_T")
 
 __all__ = [
     "CronQueueTimeout",
+    "configure_cron_workers",
     "configure_default_executor",
     "maintenance_executor",
     "subprocess_executor",
@@ -138,8 +139,9 @@ _MAX_KIRO_SPAWN_WORKERS = 2
 
 # Cron jobs can run 300s (the default timeout) and several can be due in the
 # same tick, so they queue among themselves here instead of evicting the
-# maintenance sweeps.
-_MAX_CRON_WORKERS = 4
+# maintenance sweeps. The width is ``cron.max_workers``, which the gateway passes
+# to :func:`configure_cron_workers` at start, before any job runs.
+_cron_workers = 4
 
 # How long a cron call may sit in the queue before it is reported as
 # never-started.  Much larger than a typical job.timeout on purpose: waiting
@@ -546,6 +548,19 @@ def mcp_probe_executor() -> ThreadPoolExecutor:
     return _mcp_probe_pool
 
 
+def configure_cron_workers(width: object) -> None:
+    """Set the cron pool's width; a pool already built keeps the width it has.
+
+    Anything but a positive int is ignored: a pool built at a non-int width fails
+    every cron run that reaches it.
+    """
+    global _cron_workers
+    if isinstance(width, int) and not isinstance(width, bool) and width >= 1:
+        _cron_workers = width
+    else:
+        logger.warning("Ignoring cron pool width %r; keeping %d", width, _cron_workers)
+
+
 def cron_executor() -> ThreadPoolExecutor:
     """Return the process-wide cron execution thread pool, creating it on first use.
 
@@ -558,7 +573,7 @@ def cron_executor() -> ThreadPoolExecutor:
         with _lock:
             if _cron_pool is None:
                 _cron_pool = EnqueueOnlyThreadPoolExecutor(
-                    max_workers=_MAX_CRON_WORKERS,
+                    max_workers=_cron_workers,
                     thread_name_prefix="mc-cron",
                 )
                 atexit.register(shutdown_maintenance_executor)
@@ -1153,7 +1168,7 @@ async def run_in_cron_pool(
     """Run *func* on :func:`cron_executor`, charging *timeout* to EXECUTION only.
 
     ``loop.run_in_executor`` only SUBMITS work.  The cron pool is bounded at
-    ``_MAX_CRON_WORKERS``, so when every worker is busy the call sits in the
+    ``cron.max_workers``, so when every worker is busy the call sits in the
     pool's queue having run no code at all -- yet ``asyncio.wait_for`` starts
     its stopwatch the moment it is awaited.  Timing the whole await therefore
     spends the job's own budget on queue wait and kills jobs that never ran a

@@ -914,7 +914,7 @@ _FAILED_ON_REMOVED_INSTALL: dict[str, bool] = {}
 # would look like a failing shell.
 _BRACE_OFF_FLAG = "+B"
 # Serializes the check-probe-record sequence in ``_shell_is_posix_strict``. Up to
-# ``_MAX_CRON_WORKERS`` command crons resolve the shell concurrently, and the two
+# ``cron.max_workers`` command crons resolve the shell concurrently, and the two
 # maps above are only coherent if one probe of a shell owns them from the cache
 # miss to the record. Unserialized, a second probe that started on the same cold
 # cache and then failed transiently would pop the brace-off record a first probe

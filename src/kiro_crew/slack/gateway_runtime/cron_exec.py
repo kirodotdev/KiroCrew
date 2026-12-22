@@ -112,7 +112,7 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
         # await sits inside the deadline _execute_with_timeout arms
         # BEFORE the callback runs, so whatever this gate waits for is
         # charged to the job's own execution budget. The cron pool is
-        # bounded at _MAX_CRON_WORKERS and its workers are held for a
+        # bounded at cron.max_workers and its workers are held for a
         # whole job's DURATION, so gating there puts a short policy
         # check behind however many long-running command/script jobs
         # currently occupy it -- and a job whose budget is spent that

@@ -23,6 +23,10 @@ from kiro_crew.work_vocab import (
     WORK_MAX_DEPTH_MIN,
 )
 
+CRON_MAX_WORKERS_DEFAULT = 4
+CRON_MAX_WORKERS_MIN = 1
+CRON_MAX_WORKERS_MAX = 32
+
 DEFAULT_MAX_PARALLEL_STEPS = (
     0  # 0 = auto: host memory over the per-agent cost (compute_memory_sized_parallel_cap)
 )
@@ -162,6 +166,19 @@ class CronConfig:
             "silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules "
             "page still shows the held run as an error with the sign-in remedy. Only an edition "
             "whose tools sign in with the host's credential holds a run.",
+        ),
+    )
+    max_workers: int = field(
+        default=CRON_MAX_WORKERS_DEFAULT,
+        metadata=_meta(
+            "Cron worker pool size",
+            "How many script and command cron jobs may run at the same time. A job "
+            "that is due while every worker is busy waits for one to free up. Raise "
+            "it when long-running jobs leave others waiting. Takes effect on the "
+            "next gateway start.",
+            restart=True,
+            min=CRON_MAX_WORKERS_MIN,
+            max=CRON_MAX_WORKERS_MAX,
         ),
     )
 

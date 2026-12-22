@@ -16,6 +16,7 @@ from unittest import mock
 import pytest
 
 import kiro_crew.executors as ex
+from kiro_crew.config.service_sections import CRON_MAX_WORKERS_DEFAULT
 from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 
@@ -88,7 +89,7 @@ def test_thread_name_prefixes_distinguish_pools() -> None:
 def test_pools_are_bounded() -> None:
     # Bounded so a flood of concurrent work queues rather than spawning
     # unbounded threads.
-    assert ex.cron_executor()._max_workers == ex._MAX_CRON_WORKERS
+    assert ex.cron_executor()._max_workers == CRON_MAX_WORKERS_DEFAULT
     assert ex.maintenance_executor()._max_workers == ex._MAX_MAINT_WORKERS
     assert ex.subprocess_executor()._max_workers == ex._MAX_SUBPROCESS_WORKERS
     # One apply holds the exclusive update lock for its whole run.
@@ -210,7 +211,7 @@ def test_governance_pool_is_isolated_bounded_and_reset() -> None:
 # --- run_in_cron_pool: queue wait must not be charged to the job's timeout ----
 #
 # The defect these cover: loop.run_in_executor only SUBMITS. With the cron pool
-# bounded at _MAX_CRON_WORKERS, a call whose workers are all busy waits in the
+# bounded at cron.max_workers, a call whose workers are all busy waits in the
 # pool's queue having run no code -- but asyncio.wait_for starts counting when
 # awaited, so wrapping the whole submit+run in one wait_for spends the job's own
 # budget on queue time and then reports the job as having timed out itself.
@@ -225,7 +226,7 @@ def single_worker_cron_pool(monkeypatch):
     don't inherit a 1-worker pool).
     """
     ex.shutdown_maintenance_executor()
-    monkeypatch.setattr(ex, "_MAX_CRON_WORKERS", 1)
+    monkeypatch.setattr(ex, "_cron_workers", 1)
     release = threading.Event()
     entered = threading.Event()
 

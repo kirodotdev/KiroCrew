@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         agent_scratch,
         beacon,
         boot_platform,
+        configure_cron_workers,
         configure_default_executor,
         ensure_agents_slice_limits,
         kiro_agents_dir,
@@ -317,6 +318,8 @@ async def run_gateway(
     # them ``mc-default`` so profilers like py-spy can attribute blocking work
     # to this gateway.  Must run BEFORE any to_thread offload.
     configure_default_executor()
+    # Before the cron service starts, so the pool is built at the owner's width.
+    configure_cron_workers(cfg.cron.max_workers)
 
     # ── Inherited agent scratch temp ──
     # Started from inside an agent session, the gateway inherits that session's

@@ -3240,7 +3240,8 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "sign_in_notice": true
+        "sign_in_notice": true,
+        "max_workers": 4
       }
     },
     {
@@ -3256,6 +3257,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "cron.max_workers",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Cron worker pool size",
+      "help": "How many script and command cron jobs may run at the same time. A job that is due while every worker is busy waits for one to free up. Raise it when long-running jobs leave others waiting. Takes effect on the next gateway start.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4,
+      "requiresRestart": true
     },
     {
       "path": "cron_history",
