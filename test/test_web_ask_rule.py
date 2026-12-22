@@ -193,7 +193,6 @@ class TestNeedsPerson:
         assert web_ask_rule.held_phrases(event) == [
             "the organization's policy asks before this tool runs"
         ]
-        assert "has no approver" in web_ask_rule.unattended_refusal(event)
 
     def test_a_web_id_under_consent_still_names_its_web_term(self, lts, policy):
         policy()
@@ -208,7 +207,6 @@ class TestNeedsPerson:
         event = _kas_event(tool_id)
         assert web_ask_rule.needs_person(event) == ""
         assert web_ask_rule.held_phrases(event) == []
-        assert web_ask_rule.unattended_refusal(event) == ""
 
     @pytest.mark.parametrize("tool_id", ["disclose_context", "some_new_tool", ""])
     def test_an_oss_build_ignores_consent_on_any_tool(self, policy, tool_id):

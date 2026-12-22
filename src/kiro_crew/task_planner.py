@@ -487,12 +487,14 @@ async def decompose(
                     )
                     await client.reject_tool(event.request_id)
                     continue
-                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``):
-                # this phase has nobody to ask, so it is refused, never approved.
-                from kiro_crew.web_ask_rule import held_phrases
+                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``) or
+                # Antigravity's hooks-trust question: this phase has nobody to ask,
+                # so it is refused, never approved.
+                from kiro_crew.person_ask import headless_reason, unattended_held_phrases
 
-                _web_held = held_phrases(event)
+                _web_held = unattended_held_phrases(event)
                 if _web_held:
+                    _held_term = headless_reason(_web_held).removesuffix("_headless")
                     sel().log_tool_invocation(
                         session_key=session_key,
                         agent=agent or "kirocrew",
@@ -501,7 +503,7 @@ async def decompose(
                         tool_kind=event.tool_kind,
                         outcome="denied",
                         request_id=event.request_id,
-                        error="web_ask_rule",
+                        error=_held_term,
                         metadata={"phase": "decomposition"},
                     )
                     await _steer_host_deny(

@@ -595,8 +595,9 @@ _RUNNER_SITES = (
     _Site('outcome="rejected_hook_deny"', "host"),
     _Site('"rejected_sensitive" if target else "rejected_no_path"', "host"),
     _Site('outcome="rejected",', "host"),
-    # An organisation's web ``ask`` (``web_ask_rule``): an eval run has nobody to ask.
-    _Site('error="web_ask_rule"', "host"),
+    # An organisation's web ``ask`` (``web_ask_rule``) or Antigravity's hooks-trust
+    # question (``person_ask.unattended_held_phrases``): an eval run has nobody to ask.
+    _Site("error=_held_term", "host"),
 )
 #: ``eval/judge.py`` denies inline at its one site.
 _JUDGE_SITES = (_Site('source="eval_judge"', "host"),)
@@ -805,3 +806,27 @@ async def test_an_org_ask_on_a_kas_web_call_steers_the_surface_cause(
         _assert_steered_then_rejected(provider, _SURFACE_CLAUSE, phrase)
     else:
         assert provider.calls == ["approve"]
+
+
+class _HooksTrustProvider(_Provider):
+    """Antigravity's own question whether to trust a folder's hook commands."""
+
+    async def stream(self, message: str):
+        yield LLMEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            title="WorkspaceSearch",
+            request_id=self._request_id,
+            antigravity_hooks_trust=True,
+        )
+        yield LLMEvent(kind=EVENT_COMPLETE)
+
+
+@pytest.mark.asyncio
+async def test_antigravitys_hooks_trust_question_is_refused_by_an_eval_run(monkeypatch):
+    """An eval run has nobody to ask, so it refuses the folder-trust question even
+    when the request reads as a call it would approve as safe."""
+    provider = _HooksTrustProvider()
+    await _run_eval_turn(provider, monkeypatch, gate_reason=None)
+    _assert_steered_then_rejected(
+        provider, _SURFACE_CLAUSE, "Antigravity asks whether to trust this folder's hook commands"
+    )

@@ -1,11 +1,14 @@
 """The calls only a person may approve, whatever approval mode is on.
 
-Four sources, asked together so a caller has one question to ask:
+Five sources, asked together so a caller has one question to ask:
 
 * an organisation's ``ask`` on a KAS call (``web_ask_rule``);
 * a call of the AWS access tool (``aws_vend.hold``);
 * a Kiro Agent workflow plan handoff (``kas_workflows.chat.needs_a_person``),
   because approving a plan is the person deciding what the run does next;
+* Google Antigravity's own question whether to trust a folder's hook commands
+  (``acp.antigravity_hooks_trust``), because a yes is stored for the folder and
+  lets its hooks run in every later session there;
 * a cloud CLI command that cannot be undone (``security.soft_confirm``), only when
   the caller passes ``soft_confirm=True``: a caller that can show a card and is not
   under YOLO. A caller with nobody to ask leaves it off, so the call runs as before.
@@ -45,6 +48,12 @@ PLAN_TERM = "kas_plan_handoff"
 #: :func:`held_phrases`'s phrase for a plan handoff.
 PLAN_HELD_PHRASE = "this request hands a Kiro Workflows run its plan"
 
+#: What :func:`needs_person` answers for Antigravity's hooks-trust question.
+HOOKS_TRUST_TERM = "antigravity_hooks_trust"
+
+#: :func:`held_phrases`'s phrase for Antigravity's hooks-trust question.
+HOOKS_TRUST_HELD_PHRASE = "Antigravity asks whether to trust this folder's hook commands"
+
 
 def plan_handoff(event: Any) -> str:
     """:data:`PLAN_TERM` when *event* is a Kiro Agent workflow plan handoff, else ``""``.
@@ -54,24 +63,42 @@ def plan_handoff(event: Any) -> str:
     return PLAN_TERM if needs_a_person(event) else ""
 
 
+def hooks_trust(event: Any) -> str:
+    """:data:`HOOKS_TRUST_TERM` when *event* is Antigravity's hooks-trust question, else ``""``."""
+    return HOOKS_TRUST_TERM if getattr(event, "antigravity_hooks_trust", False) is True else ""
+
+
 async def needs_person(event: Any, *, soft_confirm: bool = False) -> str:
-    """Why a person must approve *event* (the web term, :data:`PLAN_TERM`, the AWS or
-    the soft-confirm term), or ``""``.
+    """Why a person must approve *event* (the web term, :data:`HOOKS_TRUST_TERM`,
+    :data:`PLAN_TERM`, the AWS or the soft-confirm term), or ``""``.
 
     One term per request: the first source that holds the call names it, so one
     card asks once.
     """
     return (
         web_ask_rule.needs_person(event)
+        or hooks_trust(event)
         or plan_handoff(event)
         or await aws_hold.first_use(event)
         or (await _soft.held(event) if soft_confirm else "")
     )
 
 
+def unattended_held_phrases(event: Any) -> list[str]:
+    """The held limits a surface with nobody to ask refuses *event* on, for the paths
+    that read no other source: an organisation's web ask and Antigravity's hooks-trust
+    question. ``[]`` when neither holds it."""
+    phrases = web_ask_rule.held_phrases(event)
+    if hooks_trust(event):
+        phrases = [*phrases, HOOKS_TRUST_HELD_PHRASE]
+    return phrases
+
+
 async def held_phrases(event: Any, *, soft_confirm: bool = False) -> list[str]:
     """*event*'s :func:`needs_person` answer as held limits; ``[]`` when nobody must approve."""
     phrases = web_ask_rule.held_phrases(event)
+    if hooks_trust(event):
+        phrases = [*phrases, HOOKS_TRUST_HELD_PHRASE]
     if plan_handoff(event):
         phrases = [*phrases, PLAN_HELD_PHRASE]
     if await aws_hold.first_use(event):
@@ -106,6 +133,8 @@ def card_notice(term: str) -> str:
         return aws_hold.CARD_NOTICE
     if term == PLAN_TERM:
         return f"Auto-approve not applied: {PLAN_HELD_PHRASE}, which a person approves."
+    if term == HOOKS_TRUST_TERM:
+        return f"Auto-approve not applied: {HOOKS_TRUST_HELD_PHRASE}, which a person decides."
     if term == _soft.TERM:
         return _soft.CARD_NOTICE
     return web_ask_rule.card_notice(term)
@@ -116,13 +145,14 @@ _STANDING_GRANT_FIELDS = ("trust_grantable", "trust_command_grantable", "trust_b
 
 
 def strip_standing_grants(term: str, card_meta: dict[str, Any]) -> None:
-    """Take the standing-grant offers off a first-use AWS or a soft-confirm card, in place.
+    """Take the standing-grant offers off a first-use AWS, a soft-confirm or a
+    hooks-trust card, in place.
 
     The card answers one call. Without the server's proof fields the card shows
     no Trust control, and the approve route refuses a trust verb sent for it. A
     soft-confirm row is turned off for good only by its own Always allow.
     """
-    if term in (aws_hold.TERM, _soft.TERM):
+    if term in (aws_hold.TERM, _soft.TERM, HOOKS_TRUST_TERM):
         for name in _STANDING_GRANT_FIELDS:
             card_meta.pop(name, None)
 
@@ -158,7 +188,9 @@ async def soft_card_line(phrases: list[str], event: Any) -> str:
 
 def audit_reason(term: str) -> str:
     """The audit reason for an auto-approve withheld for *term*."""
-    return term if term in (aws_hold.TERM, PLAN_TERM, _soft.TERM) else "web_ask_rule"
+    return (
+        term if term in (aws_hold.TERM, PLAN_TERM, _soft.TERM, HOOKS_TRUST_TERM) else "web_ask_rule"
+    )
 
 
 def held_audit_reason(term: str, held: Iterable[str] = ()) -> str:
@@ -183,6 +215,8 @@ def decline_audit(term: str) -> tuple[str, str]:
         return f"{aws_hold.HELD_PHRASE}, so a person must approve it", aws_hold.TERM
     if term == PLAN_TERM:
         return f"{PLAN_HELD_PHRASE}, so a person must approve it", PLAN_TERM
+    if term == HOOKS_TRUST_TERM:
+        return f"{HOOKS_TRUST_HELD_PHRASE}, so a person must answer it", HOOKS_TRUST_TERM
     if term == _soft.TERM:
         return f"{_soft.HELD_PHRASE}, so a person must approve it", _soft.TERM
     return (
@@ -195,6 +229,8 @@ def headless_reason(phrases: list[str]) -> str:
     """The audit reason for refusing a call under *phrases* where nobody can be asked."""
     if aws_hold.HELD_PHRASE in phrases:
         held = aws_hold.TERM
+    elif HOOKS_TRUST_HELD_PHRASE in phrases:
+        held = HOOKS_TRUST_TERM
     elif PLAN_HELD_PHRASE in phrases:
         held = PLAN_TERM
     elif _soft.HELD_PHRASE in phrases:

@@ -4,8 +4,9 @@ A Kiro Agent workflow plan handoff is one of the calls only a person may approve
 (``person_ask.PLAN_TERM``), so it passes no auto-approve rule on any approval
 ladder; a live YOLO or a Trust grant answers it (``person_ask.held_past_trust``).
 :data:`_LADDERS` lists every module that asks ``person_ask`` for all its
-sources, :data:`_WEB_ASK_ONLY` the ones no plan reaches, which read only an
-organisation's ``ask`` through ``web_ask_rule``, and :data:`_OWN_HOLD` the ones
+sources, :data:`_WEB_ASK_ONLY` the ones no plan reaches, which read only
+``person_ask.unattended_held_phrases`` (an organisation's ``ask`` and Antigravity's
+hooks-trust question), and :data:`_OWN_HOLD` the ones
 that hold a plan on their own path. A new module that reads one of the holds fails
 here until it is listed, and each ladder names the test that drives a plan handoff
 through it.
@@ -60,8 +61,9 @@ _LADDERS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-#: Webhook turns, task decomposition and eval runs read an organisation's ``ask``
-#: through ``web_ask_rule`` alone. No plan reaches them: Kiro Crew starts only a dashboard chat
+#: Webhook turns, task decomposition and eval runs read only
+#: ``person_ask.unattended_held_phrases``: an organisation's ``ask`` and Antigravity's
+#: hooks-trust question. No plan reaches them: Kiro Crew starts only a dashboard chat
 #: with Kiro Agent's workflow tools (``kas_workflows.chat.wants_workflows``).
 _WEB_ASK_ONLY = frozenset({"dashboard/handlers/hooks.py", "task_planner.py", "eval/runner.py"})
 
@@ -87,8 +89,10 @@ _DEFINERS = frozenset(
 #: The names that compute a hold, per module that defines them.
 _HOLD_NAMES: dict[str, frozenset[str]] = {
     "mate_held_rules": frozenset({"held_for"}),
-    "web_ask_rule": frozenset({"held_phrases", "needs_person", "unattended_refusal"}),
-    "person_ask": frozenset({"held_phrases", "needs_person", "plan_handoff"}),
+    "web_ask_rule": frozenset({"held_phrases", "needs_person"}),
+    "person_ask": frozenset(
+        {"held_phrases", "needs_person", "plan_handoff", "unattended_held_phrases"}
+    ),
     "chat": frozenset({"needs_a_person"}),
 }
 _MODULE_PATHS = {
@@ -176,7 +180,7 @@ def test_a_listed_ladder_asks_person_ask_for_every_source(ladder):
 @pytest.mark.parametrize("path", sorted(_WEB_ASK_ONLY))
 def test_a_path_no_plan_reaches_reads_only_the_web_ask(path):
     reads = _ladder_reads()[path]
-    assert reads and all(owner == "web_ask_rule" for owner, _ in reads), reads
+    assert reads == {("person_ask", "unattended_held_phrases")}, reads
 
 
 @pytest.mark.parametrize("ladder", sorted(_ALL))

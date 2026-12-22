@@ -175,3 +175,38 @@ def test_an_org_ask_on_a_kas_web_call_is_refused_during_decomposition(
         provider.approve_tool.assert_not_awaited()
     else:
         provider.approve_tool.assert_awaited_once_with("r1")
+
+
+def test_antigravitys_hooks_trust_question_is_refused_during_decomposition(audit_rows):
+    """Decomposition has nobody to ask, so a hook gate that allows the call does not
+    answer Antigravity's folder-trust question: it is refused, which answers ``deny``."""
+    provider = MagicMock()
+
+    async def _stream(message: str):
+        yield LLMEvent(
+            kind="permission_request",
+            title="Trust this workspace's hooks?",
+            request_id="r1",
+            antigravity_hooks_trust=True,
+        )
+        yield LLMEvent(kind="permission_request", title="ls", request_id="r2")
+        yield LLMEvent(kind="text_chunk", text='{"steps": []}')
+        yield LLMEvent(kind="complete")
+
+    provider.stream = _stream
+    provider.approve_tool = AsyncMock()
+    provider.reject_tool = AsyncMock()
+
+    asyncio.run(
+        decompose("spec", _sessions_with(provider), ctx=_ctx_with_hook(TOOL_ALLOW), task_id="t1")
+    )
+
+    assert audit_rows()[0] == (
+        "Trust this workspace's hooks?",
+        "denied",
+        "r1",
+        "antigravity_hooks_trust",
+        _DECOMPOSITION,
+    )
+    provider.reject_tool.assert_awaited_once_with("r1")
+    provider.approve_tool.assert_awaited_once_with("r2")

@@ -1286,6 +1286,9 @@ class AcpEvent:
     #: ``administration`` (``permission_requests.kas_managed_ask``). Engine-written,
     #: like ``harness_tool_id``; False on every other harness.
     kas_managed_ask: bool = False
+    #: Antigravity's own "trust this folder's hooks?" question, told by the options
+    #: the harness offers (``acp.antigravity_hooks_trust``); a person answers it.
+    antigravity_hooks_trust: bool = False
     #: The kiro-cli read built-in (``fs_read``, ``web_fetch``, ...) a claude
     #: permission request is for, mapped from the ``_meta.claudeCode.toolName``
     #: claude-agent-acp stamped on the preceding ``tool_call`` frame. Set only on

@@ -119,6 +119,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # Dropping this would let trust answer KAS's ask on an organisation's web
         # rule when the policy record is missing (``web_ask_rule``).
         kas_managed_ask=e.kas_managed_ask,
+        # Dropping this would let Trust or YOLO answer Antigravity's question whether
+        # to trust a folder's hooks (``person_ask.hooks_trust``).
+        antigravity_hooks_trust=e.antigravity_hooks_trust,
         # Dropping it hides the reason box on a KAS card, and the reason with it.
         takes_rejection_reason=e.takes_rejection_reason,
         # Dropping this would leave every spec-granted KAS built-in prompting on
