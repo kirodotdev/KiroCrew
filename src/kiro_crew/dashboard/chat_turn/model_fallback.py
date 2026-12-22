@@ -118,17 +118,22 @@ def _live_session_off_slot_backend(state: Any, slot: "_ChatSlot") -> bool:
     pick governance has since degraded does not reset on every turn. A live
     provider naming no backend is left alone, and so is a Bot pin this gateway
     cannot start: its live session keeps running, and only a new session is
-    refused with the pin's reason.
+    refused with the pin's reason. A harness profile is part of the harness: a
+    live session whose profile variables (``harness_profiles.profile_env``) differ
+    from the selected profile's resets too, so a pin moved between two sign-ins of
+    one base takes effect at the next turn.
     """
     # ``members`` stays local: it is a module, and ``chat_turn.compose`` binds no
     # module onto the chat_runner globals this function runs on.
     from kiro_crew import members
     from kiro_crew.agent_sdk.backends import resolve_selected_backend
     from kiro_crew.agent_sdk.capabilities import SessionCapabilities
+    from kiro_crew.agent_sdk.harness_profiles import PROFILE_ENV_ALLOWLIST, base_of, profile_env
     from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
 
     # circular import: chat_handlers imports chat_turn; its re-export is the facade's.
-    from kiro_crew.dashboard.chat_handlers import configured_backend_for_session
+    from kiro_crew.dashboard.chat_handlers import configured_choice_for_session
+    from kiro_crew.wrapper_chain import wrapper_chain
 
     key = effective_session_key(slot)
     picked = _slot_backend_allocation_kwargs(slot).get("backend_override")
@@ -142,15 +147,22 @@ def _live_session_off_slot_backend(state: Any, slot: "_ChatSlot") -> bool:
     if not isinstance(caps, SessionCapabilities) or caps.backend is None:
         return False
     try:
-        wanted = (
-            resolve_selected_backend(picked)
-            if picked is not None
-            else configured_backend_for_session(key, cfg)
-        )
+        if picked is None:
+            choice = configured_choice_for_session(key, cfg)
+            wanted, chosen = choice.backend, choice.profile
+        else:
+            wanted, chosen = resolve_selected_backend(picked), picked
     except CrewmateHarnessUnavailable:
         return False
     if caps.backend == wanted:
-        return False
+        envs = [getattr(node, "_extra_env", None) for node in wrapper_chain(provider)]
+        live_env = next((env for env in envs if isinstance(env, dict)), None)
+        own = profile_env(chosen) if base_of(chosen) == wanted else {}
+        if live_env is None or all(
+            live_env.get(name) == own.get(name) for name in PROFILE_ENV_ALLOWLIST.get(wanted, ())
+        ):
+            return False
+        wanted = str(chosen or wanted)
     logger.info(
         "Slot %s runs on %r but its live session runs %r; resetting it",
         slot.key,

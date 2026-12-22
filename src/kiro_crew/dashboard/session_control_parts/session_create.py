@@ -737,6 +737,7 @@ async def create_session(
     # is refused here, before anything is allocated. A caller's explicit pick
     # (``backend``) outranks both, as the selection gate ranks it.
     from kiro_crew.agent_sdk.backends import backend_to_stored
+    from kiro_crew.agent_sdk.harness_profiles import base_of
     from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, crew_for_member_id
     from kiro_crew.mate_worker import crewmate_worker_backend, worker_kit_backend_refusal
 
@@ -745,7 +746,8 @@ async def create_session(
     crew = crew_for_member_id(cfg, getattr(caller_execution, "member_id", None) or "")
     try:
         if backend is not None:
-            child_backend = backend
+            # A harness profile is judged as its base.
+            child_backend = str(base_of(backend))
         elif own_worker:
             child_backend = crewmate_worker_backend(cfg, crew)
         else:
@@ -860,7 +862,11 @@ async def create_session(
     if bot_member(child_execution):
         await count_restored_workers(state)
     listed = await trigger_skills_for_child(
-        state, trigger_skills, child_execution, project_dir, backend
+        state,
+        trigger_skills,
+        child_execution,
+        project_dir,
+        str(base_of(backend)) if backend is not None else None,
     )
     withheld_meta = {"context_withheld": sorted(context_withheld)} if context_withheld else {}
 

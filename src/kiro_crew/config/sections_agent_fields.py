@@ -104,6 +104,28 @@ AGENT_STARTED_TURNS_HELP = (
 )
 
 #: ``agent.kas_auto_background``'s label and help, kept here for the same line budget.
+#: ``AgentConfig.harness_profiles``: plain JSON data, read through
+#: ``agent_sdk.harness_profiles`` where it is used.
+HARNESS_PROFILES_META = _meta(
+    "Harness profiles",
+    "Named second sign-ins of a built-in harness, each with its own config "
+    "directory, e.g. "
+    '{"claude-work": {"base": "claude", "env": {"CLAUDE_CONFIG_DIR": '
+    '"~/.claude-work"}}}. Name a profile id wherever a harness is chosen '
+    "(agent.acp_backend, a Bot's acp_backend, spawn_run or session_create "
+    "backend) and it runs as its base harness with that directory. A "
+    "profile id is 2 to 32 lowercase letters, digits and '-', starting "
+    "with a letter, and is not a built-in harness id. The only base is "
+    "'claude', and its env sets exactly CLAUDE_CONFIG_DIR: an absolute path "
+    "(a leading ~ is expanded) that is not ~/.claude, not the gateway's own "
+    "CLAUDE_CONFIG_DIR, not another profile's directory and not inside the "
+    "Kiro Crew data home. Sign in once with `CLAUDE_CONFIG_DIR=<dir> claude`. "
+    "The directory's credential and settings files are fenced from agent "
+    "file tools like ~/.claude's. Only the host owner can change this "
+    "setting from the dashboard. Read when the gateway starts.",
+    restart=True,
+)
+
 KAS_AUTO_BACKGROUND_META = _meta(
     "Move long commands to the background automatically",
     "A long command in a "

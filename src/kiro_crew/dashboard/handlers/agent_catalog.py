@@ -247,6 +247,7 @@ def _session_backend(config: KiroCrewConfig, session_key: str) -> str:
         requested_kiro_pick,
         selectable_backends,
     )
+    from kiro_crew.agent_sdk.harness_profiles import base_of
     from kiro_crew.crewmate_harness import (
         CrewmateHarnessUnavailable,
         bot_fallback_backend,
@@ -263,7 +264,8 @@ def _session_backend(config: KiroCrewConfig, session_key: str) -> str:
     # fetch reads this.
     pick = session_backend_pick(session_key)
     if pick is not None:
-        pick = _runs(pick)
+        # A harness profile runs as its base (``resolve_selected_backend``).
+        pick = _runs(str(base_of(pick)))
         return backend_to_stored(pick if pick in selectable_backends() else fallback_backend())
     pin = crewmate_stored_pin(config, session_key)
     if pin is not None:

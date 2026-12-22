@@ -549,6 +549,7 @@ from conftest_resets_git_coord import _drop_held_git_output_reads  # noqa: E402,
 from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_declared_fallback_recorded_yet,
 )
+from conftest_resets_harness_profiles import _fresh_harness_profiles  # noqa: E402,F401
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
 )

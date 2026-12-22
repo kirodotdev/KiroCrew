@@ -384,6 +384,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     api_chat_slot_selection_capabilities,
     api_chat_slot_ultracode,
     configured_backend_for_session,
+    configured_choice_for_session,
     end_approve_for_me,
 )
 from kiro_crew.dashboard.chat_api.slot_guards import (  # noqa: F401

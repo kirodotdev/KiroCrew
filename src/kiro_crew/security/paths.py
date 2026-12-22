@@ -1075,19 +1075,21 @@ def _anchored_home_targets(
     # KAS's key store follows ``KIRO_HOME``, as it does in the read gate.
     if resolved.kiro_home and _KAS_KEYS_DIR in kept:
         targets.add(os.path.join(resolved.kiro_home, *_leaf_segments(_KAS_KEYS_DIR)[1:]))
-    # A credential store follows its own home override, a profile-folder row its folder as found,
-    # else as configured. One whose root is off the drive of both home spellings is not masked:
-    # the file tools refuse it, and a volume the mask never checked must not refuse a harness start.
-    adapter_roots = dict(resolved.adapter_roots)
+    # A credential store follows its own home override (every root of it: a harness profile adds
+    # one more for its base's), a profile-folder row its folder as found, else as configured. One
+    # whose root is off the drive of both home spellings is not masked: the file tools refuse it,
+    # and a volume the mask never checked must not refuse a harness start.
     profile_roots = {env: found or root for env, root, found in resolved.profile_roots}
     for leaf, root_envs, under_root in _OVERRIDE_ANCHORED_LEAVES:
         if leaf in excluded or leaf not in listed:
             continue
-        profile = leaf in _PROFILE_FOLDER_LEAVES
-        for env in root_envs:
-            root = profile_roots.get(env) if profile else adapter_roots.get(env)
-            if root and (not profile or _on_drive_of(root, *home_anchors)):
-                targets.add(os.path.join(root, *_leaf_segments(under_root)))
+        if leaf in _PROFILE_FOLDER_LEAVES:
+            found = [r for r in map(profile_roots.get, root_envs) if r]
+            leaf_roots = [r for r in found if _on_drive_of(r, *home_anchors)]
+        else:
+            leaf_roots = [r for env, r in resolved.adapter_roots if env in root_envs and r]
+        for root in leaf_roots:
+            targets.add(os.path.join(root, *_leaf_segments(under_root)))
     # A named policy file is masked wherever its home leaf is, while its loader opens a file.
     for (leaf, env), path in zip(_POLICY_FILE_ENVS, resolved.policy_files):
         if path and leaf in kept and os.path.isfile(Path(os.environ.get(env, "").strip())):

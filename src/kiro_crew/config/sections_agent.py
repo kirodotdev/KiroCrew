@@ -25,6 +25,7 @@ from kiro_crew.config.sections_agent_fields import (
     AGENT_STARTED_TURNS_HELP,
     CODEX_EXTERNAL_SANDBOX_HELP,
     DEFAULT_CWD_ALLOWED_ROOTS,
+    HARNESS_PROFILES_META,
     JAIL_MODE_AUTO,
     KAS_API_KEY_HELP,
     KAS_AUTH_CALLBACK,
@@ -325,6 +326,7 @@ class AgentConfig:
             # AcpFailoverConfig.from_raw; a frozen literal here would drift.
         ),
     )
+    harness_profiles: dict = field(default_factory=dict, metadata=HARNESS_PROFILES_META)
     kas_bundle: bool = field(
         default=False,
         metadata=_meta(

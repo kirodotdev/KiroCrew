@@ -227,7 +227,7 @@ def is_crewmate_worker_session(session_key: str | None) -> bool:
     return bool(session_key) and _slot_part(str(session_key)) in _CREWMATE_WORKER_SLOTS
 
 
-def select_provider_backend(
+def select_provider_choice(
     session_key: str | None,
     member_backend: str,
     configured_default: str,
@@ -235,8 +235,10 @@ def select_provider_backend(
     *,
     crew_backend: StartableCrewPin | None = None,
     required_pick: StartableRequiredPick | None = None,
-) -> str:
-    """The per-session half of the ONE backend-selection gate (H3/H13).
+    configured_profile: str = "",
+    member_inherited: bool = False,
+) -> BackendChoice:
+    """The per-session half of the ONE backend-selection gate (H3/H13), with its profile.
 
     Precedence: a required run's confirmed pick (``required_pick``, from
     ``required_harness.required_backend_pick``: the second pre-gate value, H3/H17),
@@ -273,8 +275,22 @@ def select_provider_backend(
     factory body stays a single selection CALL with no branching of its own:
     harness-parity H3/H13 allow exactly one selection gate on the construction
     path, and this function is an input to that gate, not a second one.
+
+    The answer's ``profile`` is the harness profile id the session runs as
+    (``agent_sdk.harness_profiles``), ``""`` for none: the override or the Bot pin
+    when it names an installed profile the gate resolved to its base, or
+    *configured_profile* (the raw ``agent.acp_backend``) when it names an installed
+    profile of the answered base, on the configured-default arm and on the member
+    route when *member_backend* was inherited from ``agent.acp_backend``
+    (*member_inherited*). A required pick and an explicit member choice never
+    carry one.
     """
     from kiro_crew.acp_backends import resolve_selected_backend
+    from kiro_crew.agent_sdk.harness_profiles import profile
+
+    def _as_profile(raw: object, backend: str) -> str:
+        found = profile(raw)
+        return found.id if found is not None and found.base == backend else ""
 
     if required_pick is not None:
         # Confirmed before the gate, like a Bot's pin: never re-judged, never degraded.
@@ -285,7 +301,7 @@ def select_provider_backend(
             ",".join(required_pick.require),
             required_pick.route,
         )
-        return required_pick.backend
+        return BackendChoice(required_pick.backend, "")
     if backend_override is not None:
         backend = resolve_selected_backend(backend_override)
         logger.info(
@@ -294,7 +310,7 @@ def select_provider_backend(
             backend_override,
             backend,
         )
-        return backend
+        return BackendChoice(backend, _as_profile(backend_override, backend))
     if crew_backend is not None:
         backend = crew_backend.backend
         if crew_backend.harness_fallback:
@@ -306,7 +322,7 @@ def select_provider_backend(
                 crew_backend.crew,
                 crew_backend.stored,
             )
-            return backend
+            return BackendChoice(backend, "")
         if crew_backend.worker_spec_fallback:
             logger.info(
                 "Crew bot session %s: routing to acp_backend=%r (%s's worker spec is one "
@@ -316,7 +332,7 @@ def select_provider_backend(
                 crew_backend.crew,
                 member_backend,
             )
-            return backend
+            return BackendChoice(backend, "")
         logger.info(
             "Bot session %s: routing to acp_backend=%r (agents.%s.acp_backend=%r)",
             session_key,
@@ -324,7 +340,7 @@ def select_provider_backend(
             crew_backend.crew,
             crew_backend.stored,
         )
-        return backend
+        return BackendChoice(backend, _as_profile(crew_backend.stored, backend))
     if is_member_session_key(session_key) or is_crewmate_worker_session(session_key):
         backend = resolve_selected_backend(member_backend)
         logger.info(
@@ -333,8 +349,41 @@ def select_provider_backend(
             backend,
             member_backend,
         )
-        return backend
-    return configured_default
+        return BackendChoice(
+            backend, _as_profile(configured_profile, backend) if member_inherited else ""
+        )
+    return BackendChoice(configured_default, _as_profile(configured_profile, configured_default))
+
+
+@dataclass(frozen=True)
+class BackendChoice:
+    """What :func:`select_provider_choice` answers: the runtime backend and its profile.
+
+    *profile* is a harness profile id of *backend*, or ``""`` for the base itself.
+    """
+
+    backend: str
+    profile: str
+
+
+def select_provider_backend(
+    session_key: str | None,
+    member_backend: str,
+    configured_default: str,
+    backend_override: str | None = None,
+    *,
+    crew_backend: StartableCrewPin | None = None,
+    required_pick: StartableRequiredPick | None = None,
+) -> str:
+    """The backend :func:`select_provider_choice` answers, for callers that need no profile."""
+    return select_provider_choice(
+        session_key,
+        member_backend,
+        configured_default,
+        backend_override,
+        crew_backend=crew_backend,
+        required_pick=required_pick,
+    ).backend
 
 
 #: MCP server mounted per session into member DM threads — the delivery vehicle

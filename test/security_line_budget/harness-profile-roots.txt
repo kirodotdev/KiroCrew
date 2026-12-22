@@ -1,0 +1,2 @@
++10
+Each harness profile's directory is one more root of its base harness's config-location variable: the anchor resolver appends the profile roots to the adapter roots it resolves in its one round trip (+7), and the two target builders walk the adapter roots as (variable, root) pairs instead of a dict keyed by variable, so every root of a variable is anchored beside the profile-folder rows (+3).

@@ -15,9 +15,11 @@ from typing import Any
 import kiro_crew.config.session_environments as _session_environments
 from kiro_crew.acp_backends import (
     CHAT_RUNTIME_SHARING_HARNESSES,
+    backend_to_stored,
     selectable_backend_values,
     selectable_stored_backend_values,
 )
+from kiro_crew.agent_sdk.harness_profiles import base_of, profile_ids, validate_harness_profiles
 from kiro_crew.apps.manifest import KEBAB_RE
 from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX as _CU_MAX_SCREENSHOT_MAX_PX
 from kiro_crew.computer_use.types import MAX_TREE_NODES_LIMIT as _CU_MAX_TREE_NODES_LIMIT
@@ -132,6 +134,18 @@ def _acp_backend_patch_values() -> list[str]:
     return [*selectable_stored_backend_values(), ""]
 
 
+def _acp_backend_choice_values() -> list[str]:
+    """What a PATCH may store in ``agent.acp_backend``: a harness, or a profile of one.
+
+    A profile only while its base is selectable, so a save never names a profile
+    the gate would land on another harness. Only ``agent.acp_backend`` takes a
+    harness profile id; the extraction harness keeps :func:`_acp_backend_patch_values`.
+    """
+    harnesses = _acp_backend_patch_values()
+    profiles = [p for p in profile_ids() if backend_to_stored(str(base_of(p))) in harnesses]
+    return [*harnesses, *profiles]
+
+
 # The grammar of every model PIN a Settings picker writes and `_validate_role_model`
 # then checks against the account's entitlement. The pickers list the advertised
 # model names, which OpenCode spells `provider/model` and Claude Code on Bedrock
@@ -167,7 +181,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # reject it here with a misleading "invalid value". Resolved per request
     # against the one code owner, so this cannot drift from what ``AcpProvider``
     # will actually serve.
-    "agent.acp_backend": {"type": "enum", "values_fn": _acp_backend_patch_values},
+    "agent.acp_backend": {"type": "enum", "values_fn": _acp_backend_choice_values},
+    # Named second sign-ins of a built-in harness, checked by the CLI's own rule;
+    # host owner only (``core_config_patch``), read when the gateway starts.
+    "agent.harness_profiles": {"type": "normalized", "normalize": validate_harness_profiles},
     # The Strands harness's provider settings, written whole by Settings > Agent
     # Harness. Names are the CLI's own and values `secret://` references only; the
     # card stores each value in the vault and maps the reference here.

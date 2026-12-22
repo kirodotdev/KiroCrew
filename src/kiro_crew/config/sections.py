@@ -171,6 +171,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     BOT_BACKGROUND_ROLE,
     CODEX_EXTERNAL_SANDBOX_HELP,
     DEFAULT_CWD_ALLOWED_ROOTS,
+    HARNESS_PROFILES_META,
     JAIL_MODE_AUTO,
     JAIL_MODE_OFF,
     JAIL_MODE_ON,

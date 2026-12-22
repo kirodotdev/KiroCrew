@@ -66,6 +66,7 @@ if TYPE_CHECKING:
         set_effort_overlay_clear_mark,
         slot_not_found,
     )
+    from kiro_crew.members import BackendChoice
 
 
 async def _configured_backend_for_slot(
@@ -87,18 +88,27 @@ def configured_backend_for_session(session_key: str | None, config: Any) -> str:
     member backend. A pin this gateway cannot start raises
     ``CrewmateHarnessUnavailable``.
     """
+    return configured_choice_for_session(session_key, config).backend
+
+
+def configured_choice_for_session(session_key: str | None, config: Any) -> BackendChoice:
+    """:func:`configured_backend_for_session` with the harness profile, as the factory picks it."""
+    from kiro_crew.agent_sdk.harness_profiles import noted_choice
+    from kiro_crew.config.loader_builders import MEMBER_BACKEND_INHERITED_ATTR
     from kiro_crew.crewmate_harness import crewmate_backend_pin
-    from kiro_crew.members import select_provider_backend, session_backend_pick
+    from kiro_crew.members import select_provider_choice, session_backend_pick
 
     # A session created on a harness reads as that harness before it starts.
     pick = session_backend_pick(session_key)
-    return select_provider_backend(
+    return select_provider_choice(
         session_key,
         config.agent.member_acp_backend,
         config.agent.acp_backend,
         backend_override=pick,
         crew_backend=crewmate_backend_pin(config, session_key) if pick is None else None,
         required_pick=None,
+        configured_profile=noted_choice(config.agent, "acp_backend"),
+        member_inherited=getattr(config.agent, MEMBER_BACKEND_INHERITED_ATTR, False),
     )
 
 

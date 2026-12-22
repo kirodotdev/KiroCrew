@@ -259,6 +259,35 @@ def test_selectability_has_one_logged_gate() -> None:
     )
 
 
+def test_a_harness_profile_is_never_a_backend_identity(tmp_path, monkeypatch) -> None:
+    """H18: a profile id resolves to its base inside the gate and joins no backend table."""
+    from kiro_crew.acp_backends import ACP_BACKEND_ROUTING, POLICY_ID_BY_BACKEND
+    from kiro_crew.agent_sdk import backends
+    from kiro_crew.agent_sdk import harness_profiles as hp
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"kas", "claude"}))
+    hp._reset_for_tests()
+    try:
+        table = {"claude-work": {"base": "claude", "env": {"CLAUDE_CONFIG_DIR": str(tmp_path)}}}
+        hp.install(hp.parse_harness_profiles(table))
+        assert backends.resolve_selected_backend("claude-work") == "claude"
+        for registry in (
+            backends.ACP_BACKENDS_KNOWN,
+            backends.BASELINE_SELECTABLE_BACKENDS,
+            backends.registered_backends(),
+            ACP_BACKEND_ROUTING,
+            POLICY_ID_BY_BACKEND,
+        ):
+            assert "claude-work" not in registry
+        # The gate translates first: its first statement is the translation.
+        body = ast.parse(textwrap.dedent(inspect.getsource(backends.resolve_selected_backend)))
+        statements = [n for n in body.body[0].body if not isinstance(n, (ast.Expr, ast.ImportFrom))]
+        assert ast.unparse(statements[0]) == "value = base_of(value)"
+    finally:
+        hp._reset_for_tests()
+
+
 # Group B: identity is tested positively
 
 

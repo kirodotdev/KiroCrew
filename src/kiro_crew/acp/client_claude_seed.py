@@ -15,7 +15,8 @@ Instance fields written: ``_claude_inline_project_asks``, ``_claude_inline_setti
 ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_claude_write_asks``,
-``_model``, ``_permission_mode``, ``_seed_owner``, ``_session_key``, ``_work_dir``.
+``_extra_env``, ``_model``, ``_permission_mode``, ``_seed_owner``, ``_session_key``,
+``_work_dir``.
 """
 
 from __future__ import annotations
@@ -397,9 +398,14 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     """
     data: dict[str, Any] = {}
     perms: dict[str, Any] = {}
+    # The user settings the child reads: its own CLAUDE_CONFIG_DIR (a harness
+    # profile's), else the gateway's (None lets each reader resolve it).
+    child_env = getattr(self, "_extra_env", None)
+    child_dir = child_env.get("CLAUDE_CONFIG_DIR") if isinstance(child_env, dict) else None
+    user_dir = Path(child_dir) if isinstance(child_dir, str) and child_dir else None
     if self._permission_mode:
         perms["defaultMode"] = self._permission_mode
-    elif not a_source_chooses_default_mode(Path(self._work_dir)):
+    elif not a_source_chooses_default_mode(Path(self._work_dir), config_dir=user_dir):
         # With no file naming a mode, claude-agent-acp 0.101.0 and later start the
         # session in ``auto``, where Claude's classifier decides every call no ask rule
         # below names (an MCP call, for one) without asking Crew's gate. The asking mode
@@ -480,11 +486,11 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     # backend itself named, below.
     allowlist = model_registry.seed_available_models(self._model_registry_namespace)
     if allowlist:
-        if other_sources_define_available_models(Path(self._work_dir)):
+        if other_sources_define_available_models(Path(self._work_dir), config_dir=user_dir):
             # The adapter gives each literal entry one picker row, while the CLI
             # also allows the newer models a version prefix covers. Naming the
             # ones the user's own settings route keeps the two pickers equal.
-            covered = user_models_a_family_entry_covers()
+            covered = user_models_a_family_entry_covers(config_dir=user_dir)
             data["availableModels"] = [*allowlist, *(m for m in covered if m not in allowlist)]
         else:
             logger.info(
@@ -514,8 +520,8 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
         )
         # The names the user's own settings cover come from no cache. Under the
         # adapter's union they only add rows to a list another file defines.
-        if other_sources_define_available_models(Path(self._work_dir)):
-            covered = user_models_a_family_entry_covers()
+        if other_sources_define_available_models(Path(self._work_dir), config_dir=user_dir):
+            covered = user_models_a_family_entry_covers(config_dir=user_dir)
             if covered:
                 data["availableModels"] = covered
     # The one model ever written: the one the backend itself named in a

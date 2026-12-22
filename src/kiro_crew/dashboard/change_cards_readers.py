@@ -1336,7 +1336,8 @@ async def read_context(
         return {"to_label": await asyncio.to_thread(_crewmate_label, p["to"])}
     if kind == catalog.KIND_SETTING_CHANGE:
         target = await asyncio.to_thread(resolve_setting, p)
-        check_target_params(target, p)
+        # Off the loop: a setting's normalizer may read the filesystem.
+        await asyncio.to_thread(check_target_params, target, p)
         return {}
     if kind in (
         catalog.KIND_SCHEDULE_CREATE,
