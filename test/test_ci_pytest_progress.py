@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -84,6 +85,12 @@ class TestCIProgress(unittest.TestCase):
             for p in self.logs.glob("*.jsonl")
         }
 
+    def assert_names_machine(self, record):
+        self.assertEqual(record["event"], "machine")
+        self.assertIsInstance(record["cpu_model"], str)
+        self.assertTrue(record["cpu_model"])
+        self.assertGreaterEqual(record["cpus"], 1)
+
     def test_disabled_registers_nothing_and_does_no_io(self):
         config = SimpleNamespace(getoption=lambda _: None)
         with (
@@ -125,11 +132,11 @@ class TestCIProgress(unittest.TestCase):
         self.assertEqual({r["phase"] for r in phases}, {"setup", "call", "teardown"})
         self.assertTrue(any(r["outcome"] == "failed" for r in phases))
         for records in logs.values():
-            self.assertEqual(records[0]["event"], "collection_start")
+            self.assertEqual(records[1]["event"], "collection_start")
             self.assertEqual(
                 next(r["selected"] for r in records if r["event"] == "collection_end"), 2
             )
-            self.assertGreaterEqual(records[1]["elapsed"], 0)
+            self.assertGreaterEqual(records[2]["elapsed"], 0)
             self.assertIs(records[-1]["channel_closed"], False)
         summaries = [
             line[line.index("CI_PROGRESS ") + 12 :]
@@ -141,6 +148,19 @@ class TestCIProgress(unittest.TestCase):
         self.assertNotIn(CANARY, encoded)
         self.assertNotIn(str(self.root), encoded)
         self.assertLess(max(len(json.dumps(r)) for r in rows), 2048)
+        # The controller logs one machine line, before any worker is ready.
+        logged = [json.loads(summary) for summary in summaries]
+        self.assertEqual([r["event"] for r in logged].count("machine"), 1, result.stdout)
+        # Each worker's file starts with its own.
+        for record in [logged[0], *(records[0] for records in logs.values())]:
+            self.assert_names_machine(record)
+        # Absent off Linux, and on a Linux host whose /proc has no readable stat file.
+        self.assertEqual(logged[-1]["event"], "session_end", result.stdout)
+        for record in [logged[-1], *(records[-1] for records in logs.values())]:
+            if "steal_share" in record:
+                self.assertEqual(sys.platform, "linux")
+                self.assertGreaterEqual(record["steal_share"], 0)
+                self.assertLessEqual(record["steal_share"], 1)
 
     def test_dynamic_node_names_never_supply_identity(self):
         (self.root / "conftest.py").write_text(
@@ -192,7 +212,10 @@ class TestCIProgress(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             rows = next(iter(self.records().values()))
             self.assertFalse(any(r["event"] == "session_end" for r in rows))
-            self.assertIn("CI_PROGRESS", output)
+            # A run cut off at its time limit has still named its machine, in both places.
+            self.assert_names_machine(rows[0])
+            logged = next(line for line in output.splitlines() if "CI_PROGRESS " in line)
+            self.assert_names_machine(json.loads(logged[logged.index("CI_PROGRESS ") + 12 :]))
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -332,6 +355,46 @@ class TestCIProgress(unittest.TestCase):
                 recorder.pytest_runtest_logreport(report)
             self.assertEqual(notice.call_count, 1)
         self.assertEqual(len(next(iter(self.records().values()))), 1000)
+
+    def test_steal_share_is_the_stolen_part_of_cpu_time_since_start(self):
+        recorder = self.recorder()
+        recorder.cpu_ticks = (100, 10_000)
+        with patch.object(PLUGIN, "_cpu_times", return_value=(150, 12_000)):
+            self.assertEqual(recorder.steal_fields(), {"steal_share": 0.025})
+        # An unreadable end, or no start off Linux, records no share rather than a guess.
+        with patch.object(PLUGIN, "_cpu_times", return_value=None):
+            self.assertEqual(recorder.steal_fields(), {})
+        recorder.cpu_ticks = None
+        with patch.object(PLUGIN, "_cpu_times", side_effect=AssertionError("read off Linux")):
+            self.assertEqual(recorder.steal_fields(), {})
+
+    def test_proc_stat_totals_eight_fields_and_rejects_short_lines(self):
+        stat = self.root / "stat"
+        # Guest time (7) is already inside user time, so it is not added again.
+        stat.write_text(
+            "cpu  10 1 5 100 2 0 1 3 7 0\ncpu0 10 1 5 100 2 0 1 3 7 0\n", encoding="ascii"
+        )
+        self.assertEqual(PLUGIN._cpu_times(stat), (3, 122))
+        stat.write_text("cpu  10 1 5\n", encoding="ascii")
+        self.assertIsNone(PLUGIN._cpu_times(stat))
+        stat.write_text("", encoding="ascii")
+        self.assertIsNone(PLUGIN._cpu_times(stat))
+        self.assertIsNone(PLUGIN._cpu_times(self.root / "missing"))
+
+    @unittest.skipIf(sys.platform == "win32", "Windows names its CPU from the registry")
+    def test_cpu_model_is_the_first_model_name_in_printable_ascii(self):
+        info = self.root / "cpuinfo"
+        info.write_text(
+            "processor\t: 0\nvendor_id\t: GenuineIntel\n"
+            "model name\t: Intel(R) Xeon(R)   Platinum 8375C\x07 CPU @ 2.90GHz\n"
+            "processor\t: 1\nmodel name\t: other\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(PLUGIN._cpu_model(info), "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz")
+        info.write_text("model name\t: " + "x" * 300 + "\n", encoding="utf-8")
+        self.assertEqual(PLUGIN._cpu_model(info), "x" * 100)
+        # An Arm host's cpuinfo names no model; the architecture stands in for it.
+        self.assertEqual(PLUGIN._cpu_model(self.root / "missing"), platform.machine() or "unknown")
 
     def test_io_failure_does_not_replace_test_outcome(self):
         blocked = self.root / "not_a_directory"
