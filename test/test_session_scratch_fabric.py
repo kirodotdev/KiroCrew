@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from acp_runtime_helpers import _make_runtime, _pinned_kiro_cli_version  # noqa: F401
@@ -29,6 +29,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_NEW,
     JsonRpcMessage,
 )
+from kiro_crew.agent_sdk import chat_runtime_sharing
 
 pytestmark = pytest.mark.asyncio
 
@@ -63,6 +64,8 @@ def engine(monkeypatch, tmp_path) -> Any:
         return {}
 
     monkeypatch.setattr(rt, "_send_and_await", capture)
+    # The version floor of a task run's shared process, not what is tested here.
+    monkeypatch.setattr(chat_runtime_sharing, "engine_shares_chats", lambda version: True)
     return SimpleNamespace(rt=rt, sent=sent, window=rt._scratch_dir, cwd=tmp_path)
 
 
@@ -119,14 +122,39 @@ class TestOn:
         assert again == first and (again / "run.log").read_text() == "kept"
 
     async def test_a_sub_agent_and_a_workflow_step_use_their_chats_folder(self, engine) -> None:
-        from kiro_crew.agent_sdk.kas_mcp_sessions import share_parent_scope
-
         own = _shell_scratch(await _kiro_meta(engine, CHAT_A), engine.cwd)
         scratch.follow_parent("subagent:one", CHAT_A)
         scratch.follow_parent("subagent:two", "subagent:one")
-        share_parent_scope("task:step", CHAT_A)
-        for key in ("subagent:one", "subagent:two", "task:step"):
+        # A step on the process of a sub-agent that itself works for the chat.
+        await _open_step(engine, "subagent:two", "wf:r:0", runtime=engine.rt)
+        for key in ("subagent:one", "subagent:two", "wf:r:0"):
             assert _shell_scratch(await _kiro_meta(engine, key), engine.cwd) == own
+
+    @pytest.mark.parametrize("keyed_launch", [True, False])
+    async def test_every_session_of_a_task_run_works_in_one_folder(
+        self, engine, keyed_launch
+    ) -> None:
+        run, other = "taskrunner:r1:runtime", "taskrunner:r2:runtime"
+        steps = ["taskrunner:r1:task1", "taskrunner:r1:task2", "taskrunner:r1:review"]
+        if keyed_launch:
+            for key in (run, other):
+                await _launch_env(engine, key)
+        values = [await _open_step(engine, run, key) for key in steps]
+        (values[0] / "build.log").write_text("built by step 1")
+        assert (values[1] / "build.log").read_text() == "built by step 1"
+        # A process launched without the run's key: all of them on its directory.
+        expected = scratch._folder(engine.window, run) if keyed_launch else engine.window
+        assert values == [expected] * 3
+        for key in steps:
+            assert _binding(engine, key) == str(expected)
+        if keyed_launch:
+            assert await _open_step(engine, other, "taskrunner:r2:task1") != expected
+        # The run's process is replaced mid-run: its later sessions agree again.
+        engine.rt._scratch_dir = window = agent_scratch.allocate_scratch("runtime")
+        if keyed_launch:
+            await _launch_env(engine, run)
+        later = [await _open_step(engine, run, key) for key in (steps[1], steps[2])]
+        assert later == [scratch._folder(window, run) if keyed_launch else window] * 2
 
     async def test_a_session_with_no_key_or_a_remote_shell_is_sent_as_built(self, engine) -> None:
         assert "shellEnvironment" not in await _kiro_meta(engine, "")
@@ -205,6 +233,49 @@ class TestOn:
         )
         own = scratch.open_folder(CHAT_A, engine.window, ACP_BACKEND_KAS)
         assert scratch.open_folder("subagent:one", engine.window, ACP_BACKEND_KAS) == own
+
+
+async def _launch_env(engine: Any, key: str) -> Path:
+    """The scratch value the engine's process is launched with for *key*."""
+
+    async def run(fn, *args):
+        return fn(*args)
+
+    host = SimpleNamespace(
+        _session_key=key,
+        _scratch_dir=engine.rt._scratch_dir,
+        _shared_scratch=None,
+        _to_thread_guarding_sandbox=run,
+    )
+    env = {"KIROCREW_SCRATCH": str(engine.rt._scratch_dir)}
+    await launch_fabric.session_scratch(host, ACP_BACKEND_KAS, env)
+    return Path(env["KIROCREW_SCRATCH"])
+
+
+async def _open_step(engine: Any, parent: str, key: str, *, runtime: Any = None) -> Path:
+    """The scratch value of a session ``open_task_session`` opens on the engine.
+
+    *runtime* is the process a workflow step's caller chose; without it the engine
+    stands for the task run's own process.
+    """
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.session import SessionManager
+
+    manager = SessionManager(KiroCrewConfig(), provider_factory=MagicMock())
+    manager._get_or_bootstrap_run_runtime = AsyncMock(return_value=engine.rt)  # type: ignore[method-assign]
+    before = len(engine.sent)
+    try:
+        with pytest.raises(_Sent):
+            await manager.open_task_session(
+                parent, key, agent="kirocrew", cwd=str(engine.cwd), runtime=runtime
+            )
+    finally:
+        await manager.close_all()
+    assert len(engine.sent) == before + 1
+    meta = engine.sent[-1][1]["_meta"]["kiro"]
+    if "shellEnvironment" not in meta:
+        return engine.rt._scratch_dir
+    return _shell_scratch(meta, engine.cwd)
 
 
 def _binding(engine: Any, key: str) -> str:

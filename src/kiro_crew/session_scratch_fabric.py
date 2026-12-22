@@ -12,8 +12,11 @@ The value reaches the agent's shell through ``_meta.kiro.shellEnvironment`` on
 that session and of its native sub-agents. ``TMPDIR`` stays the process's.
 
 A ``spawn_run`` sub-agent and a workflow step use the folder of the chat that started
-them, whichever process they run on (:func:`follow_parent`). The name is a digest of that
-chat's key, so a chat resumed on its recorded directory finds its files again.
+them, whichever process they run on, and the sessions of one Task Runner run (planner,
+steps, reviewer, lesson) use the run's (:func:`follow_parent`). The name is a digest of
+the chat's or run's key, so a chat resumed on its recorded directory finds its files again.
+A session with no key (the ``_bg`` runtime's one-liners, the knowledge pool's workers, a
+sign-in mint) stays on the process's directory, which they share as before.
 
 Known limit: the engine does not hand the value to a command its separate process tool
 (``control_bash_process``) starts, in the sessions that have that tool. Such a command sees
@@ -34,13 +37,12 @@ from typing import Any
 
 from kiro_crew import agent_scratch
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-from kiro_crew.agent_sdk.kas_mcp_sessions import scope_owner
 
 logger = logging.getLogger(__name__)
 
 SCRATCH_ENV = "KIROCREW_SCRATCH"
 
-#: Sub-agent key -> the session that started it, and session key -> the folder it was
+#: Sub-agent or step key -> the session it works for, and session key -> the folder it was
 #: given. Bounded: an evicted parent costs an old child its parent's folder, an evicted
 #: folder only makes :func:`binding` answer the process's directory.
 _PARENTS: "OrderedDict[str, str]" = OrderedDict()
@@ -66,7 +68,7 @@ def follow_parent(child_key: str, parent_key: str) -> None:
 
 
 def _owner(session_key: str) -> str:
-    """The chat whose folder *session_key* uses: the top of its parent chain."""
+    """The chat or run whose folder *session_key* uses: the top of its parent chain."""
     key = session_key
     with _LOCK:
         for _ in range(_MAX_HOPS):
@@ -74,8 +76,7 @@ def _owner(session_key: str) -> str:
             if not parent or parent == session_key:
                 break
             key = parent
-    # A session opened on its parent's own process (a workflow step) is recorded there.
-    return scope_owner(key)
+    return key
 
 
 def _folder(window: Path, owner: str) -> Path:

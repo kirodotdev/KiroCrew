@@ -6854,7 +6854,12 @@ The mechanism is one extra window plus one env value, applied at three seams:
   still looked for under it, and chats on one engine can still read each other's
   folders. A `spawn_run` child uses its parent chat's folder on either kind of
   process (`follow_parent`, called by `turn_session.acquire_session`), and so does a
-  workflow step on its chat's process (`kas_mcp_session_scope.share_parent_scope`).
+  workflow step on its chat's process. The sessions of one Task Runner run (planner,
+  steps, reviewer, lesson) share the run's folder, so a step reads what an earlier one
+  left, and two runs stay apart; `open_task_session` calls `follow_parent` for both. A
+  run process started without the run's key has no such folder, and then all its
+  sessions work on the window. A session with no key (the `_bg` runtime's, the
+  knowledge pool's, a sign-in mint's) stays on the window too.
   A process launched for one session gets the value in its environment
   (`launch_fabric.session_scratch`), a child of another harness included. The digest
   is of the chat's key, so a resume that is handed its recorded directory finds the

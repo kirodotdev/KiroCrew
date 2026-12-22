@@ -16,19 +16,17 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from kiro_crew.acp.kas_mcp_lazy_launch import cache_dir as cache_dir
     from kiro_crew.acp.kas_mcp_session_scope import SESSION_SCOPE_ENV as SESSION_SCOPE_ENV
-    from kiro_crew.acp.kas_mcp_session_scope import scope_owner as scope_owner
     from kiro_crew.acp.kas_mcp_session_scope import session_scope as session_scope
     from kiro_crew.acp.kas_mcp_session_scope import share_parent_scope as share_parent_scope
 
 _OWNED = {
     "SESSION_SCOPE_ENV": "kiro_crew.acp.kas_mcp_session_scope",
     "cache_dir": "kiro_crew.acp.kas_mcp_lazy_launch",
-    "scope_owner": "kiro_crew.acp.kas_mcp_session_scope",
     "session_scope": "kiro_crew.acp.kas_mcp_session_scope",
     "share_parent_scope": "kiro_crew.acp.kas_mcp_session_scope",
 }
 
-__all__ = ["SESSION_SCOPE_ENV", "cache_dir", "scope_owner", "session_scope", "share_parent_scope"]
+__all__ = ["SESSION_SCOPE_ENV", "cache_dir", "session_scope", "share_parent_scope"]
 
 
 def __getattr__(name: str) -> Any:
