@@ -27,7 +27,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import time
 import weakref
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
@@ -45,6 +44,8 @@ logger = logging.getLogger("kiro_crew.agent_budget")  # one log for the family
 MIN_SLOTS = 4
 #: How old a memory reading may be before it is taken again.
 LIMIT_TTL_SECS = 30.0
+#: How old a reading a claim may still be granted on: the age plus the line's own recheck.
+STALE_SECS = 2 * LIMIT_TTL_SECS
 #: How long the danger line holds one background claim back before it meets the ordinary
 #: limit: the lease table's own bound on a start with no engine
 #: (``FLOOR_HOLD_READINGS`` readings, pinned equal by a test).
@@ -212,7 +213,6 @@ class EngineCapacity:
         self._read_available_mb = read_available_mb
         self._read_critical_mb = read_critical_mb
         self._low = False
-        self._low_at = _NEVER
         self.states: dict[ThrottleKey, ThrottleState] = {}
 
     # -- the floor --
@@ -226,27 +226,26 @@ class EngineCapacity:
             return 0
         return MIN_SLOTS
 
-    def below_line(self, *, fresh: bool = False) -> bool:
-        """Whether the host is below main's danger line, read at most every
-        :data:`LIMIT_TTL_SECS` (*fresh*: now). Never on macOS, whose available reading the
-        budget does not trust."""
+    def below_line(self) -> bool:
+        """Whether the host is below main's danger line, read now: blocking, so only the
+        budget's own reading asks (``AgentBudget._measure``) and every other reader takes
+        its answer (``AgentBudget.below_danger_line``). Never on macOS, whose available
+        reading the budget does not trust."""
         from kiro_crew import platform_compat
 
         if platform_compat.IS_MACOS:
             return False
-        now = time.monotonic()
-        if fresh or now - self._low_at > LIMIT_TTL_SECS:
-            critical_mb = self._read_critical_mb()
-            low = critical_mb > 0 and not self.floor(self._read_available_mb(), critical_mb)
-            if low != self._low:
-                logger.info(
-                    "engine capacity: background floor %d (host memory %s the danger line, %.0f MB)",
-                    0 if low else MIN_SLOTS,
-                    "at or below" if low else "above",
-                    critical_mb,
-                )
-            self._low, self._low_at = low, now
-        return self._low
+        critical_mb = self._read_critical_mb()
+        low = critical_mb > 0 and not self.floor(self._read_available_mb(), critical_mb)
+        if low != self._low:
+            logger.info(
+                "engine capacity: background floor %d (host memory %s the danger line, %.0f MB)",
+                0 if low else MIN_SLOTS,
+                "at or below" if low else "above",
+                critical_mb,
+            )
+        self._low = low
+        return low
 
     # -- the throttles --
 
@@ -280,7 +279,7 @@ class EngineCapacity:
 
     def reset(self) -> None:
         self.states.clear()
-        self._low, self._low_at = False, _NEVER
+        self._low = False
 
 
 class ThrottleLine:

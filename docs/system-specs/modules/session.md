@@ -8245,10 +8245,14 @@ the memory the limit read. A won-race retry the same task makes inside one claim
 counts nothing. The limit is not a setting: the slots held now plus the slots
 free memory buys (`subagent._available_memory_gb`, cgroup-clamped, less
 `RESERVE_MB`, over `SESSION_COST_MB`, the measured cost of one more active session
-on KAS), fixed when read and re-read every 30 s. Free memory already excludes
+on KAS), fixed when read and re-read every 30 s. The gateway's budget never reads the host
+on its event loop: a reading past its age has the next one taken on a thread, one at a time,
+while the line goes on from the last (`AgentBudget._refresh`), and only a claim that finds
+none, or one older than 60 s (`STALE_SECS`: the first claim, or the first after an idle
+time), waits for it. Free memory already excludes
 what running sessions use, so their slots are added back rather than counted
 twice. At or below main's danger line (`resource_status.resolve_memory_lines`'s critical
-figure, asked through `fabric_engine_capacity.EngineCapacity.below_line`) agent work has
+figure, read with the free memory by `fabric_engine_capacity.EngineCapacity.below_line`) agent work has
 no floor: a claim that is neither a person's nor a conductor's own is not granted past
 the slots held at the reading, until it has waited `LOW_HOLD_SECS` (1,200 s, the lease
 table's own bound), after which it meets the ordinary limit. Above the line, and for a
@@ -8433,7 +8437,9 @@ line, model), so heavy claims still run beside other work. A heavy waiter held o
 throttled or capped waiter does not, and a waiter the walk leaves in line never ends it:
 a child behind it whose parent has a slot to lend still starts (`AgentBudget._wake`, one walk that asks each waiter's
 price once a wake, plus once more for a fairest pick that is not the head, which is judged by its own throttle and limit); claims heavier than a slot keep their order among themselves, and
-waiters full at the limit keep theirs. So it
+waiters full at the limit keep theirs. A claim heavier than the limit itself (a 3 GB
+process on a 4 GB host) runs alone: it is granted once nothing else is held
+(`AgentBudget._fits`), and holds nobody back until then. So it
 waits while lighter claims hold `in_use` above its line less its weight, with no bound:
 lighter claims that keep arriving keep passing it. On the 32 GB host in registry mode
 (`memory.high` 23,667 MiB, about 380 MB an engine) this holds 41 engines at once instead

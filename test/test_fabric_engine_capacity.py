@@ -118,7 +118,7 @@ def test_a_mac_takes_no_reading_and_keeps_its_floor(monkeypatch) -> None:
         raise AssertionError("a Mac's available reading is not trusted here")
 
     capacity = EngineCapacity(read_available_mb=_never, read_critical_mb=_never)
-    assert not capacity.below_line(fresh=True)
+    assert not capacity.below_line()
 
 
 class _Host:
