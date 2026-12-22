@@ -46,6 +46,7 @@ class _Slot:
         "turn_running",
         "_last_turn_auth_required",
         "_chunk_seq",
+        "_recovery_notes",
     )
 
     def __init__(self, key: str) -> None:

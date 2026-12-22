@@ -615,7 +615,7 @@ machine the wake came 873 s after the Stop in every mode, and the conductor sent
 step again on main and with the switch on (with it off, it chose not to).
 A start that fails after a Stop (`retries_start`) goes the same way. A Stop on the idle
 worker while it waits (a due resume, a held throttle retry, the sign-in wait) goes to
-`_Recovery.stop_waits` from `stop_held`. It records the turn count it stopped (`stop_turns`) even when it
+`_Recovery.stop_waits` from `stop_held`. It records the turn count it stopped (`_Notes.stop_turns`) even when it
 finds no wait, as before the resume is scheduled (a gateway start still reading the items,
 or a dead turn still being read). On a bound worker such a Stop is told at once, the
 first press only, through the same `stopped` path: the turn's row is saved as told
@@ -1016,6 +1016,12 @@ A sign-in death is the exception: it parks and files the waiting report, which r
 the give-up text, so its tries start again once the sign-in is back (the give-up is filed
 again only when that waiting report did not land); a worker's own summary with the same words counts as nothing. The schedule is in
 memory; a restart rebuilds it from the interrupted transcripts and the traces.
+What it remembers of one chat (the Stop's turn count, the misses in a row, a failed start
+it took) sits on the slot (`worker_recovery.notes`, `_ChatSlot._recovery_notes`), so it goes
+with the chat and a new chat under the same name starts with none. The session's Stop count
+a retry is compared with (`stops_before`) is kept by name while that name is due or parked,
+and dropped with the wait (`_wait_over`): a retry outlasts a close and a reopen of its chat,
+and a linked channel's Stop before the close still holds it back.
 
 **A stop records the chats it cuts, and a boot resumes them only after an update.** The
 gateway's graceful shutdown (`_shutdown`: `kirocrew stop`, a service stop or

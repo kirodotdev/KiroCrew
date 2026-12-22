@@ -335,19 +335,44 @@ def _conductor_live(state: Any, conductor_key: str) -> bool:
     )
 
 
+class _Notes:
+    """What the recovery remembers of one chat, on the slot itself (:func:`notes`): it goes
+    with the chat, wherever that leaves ``state._slots``, and a new chat under the same
+    name starts with none."""
+
+    __slots__ = ("start_taken", "trace_misses", "stop_turns")
+
+    def __init__(self) -> None:
+        #: ``retries_start`` took its failed start, until its bell asks
+        self.start_taken = False
+        #: resume traces in a row that did not land
+        self.trace_misses = 0
+        #: the turns it had started when a Stop took its waits (``stop_waits``)
+        self.stop_turns: int | None = None
+
+
+def notes(slot: Any) -> _Notes:
+    held = getattr(slot, "_recovery_notes", None)
+    if not isinstance(held, _Notes):
+        held = slot._recovery_notes = _Notes()
+    return held
+
+
 def _never_escapes(step: Any) -> Any:
     """A recovery step whose raise is a miss (``_Recovery._missed``), never an escape."""
 
     async def run(self: Any, target: Any, *args: Any) -> None:
+        name = getattr(getattr(target, "slot", None), "key", target)
         try:
             await step(self, target, *args)
         except Exception:
-            name = getattr(getattr(target, "slot", None), "key", target)
             logger.warning("worker recovery: a step for %s raised", name, exc_info=True)
             for waiting in args[3:]:  # a Stop's tell that raised before its save: not saved
                 if isinstance(waiting, asyncio.Future):
                     _answer(waiting, False)
             await self._missed(name, *(args[:2] or ("hold", "")))
+        finally:
+            self._wait_over(name)
 
     return run
 
@@ -374,15 +399,11 @@ class _Recovery:
         self.kick = asyncio.Event()
         self.task: asyncio.Task[Any] | None = None
         self.inflight: set[asyncio.Task[Any]] = set()
-        #: slot names whose failed start ``retries_start`` took, until its bell asks
-        self.starts_taken: set[str] = set()
-        #: slot name -> resume traces in a row that did not land
-        self.trace_misses: dict[str, int] = {}
         #: slot name -> an unbound chat's pending resume
         self.chat_waits: dict[str, Any] = {}
-        #: slot name -> the turns it had started when a Stop took its waits (``stop_waits``)
-        self.stop_turns: dict[str, int] = {}
-        #: slot name -> its session's Stop count when the turn its wait resumes began
+        #: slot name -> its session's Stop count when the turn its wait resumes began. By
+        #: name, as the wait is: both outlast a close and a reopen of the chat, and the
+        #: count goes when the wait does (``_wait_over``).
         self.stops_before: dict[str, int] = {}
 
     # -- scheduling -------------------------------------------------------------
@@ -398,10 +419,16 @@ class _Recovery:
         if self.due.get(name, (0.0,))[0] < math.inf and name in self.due or name in self.signed_out:
             return  # an earlier pending resume is kept; a picked one is being sent
         self.due[name] = (time.monotonic() + max(0.0, delay), reason, detail[:300])
-        if (slot := self.state._slots.get(name)) is not None:
+        # A chat's wait carries its own count (``transient_resume.Wait``).
+        if reason != _CHAT_REASON and (slot := self.state._slots.get(name)) is not None:
             self.stops_before.setdefault(name, session_stops(self.state, slot))
         logger.info("worker recovery: resume of %s in %.0fs (%s)", name, delay, reason)
         self._ensure_running()
+
+    def _wait_over(self, name: str) -> None:
+        """Drop *name*'s Stop count once no wait of it is left."""
+        if name not in self.due and name not in self.signed_out:
+            self.stops_before.pop(name, None)
 
     def stop_waits(self, slot: Any, held: bool) -> Awaitable[bool | None] | None:
         """A Stop on the idle chat: drop every wait of *slot* (*held*: its held retry was
@@ -412,11 +439,13 @@ class _Recovery:
         self.holds.pop(name, None)
         # Left even when no wait is found: a resume scheduled after it reads it (``_claim``).
         turns = getattr(slot, "_turns_started", 0)
-        fresh, self.stop_turns[name] = self.stop_turns.get(name) != turns, turns
+        held_notes = notes(slot)
+        fresh, held_notes.stop_turns = held_notes.stop_turns != turns, turns
         waited = self.due.pop(name, None) is not None or name in self.signed_out or held
         if waited:
             self.signed_out.discard(name)
             self._left_sign_in_wait(name)
+            self._wait_over(name)
         elif not fresh:
             return None
         saved: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
@@ -552,6 +581,7 @@ class _Recovery:
         finally:
             if self.due.get(name) is picked:  # returned before its dispatch
                 del self.due[name]
+            self._wait_over(name)
             self.kick.set()  # the loop may wait on this entry alone
 
     def _send_signed_out(self, name: str) -> Any:
@@ -573,7 +603,7 @@ class _Recovery:
         # A Stop from a linked channel moves only the session's count.
         now = session_stops(self.state, slot)
         stopped = now > self.stops_before.pop(name, now)
-        stopped = stopped or self.stop_turns.get(name) == getattr(slot, "_turns_started", 0)
+        stopped = stopped or notes(slot).stop_turns == getattr(slot, "_turns_started", 0)
         if stopped or not auto_resume_on():  # read again: the switch may be off since
             # A Stop on this turn that found no wait to drop, or off: told here, never sent.
             why = ("stopped", _last_error_text(slot)) if stopped else picked[1:]
@@ -661,13 +691,14 @@ class _Recovery:
         if told and not tell:
             return  # a Stop already told on this turn: never sent, never said again
         if tell or not auto_resume_on():  # a Stop, or off since: told, never sent
-            self.starts_taken.discard(name)  # the bell below is that start's own
+            notes(slot).start_taken = False  # the bell below is that start's own
             turns = getattr(slot, "_turns_started", 0)
             # A refused turn may read as settled: its own card, still the newest, is the death.
             dead = _ch._is_interrupted(slot) or reason == REFUSED + _kinded_card(slot)
             if slot.running or not dead:
                 return  # running again, or it went on and reported: no death to tell
-            if self.stop_turns.pop(name, turns) != turns:
+            stopped_at, notes(slot).stop_turns = notes(slot).stop_turns, None
+            if stopped_at not in (None, turns):
                 return  # a newer turn began after the Stop: its own death tells itself
 
             note = "chat_stopped_signed_out" if reason == "signed_out" else "chat_stopped_error"
@@ -679,7 +710,7 @@ class _Recovery:
         if not _conductor_live(state, conductor_key):
             await self._file_gone_conductor(session_key, conductor_key, item_id, item)
             return
-        self.starts_taken.discard(name)  # the start it took is being resumed now
+        notes(slot).start_taken = False  # the start it took is being resumed now
         blocked = item.status == "blocked"
         attempt = tries_spent(item.summary, blocked=blocked) + 1
         if reason == "signed_out" and not blocked:
@@ -717,7 +748,7 @@ class _Recovery:
                 return claimed
 
             if await _ch._start_next_queued_turn(state, slot, before_dispatch=claim):
-                self.trace_misses.pop(name, None)  # it started something
+                notes(slot).trace_misses = 0  # it started something
             elif not claimed and self._claim(name, picked, slot):  # declined: the queue waits
                 slot._last_turn_auth_required = False
             state.push_slots_update()
@@ -779,7 +810,7 @@ class _Recovery:
         finally:
             if self.held_stops.get(name) is stand_in:
                 del self.held_stops[name]
-        self.trace_misses.pop(name, None)
+        notes(slot).trace_misses = 0
         logger.info("worker recovery: resumed %s (try %d/%d, %s)", name, attempt, cap, reason)
 
     async def _missed(self, name: str, reason: str, detail: str) -> None:
@@ -803,7 +834,7 @@ class _Recovery:
         with contextlib.suppress(Exception):  # an unreadable item is a miss, not a closed one
             if await asyncio.to_thread(open_item, _session_key(slot), strict=True) is None:
                 return False
-        self.trace_misses[name] = misses = self.trace_misses.get(name, 0) + 1
+        notes(slot).trace_misses = misses = notes(slot).trace_misses + 1
         if misses >= max_tries():
             from kiro_crew.dashboard.chat_runner import _ring_turn_died
 
@@ -1094,11 +1125,9 @@ def takes_dead_turn(turn: Any, note: str) -> bool:
     if hasattr(turn, "_session_stop_gen_at_entry") and _stop_pressed(turn):
         reason = "stopped"  # a turn a Stop ended is not resumed: the bell and a report
     if getattr(turn, "client", None) is None and not (parks and auto_resume_on()):
-        rec = getattr(turn.state, _ATTR, None)
-        name = turn.slot.key
-        if rec is None or name not in rec.starts_taken:
+        if not notes(turn.slot).start_taken:
             return False
-        rec.starts_taken.discard(name)
+        notes(turn.slot).start_taken = False
         return True
     if reason == "error" and (kind := _kinded_card(turn.slot)):
         reason = REFUSED + kind  # the recovery rings the bell once and blocks the item
@@ -1138,7 +1167,7 @@ def retries_start(turn: Any, error_text: str) -> bool:
     except RuntimeError:
         return False
     _track(turn.state, task)
-    recovery(turn.state).starts_taken.add(turn.slot.key)
+    notes(turn.slot).start_taken = True
     return True
 
 
