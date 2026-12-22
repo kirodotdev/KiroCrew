@@ -1279,7 +1279,11 @@ rounding (FAT keeps two-second mtimes) and a clock stepped back between the writ
 and the read. Only the listing reads it: `refresh_registries`
 calls the fetch directly, so an explicit refresh always retries. The marker sits
 at the cache-dir root beside the index cache it describes, one per configured
-registry identity, outside the `by-source/` sweep.
+registry identity, outside the `by-source/` sweep. Both file names cap the
+identity's readable slug at 80 characters ahead of its full SHA-256 digest
+(`_external_registry_cache_path`), so on Windows with long paths off the index
+and marker paths stay within 259 characters under the default data home for a
+user name of up to 51 characters.
 
 The marker also says why the fetch failed, because a registry that adds no rows
 leaves a listing that still answers 200 and a source that reads a count of 0.
@@ -7989,13 +7993,25 @@ slot another create path made first (ChatEmbed's own POST) carries neither.
   `lease.trust_granted` is False and the worker falls back to interactive
   approval. A slot already trusted by a human, or carrying a different scope, is
   left alone.
-- **Patterns.** `trusted_patterns` are added to `slot._trusted_patterns` only
-  after their SEL row is written with `critical=True`; a failed write adds none.
+- **Patterns.** `trusted_patterns` are added to the chat's timed command grants
+  (`slot._trusted_pattern_deadlines`, one `GrantDeadline` for the lease's TTL)
+  only after their SEL row is written with `critical=True`; a failed write adds
+  none. A pattern the chat already holds chat-long, or as a timed grant that
+  outlasts the lease, is left as it is; a timed grant of the chat's own that
+  ends sooner is replaced for the lease and put back when the lease ends, if
+  the lease's entry is still there then. A timed grant of the same command that
+  the chat makes during the lease replaces the lease's, as the chat's newest
+  timed grant of a command always does. Every approval prunes ended timed
+  grants before it matches, so the patterns stop approving once either the wall
+  clock or the awake clock passes the TTL, also when the host slept through it.
 - **Withdrawal.** Both grants end on `release()` or after `trust_ttl_secs`
   (default 1h), whichever is first. A zero, negative, non-finite or over-cap TTL
   (`MAX_TRUST_TTL_SECS`, 24h) is refused. Only what the lease added is
-  withdrawn, and each withdrawal is a SEL row (`<app>.worker_slot_trust`,
-  outcome `revoked`).
+  withdrawn (a pattern whose timed entry holds another deadline, from a chat
+  grant made since, is kept), and each withdrawal is a SEL row
+  (`<app>.worker_slot_trust`, outcome `revoked`). The TTL's row comes from a
+  timer that counts awake time, so after a sleep it is written when that timer
+  fires, after the patterns have already stopped approving.
 
 A grant an app holds with no lease, renewed by its own watchdog, goes through the
 declared worker auto-approve seam instead (section 36). The lease's own `trust=True`
@@ -16455,6 +16471,9 @@ shell (`DELETE
 repos/{owner}/{repo}/pulls/{number}/reviews/{id}` for its own stale pending review, and
 `POST repos/{owner}/{repo}/pulls/{number}/reviews` for the new one): 23 REST reads, 13 REST
 writes, four GraphQL reads, two GraphQL mutations and `search prs --review-requested=@me`.
+One REST read was added after the copies for apps of their own: `GET
+repos/{owner}/{repo}/branches/{name}`, a branch's head commit, with the one `--jq` filter
+`{name: .name, sha: .commit.sha}`, which the call must pass, and `--hostname`.
 Three pull request writes held to the app's own pull requests sit beside them (below). A command id
 is its shape (`GET repos/{owner}/{repo}/pulls/{number}`, `POST
 repos/{owner}/{repo}/issues/{number}/comments`, `GRAPHQL mutation
@@ -16463,7 +16482,8 @@ allowed)` holds an argv (the words after `gh`) to one command whole: the subcomm
 for `gh api`, the `--method` (absent for a read; an explicit `GET` where the copy passed
 one) and one endpoint matched against the shape's pattern, every placeholder one path
 segment in GitHub's own characters, never a `{` that `gh` would fill from the working
-directory, and no segment `.` or `..` once the path is percent-decoded until it stops
+directory, nor its colon spelling `:owner`, `:repo` or `:branch` as a whole word anywhere
+in the endpoint (a label `kind:bug` still matches), and no segment `.` or `..` once the path is percent-decoded until it stops
 changing (four passes at most, refused past them) and split, so `..%2F..` or
 `%252e%252e` in a name placeholder refuses while a real name with an encoded slash
 (`area%2Fui`) still matches, and the query string the copy's literal with

@@ -271,7 +271,7 @@ inside that window does not keep serving the attempted values. The Settings list
 off the event loop. Why, and the threat it closes:
 [security](../modules/security.md).
 
-**The harness-choice record.** `agent.acp_backend` and `agent.member_acp_backend` absent or `""` mean no harness choice. `agent.acp_backend` then resolves to its default; `agent.member_acp_backend` follows the resolved `agent.acp_backend` instead (`crewmate_inherited_backend`, `agent_sdk/backends_members.py`): Kiro CLI reads as KAS, and a harness outside `ACP_BACKENDS_MEMBER_CAPABILITIES` ∩ `ACP_BACKENDS_MEMBER_DISPATCH` ∩ `ACP_BACKENDS_MATE_WORKER_KIT` (the Crew bot's workers run on the same backend, `mate_worker.worker_kit_backend_refusal`) gives KAS with a once-per-harness warning (`_note_member_fallback`, [harness-parity](harness-parity.md) H3) and a bell note (`crewmate_harness_notice`). A stored `agent.member_acp_backend` is the legacy setting and still wins over `agent.acp_backend`; `member_acp_backend_declared()` tells the two apart for the Settings readout (`crewmate_harness.inherited_harness_source`). A stored `"kiro"` (the removed Kiro CLI harness, [harness-parity](harness-parity.md) H1) reads as KAS in both fields (`backend_from_stored`, logged once per process), so the field and the dashboard response read `"kas"` while `config.json` keeps `"kiro"`; `acp_backend_stored_as_kiro()` (`config/loader_document.py`, overlay first) is the one reader of the stored choice, for the once-only bell note and the Agent Harness panel's save-KAS offer. The loader maps the stored vocabulary to runtime ids on the way in (`_read_backend_choice`), and `to_dict()` maps back (`_stored_agent_dict`), so `config get`, the dashboard response and every full-document writer see `"kiro"` for a Kiro CLI harness that runs as itself, never the runtime `""`. `to_dict()` carries the RESOLVED value; `save()` writes both keys back as `config.json` stores them (`_restore_stored_harness_fields`, read from disk like `unsandboxed_exec_declared`), so it never invents a choice and never replaces a policy-denied pick with the floor. An in-memory change to either key is therefore not persisted by `save()`; the delta writers (`config set`, the dashboard PATCH) are the write path. `acp_backend_declared()` reports a stored choice, overlay first.
+**The harness-choice record.** `agent.acp_backend` and `agent.member_acp_backend` absent or `""` mean no harness choice. `agent.acp_backend` then resolves to its default; `agent.member_acp_backend` follows the resolved `agent.acp_backend` instead (`crewmate_inherited_backend`, `agent_sdk/backends_members.py`): Kiro CLI reads as KAS, and a harness outside `ACP_BACKENDS_MEMBER_CAPABILITIES` ∩ `ACP_BACKENDS_MEMBER_DISPATCH` ∩ `ACP_BACKENDS_MATE_WORKER_KIT` (the Crew bot's workers run on the same backend, `mate_worker.worker_kit_backend_refusal`) gives KAS with a warning (`_note_member_fallback`, [harness-parity](harness-parity.md) H3) and a bell note (`crewmate_harness_notice`). Where a policy denies KAS, Crew bots land instead where a Bot pin to such a harness does (`crewmate_harness.bot_fallback_backend`), not wherever the gate's first selectable harness happens to be, and the warning, logged once per harness and landing, names it; when no selectable harness carries a Bot, the gate's own fallback stays and nothing is logged. A stored `agent.member_acp_backend` is the legacy setting and still wins over `agent.acp_backend`; `member_acp_backend_declared()` tells the two apart for the Settings readout (`crewmate_harness.inherited_harness_source`). A stored `"kiro"` (the removed Kiro CLI harness, [harness-parity](harness-parity.md) H1) reads as KAS in both fields (`backend_from_stored`, logged once per process), so the field and the dashboard response read `"kas"` while `config.json` keeps `"kiro"`; `acp_backend_stored_as_kiro()` (`config/loader_document.py`, overlay first) is the one reader of the stored choice, for the once-only bell note and the Agent Harness panel's save-KAS offer. The loader maps the stored vocabulary to runtime ids on the way in (`_read_backend_choice`), and `to_dict()` maps back (`_stored_agent_dict`), so `config get`, the dashboard response and every full-document writer see `"kiro"` for a Kiro CLI harness that runs as itself, never the runtime `""`. `to_dict()` carries the RESOLVED value; `save()` writes both keys back as `config.json` stores them (`_restore_stored_harness_fields`, read from disk like `unsandboxed_exec_declared`), so it never invents a choice and never replaces a policy-denied pick with the floor. An in-memory change to either key is therefore not persisted by `save()`; the delta writers (`config set`, the dashboard PATCH) are the write path. `acp_backend_declared()` reports a stored choice, overlay first.
 
 **The extraction harness.** `knowledge.extraction_backend` (`KnowledgeConfig`, default `""`) is the Knowledge Library extraction pool's own harness choice, stored in `agent.acp_backend`'s vocabulary and loaded as written (stripped); only that pool reads it, from the raw document ([knowledge](knowledge.md) §3). Its PATCH allowlist is `agent.acp_backend`'s, and `GET /api/config/schema` supplies `""` plus the harnesses the pool can run a pick on now (`extraction_backend.choices`; in the gateway that includes `kas` wherever chats run, through the pool's own KAS process). It applies at the pool's next idle boundary, with no restart.
 
@@ -691,7 +691,18 @@ Each session/task gets an isolated subdirectory under this root via `_session_wo
 
 `workspace_root()` creates the selected root on first call and realpath-normalizes
 it before session subdirectories are derived; `workspace_root(create=False)`
-resolves it without creating it (the doctor's census uses that).
+resolves it without creating it (the doctor's census uses that). On Windows a root
+it creates outside the user profile is made by `platform_compat.mkdir_with_user_entry`,
+because a new folder there inherits its parent's grants (a secondary NTFS drive gives
+`Authenticated Users: Modify`). On Python 3.12.4 and later that sets the root's own
+protected list (SYSTEM, Administrators, its owner and, when a list naming this user can
+be built, this user) in the create call, so no list is written by path afterwards; the
+session folders and the outbox made in it inherit that list. On an earlier 3.12 it is
+a plain mkdir, and the root inherits its parent's grants. A FAT or exFAT drive keeps
+no access list, so a root there is open as before. `kirocrew setup` creates
+the folder it saves the same way. A root that already exists keeps its access list,
+and the folders created in it inherit that list. The folders above the root, a root
+under the profile and every POSIX root are created as before.
 
 ## Project Directory Resolution
 
@@ -1604,11 +1615,22 @@ and exits 0, then prints a stderr warning per overlay key that decides a written
 non-object value at an ancestor, which the deep merge puts in place of the whole
 subtree. An empty object written where the overlay holds an object is not named: the
 merge keeps the overlay's keys over it, and the write still clears every other key
-there (`_written_leaves_overlay_decides`). Paths are segment tuples, so a mapping key with a literal dot (a model id)
+there (`_written_leaves_overlay_decides`). An unmodelled key outside
+`resolution.OVERLAY_READ_UNMODELLED_KEYS` is not named either when it sits at the top level
+or directly inside a modelled section or a named record: no reader takes the overlay's value
+for it, and where it has a reader, that reader takes `config.json` alone
+(`resolution.overlay_keys_not_in_effect`). That rule runs the loader's capture on the model's
+shape, each record the overlay names standing in by its map's record type, so it needs no
+loaded config. The legacy `wechat` section (`resolution._LEGACY_SECTION_ALIASES`) is still
+named when neither file holds `wecom`: the loader then reads it from the merged document. A key deeper inside a modelled
+field's own object is not judged by that rule, and neither is whether the loader builds a
+record: a modelled field of one it skips (an empty `apps` or `templates` name, an unsafe
+`agents` row) is still named. The warning's keys and that
+judgement come from one read of the overlay. Paths are segment tuples, so a mapping key with a literal dot (a model id)
 stays one segment, and the warning names its parent, the deepest dotted key that can
 address it. The overlay is read as the loader reads it (`read_endorsed_config_text`),
 shared with the `config defaults --adopt` report through `_read_overlay`. The
-overlay's value is what loads, and the warning points at `config get` and
+warning points at `config get` and
 `config set --local`. The overlay's value is not printed. For a shadowed `agent.bot_name` the "will load as" sanitizer warning is
 left out, since the typed name does not load at all.
 
@@ -2040,6 +2062,31 @@ swap (the notification store also re-reads its file before letting go), so a wri
 from another tab or channel cannot publish its pre-import copy over the restored
 file. It then sets `ui_prefs_restored`, only when the archive carried a vetted
 `ui-prefs.json`.
+
+**An installed `config.json` brings the archive's approval, hook and sandbox
+settings.** Neither the import nor `kirocrew restore` removes any of them from the
+archive's document: the `hooks` section (`auto_approve_sources`,
+`auto_approve_tools`, `auto_approve_tool_identities` and the rest), `agent.sandbox`
+and `agent.dangerously_skip_permissions` arrive as the archive wrote them, and each
+takes effect as a `kirocrew config set` write does: the `hooks` section live,
+`agent.sandbox` as its entry under `AgentConfig` says, and a restart-only key such as
+`agent.dangerously_skip_permissions` only from the next gateway start (the running
+gateway keeps the value it started with until then). Replace also installs the
+archive's `config.local.json`, which outranks `config.json` and can carry the same
+keys; no Merge installs it. When the archive carries no `config.local.json`, Replace
+leaves this install's own overlay in place, and its keys still outrank the restored
+`config.json`. Neither tool pauses the archive's message-only crons (the cron
+sanitizer pauses only command and script jobs, see [cli](cli.md)), so an enabled one
+runs its prompt on schedule under the settings then in effect. Replace installs the
+document whenever the archive carries a usable one (for `kirocrew restore`, when it
+restores the `config` component). A Merge installs it only into a home with no
+`config.json`, which in practice is a home where Kiro Crew has never run:
+`kirocrew setup` writes one, and so does the gateway's first start (the first Bot's
+roster, `first_crewmate.create_first_crewmate_once`). So `kirocrew restore --mode
+merge` installs it only into a data home nothing has set up yet (the installer runs
+`kirocrew setup --agent-only`, which writes one), and a dashboard Merge, which runs
+on a started gateway, usually keeps this install's copy. Restore only an archive you
+made; the dashboard's Replace confirmation says so.
 
 ## Shared Crew (`dashboard.shared_crew`)
 
@@ -4485,7 +4532,7 @@ class DashboardConfig:
     schedule_enabled: bool = True  # whether Schedule (/schedule) has a sidebar row and a Search Everywhere result; only a literal false hides them. Scheduled jobs run and the page is served either way. PATCH-able via /api/config/kirocrew
     bots_enabled: bool = True  # whether Bots (/members) has a sidebar row and a Search Everywhere result; only a literal false hides them. Bots run and the page is served either way. PATCH-able via /api/config/kirocrew
     folder_sort: str = "custom"    # sidebar folder order: "custom" (stored positions) | "name" (natural, 01. < 02. < 10.) | "created" (newest first). A view preference; never rewrites a folder's stored order. See "Sidebar folder order" below.
-    session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity), "unread-then-date" (unread sessions first, then the rest, the same way). A view preference; pinned rows keep their own order. See "Sidebar session order" below.
+    session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity), "unread-then-date" (unread sessions first, then the rest, the same way). A view preference; pinned rows stay on top and follow the selected sort, keeping their own drag order only under "manual". See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.
     update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the update popup, the desktop app's system notification and the top-bar update pill; a required update is shown either way. See "Update reminders" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed

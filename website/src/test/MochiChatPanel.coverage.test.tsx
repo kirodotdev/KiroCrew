@@ -765,7 +765,7 @@ describe('ChatPanel context menu', () => {
 
 describe('ChatPanel edit and resend', () => {
   it('loads the message back into the composer and resends it to the edit route', async () => {
-    history = [{ role: 'user', content: 'typo here', timestamp: 1700000000000 }]
+    history = [{ role: 'user', content: 'typo here', timestamp: 1700000000000, meta: { mid: 'mid-1' } }]
     await renderPanel()
     await screen.findByText('typo here')
     await userEvent.click(screen.getByRole('button', { name: 'Edit & resend' }))
@@ -775,7 +775,7 @@ describe('ChatPanel edit and resend', () => {
     await userEvent.clear(composer())
     await userEvent.type(composer(), 'fixed')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(editResend).toHaveBeenCalledWith('fixed', '1700000000000'))
+    await waitFor(() => expect(editResend).toHaveBeenCalledWith('fixed', '1700000000000', 'mid-1'))
     // The edited turn and everything after it is dropped locally.
     await waitFor(() => expect(screen.queryByText('typo here')).not.toBeInTheDocument())
   })

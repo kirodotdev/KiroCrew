@@ -1,13 +1,15 @@
-"""Platform readers for this machine's own interface addresses.
+"""Platform readers for this machine's own interface addresses and names.
 
 Each helper reads one platform's local address table -- the Windows adapter
 table, the Linux netlink RTM_GETADDR dump, the macOS ``getifaddrs`` list --
 and returns the addresses as strings, best-effort: a platform mismatch or any
-failure contributes an empty set and raises nothing.  ``argv_floor_hosts`` composes
-them into the own-host name set that backs ``_host_is_self``; they live in
-their own module so that ctypes/struct wire-format plumbing does not count
-against the floor module's size, whose per-module liveness cap exists to stop
-any one file growing back into a monolith.
+failure contributes an empty set and raises nothing.  ``_windows_computer_names``
+reads the names Windows keeps for this machine the same way.  ``argv_floor_hosts``
+composes the addresses into the own-host name set that backs ``_host_is_self``, and
+``paths_resolver._own_share_hosts`` reads the names and that set as the hosts of this
+machine's own drive shares.  They live in their own module so that ctypes/struct
+wire-format plumbing does not count against the floor module's size, whose
+per-module liveness cap exists to stop any one file growing back into a monolith.
 
 Blocking discipline is per helper, not per module: the Windows and macOS
 sweeps are pure local-table reads (no resolver, no packet) and are safe on
@@ -89,6 +91,29 @@ def _windows_interface_addresses() -> "set[str]":
     except Exception:
         return addrs
     return addrs
+
+
+def _windows_computer_names() -> "set[str]":
+    """This machine's NetBIOS, DNS host and fully qualified DNS names on Windows, best-effort.
+
+    ``GetComputerNameExW`` reads them from the local configuration: no resolver, no
+    packet.  Off Windows (or on any failure) it contributes an empty set.
+    """
+    if sys.platform != "win32":
+        return set()
+    names: set[str] = set()
+    try:
+        kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+        # ComputerNameNetBIOS, ComputerNameDnsHostname, ComputerNameDnsFullyQualified;
+        # a DNS name is at most 255 characters, so a longer one is skipped.
+        for kind in (0, 1, 3):
+            size = ctypes.c_ulong(256)
+            buf = ctypes.create_unicode_buffer(size.value)
+            if kernel32.GetComputerNameExW(kind, buf, ctypes.byref(size)):
+                names.add(buf.value)
+    except Exception:
+        return names
+    return names
 
 
 def _parse_netlink_addr_dump(data: bytes) -> "set[str]":

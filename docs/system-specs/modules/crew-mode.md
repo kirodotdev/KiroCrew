@@ -6673,7 +6673,24 @@ stamped by `session_send`), the thread is woken with ONE hidden turn
 `report_prompt`: the `[Worker report]` envelope, the worker's title and key, and
 its reply scrubbed (`member_goals.scrub_text`), capped at 4,000 characters (held
 cut, with its cut flag) and fenced between `<<<worker reply` / `>>>end of worker
-reply` as data. Under it, when the worker slot's stored MCP report
+reply` as data. A worker session's report also hands the Bot the link that opens
+that session in its side panel, beside its thread
+(`/members?member=<Bot>&session=<key>`, built once by
+`member_message_notes.thread_url`), and tells it to link the session with it when
+it names the session to the user (`worker_report.session_link`); a scheduled
+run's report has none. When the Bot's thread is mirrored to a Slack thread or
+Discord DM, where a dashboard path opens nothing, the path is put over the
+configured dashboard origin, or the tunnel when `slack.use_tunnel_url` opts in
+(`dashboard.urls.configured_link_origin`, read off the loop for a mirrored thread
+only, before the batch's other lines are built); with no origin a mirrored thread's
+report gives no link. A mirror the owner disconnected keeps its binding but gets no
+reply, so it does not count. The Discord DM binding and the Slack thread link are
+sent to on their own, so the thread counts as mirrored while either one is
+connected (`_mirrored` reads each one's own pause check, `mirror_is_paused` or
+`slack_mirror_is_paused`). An unmirrored thread's report always gets the plain
+path, which the dashboard opens in place whatever `dashboard.url` says
+(`_session_links`). Under the reply,
+when the worker slot's stored MCP report
 (`mcp_report_payload`, read at the worker's turn end; for a scheduled turn,
 the cron session's own report, read at delivery) names servers of the
 worker's that its session cannot use (only servers the worker spec mounts, read
@@ -7674,7 +7691,9 @@ call regardless.
 spelled as `agent.acp_backend` is (`kiro`, `kas`, `claude`, ...). Empty, the
 default, inherits the loaded `agent.member_acp_backend`: a stored (legacy) value,
 else `agent.acp_backend` (Kiro CLI as KAS), else KAS when Crew bots cannot run on
-that harness, logged and rung in the bell (`crewmate_harness_notice`). One Crew bot
+that harness, logged and rung in the bell (`crewmate_harness_notice`); where a policy
+denies KAS, the harness a pin to it lands on (`bot_fallback_backend`, below), or the
+gate's own landing when no selectable harness carries a Bot. One Crew bot
 also runs on KAS on its own when it follows the Settings harness and its own file
 sets something for its workers that harness cannot carry: worker tool limits
 (outside `ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS`; on claude a native-tool exclude

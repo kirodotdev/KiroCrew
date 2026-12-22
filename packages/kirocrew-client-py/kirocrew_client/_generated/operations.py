@@ -200,6 +200,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "get_bot_messaging_home": Operation(
+        "getBotMessagingHome",
+        "put_v1_crew_bot_messaging_bots_bot_home",
+        "PUT",
+        "/v1/crew/bot-messaging/bots/{bot}/home",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
     "create_bot_messaging_channel": Operation(
         "createBotMessagingChannel",
         "post_v1_crew_bot_messaging_channels",
@@ -516,6 +526,16 @@ OPERATIONS: dict[str, Operation] = {
         "getOwnerBot",
         "get_v1_crew_owner_bots_slug",
         "GET",
+        "/v1/crew/owner/bots/{slug}",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "create_owner_bot": Operation(
+        "createOwnerBot",
+        "put_v1_crew_owner_bots_slug",
+        "PUT",
         "/v1/crew/owner/bots/{slug}",
         "owner",
         "1b",
@@ -1474,6 +1494,33 @@ def list_artifact_versions(
     return result
 
 
+def get_bot_messaging_home(
+    t: Transport, bot: str, *, crew_api_version: str | None = None, x_request_id: str | None = None
+) -> httpx.Response:
+    """Open a Bot's home channel, the chat its Bot page shows"""
+    result: httpx.Response = t.call(
+        "PUT",
+        "/v1/crew/bot-messaging/bots/{bot}/home",
+        path_params={"bot": bot},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 def create_bot_messaging_channel(
     t: Transport,
     body: None | dict[str, Any],
@@ -2254,7 +2301,7 @@ def search_knowledge(
 ) -> m.KnowledgeResult:
     """Knowledge base search (off by default)
 
-    Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. An app that holds the scope can cause that spend on every call, up to its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18); the consent text for knowledge:read says so.
+    Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. The machine owner searches every source; a delegated credential searches the Global sources only, never a source the owner gave to one bot. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. An app that holds the scope can cause that spend on every call, up to its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18); the consent text for knowledge:read says so.
     """
     result: m.KnowledgeResult = t.call(
         "POST",
@@ -2607,6 +2654,33 @@ def get_owner_bot(
         auth=["bearer"],
         ok={200: m.OwnerBotConfig},
         errors={401: m.Error, 403: m.Error, 404: m.Error, 409: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+def create_owner_bot(
+    t: Transport,
+    slug: str,
+    body: m.OwnerBotRegister | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.OwnerBotRegistered:
+    """Register a Bot by name, once (Owner view)
+
+    Proposed amendment, 2026-12-21. Makes sure a Bot of this name exists, so a script that starts a headless gateway can call it on every start. When no Bot has the name it runs the handler of the dashboard's POST /api/agents with name set to the path value, so the Bot gets its memory, workspace and identity as a Bot made in the dashboard does, and answers 201 with created true. When a Bot has it, nothing is written: 200 with created false, name and slug. A Bot changed since it was registered is never put back; PATCH changes it. kiro_agent is required on a create, as on POST /api/agents, and that route's refusals keep their codes in the contract error body. A field the body names that is not in OwnerBotRegister is 400 invalid_request with the field in param. An approval_mode above normal, or an unset one, which opens the Bot in trust, is recorded in the audit log before the Bot is made, and the Bot is not made when that record cannot be written. 409 ambiguous_slug when the path value names more than one Bot, by slug or by config name. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerBotRegistered = t.call(
+        "PUT",
+        "/v1/crew/owner/bots/{slug}",
+        path_params={"slug": slug},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.OwnerBotRegistered, 201: m.OwnerBotRegistered},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 409: m.Error, 500: m.Error, 503: m.Error},
     )
     return result
 

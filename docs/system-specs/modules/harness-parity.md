@@ -468,8 +468,9 @@ carried only in that launch's environment, bound to the gate nonce, the pi sessi
 and a strictly increasing sequence number. At each `turn_end` that did not abort or
 fail the extension puts the oldest undelivered steer on pi's steering queue with
 `pi.sendMessage(message, {deliverAs: "steer"})` (synchronous while pi streams, and
-handed to the model as a user message), read before the next model call of the same
-run, and notifies an envelope when pi starts it; that
+handed to the model as a user message; sent with `display: false`, since pi-acp 0.0.36
+sends a displayed custom message to the client as reply text), read before the next
+model call of the same run, and notifies an envelope when pi starts it; that
 echo (an `agent_message_chunk` carrying `_meta.piAcp.notify`) is the only thing
 reported consumed. The client writes only while its prompt turn is open and removes
 every steer file at the turn's terminal under the same lock; the extension retires
@@ -478,11 +479,13 @@ to queue, so pi joins `ACP_BACKENDS_STEERING_REQUEST` and `steer_needs_loss_reco
 like goose (`steering-live.jsonl`, `test_pi_steer.py`,
 `test_pi_gate_extension_steer.py`).
 
-pi-acp forwards nothing of a failed model call either: the run ends `end_turn`
-with no text. The gate extension records the failure at `turn_end` and, when the
-run settles not aborted, notifies a nonce-bound `kiro-crew-model-error` envelope
-over the same notify channel, which `AcpClient` never shows as text and fails the
-turn on when the prompt answers `end_turn`
+pi-acp 0.0.35 forwards nothing of a failed model call either: the run ends
+`end_turn` with no text (0.0.36 ends it with a JSON-RPC error carrying pi's text
+alone). The gate extension records the failure at `turn_end` and, when the run
+settles not aborted, notifies a nonce-bound `kiro-crew-model-error` envelope over
+the same notify channel, which `AcpClient` never shows as text and fails the turn
+on when the prompt answers `end_turn` or that error as an internal error (-32603;
+an authentication-required answer stays a sign-in error)
 ([error-handling](../common/error-handling.md#provider-failures-a-harness-writes-as-text),
 `model-error-live.jsonl`).
 

@@ -861,6 +861,17 @@ def _collect_system_metrics() -> dict[str, object]:
 
     _apply_mcp_process_counts(data)
 
+    # Host battery: left out with no system battery or no readable power
+    # source, so a desktop's or a server's frame gains nothing. Imported here:
+    # test_perf_boot_path pins the battery reader off the gateway's boot.
+    from kiro_crew.platform_compat_battery import battery_percent
+
+    source = platform_compat.power_source()
+    percent = battery_percent() if source != platform_compat.POWER_UNKNOWN else None
+    if percent is not None:
+        data["battery_pct"] = percent
+        data["on_battery"] = source == platform_compat.POWER_BATTERY
+
     # In-process embedder monitoring — the model runs inside the gateway process
     # now (no external server), so report functional availability instead of a
     # separate PID. Field names ollama_running/ollama_remote are kept for

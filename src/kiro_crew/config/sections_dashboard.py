@@ -1445,7 +1445,8 @@ class DashboardConfig:
             "'active-then-date' with running sessions first and then the rest, "
             "'unread-then-date' with unread sessions first and then the rest, each "
             "part by last activity, newest first. A view preference only; pinned "
-            "sessions keep their own order. Stored here (not only in the browser) so "
+            "sessions stay on top and follow the selected sort, keeping their own "
+            "drag order only under 'manual'. Stored here (not only in the browser) so "
             "the choice follows the user across browsers and the desktop app.",
             enum=[
                 "date-desc",

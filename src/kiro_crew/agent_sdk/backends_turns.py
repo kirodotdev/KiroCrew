@@ -160,7 +160,7 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``injected``; the model's next request carried the tool result and then the steered
 # text, and the turn ended ``end_turn``.
 #
-# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.8.0, driven through
+# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.10.0, driven through
 # Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
 # has no steer verb, and a second ``session/prompt`` lands in its turn queue as a new
 # turn after the running one, so no request reaches the turn; the steer bypasses the
@@ -305,13 +305,13 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
 #
-# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.8.0, taken with
+# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.10.0, taken with
 # ``scripts/capture_acp_compaction.py`` and a locally served model named in pi's own
 # ``models.json``. Over four ordinary turns its ``usage_update.used`` climbed
-# 13388 -> 25408 -> 37428 -> 49449. A ``/compact`` prompt then answered pi's own
+# 13405 -> 25423 -> 37441 -> 49460. A ``/compact`` prompt then answered pi's own
 # ``Compaction completed`` chunk and returned ``stopReason: end_turn`` with no
 # ``usage_update`` and no status frame after it, and the next ORDINARY turn -- which
-# added another ~12k-token prompt -- read 13450, below the pre-compact peak. The
+# added another ~12k-token prompt -- read 13467, below the pre-compact peak. The
 # drive is committed as evidence: ``test/fixtures/acp_frames/pi/compact-live.jsonl``.
 # The source agrees: pi-acp intercepts ``/compact`` in ``prompt()``, awaits
 # ``session.proc.compact(...)`` and returns ``{ stopReason: "end_turn" }``.
@@ -1033,10 +1033,11 @@ ACP_BACKENDS_STRUCTURED_REFUSAL = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR``'s).
 # opencode, goose and deepseek are not members: none of them was read writing a
 # provider failure as message text.
-# pi is not a member: pi-acp writes nothing of a failed model call and ends it
-# ``end_turn``; Crew's gate extension reports the failure as a nonce-bound notify
-# envelope instead, which ``AcpClient``'s read loop fails the turn on
-# (``acp.pi_steer_turn.model_error``).
+# pi is not a member: pi-acp 0.0.35 writes nothing of a failed model call and ends
+# it ``end_turn``, and 0.0.36 fails the prompt with pi's text alone (an internal
+# error, or authentication required); Crew's gate extension reports the failure as a
+# nonce-bound notify envelope, which ``AcpClient``'s read loop fails the turn on
+# unless pi-acp answered authentication required (``acp.pi_steer_turn``).
 ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 
 # Backends that send a turn's provider failure as an ``agent_message_chunk`` and
