@@ -403,6 +403,50 @@ async def test_a_refusal_inside_the_task_still_releases_claim_and_permit(
 
 
 @pytest.mark.asyncio
+async def test_a_guard_that_raises_inside_the_task_still_releases_claim_and_permit(
+    wired, tmp_path, monkeypatch
+) -> None:
+    """The router's ERROR outcome before its handler ran never reached the runner's
+    ``finally``, so the task releases the claim and permit and answers an error."""
+    _set_mode(monkeypatch, "on")
+    asked: list[str] = []
+
+    class LateBoom:
+        def check(self, event: Any, binding: str) -> str:
+            asked.append(binding)
+            if len(asked) > 1:
+                raise RuntimeError("the guard broke")
+            return ""
+
+    _guard(monkeypatch, LateBoom())
+    before = _free()
+    status, payload, _ = await _call(_hook_state(tmp_path, monkeypatch, False))
+    assert status == 200 and asked == ["hook_agent", "hook_agent"]
+    assert payload["outcome"] == webhooks.OUTCOME_ERROR and "answer" not in payload
+    assert _free() == before
+
+
+@pytest.mark.asyncio
+async def test_a_runner_that_raises_is_released_once_by_its_own_finally(
+    wired, tmp_path, monkeypatch
+) -> None:
+    """Once the handler started, only the runner releases: the task re-raises its error
+    (so the receipt carries no outcome) and gives back no second permit."""
+    _set_mode(monkeypatch, "on")
+    state = _hook_state(tmp_path, monkeypatch, False)
+
+    async def run(_state: Any, session_key: str, *a: Any, **k: Any) -> tuple[str, str]:
+        _release(session_key)
+        raise RuntimeError("the turn broke")
+
+    monkeypatch.setattr(H, "_run_hook_agent", run)
+    before = _free()
+    status, payload, _ = await _call(state)
+    assert (status, payload["status"], "outcome" in payload) == (200, "accepted", False)
+    assert _free() == before
+
+
+@pytest.mark.asyncio
 async def test_a_broken_webhook_shadow_never_reaches_the_run(wired, tmp_path, monkeypatch) -> None:
     _set_mode(monkeypatch, "shadow")
     _guard(monkeypatch, _Boom())

@@ -777,15 +777,22 @@ def _route_refused(session_key: str, reason: str) -> web.Response:
 async def _dispatch_hook(router: EventRouter, evt: Event, session_key: str) -> tuple[str, str]:
     """The webhook turn through *router* (mode ``on``): the runner's own answer.
 
-    The request task asked for a refusal before it created this task; one the
-    router gives here all the same never reached the runner, whose ``finally``
-    would have released the claim and the permit, so they are released here.
+    The request task asked for a refusal before it created this task; an outcome
+    the router gives here all the same before its handler started (a refusal, or
+    a predicate, binding or guard that raised) never reached the runner, whose
+    ``finally`` would have released the claim and the permit, so they are released
+    here. Once the handler started, that ``finally`` is the only release.
     """
     outcome = await router.dispatch(evt, trigger="webhook")
-    if outcome.is_refused:
+    # The router is built per call, so its attempt for this event is this dispatch.
+    # With no attempt to read, only a refusal is known not to have run the handler:
+    # releasing a permit the runner's ``finally`` also releases would grow capacity.
+    attempt = next((a for a in reversed(router.attempts()) if a.event_id == evt.id), None)
+    started = "accepted" in attempt.stages if attempt is not None else not outcome.is_refused
+    if not started:
         _hook_inflight_sessions.discard(session_key)
         _hook_semaphore.release()
-        logger.warning("webhook router refused %s in its task: %s", session_key, outcome.reason)
+        logger.warning("webhook router did not run %s in its task: %s", session_key, outcome.reason)
         return webhooks.OUTCOME_ERROR, ""
     result: tuple[str, str] = outcome.unwrap()
     return result
