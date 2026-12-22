@@ -326,6 +326,8 @@ class HeadingAwareChunker:
         Anything the regex misses is not dropped -- the block merely falls into the
         preceding block and is split on word count.
         """
+        if not text.strip():
+            return []
         lines = text.split("\n")
         boundaries = re.compile(
             r"^\s*(?:def |class |function |fn |fun |func |pub fn |object |interface |"
@@ -510,6 +512,8 @@ class HeadingAwareChunker:
 
     def chunk_slides(self, text: str) -> list[dict]:
         """Split presentation text by slide markers."""
+        if not text.strip():
+            return []
         lines = text.split("\n")
         slides: list[tuple[str | None, int, list[str]]] = []
         current_title: str | None = None

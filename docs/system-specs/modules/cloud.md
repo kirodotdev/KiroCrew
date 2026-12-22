@@ -755,11 +755,14 @@ The startup order is a correctness requirement rather than a preference:
    empty set over the record of which conversations existed. A restore that fails
    for any reason other than the objects being absent refuses the boot, because
    reading a denial as absence is that same empty flush by another route.
-5. Start the backend. `wait_until_ready` returns only when the port answers **and**
+5. Start the front process and the backup sidecar, and wait until both have cleared
+   their dumpable flag (see "The processes that keep those values are non-dumpable"
+   below). Each then waits on its stdin for the supervisor's go, before it reads its
+   settings.
+6. Start the backend. `wait_until_ready` returns only when the port answers **and**
    the boot secret file exists; process-alive is not ready.
-6. Start the front process.
-7. Start the backup sidecar, last, because its first cycle should see a task that
-   is already serving.
+7. Send the front its go, so it binds its port only now, and then the sidecar,
+   last, because its first cycle should see a task that is already serving.
 
 **The task owns its agent-spec directory, and that is what lets the backend write
 it.** `KIRO_HOME` is set to `<data home>/kiro`, so the crew's spec and Kiro Crew's own
@@ -1129,7 +1132,10 @@ does not read. With no PID namespace, a same-uid worker could read any of them f
 clears its own (`container/common/dumpable.py`): the supervisor before it spawns
 anything, the front and the sidecar at the start of their `main`, before they read
 their settings. The worker then gets `EACCES`. A `prctl` that runs and refuses stops
-that process from starting.
+that process from starting. A child is readable from its exec until its own `prctl`, so
+the supervisor starts the front and the sidecar before the backend, and starts the backend
+only once each child has read the first byte the supervisor writes to its stdin, which it
+reads right after its `prctl`.
 
 **The crew's spec is installed inside a namespace the derivation cannot own.** It lands
 at `<kiro agents>/crew-<crew_name>.json` and DECLARES `crew-<crew_name>`; `mcp.json` and
