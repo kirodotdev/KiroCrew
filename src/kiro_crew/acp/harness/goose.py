@@ -21,6 +21,7 @@ import logging
 import os
 import shutil
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -443,13 +444,24 @@ class GooseHarness(MembershipHarness):
         hidden = await launch_mod._run_preflight_bounded(
             launch_mod._sandbox_preflight, self.backend, ctx.sandbox_mode
         )
-        return SpawnPlan(
+        plan = SpawnPlan(
             argv=[*argv, _GOOSE_BUILTIN_ARG, _GOOSE_BUILTIN_DEVELOPER],
             spawn_label=spawn_label,
             stderr_label=stderr_label,
             extra_hidden_dirs=hidden,
             extra_expose_files=acp_tool_gate.adapter_expose_files(self.backend, hidden),
         )
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.acp.goose_session_fabric import build_shared_goose_home
+
+            return replace(
+                plan,
+                private_state_env=_ENV_GOOSE_PATH_ROOT,
+                private_state_build=build_shared_goose_home,
+            )
+        return plan
 
     def apply_spawn_env(
         self,
@@ -461,12 +473,13 @@ class GooseHarness(MembershipHarness):
         """Seed the required mode; leave the goose home the operator chose.
 
         ``GOOSE_MODE`` outranks goose's config file, so an operator's ``auto`` there
-        cannot defeat it. This process runs on the operator's goose home, where
+        cannot defeat it. With the runtime fabric on the plan then builds the process a
+        goose home of its own (``goose_session_fabric.build_shared_goose_home``). With
+        it off this process runs on the operator's goose home, where
         ``permission.yaml`` can pre-approve a tool and ``delegate`` is served, which
         the per-chat client avoids with a home of its own
         (:func:`build_session_goose_root`). That is why goose must not join
-        ``ACP_BACKENDS_ACP_RUNTIME`` before this process gets one too
-        (``test_goose_session_home``).
+        ``ACP_BACKENDS_ACP_RUNTIME`` (``test_goose_session_home``).
         """
         from kiro_crew.config import loader as loader_mod
 
@@ -542,8 +555,25 @@ class GooseHarness(MembershipHarness):
         if runtime_fabric_on():
             from kiro_crew.acp.goose_session_fabric import FabricGooseSession
 
-            return FabricGooseSession(session_key)
+            return FabricGooseSession(session_key, agent=agent, work_dir=work_dir)
         return _GooseSession()
+
+    async def adopt_session_spec(
+        self, state: Any, spec: dict[str, Any] | None, *, crew_wrapped: bool = False
+    ) -> None:
+        """Read the spec's shell and write allowlists, which goose itself never reads.
+
+        Only a session of the runtime fabric keeps them; main's marker takes nothing.
+        """
+        adopt = getattr(state, "adopt_allowlist_spec", None)
+        if adopt is not None:
+            await adopt(spec)
+
+    def bind_session_handle(self, state: Any, handle: Any) -> None:
+        """Hand the handle the allowlists :meth:`adopt_session_spec` read, for its requests."""
+        stamp = getattr(state, "stamp_handle", None)
+        if stamp is not None:
+            stamp(handle)
 
     def session_meta(
         self,

@@ -376,6 +376,16 @@ class SpawnPlan:
     state location skips preparation, preserving the operator's override.
     """
 
+    private_state_build: Callable[[dict[str, str], Path | None], None] | None = None
+    """Builds the private state and points the child's environment at it, itself.
+
+    Runs in place of :attr:`private_state_seed`, with the merged environment and the
+    allocation :attr:`private_state_env` asked for (``None`` when none could be made).
+    For a host whose own location for that variable is an input to build from, not a
+    place its child may run on: it overrides a value already set, and raises
+    ``AcpRuntimeError`` to refuse the spawn. ``None`` for every other host.
+    """
+
     child_env: Mapping[str, str] = field(default_factory=dict)
     """Variables this spawn decided its child must carry, set on the child's
     environment just before :meth:`HarnessAdapter.apply_spawn_env` runs.

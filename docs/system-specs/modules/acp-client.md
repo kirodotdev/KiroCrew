@@ -8579,6 +8579,12 @@ set, or one a cron or workflow `extra_env` carries, reaches the child as set.
 Without a private-state directory nothing is set and one warning is logged: the
 child gets codex's shared default rather than a refused spawn.
 
+A harness whose own value for that variable is an input to build from, not a place its
+child may run on, names a builder instead (`SpawnPlan.private_state_build`): it runs in the
+seed's place, overrides a value already set and refuses the spawn when it cannot build. Only
+a shared goose process has one, with the runtime fabric on
+(`acp/goose_session_fabric.build_shared_goose_home`, [runtime-ownership](runtime-ownership.md)).
+
 The private-state directory lives and dies with its process, so each new chat,
 resume, subagent, cron run and knowledge worker that starts Codex begins on an
 empty database home. Left empty,

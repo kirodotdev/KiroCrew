@@ -677,6 +677,17 @@ A shared goose session's permission request reads which servers that session pla
 marker for such a session cannot answer, so with the fabric off the first tool call that
 asks ends the turn with an error; with it on the session is a `FabricGooseSession`
 (`acp/goose_session_fabric.py`), which answers as a goose session on its own process does.
+It also takes the agent spec's `toolsSettings` shell and write allowlists from the spec its
+array was projected from and stamps them on the session's handle, so the gate's
+`spec-shell-allowlist` and `spec-write-allowlist` rows refuse the same calls there,
+`AUTO_APPROVE` runs included. Those rows judge only a call goose asks about, so with the
+fabric on the shared process runs on a goose home Crew builds in its private-state
+directory (`build_shared_goose_home`), the one a per-chat goose process gets: no
+`permission.yaml`, `summon` (`delegate`) and `extensionmanager` off, the operator's session
+store linked in. A process that cannot be given one does not start (no private directory, an
+unreadable `config.yaml`, Windows), as a per-chat goose session does not. With the fabric
+off the shared process keeps the operator's home, as main's preview does. Pinned by
+`test_goose_shared_spec_gate.py`.
 
 The preview also moves KAS onto Crew's own pinned engine by itself
 (`kas_route.REASON_SHARING_PREVIEW`), so it works from the Feature previews row

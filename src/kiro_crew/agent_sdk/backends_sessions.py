@@ -249,6 +249,10 @@ ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION = frozenset(
 # ``session/close``, so a codex process takes nobody new once one session has left
 # (``chat_closes_on_departure``), and a start waits while a neighbour calls a server both
 # declare alike, so each session's launches are made its own (``acp.codex_session_fabric``).
+# One goose fact: it never reads the spec's shell and write allowlists, so two cron runs
+# on one goose 1.63.0 process were recorded with a listed and an unlisted command and
+# write each, also with the user's ``permission.yaml`` allowing both tools: what the spec
+# does not list was refused, as on a process each (``acp.goose_session_fabric``).
 # kiro-cli shares no chats, so it is in none of these sets.
 ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS = frozenset(
     {
