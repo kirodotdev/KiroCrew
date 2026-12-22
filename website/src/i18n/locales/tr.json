@@ -3237,7 +3237,7 @@
       "status_applying": "Uygulanıyor…",
       "status_applying_step": "Adım {{done}}/{{total}} uygulanıyor…",
       "status_previewing": "Önizleme güncelleniyor…",
-      "status_stopped_step": "Adım {{step}}/{{total}} tamamlanmadı.",
+      "status_stopped_step": "Adım {{step}}/{{total}} tamamlanmadı. “Devam et” işlemi bu adımdan itibaren yeniden başlatır.",
       "status_undoing": "Geri alınıyor…",
       "status_waiting_signin": "Oturum açmayı tamamlamanız bekleniyor…",
       "template_link": "Bunu varsayılan bot şablonunuzda değiştirin",

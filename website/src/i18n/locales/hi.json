@@ -7765,7 +7765,7 @@
       "status_applying": "लागू हो रहा है…",
       "status_applying_step": "{{total}} में से चरण {{done}} लागू हो रहा है…",
       "status_previewing": "प्रीव्यू अपडेट हो रहा है…",
-      "status_stopped_step": "{{total}} में से चरण {{step}} पूरा नहीं हुआ।",
+      "status_stopped_step": "{{total}} में से चरण {{step}} पूरा नहीं हुआ। “जारी रखो” दबाने पर उसी चरण से फिर से शुरू होगा।",
       "status_undoing": "वापस लिया जा रहा है…",
       "status_waiting_signin": "तुम्हारे साइन-इन पूरा करने का इंतज़ार है…",
       "title_hook_create": "Hook जोड़ें: {{name}}",

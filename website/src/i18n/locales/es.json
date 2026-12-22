@@ -7901,7 +7901,7 @@
       "status_applying": "Aplicando…",
       "status_applying_step": "Aplicando el paso {{done}} de {{total}}…",
       "status_previewing": "Actualizando la vista previa…",
-      "status_stopped_step": "El paso {{step}} de {{total}} no terminó.",
+      "status_stopped_step": "El paso {{step}} de {{total}} no terminó. Pulsa Continuar para volver a empezar desde ese paso.",
       "status_undoing": "Deshaciendo…",
       "status_waiting_signin": "Esperando a que termines de iniciar sesión…",
       "title_hook_create": "Añadir hook: {{name}}",

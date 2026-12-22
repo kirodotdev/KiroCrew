@@ -7901,7 +7901,7 @@
       "status_applying": "Aplicando…",
       "status_applying_step": "Aplicando a etapa {{done}} de {{total}}…",
       "status_previewing": "Atualizando a prévia…",
-      "status_stopped_step": "A etapa {{step}} de {{total}} não terminou.",
+      "status_stopped_step": "A etapa {{step}} de {{total}} não terminou. Pressione Continuar para recomeçar a partir dessa etapa.",
       "status_undoing": "Desfazendo…",
       "status_waiting_signin": "Aguardando você terminar o login…",
       "title_hook_create": "Adicionar hook: {{name}}",

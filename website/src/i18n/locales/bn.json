@@ -7765,7 +7765,7 @@
       "status_applying": "প্রয়োগ হচ্ছে…",
       "status_applying_step": "{{total}}টির মধ্যে ধাপ {{done}} প্রয়োগ হচ্ছে…",
       "status_previewing": "প্রিভিউ আপডেট হচ্ছে…",
-      "status_stopped_step": "{{total}}টির মধ্যে ধাপ {{step}} শেষ হয়নি।",
+      "status_stopped_step": "{{total}}টির মধ্যে ধাপ {{step}} শেষ হয়নি। “চালিয়ে যান” চাপলে সেই ধাপ থেকে আবার শুরু হবে।",
       "status_undoing": "ফেরানো হচ্ছে…",
       "status_waiting_signin": "তোমার সাইন-ইন শেষ হওয়ার অপেক্ষায়…",
       "title_hook_create": "Hook যোগ করো: {{name}}",

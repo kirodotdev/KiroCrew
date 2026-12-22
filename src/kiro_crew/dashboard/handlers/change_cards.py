@@ -1496,8 +1496,10 @@ async def _run_card_step(
                         exc.status, exc.code, "the change card could not be saved; nothing changed"
                     )
                 )
-            # Every owner view learns the step runs before it does, so none offers
-            # a press over it; the step's end publishes its result.
+        if mutates or not plan_step.get("repeat"):
+            # Every owner view learns the step runs before it does, so none offers a
+            # press over it or reads a slow read (the launch check) as a stopped apply;
+            # a poll's waiting line says so already. The step's end publishes its result.
             await send_card_update(state, store.public(rec))
         handler_started = True
         request[_REQ_CARD_STEP_RAN] = True
@@ -1645,6 +1647,8 @@ async def _published_or_refusal(
     try:
         await _publish(request, rec, revert)
     except CardError as exc:
+        # *rec* is back to what disk holds: a view told a read runs hears it ended.
+        await send_card_update(request.app["state"], _store(request).public(rec))
         return _refusal(exc)
     return None
 
@@ -1684,6 +1688,8 @@ async def _abandon_step(
     store = _store(request)
     store.abort_step(rec)
     await store.flush()
+    # A view told the step runs hears it withdrawn, rather than running until a re-read.
+    await send_card_update(request.app["state"], store.public(rec))
 
 
 async def _complete(request: web.Request, rec: dict[str, Any], *, partial: bool) -> None:

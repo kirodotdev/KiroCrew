@@ -4364,7 +4364,7 @@
       "status_applying": "Applying…",
       "status_applying_step": "Applying step {{done}} of {{total}}…",
       "status_previewing": "Updating the preview…",
-      "status_stopped_step": "Step {{step}} of {{total}} didn't finish.",
+      "status_stopped_step": "Step {{step}} of {{total}} didn't finish. Continue starts again from that step.",
       "status_undoing": "Undoing…",
       "status_waiting_signin": "Waiting for you to finish signing in…",
       "title_hook_create": "Add hook: {{name}}",

@@ -4105,9 +4105,12 @@ again continues it; every Undo step after the first re-checks what it still remo
 (the Bot's revision; a capability Undo's second step is held by its own
 preview token and revision) before it runs. While the gateway runs one of the
 card's steps, the public card also carries `step_running: true` (a flag, never
-the admission record), and a write step's admission sends one `card_update`
-frame once it is saved, before its route runs. So every view of the card (a
-reload, a chat opened again, another tab) shows that step running and offers
+the admission record), and a step's admission sends one `card_update` frame
+before its route runs: a write step's once it is saved, a one-off read step's
+(the MCP launch check) unsaved, since it changes nothing. A step withdrawn
+because it raised before it could change anything, and a read step whose result
+could not be saved, send the card again without the flag. So every view of the
+card (a reload, a chat opened again, another tab) shows that step running and offers
 neither Continue nor Undo until the step reports back; the conversation row and
 the slot list still change only with the step's result. A sign-in poll (a
 `repeat` GET) sends no start frame and saves nothing before its request runs: a

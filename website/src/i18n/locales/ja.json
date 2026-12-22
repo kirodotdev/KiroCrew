@@ -7629,7 +7629,7 @@
       "status_applying": "適用中…",
       "status_applying_step": "ステップ {{done}}/{{total}} を適用中…",
       "status_previewing": "プレビューを更新中…",
-      "status_stopped_step": "ステップ {{step}}/{{total}} が完了しませんでした。",
+      "status_stopped_step": "ステップ {{step}}/{{total}} が完了しませんでした。「続行」を押すとこのステップから再開します。",
       "status_undoing": "元に戻しています…",
       "status_waiting_signin": "サインインの完了を待っています…",
       "title_hook_create": "Hook を追加: {{name}}",
