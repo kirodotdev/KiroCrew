@@ -2,9 +2,10 @@
 
 A cutter that counts code points can land inside a grapheme cluster: between a
 flag's two regional indicators, inside a ZWJ emoji, before a mark that belongs
-to the character before it, or between the two consonants an Indic virama joins
-into one conjunct (``क्ष``). Both halves then show broken glyphs. Every cutter
-asks :func:`joins_previous` before it cuts, so a rule added here reaches all of
+to the character before it (Thai SARA AM and Lao AM included, which Unicode
+files as letters), or between the two consonants an Indic virama joins into
+one conjunct (``क्ष``). Both halves then show broken glyphs. Every cutter asks
+:func:`joins_previous` before it cuts, so a rule added here reaches all of
 them: the shared chat splitter, iMessage's plain-text rendering, outbound
 notifications, chat titles and computer-use output.
 
@@ -34,6 +35,13 @@ _TAG_RANGE = range(0xE0020, 0xE0080)
 #: whatever its class. Erring wide can only move a cut earlier, never split a
 #: cluster, so it keeps the guarantee ("never separate a mark from its base").
 _MARK_CATEGORIES = frozenset({"Mn", "Mc", "Me"})
+
+#: The two spacing marks Unicode files as letters (Lo): THAI CHARACTER SARA AM
+#: and LAO VOWEL SIGN AM. Their Grapheme_Cluster_Break is SpacingMark (rule
+#: GB9a), so ``ทำ`` is one character, but the category test above reads them as
+#: letters: a cut before one ends a chunk in a bare ``ท`` and opens the next with
+#: ``ำ`` on a dotted circle. U+0E32 SARA AA is a real letter and stays apart.
+_SPACING_LETTERS = frozenset("\u0e33\u0eb3")
 
 #: The viramas that link two consonants into one conjunct (Unicode's
 #: Indic_Conjunct_Break=Linker: Devanagari, Bengali, Gujarati, Oriya, Telugu and
@@ -109,6 +117,7 @@ def joins_previous(text: str, index: int) -> bool:
         following == _ZWJ
         or unicodedata.combining(following)
         or unicodedata.category(following) in _MARK_CATEGORIES
+        or following in _SPACING_LETTERS
         or code in _VARIATION_SELECTORS
         or code in _VARIATION_SUPPLEMENT
         or code in _SKIN_TONES
