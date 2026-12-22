@@ -1147,6 +1147,11 @@ async def _handle_connection(
                     # indistinguishable from an unrecoverable spawn.
                     await _write_json_line(writer, _jsonrpc_error(msg, str(refusal)))
                     return
+                if runtime_fabric_on() and recovered is None and isinstance(msg, dict):
+                    from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+                    if gatewayd_fabric.leaves_to_next_daemon(msg.get("method")):
+                        return
                 if recovered is None:
                     # Genuinely unrecoverable (no captured init, circuit
                     # breaker open / capacity, or prime failed): fall back to

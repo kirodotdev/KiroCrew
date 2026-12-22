@@ -2857,7 +2857,9 @@ default -- so a queue of ten reaches the ceiling with nothing running and the
 eleventh stub is refused `capacity` on an idle host, a refusal that deliberately
 authorises no fallback. Taken after the permit, the budget and the slot are read
 against the host as it is at the moment of the fork. The daemon's drain closes
-admission FIRST -- queued waiters fail with `SpawnGateClosed`, watchers are
+admission FIRST -- queued waiters fail with `SpawnGateClosed` (with the Runtime Fabric
+on their stubs wait for the next daemon,
+[mcp-gateway-daemon-lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)), watchers are
 cancelled (releasing their permits neutral), charges are dropped -- then
 proceeds with the existing teardown.
 

@@ -17,6 +17,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway.admission import Admission, SpawnGateClosed, SpawnGateTimeout
 from kiro_crew.mcp_gateway.backend import BackendSandboxRefused
@@ -462,6 +463,14 @@ async def _refuse_ensure_backend(
     Called from the handler's ``except`` clause, so an internal error is logged
     with its traceback.
     """
+    if runtime_fabric_on() and isinstance(exc, SpawnGateClosed):
+        from kiro_crew.mcp_gateway import http_front  # noqa: PLC0415 -- on only
+
+        if http_front.stopping():
+            # No verdict: the stub asks the next daemon instead of refusing its session
+            # (``stub_connect_fabric.hold_connect``).
+            logger.info("ensure_backend left to the next daemon: %s", pool_key.human_readable())
+            return
     verdict = _classify_rejection(
         exc,
         exclusive=exclusive,

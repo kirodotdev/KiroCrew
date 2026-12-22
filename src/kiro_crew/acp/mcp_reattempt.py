@@ -66,6 +66,7 @@ from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeError
 from kiro_crew.acp.transport_errors import is_auth_failure_output
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kas_registry_loopback import LOOPBACK_HOST
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.backend_handshake import INITIALIZE_DEADLINE_REASON
 from kiro_crew.mcp_utils import KIRO_OAUTH_KEY, kiro_entry_client_id
 
@@ -204,6 +205,38 @@ def start_reattempt_reason(error_message: object, handle: Any, server: str) -> s
     if is_front_connection_failure(error_message, token, server):
         return "lost its front connection starting"
     return ""
+
+
+def reattempt_front_now(handle: Any, names: list[str]) -> None:
+    """Connect *names* again at once: servers whose front connection closed under the connect.
+
+    A gatewayd restart is over within seconds and the reconnect waits for the next daemon,
+    so these need not wait for the next turn start. Each attempt counts in the session's
+    per-server budget (:data:`MAX_ATTEMPTS`). A server of Crew's own is left out: the
+    readiness barrier re-attempts it, and a reset already under way would refuse the
+    barrier's. One the runtime refuses now stays waiting for the next turn start.
+    """
+    if not names or not handle._session_id:
+        return
+    begin = getattr(handle._runtime, "begin_mcp_reattempt", None)
+    if begin is None:
+        return
+    from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text  # noqa: PLC0415
+
+    for name in names:
+        attempts = handle._mcp_reattempt_counts.get(name, 0)
+        if name in KIROCREW_BIN_MCP_SERVERS or attempts >= MAX_ATTEMPTS:
+            continue
+        if not begin(handle._session_id, name):
+            continue
+        # A failed entry the host sent before it acts on the reset is the old failure.
+        handle._mcp_reattempt_phase[name] = "sent"
+        handle._mcp_reattempt_counts[name] = attempts + 1
+        logger.info(
+            "MCP server %s on %s lost its front connection starting; re-attempting it now",
+            sanitize_sink_text(name, NAME_CAP),
+            handle._session_id,
+        )
 
 
 #: How the legacy SSE transport reports a stream request answered with anything but

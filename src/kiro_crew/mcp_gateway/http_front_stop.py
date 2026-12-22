@@ -170,6 +170,13 @@ def _end_serve(serve: asyncio.Task[Any], writer: asyncio.StreamWriter) -> None:
     writer.transport.abort()
 
 
+def stopping() -> bool:
+    """Whether :func:`begin_stop` ran and no front started since."""
+    from kiro_crew.mcp_gateway import http_front as front
+
+    return bool(front._STATE.get("stopping"))
+
+
 async def begin_stop() -> None:
     """Take no new work while the daemon's stop drains the calls in flight.
 

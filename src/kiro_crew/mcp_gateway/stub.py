@@ -54,6 +54,7 @@ from kiro_crew.mcp_gateway.stub_fallback import (
 )
 from kiro_crew.mcp_gateway.stub_link import (
     _ADMIT_CLOSED,
+    _ADMIT_READY,
     _ADMIT_REJECTED,
     _ADMIT_TIMEOUT,
     _FALLBACK_CLASSES,
@@ -369,7 +370,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         log_fallback,
     )
     from kiro_crew.mcp_gateway.stub_link import (  # noqa: F401
-        _ADMIT_READY,
         _CAPACITY_ERROR_CODE,
         _ENSURE_BACKEND_TIMEOUT_SECS,
         _HELD_FRAME_BYTES,
@@ -625,6 +625,9 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         logger.warning("built an unlabelable Register payload: %s", exc)
         pool_label = f"{args.agent}:{args.server}"
 
+    # Not at import: a stub loads what the edition seam needs only once it runs.
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
     stop_event = asyncio.Event()
     _install_signal_handlers(asyncio.get_running_loop(), stop_event)
 
@@ -716,6 +719,23 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             queue_aware=queue_aware,
             total_budget_secs=_SPAWN_QUEUE_WAIT_BUDGET_SECS,
         )
+        if runtime_fabric_on() and outcome == _ADMIT_CLOSED:
+            from kiro_crew.mcp_gateway import stub_connect_fabric  # noqa: PLC0415 -- on only
+
+            await _safe_close(writer)
+            held = await stub_connect_fabric.hold_connect(
+                args.socket,
+                payload,
+                stop_event,
+                poolable=bool(args.poolable),
+                server=args.server,
+                pool_label=pool_label,
+            )
+            if held is not None:
+                reader, writer, stub_uuid, registered, outcome, ready = held
+                payload["stub_uuid"] = stub_uuid
+            elif stop_event.is_set():
+                return 0
         if outcome in (_ADMIT_TIMEOUT, _ADMIT_CLOSED):
             # Gateway unreachable / wedged mid-pre-flight -- same posture as a
             # connect failure: fall back to a direct per-session exec. A
@@ -819,6 +839,10 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     # captured handshake and the ending reason all live here precisely because a
     # connection dies with the daemon and the stub does not.
     session = StubSession()
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import stub_connect_fabric  # noqa: PLC0415 -- on only
+
+        session = stub_connect_fabric.ConnectSession()
     session.granted_tools = StubSession.read_granted_tools(args.granted_tools, server=args.server)
     session.drop_tool_annotations = StubSession.reads_drop_tool_annotations()
     peer_supports_ping = bool(
@@ -891,6 +915,10 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         #   id has been answered. stdout stays open throughout, so kiro-cli never
         #   sees the transport close until the budget is genuinely spent.
         _to_fail, deferred_init_id = _split_abandoned_ids(session)
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway import stub_connect_fabric  # noqa: PLC0415 -- on only
+
+            _to_fail = stub_connect_fabric.resend_lists(session, _to_fail)
         await _emit_error_frames(
             _to_fail,
             "Gateway restarted; this call was failed so it would not hang. "
@@ -916,6 +944,25 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             )
             break
 
+        if runtime_fabric_on() and session.captured_init is None:
+            from kiro_crew.mcp_gateway import stub_connect_fabric  # noqa: PLC0415 -- on only
+
+            # The engine's ``initialize`` is still unread, so the next gatewayd needs
+            # no replay: hold the connect for it as before the bridge.
+            held = await stub_connect_fabric.hold_connect(
+                args.socket,
+                payload,
+                stop_event,
+                poolable=bool(args.poolable),
+                server=args.server,
+                pool_label=pool_label,
+            )
+            if held is not None and held.outcome == _ADMIT_READY:
+                reader, writer, stub_uuid = held.reader, held.writer, held.stub_uuid
+                payload["stub_uuid"] = stub_uuid
+                continue
+            if held is not None:
+                await _safe_close(held.writer)
         if session.captured_init is None:
             # Nothing to re-prime a fresh daemon with, so a reconnect could only
             # produce a never-initialized backend that rejects every later call.
