@@ -56,11 +56,14 @@ export default function TrustDefaultTip({ anchorRef, slotKey, remote, busy, onOp
     && cfg.default_approval_mode !== 'trust' && !(disabledModes ?? []).includes('trust')
   // A read the tip rests on failed while it is due: say so, with a retry,
   // rather than drop the tip without a word. The owner gate stays closed.
+  // The teammate's access check counts only where it decides the tip, and Retry
+  // reads again whichever of the three reads the notice is about.
+  const gateFailed = gateCheck.failed && teammateSession && !ownerCheck.owner
   const readFailed = due && focused && !remote && !busy && !hidden && !show
-    && (ownerCheck.failed || (gateCheck.failed && teammateSession && !ownerCheck.owner) || (owner && cfg === undefined && cfgQuery.isError))
+    && (ownerCheck.failed || gateFailed || (owner && cfg === undefined && cfgQuery.isError))
   const retry = () => {
     if (ownerCheck.failed) void ownerCheck.retry()
-    else if (gateCheck.failed) void gateCheck.retry()
+    else if (gateFailed) void gateCheck.retry()
     else void cfgQuery.refetch()
   }
   const title = i18nT('components.approvalModePicker.trust_default_tip_title')

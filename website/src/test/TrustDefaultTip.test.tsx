@@ -182,6 +182,16 @@ describe('trust default tip on the picker', () => {
     expect(screen.queryByText(CHECK_FAILED)).not.toBeInTheDocument()
   })
 
+  it("the owner's Retry reloads the setting even when the access check also failed", async () => {
+    vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('gateway unreachable'))
+    vi.mocked(api.dashboardConfig).mockRejectedValue(new Error('gateway unreachable'))
+    await switchThreeChats(true)
+    expect(await screen.findByText(CHECK_FAILED, {}, { timeout: 10_000 })).toBeInTheDocument()
+    vi.mocked(api.dashboardConfig).mockResolvedValue({ default_approval_mode: 'normal' } as never)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText(TITLE)).toBeInTheDocument()
+  })
+
   it('a failed setting read says so with a retry', async () => {
     vi.mocked(api.dashboardConfig).mockRejectedValue(new Error('gateway unreachable'))
     await switchThreeChats()
