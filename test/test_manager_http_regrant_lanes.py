@@ -275,6 +275,26 @@ def test_on_a_daemon_that_answers_no_claim_is_asked_one_and_gets_the_bindings(
     assert events == ["ta", "bindings"]
 
 
+def test_on_a_claim_slow_but_answered_ends_no_lane(runtime_fabric_on, monkeypatch) -> None:
+    sent: list[str] = []
+
+    async def answered(path, tokens=None):
+        sent.extend(tokens)
+        return 1
+
+    async def nothing(path, *_a, **_k):
+        return 0
+
+    monkeypatch.setattr(_claim, "_CLAIM_TIMEOUT_SECS", 0.0)  # each claim took its whole bound
+    monkeypatch.setattr(_claim, "_SENT_CLAIMS", {"ta": {}, "tb": {}})
+    monkeypatch.setattr(_claim, "replay_claims", answered)
+    monkeypatch.setattr(_claim, "replay_agent_bindings", nothing)
+    monkeypatch.setattr(http_session, "regrant_after_restart", nothing)
+    monkeypatch.setattr(http_listener, "serving_daemon", lambda path: None)
+    asyncio.run(regrant.replay_bindings_when_ready(_manager()))
+    assert sent == ["ta", "tb"]
+
+
 def test_on_a_switch_that_flipped_off_since_the_caller_read_it_replays_nothing(
     monkeypatch,
 ) -> None:

@@ -756,6 +756,7 @@ class PerChatCopy:
         method = str(msg.get("method"))
         if method not in kas_mcp_lazy.STATELESS_REQUESTS:
             self.pinned = True
+        held_before = session in self._subscribers.get(_uri(msg) or "", ())
         if method in (_SUBSCRIBE, _UNSUBSCRIBE) and self._shared_subscription(session, msg):
             return {"jsonrpc": "2.0", "id": msg.get("id"), "result": {}}
         out = dict(msg, id=inner)
@@ -788,7 +789,8 @@ class PerChatCopy:
                 self._note_given(method, _list_params(msg.get("params")), digest)
             await self._note_list(method, msg.get("params"), reply)
         elif method in (_SUBSCRIBE, _UNSUBSCRIBE):
-            self._subscription_answered(session, msg, "result" in reply)
+            if method == _UNSUBSCRIBE or not held_before:  # a refused repeat drops no hold
+                self._subscription_answered(session, msg, "result" in reply)
         elif method == "logging/setLevel" and "result" in reply:
             params = msg.get("params")
             self.log_level = params.get("level") if isinstance(params, dict) else None

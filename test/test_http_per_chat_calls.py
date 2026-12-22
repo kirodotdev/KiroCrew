@@ -264,6 +264,9 @@ async def test_a_refused_subscription_is_not_kept_and_their_number_is_bounded(se
     # A refused unsubscribe leaves the last holder subscribed, as the server does.
     await chat.request(_resource("unsubscribe", "page://0"))
     assert list(copy._subscribers) == ["page://0"]
+    # So does a refused repeat of the subscribe it already holds.
+    await chat.request(_resource("subscribe", "page://0"))
+    assert list(copy._subscribers) == ["page://0"]
 
 
 async def test_a_call_whose_client_hung_up_is_still_the_sessions_to_stop(servers):
