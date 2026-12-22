@@ -2,6 +2,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
 const os = require("node:os");
 const path = require("node:path");
 const { createLivenessMonitor, createBackendProbe } = require("../gateway-liveness");
@@ -28,7 +29,7 @@ function reader(t, files, { childPid = PID } = {}) {
   const hasTime = createStallDeadlineReader({
     fs, path, home, childPid: () => childPid, log: (m) => logs.push(m), now: () => NOW,
   });
-  return { hasTime, logs };
+  return { hasTime, logs, dir };
 }
 
 const at = (offsetMs) => String((NOW + offsetMs) / 1000);
@@ -52,6 +53,27 @@ for (const [name, files, opts, said] of [
     assert.match(logs.join("\n"), said);
   });
 }
+
+test("a pipe under a dump's name gives no time and does not hold the monitor", {
+  skip: process.platform === "win32" && "no named pipes in the file system", timeout: 10_000,
+}, async (t) => {
+  let pipe;
+  // Before the folder goes: lets go of a reader that did block, so a failure ends the run.
+  t.after(() => fs.closeSync(fs.openSync(pipe, "r+")));
+  const { hasTime, logs, dir } = reader(t, {});
+  pipe = path.join(dir, "loopstall-20261222T100000Z.txt");
+  execFileSync("mkfifo", [pipe]);
+  assert.strictEqual(await hasTime(), false);
+  assert.match(logs.join("\n"), /not a regular file/);
+});
+
+test("a link under a dump's name is not followed", {
+  skip: process.platform === "win32" && "links need a privilege there",
+}, async (t) => {
+  const { hasTime, dir } = reader(t, { "elsewhere.txt": dumpText(PID, at(20_000)) });
+  fs.symlinkSync(path.join(dir, "elsewhere.txt"), path.join(dir, "loopstall-20261222T100000Z.txt"));
+  assert.strictEqual(await hasTime(), false);
+});
 
 test("a gateway this app did not spawn is not asked about", async (t) => {
   const { hasTime, logs } = reader(t, only(PID, at(20_000)), { childPid: null });

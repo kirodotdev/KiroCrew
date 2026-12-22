@@ -32,8 +32,13 @@ function createStallDeadlineReader({ fs, path, home, childPid, log, now = Date.n
     // The name holds the opening time, so the last one is this run's.
     const newest = (await fs.promises.readdir(dir)).filter((name) => DUMP_NAME.test(name)).sort().pop();
     if (!newest) return "";
-    const file = await fs.promises.open(path.join(dir, newest), "r");
+    // Nonblocking, then regular files only, as crash_dump_store.py reads them: opening
+    // a pipe would never return, and the monitor would wait for it instead of
+    // restarting a dead gateway.
+    const { O_RDONLY, O_NONBLOCK = 0, O_NOFOLLOW = 0 } = fs.constants;
+    const file = await fs.promises.open(path.join(dir, newest), O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
     try {
+      if (!(await file.stat()).isFile()) throw new Error(`${newest} is not a regular file`);
       const { buffer, bytesRead } = await file.read(Buffer.alloc(HEADER_BYTES), 0, HEADER_BYTES, 0);
       return buffer.toString("utf8", 0, bytesRead);
     } finally {
