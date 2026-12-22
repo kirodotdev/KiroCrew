@@ -7676,6 +7676,7 @@
       "status_applying": "正在应用…",
       "status_applying_step": "正在应用第 {{done}} 步，共 {{total}} 步…",
       "status_previewing": "正在更新预览…",
+      "status_stopped_step": "第 {{step}} 步（共 {{total}} 步）没有完成。按“继续”会从这一步重新开始。",
       "status_undoing": "正在撤销…",
       "status_waiting_signin": "等你完成登录…",
       "title_hook_create": "添加 hook：{{name}}",

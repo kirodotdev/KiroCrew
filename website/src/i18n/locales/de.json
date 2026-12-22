@@ -7814,6 +7814,7 @@
       "status_applying": "Wird angewendet…",
       "status_applying_step": "Schritt {{done}} von {{total}} wird angewendet…",
       "status_previewing": "Vorschau wird aktualisiert…",
+      "status_stopped_step": "Schritt {{step}} von {{total}} wurde nicht abgeschlossen. „Fortsetzen“ startet ab diesem Schritt neu.",
       "status_undoing": "Wird rückgängig gemacht…",
       "status_waiting_signin": "Warte, bis du die Anmeldung abgeschlossen hast…",
       "title_hook_create": "Hook hinzufügen: {{name}}",

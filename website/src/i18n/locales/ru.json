@@ -8090,6 +8090,7 @@
       "status_applying": "Применяется...",
       "status_applying_step": "Применяется шаг {{done}} из {{total}}...",
       "status_previewing": "Обновляется предпросмотр...",
+      "status_stopped_step": "Шаг {{step}} из {{total}} не завершён. «Продолжить» начнёт заново с этого шага.",
       "status_undoing": "Отменяется...",
       "status_waiting_signin": "Ждём, пока ты закончишь вход...",
       "title_hook_create": "Добавить hook: {{name}}",

@@ -7676,6 +7676,7 @@
       "status_applying": "적용 중…",
       "status_applying_step": "{{total}}단계 중 {{done}}단계 적용 중…",
       "status_previewing": "미리 보기 업데이트 중…",
+      "status_stopped_step": "{{total}}단계 중 {{step}}단계가 완료되지 않았습니다. ‘계속’을 누르면 그 단계부터 다시 시작합니다.",
       "status_undoing": "되돌리는 중…",
       "status_waiting_signin": "로그인을 마칠 때까지 기다리는 중…",
       "title_hook_create": "Hook 추가: {{name}}",

@@ -7952,6 +7952,7 @@
       "status_applying": "Application en cours…",
       "status_applying_step": "Application de l’étape {{done}} sur {{total}}…",
       "status_previewing": "Mise à jour de l'aperçu…",
+      "status_stopped_step": "L’étape {{step}} sur {{total}} n’a pas abouti. Appuie sur Continuer pour reprendre à partir de cette étape.",
       "status_undoing": "Annulation en cours…",
       "status_waiting_signin": "En attente de la fin de ta connexion…",
       "title_hook_create": "Ajouter un hook : {{name}}",
