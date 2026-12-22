@@ -28,20 +28,24 @@ serve at all unless the deployment has declared a single principal.
 The first thing ``main`` does is clear this process's dumpable flag: it holds
 ``SMC_CONTROL_SECRET`` and the task role, which the backend's environment leaves out,
 and a same-uid worker could otherwise read them from ``/proc/<pid>/environ``
-(``container.common.dumpable``).
+(``container.common.dumpable``). The supervisor starts this process before the
+backend, so ``main`` then waits for the supervisor's go, sent once the backend is
+ready, before it reads its settings or binds the port.
 """
 
 from __future__ import annotations
 
 import uvicorn
 from container import common
-from container.common.dumpable import make_non_dumpable
+from container.common.dumpable import hold_until_started, make_non_dumpable
 
 from .app import build_app
 
 
 def main() -> None:
     make_non_dumpable(process="front")
+    if not hold_until_started():
+        return
     settings = common.load()
     app = build_app(settings)
     uvicorn.run(app, host=settings.front_bind, port=settings.front_port)
