@@ -1,6 +1,6 @@
 ---
 title: Harness profiles, a second sign-in of a built-in harness
-status: draft
+status: accepted
 author: billygerhard, with Kiro Crew
 created: 2026-12-21
 last-audited: 2026-12-21
@@ -14,8 +14,10 @@ superseded-by: []
 
 # RFC: Harness profiles, a second sign-in of a built-in harness
 
-**Status:** draft. Nothing is built; this document changes no code. Every citation was checked on
-main at `d4f30f3ffe` (2026-12-21). Acceptance of Phase 1 is requested from a maintainer.
+**Status:** accepted. Phase 1 was accepted 2026-12-22 by maintainer iamwhatever in
+[the approving review of #56792](https://github.com/kirodotdev/KiroCrew/pull/56792#pullrequestreview-6464587663).
+Nothing is built yet; this document changes no code. Every citation was checked on main at
+`d4f30f3ffe` (2026-12-21).
 
 ## 1. Summary
 

@@ -16,7 +16,7 @@ vi.mock('../../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../../api/client')>()
   return {
     ...mod,
-    api: { ...mod.api, botChannels: vi.fn(), saveBotChannel: vi.fn(), removeBotChannel: vi.fn(), restartGateway: vi.fn() },
+    api: { ...mod.api, botChannels: vi.fn(), saveBotChannel: vi.fn(), removeBotChannel: vi.fn(), restartBotChannel: vi.fn(), restartGateway: vi.fn() },
   }
 })
 
@@ -35,6 +35,7 @@ beforeEach(() => {
   vi.mocked(api.botChannels).mockReset()
   vi.mocked(api.saveBotChannel).mockReset()
   vi.mocked(api.removeBotChannel).mockReset()
+  vi.mocked(api.restartBotChannel).mockReset()
   vi.mocked(api.restartGateway).mockReset()
   // Slack v2 needs MCP events on; the off case below turns Slack v2 itself off.
   setPreviewFlag(PREVIEW_MCP_EVENTS, true)
@@ -149,6 +150,60 @@ describe('BotChannelsSection', () => {
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
     expect(await screen.findByTestId('bot-channel-slack')).toBeTruthy()
     expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
+  })
+
+  it('restarts only this connection while a host runs, not the product', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const live: BotChannelsRead = { ...SAVED, live: true }
+    const running: BotChannelsRead = { ...live, connections: [{ ...SAVED.connections[0], restart_needed: false }] }
+    vi.mocked(api.botChannels).mockResolvedValue(live)
+    vi.mocked(api.restartBotChannel).mockResolvedValue(running)
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const button = await screen.findByTestId('bot-channel-restart-slack')
+    expect(button.textContent).toBe(i18nT('pages.membersPage.bot_channels_restart_connection', { channel: i18nT('pages.membersPage.bot_channels_slack') }))
+    expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
+    expect(screen.getByTestId('bot-channel-slack').textContent).toContain(i18nT('pages.membersPage.bot_channels_status_apply'))
+    expect(screen.getByTestId('bot-channels-group').textContent).toContain(i18nT('pages.membersPage.bot_channels_live_caption'))
+    fireEvent.click(button)
+    await waitFor(() => expect(api.restartBotChannel).toHaveBeenCalledWith('momo', 'momo', 'slack-momo'))
+    await waitFor(() => expect(screen.getByTestId('bot-channel-slack').textContent).toContain(i18nT('pages.membersPage.bot_channels_status_connected')))
+    expect(api.restartGateway).not.toHaveBeenCalled()
+  })
+
+  it('offers a restart for a valid hand-written connection while a host runs', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED,
+      live: true,
+      connections: [{ ...SAVED.connections[0], managed: false, restart_needed: true }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    expect(await screen.findByTestId('bot-channel-restart-slack')).toBeTruthy()
+  })
+
+  it('names the server on each restart button when two connections share a chat app', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const second = { ...SAVED.connections[0], server: 'slack-momo-2', managed: false }
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, live: true, connections: [SAVED.connections[0], second] })
+    vi.mocked(api.restartBotChannel).mockResolvedValue({ ...SAVED, live: true })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const slack = i18nT('pages.membersPage.bot_channels_slack')
+    const buttons = await screen.findAllByTestId('bot-channel-restart-slack')
+    expect(buttons.map((b) => b.textContent)).toEqual(['slack-momo', 'slack-momo-2'].map((server) =>
+      i18nT('pages.membersPage.bot_channels_restart_connection', { channel: `${slack} (${server})` })))
+    fireEvent.click(buttons[1])
+    await waitFor(() => expect(api.restartBotChannel).toHaveBeenCalledWith('momo', 'momo', 'slack-momo-2'))
+  })
+
+  it('keeps the restart button on a row the host last read as denied', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED,
+      live: true,
+      connections: [{ ...SAVED.connections[0], denied: true }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    expect(await screen.findByTestId('bot-channel-restart-slack')).toBeTruthy()
   })
 
   it('shows each saved sender by name with the role a Bot turn reads', async () => {
@@ -284,6 +339,22 @@ describe('BotChannelsSection', () => {
     fireEvent.click(screen.getByTestId('bot-channel-remove-confirm'))
     await waitFor(() => expect(api.removeBotChannel).toHaveBeenCalledWith('momo', 'slack', 'momo'))
     expect(await screen.findByTestId('bot-channel-connect-slack')).toBeTruthy()
+  })
+
+  it('says a restart applies a remove the running host did not take, not to try again', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    // A host runs, so the page's own caption is the live one: the restart text
+    // below can only be the refusal's.
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, live: true })
+    vi.mocked(api.removeBotChannel).mockRejectedValue(
+      new ApiError(500, 'raw text', JSON.stringify({ error: 'raw text', code: 'not_applied' })),
+    )
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    fireEvent.click(screen.getByTestId('bot-channel-remove'))
+    fireEvent.click(screen.getByTestId('bot-channel-remove-confirm'))
+    expect(await screen.findByText(i18nT('pages.membersPage.bot_channels_restart_caption'))).toBeTruthy()
+    expect(screen.queryByText(i18nT('pages.membersPage.bot_channels_err_generic'))).toBeNull()
   })
 
   it('edits without resending a token the person left empty', async () => {

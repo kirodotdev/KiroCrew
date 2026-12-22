@@ -1616,18 +1616,13 @@ load (`_SECURITY_BOUNDED_FIELDS`) with a SEL `config_bounds_clamped` event.
 else 1-32, `BOT_MAX_WORKERS_MAX` in `config/sections_session.py`) bounds how many
 sessions that run as one Bot, and that a session-control verb opened, are live at
 once.
-While the Bot's `worker_conducts` switch is on, 0 reads as
-`BOT_MAX_WORKERS_CONDUCTING` (4), so a tree of conducting workers is bounded when
-the owner chose no number; a limit the owner set is used as is.
+The Bot's `worker_conducts` switch does not change it: 0 sets no limit while
+the switch is on too
+([decision](../../decisions/2026-12-22-conducting-bot-no-fixed-worker-cap.md)).
 `session_create` (from the Bot's chat, a worker, or any session those opened),
-`session_revive` and `session_fork` ask
-`mate_worker_conducts.effective_worker_cap_refusal` with the execution record the
-new slot will run under, for any record that carries a member id. It is `worker_cap_refusal`
-(`dashboard/state_parts/bot_worker_cap.py`) except for a Bot with no limit whose
-switch is on, or whose caller holds the conducting kit
-(`mate_worker_conducts.holds_conducting_kit`: a conducting worker keeps the bound
-it started under until its next start), which it asks `bot_worker_cap_refusal`
-under the bound. A create past it is
+`session_revive` and `session_fork` ask `worker_cap_refusal`
+(`dashboard/state_parts/bot_worker_cap.py`) with the execution record the
+new slot will run under, for any record that carries a member id. A create past it is
 refused `bot_worker_cap_reached` (409) with nothing minted; a handoff opens nothing
 and is not asked. A slot counts while it is live in `state._slots` and its key is
 one of the Bot's own workers (`members.crewmate_worker_member_id`, unchanged: that
