@@ -7,40 +7,49 @@
  * One parser means the reading the modal shows after a click can never be
  * normalized differently from the reading the pill polls thirty seconds later.
  */
-import type { KiroAddOnCredits, KiroCreditPool, KiroCreditUsage, KiroUsageBar, KiroUsagePayload, KiroUsageWindow } from './client'
+import type { KiroAddOnCredits, KiroAmounts, KiroAmountsPayload, KiroCreditPool, KiroCreditUsage, KiroUsagePayload, KiroUsageWindow } from './client'
 
 const MAX_KIRO_BONUS_GRANT_NAME_CHARS = 100
 // Matches the gateway's usage API credit cap; well below 2**53.
 const MAX_KIRO_BONUS_CREDITS = 1_000_000_000
 const MAX_KIRO_BONUS_DAYS_LEFT = 3_650
-// Bounds on the gateway's usage windows: a share used past ten times the limit,
-// or more bars than any plan has, is a malformed reading, not one to draw.
-const MAX_KIRO_WINDOW_PERCENT = 1_000
-const MAX_KIRO_WINDOWS = 8
-const KIRO_WINDOW_KINDS: readonly KiroUsageWindow['window'][] = ['five_hour', 'weekly', 'monthly']
+// Bounds on the gateway's usage windows (the service sends at most five, each
+// 0 to 100 used, with a short name).
+const MAX_KIRO_WINDOWS = 5
+const MAX_KIRO_WINDOW_NAME_CHARS = 60
 
-/** One validated bar, or `undefined` for a malformed one. */
-function parseUsageBar(raw: unknown): KiroUsageBar | undefined {
+/** One validated window, or `undefined` for a malformed one. */
+function parseUsageWindow(raw: unknown): KiroUsageWindow | undefined {
   if (!raw || typeof raw !== 'object') return undefined
-  const { percent, resets_at: resetsAt } = raw as { percent?: unknown; resets_at?: unknown }
-  if (typeof percent !== 'number' || !Number.isFinite(percent) || percent < 0 || percent > MAX_KIRO_WINDOW_PERCENT) return undefined
+  const { name, percent, resets_at: resetsAt } = raw as { name?: unknown; percent?: unknown; resets_at?: unknown }
+  // Counted in code points, as the gateway caps it, so an emoji name is not dropped.
+  if (typeof name !== 'string' || !name || [...name].length > MAX_KIRO_WINDOW_NAME_CHARS) return undefined
+  if (typeof percent !== 'number' || !Number.isFinite(percent) || percent < 0 || percent > 100) return undefined
   const resets = typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0
     ? resetsAt * 1000
     : undefined
-  return { percent, resetsAt: resets }
+  return { name, percent, resetsAt: resets }
 }
 
-/** The gateway's usage windows, validated; empty when it sent none. A window of a
- *  kind this view does not name is dropped, as the gateway drops one. */
+/** The gateway's usage windows, validated, in its order; empty when it sent none. */
 function parseUsageWindows(raw: unknown): KiroUsageWindow[] {
   if (!Array.isArray(raw)) return []
   return raw.slice(0, MAX_KIRO_WINDOWS).flatMap(entry => {
-    const bar = parseUsageBar(entry)
-    const kind = (entry as { window?: unknown } | null)?.window
-    if (!bar) return []
-    const window = KIRO_WINDOW_KINDS.find(k => k === kind)
-    return window ? [{ window, ...bar }] : []
+    const window = parseUsageWindow(entry)
+    return window ? [window] : []
   })
+}
+
+/** Money used and granted, when both are sent and sane; `{}` otherwise, so the view shows credits. */
+function parseAmounts(raw: KiroAmountsPayload): KiroAmounts {
+  const { used_amount: used, limit_amount: limit } = raw
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+  return ok(used) && ok(limit) && limit > 0 ? { usedAmount: used, limitAmount: limit } : {}
+}
+
+/** The reading's currency: a three-letter code, or `undefined`. */
+function parseCurrency(raw: unknown): string | undefined {
+  return typeof raw === 'string' && /^[A-Z]{3}$/.test(raw) ? raw : undefined
 }
 
 /** A credit count within the gateway's bound, or `undefined`. */
@@ -59,7 +68,7 @@ function parseAddOnCredits(raw: unknown): KiroAddOnCredits | undefined {
   const l = finite(left)
   const t = finite(total)
   if (l === undefined || t === undefined || t <= 0) return undefined
-  return { left: Math.min(l, t), total: t }
+  return { left: Math.min(l, t), total: t, ...parseAmounts(raw as KiroAmountsPayload) }
 }
 
 /** The organization's shared credit pool, validated; `undefined` when the gateway sent none. */
@@ -103,14 +112,14 @@ export const isAccountOnly = (state: unknown): state is KiroAccountOnly =>
   typeof state === 'object' && state !== null && (state as { accountOnly?: unknown }).accountOnly === true
 
 /**
- * The gateway sends `windows` (and `pack`) only while the `usage_limit_windows`
- * Feature Preview is on and the usage service reports windows, so a payload
- * without them parses exactly as it did before they existed.
+ * The gateway sends `windows` only when the usage service reports them, and such a
+ * reading carries no monthly credit fields; a payload without them parses as the
+ * monthly reading it always was.
  */
 export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefined): KiroUsageState {
   const u: KiroUsagePayload = d?.usage || {}
   const windows = parseUsageWindows(u.windows)
-  const pack = parseUsageBar(u.pack)
+  const currency = parseCurrency(u.currency)
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
   const identity = {
     stale: u.stale === true,
@@ -122,7 +131,7 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
   }
   const bars = {
     ...(windows.length > 0 ? { windows } : {}),
-    ...(windows.length > 0 && pack ? { pack } : {}),
+    ...(currency ? { currency } : {}),
   }
   const addOnCredits = parseAddOnCredits(u.add_on_credits)
   const creditPool = parseCreditPool(u.credit_pool)
@@ -183,10 +192,21 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
       ...identity,
     }
   }
-  // A reading of usage windows with no credit plan: the windows are the whole
-  // reading, so the credit fields are zero and the views draw only the bars.
+  // A reading of usage windows: the gateway sends no monthly credit numbers beside
+  // them, so the credit fields are zero and the views draw the window bars, the
+  // bonuses and the packs.
   if (windows.length > 0 && u.available !== false) {
-    return { used: 0, limit: 0, overage: 0, plan: str(u.plan), bonusCredits: [], ...bars, ...identity }
+    return {
+      used: 0,
+      limit: 0,
+      overage: 0,
+      plan: str(u.plan),
+      costUsd: u.cost_usd,
+      bonusCredits,
+      ...packs,
+      ...bars,
+      ...identity,
+    }
   }
   return parseNoReading(u)
 }
@@ -219,6 +239,7 @@ function parseBonusCredits(raw: KiroUsagePayload['bonus_credits']): KiroCreditUs
           used: grant.used,
           total: grant.total,
           daysLeft: grant.days_left,
+          ...parseAmounts(grant),
         }]
       })
     : []

@@ -2090,14 +2090,6 @@
       "guidable": true
     },
     {
-      "id": "developer.pause-agent-work-until-your-usage-limit-resets",
-      "label": "Pause agent work until your usage limit resets",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.pause-agent-work-until-your-usage-limit-resets",
-      "hint": "When your plan's usage limit runs out and says when it resets, Kiro Crew's own sub-agents, scheduled jobs and background tasks wait for the reset instead of failing. You get one notice per limit.",
-      "guidable": true
-    },
-    {
       "id": "developer.phone-widgets",
       "label": "Phone widgets",
       "tab": "developer",
@@ -2163,14 +2155,6 @@
       "route": "/settings/developer/feature-previews?highlight=developer.summarize-long-kiro-agent-chats-ahead-of-time",
       "description": "Each summary is one extra request on the chat's model, which uses credits.",
       "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
-      "guidable": true
-    },
-    {
-      "id": "developer.usage-limit-windows",
-      "label": "Usage limit windows",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.usage-limit-windows",
-      "hint": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
       "guidable": true
     },
     {

@@ -381,10 +381,7 @@
     "relay_remote_control_off_waits": "Esta página se reconecta sozinha assim que ele for reativado.",
     "terminal_owner_only": "Só o dono da Crew pode usar o terminal.",
     "do_not_disturb_manual": "Não perturbe está ativado até você desativar",
-    "do_not_disturb_until_off_short": "Até desativar",
-    "kiro_usage_window_short_five_hour": "5h",
-    "kiro_usage_window_short_weekly": "Sem",
-    "kiro_usage_window_short_monthly": "Mês"
+    "do_not_disturb_until_off_short": "Até desativar"
   },
   "appSdk": {
     "chatSession": {
@@ -2329,15 +2326,12 @@
       "crew_runs_on_account": "Esta Crew roda nesta conta Kiro para todas as pessoas que a usam.",
       "owner_check_failed": "Não foi possível confirmar que esta Crew é sua, então esta conta Kiro pode não ser a sua.",
       "teammate_name_failed": "Não foi possível carregar seu nome nesta Crew, então seu ícone de conta não mostra iniciais.",
-      "usage_window_five_hour": "Limite de 5 horas",
-      "usage_window_weekly": "Limite semanal",
-      "usage_window_monthly": "Limite mensal",
-      "usage_window_pack": "Pacote adicional",
       "usage_window_used": "{{percent}} usado",
       "user_id": "ID de usuário",
       "copy_user_id": "Copiar ID de usuário",
       "user_id_copied": "Copiado",
-      "user_id_copy_failed": "Falha ao copiar"
+      "user_id_copy_failed": "Falha ao copiar",
+      "usage_window_not_started": "Começa com a sua próxima solicitação"
     },
     "agentDropdownList": {
       "active_in_this_session": "Ativo nesta sessão",
@@ -3679,7 +3673,8 @@
       "summary": "Resumo",
       "timeout": "Tempo esgotado",
       "timestamp": "Data/hora",
-      "trigger": "Acionador"
+      "trigger": "Acionador",
+      "held": "Limite de uso"
     },
     "exportSessionItem": {
       "export_json": "Exportar para importação (JSON)",
@@ -10507,9 +10502,6 @@
         "feature_request_form": "Abrir o formulário do GitHub (não consome uso mensal)",
         "feature_request_form_hint": "Seu uso mensal acabou — envie sua sugestão no GitHub por este formulário em vez disso. Este formulário dispensa o agente: ele abre o formulário de issue do GitHub para você preencher e não consome nada do seu uso mensal.",
         "limit_resets_at": "O limite é redefinido em {{time}}.",
-        "limit_resets_at_five_hour": "O limite de 5 horas é redefinido em {{time}}.",
-        "limit_resets_at_weekly": "O limite semanal é redefinido em {{time}}.",
-        "limit_resets_at_monthly": "O limite mensal é redefinido em {{time}}.",
         "limit_continue": "Continuar automaticamente após {{time}}",
         "limit_continue_armed": "Este chat continuará sozinho uma vez às {{time}}. Enviar uma mensagem antes cancela isso.",
         "limit_continue_cancel": "Cancelar a continuação automática",
@@ -11268,7 +11260,9 @@
         "kas_route_relay": "Seu agente roda pelo kiro-cli.",
         "kas_route_bundle": "Seu agente roda no mecanismo próprio do {{productName}}.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "A assinatura do recurso {{subscription}} em {{server}} atingiu seus {{limit}} despertares de {{day}} (UTC) e está pausada até o próximo dia UTC. As atualizações nesse meio-tempo são reunidas em um único despertar após a pausa."
+        "resource_wake_budget_paused": "A assinatura do recurso {{subscription}} em {{server}} atingiu seus {{limit}} despertares de {{day}} (UTC) e está pausada até o próximo dia UTC. As atualizações nesse meio-tempo são reunidas em um único despertar após a pausa.",
+        "terminal_output_not_queued_full": "Cole a saída do comando na sua mensagem se o agente precisar dela.",
+        "terminal_output_not_queued_secret": "Cole você mesmo a saída se o agente precisar dela. Ela parecia uma senha ou chave."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} etapas anteriores",
@@ -13738,10 +13732,6 @@
         "pod_host_sign_in_desc_summary": "Máquinas de teste do Dev Fleet entram como você, a menos que tenham login próprio. Os chats delas contam no seu plano.",
         "visual_refresh": "Renovação visual",
         "visual_refresh_desc": "Um novo visual do painel, ainda em desenvolvimento. Nada mudou ainda.",
-        "usage_limit_windows": "Janelas do limite de uso",
-        "usage_limit_windows_desc": "Quando um limite de uso do Kiro informa sua janela (de 5 horas, semanal ou mensal), o cartão de erro diz qual se esgotou e quando é redefinido, e a pílula de uso e seu pop-up mostram uma barra por janela.",
-        "usage_limit_pause": "Pausar o trabalho do agente até a redefinição do seu limite de uso",
-        "usage_limit_pause_desc": "Quando o limite de uso do seu plano se esgota e informa quando será redefinido, os subagentes, os trabalhos agendados e as tarefas em segundo plano do {{productName}} aguardam a redefinição em vez de falhar. Você recebe um aviso por limite.",
         "background_compaction": "Resumir com antecedência conversas longas do Kiro Agent",
         "background_compaction_desc": "O {{productName}} escreve com antecedência um resumo de uma conversa longa, para que ela pare menos vezes para encurtar o histórico. Tarefas agendadas não são incluídas.",
         "background_compaction_cost": "Cada resumo é uma solicitação extra ao modelo da conversa e consome créditos.",
@@ -16765,7 +16755,8 @@
       "deny_rule_remove": "Remover",
       "deny_offer_allow_job": "Sempre permitir {{rule}} para este job",
       "host_sign_in_waits": "Aguardando login",
-      "host_sign_in_dont_wait": "Nunca esperar pelo login"
+      "host_sign_in_dont_wait": "Nunca esperar pelo login",
+      "usage_limit_wait": "Aguardando seu limite de uso, executa depois de {{time}}"
     },
     "servicesTab": {
       "channels": "Plataformas de chat",

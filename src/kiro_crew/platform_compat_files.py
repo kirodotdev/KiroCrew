@@ -789,7 +789,11 @@ _RMTREE_BACKOFF_SECONDS = 0.2
 
 
 def remove_with_retry(
-    path: str | os.PathLike, *, retry_hint: str, attempts: int | None = None
+    path: str | os.PathLike,
+    *,
+    retry_hint: str,
+    attempts: int | None = None,
+    file_only: bool = False,
 ) -> None:
     """Remove a file or a directory tree, retrying the Windows sharing-violation window.
 
@@ -807,6 +811,8 @@ def remove_with_retry(
     When the budget runs out the raised error names the held file, followed by
     *retry_hint* telling the user what to close before trying again. *attempts*
     caps the tries (``None``: about three seconds); ``1`` tries once and never sleeps.
+    *file_only* makes every try a plain ``os.unlink``, which refuses a directory
+    found at *path* instead of removing its tree.
     """
     # atomic_write imports platform_compat, so this import cannot sit at module top.
     from kiro_crew.atomic_write import on_event_loop
@@ -814,7 +820,9 @@ def remove_with_retry(
     budget = _RMTREE_MAX_ATTEMPTS if attempts is None else attempts
     for attempt in range(budget):
         try:
-            if is_link_or_junction(path):
+            if file_only:
+                os.unlink(path)
+            elif is_link_or_junction(path):
                 unlink_link_or_junction(path)
             elif os.path.isdir(path):
                 shutil.rmtree(path)

@@ -3110,18 +3110,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "decisions.nudge_wake.llm_model"
   },
   {
-    "id": "developer.pause-agent-work-until-your-usage-limit-resets",
-    "label": "Pause agent work until your usage limit resets",
-    "labelKey": "pages.developer.featurePreviewsTab.usage_limit_pause",
-    "hint": "When your plan's usage limit runs out and says when it resets, Kiro Crew's own sub-agents, scheduled jobs and background tasks wait for the reset instead of failing. You get one notice per limit.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.phone-widgets",
     "label": "Phone widgets",
     "labelKey": "pages.developer.featurePreviewsTab.widgets",
@@ -3214,18 +3202,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.developer.featurePreviewsTab.background_compaction",
     "description": "Each summary is one extra request on the chat's model, which uses credits.",
     "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.usage-limit-windows",
-    "label": "Usage limit windows",
-    "labelKey": "pages.developer.featurePreviewsTab.usage_limit_windows",
-    "hint": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

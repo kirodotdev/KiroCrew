@@ -347,10 +347,7 @@
     "relay_remote_control_off_waits": "다시 켜지면 이 페이지가 자동으로 다시 연결됩니다.",
     "terminal_owner_only": "터미널은 Crew 소유자만 사용할 수 있습니다.",
     "do_not_disturb_manual": "방해 금지가 직접 끌 때까지 켜져 있습니다",
-    "do_not_disturb_until_off_short": "끌 때까지",
-    "kiro_usage_window_short_five_hour": "5시간",
-    "kiro_usage_window_short_weekly": "주",
-    "kiro_usage_window_short_monthly": "월"
+    "do_not_disturb_until_off_short": "끌 때까지"
   },
   "appSdk": {
     "chatSession": {
@@ -2771,15 +2768,12 @@
       "crew_runs_on_account": "이 Crew는 사용하는 모든 사람에게 동일하게 이 Kiro 계정으로 실행됩니다.",
       "owner_check_failed": "이 Crew가 내 것인지 확인하지 못해, 이 Kiro 계정이 내 계정이 아닐 수도 있어요.",
       "teammate_name_failed": "이 Crew에서 내 이름을 불러오지 못해, 계정 아이콘에 이니셜이 표시되지 않아요.",
-      "usage_window_five_hour": "5시간 한도",
-      "usage_window_weekly": "주간 한도",
-      "usage_window_monthly": "월간 한도",
-      "usage_window_pack": "추가 팩",
       "usage_window_used": "{{percent}} 사용",
       "user_id": "사용자 ID",
       "copy_user_id": "사용자 ID 복사",
       "user_id_copied": "복사됨",
-      "user_id_copy_failed": "복사 실패"
+      "user_id_copy_failed": "복사 실패",
+      "usage_window_not_started": "다음 요청부터 시작됩니다"
     },
     "artifactChatPanel": {
       "agent_chat": "에이전트 채팅",
@@ -3537,7 +3531,8 @@
       "summary": "요약",
       "timeout": "시간 초과",
       "timestamp": "타임스탬프",
-      "trigger": "트리거"
+      "trigger": "트리거",
+      "held": "사용 한도"
     },
     "exportSessionItem": {
       "export_json": "가져오기용으로 내보내기 (JSON)",
@@ -10109,9 +10104,6 @@
         "feature_request_form": "GitHub 양식 열기 (이번 달 사용량을 사용하지 않음)",
         "feature_request_form_hint": "이번 달 사용량을 모두 사용했습니다 — 대신 이 양식으로 GitHub에 요청을 제출하세요. 이 양식은 에이전트를 거치지 않습니다. GitHub 이슈 양식이 열리며 직접 작성하므로 이번 달 사용량을 소모하지 않습니다.",
         "limit_resets_at": "한도는 {{time}}에 초기화됩니다.",
-        "limit_resets_at_five_hour": "5시간 한도는 {{time}}에 초기화됩니다.",
-        "limit_resets_at_weekly": "주간 한도는 {{time}}에 초기화됩니다.",
-        "limit_resets_at_monthly": "월간 한도는 {{time}}에 초기화됩니다.",
         "limit_continue": "{{time}} 이후 자동으로 이어서 진행",
         "limit_continue_armed": "이 채팅은 {{time}}에 한 번 자동으로 이어집니다. 그 전에 메시지를 보내면 취소됩니다.",
         "limit_continue_cancel": "자동 이어가기 취소",
@@ -10778,7 +10770,9 @@
         "kas_route_relay": "에이전트가 kiro-cli를 통해 실행 중입니다.",
         "kas_route_bundle": "에이전트가 {{productName}} 자체 엔진에서 실행 중입니다.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "{{server}}의 리소스 구독 {{subscription}}이(가) {{day}}(UTC) 깨우기 한도 {{limit}}회에 도달해 다음 UTC 날짜까지 일시 중지되었습니다. 그동안의 업데이트는 일시 중지가 끝난 뒤 한 번의 깨우기로 합쳐집니다."
+        "resource_wake_budget_paused": "{{server}}의 리소스 구독 {{subscription}}이(가) {{day}}(UTC) 깨우기 한도 {{limit}}회에 도달해 다음 UTC 날짜까지 일시 중지되었습니다. 그동안의 업데이트는 일시 중지가 끝난 뒤 한 번의 깨우기로 합쳐집니다.",
+        "terminal_output_not_queued_full": "에이전트에게 필요하면 명령 출력을 메시지에 붙여 넣으세요.",
+        "terminal_output_not_queued_secret": "에이전트에게 필요하면 출력을 직접 붙여 넣으세요. 비밀번호나 키처럼 보였습니다."
       },
       "turnBlock": {
         "earlier_step_other": "이전 단계 {{count}}개",
@@ -13062,10 +13056,6 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet 테스트 머신은 자체 로그인이 없으면 나로 로그인합니다. 그 채팅은 내 요금제에 포함됩니다.",
         "visual_refresh": "비주얼 리프레시",
         "visual_refresh_desc": "작업 중인 대시보드의 새 모습입니다. 아직 바뀐 것은 없습니다.",
-        "usage_limit_windows": "사용 한도 기간",
-        "usage_limit_windows_desc": "Kiro 사용 한도가 기간(5시간, 주간 또는 월간)을 알려 주면, 오류 카드에 어떤 한도를 다 썼고 언제 초기화되는지 표시하고, 사용량 배지와 팝업에 기간마다 막대를 표시합니다.",
-        "usage_limit_pause": "사용 한도가 재설정될 때까지 에이전트 작업 일시 중지",
-        "usage_limit_pause_desc": "요금제의 사용 한도가 소진되고 재설정 시각이 표시되면, {{productName}} 자체 하위 에이전트, 예약된 작업, 백그라운드 작업은 실패하지 않고 재설정을 기다립니다. 알림은 한도마다 한 번입니다.",
         "background_compaction": "긴 Kiro Agent 채팅을 미리 요약",
         "background_compaction_desc": "{{productName}}이(가) 긴 채팅의 요약을 미리 작성하므로, 채팅이 기록을 줄이려고 멈추는 일이 줄어듭니다. 예약된 작업은 포함되지 않습니다.",
         "background_compaction_cost": "요약마다 채팅 모델에 요청이 한 번 더 가며, 크레딧을 사용합니다.",
@@ -15911,7 +15901,8 @@
       "deny_rule_remove": "삭제",
       "deny_offer_allow_job": "이 작업에 {{rule}} 항상 허용",
       "host_sign_in_waits": "로그인 대기 중",
-      "host_sign_in_dont_wait": "로그인을 기다리지 않기"
+      "host_sign_in_dont_wait": "로그인을 기다리지 않기",
+      "usage_limit_wait": "사용 한도를 기다리는 중, {{time}} 이후 실행"
     },
     "servicesTab": {
       "channels": "채팅 플랫폼",
