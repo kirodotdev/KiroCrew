@@ -40,7 +40,9 @@ from kiro_crew.sandbox_probe import (
     _PROBE_TRANSIENT_RETRY_DELAY_SECS,
     _WARM_JOIN_TIMEOUT_SECS,
     REMEDY_MOUNT_DENIED,
+    REMEDY_NO_USER_NS,
     REMEDY_USERNS_CAP_ZERO,
+    REMEDY_USERNS_DENIED,
     _inside_kirocrew_sandbox,
     _inside_macos_sandbox,
     _linux_remedy_guidance,
@@ -77,6 +79,7 @@ from kiro_crew.sandbox_unavailable import (
     _platform_allows_unsandboxed,
     _unsandboxed_exec_key_declared,
     _unsandboxed_grant_source,
+    _unsandboxed_optout,
     _warn_mode_off_unconfined,
     refuse_unaudited_on_dead_fs,
 )
@@ -1279,6 +1282,15 @@ def wrap_argv(
                 # powerless; drop them and keep only the container-policy fix.
                 if floor_mandates_sandbox:
                     guidance = guidance.replace(container_optin_options, "")
+            elif probe_remedy in (REMEDY_MOUNT_DENIED, REMEDY_USERNS_DENIED, REMEDY_NO_USER_NS):
+                # The probe named the mechanism, so the refusal names the fix doctor
+                # prints for it (remedy_guidance), not the AppArmor or generic text
+                # _no_backend_guidance picks from the host's sysctl alone. The
+                # mount_denied text already ends with the opt-out; a mandating floor
+                # drops it from the other two, as _no_backend_guidance does.
+                guidance = _linux_remedy_guidance(probe_remedy)
+                if probe_remedy != REMEDY_MOUNT_DENIED and not floor_mandates_sandbox:
+                    guidance += _unsandboxed_optout()
             else:
                 # Under a mandating floor, drop the opt-out sentence but keep the
                 # host-specific remedy (the AppArmor profile install on stock

@@ -856,6 +856,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _tier_lists_ssh,
         _unsandboxed_exec_key_declared,
         _unsandboxed_grant_source,
+        _unsandboxed_optout,
         _warn_first_party_unconfined_once,
         _warn_mode_off_unconfined,
         agent_confinement_evidence,
