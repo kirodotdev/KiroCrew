@@ -22,6 +22,7 @@ MANIFEST = REPO / "website" / "src" / "pages" / "members" / "slackChannelManifes
 METHOD_SCOPES: dict[str, frozenset[str]] = {
     "auth.test": frozenset(),
     "chat.postMessage": frozenset({"chat:write"}),
+    "chat.postEphemeral": frozenset({"chat:write"}),
     "chat.update": frozenset({"chat:write"}),
     # A channel's or DM's name. A private channel or group DM needs groups:read /
     # mpim:read, which the manifest does not ask for: those keep their id alone.

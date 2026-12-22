@@ -719,6 +719,46 @@ class TestBoot:
         assert got == {server.event_keys["momo"]: True, server.event_keys["kiki"]: False}
 
     @pytest.mark.asyncio
+    async def test_a_card_call_asks_the_bots_messaging_grant_at_the_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A grant revoked since the server's last posting push refuses a card call."""
+        from kiro_crew.channel_host import host
+
+        called: list[str] = []
+        allowed = {"dashboard:s1": True}
+
+        class Client:
+            def __init__(self, url: str, key: str) -> None:
+                pass
+
+            async def __aenter__(self) -> Any:
+                return self
+
+            async def __aexit__(self, *exc: Any) -> None:
+                return None
+
+            async def call_tool(self, name: str, args: dict[str, Any], timeout: float) -> Any:
+                called.append(name)
+                return {"ok": True}
+
+        async def bot_permitted(session: str, member: str) -> bool:
+            return allowed.get(session, False)
+
+        monkeypatch.setattr(host, "McpHttpClient", Client)
+        spec = settings.parse_server(
+            "chat", _server(bots={"momo": {"session": "dashboard:s1", "allow_senders": ["U1"]}})
+        )
+        assert spec is not None
+        channel = host.ChannelHost([spec], tmp_path, None, lambda env: {}, None, bot_permitted)
+        (server,) = channel.servers
+        server.ready.set()
+        assert await channel.call_as_harness("chat", "momo", "card_post", {}) == {"ok": True}
+        allowed["dashboard:s1"] = False
+        assert await channel.call_as_harness("chat", "momo", "card_post", {}) is None
+        assert called == ["card_post"]
+
+    @pytest.mark.asyncio
     async def test_every_bot_entry_of_a_denied_app_is_not_started(self) -> None:
         cfg = KiroCrewConfig()
         cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}

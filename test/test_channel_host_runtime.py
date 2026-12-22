@@ -855,7 +855,13 @@ class TestBootWiring:
         trusted_turns: list[bool] = []
 
         async def deliver_to_session(
-            get_state: Any, session_key: str, text: str, *, trusted: bool, hold_under_grants: bool
+            get_state: Any,
+            session_key: str,
+            text: str,
+            *,
+            trusted: bool,
+            hold_under_grants: bool,
+            on_turn: Any = None,
         ) -> bool:
             # Kiro Workflows is off here, so a chat message is held under no grant.
             assert hold_under_grants is False

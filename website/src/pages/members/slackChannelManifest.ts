@@ -8,7 +8,10 @@
  * Slack refuse the manifest, so the i18n lint is off for this file.
  *
  * Only what the server calls and reads today: no `assistant:write` (agent
- * sessions are off for this server) and no interactivity (it posts no buttons).
+ * sessions are off for this server). Interactivity is on: the owner's permission
+ * cards carry Save and Cancel buttons, whose presses Slack sends over Socket Mode
+ * only to an app with interactivity enabled. An app made before this needs it
+ * turned on in its settings (Interactivity & Shortcuts).
  * `test/channel_slack/test_app_manifest_scopes.py` reads these two lists from
  * this file and fails when the server calls a Slack method or handles an event
  * they do not cover, or when they ask for one the server does not use.
@@ -57,6 +60,7 @@ export function slackChannelManifest(name: string): Record<string, unknown> {
     settings: {
       event_subscriptions: { bot_events: [...SLACK_CHANNEL_BOT_EVENTS] },
       socket_mode_enabled: true,
+      interactivity: { is_enabled: true },
       org_deploy_enabled: false,
       token_rotation_enabled: false,
     },

@@ -61,6 +61,10 @@ NOT_OWNER_TURN_TEXT = (
 )
 ASK_IN_DM_TEXT = "Ask this in your DM with me."
 ASK_IN_THREAD_TEXT = "Ask this in a thread or in your DM with me."
+MOVE_ON_BUILT_IN_TEXT = "Ask this in your DM with me in Kiro Crew's own Slack app."
+LIST_ON_BUILT_IN_TEXT = (
+    "The permission list is shown only in your DM with me in Kiro Crew's own Slack app."
+)
 STALE_TEXT = "The list changed after this card was made. Nothing was changed. Say it again."
 LAPSED_TEXT = "This card has lapsed. Nothing was changed. Say it again."
 CANCELLED_TEXT = "Cancelled. Nothing was changed."
@@ -74,6 +78,11 @@ CARD_POSTED_TEXT = (
     "owner presses Save, so do not say it was saved."
 )
 POST_FAILED_TEXT = "The card could not be posted. Nothing was changed."
+#: The last line of a card on a Bot's own Slack app: an app made before its manifest
+#: turned interactivity on never sends Kiro Crew the press.
+DOOR_INTERACTIVITY_TEXT = (
+    "If Save does nothing, turn on Interactivity in this Slack app's settings, then ask again."
+)
 CARD_TEXT_REFUSED_TEXT = (
     "The card would show text that reads as a credential or as a link that sends data "
     "out, so no card is posted. Nothing was changed. Word the new line or name without "
@@ -168,6 +177,26 @@ class Opener(NamedTuple):
     reply_ts: str
     #: Where that turn's answers are posted: ``None`` is the channel's top level.
     post_thread_ts: str | None
+    #: The Bot's own Slack app the message came through, ``(server, bot)``; ``None``
+    #: for the built-in Slack. A card is posted, and its press taken, through it only.
+    door: tuple[str, str] | None = None
+    #: What posts the card on that door (``post_blocks``, ``update_message``,
+    #: ``post_ephemeral``); ``None`` is the built-in Slack's client.
+    poster: Any = None
+    #: Who the owner is on that door, for a target and for a press; ``None`` is the
+    #: built-in Slack's own check (``handler.is_owner``).
+    is_owner: Callable[[str], bool] | None = None
+    #: How a card names the owner on that door; "" is the built-in Slack's.
+    owner_label: str = ""
+    #: The Bot chat's slot whose running task the turn is, on a door: read directly,
+    #: since a Bot-only gateway has no built-in Slack to hand the dashboard state.
+    slot: Any = None
+    #: The workspace the door's app proved for the message, whose records a card
+    #: saves to; "" for the built-in Slack.
+    workspace: str = ""
+    #: Whether the records are still that workspace's (blocking), asked before each
+    #: read of them; ``None`` for the built-in Slack.
+    records_hold: Callable[[], bool] | None = None
 
     @property
     def dm(self) -> bool:
@@ -224,6 +253,65 @@ def note_slack_opener(
     _openers[key] = Opener(weakref.ref(task), sessions, channel, reply_ts, post_thread_ts)
 
 
+def note_bot_opener(
+    session_key: str,
+    *,
+    task: "asyncio.Task[Any]",
+    channel: str,
+    thread_ts: str,
+    door: tuple[str, str],
+    poster: Any,
+    is_owner: Callable[[str], bool],
+    owner_label: str,
+    slot: Any = None,
+    workspace: str = "",
+    records_hold: Callable[[], bool] | None = None,
+) -> None:
+    """The owner's own typed message on a Bot's own Slack app opened *task*'s turn.
+
+    Called by the channel host only, for a person's live message its owner check
+    named the owner's (``channel_host.boot``), right after that message started the
+    turn of the Bot's chat. The turn runs in a dashboard slot, so it is read by the
+    slot's task as a linked thread's is. Every answer and card goes in the message's
+    thread, through that same app.
+    """
+    key = _mark_key(session_key)
+    if not key or not channel or not thread_ts:
+        return
+    for stale in [k for k, entry in _openers.items() if _finished(entry)]:
+        _openers.pop(stale, None)
+    _openers[key] = Opener(
+        weakref.ref(task),
+        None,
+        channel,
+        thread_ts,
+        thread_ts,
+        door,
+        poster,
+        is_owner,
+        owner_label,
+        slot,
+        workspace,
+        records_hold,
+    )
+
+
+def card_door(card_id: str) -> tuple[str, str] | None:
+    """The door a waiting card was posted on, or ``None`` for none or the built-in Slack."""
+    waiting = _waiting.get(card_id)
+    return None if waiting is None else waiting.door
+
+
+def _owner_test(opener: Opener) -> Callable[[str], bool]:
+    """Who the owner is for *opener*'s door."""
+    if opener.is_owner is not None:
+        return opener.is_owner
+    # circular import: slack.handler imports the modules that call this.
+    from kiro_crew.slack import handler
+
+    return handler.is_owner
+
+
 def _finished(entry: Opener) -> bool:
     task = entry.task()
     return task is None or task.done()
@@ -247,6 +335,15 @@ def _runs_the_turn(entry: Opener, key: str) -> bool:
         # approval card reads it (``turn_requester.turn_requester``).
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
         from kiro_crew.slack import handler
+
+        if entry.door is not None:
+            # A Bot's own app: the slot the turn started in, held by the opener.
+            slot = entry.slot
+            return (
+                slot is not None
+                and getattr(slot, "task", None) is task
+                and _mark_key(effective_session_key(slot)) == key
+            )
 
         state = handler.get_dashboard_state()
         slots = getattr(state, "_slots", None) or {}
@@ -610,6 +707,11 @@ class _Waiting:
     made_at: float
     #: The card's own message ts; ``""`` until Slack answered the post.
     ts: str = ""
+    #: The door the card was posted on (:attr:`Opener.door`); a press counts only there.
+    door: tuple[str, str] | None = None
+    #: The workspace of that door's records (:attr:`Opener.workspace`); a press
+    #: counts only from it.
+    workspace: str = ""
 
 
 #: ``card id -> the card that waits for the owner's press``. In memory on purpose:
@@ -751,12 +853,23 @@ async def _post_card(session_key: str, opener: Opener, card: Card) -> str:
     from kiro_crew.slack import handler
     from kiro_crew.slack.code_channels import surface
 
-    slack = surface.slack()
-    if slack is None or not await surface.outbound_permitted():
-        return POST_FAILED_TEXT
+    if opener.poster is not None:
+        # A Bot's own app: its server holds its own posting and policy checks.
+        slack = opener.poster
+    else:
+        slack = surface.slack()
+        if slack is None or not await surface.outbound_permitted():
+            return POST_FAILED_TEXT
     # Not on a move card: a move stores a role or lines, never a name, and its
-    # "saves nothing new" card has no row that would show one.
-    if card.kind == "role" and card.target.by_mention and not card.target.name and not card.lessons:
+    # "saves nothing new" card has no row that would show one. A Bot's app is not
+    # asked for a profile.
+    if (
+        opener.poster is None
+        and card.kind == "role"
+        and card.target.by_mention
+        and not card.target.name
+        and not card.lessons
+    ):
         card.first_name = await _slack_name(
             slack, handler.slack_cfg(), card.target.sender_id, handler.is_owner
         )
@@ -767,7 +880,9 @@ async def _post_card(session_key: str, opener: Opener, card: Card) -> str:
     turn = opener.task()
     if turn is None or _posted_by_turn.get(turn, 0) >= _TURN_CARDS_MAX:
         return TOO_MANY_CARDS_TEXT
-    sections = card.sections(surface.owner_name())
+    sections = card.sections(opener.owner_label or surface.owner_name())
+    if opener.door is not None:
+        sections = [*sections, Section(DOOR_INTERACTIVITY_TEXT, plain=True)]
     # A card shows exactly what Save stores, so text the channel would redact is
     # never posted and never stored: the card is refused, not redrawn differently.
     if not all(_passes_channel_display(section.text) for section in sections if section.plain):
@@ -776,7 +891,9 @@ async def _post_card(session_key: str, opener: Opener, card: Card) -> str:
     _posted_by_turn[turn] = _posted_by_turn.get(turn, 0) + 1
     card_id = uuid.uuid4().hex
     _drop_lapsed(make_room=True)
-    waiting = _waiting[card_id] = _Waiting(card, opener.channel, sections, clock())
+    waiting = _waiting[card_id] = _Waiting(
+        card, opener.channel, sections, clock(), door=opener.door, workspace=opener.workspace
+    )
     resources = f"card={card_id} kind={card.kind} target={card.target.key}"
     if card.lessons:
         resources += f" lessons={len(card.lessons)}"
@@ -812,20 +929,31 @@ async def answer(session_key: str, body: object, *, marked: bool = False) -> str
     if opener is None:
         _audit(session_key, "ask", "denied", "-", "not the owner's own Slack turn")
         return NOT_OWNER_TURN_TEXT
+    if opener.records_hold is not None and not await asyncio.to_thread(opener.records_hold):
+        # The records stopped being the door's workspace's since the turn opened.
+        _audit(session_key, "ask", "denied", "-", "records of another workspace")
+        return NOT_OWNER_TURN_TEXT
     action = body.get("action") if isinstance(body, dict) else None
     cfg = handler.slack_cfg()
     if action == "list":
+        if opener.door is not None:
+            # A Bot's chat is shared with the people it lists: the whole list stays
+            # in the owner's own DM with the built-in Slack.
+            return LIST_ON_BUILT_IN_TEXT
         if not opener.dm:
             return ASK_IN_DM_TEXT
-        return await asyncio.to_thread(_list_text, cfg, handler.is_owner)
+        return await asyncio.to_thread(_list_text, cfg, _owner_test(opener))
     if action == "propose" and isinstance(body, dict):
         if _channel_top_level(opener):
             return ASK_IN_THREAD_TEXT
-        planned = await asyncio.to_thread(_plan, cfg, body, handler.is_owner)
+        planned = await asyncio.to_thread(_plan, cfg, body, _owner_test(opener))
         if isinstance(planned, str):
             return planned
         return await _post_card(session_key, opener, planned)
     if action == "move" and isinstance(body, dict):
+        if opener.door is not None:
+            # Old permission lessons live with the built-in Slack's DM.
+            return MOVE_ON_BUILT_IN_TEXT
         if not opener.dm:
             return ASK_IN_DM_TEXT
         from kiro_crew.slack import permission_move
@@ -865,15 +993,80 @@ async def handle_press(orch: Any, payload: dict[str, Any]) -> bool:
     from kiro_crew.slack import handler
     from kiro_crew.slack.code_channels import surface
 
-    channel = str((payload.get("channel") or {}).get("id") or "")
-    user = str((payload.get("user") or {}).get("id") or "")
     message = payload.get("message") or {}
-    msg_ts = str(message.get("ts") or "")
-    thread_ts = str(message.get("thread_ts") or "") or None
     action = (payload.get("actions") or [{}])[0] or {}
-    action_id, card_id = str(action.get("action_id") or ""), str(action.get("value") or "")
+    return await _press(
+        surface.slack(),
+        handler.is_owner,
+        handler.slack_cfg(orch),
+        None,
+        channel=str((payload.get("channel") or {}).get("id") or ""),
+        user=str((payload.get("user") or {}).get("id") or ""),
+        msg_ts=str(message.get("ts") or ""),
+        thread_ts=str(message.get("thread_ts") or "") or None,
+        action_id=str(action.get("action_id") or ""),
+        card_id=str(action.get("value") or ""),
+    )
+
+
+async def handle_bot_press(
+    door: tuple[str, str],
+    poster: Any,
+    is_owner: Callable[[str], bool],
+    *,
+    workspace: str,
+    records_hold: Callable[[], bool],
+    channel: str,
+    user: str,
+    msg_ts: str,
+    thread_ts: str | None,
+    action_id: str,
+    card_id: str,
+) -> bool:
+    """A press on a card posted through the Bot's own Slack app *door*.
+
+    The channel host hands it over only for a press its server took off the app
+    itself, live, in the workspace the app's token proved. *is_owner* is that
+    door's owner check. A card posted on another door, the built-in Slack's
+    included, is answered as lapsed, so a press counts only where the card is.
+    *workspace* is the one the press came from: it must be the card's. A Save stores
+    only while *records_hold* (blocking) still says the records are that
+    workspace's, since the built-in Slack may have connected to another meanwhile.
+    """
+    from kiro_crew.slack import handler
+
+    return await _press(
+        poster,
+        is_owner,
+        handler.slack_cfg(),
+        door,
+        workspace=workspace,
+        records_hold=records_hold,
+        channel=channel,
+        user=user,
+        msg_ts=msg_ts,
+        thread_ts=thread_ts,
+        action_id=action_id,
+        card_id=card_id,
+    )
+
+
+async def _press(
+    slack: Any,
+    is_owner: Callable[[str], bool],
+    cfg: Any,
+    door: tuple[str, str] | None,
+    *,
+    channel: str,
+    user: str,
+    msg_ts: str,
+    thread_ts: str | None,
+    action_id: str,
+    card_id: str,
+    workspace: str = "",
+    records_hold: Callable[[], bool] | None = None,
+) -> bool:
     resources = f"card={card_id} channel={channel}"
-    slack = surface.slack()
 
     async def tell(text: str) -> None:
         if slack is None or not (channel and user):
@@ -883,7 +1076,7 @@ async def handle_press(orch: Any, payload: dict[str, Any]) -> bool:
         except Exception:
             logger.debug("permissions press reply failed", exc_info=True)
 
-    if not handler.is_owner(user):
+    if not is_owner(user):
         from kiro_crew.slack.shared_access import SHARED_OWNER_ONLY_TEXT
 
         _audit(user, "press", "denied", resources, "not the owner")
@@ -891,8 +1084,16 @@ async def handle_press(orch: Any, payload: dict[str, Any]) -> bool:
         return True
     _drop_lapsed()
     waiting = _waiting.get(card_id)
-    if waiting is None or not msg_ts or waiting.ts != msg_ts or waiting.channel != channel:
-        # Lapsed, pressed before, made before a restart, or not a card code drew.
+    if (
+        waiting is None
+        or not msg_ts
+        or waiting.ts != msg_ts
+        or waiting.channel != channel
+        or waiting.door != door
+        or waiting.workspace != workspace
+    ):
+        # Lapsed, pressed before, made before a restart, not a card code drew, or a
+        # card posted through another Slack app.
         _audit(user, "press", "denied", resources, "no waiting card")
         await tell(LAPSED_TEXT)
         return True
@@ -904,8 +1105,17 @@ async def handle_press(orch: Any, payload: dict[str, Any]) -> bool:
         outcome = CANCELLED_TEXT
         _audit(user, "cancel", "allowed", resources)
     else:
-        result = await asyncio.to_thread(_store, handler.slack_cfg(orch), card)
-        if result == people.OK:
+        held = records_hold
+
+        def store() -> str | None:
+            # Read beside the write: the records may belong to another workspace now.
+            return None if held is not None and not held() else _store(cfg, card)
+
+        result = await asyncio.to_thread(store)
+        if result is None:
+            outcome = LAPSED_TEXT
+            _audit(user, "save", "denied", resources, "records of another workspace")
+        elif result == people.OK:
             outcome = SAVED_TEXT
             _audit(user, "save", "allowed", resources)
             if action_id == SAVE_REMOVE_ACTION_ID and card.lessons:

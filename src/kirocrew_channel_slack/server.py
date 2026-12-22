@@ -48,6 +48,7 @@ import os
 import re
 import stat
 import sys
+import time
 import urllib.parse
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping
@@ -84,6 +85,17 @@ REAL_BASE = "https://slack.com/api/"
 SESSION_STATUSES = frozenset({"active", "processing", "suspended"})
 #: Slack's limit on a session title.
 TITLE_MAX = 200
+#: The longest card Kiro Crew posts: its JSON blocks, and its fallback text.
+CARD_BLOCKS_MAX = 40_000
+CARD_TEXT_MAX = 4_000
+#: How long a posted card's id stays guarded against the model's edits: twice the
+#: hour a card waits for its press, so a card that can still be pressed is never
+#: dropped to make room.
+CARD_GUARD_SECS = 2 * 3600
+#: The most older card ids kept as well, newest first; and the most cards guarded at
+#: once, past which a new card is refused rather than an old one dropped.
+CARDS_KEPT = 256
+CARDS_MAX = 4096
 INSTRUCTIONS = (
     "Slack. A conversation is a Slack channel or DM id, as the message you got names it. "
     "A message may name its channel (#name, or @person for a DM) and its sender (a name in "
@@ -110,6 +122,9 @@ STOP_QUERY = "message.stop"
 _FORM_METHODS = frozenset({"conversations.history", "conversations.replies", "search.messages"})
 #: Methods that post or rewrite message text; each is sent with unfurls off.
 _POST_METHODS = frozenset({"chat.postMessage", "chat.update"})
+#: Methods whose rate-limit and dropped-connection retries ask Kiro Crew's policy
+#: again (``SlackApi.web_call``): every post and edit, and a private notice.
+_RETRIED_METHODS = _POST_METHODS | {"chat.postEphemeral"}
 #: How often a rate-limited (HTTP 429) call is retried after its ``Retry-After``.
 _RATE_RETRIES = 3
 #: How often a call whose connection dropped is retried, half a second apart.
@@ -156,7 +171,7 @@ class SlackApi:
             if method in _FORM_METHODS:
                 r = self.client.api_call(method, data={k: str(v) for k, v in clean.items()})
             else:
-                client = self.post_client if method in _POST_METHODS else self.client
+                client = self.post_client if method in _RETRIED_METHODS else self.client
                 r = client.api_call(method, json=clean)
             return dict(r.data) if isinstance(r.data, dict) else {"ok": False}
         except SlackApiError as exc:
@@ -179,7 +194,7 @@ class SlackApi:
         while True:
             r = await anyio.to_thread.run_sync(lambda: self._post(method, body))
             error = r.get("error")
-            if method not in _POST_METHODS or r.get("ok"):
+            if method not in _RETRIED_METHODS or r.get("ok"):
                 break
             if error == "ratelimited" and rate < _RATE_RETRIES:
                 rate += 1
@@ -478,8 +493,11 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         # Asked again: set_posting(False) may have landed during the await above.
         return bot in posting.allowed
 
-    async def write(bot: str, method: str, body: dict[str, Any], **where: Any) -> dict[str, Any]:
-        """One post or edit; a block Slack refuses is sent again as its text alone."""
+    async def write(
+        bot: str, method: str, body: dict[str, Any], *, text_fallback: bool = True, **where: Any
+    ) -> dict[str, Any]:
+        """One post or edit; a block Slack refuses is sent again as its text alone,
+        unless *text_fallback* is off (a card, whose buttons are the point)."""
 
         def may() -> Awaitable[bool]:
             return may_write(bot, where["channel"])
@@ -488,7 +506,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             return await api.web_call(method, may, **where, **body)
         except ToolError as exc:
             if (
-                not body.get("blocks")
+                not text_fallback
+                or not body.get("blocks")
                 or str(exc).rsplit(": ", 1)[-1] not in slack_md.BLOCK_REFUSALS
             ):
                 raise
@@ -584,6 +603,12 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     ) -> dict[str, Any]:
         bot = bot_of(ctx)
         _check(bot, "edit", conversation, message_id)
+        if cards_unknown:
+            # Which posts are cards is not known: none of them is edited.
+            log("edit_refused_cards_unreadable")
+            raise ToolError("edits are off: the server could not read which posts are cards")
+        if (conversation, message_id) in cards:
+            raise ToolError("a card Kiro Crew posted is redrawn by Kiro Crew only")
         try:
             body = slack_md.update_body(text, format)
         except ValueError as exc:
@@ -794,6 +819,163 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             posting.allowed.add(who[0])
         else:
             posting.allowed.discard(who[0])
+        return {"ok": True}
+
+    #: The cards Kiro Crew posted, as ``(conversation, message id)``: only
+    #: ``card_update`` redraws one. Kept in the state folder too, so a server that
+    #: respawns while a card waits still refuses the model's edit of it.
+    cards_file = state_dir / "cards.json" if state_dir else None
+    #: ``(conversation, message id) -> when it was posted`` (wall clock, so it holds
+    #: across a respawn).
+    cards: dict[tuple[str, str], float] = {}
+
+    def prune_cards(now: float) -> None:
+        # Every card young enough to be pressed stays; only older ones are capped.
+        young = {k: at for k, at in cards.items() if now - at < CARD_GUARD_SECS}
+        old = sorted((at, k) for k, at in cards.items() if k not in young)[-CARDS_KEPT:]
+        cards.clear()
+        cards.update(young)
+        cards.update({k: at for at, k in old})
+
+    #: Set when ``cards.json`` exists but cannot be read as a list of guards: the
+    #: registry is incomplete, so every model edit and every new card is refused (and
+    #: the file is never written over) until a server starts with a clean load.
+    cards_unknown = False
+    if cards_file and cards_file.exists():
+        try:
+            from kirocrew_channel_slack.owner import read_state
+
+            stored = json.loads(read_state(cards_file).decode("utf-8"))
+            if not isinstance(stored, list):
+                raise ValueError("cards.json is not a list")
+            loaded: dict[tuple[str, str], float] = {}
+            for row in stored:
+                c, t, at = row
+                loaded[(str(c), str(t))] = float(at)
+            cards.update(loaded)
+            prune_cards(time.time())
+        except (OSError, ValueError, TypeError):
+            cards_unknown = True
+            log("cards_unreadable")
+
+    def remember_card(conversation: str, ts: str) -> bool:
+        """Guard the card against the model's edits; False when the guard is not on disk."""
+        cards[(conversation, ts)] = time.time()
+        prune_cards(time.time())
+        if not cards_file:
+            return True
+        from kiro_crew.atomic_write import atomic_write
+
+        try:
+            atomic_write(cards_file, json.dumps([[c, t, at] for (c, t), at in cards.items()]))
+        except OSError:
+            log("cards_unsaved")
+            return False
+        return True
+
+    async def harness_bot(ctx: Context, conversation: str) -> str:
+        """The bot a card call is for, once Kiro Crew's own key and policy allow it.
+
+        Only the events key reaches these tools, and the guard asks the posting
+        grant of a model's call only: so it is asked here, as each of the bot's
+        own posts is.
+        """
+        who = keys.lookup(ctx.headers)
+        if who is None or who[1] != AUDIENCE_HARNESS:
+            raise ToolError("cards are posted by Kiro Crew, not by the model")
+        if not await may_write(who[0], conversation):
+            raise ToolError(_REVOKED)
+        return who[0]
+
+    def card_blocks(blocks: str) -> list[Any]:
+        """A card's blocks as Kiro Crew drew them: a JSON list, bounded."""
+        if len(blocks) > CARD_BLOCKS_MAX:
+            raise ToolError("the card is too large")
+        try:
+            value = json.loads(blocks)
+        except ValueError:
+            raise ToolError("blocks must be a JSON list") from None
+        if not isinstance(value, list):
+            raise ToolError("blocks must be a JSON list")
+        return value
+
+    @mcp.tool(
+        meta={AUDIENCE: AUDIENCE_HARNESS},
+        description="Kiro Crew only: post a card it drew in a thread; answers its message id.",
+    )
+    async def card_post(
+        ctx: Context, conversation: str, thread_id: str, text: str, blocks: str
+    ) -> dict[str, Any]:
+        bot = await harness_bot(ctx, conversation)
+        if cards_unknown:
+            # Writing the registry now would drop the guards it could not read.
+            log("card_refused_cards_unreadable")
+            raise ToolError("no card is posted: the server could not read its card registry")
+        prune_cards(time.time())
+        if len(cards) >= CARDS_MAX:
+            # Refused, never an older guard dropped to make room.
+            raise ToolError("too many cards are waiting")
+        r = await write(
+            bot,
+            "chat.postMessage",
+            {"text": text[:CARD_TEXT_MAX], "blocks": card_blocks(blocks)},
+            # A card Slack refuses is not posted as its text: it would wait with no
+            # Save or Cancel, so the refusal reaches Kiro Crew as a failed post.
+            text_fallback=False,
+            channel=conversation,
+            thread_ts=thread_id or None,
+        )
+        ts = str(r.get("ts") or "")
+        # Not one of the bot's own posts: the model never edits a card.
+        if ts and not remember_card(conversation, ts):
+            # A guard a respawn would forget: the buttons come off and the post
+            # fails, so no card waits that the model could rewrite.
+            try:
+                await write(
+                    bot,
+                    "chat.update",
+                    {"text": text[:CARD_TEXT_MAX], "blocks": []},
+                    channel=conversation,
+                    ts=ts,
+                )
+            except ToolError:
+                log("card_unwithdrawn")
+            raise ToolError("the card could not be guarded, so it was withdrawn")
+        return {"message_id": ts}
+
+    @mcp.tool(
+        meta={AUDIENCE: AUDIENCE_HARNESS},
+        description="Kiro Crew only: redraw a card it posted.",
+    )
+    async def card_update(
+        ctx: Context, conversation: str, message_id: str, text: str, blocks: str
+    ) -> dict[str, Any]:
+        bot = await harness_bot(ctx, conversation)
+        await write(
+            bot,
+            "chat.update",
+            {"text": text[:CARD_TEXT_MAX], "blocks": card_blocks(blocks)},
+            channel=conversation,
+            ts=message_id,
+        )
+        return {"ok": True}
+
+    @mcp.tool(
+        meta={AUDIENCE: AUDIENCE_HARNESS},
+        description="Kiro Crew only: a line only one person in the conversation sees.",
+    )
+    async def card_notice(
+        ctx: Context, conversation: str, user: str, text: str, thread_id: str = ""
+    ) -> dict[str, Any]:
+        bot = await harness_bot(ctx, conversation)
+        await write(
+            bot,
+            "chat.postEphemeral",
+            {"text": text[:CARD_TEXT_MAX]},
+            channel=conversation,
+            user=user,
+            thread_ts=thread_id or None,
+        )
         return {"ok": True}
 
     # Pinned SDK: the tool manager holds each registered tool's own argument schema.
