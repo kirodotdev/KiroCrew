@@ -38,6 +38,8 @@ apply as before.
 
 ## Evidence
 
+- https://github.com/kirodotdev/KiroCrew/pull/56311#issuecomment-7933934901 --
+  the maintainer's decision, restated on the pull request that adds this entry.
 - https://github.com/kirodotdev/KiroCrew/pull/51476 -- the pull request whose
   behaviour this entry records.
 - `docs/architecture/resource-protection.md` -- the `macOS memory (none)` mechanism
