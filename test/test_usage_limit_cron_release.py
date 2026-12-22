@@ -165,6 +165,18 @@ async def test_a_hold_that_names_no_account_ends_only_without_a_spent_window(
 
 
 @pytest.mark.asyncio
+async def test_a_hold_from_an_unnamed_reading_is_not_the_previous_accounts(tmp_path: Path) -> None:
+    _publish("a", weekly=5.0)
+    await _held(tmp_path, _kiro_402(), user=None)
+    assert _stored(tmp_path).usage_hold_account == ""
+    # The reading that set the hold was b's: naming b now is no change of account.
+    _publish("b", weekly=100.0)
+    assert _waits(tmp_path) == 6.0
+    _publish("b", weekly=5.0)
+    assert _waits(tmp_path) is None
+
+
+@pytest.mark.asyncio
 async def test_a_store_that_cannot_be_written_does_not_keep_the_hold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

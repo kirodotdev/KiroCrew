@@ -193,9 +193,12 @@ def _account_tag(account: tuple[str | None, ...]) -> str:
 
 
 def hold_account() -> str:
-    """The tag of the account the readings are for, "" when none is known."""
+    """The tag of the account the newest reading named, "" when it named none.
+
+    Saved beside a new hold, so the last account named before it is no answer.
+    """
     with _lock:
-        return "" if _hold_account == _LEFT else _hold_account
+        return "" if _account is None else _hold_account
 
 
 def usage_hold_stands(account: str) -> bool:
