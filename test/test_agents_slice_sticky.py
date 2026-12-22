@@ -481,6 +481,18 @@ def test_g_a_failed_max_restore_warns_once_and_is_tried_again(monkeypatch, tmp_p
     assert _tick(manager) == []
 
 
+@pytest.mark.parametrize("fabric", [False, True])
+@pytest.mark.parametrize("ram_gib", [8, 32])
+def test_a_pod_gives_the_shared_parent_mains_soft_line(monkeypatch, tmp_path, ram_gib, fabric):
+    """The parent is the host gateway's, so a pod's switch changes nothing on it: neither a
+    lift nor the lower line of a small host."""
+    manager = _host(monkeypatch, tmp_path, ram_gib=ram_gib)
+    _as(monkeypatch, fabric=fabric)
+    monkeypatch.setenv("KIROCREW_POD", "1")
+    sandbox_slice._ensure_agent_slice_memory_high()
+    assert manager.take() == [_high_call(_main_high(ram_gib))]
+
+
 def test_a_pods_restore_writes_its_own_child_only(monkeypatch, tmp_path):
     """The shared parent's TasksMax reads ``infinity`` and its MemoryHigh is the host
     gateway's: a restore of the pod's memory line must change neither for every pod beside

@@ -127,6 +127,25 @@ async def test_a_shortened_idle_timeout_expires_a_session_already_away():
 
 
 @pytest.mark.asyncio
+async def test_a_session_on_its_way_back_does_not_expire(monkeypatch):
+    """Its message was sent in time, and its start waits in a queue past the timeout."""
+    from kiro_crew.session_hibernate import note_left_early, return_note
+
+    manager, expired = _manager()
+    waiting = [KEY]
+    monkeypatch.setattr(manager, "turn_waiting", lambda key: key in waiting)
+    _left(manager, TIMEOUT + 60)
+    note_left_early(KEY)
+    await manager._expire_idle(TIMEOUT)
+    assert expired == [] and KEY in manager._cleanup.state.hibernated
+    assert return_note(KEY, has_history=True)
+    waiting.clear()  # its start failed: the expiry it is owed still comes
+    await manager._expire_idle(TIMEOUT)
+    assert expired == [KEY]
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
 async def test_a_lengthened_idle_timeout_holds_the_expiry_of_a_session_already_away():
     manager, expired = _manager()
     _left(manager, TIMEOUT + 60)

@@ -301,13 +301,14 @@ async def expire_hibernated(
 
     The timeout is the one this sweep runs with, as for a resident session.
     A key that is live again came back before its timeout and is dropped: its
-    own idle clock decides from here. Never raises.
+    own idle clock decides from here. One a turn was admitted onto is on its way back, so
+    it waits for a later sweep. Never raises.
     """
     hibernated = cleanup.state.hibernated
     if not hibernated:
         return
     from kiro_crew.messaging.link import canonical_key
-    from kiro_crew.session_idle_clock import idle_limit
+    from kiro_crew.session_idle_clock import idle_limit, turn_waiting
 
     live = cleanup._owner._sessions
     for key, left in list(hibernated.items()):
@@ -315,6 +316,8 @@ async def expire_hibernated(
             hibernated.pop(key, None)
             continue
         if now - left.last_activity < idle_limit(left, timeout_secs, automated_timeout_secs):
+            continue
+        if turn_waiting(cleanup._owner, key):
             continue
         hibernated.pop(key, None)
         # Past the ordinary timeout its tools would have ended with the fabric off too.
