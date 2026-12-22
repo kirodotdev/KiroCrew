@@ -1023,25 +1023,34 @@ async def _respond(request: web.Request) -> web.StreamResponse:
         body = await request.json()
     except ValueError:
         raise _invalid("the body must be JSON") from None
-    # Off the loop: an input_file part reads a file from disk.
-    parsed = await asyncio.to_thread(parse_request, body, _file_reader(request))
+    model = body.get("model") if isinstance(body, dict) else None
+    if not isinstance(model, str) or not model:
+        # Let parse_request produce the standard validation error.
+        await asyncio.to_thread(parse_request, body, _file_reader(request))
     credential = request.get(CREDENTIAL_KEY)
     grant: GrantTurn | None = None
     # Judged for every turn: no turn is allowed by what an earlier one was.
     if credential is not None:
         try:
             # Off the loop: it reads the Bot roster and the grant record.
-            grant = await asyncio.to_thread(crew_api_grant_turn.admit, credential, parsed.model)
+            grant = await asyncio.to_thread(crew_api_grant_turn.admit, credential, model)
         except crew_api_grant_turn.TurnRefused as refused:
             raise Refusal(refused.status, refused.code, refused.message) from None
-    elif parsed.model not in {row["id"] for row in await usable_models_off_loop()}:
+    elif model not in {row["id"] for row in await usable_models_off_loop()}:
         raise Refusal(404, "model_not_found", "no agent or Bot has that name")
+
+    async def _run_fresh() -> web.StreamResponse:
+        # Off the loop: an input_file part reads a file from disk. Only run for a
+        # fresh key so a retry replays its saved response even if the file was deleted.
+        parsed = await asyncio.to_thread(parse_request, body, _file_reader(request))
+        return await _respond_parsed(request, parsed, grant)
+
     # After the checks above, so they answer a retry as they answer any request. An
     # app's keys are its grant's (``crew_api_idempotency._caller``).
     return await idempotency.run_once(
         request,
         body,
-        lambda: _respond_parsed(request, parsed, grant),
+        _run_fresh,
         result=idempotency.TURN,
         replay=replay_turn,
     )
