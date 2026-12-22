@@ -18,7 +18,8 @@ import TranscriptScrollShell from '../TranscriptScrollShell'
 import TurnNavigationMinimap from '../TurnNavigationMinimap'
 import WelcomeView from '../../../components/WelcomeView'
 import { useMarkTranscriptShown } from '../../../hooks/useAckCronNotesInView'
-import { ChatProjectDirCtx } from '../../../components/markdown/contexts'
+import { ChatProjectDirCtx, ChatRunsHereCtx } from '../../../components/markdown/contexts'
+import { useChatRunsHere } from '../../../components/sessionEnvironmentHooks'
 import CrewModeWelcome from '../../../components/CrewModeWelcome'
 import SessionPulseSurveyCard from '../../../components/SessionPulseSurveyCard'
 import WhereYouLeftOffRow from '../WhereYouLeftOffRow'
@@ -143,6 +144,7 @@ export default function ChatTranscriptView({
   // for a cron run is read against that (#23564). Not while the restore gate
   // hides the rows behind the skeleton: loaded is not yet visible.
   // The scroller is what the on-screen backstop probes.
+  const chatRunsHere = useChatRunsHere(currentSlot)
   useMarkTranscriptShown(activeSlot, !slotLoading && !virt.restoreGate && !isWelcomeState && renderedDisplayItems.length > 0, () => scrollerRef.current)
   // Exploratory tips beside "Thinking…" (ThinkingTip.tsx): the dashboard chat
   // on a desktop or a phone. Embedded and popped-out chats, crew worker chats
@@ -169,6 +171,7 @@ export default function ChatTranscriptView({
   return (
     <RunInTerminalOriginSlot.Provider value={activeSlot}>
     <ChatProjectDirCtx.Provider value={projectDir}>
+    <ChatRunsHereCtx.Provider value={chatRunsHere}>
       {isWelcomeState ? (
         <motion.div
           key="welcome-hero"
@@ -428,6 +431,7 @@ export default function ChatTranscriptView({
           ready -- looked like different events. A spinner also says only
           "wait", where a skeleton previews the shape that is coming. */}
       {(slotLoading || virt.restoreGate) && <ChatTranscriptSkeleton />}
+    </ChatRunsHereCtx.Provider>
     </ChatProjectDirCtx.Provider>
     </RunInTerminalOriginSlot.Provider>
   )
