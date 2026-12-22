@@ -1377,7 +1377,10 @@ the state). It always offers **Retry**, plus the actions the state allows. While
 the app waits for the gateway, the splash counts toward the deadline ("Waiting for gateway… 12s of
 120s"). A timeout on a gateway this app spawned and whose process is still
 running is titled "gateway is not answering" and points at the launch log;
-its Retry keeps that process and waits again. The actions:
+its Retry keeps that process and waits again. A gateway that answers `/api/live`
+and is gone before the dashboard loads does not leave a blank window: when the
+load fails, the splash returns and the wait runs again, which ends at once on
+this dialog when the gateway this app spawned has exited. The actions:
 
 - **Add Remote Crew** / **Edit Remote Crew** opens the remote-crew form
   (`runtime/gateway/remote-crew-prompt.js`) to save or correct the crew this

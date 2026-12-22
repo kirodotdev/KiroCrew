@@ -1,8 +1,8 @@
 /**
- * A prompt that an external `/chat?new=1&prefill=` link put in the composer is sent
- * only after the person confirms it in a dialog. Every other way text reaches the
- * composer (a session link's prefill, the App SDK, the command bar's pendingInput)
- * sends on the first press, as before.
+ * A prompt that an external `/chat?new=1&prefill=` or `/chat?sid=<key>&prefill=` link
+ * put in the composer is sent only after the person confirms it in a dialog. Every
+ * other way text reaches the composer (a pop-out's hand-off, the App SDK, the command
+ * bar's pendingInput) sends on the first press.
  */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
@@ -16,7 +16,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import chatReducer, { setPendingInput } from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
-import { PREFILL_STORAGE_KEY } from '../utils/navIntent'
+import { PREFILL_HANDOFF_PARAM, PREFILL_STORAGE_KEY, stagePrefillHandoff, takePrefillHandoff } from '../utils/navIntent'
 import { DRAFTS_KEY, __resetForTests as resetDrafts } from '../utils/chatDrafts'
 import { __resetForTests as resetPasteDrafts } from '../utils/chatPasteDrafts'
 import { __resetSessionRefDraftsForTests as resetSessionRefs } from '../utils/chatSessionRefDrafts'
@@ -226,6 +226,21 @@ describe('ChatPage: a prompt prefilled by an external link asks before it is sen
     expect(block.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  it('asks before sending text a session link (?sid=&prefill=) put in that session', async () => {
+    const link = `/chat?sid=chat-old&prefill=${encodeURIComponent(PROMPT)}`
+    window.history.replaceState(null, '', link)
+    try {
+      const store = await renderAt(link)
+      await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
+      await waitFor(() => expect(composer().value).toBe(PROMPT))
+      await enter()
+      expect(await screen.findByRole('dialog')).toHaveAccessibleName(i18nT('pages.chatPage.external_prefill_title'))
+      expect(sendChat).not.toHaveBeenCalled()
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
+  })
+
   it('opens the dialog from the send button as well', async () => {
     await openColdLink()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^send/i })) })
@@ -336,7 +351,25 @@ describe('ChatPage: a prompt prefilled by an external link asks before it is sen
 describe('ChatPage: text that did not come from an external link sends on the first press', { timeout: 20_000 }, () => {
   afterEach(() => { cleanup() })
 
-  it('?sid=&prefill= is not marked', async () => {
+  it("a pop-out's hand-off (?sid=&prefillFrom=) seeds that session unmarked", async () => {
+    expect(stagePrefillHandoff('handoff-1', PROMPT)).toBe(true)
+    const link = `/chat?sid=chat-old&${PREFILL_HANDOFF_PARAM}=handoff-1`
+    window.history.replaceState(null, '', link)
+    try {
+      const store = await renderAt(link)
+      await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
+      await waitFor(() => expect(composer().value).toBe(PROMPT))
+      expect(window.location.search).not.toContain(PREFILL_HANDOFF_PARAM)
+      expect(takePrefillHandoff('handoff-1')).toBeNull()
+      await enter()
+      await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+      expect(dialog()).toBeNull()
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
+  })
+
+  it('a keyed prefill a main window staged for a pop-out is not marked', async () => {
     sessionStorage.setItem(PREFILL_STORAGE_KEY, JSON.stringify({ slotKey: 'chat-old', prompt: PROMPT, ts: NOW }))
     const store = await renderAt('/chat?sid=chat-old')
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
