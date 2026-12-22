@@ -373,7 +373,9 @@ async def test_every_engine_is_carried_at_a_thousand_and_two_thousand(monkeypatc
 @pytest.mark.asyncio
 async def test_an_answer_past_the_read_limit_carries_nothing(monkeypatch, caplog):
     line = _engines(4000, monkeypatch, start_len=20)
+    # Longer than a control frame, which it may be: every engine's handshake is in it.
     assert len(line) > transport.DEFAULT_READ_LIMIT
+    monkeypatch.setattr(http_session, "_ANSWER_LIMIT_BYTES", transport.DEFAULT_READ_LIMIT)
     async with _control_socket(line) as path:
         with caplog.at_level("WARNING", logger=http_session.__name__):
             await finished(http_session.keep_handshakes(path), "the ask")

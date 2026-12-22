@@ -1288,6 +1288,7 @@ from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     _refuse_if_host_critical,
     _refuse_if_worker_holds_open_item,
     _require_ask_options,
+    _require_still_bound,
     _restore_binding_text,
     _write_binding,
     _write_goal,
