@@ -240,6 +240,32 @@ async def test_someone_elses_write_removes_the_clean_mark_before_it_returns(
 
 
 @pytest.mark.asyncio
+async def test_a_saved_pick_records_the_wake_mark_the_chat_holds_now(
+    home: Path,  # noqa: F811
+) -> None:
+    state = await _boot(home)
+    slot = state.get_slot(KEY)
+    slot._wake_foreign_wrote = False
+    slot._wake_mark_restored = False
+    writer = getattr(state, "_chat_trust_record")
+    saved = chat_trust_restart.HeldMode(
+        KEY, "trust", chat_trust_restart._session_of(slot), True, wake_clean=True
+    )
+    with writer.commit:
+        writer.proposed[KEY] = saved
+    try:
+        # Someone else writes in it while the pick is still saved, not yet applied.
+        mark_wake_foreign(slot)
+        with writer.commit:
+            held = chat_trust_restart._held_or_pending(state, writer)
+        assert [(h.key, h.mode, h.wake_clean) for h in held] == [(KEY, "trust", False)]
+    finally:
+        with writer.commit:
+            writer.proposed.pop(KEY, None)
+        await _settle(state)
+
+
+@pytest.mark.asyncio
 async def test_a_chat_that_lost_its_mode_is_held_for_its_report_without_a_clean_mark(
     home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
@@ -283,7 +309,8 @@ async def test_a_clean_chat_owed_a_report_is_recorded_with_the_mode_it_lost(
         writer = getattr(state, "_chat_trust_record")
         with writer.commit:
             held = chat_trust_restart._held_or_pending(state, writer)
-        assert [(h.key, h.mode) for h in held] == [(KEY, "trust")]
+        # The report-only entry carries the chat's live clean mark, not a stale one.
+        assert [(h.key, h.mode, h.wake_clean) for h in held] == [(KEY, "trust", True)]
     finally:
         report = chat_trust_restart.report_task(state)
         if report is not None:

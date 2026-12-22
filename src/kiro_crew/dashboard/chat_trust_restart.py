@@ -232,8 +232,8 @@ def _held_now(state: Any) -> frozenset[HeldMode]:
             continue
         mode = _recorded_mode(state, slot)
         clean = _wake_clean(slot)
-        # shortcut: one entry per clean open chat; the record's 256 KiB read bound
-        # holds about 1,500 of them, past which a boot keeps nothing (fails closed).
+        # One entry per clean open chat: at most ``MAX_LIVE_SLOTS`` (500) entries of
+        # about 165 bytes each, well inside the record's 256 KiB read bound.
         if mode or clean:
             held.add(
                 HeldMode(
@@ -259,7 +259,7 @@ def _held_or_pending(state: Any, writer: _Writer) -> frozenset[HeldMode]:
     held = _held_now(state)
     if writer.proposed:
         held = frozenset(h for h in held if h.key not in writer.proposed) | frozenset(
-            writer.proposed.values()
+            _live_mark(state, p) for p in writer.proposed.values()
         )
     if not writer.pending:
         return held
@@ -267,7 +267,21 @@ def _held_or_pending(state: Any, writer: _Writer) -> frozenset[HeldMode]:
     # An entry with no mode (a clean mark alone) yields to the chat's pending one.
     held = frozenset(h for h in held if h.mode or h.key not in pending)
     keys = {h.key for h in held}
-    return held | frozenset(p for p in writer.pending if p.key not in keys)
+    return held | frozenset(_live_mark(state, p) for p in writer.pending if p.key not in keys)
+
+
+def _live_mark(state: Any, entry: HeldMode) -> HeldMode:
+    """*entry* with the wake mark its open chat holds now.
+
+    A saved pick or a pending entry keeps its mode, never a stale mark: a write since
+    it was saved marks it. A chat that is closed, or still waits on the boot restore
+    (``_wake_mark_restored``), keeps the entry's own mark.
+    """
+    slot = getattr(state, "_slots", {}).get(entry.key)
+    if slot is None or getattr(slot, "_wake_mark_restored", False) is True:
+        return entry
+    clean = _wake_clean(slot)
+    return entry if entry.wake_clean is clean else replace(entry, wake_clean=clean)
 
 
 def note_trust_changed() -> None:
