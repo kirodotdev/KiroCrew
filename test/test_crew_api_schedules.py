@@ -16,7 +16,7 @@ import time
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
@@ -1583,6 +1583,62 @@ async def test_a_revoke_deletes_the_grants_schedules(client) -> None:
     assert await schedules.remove_grant_schedules(client.state, GRANT) == 1
     assert client.state.crons.get_job(mine["id"].removeprefix("sch_")) is None
     assert client.state.crons.get_job(others["id"].removeprefix("sch_")) is not None
+
+
+class _CountedLock(asyncio.Lock):
+    """``create_lock``, counting each ask for it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked = 0
+
+    async def acquire(self) -> Literal[True]:
+        self.asked += 1
+        return await super().acquire()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["waiting for the lock", "writing"])
+async def test_a_create_racing_a_revoke_leaves_no_schedule_of_the_grant(
+    client, monkeypatch, when
+) -> None:
+    crons = client.state.crons
+    lock = _CountedLock()
+    monkeypatch.setattr(runs.runs_of(client.state), "create_lock", lock)
+    entered, go = asyncio.Event(), asyncio.Event()
+    add = crons.add_job_async
+
+    async def held_add(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        await go.wait()
+        return await add(*args, **kwargs)
+
+    if when == "writing":
+        monkeypatch.setattr(crons, "add_job_async", held_add)
+        create = asyncio.ensure_future(_create(client))
+        await asyncio.wait_for(entered.wait(), timeout=default_timeout())
+    else:
+        await lock.acquire()
+        create = asyncio.ensure_future(_create(client))
+        # Past every check that reads the grant: it asked for the lock.
+        await async_wait_until(lambda: lock.asked == 2)
+    del client.grants.rows[GRANT]  # the owner revoked it
+    asked = lock.asked
+    cleanup = asyncio.ensure_future(schedules.remove_grant_schedules(client.state, GRANT))
+    # Done, or waiting for the lock.
+    await async_wait_until(lambda: cleanup.done() or lock.asked > asked)
+    if when == "writing":
+        go.set()
+    else:
+        lock.release()
+    response, body = await asyncio.wait_for(create, timeout=default_timeout())
+    await asyncio.wait_for(cleanup, timeout=default_timeout())
+    if when == "writing":
+        # Judged before the revoke: made, then deleted by the cleanup.
+        assert response.status == 201, body
+    else:
+        _error(response, body, 401, "token_revoked")
+    assert crons.list_jobs(include_disabled=True) == []
 
 
 @pytest.mark.asyncio
