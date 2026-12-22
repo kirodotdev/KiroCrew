@@ -15,8 +15,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.metrics.usage_attrs import (
     _CURRENT_TRIGGER,
