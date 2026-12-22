@@ -851,6 +851,8 @@ async def _route_backend_message(
             # Genuinely backend-wide state (identical for every tenant,
             # e.g. tools/list_changed) — safe to fan out to all stubs.
             await self._broadcast(msg)
+        elif (asker := _asked_stub(self, msg)) is not None:
+            await self._deliver_to_stub(asker, msg)
         else:
             # Unattributable request-scoped notification (progress/logging
             # without a unique routing token, or a token that collided
@@ -915,6 +917,12 @@ async def _route_backend_message(
         # (``daemon/connection.py``). (Well-behaved servers set
         # relatedRequestId -> Priority 1.)
         if target_stub is not None:
+            from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+            if runtime_fabric_on():
+                from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415
+
+                connection_fabric.note_ask(self, msg_id, target_stub)
             await self._deliver_to_stub(target_stub, msg)
         else:
             async with self._inbox_lock:
@@ -931,6 +939,19 @@ async def _route_backend_message(
             await self._reply_to_server_request(msg_id, reason)
         return
     logger.debug("backend pid=%s emitted malformed JSON-RPC: %r", self.pid, msg)
+
+
+def _asked_stub(self: Backend, msg: dict[str, Any]) -> Optional[str]:
+    """With the runtime fabric on, ``connection_fabric.asked_stub``; off, ``None``: main
+    drops a server's cancel of its own request as unattributable."""
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if not runtime_fabric_on():
+        return None
+    from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415
+
+    stub: Optional[str] = connection_fabric.asked_stub(self, msg)
+    return stub
 
 
 def _record_hazard(self: Backend, code: str, *, any_client: bool = False) -> None:
