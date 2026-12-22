@@ -321,6 +321,41 @@ def note_wake_mark_changed() -> None:
         pass  # the loop is closed: the gateway is going, and its shutdown save records
 
 
+#: The row a turn refused by :func:`foreign_write_saved` leaves in its chat.
+FOREIGN_WRITE_UNSAVED_ROW = (
+    "Not run: Kiro Crew could not save that this message came from someone else, "
+    "so it did not give it to the agent. Send it again in a moment."
+)
+
+
+def foreign_write_saved(state: Any, slot: Any) -> bool:
+    """Whether no chats record on disk still holds marked *slot* clean. Never raises.
+
+    Read after someone else's input marked the chat (``deny_override.mark_wake_foreign``)
+    and before that input reaches it: while the record still holds the chat clean (its
+    unlink refused and its rewrite failed), the next boot would clear the mark again,
+    so the input waits. Each call tries the unlink and the rewrite again first. False
+    on an error.
+    """
+    try:
+        writer = getattr(state, _WRITER_ATTR, None)
+        if not isinstance(writer, _Writer):
+            return True  # not armed: this process wrote no record
+        key = getattr(slot, "key", None)
+
+        def held_clean() -> bool:
+            with writer.commit:
+                return any(h.key == key and h.wake_clean for h in writer.written)
+
+        if not held_clean():
+            return True
+        note_wake_mark_changed()
+        return not held_clean()
+    except Exception:
+        logger.warning("Could not check the chats record for a marked chat", exc_info=True)
+        return False
+
+
 def _drop_record_if_narrowed(target: _PromptTarget) -> None:
     """Delete the chats record now when a chat it holds has lost that mode.
 

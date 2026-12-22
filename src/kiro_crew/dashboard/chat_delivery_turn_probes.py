@@ -6,6 +6,7 @@ ask the client and answer False whenever it cannot say:
 and :func:`_native_turn_running` is True only when it says the engine still owes its
 prompt an answer. ``chat_delivery.steer_into_running_turn`` is their caller, and
 :func:`hold_until_prompt_in_flight` holds its steer while the turn is still starting.
+:func:`_steer_target` names the turn a steer is aimed at.
 """
 
 from __future__ import annotations
@@ -24,6 +25,16 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_delivery")
 STEER_HOLD_SECS = 20.0
 #: How often a held steer looks again: no client signals the moment its prompt starts.
 STEER_HOLD_POLL_SECS = 0.05
+
+
+def _steer_target(slot: Any) -> tuple[object, bool, int]:
+    """The turn a steer is aimed at: its task, whether it has finished, and the stop count."""
+    task = getattr(slot, "task", None)
+    return (
+        task,
+        bool(task is not None and task.done()),
+        int(getattr(slot, "_stop_generation", 0) or 0),
+    )
 
 
 async def hold_until_prompt_in_flight(slot: Any) -> None:

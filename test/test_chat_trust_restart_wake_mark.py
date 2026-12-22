@@ -15,6 +15,7 @@ import asyncio
 import json
 import threading
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
@@ -333,6 +334,75 @@ async def test_a_write_before_the_kept_mark_is_applied_removes_it(
     # A cron's or a peer chat's turn starts in it before the restore applies the mark.
     mark_wake_foreign(slot)
     assert not _record(home).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_steer_waits_while_the_record_still_holds_the_chat_clean(
+    home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    from kiro_crew.dashboard import chat_delivery
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    state = await _boot(home)
+    slot = state.get_slot(KEY)
+    slot._wake_foreign_wrote = False
+    state._flush_dirty_slots()
+    assert _entries(home)[KEY]["wake_clean"] is True
+    client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+    client.steer = AsyncMock(return_value=None)
+    slot._acp_client = client
+    try:
+        with monkeypatch.context() as m:
+            # The kept-grants folder takes neither the unlink nor the rewrite.
+            m.setattr(kept_grants, "remove_record", lambda *a, **k: False)
+            m.setattr(kept_grants, "commit_then_publish", lambda *a, **k: False)
+            outcome = await chat_delivery.steer_into_running_turn(state, slot, "rebase first")
+            # The caller queues it; the record would clear the mark at the next boot.
+            assert outcome == chat_delivery.STEER_UNAVAILABLE
+            client.steer.assert_not_awaited()
+            assert _entries(home)[KEY]["wake_clean"] is True
+        # Once the record can go, the same text goes in.
+        await chat_delivery.steer_into_running_turn(state, slot, "rebase first")
+        client.steer.assert_awaited_once()
+        assert not _record(home).exists()
+    finally:
+        await _settle(state)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_from_someone_else_does_not_run_while_the_record_holds_the_chat_clean(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from turn_harness import TurnScript, run_turn
+
+    from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    monkeypatch.setattr(kept_grants, "remove_record", lambda *a, **k: False)
+    seen: dict = {}
+
+    def setup(ctx) -> None:
+        entry = chat_trust_restart.HeldMode(ctx.slot.key, "", "", wake_clean=True)
+        writer = chat_trust_restart._Writer(written=frozenset({entry}), pending=frozenset())
+        setattr(ctx.state, chat_trust_restart._WRITER_ATTR, writer)
+        seen["slot"] = ctx.slot
+
+    # A peer chat's send, a cron's or an app's: the record would clear its mark.
+    record = await run_turn(
+        TurnScript(
+            message="go",
+            user_row=False,
+            run_kwargs={"_sound_automation": True},
+            events=[
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
+            ],
+            setup=setup,
+        )
+    )
+    assert record.calls("stream") == []
+    errors = [m["content"] for m in seen["slot"].messages if m.get("role") == "error"]
+    assert errors == [chat_trust_restart.FOREIGN_WRITE_UNSAVED_ROW]
 
 
 @pytest.mark.asyncio

@@ -29,9 +29,11 @@ from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery_turn_probes import (
     _engine_has_no_prompt,
     _native_turn_running,
+    _steer_target,
     hold_until_prompt_in_flight,
 )
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY, paste_meta
+from kiro_crew.dashboard.chat_trust_restart import foreign_write_saved
 from kiro_crew.dashboard.chat_utils import (
     COMPOSER_SEND_META,
     STEER_POSSIBLY_DELIVERED_META,
@@ -43,7 +45,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_WIRE_KEY,
     TEXT_INJECTED_META_KEY,
 )
-from kiro_crew.dashboard.deny_override import note_steer
+from kiro_crew.dashboard.deny_override import mark_wake_foreign, note_steer, steer_marks_wake
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
     PUT_BACK_KEY,
@@ -410,16 +412,6 @@ def steer_origin_kwargs(slot: Any, message: str) -> dict[str, str]:
     return {}
 
 
-def _steer_target(slot: Any) -> tuple[object, bool, int]:
-    """The turn a steer is aimed at: its task, whether it has finished, and the stop count."""
-    task = getattr(slot, "task", None)
-    return (
-        task,
-        bool(task is not None and task.done()),
-        int(getattr(slot, "_stop_generation", 0) or 0),
-    )
-
-
 async def steer_into_running_turn(
     state: "DashboardState",
     slot: "_ChatSlot",
@@ -716,6 +708,14 @@ async def steer_into_running_turn(
         )
         return STEER_UNAVAILABLE
 
+    # Text that marks the wake queues while the kept chats record still holds the chat clean.
+    loop_wake = nudge_meta is not None
+    vouched = not owner_origin and creator_vouches(state, slot, sender_key)
+    if not owner_origin and steer_marks_wake(loop_wake=loop_wake, creator_sent=vouched):
+        mark_wake_foreign(slot)
+        if not foreign_write_saved(state, slot):
+            return STEER_UNAVAILABLE
+
     # A real identity, not a content match: text cannot survive the transitions,
     # because consumed, requeued, drained, or merged into a larger row all look
     # alike afterwards. The id is keyed by the
@@ -798,8 +798,7 @@ async def steer_into_running_turn(
         # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
         # make a crew-scoped read, and may end the turn's deny-rule chat mode (``note_steer``).
         slot._turn_owner_sent = False
-        vouched = creator_vouches(state, slot, sender_key)
-        note_steer(slot, loop_wake=nudge_meta is not None, state=state, creator_sent=vouched)
+        note_steer(slot, loop_wake=loop_wake, state=state, creator_sent=vouched)
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (

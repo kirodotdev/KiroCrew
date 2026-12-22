@@ -21,8 +21,9 @@ from kiro_crew.dashboard.background_tasks import (
     wake_follows_chat_mode,
 )
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
+from kiro_crew.dashboard.chat_trust_restart import FOREIGN_WRITE_UNSAVED_ROW, foreign_write_saved
 from kiro_crew.dashboard.chat_utils import RecoveryProvenance, has_recovery_provenance
-from kiro_crew.dashboard.deny_override import note_turn_opener
+from kiro_crew.dashboard.deny_override import note_turn_opener, turn_opens_in_chat_mode
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
@@ -371,6 +372,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # The monotonic generation preserves that user intent across the whole call.
     _stop_gen_at_entry = slot._stop_generation
     turn._stop_gen_at_entry = _stop_gen_at_entry
+    _marks_wake = False
     if _prompt_depth == 0:
         # This turn's directive provenance starts from its OWN opener
         # (`_directive_channel_origin`); a channel steer admitted into the previous
@@ -401,12 +403,20 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
+        _creator_sent = creator_vouches(state, slot, turn._live_sender_key)
         note_turn_opener(
             slot,
             _crew_log_actor,
             slot._turn_owner_sent,
             background=_kas_wake_turn,
-            creator_sent=creator_vouches(state, slot, turn._live_sender_key),
+            creator_sent=_creator_sent,
+        )
+        # The turns ``note_turn_opener`` marks the wake for: neither the owner's nor
+        # one of the chat's background turns, and not its creator's send.
+        _marks_wake = not (
+            _kas_wake_turn
+            or _creator_sent
+            or turn_opens_in_chat_mode(_crew_log_actor, slot._turn_owner_sent, others_wrote=False)
         )
         if _kas_wake_turn and not wake_follows_chat_mode(slot):
             # A job's wake follows the chat's mode only where its approvals do (never
@@ -768,6 +778,12 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # run a cancelled destructive continuation. Before _run_chat's main try: the exit
     # guard runs this turn's tail.
     if await _replay_vetoed_at_consume(state, slot, _replay, "before_allowances"):
+        return _Flow.END
+    # Someone else's input is not taken in while the kept chats record still holds
+    # the chat clean (``chat_trust_restart.foreign_write_saved``): the next boot would
+    # clear the mark it just made. Sending it again tries the record again.
+    if _marks_wake and not foreign_write_saved(state, slot):
+        slot.append("error", FOREIGN_WRITE_UNSAVED_ROW, "msg msg-err")
         return _Flow.END
 
     # Model-activity marker for the poisoned-conversation streak ONLY:

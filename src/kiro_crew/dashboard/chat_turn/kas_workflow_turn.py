@@ -152,10 +152,16 @@ async def _turn_kas_workflows(
             slot._turn_run_from_channel = True
             # Channel content reached the chat, as other work does
             # (``deny_override``), so its sub-agents get no YOLO pass after this.
+            from kiro_crew.dashboard import chat_trust_restart
             from kiro_crew.dashboard.deny_override import mark_wake_foreign
 
             slot._others_wrote = True
             mark_wake_foreign(slot)
+            # Not read while the kept chats record still holds the chat clean.
+            if not chat_trust_restart.foreign_write_saved(state, slot):
+                slot.append("error", chat_trust_restart.FOREIGN_WRITE_UNSAVED_ROW, "msg msg-err")
+                state.push_slots_update()
+                return _Flow.END
     # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
     # (a restart) re-attaches the run in the background; a no-op otherwise.
     # With the switch off an interrupted run stays parked, as the routes refuse
