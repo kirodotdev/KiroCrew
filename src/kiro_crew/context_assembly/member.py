@@ -575,6 +575,13 @@ def build_member_section(
         # ordinary chat, a cron turn or a delegate on this member's store is
         # not that thread, so the sentence goes with the desk layers.
         identity.append(_prompt("conductor.dm_thread"))
+        # A Slack grant delivers into this thread, and only a tool call answers on
+        # Slack: said once here, where a compaction re-injects it.
+        from kiro_crew.channel_host.bot_grant import slack_chat_brief
+
+        slack_brief = slack_chat_brief(crew_key)
+        if slack_brief:
+            identity.append(slack_brief)
         # The member's own record, named here so the model knows the tools exist
         # (Tool Search defers their schemas): what is its to change at once and
         # what is the user's to grant through a card. Only when its sessions

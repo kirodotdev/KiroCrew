@@ -419,6 +419,23 @@ def test_member_at_its_desk_gets_its_whole_desk(env, entrypoint):
     env.forbidden.assert_not_called()
 
 
+@pytest.mark.parametrize("granted", [True, False])
+def test_a_desk_that_hears_slack_is_told_only_a_tool_call_answers_there(env, monkeypatch, granted):
+    """A Slack grant delivers into the Bot's own chat; its desk says how to answer."""
+    from kiro_crew.channel_host import boot
+    from kiro_crew.channel_host.bot_grant import SLACK_BRIEF
+    from kiro_crew.execution_context import resolve_member_execution
+
+    monkeypatch.setattr(boot, "host_grants", {"writer": {"slack": {}}} if granted else {})
+    execution = resolve_member_execution(KiroCrewConfig.load(), "writer")
+    prompt = env.builder.build_session_context(
+        execution_context=execution, project=str(env.project), member="writer"
+    )
+    assert (SLACK_BRIEF in prompt) is granted
+    assert "reply_in_thread" in SLACK_BRIEF
+    assert "reaches no one on Slack" in SLACK_BRIEF
+
+
 @pytest.mark.parametrize("entrypoint", ["message", "session"])
 @pytest.mark.parametrize(
     "fresh, options",
