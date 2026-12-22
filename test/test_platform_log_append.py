@@ -92,7 +92,14 @@ def test_fifo_does_not_block(path):
         pla.append_line(path, b"{}\n")
 
 
-def test_short_writes_and_eintr_preserve_whole_utf8_row(path, monkeypatch):
+def test_short_writes_and_eintr_preserve_whole_utf8_row(path, monkeypatch, manual_clock):
+    """Two-byte writes and one EINTR still land the whole row.
+
+    The row takes nine write calls, and the append deadline is read on a frozen
+    clock, so the result depends on the retry loop alone and not on how fast the
+    worker runs them. The deadline has its own tests.
+    """
+    manual_clock.install(monkeypatch, pla)
     original = os.write
     calls = 0
 
