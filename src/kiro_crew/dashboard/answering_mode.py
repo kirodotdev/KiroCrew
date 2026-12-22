@@ -166,6 +166,16 @@ def owners_chat(session_key: str, state: Any = None) -> tuple[Any, Any]:
     return state, slot
 
 
+def _gateway_yolo(state: Any) -> bool:
+    """Whether the whole gateway's YOLO is live, where no chat is behind the call: as
+    *state* reads it for the dashboard's own turns, else the grant itself."""
+    from kiro_crew.safety_override import safety_override
+
+    if state is None:
+        return safety_override().is_active() is True
+    return state.is_yolo_active() is True and state.yolo_reaches(None) is True
+
+
 def of_session(state: Any, session_key: str, *, auto: bool = False) -> Answer:
     """What answers for the session *session_key* now. A memory read.
 
@@ -185,7 +195,7 @@ def of_session(state: Any, session_key: str, *, auto: bool = False) -> Answer:
         return NOTHING if launch.lender is None else of_session(state, launch.lender)
     channel = is_channel_session_key(session_key)
     # ``gateway --approval yolo``'s grant is not a channel conversation's.
-    if safety_override().is_active() and not (channel and safety_override().is_cli_launch is True):
+    if _gateway_yolo(state) and not (channel and safety_override().is_cli_launch is True):
         return Answer(YOLO, passes_rules=not channel)
     on_trust = auto or (session_key.startswith("cron:") and run_mode.trusts(session_key))
     return Answer(TRUST if on_trust else "", passes_rules=not channel)

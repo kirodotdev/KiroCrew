@@ -1791,7 +1791,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # starts takes it with it (``turn_entry``).
         _turn_kwargs["_directive_owner_origin"] = _host_owner_sent
         # Another dashboard user's words take no chat mode (``deny_override``).
-        _turn_kwargs["_outside_text"] = _person_send and not _host_owner_sent
+        if _person_send and not _host_owner_sent:
+            _turn_kwargs["_outside_text"] = True
         if card_origin:
             # A card's words come from a page, not from the person's keyboard, so they
             # do not carry the authority a typed turn has over session directives,

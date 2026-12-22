@@ -20,7 +20,6 @@ from test_browser_ops_route import _install, _no_stream, _Supervisor
 from kiro_crew.browser_harness import live_hub as hub_mod
 from kiro_crew.dashboard.handlers import browser_card_ask as card
 from kiro_crew.dashboard.handlers import browser_ops as mod
-from kiro_crew.safety_override import safety_override
 
 _DEFAULTS = Path(__file__).resolve().parents[1] / "src/kiro_crew/config/defaults.json"
 _SESSION = "dashboard:chat-1"
@@ -38,8 +37,9 @@ def _quiet(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
 class _State:
     """The dashboard state's agent-ask half: one slot, asks kept as the coordinator keeps them."""
 
-    def __init__(self, *, clients: int = 1) -> None:
+    def __init__(self, *, clients: int = 1, gateway_yolo: bool = False) -> None:
         self._slots: dict[str, object] = {"chat-1": object()}
+        self.gateway_yolo = gateway_yolo
         self._agent_asks: dict[str, dict[str, Any]] = {}
         self.clients = clients
         self.opened: list[list[dict[str, Any]]] = []
@@ -71,10 +71,10 @@ class _State:
         return None
 
     def is_yolo_active(self) -> bool:
-        return False
+        return self.gateway_yolo
 
     def yolo_reaches(self, slot: Any) -> bool:
-        return False
+        return self.gateway_yolo
 
 
 def _raw(sup: _Supervisor) -> list[str]:
@@ -201,8 +201,7 @@ async def test_a_spawned_run_a_live_yolo_reaches_runs_the_step_with_no_card(
     sup = _Supervisor()
     _install(monkeypatch, sup)
     _no_stream(monkeypatch)
-    state = _State()
-    safety_override().activate("dashboard")
+    state = _State(gateway_yolo=True)
     answer, _ = await mod.run_browser_op("subagent:run-1", "cdp", _CDP, state=state)
     assert answer["ok"] is True and _raw(sup) == ["cdp"]
     assert state.opened == []

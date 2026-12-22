@@ -310,13 +310,17 @@ async def test_a_loop_wake_steer_under_shared_crew_ends_the_chats_mode(
     assert slot._others_wrote is True
 
 
+@pytest.mark.parametrize("preview", [True, False])
 @pytest.mark.asyncio
-async def test_a_loop_wake_steer_on_a_marked_chat_ends_the_chats_mode(monkeypatch) -> None:
-    """Other work (a cron's, an app's, a peer chat's) already ran here and may have armed the loop."""
+async def test_a_loop_wake_steer_ends_a_marked_chats_mode_only_where_a_teammate_exists(
+    monkeypatch, preview
+) -> None:
+    """Under a Shared Crew a teammate may have armed the loop; with no teammate the loop is
+    the owner's own crew at work."""
     from kiro_crew.dashboard import chat_delivery
     from kiro_crew.dashboard.state import _ChatSlot
 
-    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: preview)
     slot = _ChatSlot("chat-1")
     slot._turn_owner_sent = True
     slot._others_wrote = True
@@ -326,7 +330,7 @@ async def test_a_loop_wake_steer_on_a_marked_chat_ends_the_chats_mode(monkeypatc
     await chat_delivery.steer_into_running_turn(
         MagicMock(), slot, "wake", nudge_meta={"cycle": 1, "loop_id": "loop-1"}
     )
-    assert slot._turn_foreign_steered is True
+    assert slot._turn_foreign_steered is preview
 
 
 @pytest.mark.asyncio

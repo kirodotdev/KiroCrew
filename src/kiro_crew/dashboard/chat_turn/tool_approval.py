@@ -679,11 +679,11 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         event.native_child_call = True
     # The mode that answers this turn's calls (YOLO, Trust or none), read before the
     # holds below; the unconditional rung at the end reads it again.
-    turn._grant = _grant = turn_grant(state, slot, turn)
+    turn._grant = turn_grant(state, slot, turn)
     # The rules a person overrode for this session on the deny card, if any apply
     # to this request (``deny_override``): the gate and every transport approval
     # of the request below carry the same keys.
-    turn._session_deny_waivers = _request_deny_waivers(slot, event, client, _grant)
+    turn._session_deny_waivers = _request_deny_waivers(slot, event, client, turn._grant)
     # The turn runs a Dashboard card's reply: words a page chose. It never inherits an
     # auto-approval, so every rung below that approves without asking anyone (the
     # hook auto-approve list, native crew, trusted patterns, trust-reads, session
@@ -700,7 +700,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # What the owner's mode and earlier yes answer of the holds below: nothing on a turn
     # that does not follow the chat's mode.
     _recall = takes_answers(slot, turn)
-    _mode = _grant if _recall else ""
+    _mode = turn._grant if _recall else ""
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
     # a call it covers is never approved without a person, so it takes the same path as
     # a card's turn and reaches the approval card. YOLO answers it, and so does an
@@ -723,16 +723,16 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # app's unattended slot runs that one as before, audited.
     _allowed = session_approvals.cloud_services(slot) if _recall else frozenset()
     _term = await person_ask.needs_person(
-        event, soft_confirm=not slot.unattended and _grant != "yolo", allowed=_allowed
+        event, soft_confirm=not slot.unattended and turn._grant != "yolo", allowed=_allowed
     )
     person_ask.answered_by_mode(event, _mode)
-    turn._web_ask = _web_ask = person_ask.term_past_mode(_term, _mode)
+    turn._web_ask = person_ask.term_past_mode(_term, _mode)
     if slot.unattended:
         await _soft_confirm.audit_unattended(
             event, session_key=session_key, agent=slot.agent or "", surface="unattended"
         )
-    await _note_held_kinds(turn, event, _held, _web_ask)
-    _card_turn = _card_turn or bool(_held) or bool(_web_ask)
+    await _note_held_kinds(turn, event, _held, turn._web_ask)
+    _card_turn = _card_turn or bool(_held) or bool(turn._web_ask)
     # Read by _on_permission_prompt's timeout note: no auto-approve but YOLO answers
     # this request.
     turn._no_auto_approve = _card_turn
@@ -776,9 +776,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # needs that sentence once.
     _declined_grant_notices: dict[str, str] = {}
     turn._declined_grant_notices = _declined_grant_notices
-    if _web_ask:
+    if turn._web_ask:
         _declined_grant_notices["web_ask_rule"] = person_ask.card_notice(
-            _web_ask, turn._session_label
+            turn._web_ask, turn._session_label
         )
     if _held:
         # Redact complete texts before card_notice can truncate a credential.
@@ -1021,7 +1021,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 event=event,
                 tier="hook_auto_approve",
                 held=bool(_held),
-                web_term=_web_ask,
+                web_term=turn._web_ask,
             )
             tool_result = ToolHookResult(action=TOOL_ALLOW)
         if tool_result.action == TOOL_AUTO_APPROVE:
@@ -1218,7 +1218,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         from kiro_crew.dashboard.crew_api_unattended import approve_unattended_call
 
         _unattended = await approve_unattended_call(
-            turn, event, bool(_held) or bool(_web_ask), _deny_waiver_kwargs(turn)
+            turn, event, bool(_held) or bool(turn._web_ask), _deny_waiver_kwargs(turn)
         )
         if _unattended:
             if _unattended == "approved":
@@ -1601,7 +1601,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             event=event,
             tier="trust",
             held=bool(_held),
-            web_term=_web_ask,
+            web_term=turn._web_ask,
         )
         slot_trusted = False
         yolo_active = False
