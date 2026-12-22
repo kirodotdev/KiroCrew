@@ -156,4 +156,32 @@ def test_a_body_whose_call_target_is_unresolved_may_reach_a_process(body):
     ],
 )
 def test_a_body_whose_calls_handle_data_reaches_no_process(body):
-    assert _argv_floor._python_body_reaches_no_process(body)
+    assert _argv_floor._python_body_reaches_no_process(body, unbound_names_raise=True)
+
+
+def test_a_call_to_an_unbound_name_resolves_only_for_python3():
+    assert not _argv_floor._python_body_reaches_no_process(_STAR)
+    assert _argv_floor._python_body_reaches_no_process(_STAR, unbound_names_raise=True)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # Python 2 has builtins Python 3 lacks, and a bare ``python`` may be Python 2.
+        _py(f"execfile('x * a{_BS}' {_TOK} r')", "python2 -"),
+        _py(_STAR, "python2 -"),
+        _py(_STAR, "python2.7 -"),
+        _py(_STAR, "python -"),
+        _py(_STAR, "py -"),
+        _py(_STAR, "timeout 5 python -"),
+        f"cat > s.py <<'EOF'\n{_STAR}\nEOF\npython s.py",
+        f"cat > s.py <<'EOF'\n{_STAR}\nEOF\npython2 s.py",
+    ],
+)
+def test_an_unbound_call_stays_refused_unless_the_program_is_python3(cmd):
+    assert (_denied_by(cmd) or "").startswith(_RULE_MINT)
+
+
+@pytest.mark.parametrize("program", ["python3 -", "python3.12 -", "timeout 5 python3.12 -"])
+def test_an_unbound_call_under_python3_is_allowed(program):
+    assert _denied_by(_py(_STAR, program)) is None

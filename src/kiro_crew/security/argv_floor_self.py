@@ -1690,6 +1690,27 @@ def _heredoc_data_view(text_lower: str, *, python_programs: bool = False) -> str
 _GLOB_ONLY_WORD_RE = re.compile(r"[*?]+\Z")
 
 
+#: ``python3`` or ``python3.N``: an interpreter word that names Python 3.
+_PYTHON3_WORD_RE = re.compile(r"python3(?:\.[0-9]+)?\Z")
+
+
+def _runs_python3_only(commands: "list[ShellCommand]") -> bool:
+    """True if a ``python3`` or ``python3.N`` word is in *commands* and no other Python is.
+
+    Each word is read with its quote and backslash characters dropped, by its last path
+    part. A bare ``python`` may be Python 2 on some hosts, so it does not count.
+    """
+    seen = False
+    for cmd in commands:
+        for word in cmd.argv:
+            name = re.sub(r"[\'\"\\]", "", word.raw).rsplit("/", 1)[-1]
+            if _PYTHON3_WORD_RE.match(name):
+                seen = True
+            elif _PYTHON_PROGRAM_RE.match(name.lower()):
+                return False
+    return seen
+
+
 def _python_body_misquoted(cased: str) -> bool:
     """True if only Python here-document bodies leave the shell quotes of *cased* unpaired.
 
@@ -1706,7 +1727,10 @@ def _python_body_misquoted(cased: str) -> bool:
         return False
     from .shell_commands import read_commands
 
-    for cmd in read_commands(cased, heredocs=True):
+    commands = read_commands(cased, heredocs=True)
+    # A name no Python 3 builtin carries raises NameError there; Python 2 has others.
+    unbound_names_raise = _runs_python3_only(commands)
+    for cmd in commands:
         argv = [word.raw for word in cmd.argv]
         for doc in cmd.heredocs:
             if data_view[doc.start : doc.end] != doc.body:
@@ -1715,7 +1739,9 @@ def _python_body_misquoted(cased: str) -> bool:
             if python_view[doc.start : doc.end].strip():
                 return False
             # A path may name a planted shell, which runs the body as shell words.
-            if "/" in "".join(argv[:3]) or not _python_body_reaches_no_process(doc.body):
+            if "/" in "".join(argv[:3]) or not _python_body_reaches_no_process(
+                doc.body, unbound_names_raise=unbound_names_raise
+            ):
                 return False
     decode = _shell_normalizer._decode_shell_quoted_literals
     try:

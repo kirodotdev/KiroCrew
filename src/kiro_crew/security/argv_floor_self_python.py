@@ -287,23 +287,6 @@ _PYTHON_FRAME_ATTRS = frozenset(
 )
 
 
-#: The mark of a PEP 263 source-encoding line, searched after a ``#``.
-_PYTHON_CODING_RE = re.compile(r"coding[:=]")
-
-
-def _python_declares_coding(body: str) -> bool:
-    """True if any line of *body* has ``coding:`` or ``coding=`` after a ``#``.
-
-    PEP 263 reads only the first two lines, but Python also ends a line at a ``\\r``,
-    which a ``\\n`` split does not, so every line is read: wider is safe here.
-    """
-    for line in body.split("\n"):
-        hash_at = line.find("#")
-        if hash_at >= 0 and _PYTHON_CODING_RE.search(line, hash_at):
-            return True
-    return False
-
-
 def _python_escape_word(word: str) -> bool:
     """True if *word* names or spells a route to a module without an import."""
     return (
@@ -332,13 +315,15 @@ _PYTHON_DATA_METHODS = frozenset(
 )
 
 
-def _python_calls_resolve(tree: "ast.AST") -> bool:
+def _python_calls_resolve(tree: "ast.AST", *, unbound_names_raise: bool = False) -> bool:
     """True if every call in *tree* has a target known to handle data only.
 
     A call target resolves when it is a builtin of :data:`_PYTHON_DATA_BUILTINS` the
     body never binds, a method of :data:`_PYTHON_DATA_METHODS`, a function or class the
-    body defines (whose own calls are checked here too), or a name the body never binds
-    and no builtin carries (Python raises ``NameError`` and calls nothing). Any other
+    body defines (whose own calls are checked here too), or, only with
+    *unbound_names_raise*, a name the body never binds and no builtin of this Python 3
+    carries (Python 3 raises ``NameError`` and calls nothing; Python 2 has builtins
+    this one lacks, so the caller sets it only for a ``python3`` program). Any other
     target -- a name bound by an assignment or parameter, a subscript, a call result,
     a decorator, a ``metaclass=`` -- is unresolved, and so is a load of any builtin
     outside the data set, so no other builtin is reached through an alias.
@@ -372,12 +357,14 @@ def _python_calls_resolve(tree: "ast.AST") -> bool:
         elif isinstance(func, ast.Name):
             if func.id in bound:
                 return False
+            if func.id not in defined | builtin_names and not unbound_names_raise:
+                return False
         else:
             return False
     return True
 
 
-def _python_body_reaches_no_process(body: str) -> bool:
+def _python_body_reaches_no_process(body: str, *, unbound_names_raise: bool = False) -> bool:
     """True if *body* passes a name and string filter for Python that reaches no module.
 
     It is a heuristic, not a proof that no process can start. The body is ASCII with
@@ -389,12 +376,15 @@ def _python_body_reaches_no_process(body: str) -> bool:
     filter rests on the premise that a program without those reaches no module that
     runs a command. Every string field of every node is read, so a node kind not named
     here still fails closed. Every call must also have a target known to handle
-    data only (:func:`_python_calls_resolve`); an unresolved target keeps the refusal.
+    data only (:func:`_python_calls_resolve`, which passes *unbound_names_raise* on);
+    an unresolved target keeps the refusal.
     """
     # Python decodes a program it reads by its source encoding, which ``ast.parse`` of
     # a string ignores: so a coding line, or any byte a decoding could read otherwise,
     # leaves the parsed text unproven.
-    if not body.isascii() or _python_declares_coding(body):
+    if not body.isascii():
+        return False
+    if _python_declared_coding(re.split(r"\r\n|\r|\n", body)) is not None:
         return False
     try:
         tree = ast.parse(body)
@@ -410,7 +400,7 @@ def _python_body_reaches_no_process(body: str) -> bool:
                     word = word.decode("latin-1")
                 if isinstance(word, str) and _python_escape_word(word):
                     return False
-    return _python_calls_resolve(tree)
+    return _python_calls_resolve(tree, unbound_names_raise=unbound_names_raise)
 
 
 #: An ``ast.walk`` node count above which a ``python -`` body is not classified but
