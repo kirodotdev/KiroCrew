@@ -541,3 +541,16 @@ async def test_a_teammate_presses_all_chats_only_from_a_session(
         assert reached == []
     else:
         assert reached == ["press"]
+
+
+def test_the_slot_row_says_where_a_teammate_holds_the_controls(tmp_path) -> None:
+    """The picker reads ``teammate_session`` off the row; it matches the server's rule."""
+    state = _make_state(tmp_path)
+    session = state.get_or_create_slot("s1")
+    linked = state.get_or_create_slot("s2")
+    linked._slack_linked = True
+    bot = state.get_or_create_slot("bot-1")
+    bot.mode = "member"
+    assert state.serialize_slot(session)["teammate_session"] is True
+    assert state.serialize_slot(linked)["teammate_session"] is False
+    assert state.serialize_slot(bot)["teammate_session"] is False

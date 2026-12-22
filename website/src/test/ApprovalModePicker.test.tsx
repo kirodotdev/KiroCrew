@@ -690,17 +690,21 @@ describe('ApprovalModePicker — All chats pills and the YOLO scope', () => {
   it('offers a teammate the pills and the per-chat YOLO row in a session', async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
-    renderScoped({ status: { yolo_scope: 'chat' } })
+    renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
     await waitFor(() => expect(queryClient.getQueryData([...sharedCrewKeys.viewer, 'owner-gate-ok'])).toBe(true))
     open('Normal')
     expect(await screen.findByTestId('approval-mode-all-chats-normal')).toBeInTheDocument()
     expect(modeRows().some(r => r.textContent === 'YOLO')).toBe(true)
   })
 
-  it("offers a teammate no pill and no YOLO row in a Bot's chat", async () => {
+  it.each([
+    ["a Bot's chat", [{ key: 'dashboard:1', mode: 'member', teammate_session: false }]],
+    ['a Bot worker or a Slack-linked chat', [{ key: 'dashboard:1', teammate_session: false }]],
+    ['a chat the slot list does not name yet', []],
+  ])('offers a teammate no pill and no YOLO row in %s', async (_name, slots) => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
-    renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', mode: 'member' }] })
+    renderScoped({ status: { yolo_scope: 'chat' }, slots })
     await waitFor(() => expect(queryClient.getQueryData([...sharedCrewKeys.viewer, 'owner-gate-ok'])).toBe(true))
     open('Normal')
     expect(screen.queryByTestId('approval-mode-all-chats-normal')).toBeNull()

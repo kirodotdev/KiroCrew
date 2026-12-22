@@ -11,7 +11,6 @@ import { ApiError } from '../api/apiError'
 import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
 import { queryClient as dashboardQueryClient } from '../api/queryClient'
 import { useViewerClearsOwnerGate, useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
-import { isMemberThreadSlot } from '../hooks/unreadOnAttention'
 import { safeSetItem } from '../utils/safeStorage'
 import { settingsPath } from './settingsPath'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
@@ -316,8 +315,9 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // Anyone else's press would be refused.
   const { owner } = useViewerIsNotOwner(dashboardQueryClient)
   const clearsOwnerGate = useViewerClearsOwnerGate(dashboardQueryClient)
-  const botChat = useAppSelector(s => isMemberThreadSlot(slotKey, s.dashboard.slots))
-  const ownerControls = !remote && (owner || (clearsOwnerGate && !botChat))
+  // The server's own answer, per chat: a session, not a Bot's or a bound chat.
+  const teammateSession = useAppSelector(s => s.dashboard.slots?.find(r => r.key === slotKey)?.teammate_session === true)
+  const ownerControls = !remote && (owner || (clearsOwnerGate && teammateSession))
   // The All chats mode: the new-chat default, the one store the pill writes.
   const allChatsQuery = useQuery<{ default_approval_mode?: string }>({
     queryKey: ALL_CHATS_READ_KEY, queryFn: fetchDashboardConfig, staleTime: 30_000, enabled: ownerControls,

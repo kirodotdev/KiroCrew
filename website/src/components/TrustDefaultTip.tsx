@@ -7,7 +7,6 @@ import { useAppSelector } from '../store'
 import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
 import { queryClient as dashboardQueryClient } from '../api/queryClient'
 import { useViewerClearsOwnerGate, useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
-import { isMemberThreadSlot } from '../hooks/unreadOnAttention'
 import { guideTrustRoot } from '../guide/trustRoot'
 import { i18nT } from '../i18n/t'
 import { activeElementIsEditable } from '../utils/editableTarget'
@@ -41,8 +40,9 @@ export default function TrustDefaultTip({ anchorRef, slotKey, remote, busy, onOp
   const ownerCheck = useViewerIsNotOwner(dashboardQueryClient)
   // The owner, or a teammate outside a Bot's chat: they hold the All chats pill too.
   const clearsOwnerGate = useViewerClearsOwnerGate(dashboardQueryClient)
-  const botChat = useAppSelector(s => isMemberThreadSlot(slotKey, s.dashboard.slots))
-  const owner = ownerCheck.owner || (clearsOwnerGate && !botChat)
+  // The server's own answer, per chat: a session, not a Bot's or a bound chat.
+  const teammateSession = useAppSelector(s => s.dashboard.slots?.find(r => r.key === slotKey)?.teammate_session === true)
+  const owner = ownerCheck.owner || (clearsOwnerGate && teammateSession)
   const focused = useAppSelector(s => s.chat.activeSlot) === slotKey
   const disabledModes = useAppSelector(s => s.dashboard.status?.disabled_approval_modes)
   const cfgQuery = useQuery<{ default_approval_mode?: string }>({
