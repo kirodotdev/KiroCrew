@@ -147,6 +147,17 @@ async def test_a_session_that_ends_after_the_pass_took_its_list_is_not_granted_a
 
 
 @pytest.mark.asyncio
+async def test_a_grant_whose_engine_is_gone_is_dropped_by_the_next_pong(gatewayd, monkeypatch):
+    # A session that owned its engine ends with it, and sends no revoke of its own.
+    await _start(_runtime(), "chat-a", "stub-a")
+    assert await http_session.regrant_after_restart(_SOCK, gatewayd.pid) == 0
+    assert list(http_session._GRANTED) == ["stub-a"]
+    monkeypatch.setattr("kiro_crew.platform_compat.pid_exists", lambda pid: False)
+    await http_session.regrant_after_restart(_SOCK, gatewayd.pid)
+    assert http_session._GRANTED == {}
+
+
+@pytest.mark.asyncio
 async def test_a_revoke_a_full_queue_refused_is_sent_again_at_the_next_pass(gatewayd):
     runtime = _runtime()
     await _start(runtime, "chat-t", "stub-t")

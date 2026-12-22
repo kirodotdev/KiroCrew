@@ -1,7 +1,7 @@
 """A full event queue on the front drops its oldest frame; a server request gets an error.
 
 ``http_front._VirtualSession`` and ``http_per_chat.PerChatSession`` each hold at most
-``_MAX_QUEUED_EVENTS`` frames for a GET stream. A dropped notification is owed nothing;
+``MAX_QUEUED_EVENTS`` frames for a GET stream. A dropped notification is owed nothing;
 a dropped server request (``method`` and ``id``) never reached the client, so the
 server is answered with a JSON-RPC error instead of waiting forever.
 """
@@ -16,9 +16,9 @@ from typing import Any, Iterator
 
 import pytest
 
-from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_record
+from kiro_crew.mcp_gateway import http_front, http_front_events, http_per_chat, per_chat_record
 
-_CAP = http_front._MAX_QUEUED_EVENTS
+_CAP = http_front_events.MAX_QUEUED_EVENTS
 _ELICIT = {"jsonrpc": "2.0", "id": "srv-1", "method": "elicitation/create", "params": {}}
 
 

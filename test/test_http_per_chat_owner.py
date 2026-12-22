@@ -1,10 +1,11 @@
 """A per-chat copy hands a server's own request only to the session it belongs to.
 
 The copy's sessions share one daemon connection, so the backend sees one stub and hands
-every server request to it; the copy then picks the session. The server's
-``relatedRequestId`` names the backend's id for a call (``gw-<pid>-<n>``), which the copy
-never sees, so a request goes to the only live session, or to the one live session
-whose calls are every request in flight; otherwise the server gets -32601. While a
+every server request to it; the copy then picks the session. A ``relatedRequestId`` the
+daemon named by the copy's own id says whose call it is (``test_http_per_chat_calls``).
+One it could not (``gw-<pid>-<n>``, the backend's id for a call) goes to the only live
+session, or to the one live session whose calls are every request in flight; otherwise
+the server gets -32601. While a
 closed session's call may still run at the server, none is handed one: a closed
 session's calls are cancelled, and they count as running until the server answers the
 ping sent behind the cancels.
@@ -94,10 +95,11 @@ async def _started(
     virtual = _HeldVirtual(sent)
     push = http_per_chat.PerChatSession.push
 
-    def signalled_push(self: http_per_chat.PerChatSession, msg: dict[str, Any]) -> None:
-        push(self, msg)
+    def signalled_push(self: http_per_chat.PerChatSession, msg: dict[str, Any]) -> list[Any]:
+        dropped = push(self, msg)
         if "method" in msg and "id" in msg:
             virtual.outcome.set()
+        return dropped
 
     monkeypatch.setattr(http_per_chat.PerChatSession, "push", signalled_push)
     copy = http_per_chat.copy_for("k-owner", "browser", "rk", lambda: (virtual, None))

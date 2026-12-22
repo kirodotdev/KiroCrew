@@ -8652,7 +8652,8 @@ launched server's calls carry no caller block, so no session key, and order as o
 session. Such a
 server also answers `tools/list` off its read loop (with the switch on only), on its own pool of
 `mcp_shared_dispatch_fabric.LIST_STEP_WORKERS` (16) threads ranked by origin like the step
-pool: a person's list first. Each list reads the session's tool policy and the app tools
+pool: a person's list first. At most `LIST_PENDING_MAX` lists wait or run there; one past
+it is answered busy (`-32000`, `retry`). Each list reads the session's tool policy and the app tools
 through the gateway, and on the loop a 1000-session restart wave listed one after
 another, 133.6 s for the last at a 50 ms gateway, past the engine's connect timeout. The
 per-session policy cache holds `_FABRIC_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions with the switch on (off, main's
@@ -8741,7 +8742,9 @@ frame was read.
 gets its answer, so the loop logs one WARNING, `stdio EOF: tool call abandoned;
 tool=<name> age_s=<run time> join_s=<wait>`, with no arguments, request id or
 result; a call that ends inside the wait is settled as any finished call is
-and logs nothing new.
+and logs nothing new. With
+calls offloaded (the fabric), every whole call on the step pool gets the same wait and, past it, its
+own line (`LoopFabric.finish_calls`).
 
 **The progress heartbeat.** A parked call whose `tools/call` carried a
 `_meta.progressToken` (a string or an integer; `request_progress_token`) gets an

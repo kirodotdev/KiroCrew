@@ -126,6 +126,7 @@ def _drop(digest: str, why: str = "") -> None:
         return
     if why:
         facade._audit_front("mcp-gateway.http-grant", "revoked", grant.caller.session_key, why)
+    grant.rule_known.set()  # a request waiting for its verdict is refused now
     for session in list(grant.sessions.values()):
         session.close()
     grant.sessions.clear()
@@ -177,20 +178,66 @@ async def begin_stop() -> None:
     for the next daemon, as after a stop), and every idle keep-alive connection
     closes; a busy one closes once its request is answered. Sessions, their event
     streams and their calls run on until :func:`stop`.
+
+    A call that waits for its client's answer (an elicitation) can end only when that
+    answer gets in, on a connection of its own. So while a server's question is open
+    the front listens, and takes that answer or a call's cancel and nothing else
+    (``http_front._drains``): :func:`follow_questions`.
     """
     from kiro_crew.mcp_gateway import http_front as front
 
-    front._STATE.update(port=0, stopping=True)
+    front._STATE.update(port=0, stopping=True, drain_port=front.http_port())
     # Held requests are let go now, unanswered (:func:`_refuse`), not drained.
     front._wake_held()
     runner = front._STATE.get("runner")
     if runner is None:
         return
-    for site in list(runner.sites):
-        with contextlib.suppress(Exception):
-            await site.stop()
+    sock = front._STATE.pop("sock", None)
+    if sock is not None:
+        with contextlib.suppress(OSError):
+            front._STATE["drain_sock"] = sock.dup()
     if runner.server is not None:
+        for handler in runner.server.connections:
+            if getattr(handler, "_waiter", None) is not None and handler.transport is not None:
+                # Idle: closed now, so its client's next request takes a new connection.
+                handler.transport.close()
         runner.server.pre_shutdown()
+    await _follow()
+
+
+def follow_questions() -> None:
+    """A question opened or closed on a stopping front: listen, or stop listening."""
+    from kiro_crew.mcp_gateway import http_front as front
+
+    task = front._STATE.get("follow")
+    if task is not None and not task.done():
+        front._STATE["follow_again"] = True
+        return
+    front._STATE["follow"] = asyncio.ensure_future(_follow())
+
+
+async def _follow() -> None:
+    from aiohttp import web
+
+    from kiro_crew.mcp_gateway import http_front as front
+    from kiro_crew.mcp_gateway.http_front_events import questions_open
+
+    again = True
+    while again:
+        front._STATE["follow_again"] = False
+        runner, sock = front._STATE.get("runner"), front._STATE.get("drain_sock")
+        if runner is None:
+            return
+        if not questions_open(front._GRANTS.values()):
+            for site in list(runner.sites):
+                with contextlib.suppress(Exception):
+                    await site.stop()
+        elif not runner.sites and sock is not None:
+            try:
+                await web.SockSite(runner, sock.dup()).start()
+            except (OSError, RuntimeError):
+                logger.warning("http MCP front: an open question's answer has no way in")
+        again = front._STATE.get("follow_again", False)
 
 
 async def stop() -> None:
@@ -216,8 +263,17 @@ async def stop() -> None:
     for drain in drains:
         drain.cancel()
     await asyncio.gather(*drains, return_exceptions=True)
+    follow, drain_sock = front._STATE.pop("follow", None), front._STATE.pop("drain_sock", None)
+    if follow is not None:
+        follow.cancel()
+        await asyncio.gather(follow, return_exceptions=True)
+    if drain_sock is not None:
+        drain_sock.close()
     runner = front._STATE.get("runner")
-    front._STATE.update(port=0, runner=None, serve=None, backend_up=None, retreated=None)
+    front._STATE.pop("sock", None)
+    front._STATE.update(
+        port=0, drain_port=0, runner=None, serve=None, backend_up=None, retreated=None
+    )
     if runner is not None:
         with contextlib.suppress(Exception):
             await runner.cleanup()
