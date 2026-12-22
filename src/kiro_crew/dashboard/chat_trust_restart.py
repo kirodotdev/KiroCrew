@@ -430,7 +430,8 @@ def record(state: Any) -> bool:
         with writer.lock:
             with writer.commit:
                 gen = writer.gen
-                held = _held_or_pending(state, writer)
+                # Only what fits is written, so ``written`` names only what is on disk.
+                held = _fit(_held_or_pending(state, writer))
                 if held == writer.written:
                     return True
 
@@ -463,39 +464,44 @@ def record(state: Any) -> bool:
 _ENVELOPE_ROOM = 1024
 
 
-def _chats_body(held: frozenset[HeldMode]) -> dict[str, Any] | None:
-    """The record body for *held*; ``None`` (no record) when no chat is recorded.
+def _row(h: HeldMode) -> dict[str, Any]:
+    return {
+        "key": h.key,
+        "mode": h.mode,
+        "session": h.session,
+        "keep": h.keep,
+        "owner_set": h.owner_set,
+        "own_pick": h.own_pick,
+        "wake_clean": h.wake_clean,
+    }
 
-    An entry with no mode (a clean mark alone) goes in only while the record stays
-    inside the reader's bound (``kept_grants._MAX_RECORD_BYTES``), so it never makes
-    the boot reject the record and the modes in it. A chat left out comes back marked.
+
+def _fit(held: frozenset[HeldMode]) -> frozenset[HeldMode]:
+    """*held* without the entries with no mode that would push the record past its bound.
+
+    The boot rejects a record over ``kept_grants._MAX_RECORD_BYTES``, and every mode
+    in it, so a clean mark alone goes in only while it fits; an entry with a mode
+    always does. A chat left out comes back marked.
     """
+    # The record's own serialization (``kept_grants``), plus a separator per row.
+    sizes = {h: len(json.dumps(_row(h), sort_keys=True)) + 2 for h in held}
+    room = kept_grants._MAX_RECORD_BYTES - _ENVELOPE_ROOM
+    room -= sum(size for h, size in sizes.items() if h.mode)
+    kept: set[HeldMode] = set()
+    for h in sorted(held):
+        if not h.mode:
+            if sizes[h] > room:
+                continue
+            room -= sizes[h]
+        kept.add(h)
+    return frozenset(kept)
+
+
+def _chats_body(held: frozenset[HeldMode]) -> dict[str, Any] | None:
+    """The record body for *held*; ``None`` (no record) when no chat is recorded."""
     if not held:
         return None
-    rows = [
-        {
-            "key": h.key,
-            "mode": h.mode,
-            "session": h.session,
-            "keep": h.keep,
-            "owner_set": h.owner_set,
-            "own_pick": h.own_pick,
-            "wake_clean": h.wake_clean,
-        }
-        for h in sorted(held)
-    ]
-    # The record's own serialization (``kept_grants``), plus a separator per row.
-    room = kept_grants._MAX_RECORD_BYTES - _ENVELOPE_ROOM
-    room -= sum(len(json.dumps(row, sort_keys=True)) + 2 for row in rows if row["mode"])
-    kept: list[dict[str, Any]] = []
-    for row in rows:
-        if not row["mode"]:
-            size = len(json.dumps(row, sort_keys=True)) + 2
-            if size > room:
-                continue
-            room -= size
-        kept.append(row)
-    return {"chats": kept}
+    return {"chats": [_row(h) for h in sorted(held)]}
 
 
 def expect_record(state: Any) -> None:

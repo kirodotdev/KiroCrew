@@ -210,12 +210,33 @@ def test_the_record_stays_inside_its_read_bound_and_keeps_every_mode() -> None:
         for i in range(500)
     )
     trusted = chat_trust_restart.HeldMode(KEY, "trust", "s", True, wake_clean=True)
-    body = chat_trust_restart._chats_body(marks | {trusted})
+    body = chat_trust_restart._chats_body(chat_trust_restart._fit(marks | {trusted}))
     text = kept_grants._envelope_text(b"k" * 32, "chats", body)
     # Past the bound the boot would reject the record and every mode in it.
     assert len(text.encode("utf-8")) <= kept_grants._MAX_RECORD_BYTES
     assert [c["mode"] for c in body["chats"] if c["key"] == KEY] == ["trust"]
     assert 0 < len(body["chats"]) < 501
+
+
+@pytest.mark.asyncio
+async def test_a_write_to_a_mark_left_out_of_the_record_keeps_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _two_chats(tmp_path, monkeypatch, OTHER)
+    before = await _boot(data)
+    before.get_slot(KEY)._trust = True
+    left_out = before.get_slot(OTHER)
+    left_out._wake_foreign_wrote = False
+    # Room for the Trust entry alone: the clean mark does not fit.
+    trusted = chat_trust_restart._held_now(before)
+    room = sum(len(json.dumps(chat_trust_restart._row(h))) + 2 for h in trusted if h.mode)
+    monkeypatch.setattr(kept_grants, "_MAX_RECORD_BYTES", chat_trust_restart._ENVELOPE_ROOM + room)
+    before._flush_dirty_slots()
+    assert OTHER not in _entries(data) and _entries(data)[KEY]["mode"] == "trust"
+    # Someone else writes in the chat the record never held clean: nothing to revoke.
+    mark_wake_foreign(left_out)
+    assert _record(data).exists()
+    await _settle(before)
 
 
 @pytest.mark.asyncio
