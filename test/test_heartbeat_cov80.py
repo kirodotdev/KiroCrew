@@ -27,6 +27,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from scheduler_pins import scheduler_off  # noqa: F401 -- pins the off path
 
 import kiro_crew.memory as memory_mod
 from kiro_crew.heartbeat import (
@@ -75,6 +76,7 @@ def inline_executor(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class TestStartStop:
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("scheduler_off")  # asserts the off-path timer task
     async def test_start_seeds_file_and_publishes_task(self, workspace: Path) -> None:
         svc = HeartbeatService(_memory(), interval=3600)
         await svc.start()
@@ -97,6 +99,7 @@ class TestStartStop:
             svc.stop()
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("scheduler_off")  # asserts the off-path timer task
     async def test_stop_cancels_and_clears_the_task(self, workspace: Path) -> None:
         svc = HeartbeatService(_memory(), interval=3600)
         await svc.start()

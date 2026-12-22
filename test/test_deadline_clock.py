@@ -35,7 +35,7 @@ class _Sink:
 def _clock(**kw) -> tuple[DeadlineClock, _Sink, ManualClock]:
     manual = ManualClock()
     sink = _Sink()
-    return DeadlineClock(sink, monotonic=manual.monotonic, wall=manual.time, **kw), sink, manual
+    return DeadlineClock(sink, now=manual.monotonic, wall=manual.time, **kw), sink, manual
 
 
 def test_deadlines_fire_in_due_order_and_only_once_due() -> None:
@@ -91,7 +91,7 @@ def test_a_wall_due_fires_after_a_suspend_the_monotonic_clock_missed() -> None:
     manual = ManualClock()
     wall = [manual.time()]
     sink = _Sink()
-    clock = DeadlineClock(sink, monotonic=manual.monotonic, wall=lambda: wall[0])
+    clock = DeadlineClock(sink, now=manual.monotonic, wall=lambda: wall[0])
     clock.schedule("nudge", 1800, wall_due=wall[0] + 1800)
     clock.schedule("plain", 1800)
     # A suspended host: the wall clock moves, the monotonic clock stands still.
@@ -104,7 +104,7 @@ def test_a_wall_due_fires_after_a_suspend_the_monotonic_clock_missed() -> None:
 def test_a_raising_receiver_is_logged_and_the_others_still_fire(caplog) -> None:
     fanout = DueFanout()
     manual = ManualClock()
-    clock = DeadlineClock(fanout, monotonic=manual.monotonic, wall=manual.time)
+    clock = DeadlineClock(fanout, now=manual.monotonic, wall=manual.time)
     seen: list[str] = []
 
     def boom(_event: Event) -> None:
@@ -230,3 +230,84 @@ def test_mode_at_start_needs_a_running_clock_for_on(monkeypatch) -> None:
         routing = RoutingConfig(core=core)
         monkeypatch.setattr(routing_core, "routing_of", lambda _cfg, r=routing: r)
         assert dc.mode_at_start(injected, "test") == expected
+
+
+@pytest.mark.asyncio
+async def test_the_injected_sleep_drives_the_clock_and_a_finished_sleep_counts_its_seconds() -> (
+    None
+):
+    """A frozen ``now`` and a no-op ``sleep``: the deadline fires once the clock has slept it."""
+    slept: list[float] = []
+
+    async def no_wait(secs: float) -> None:
+        slept.append(secs)
+
+    sink = _Sink()
+    clock = DeadlineClock(sink, now=lambda: 1000.0, sleep=no_wait)
+    clock.start()
+    try:
+        clock.schedule("a", 15)
+        clock.schedule("b", 40)
+        await async_wait_until(lambda: sink.dues == ["a", "b"])
+        assert slept == [15, 25]
+    finally:
+        await clock.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_new_schedule_cuts_the_injected_sleep_short() -> None:
+    gate = asyncio.Event()  # never set: the sleep only ends when the clock cuts it
+    slept: list[float] = []
+
+    async def parked(secs: float) -> None:
+        slept.append(secs)
+        await gate.wait()
+
+    sink = _Sink()
+    clock = DeadlineClock(sink, now=lambda: 0.0, sleep=parked)
+    clock.start()
+    try:
+        clock.schedule("far", 3000)
+        await async_wait_until(lambda: slept == [60.0])  # capped at max_nap
+        clock.schedule("near", 5)
+        await async_wait_until(lambda: len(slept) == 2)
+        assert 0 < slept[1] <= 5
+    finally:
+        await clock.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_sleep_that_raises_raises_into_the_parked_sleeps_it_was_for() -> None:
+    async def broken(_secs: float) -> None:
+        raise asyncio.CancelledError
+
+    clock = DeadlineClock(_Sink(), now=lambda: 0.0, sleep=broken)
+    clock.start()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(clock.sleep("nap", 10), 5)
+        assert clock.pending() == []
+        assert clock.running  # the clock itself goes on
+    finally:
+        await clock.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_default_sleep_is_looked_up_when_the_clock_waits(monkeypatch) -> None:
+    calls: list[float] = []
+
+    async def fake(secs: float) -> None:
+        calls.append(secs)
+
+    sink = _Sink()
+    clock = DeadlineClock(sink, now=lambda: 0.0)
+    monkeypatch.setattr(
+        asyncio, "sleep", fake
+    )  # flake-ok: the patched sleep is the subject, set after construction
+    clock.start()
+    try:
+        clock.schedule("t", 7)
+        await async_wait_until(lambda: sink.dues == ["t"])
+        assert calls == [7]
+    finally:
+        await clock.stop()

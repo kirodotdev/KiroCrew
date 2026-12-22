@@ -15,12 +15,19 @@ watch code (``test/test_event_core_boundaries.py``).
 
 Every emit is wrapped, so a sink or receiver that raises is logged and the
 other deadlines still fire, and a run task that raises anyway is started again.
-The wait is ``asyncio.wait_for`` on a changed-event, never ``asyncio.sleep``: tests
-patch ``asyncio.sleep`` to a no-op, which would turn a sleep-based loop into a busy
-loop. The task wakes at least every ``max_nap`` seconds and reads the wall clock,
-so a deadline given a ``wall_due`` also fires once the wall clock reaches it. That
-carries AutoNudge's suspend rule (``subject_reads._nap``) over:
-``time.monotonic()`` stands still while a Linux or macOS host is suspended.
+
+Time comes from two injectable sources, defaulting to what the services read
+today and looked up at call time: ``now()`` (``time.time``) and ``sleep(secs)``
+(``asyncio.sleep``). The clock waits for its earliest deadline through
+``sleep``, raced against a changed-event so a new schedule still wakes it, and
+counts a finished ``sleep(secs)`` as *secs* elapsed even when ``now()`` stands
+still. So a test that freezes ``time.time`` and patches ``asyncio.sleep`` drives
+the clock exactly as it drives the service's own sleep, and a wall clock stepped
+back never holds a deadline back. A wall clock stepped forward makes the due
+deadlines fire at the next wake. The run loop yields with a bare coroutine
+``yield``, never ``asyncio.sleep(0)``, so a patched no-op sleep cannot starve the
+loop. The clock caps one sleep at ``max_nap`` and then reads the wall clock, so a
+deadline given a ``wall_due`` also fires once the wall clock reaches it.
 
 :meth:`DeadlineClock.sleep` is the one exception to "emit only due": it parks the
 calling task on a future the clock resolves, for AutoNudge's per-loop timer tasks,
@@ -38,11 +45,12 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import inspect
 import itertools
 import logging
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass
 
 from kiro_crew.event_core import DueSink, Event, due
@@ -94,13 +102,20 @@ class DeadlineClock:
         self,
         sink: DueSink,
         *,
-        monotonic: Callable[[], float] = time.monotonic,
-        wall: Callable[[], float] = time.time,
+        now: Callable[[], float] | None = None,
+        sleep: Callable[[float], Awaitable[object]] | None = None,
+        wall: Callable[[], float] | None = None,
         max_nap: float = DEFAULT_MAX_NAP_SECS,
     ) -> None:
         self.sink = sink
-        self._monotonic = monotonic
-        self._wall = wall
+        # Looked up at call time, so a test that patches ``time.time`` or
+        # ``asyncio.sleep`` drives the clock as it drives the service's own wait.
+        self._now = now or (lambda: time.time())
+        self._sleep = sleep or (lambda secs: asyncio.sleep(secs))
+        self._wall = wall or (lambda: time.time())
+        # Added to ``now()`` so a finished sleep always counts as the time it slept:
+        # a frozen or stepped-back ``now()`` never holds a deadline back.
+        self._skew = 0.0
         self._max_nap = max_nap
         self._seq = itertools.count()
         self._heap: list[tuple[float, int, str]] = []
@@ -154,7 +169,7 @@ class DeadlineClock:
     def note(self, schedule_id: str, delay: float) -> None:
         """Shadow: record the deadline *schedule_id* would have had. Never fires or raises."""
         try:
-            self._notes[schedule_id] = self._monotonic() + max(0.0, delay)
+            self._notes[schedule_id] = self._current() + max(0.0, delay)
             self.notes += 1
             logger.debug("Deadline clock (shadow): %s due in %.1fs", schedule_id, delay)
         except Exception:  # noqa: BLE001 -- shadow must never reach the code it watches
@@ -166,12 +181,12 @@ class DeadlineClock:
 
     def pending(self) -> list[tuple[str, float]]:
         """``(schedule_id, seconds until due)`` for every live deadline, earliest first."""
-        now = self._monotonic()
+        now = self._current()
         return sorted(((k, e.due - now) for k, e in self._entries.items()), key=lambda r: r[1])
 
     def shadow_pending(self) -> list[tuple[str, float]]:
         """``(schedule_id, seconds until due)`` for every shadow note, earliest first."""
-        now = self._monotonic()
+        now = self._current()
         return sorted(((k, due - now) for k, due in self._notes.items()), key=lambda r: r[1])
 
     # ── Running ──
@@ -218,10 +233,61 @@ class DeadlineClock:
         while not self._stopping:
             changed.clear()
             self.fire_due()
-            try:
-                await asyncio.wait_for(changed.wait(), timeout=self._next_timeout())
-            except asyncio.TimeoutError:
-                pass
+            # Not ``asyncio.sleep(0)``: a test may have patched it to return at once.
+            await _Yield()
+            if changed.is_set():
+                continue
+            timeout = self._next_timeout()
+            if timeout is None:
+                await changed.wait()
+            else:
+                await self._wait(timeout, changed)
+
+    async def _wait(self, secs: float, changed: asyncio.Event) -> None:
+        """Wait *secs* through the injected sleep, or until a schedule changes.
+
+        A sleep that finished counts as *secs* elapsed whatever ``now()`` reads
+        (``_skew``); one a change cut short counts the loop time it took. A sleep
+        that raised hands its error to the parked sleeps it was waiting for, as the
+        service's own sleep would have raised it into them.
+        """
+        loop = asyncio.get_running_loop()
+        start, started = self._current(), loop.time()
+        slept = asyncio.ensure_future(self._call_sleep(secs))
+        woke = asyncio.ensure_future(changed.wait())
+        try:
+            await asyncio.wait({slept, woke}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            ended = slept.done()  # by itself, before the cancels below
+            for fut in (slept, woke):
+                if not fut.done():
+                    fut.cancel()
+        finished = ended and not slept.cancelled() and slept.exception() is None
+        if ended and not finished:
+            self._fail_sleepers(start + secs, slept)
+        credit = max(secs if finished else 0.0, loop.time() - started)
+        behind = start + credit - self._current()
+        if behind > 0:
+            self._skew += behind
+
+    async def _call_sleep(self, secs: float) -> None:
+        result = self._sleep(secs)
+        if inspect.isawaitable(result):
+            await result
+
+    def _fail_sleepers(self, until: float, slept: asyncio.Future[None]) -> None:
+        """Raise a failed sleep's error into the parked sleeps due by *until*."""
+        for key, entry in list(self._entries.items()):
+            sleeper = entry.sleeper
+            if sleeper is None or sleeper.done() or entry.due > until:
+                continue
+            del self._entries[key]
+            if slept.cancelled():
+                sleeper.cancel()
+            else:
+                error = slept.exception()
+                assert error is not None
+                sleeper.set_exception(error)
 
     async def stop(self) -> None:
         """Stop the run task and drop every deadline; parked sleeps are cancelled."""
@@ -247,7 +313,7 @@ class DeadlineClock:
         with no real wait.
         """
         ran = 0
-        now = self._monotonic()
+        now = self._current()
         wall = self._wall()
         # A wall-due entry is not ordered by the heap: move it to the head once due.
         for key, entry in list(self._entries.items()):
@@ -290,7 +356,7 @@ class DeadlineClock:
         old = self._entries.get(schedule_id)
         if old is not None and old.sleeper is not None and not old.sleeper.done():
             old.sleeper.cancel()
-        due = self._monotonic() + max(0.0, delay)
+        due = self._current() + max(0.0, delay)
         wall = None if wall_due is None or math.isinf(wall_due) else wall_due
         entry = _Entry(next(self._seq), due, wall, sleeper)
         self._entries[schedule_id] = entry
@@ -317,7 +383,10 @@ class DeadlineClock:
         if not self._entries:
             return None
         head = min(entry.due for entry in self._entries.values())
-        return max(0.0, min(head - self._monotonic(), self._max_nap))
+        return max(0.0, min(head - self._current(), self._max_nap))
+
+    def _current(self) -> float:
+        return self._now() + self._skew
 
     def _spawn(self) -> None:
         task = asyncio.get_running_loop().create_task(self.run(), name="deadline-clock")
@@ -341,6 +410,13 @@ class DeadlineClock:
     def _restart(self) -> None:
         if not self._stopping and not self.running:
             self._spawn()
+
+
+class _Yield:
+    """Awaiting one gives the loop one turn (what ``asyncio.sleep(0)`` does), patch-proof."""
+
+    def __await__(self) -> Generator[None, None, None]:
+        yield
 
 
 def mode_at_start(clock: DeadlineClock | None, service: str) -> str:

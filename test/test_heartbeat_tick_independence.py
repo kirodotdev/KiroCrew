@@ -19,6 +19,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from scheduler_pins import scheduler_off  # noqa: F401 -- pins the off path
 
 from kiro_crew.heartbeat import HeartbeatService, heartbeat_path
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
@@ -203,6 +204,7 @@ async def test_the_loop_keeps_ticking_through_a_slow_task(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("scheduler_off")  # asserts the off-path timer task
 async def test_shutdown_cancels_and_awaits_the_running_pass(workspace: Path) -> None:
     slow = _SlowTask()
     cycle_ends: list[int] = []

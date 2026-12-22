@@ -93,18 +93,15 @@ async def _nap(secs: float, due: float = math.inf) -> None:
     lengthens the nap. Windows keeps the one sleep: on its coarser loop clock each
     sleep can end a little early, which many stretches would add up.
     """
+    # Routing part ``scheduler`` on: each stretch parks on the shared clock instead,
+    # which sleeps through the same ``asyncio.sleep``; the wall check is this one.
     on_clock = _NAP_CLOCK.get()
-    if on_clock is not None:
-        # Routing part ``scheduler`` on: one park on the shared clock, which wakes
-        # every ``max_nap`` to read the wall clock -- the same suspend rule as the
-        # stretches below. Windows keeps its one sleep: no wall deadline.
-        clock, schedule_id = on_clock
-        wall_due = None if IS_WINDOWS else due
-        await clock.sleep(schedule_id, max(0.0, secs), wall_due=wall_due)
-        return
     while True:
         stretch = secs if IS_WINDOWS else min(secs, _WALL_CHECK_SECS)
-        await asyncio.sleep(stretch)
+        if on_clock is None:
+            await asyncio.sleep(stretch)
+        else:
+            await on_clock[0].sleep(on_clock[1], stretch)
         secs -= stretch
         if secs <= 0 or time.time() >= due:
             return

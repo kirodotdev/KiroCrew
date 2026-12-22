@@ -25,6 +25,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from cron_gateway_integration_helpers import _make_gw
+from scheduler_pins import scheduler_off  # noqa: F401 -- pins the off path
 
 from kiro_crew import cli_server
 from kiro_crew import cron as cron_mod
@@ -511,6 +512,7 @@ async def _slack_with_no_supervisor(restart: _PlannedRestart, monkeypatch) -> No
     ],
 )
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("scheduler_off")  # asserts the off-path timer task
 async def test_a_refused_or_deferred_restart_leaves_the_cron_service_serving(
     refused, tmp_path, monkeypatch
 ) -> None:

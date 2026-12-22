@@ -1379,19 +1379,17 @@ async def _reconcile_forever(self: AutoNudgeService) -> None:
     clock = getattr(self, "deadline_clock", None)
     mode = getattr(self, "_clock_mode", "off") if clock is not None else "off"
     while True:
-        if mode == "on" and clock is not None:
-            # Routing part ``scheduler`` on: the beat is a park on the shared clock,
-            # which waits on an event, never ``asyncio.sleep``, for the same reason.
-            await clock.sleep(RECONCILE_SCHEDULE_ID, seams._RECONCILE_INTERVAL_SECS)
-        else:
-            if mode == "shadow" and clock is not None:
-                clock.note(RECONCILE_SCHEDULE_ID, seams._RECONCILE_INTERVAL_SECS)
-            beat: asyncio.Future[None] = ev_loop.create_future()
-            handle = ev_loop.call_later(seams._RECONCILE_INTERVAL_SECS, _resolve_beat, beat)
-            try:
-                await beat
-            finally:
-                handle.cancel()
+        # Routing part ``scheduler`` shadow or on: the beat is noted on the shared
+        # clock but stays on ``call_later`` in every mode. The clock sleeps through
+        # ``asyncio.sleep``, which is exactly what this beat must not follow.
+        if mode != "off" and clock is not None:
+            clock.note(RECONCILE_SCHEDULE_ID, seams._RECONCILE_INTERVAL_SECS)
+        beat: asyncio.Future[None] = ev_loop.create_future()
+        handle = ev_loop.call_later(seams._RECONCILE_INTERVAL_SECS, _resolve_beat, beat)
+        try:
+            await beat
+        finally:
+            handle.cancel()
         if shutdown_event.is_set():
             return
         try:

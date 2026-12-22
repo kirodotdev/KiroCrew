@@ -24,6 +24,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from scheduler_pins import scheduler_off  # noqa: F401 -- pins the off path
 
 from kiro_crew import platform_compat
 from kiro_crew.cron import (
@@ -814,6 +815,7 @@ class TestAppSDKMutationLoopSafety:
             await svc.stop()
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("scheduler_off")  # asserts the off-path timer task
     async def test_newly_registered_cron_timer_armed_without_caller_drain(
         self, tmp_path: Path
     ) -> None:
