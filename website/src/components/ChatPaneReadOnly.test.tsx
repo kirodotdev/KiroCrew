@@ -4,7 +4,7 @@
  * (Copy) still works, and with the guard off nothing changes.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { useRef, type ReactElement } from 'react'
+import { cloneElement, useRef, type ReactElement } from 'react'
 import { render, fireEvent } from '@testing-library/react'
 
 import { useReadOnlyTranscriptGuard } from './ChatPaneReadOnly'
@@ -101,7 +101,7 @@ describe('useReadOnlyTranscriptGuard', () => {
 
   it('holds every card kind\'s writers by one rule and lets each one\'s readers through', () => {
     // Each card root with one writer it really draws and one reader.
-    const cards: [root: string, writer: string, reader: ReactElement][] = [
+    const cards: [root: string, writer: string, reader: ReactElement<{ onClick?: () => void }>][] = [
       ['conversation-card', 'change-card-apply', <button key="r" type="button" aria-expanded={false}>read</button>],
       ['error-card', 'agent-spec-choice-use', <button key="r" type="button" data-testid="copy-command-button">read</button>],
       ['blocked-link-entry', 'blocked-link-allow', <button key="r" type="button" data-testid="blocked-link-open-once">read</button>],
@@ -117,10 +117,10 @@ describe('useReadOnlyTranscriptGuard', () => {
         useReadOnlyTranscriptGuard(ref, true, 'slot')
         return (
           <div ref={ref}>
-            <div data-testid={root} onClick={e => ((e.target as HTMLElement).textContent === 'read' ? onRead : onWrite)()}>
-              <button type="button" data-testid={writer}>write</button>
+            <div data-testid={root}>
+              <button type="button" data-testid={writer} onClick={onWrite}>write</button>
               <input aria-label="field" onChange={onWrite} />
-              {reader}
+              {cloneElement(reader, { onClick: onRead })}
             </div>
           </div>
         )

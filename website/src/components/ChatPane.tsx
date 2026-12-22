@@ -1669,7 +1669,7 @@ export default function ChatPane({
             {/* The chat's unsent draft, not a failure: shown plain, to copy. */}
             <StatusNotice
               tone="info"
-              className="mx-4 mb-2 select-text"
+              className="mx-4 mb-2 select-text max-h-[30vh] overflow-y-auto"
               testId="chat-pane-read-only-kept-answer"
               message={input.trim() && hiddenDraft !== input ? `${i18nT('components.chatPane.read_only_kept_answer')}\n${input}` : null}
               onDismiss={() => setHiddenDraft(input)}
