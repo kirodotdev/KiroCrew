@@ -567,6 +567,26 @@ def _resource_rows(raw: bytes, service_running: bool = True) -> list[AutomationR
 # ── the whole list ──
 
 
+def _safe_link(row: dict[str, Any]) -> dict[str, Any]:
+    """*row* without its Open link when the link would carry a credential.
+
+    A link is built from a stored identifier (a chat slot, a job id, a Bot
+    name, a session key) that the row's displayed fields show redacted. This is
+    the one place every row leaves through, so the check covers every source:
+    a link whose decoded text redaction would change is dropped, never sent.
+    """
+    from urllib.parse import unquote
+
+    from kiro_crew.security.redaction import redact_credentials
+
+    link = row.get("open")
+    if isinstance(link, str):
+        decoded = unquote(link)
+        if redact_credentials(decoded)[0] != decoded:
+            row["open"] = None
+    return row
+
+
 def store_paths(home: Path, workspace: Path) -> dict[str, Path]:
     """Where each store lives under the data *home* and the *workspace*."""
     return {source: locate() for source, locate in _store_locators(home, workspace).items()}
@@ -631,7 +651,7 @@ def collect(
     if legacy_webhook_token and hooks.state == STORE_MISSING:
         # No store file: intake still accepts the config token, with the switch on.
         hooks.rows.append(_legacy_webhook_row(True, _webhook_policy_refusal()))
-    rows = [asdict(row) for report in reports for row in report.rows]
+    rows = [_safe_link(asdict(row)) for report in reports for row in report.rows]
     return {
         "now": stamp,
         "stores": [

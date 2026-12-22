@@ -620,3 +620,18 @@ def test_callback_ids_that_display_alike_stay_distinct_rows(tmp_path) -> None:
     assert len(rows) == len({r["id"] for r in rows}) == 5
     # A plain stored id is kept as stored.
     assert "short" in {r["id"] for r in rows}
+
+
+def test_an_open_link_built_from_a_credential_is_dropped(stores) -> None:
+    home, workspace, ids = stores
+    secret = ids["secret"]
+    nudge = home / "autonudge.json"
+    doc = json.loads(nudge.read_text(encoding="utf-8"))
+    doc["loops"][0]["slot_key"] = f"chat-{secret}"
+    nudge.write_text(json.dumps(doc), encoding="utf-8")
+    payload = inv.collect(home, workspace)
+    (loop,) = _by_source(payload)["autonudge"]
+    assert loop["open"] is None
+    assert secret not in json.dumps(payload)
+    # A plain identifier keeps its link.
+    assert all(r["open"] for r in _by_source(payload)["cron"] if r["id"] != ids["checkin"])
