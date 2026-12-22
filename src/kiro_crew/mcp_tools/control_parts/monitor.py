@@ -19,6 +19,7 @@ import time
 from typing import Any
 
 from kiro_crew import autonudge, mcp_core
+from kiro_crew.automation_writes import routed
 from kiro_crew.autonudge_judge import screen_phrase
 from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase
 from kiro_crew.config.loader import KiroCrewConfig
@@ -55,6 +56,7 @@ from kiro_crew.validation import (
 )
 
 
+@routed("autonudge_stop")
 def autonudge_stop(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, AUTONUDGE_STOP_SCHEMA)
 
@@ -97,6 +99,7 @@ def autonudge_stop(name: str, args: dict[str, Any]) -> str:
     )
 
 
+@routed("monitor_start")
 def monitor_start(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, MONITOR_START_SCHEMA)
     # STRICT resolution via the shared gate (env-var only, no PID walk):
@@ -531,6 +534,7 @@ def _parsed_also_wake_on(
     return extras, ""
 
 
+@routed("monitor_watch")
 def monitor_watch(name: str, args: dict[str, Any]) -> str:
     """Validate and emit a session-bound structured monitor directive."""
     args = validate_tool_args(args, MONITOR_WATCH_SCHEMA)
@@ -737,6 +741,7 @@ def _compact_monitor_inspection(result: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
+@routed("monitor_stop")
 def monitor_stop(name: str, args: dict[str, Any]) -> str:
     """Emit a durable stop directive for this session's monitor, without caller identity."""
     args = validate_tool_args(args, MONITOR_STOP_SCHEMA)

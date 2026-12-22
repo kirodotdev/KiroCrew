@@ -32,6 +32,7 @@ from urllib.parse import urlparse
 
 from kiro_crew import _facade_mirror, mcp_core, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.automation_writes import routed
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
@@ -364,6 +365,7 @@ def select_crew(name: str, args: dict[str, Any]) -> str:
     return mcp_core._do_select_crew(str(args.get("crew") or ""))
 
 
+@routed("register_hook")
 def register_hook(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, REGISTER_HOOK_SCHEMA)
 

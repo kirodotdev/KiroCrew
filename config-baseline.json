@@ -3301,7 +3301,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Event routing fallback",
-      "help": "Parts that stay on today's code while the core is shadow or on: any of cron, mcp_events, channel_host, webhooks, register_hook, watches, delivery, scheduler. An emergency switch for one part; unknown names are ignored.",
+      "help": "Parts that stay on today's code while the core is shadow or on: any of cron, mcp_events, channel_host, webhooks, register_hook, watches, delivery, scheduler, automation. An emergency switch for one part; unknown names are ignored.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []

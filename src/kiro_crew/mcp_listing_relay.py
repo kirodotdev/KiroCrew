@@ -111,6 +111,7 @@ _LISTING_IMPORTS = (
     "apps/__init__.py",
     "apps/app_agent_tools.py",
     "apps/manager.py",
+    "automation_writes.py",
     "autonudge.py",
     "autonudge_judge.py",
     "autonudge_judge_phrases.py",

@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew import mcp_core
+from kiro_crew.automation_writes import routed
 from kiro_crew.mcp_tools.catalog.resources import schemas  # noqa: F401
 
 #: Refusal code for a caller whose identity could not be verified strictly.
@@ -50,6 +51,7 @@ def _answer(d: dict[str, Any]) -> str | None:
     return None
 
 
+@routed("resource_subscribe")
 def resource_subscribe(name: str, args: dict[str, Any]) -> str:
     sk, err = _strict_session_key()
     if err:

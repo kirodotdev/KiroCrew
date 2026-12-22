@@ -933,8 +933,21 @@ def _refuse_tool_auto_approval(tool_name: str, args: dict[str, Any]) -> str:
     return _AUTO_APPROVAL_OWNER_ONLY
 
 
+#: The cron tools whose write goes through the automation model with routing.core on.
+_ROUTED_WRITES = frozenset({"cron_add", "cron_update", "cron_remove"})
+
+
 def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
-    """Execute a cron tool (post-validation)."""
+    """Execute a cron tool (post-validation); a write goes through ``automation_writes``."""
+    if name in _ROUTED_WRITES:
+        from kiro_crew import automation_writes
+
+        return automation_writes.route(name, args, lambda _a: _call_tool_inner_direct(name, args))
+    return _call_tool_inner_direct(name, args)
+
+
+def _call_tool_inner_direct(name: str, args: dict[str, Any]) -> str:
+    """Execute a cron tool (post-validation), straight against the store."""
     svc = _on_first_use("CronService")(base_dir=config_dir())
     # A corrupt store loads as an EMPTY list, which the tools below would answer
     # as "No cron jobs." or "job not found". cron_add refuses it itself, after its

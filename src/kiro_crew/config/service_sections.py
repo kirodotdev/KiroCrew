@@ -183,6 +183,7 @@ ROUTING_PARTS: tuple[str, ...] = (
     "watches",
     "delivery",
     "scheduler",
+    "automation",
 )
 
 
