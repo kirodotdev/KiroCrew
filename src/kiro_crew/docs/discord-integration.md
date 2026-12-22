@@ -414,7 +414,9 @@ credentials, inside URLs too, before they reach Discord.
 The same owner is the only one who answers a tool approval. Anyone else's
 **Approve** press counts as **Deny**, a turn they start shows no approval prompt
 (under `interactive` its tool calls are denied), and the YOLO grant and trusted
-sessions approve only the owner's tool calls. A dashboard chat tied to Discord
+sessions approve only the owner's tool calls. A message anyone else sends while a
+reply is running, `!steer` included, waits and is answered after that reply as
+their own turn. A dashboard chat tied to Discord
 takes messages back only from the owner's own DM: a tie to an approved thread or
 to another user's DM sends the chat's replies there, but messages written there
 do not reach the chat.
