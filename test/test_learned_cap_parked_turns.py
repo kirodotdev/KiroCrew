@@ -137,6 +137,23 @@ async def test_a_returning_turn_counts_again_at_once_even_over_the_cap():
 
 
 @pytest.mark.asyncio
+async def test_a_status_read_counts_a_due_park_and_parks_nothing():
+    """A status read runs on worker threads too, and only the loop may park a turn: a read
+    that raced the call's end would mark a turn parked that is running again."""
+    clock = _Clock()
+    budget = _budget(clock)
+    await _hold(budget, 3)
+    budget.note_in_tool("w-0", True)
+    clock.now += PARK_SECS
+    state = budget.learned_cap_state()
+    assert (state["agent_in_flight"], state["parked"]) == (2, 1)
+    assert "w-0" in budget._in_tool and not budget._held["w-0"].parked
+    assert (budget.agent_in_flight, budget.parked) == (2, 1)  # the loop's read parks it
+    state = budget.learned_cap_state()
+    assert (state["agent_in_flight"], state["parked"]) == (2, 1)
+
+
+@pytest.mark.asyncio
 async def test_a_dispatch_restarts_the_wait():
     clock = _Clock()
     budget = _budget(clock)

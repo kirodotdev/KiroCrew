@@ -3124,14 +3124,16 @@ spawn the restarted daemon learns from a session's claim alone the token binding
 identity rests on, the session's confinement and its folder (which a third-party server's
 paths are scoped to), while a grant names its own caller and the restarted front holds
 requests only for one grant frame's timeout from listen, moved by each re-grant it takes.
-So the claims of every session that may need one are sent first, whole; then the re-grant
-pass runs beside the remaining claims and the agent bindings, one lane failing logged and
-never stopping the other. A claim waits for that second lane only when the gateway knows
-nothing reads it before the grant (`http_session.claim_may_wait`, looked up by the stub
-session token both are kept under; no record is the first group): a live grant of a start
+So the re-grant pass runs beside the claims, one lane failing logged and never stopping
+the other, and a session that may need its claim is granted again right behind that
+claim (sent once, by whichever lane reaches it first), never behind another session's.
+The other lane sends those claims first, then the rest, then the agent bindings. A
+session's re-grant goes ahead of its claim only when the gateway knows nothing reads the
+claim before the grant (`http_session.claim_may_wait`, looked up by the stub session
+token both are kept under; no record means it may need it): a live grant of a start
 that kept no stub, served only Kiro Crew's control plane, and is not confined, by the
 start or by the claim (`test_mcp_gateway_claim_order_after_restart.py`,
-`test_mcp_gateway_regrant_before_claims.py`,
+`test_mcp_gateway_regrant_before_claims.py`, `test_manager_http_regrant_lanes.py`,
 `test_mcp_gateway_restart_replay_side_by_side.py`). The pass sends one frame after another, sessions a person waits
 on first (the grant's `caller.origin` is `person`), then a conductor's, then the rest,
 each group in its old order (`_pass_rank`, `test_mcp_http_regrant_order.py`). A projection a
@@ -3140,8 +3142,9 @@ person's turn re-sends (`apply_pending_mcp_reinjection`) loads with that turn's 
 turn, which its budget claim raises to the person's lane (`session_parts.claims._budget_claim`),
 re-sends as a person's, the mark its cold start already mints; a worker's turn stays
 background (`test_kas_mcp_reinject_priority.py`). gatewayd's `http grant recorded` line
-names the grant's session key, origin and whether it is a re-grant. A record the daemon does not grant again on that socket is
-dropped, and that session's servers answer `401`. Until that first pass is over the
+names the grant's session key, origin and whether it is a re-grant. A record the daemon refuses to grant again on that socket is
+dropped, and that session's servers answer `401`; one a daemon answered `no listener` for
+(its front not up yet, or stopped) is kept for the next pong. Until that first pass is over the
 restarted daemon holds a request no live grant admits (`_authorized_or_held`, on all three
 routes), whether or not its body is all in: a body still arriving stays where it is, as
 the rest of the connection does (a split POST is held and served like a whole one, and holds
@@ -3244,8 +3247,11 @@ copy's table (another grant's live session there) is never rebuilt. A grant revo
 while a session of it opened, on this path or a first `initialize`, keeps nothing: the
 session is closed and the request answered `401`. A restart the gateway itself starts (a
 server added, edited or deleted: `mcp_broker._keep_mcp_handshakes` before
-`_stop_mcp_broker` when the broker starts again) first asks the old daemon, over the
-owner-checked control socket, for the `initialize` params each engine process sent it
+`_stop_mcp_broker` when the broker starts again) first asks the old daemon, and each
+liveness pong (30 s) asks the running one, so that a crash loses at most what one interval
+brought (`http_session.regrant_after_restart`). The ask goes over the
+owner-checked control socket, names the last change the gateway heard of (`since`, so an
+unchanged grant is not sent again), and is for the `initialize` params each engine process sent it
 (`http_grant` with `handshakes`; KAS 0.66.117 sends the same params from every MCP client of
 a process, so the answer names each distinct params object once with the pid and start id
 of every engine that sent it: about 23 bytes an engine, 46 KB at 2000, under the
@@ -3258,13 +3264,25 @@ check, so `_engine_init` finds them. The ask is bounded by `_GRANT_TIMEOUT_SECS`
 answer that is missing, late, past the read limit or malformed keeps nothing and the
 restart goes on; it logs one warning (`handshakes not carried`) when an answer came but
 could not be read or used, and only a debug line when no daemon answered at all or the
-daemon runs no HTTP front (`no listener`), where nothing could have been carried. Left
-over: after a crash, or when nothing was carried, until an engine process sends the
-restarted daemon one `initialize` (a new chat, a session load, or the first such reset),
-each of its sessions' first request per server still meets the `404` once.
-One no `initialize` took closes with the grant, at once: one still opening is
-cancelled and hangs up (`_discard_ahead`), so the per-key spawn lock and the gate
-place its handler waited in are freed for another chat's stub of that server.
+daemon runs no HTTP front (`no listener`), where nothing could have been carried. The
+answer also names, per grant, each MCP session with a digest of the handshake result its
+client was given and whether it asked for a resource subscription
+(`http_front_carry.SESSIONS_FIELD`). As a stdio stub does on its reconnect
+(`stub_link._replay_initialize`, `stub_bridge.StubSession.has_live_subscriptions`), the
+new daemon resumes no session that asked for one, and none whose server now answers its
+handshake differently: the request meets the `404` and the engine opens the server again.
+So does a third-party session the gateway had not heard of. Known limit: a subscription
+asked for after the last pong before a crash is not known, so that session is resumed
+without its updates. Left over: when nothing was carried, until an engine process sends
+the restarted daemon one `initialize` (a new chat, a session load, or the first such
+reset), each of its sessions' first request per server still meets the `404` once.
+Every shared server's session belongs to its grant from the start of its open until a
+request keeps it or it closes (`_Grant.opening`), whoever waits for it: the first
+`initialize` that took one opened ahead, a request opening one of its own, or a rebuild.
+So it closes with the grant, at once: one still opening hangs up, and the per-key spawn
+lock and the gate place its handler waited in are freed for another chat's stub of that
+server. The same holds for a frame taken off a session's queue: before the front waits
+for anything, a new frame is queued and each dropped server request's refusal is written.
 Responses return on the POST that asked; notifications
 and server requests go out on the session's GET event stream. `server/discover` is
 answered `-32601` so KAS initializes. KAS 0.66.117 keeps an http element's headers
@@ -7855,8 +7873,8 @@ call of that turn refused. So the gateway keeps the last claim frame it built fo
 each live session (`claim._SENT_CLAIMS`, dropped with the session's agent binding
 at teardown) and sends them again once a daemon it spawned is serving
 (`GatewayManager._replay_bindings_when_ready`, held in `manager_http_regrant.py`: the
-claims of the sessions that may need one, then `claim.replay_claims` of the rest and
-`claim.replay_agent_bindings` beside the HTTP front's re-grant pass). The frame is replayed as built, with the runtime's
+claims of the sessions that may need one, then those of the rest and
+`claim.replay_agent_bindings`, beside the HTTP front's re-grant pass). The frame is replayed as built, with the runtime's
 start token read when the claim was made, so a recycled pid is not named.
 
 A claim carries a session key or gatewayd discards it, so every provider is told

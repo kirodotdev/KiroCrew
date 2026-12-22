@@ -12,12 +12,15 @@ record, until ``spawn_release`` or prune); a child the run opens takes its
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers import work_ledger as wlh
+from kiro_crew.subagent_wait_reasons import stopped_before_start
 
 #: The reply line for a run whose record has no selection.
 NOT_APPLIED = "mcp_servers not applied: this run already has every MCP server of its agent"
@@ -26,6 +29,8 @@ NOT_APPLIED = "mcp_servers not applied: this run already has every MCP server of
 #: re-injection: nothing reloads it, so this run continues without the new servers.
 logger = logging.getLogger(__name__)
 
+#: The audited operation of a continue's grant.
+OPERATION = "spawn.continue.grant_mcp"
 #: The code a continue answers when the run's record may be wider than asked.
 OUTCOME_UNKNOWN = "outcome_unknown"
 #: A continue naming servers from a session that is not the run's recorded parent.
@@ -78,6 +83,60 @@ def _grant(conv_key: str, conv_id: str, names: tuple[str, ...], parent: str) -> 
     )
 
 
+class ContinueGrant:
+    """The servers one ``spawn_continue`` names, granted under its continuation's claim.
+
+    The manager's claim on the conversation is the one owner: :meth:`around` runs the
+    dispatch inside it, so the grant is written once nothing else holds the conversation
+    (:meth:`_write`) and is taken back before the claim ends. No other continuation, with
+    servers or without, starts on a record that may be put back.
+    """
+
+    def __init__(self, state: Any, raw: object, conv_id: str, parent: str) -> None:
+        self._state, self._raw, self._conv_id, self._parent = state, raw, conv_id, parent
+        self._key = f"subagent:{conv_id}"
+        self.done: Any = None
+        #: What the reply carries when the run started.
+        self.keys: dict[str, Any] = {}
+        #: Why nothing was granted, and then why the record could not be put back.
+        self.refusal: web.Response | None = None
+
+    async def _write(self) -> str:
+        self.done, self.keys, self.refusal = await grant_for_continue(
+            self._state, self._raw, self._conv_id, self._parent
+        )
+        if self.refusal is not None:
+            code = json.loads(self.refusal.text or "{}").get("code", "")
+            wlh._audit(self._parent, OPERATION, "denied", resources=self._key, error=code)
+            return f"mcp_servers refused: {code}"
+        if self.done is not None and self.done.added:
+            names = ",".join(self.done.added)
+            wlh._audit(self._parent, OPERATION, "ok", resources=f"{self._key} {names}")
+        return ""
+
+    async def _take_back(self) -> None:
+        if self.done is not None:
+            self.refusal = await undo(self._key, self.done)
+        if self.done is not None and self.done.added:
+            outcome = "ok" if self.refusal is None else "error"
+            wlh._audit(self._parent, f"{OPERATION}.take_back", outcome, resources=self._key)
+
+    def around(self, dispatch: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        """*dispatch* with the grant; a run that did not start leaves none behind."""
+
+        async def run(*args: Any, **kw: Any) -> Any:
+            try:
+                info = await dispatch(*args, _before_accept=self._write, **kw)
+            except BaseException:  # a gateway stop, or a raise: least scope, never wider
+                await self._take_back()
+                raise
+            if not info or (info.done and info.error) or stopped_before_start(info):
+                await self._take_back()
+            return info
+
+        return run
+
+
 async def grant_for_continue(
     state: Any, raw: object, conv_id: str, parent: str
 ) -> tuple[Any, dict[str, Any], web.Response | None]:
@@ -97,18 +156,6 @@ async def grant_for_continue(
     except sel.SelectionRefused as exc:
         return None, {}, web.json_response({"error": str(exc), "code": exc.code}, status=400)
     conv_key = f"subagent:{conv_id}"
-    if state.subagents._conversation_busy(conv_key) is not None:
-        return (
-            None,
-            {},
-            web.json_response(
-                {
-                    "error": "conversation_busy: the run is in flight; nothing was written",
-                    "code": "conversation_busy",
-                },
-                status=409,
-            ),
-        )
     landed: list[Any] = []
 
     def write() -> tuple[Any, str]:
@@ -219,18 +266,13 @@ async def undo(conv_key: str, done: Any) -> web.Response | None:
     return None
 
 
-async def abandon_and_undo(admission: Any, conv_key: str, done: Any) -> web.Response | None:
-    """Abandon the admitted child of a continue that did not start, then :func:`undo`.
-
-    The undo runs whatever the abandon does: an abandon that raises is logged, so the
-    record never keeps a grant the run did not get and the route still answers its
-    own refusal.
-    """
+async def abandon(admission: Any, conv_id: str) -> None:
+    """Abandon the admitted child of a continue that did not start; the route still
+    answers its own refusal when that raises."""
     try:
         await admission.abandon()
-    except Exception:  # noqa: BLE001 - the grant is put back whatever abandon did
-        logger.warning("abandon of the continue on %s raised", conv_key, exc_info=True)
-    return await undo(conv_key, done)
+    except Exception:  # noqa: BLE001 - see above
+        logger.warning("abandon of the continue on %s raised", conv_id, exc_info=True)
 
 
 def dispatch_raised(taken_back: bool) -> web.Response:

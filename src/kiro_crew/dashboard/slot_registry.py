@@ -1328,7 +1328,8 @@ class SlotRegistry:
         if runtime_fabric_on():  # a worker that holds no main slot is not counted
             from kiro_crew.worker_mcp_selection import slots_counted_by_main  # noqa: PLC0415
 
-            return len(slots_counted_by_main(owner._slots)) + len(under - owner._slots.keys())
+            # A reservation is judged by its key as a published slot is, each key once.
+            return len(slots_counted_by_main({**dict.fromkeys(under), **owner._slots}))
         return len(owner._slots) + len(under - owner._slots.keys())
 
     @staticmethod

@@ -99,6 +99,8 @@ async def served_over_http(
         return entries
     if scope == "control_plane":
         http_rule.note_handed_back_start(runtime, token, session_key)
+    # Off the loop, as ``claim`` asks it: the tier read can touch the governance profile.
+    confined = await asyncio.to_thread(session_confined, runtime)
     return await serve_over_http(
         socket,
         pid,
@@ -106,7 +108,7 @@ async def served_over_http(
         token,
         entries,
         _per_chat_launch(runtime, session_key, work_dir or ""),
-        confined=session_confined(runtime) or scope == "control_plane",
+        confined=confined or scope == "control_plane",
         work_dir=str(work_dir or ""),
     )
 

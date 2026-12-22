@@ -472,7 +472,7 @@ def test_a_board_the_tool_gate_refuses_is_left_unstarted_and_said_once(monkeypat
 
 def _starts_on_disk() -> list[str]:
     path = wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR / "starts.log"
-    return path.read_text(encoding="utf-8").split() if path.exists() else []
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
 
 def test_every_start_is_recorded_before_its_create(monkeypatch) -> None:
@@ -490,7 +490,10 @@ def test_every_start_is_recorded_before_its_create(monkeypatch) -> None:
     _run_starts(gateway, writes, ids)
     assert sorted(gateway.created) == sorted(ids)
     assert unrecorded_at_create == []
-    assert sorted(_starts_on_disk()) == sorted(ids)
+    lines = _starts_on_disk()
+    assert sorted(line for line in lines if " " not in line) == sorted(ids)
+    # Beside each, the session it opened, for a start cut before its bind.
+    assert sorted(line.split()[0] for line in lines if " " in line) == sorted(ids)
 
 
 def test_the_restart_pass_stops_at_the_limit_and_says_so_once(monkeypatch) -> None:

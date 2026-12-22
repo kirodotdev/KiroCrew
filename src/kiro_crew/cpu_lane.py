@@ -338,7 +338,8 @@ class ThreadGate:
         self.people = 0
         self.running = 0
         self._held: Deque[tuple[float, Callable[[], bool]]] = deque()
-        self._timer: threading.Timer | None = None
+        self._timer: threading.Timer | asyncio.TimerHandle | None = None
+        self._timer_due = 0.0
 
     def background_now(self) -> bool:
         """Whether a call submitted now is background work: marked as a class
@@ -392,12 +393,19 @@ class ThreadGate:
 
     def _arm_locked(self) -> None:
         # One timer at a time: it lets the oldest held call go at its bound even when
-        # no running call finishes before then.
-        if self._timer is None and self._held:
-            wait = max(0.0, self._held[0][0] + THREAD_HOLD_MAX_SECS - time.monotonic())
-            self._timer = threading.Timer(wait, self._on_timer)
-            self._timer.daemon = True
-            self._timer.start()
+        # no running call finishes before then. On a loop it is the loop's own, since
+        # starting a thread waits for it to run. One a second past due died with its loop.
+        now = time.monotonic()
+        if not self._held or (self._timer is not None and now < self._timer_due + 1.0):
+            return
+        wait = max(0.0, self._held[0][0] + THREAD_HOLD_MAX_SECS - now)
+        self._timer_due = now + wait
+        try:
+            self._timer = asyncio.get_running_loop().call_later(wait, self._on_timer)
+        except RuntimeError:  # no loop runs on this thread
+            timer = self._timer = threading.Timer(wait, self._on_timer)
+            timer.daemon = True
+            timer.start()
 
     def _on_timer(self) -> None:
         with self._lock:

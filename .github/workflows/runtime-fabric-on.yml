@@ -89,7 +89,7 @@ jobs:
             echo "the lane runs: $EVENT"
             exit 0
           fi
-          git diff --name-only -z HEAD^1 HEAD | tr '\0' '\n' > "$RUNNER_TEMP/changed.txt"
+          git diff --name-only --no-renames -z HEAD^1 HEAD | tr '\0' '\n' > "$RUNNER_TEMP/changed.txt"
           python scripts/ci_runtime_fabric_on_lane.py scope "$RUNNER_TEMP/changed.txt"
 
   on-lane:

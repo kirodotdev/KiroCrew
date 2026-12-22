@@ -210,7 +210,9 @@ def in_scope(path: str, files: set[str], seams: set[str]) -> bool:
 
 
 def scope(changed: Iterable[str], root: Path = ROOT) -> bool:
-    files = set(lane_files(root))
+    # A ledgered file counts when it is gone too: its rows then name tests that never run.
+    ledger = load_ledger(root / LEDGER.relative_to(ROOT))
+    files = set(lane_files(root, ledger)) | {line.path for line in ledger}
     seams = guard_paths(root / GUARD_DATA.relative_to(ROOT))
     return any(in_scope(path.strip(), files, seams) for path in changed if path.strip())
 
@@ -225,6 +227,8 @@ class Verdict:
     reds: int
     ledgered: int
     ran: int
+    errored: int
+    skipped: int
     not_run: list[str] = field(default_factory=list)
     skip_runs: list[str] = field(default_factory=list)
 
@@ -337,7 +341,9 @@ def compare(
         probe_errors=probe_errors,
         reds=len(reds),
         ledgered=len(held),
-        ran=len(outcomes),
+        ran=sum(outcome in ("passed", "failed") for outcome in outcomes.values()),
+        errored=sum(outcome == "error" for outcome in outcomes.values()),
+        skipped=sum(outcome == "skipped" for outcome in outcomes.values()),
         not_run=not_run,
         skip_runs=skip_runs,
     )
@@ -348,7 +354,8 @@ def render(verdict: Verdict) -> str:
     lines = [
         f"## Runtime Fabric On: {head}",
         "",
-        f"{verdict.ran} tests ran with the switch on; {verdict.reds} failed; "
+        f"{verdict.ran} tests passed or failed with the switch on; {verdict.errored} more "
+        f"errored outside the test and {verdict.skipped} skipped. {verdict.reds} are red; "
         f"the ledger holds {verdict.ledgered}.",
     ]
     sections = (

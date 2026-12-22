@@ -435,6 +435,8 @@ class ChatSharePlacement(main.ChatSharePlacement):
         placed = await cast(FabricRuntimeOwnership, runtime_ownership.table()).acquire(
             self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
         )
+        runtime = placed.runtime  # closed, so it is never kept as a spare nobody can join
+        runtime_ownership.table().close_runtimes_to_joins(lambda other: other is runtime)
         return self._accept(placed)
 
     def _accept(self, placed: Acquisition) -> AcpRuntime:

@@ -211,6 +211,7 @@ async def continue_conversation_async(
     approval_mode: str | None = None,
     silent: bool = False,
     _settings_from: str = "",
+    _grant: Any = None,
 ) -> SubagentInfo | None:
     original, refusal = self._claim_continuation(conv_id, task, parent_session_key)
     if refusal is not None:
@@ -218,7 +219,9 @@ async def continue_conversation_async(
     result: SubagentInfo | None = None
     raised = True
     try:
-        result = await self._continuation.continue_conversation_async_impl(
+        run = self._continuation.continue_conversation_async_impl
+        # A grant is written, and taken back, inside this claim (``continue_mcp_grant``).
+        result = await (run if _grant is None else _grant.around(run))(
             conv_id,
             task,
             parent_session_key,

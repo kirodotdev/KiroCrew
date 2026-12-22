@@ -10,6 +10,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import queue
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,6 +19,7 @@ import pytest
 
 from kiro_crew import kas_mcp_lazy as lazy
 from kiro_crew.mcp_gateway import per_chat_record
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _TOOLS = lazy.list_key("tools/list", {})
 
@@ -394,3 +397,59 @@ def test_a_line_nested_past_the_parser_does_not_end_the_relay():
     server._from_server(server.backend, line)
     server.from_client(line)
     assert out.getvalue().strip() == line
+
+
+# -- the client's lines --
+
+
+def test_a_clients_answer_is_queued_past_a_full_write_queue():
+    """The server waits for it, and nobody could be told it was refused."""
+    backend: Any = object.__new__(lazy._Backend)
+    backend.proc = SimpleNamespace(stdin=io.BytesIO())
+    backend._write_lock = threading.Lock()
+    backend._writes = queue.SimpleQueue()
+    backend._writer = threading.current_thread()  # nothing drains it here
+    backend.write_broken = backend.stopping = False
+    backend._queued = lazy._WRITE_QUEUE_CAP
+    server, _out = _server(None)
+    server.backend = backend
+    server.asked = {'"q"'}
+    answer = b'{"jsonrpc":"2.0","id":"q","result":{}}'
+    assert backend.write(answer) is False
+    server._client_answer(json.loads(answer), answer)
+    assert backend._writes.get_nowait()[0] == answer + b"\n" and server.asked == set()
+
+
+def test_held_lines_are_bounded_in_bytes_and_one_longer_line_is_taken_alone():
+    lines = lazy._Lines()
+    big = b"x" * (lazy._WRITE_QUEUE_CAP + 1)
+    assert lines.put(big) and not lines.put(b"y")
+    assert lines.get() == big and lines.put(b"y")
+    taken = 1
+    while lines.put(b"z"):
+        taken += 1
+    assert taken * lazy._LINE_COST <= lazy._WRITE_QUEUE_CAP
+
+
+def test_a_line_there_is_no_room_for_is_refused_and_a_reply_behind_it_passes(monkeypatch):
+    """The relay is stuck in the first line, as in a handshake that waits for the reply."""
+    server, out = _server(None)
+    released = threading.Event()
+    replies: list[bytes] = []
+
+    def _from_client(line: bytes) -> None:
+        if lazy._is_reply(line):
+            replies.append(line)
+            released.set()
+        else:
+            released.wait(FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(server, "from_client", _from_client)
+    monkeypatch.setattr(lazy, "_WRITE_QUEUE_CAP", 4 * lazy._LINE_COST)
+    calls = [b'{"id":%d,"method":"tools/call"}\n' % n for n in range(9)]
+    note = b'{"method":"notifications/progress"}\n'
+    reply = b'{"id":"s1","result":{}}\n'
+    server.run(io.BytesIO(b"".join([*calls, note, reply])))
+    assert replies == [reply]
+    refused = _errors(out)
+    assert refused and refused == list(range(9 - len(refused), 9))

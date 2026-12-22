@@ -758,3 +758,48 @@ async def test_a_grant_whose_verdict_is_withdrawn_waits_for_the_next_one() -> No
     assert not waiting.done()
     http_rule.take_from_frame(grant, {"rule": http_rule.HAND_BACK})
     assert "is not started" in str(await finished(waiting, "the held request"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rule", [http_rule.STOPPED, http_rule.HAND_BACK, http_rule.PENDING])
+async def test_an_open_stream_ends_once_the_verdict_withdraws_its_server(
+    monkeypatch: pytest.MonkeyPatch, rule: str
+) -> None:
+    monkeypatch.setattr(
+        http_front,
+        "_register_for",
+        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
+    )
+    monkeypatch.setattr(http_rule, "RULE_WAIT_SECS", 0)
+    port = await start_front(_daemon, backend_up=lambda register: True)
+    try:
+        frame = {
+            "type": "http_grant",
+            "token": TOKEN,
+            "pid": os.getpid(),
+            "pid_start_id": None,
+            "stub_session_token": STUB,
+            "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+            "servers": {THIRD: []},
+            "rule": http_rule.NOT_IN_FORCE,
+        }
+        http_front.apply_grant(frame, os.getpid(), os.getpid())
+        [grant] = http_front._GRANTS.values()
+        auth = {"Authorization": f"Bearer {TOKEN}"}
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+        url = f"http://127.0.0.1:{port}/mcp/{THIRD}"
+        async with aiohttp.ClientSession() as http:
+            async with http.post(url, json=init, headers=auth) as resp:
+                auth["Mcp-Session-Id"] = resp.headers["Mcp-Session-Id"]
+            session = grant.sessions[auth["Mcp-Session-Id"]]
+            async with http.get(url, headers=auth) as stream:
+                note = {"jsonrpc": "2.0", "method": "notifications/message", "params": {"n": 1}}
+                session.events.put_nowait(note)
+                got = await finished(stream.content.readuntil(b"\n\n"), "the served event")
+                assert b'"n": 1' in got
+                body = {"stub_session_token": STUB, "rule": rule}
+                http_rule.apply_rule(body, os.getpid(), os.getpid())
+                session.events.put_nowait(dict(note, params={"n": 2}))
+                assert await finished(stream.content.read(), "the stream's end") == b""
+    finally:
+        await http_front.stop()

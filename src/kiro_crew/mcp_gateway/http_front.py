@@ -92,7 +92,7 @@ from collections.abc import Callable, Coroutine, Sequence
 from typing import Any, Optional
 
 from kiro_crew.mcp_caller import ORIGINS, CallerContext
-from kiro_crew.mcp_gateway import http_listener, http_rule
+from kiro_crew.mcp_gateway import http_front_carry, http_listener, http_rule
 from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
     _MIN_CONNECTIONS,
     _cap_connections,
@@ -103,8 +103,6 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
 from kiro_crew.mcp_gateway.http_front_events import EventQueue, OpenAsks, is_ask, sized
 from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
     _backend_up,
-    _close_unclaimed,
-    _discard_ahead,
     _kept_per_chat,
     _open_ahead,
     _open_one_ahead,
@@ -130,13 +128,14 @@ from kiro_crew.mcp_gateway.http_front_stream import (  # noqa: F401
     _next_event,
     call_event,
 )
+from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
 
 logger = logging.getLogger(__name__)
 
 #: The loopback address the listener binds. Nothing else is ever bound.
 LOOPBACK = "127.0.0.1"
-#: Largest request body read, the same bound a stub frame has.
-_MAX_BODY_BYTES = 64 * 1024 * 1024
+#: Largest request body or frame read: a stub's bound, which an operator can raise.
+_MAX_BODY_BYTES = max(64 * 1024 * 1024, READ_BUFFER_LIMIT_BYTES)
 #: The name of the task that drains a closed session's socket (:func:`_read_to_eof`).
 _DRAIN_TASK = "mcp-http-drain"
 #: How long a closed session waits for the daemon's serve task to end on its own.
@@ -242,6 +241,10 @@ class _Grant:
         #: grant serves (``http_per_chat``); every other server is served shared.
         self.per_chat: dict[str, tuple[str, str, Any]] = {}
         self.sessions: dict[str, Any] = {}
+        #: Its sessions no request keeps yet, from the start of :meth:`_VirtualSession.open`
+        #: to :func:`_keep` or their close, whoever waits for them: the grant's end closes
+        #: these as it closes ``sessions``. Set to ``None`` by that end: nothing opens after.
+        self.opening: Optional[set[_VirtualSession]] = set()
         #: One session per server opened when the grant was recorded, for KAS's
         #: first ``initialize`` of that server (:func:`_open_ahead`).
         self.ahead: dict[str, asyncio.Future[Optional[_VirtualSession]]] = {}
@@ -256,6 +259,10 @@ class _Grant:
         #: The params of the last ``initialize`` the engine sent this daemon on this
         #: grant, for its process's rebuilt sessions (:func:`_engine_init`).
         self.init_params: Optional[dict[str, Any]] = None
+        #: What a re-grant says of the sessions of the daemon before, and when what this
+        #: grant would say last changed (:mod:`http_front_carry`).
+        self.carried: Optional[dict[str, list[Any]]] = None
+        self.changed = 0
         #: Old session id -> its rebuild, until the rebuild's handshake is answered.
         self.rebuilding: dict[str, asyncio.Future[Any]] = {}
         #: The session's verdict under the organization's sandbox rule, and its
@@ -410,19 +417,8 @@ def apply_grant(
         _wake_held()
         return {"type": "http-regrant-done"}
     if frame.get("handshakes") is True:
-        # Before a restart the gateway starts: each engine process's own handshake
-        # params, which the gateway sends back in that process's re-grants. Each
-        # distinct params object once, with the (pid, start id) of every engine that
-        # sent it: KAS sends one shape, so a thousand engines stay a small answer.
-        # An engine with no start id is left out: a reused pid could match it.
-        groups: dict[str, Any] = {}
-        for g in _GRANTS.values():
-            if g.init_params and g.pid_start_id is not None:
-                group = groups.setdefault(json.dumps(g.init_params, sort_keys=True), {})
-                group.setdefault("init_params", g.init_params)
-                group.setdefault("engines", {})[(g.pid, g.pid_start_id)] = None
-        handshakes = [dict(v, engines=list(v["engines"])) for v in groups.values()]
-        return {"type": "http-handshakes", "handshakes": handshakes}
+        # What a later daemon needs to rebuild these sessions; the re-grants bring it back.
+        return http_front_carry.answer(_GRANTS.values(), frame.get("since"))
     token = frame.get("token")
     pid = frame.get("pid")
     caller_raw = frame.get("caller")
@@ -526,6 +522,8 @@ def apply_grant(
     if rejoin and isinstance(frame.get("init_params"), dict):
         # Its engine's own handshake, as this daemon's predecessor took it, whole.
         grant.init_params = frame["init_params"]
+    if rejoin:
+        http_front_carry.take(grant, frame, _session_cap(grant))
     _GRANTS[digest] = grant
     # The session's folder, as its claim carries it, from the same owner a claim's
     # folder is taken from: a third-party call is scoped to it even when the claim
@@ -638,8 +636,21 @@ class _VirtualSession:
 
         The one place a session's backend is asked for, so the organization's rule is
         asked here (``http_rule.held_back``), before anything opens. ``ConnectionError``
-        or ``OSError`` when it does not open; then nothing of it stays open.
+        or ``OSError`` when it does not open; then nothing of it stays open. A shared
+        server's session is the grant's from here on (``_Grant.opening``); a per-chat one
+        is its copy's (``http_per_chat.PerChatCopy._starting``).
         """
+        if self.per_chat is None:
+            if self.grant.opening is None:
+                raise ConnectionError("the grant ended")
+            self.grant.opening.add(self)
+        try:
+            await self._open(serve)
+        except BaseException:
+            self.close()  # its descriptors go now, not with the garbage collector
+            raise
+
+    async def _open(self, serve: ServeVirtual) -> None:
         refusal = await http_rule.held_back(self.grant, self.server)
         if refusal is not None:
             raise ConnectionError(refusal)
@@ -660,6 +671,10 @@ class _VirtualSession:
             mine.close()
             raise
         self.writer, self.reader = writer, reader
+        if self.closed:  # while the ends were made: its close found no writer to end
+            daemon_writer.close()
+            writer.close()
+            raise ConnectionError("the MCP session is closed")
         identity = VirtualIdentity(
             self.grant.caller,
             self.grant.pid,
@@ -672,11 +687,7 @@ class _VirtualSession:
             serve(daemon_reader, daemon_writer, identity), name=f"mcp-http-{self.server}"
         )
         self.tasks.append(self.serve_task)
-        try:
-            await self._attach(reader)
-        except BaseException:
-            self.close()  # its descriptors go now, not with the garbage collector
-            raise
+        await self._attach(reader)
         self.tasks.append(asyncio.create_task(self._pump(reader), name="mcp-http-pump"))
 
     async def _attach(self, reader: asyncio.StreamReader) -> None:
@@ -751,10 +762,17 @@ class _VirtualSession:
                         )
                         continue
                 msg = sized(msg, len(line))
-                for evicted in self.events.make_room(msg):
-                    await self._refuse_evicted(evicted)
+                evicted = self.events.make_room(msg)
                 self._note_ask(msg)
                 self.events.put_nowait(msg)
+                # Every frame has its place before the wait below, which a close cancels:
+                # the new one is queued, and each dropped request's refusal is written.
+                for frame in evicted:
+                    self._refuse_dropped(frame, "the client's event queue was full")
+                if self.writer is not None and any(map(is_ask, evicted)):
+                    # A serve that stops reading stops the pump.
+                    with contextlib.suppress(ConnectionError, OSError):
+                        await self.writer.drain()
         finally:
             self.close()
 
@@ -767,22 +785,6 @@ class _VirtualSession:
         elif msg.get("method") == "notifications/cancelled" and isinstance(msg.get("params"), dict):
             self.asked.closed(_id_key(msg["params"].get("requestId")))
 
-    async def _refuse_evicted(self, evicted: dict[str, Any]) -> None:
-        """Answer a server request dropped from the full queue, so its server waits for nothing.
-
-        A dropped notification is owed nothing. A dropped request (``method`` and ``id``)
-        never reached the client, so no answer would come: it gets a JSON-RPC error.
-        Only :meth:`_pump` puts on the queue, so the room it freed stays free meanwhile.
-        """
-        refusal = self._refusal(evicted, "the client's event queue was full")
-        writer = self.writer
-        if refusal is not None and writer is not None:
-            # Written now, not behind the write lock: a close cancels the pump while it waits.
-            _write_line(writer, refusal)
-            # Then wait for room, so a serve that stops reading stops the pump.
-            with contextlib.suppress(ConnectionError, OSError):
-                await writer.drain()
-
     def _refusal(self, frame: dict[str, Any], why: str) -> Optional[dict[str, Any]]:
         """The JSON-RPC error for a server request dropped unread, ``None`` for any other frame."""
         if not is_ask(frame):
@@ -793,7 +795,11 @@ class _VirtualSession:
         return {"jsonrpc": "2.0", "id": frame["id"], "error": error}
 
     def _refuse_dropped(self, frame: dict[str, Any], why: str) -> None:
-        """Refuse *frame* to its server if it is a request, as ``PerChatSession``'s does."""
+        """Answer *frame* to its server if it is a request, so that waits for nothing.
+
+        Written now, not behind the write lock: a close cancels what waits. A dropped
+        notification is owed nothing. As ``PerChatSession``'s does.
+        """
         if (refusal := self._refusal(frame, why)) is not None and self.writer is not None:
             _write_line(self.writer, refusal)
 
@@ -866,6 +872,8 @@ class _VirtualSession:
             if not waiter.done():
                 waiter.set_exception(ConnectionError("the MCP session closed"))
         self.grant.sessions.pop(self.session_id, None)
+        if self.grant.opening is not None:
+            self.grant.opening.discard(self)
         self.asked.clear()  # no answer can come any more: a stopping front looks again
 
     def _end_writer(self, writer: asyncio.StreamWriter, half: bool = False) -> None:
@@ -1094,14 +1102,16 @@ async def _handle_post(request: Any) -> Any:
             session = await _take_ahead(grant, server)
         if session is None:
             session = await _open_virtual(grant, server)
-            if session is None:
-                return _refuse(request, 503)
+            if session is None:  # a grant that ended meanwhile is told so, not retried
+                return _refuse(request, 503 if grant in _GRANTS.values() else 401)
         if not _keep(grant, session):
             return _refuse(request, 401)
         if isinstance(msg.get("params"), dict):
             grant.init_params = _kept_init(msg["params"])
+            http_front_carry.changed(grant)
     elif session.server != server:
         return _refuse(request, 404, grant)
+    http_front_carry.note_request(grant, session, msg)
     if "method" not in msg or "id" not in msg:
         try:
             await session.send(msg)
@@ -1158,6 +1168,8 @@ def _keep(grant: _Grant, session: Any) -> bool:
         session.close()
         return False
     grant.sessions[session.session_id] = session
+    if grant.opening is not None:
+        grant.opening.discard(session)
     grant.opened = True
     while len(grant.sessions) > _session_cap(grant):
         grant.sessions.pop(next(iter(grant.sessions))).close()
@@ -1179,13 +1191,16 @@ async def _rejoin(request: Any, grant: _Grant, server: str, session_id: str) -> 
     copy. Neither is handed capabilities the engine did not declare. A
     server request on it reaches only this session. Kiro Crew's own servers, which take
     nothing from it, need none seen. ``None`` when it does not qualify, no such
-    ``initialize`` was seen yet, or it takes no handshake: the caller answers as for
+    ``initialize`` was seen yet, it cannot be resumed as it was (:mod:`http_front_carry`),
+    or it takes no handshake: the caller answers as for
     any unknown id. One rebuild per id, which every request naming the id waits for:
     none is served on the session before its handshake is answered.
     """
     pending = grant.rebuilding.get(session_id)
     if pending is None:
-        init = _rejoin_init(request, grant, server)
+        init = None
+        if http_front_carry.may_rebuild(grant, server, session_id):
+            init = _rejoin_init(request, grant, server)
         if init is None:
             return None
         pending = asyncio.ensure_future(_rebuild(grant, server, session_id, init))
@@ -1236,6 +1251,8 @@ async def _rebuild(grant: _Grant, server: str, session_id: str, init: dict[str, 
         reply = await session.request(
             {"jsonrpc": "2.0", "id": "rejoin", "method": "initialize", "params": init}
         )
+        if "result" in reply and not http_front_carry.same_handshake(grant, session, reply):
+            reply = {}
         if "result" in reply:
             await session.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     except ConnectionError:
@@ -1252,6 +1269,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     from aiohttp import web
 
     call = asyncio.ensure_future(_answer(session, msg))
+    if msg.get("method") == "initialize":
+        call.add_done_callback(functools.partial(http_front_carry.note_answered, grant, session))
     plain = _ANSWER_AS_JSON_SECS
     if msg.get("method") == "tools/call":
         plain = min(plain, _CALL_AS_JSON_SECS)

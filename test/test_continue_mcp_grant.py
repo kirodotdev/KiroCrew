@@ -1,7 +1,7 @@
 """``spawn_continue(mcp_servers=...)``: adding a server a sub-agent reported missing.
 
 Pinned here: the fence and the write are the one ``mcp_grant_record.grant`` the
-worker grant uses; a run never gains a server its parent lacks; busy, gone, an
+worker grant uses; a run never gains a server its parent lacks; gone, an
 unknown or unheld name and an unsupported backend write nothing; a run on a named
 agent is not narrowed, so nothing is written and the reply says so; a kept KAS session
 still loaded is marked for re-injection, a run reloaded from disk reads the new record;
@@ -65,7 +65,6 @@ def world(monkeypatch):
         records=records,
         parents=parents,
         backend=ACP_BACKEND_KAS,
-        busy=None,
         provider=None,
         writes=0,
     )
@@ -89,7 +88,6 @@ def world(monkeypatch):
     monkeypatch.setattr(sel, "session_scope", lambda k: parents.get(k, (None, False)))
     monkeypatch.setattr(sel, "starter_scope", lambda k: parents.get(k, (None, False)))
     w.state = SimpleNamespace(
-        subagents=SimpleNamespace(_conversation_busy=lambda k: w.busy),
         sessions=SimpleNamespace(get_provider=lambda k: w.provider),
     )
     return w
@@ -154,7 +152,6 @@ def test_a_session_that_is_not_loaded_or_reinjects_gets_no_wait_note(world):
 @pytest.mark.parametrize(
     ("setup", "code", "status"),
     [
-        ("busy", "conversation_busy", 409),
         ("gone", "conversation_gone", 404),
         ("unknown", sel.UNKNOWN_CODE, 400),
         ("parent-lacks", sel.UNKNOWN_CODE, 400),
@@ -164,9 +161,7 @@ def test_a_session_that_is_not_loaded_or_reinjects_gets_no_wait_note(world):
 )
 def test_every_refusal_writes_nothing(world, setup, code, status):
     raw = ["slack"]
-    if setup == "busy":
-        world.busy = object()
-    elif setup == "gone":
+    if setup == "gone":
         world.records[KEY] = None
     elif setup == "unknown":
         raw = ["github"]

@@ -10,6 +10,8 @@ turn end sets ``_turn_done``, which re-shows the queue to the request hand-off
 from __future__ import annotations
 
 import asyncio
+import gc
+import weakref
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,8 +19,9 @@ from test_kas_step_request_between_turns import (
     PARENT,
     _kas_parent,
     _outcomes,
-    _parent_request,
     _read_and_decide,
+    _start_engine_turn,
+    _step_request,
     _step_tool_call,
 )
 
@@ -51,16 +54,18 @@ def _end_turn_over(handle, *frames) -> None:
 async def test_a_request_queued_in_the_step_of_a_prompt_terminal_is_handed_off():
     rt, _reader, proc, queue, handle, calls = _kas_parent(watched=True)
 
+    started: list[JsonRpcMessage] = []
+
     async def answered(*_args, **_kwargs) -> int:
         queue.put_nowait(JsonRpcMessage(id=9, result={"stopReason": "end_turn"}))
-        queue.put_nowait(_parent_request(71))
+        started.append(_start_engine_turn(queue, 71))
         return 9
 
     rt.send_request = AsyncMock(side_effect=answered)
     async for _event in handle.prompt("work", timeout=FALLBACK_TIMEOUT_SECS):
         pass
     await _settle()
-    assert calls == ["turn"] and handle._agent_turn_start.id == 71
+    assert calls == ["turn"] and handle._agent_turn_start is started[0]
     events = handle.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)
     assert await _read_and_decide(rt, handle, events, "yolo") == [71]
     assert (71, "allow_once") in _outcomes(proc)
@@ -73,7 +78,7 @@ async def test_a_request_queued_while_a_turn_start_fails_in_the_drain_is_handed_
     turn never starts (``session_handle_turn``: permission, then elicitation)."""
     rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
     stale = (
-        _parent_request(61)
+        _step_request(61)
         if stale_kind == "permission"
         else JsonRpcMessage(id=61, method=sorted(ELICITATION_METHODS)[0], params={})
     )
@@ -83,7 +88,7 @@ async def test_a_request_queued_while_a_turn_start_fails_in_the_drain_is_handed_
     assert calls == [] and not handle.agent_turn_pending()
 
     async def cancelled(*_args, **_kwargs):
-        queue.put_nowait(_parent_request(62))  # lands while this turn starts
+        queue.put_nowait(_step_request(62))  # lands while this turn starts
         raise asyncio.CancelledError
 
     handle.reject_tool = cancelled  # type: ignore[method-assign]
@@ -99,7 +104,7 @@ async def test_a_request_queued_while_a_turn_start_fails_in_the_drain_is_handed_
 @pytest.mark.asyncio
 async def test_two_requests_queued_unread_are_one_hand_off_and_both_stay_queued():
     _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
-    _end_turn_over(handle, _parent_request(71), _parent_request(72))
+    _end_turn_over(handle, _step_request(71), _step_request(72))
     await _settle()
     assert calls == ["turn"] and handle._agent_turn_start.id == 71
     assert [m.id for m in queue._queue] == [71, 72]  # type: ignore[attr-defined]
@@ -109,7 +114,7 @@ async def test_two_requests_queued_unread_are_one_hand_off_and_both_stay_queued(
 async def test_a_request_behind_tool_call_frames_starts_the_turn_at_the_first_call():
     _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
     call = JsonRpcMessage.from_dict(_step_tool_call())
-    _end_turn_over(handle, call, _parent_request(71))
+    _end_turn_over(handle, call, _step_request(71))
     await _settle()
     assert calls == ["turn"] and handle._agent_turn_start is call
 
@@ -126,7 +131,7 @@ async def test_a_turn_end_with_no_request_queued_hands_off_nothing():
 @pytest.mark.asyncio
 async def test_the_death_sentinel_alone_hands_off_nothing():
     _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
-    _end_turn_over(handle, _parent_request(71))  # installs the seam; hands 71 off
+    _end_turn_over(handle, _step_request(71))  # installs the seam; hands 71 off
     await _settle()
     handle._agent_turn_start = None
     calls.clear()
@@ -139,7 +144,7 @@ async def test_the_death_sentinel_alone_hands_off_nothing():
 @pytest.mark.asyncio
 async def test_a_second_turn_end_while_a_turn_is_pending_adds_no_hand_off():
     _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
-    _end_turn_over(handle, _parent_request(71))
+    _end_turn_over(handle, _step_request(71))
     handle._turn_done.clear()
     handle._turn_done.set()
     await _settle()
@@ -150,7 +155,7 @@ async def test_a_second_turn_end_while_a_turn_is_pending_adds_no_hand_off():
 async def test_no_hand_off_while_a_response_is_awaited_or_the_prompt_reader_left():
     _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
     handle._awaited_responses.add(5)
-    _end_turn_over(handle, _parent_request(71))
+    _end_turn_over(handle, _step_request(71))
     handle._awaited_responses.clear()
     handle._abandoned_prompt_id = 4
     handle._turn_done.clear()
@@ -164,7 +169,7 @@ async def test_a_watcher_that_stopped_gets_no_hand_off():
     _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
     install_reshow(handle)
     handle._turn_done.clear()
-    handle._queue.put_nowait(_parent_request(71))
+    handle._queue.put_nowait(_step_request(71))
     handle.watch_agent_turns(None)
     handle._turn_done.set()
     await _settle()
@@ -181,7 +186,7 @@ def test_a_set_with_no_running_loop_never_raises_where_main_s_does_not():
     _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
     install_reshow(handle)
     handle._turn_done.clear()
-    queue._queue.append(_parent_request(62))  # type: ignore[attr-defined]  # queued while a turn read
+    queue._queue.append(_step_request(62))  # type: ignore[attr-defined]  # queued while a turn read
     handle._turn_done.set()
     assert handle._turn_done.is_set() and calls == []
 
@@ -191,7 +196,7 @@ async def test_an_equal_earlier_frame_does_not_move_the_scan_to_a_left_request()
     _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
     install_reshow(handle)
     handle._turn_done.clear()
-    old_call, left, new_call = _tool_call(), _parent_request(61), _tool_call()
+    old_call, left, new_call = _tool_call(), _step_request(61), _tool_call()
     assert old_call == new_call and old_call is not new_call
     queue._queue.extend([old_call, left, new_call])  # type: ignore[attr-defined]
     queue.note_left([old_call, left])
@@ -205,7 +210,7 @@ async def test_a_left_frame_before_a_new_request_starts_the_turn_at_the_new_one(
     _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
     install_reshow(handle)
     handle._turn_done.clear()
-    left_call, left, new = _tool_call("a"), _parent_request(61), _parent_request(62)
+    left_call, left, new = _tool_call("a"), _step_request(61), _step_request(62)
     queue._queue.extend([left_call, left, new])  # type: ignore[attr-defined]
     queue.note_left([left_call, left])
     handle._turn_done.set()
@@ -218,7 +223,7 @@ async def test_a_left_request_before_only_tool_calls_hands_off_nothing():
     _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
     install_reshow(handle)
     handle._turn_done.clear()
-    left, call = _parent_request(61), _tool_call()
+    left, call = _step_request(61), _tool_call()
     queue._queue.extend([left, call])  # type: ignore[attr-defined]
     queue.note_left([left])
     handle._turn_done.set()
@@ -230,7 +235,7 @@ async def test_a_left_request_before_only_tool_calls_hands_off_nothing():
 async def test_a_none_sentinel_between_a_call_and_a_request_is_skipped_in_the_scan():
     _rt, _reader, _proc, _queue, handle, calls = _kas_parent(watched=True)
     call = _tool_call()
-    _end_turn_over(handle, call, None, _parent_request(71))
+    _end_turn_over(handle, call, None, _step_request(71))
     await _settle()
     assert calls == ["turn"] and handle._agent_turn_start is call
 
@@ -247,10 +252,10 @@ def test_a_claude_or_a_jobs_queue_gets_no_wrapper(queue_class):
 async def test_many_turns_leave_one_wrapper_layer():
     _rt, _reader, _proc, _queue, handle, _calls = _kas_parent(watched=True)
     install_reshow(handle)
-    wrapped, rearm = handle._turn_done.set, handle._rearm_agent_turn
+    wrapped = handle._turn_done.set
     for _ in range(3):
         install_reshow(handle)
-    assert handle._turn_done.set is wrapped and handle._rearm_agent_turn is rearm
+    assert handle._turn_done.set is wrapped and "_rearm_agent_turn" not in vars(handle)
 
 
 @pytest.mark.asyncio
@@ -259,9 +264,11 @@ async def test_the_hand_off_waits_until_the_old_turn_has_unwound():
     leave, and the next turn must not start under the old one's ``finally``."""
     rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
 
+    started: list[JsonRpcMessage] = []
+
     async def answered(*_args, **_kwargs) -> int:
         queue.put_nowait(JsonRpcMessage(id=9, result={"stopReason": "end_turn"}))
-        queue.put_nowait(_parent_request(71))
+        started.append(_start_engine_turn(queue, 71))
         return 9
 
     rt.send_request = AsyncMock(side_effect=answered)
@@ -299,13 +306,13 @@ async def test_a_request_queued_in_the_step_of_the_engine_s_turn_end_is_handed_o
     from kiro_crew.acp.kas_wire import KIND_TURN_END, KIND_TURN_START
 
     _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
-    queue.put_nowait(_parent_request(61))
+    queue.put_nowait(_step_request(61))
     await _settle()
     assert calls == ["turn"]
     for frame in (_info(KIND_TURN_START), _info(KIND_TURN_END, stopReason="end_turn")):
         frame["params"]["sessionId"] = PARENT
         queue.put_nowait(JsonRpcMessage.from_dict(frame))
-    queue.put_nowait(_parent_request(62))
+    queue.put_nowait(_step_request(62))
     kinds = []
     async for event in handle.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS):
         kinds.append(event.kind)
@@ -321,7 +328,7 @@ def test_a_rearm_with_no_running_loop_never_raises_where_main_s_does_not():
         install_reshow(handle)
         handle._turn_done.clear()
         rt._turn_active_sessions.add(PARENT)
-        queue._queue.append(_parent_request(62))  # type: ignore[attr-defined]
+        queue._queue.append(_step_request(62))  # type: ignore[attr-defined]
         handle._turn_done.set()  # the show runs with the turn active: it waits for the rearm
         await _settle()
         rt._turn_active_sessions.discard(PARENT)
@@ -338,7 +345,7 @@ async def test_a_send_that_fails_with_a_request_queued_is_handed_off():
     rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
 
     async def failing(*_args, **_kwargs) -> int:
-        queue.put_nowait(_parent_request(62))
+        queue.put_nowait(_step_request(62))
         raise RuntimeError("send failed")
 
     rt.send_request = AsyncMock(side_effect=failing)
@@ -347,3 +354,35 @@ async def test_a_send_that_fails_with_a_request_queued_is_handed_off():
             pass
     await _settle()
     assert calls == ["turn"] and handle._agent_turn_start.id == 62
+
+
+@pytest.mark.asyncio
+async def test_a_request_queued_behind_an_awaited_response_opens_a_turn_when_the_wait_ends():
+    """No turn ran, so no turn end shows it: the end of the last wait does."""
+    _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
+    wait = asyncio.create_task(handle._wait_for_response(5))
+    await _settle()
+    assert handle._awaited_responses == {5}
+    # Both in one read: the request is queued before the waiter runs again.
+    queue.put_nowait(JsonRpcMessage(id=5, result={}))
+    queue.put_nowait(_step_request(71))
+    await finished(wait, "the wait")
+    await _settle()
+    assert calls == ["turn"] and handle._agent_turn_start.id == 71
+
+
+@pytest.mark.asyncio
+async def test_what_a_cancelled_turn_left_is_not_held_once_it_leaves_the_queue():
+    _rt, _reader, _proc, queue, _handle, _calls = _kas_parent(watched=True)
+    left = _step_request(61)
+    gone = weakref.ref(left)
+    queue.note_left([left, None])  # None: the death sentinel a dead runtime queued
+    queue.put_nowait(left)
+    assert queue.oldest() is None
+    del left
+    queue.get_nowait()
+    gc.collect()
+    assert gone() is None
+    fresh = _step_request(62)
+    queue.put_nowait(fresh)
+    assert queue.oldest() is fresh

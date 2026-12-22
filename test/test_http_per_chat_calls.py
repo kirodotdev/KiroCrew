@@ -141,6 +141,28 @@ async def test_progress_reaches_the_session_that_asked_for_it_under_its_own_toke
     assert copy._progress_to == {}
 
 
+async def test_a_harness_token_goes_up_as_it_is_unless_a_call_holds_it(servers):
+    """An approval names the call by it, and two chats may still pick the same one."""
+    server = servers[0]
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    calls = [_call(chat, 1, "hold", token="tooluse_a"), _call(agent, 1, "hold", token="tooluse_a")]
+    await async_wait_until(lambda: len(server.calls()) == 2)
+    first, second = [m["params"]["_meta"]["progressToken"] for m in server.calls()]
+    assert first == "tooluse_a" and second != first
+    params = {"progressToken": second, "progress": 1}
+    server.events.put_nowait(
+        {"jsonrpc": "2.0", "method": "notifications/progress", "params": params}
+    )
+    await async_wait_until(lambda: agent.events.qsize() == 1)
+    assert agent.events.get_nowait()["params"]["progressToken"] == "tooluse_a"
+    assert chat.events.empty()
+    server.release.set()
+    for call in calls:
+        await await_until(call, what="a held call")
+    assert copy._progress_to == {}
+
+
 async def test_a_request_named_by_the_copys_id_reaches_the_session_whose_call_it_is(servers):
     server = servers[0]
     copy = _copy(servers)
@@ -264,6 +286,9 @@ async def test_a_refused_subscription_is_not_kept_and_their_number_is_bounded(se
     # A refused unsubscribe leaves the last holder subscribed, as the server does.
     await chat.request(_resource("unsubscribe", "page://0"))
     assert list(copy._subscribers) == ["page://0"]
+    # So does a refused repeat of the subscribe it already holds.
+    await chat.request(_resource("subscribe", "page://0"))
+    assert list(copy._subscribers) == ["page://0"]
 
 
 async def test_a_call_whose_client_hung_up_is_still_the_sessions_to_stop(servers):
@@ -340,3 +365,42 @@ async def test_an_empty_tool_list_is_never_answered_from_the_record(servers):
     assert copy.stop_if_idle(copy.last_activity + 10**6)
     assert (await session.request(listing))["result"] == {"tools": second.tools}
     assert not copy.running
+
+
+async def test_lists_a_slow_start_left_unanswered_are_checked_behind_the_call(servers, monkeypatch):
+    server = servers[0]
+    copy = _copy(servers)
+    session = _session(copy)
+    copy.log_level = "debug"
+    copy._note_given("prompts/list", "{}", "digest")
+    copy._note_given("tools/list", "{}", "digest")
+    monkeypatch.setattr(http_per_chat, "_START_ANSWER_SECS", 0)  # the level took all of it
+    assert (await await_until(_call(session, 1, "navigate"), what="the call"))["result"] == {}
+    await async_wait_until(lambda: session.events.qsize() == 2)
+    told = [session.events.get_nowait()["method"] for _ in range(2)]
+    assert told == ["notifications/prompts/list_changed", "notifications/tools/list_changed"]
+    assert len(server.calls("tools/list")) == 1
+
+
+async def test_a_closed_copy_checks_no_list_behind_a_call(servers, monkeypatch):
+    copy = _copy(servers)
+    answer, asked = servers[0].request, asyncio.Event()
+
+    async def request(msg: dict[str, Any]) -> Any:
+        if msg["method"] == "tools/list":
+            asked.set()
+            await asyncio.Event().wait()
+        return await answer(msg)
+
+    monkeypatch.setattr(servers[0], "request", request)
+    session = _session(copy)
+    copy._note_given("tools/list", "{}", "digest")
+    monkeypatch.setattr(http_per_chat, "_START_ANSWER_SECS", 0)
+    await await_until(_call(session, 1, "navigate"), what="the call")
+    late = copy._late
+    assert late is not None
+    await await_until(asked, what="the late list request")
+    copy.close()
+    await asyncio.wait([late])
+    assert late.cancelled()
+    assert session.events.empty()

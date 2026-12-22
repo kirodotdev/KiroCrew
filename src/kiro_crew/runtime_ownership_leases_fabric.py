@@ -18,6 +18,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from kiro_crew import cron_wake_fabric
@@ -743,15 +744,16 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
 
     # -- reads --
 
-    def join_place_free(self) -> bool:
+    def join_place_free(self, folder: str = "") -> bool:
         """Whether a chat start now would join a shared process rather than found one.
 
         True when a live shared process (placed at a cap above one, open to joins,
         not drained for age, under its start burst) has room, or a launch in flight
         will. Read before a speculative start to decide whether it needs a founding
-        permit; :meth:`acquire` still places it.
+        permit; :meth:`acquire` still places it. An engine keyed by its folder (macOS,
+        Windows) is no place for a start in another *folder*.
 
-        shortcut: answers for ANY key, not the caller's own, because the dashboard
+        shortcut: answers for any other difference of key, because the dashboard
         cannot build a runtime key without the ACP layer. A start predicted to join
         that founds after all is still bounded by the runtime spawn admission; build
         the caller's key here if that guard ever proves too loose.
@@ -761,9 +763,16 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         burst = start_burst()
         person = _person_start()
         busy = []
+        folder = str(Path(folder)) if folder else ""
+
+        def fits(key: Hashable) -> bool:
+            keyed = getattr(key, "work_dir", "")
+            return not folder or not keyed or keyed == folder
+
         for entry in self._entries:
             if (
                 entry.cap > 1
+                and fits(entry.key)
                 and entry.person == person
                 and entry.key is not entry.runtime
                 and entry.has_room(entry.cap)
@@ -778,7 +787,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         if any(not self._person_may_found(entry.key) for entry in busy):
             return True  # :meth:`_pick` joins the least busy one
         return any(
-            f.cap > 1 and f.person == person and len(f.sessions) < min(f.cap, burst)
+            f.cap > 1 and fits(f.key) and f.person == person and len(f.sessions) < min(f.cap, burst)
             for f in self._foundings
         )
 
@@ -997,7 +1006,9 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 orphaned = entry.session_keys()
                 self._forget_entry(entry)
                 self._wake_place_waiters()  # an engine ended: a held founding looks again
-                self._reap_dead(entry.runtime, orphaned)
+                # One whose close went unanswered may still be loaded there too.
+                resident = [k for k in entry.unconfirmed if entry.holds_unconfirmed(k)]
+                self._reap_dead(entry.runtime, [*orphaned, *resident])
                 if orphaned:
                     logger.warning(
                         "runtime_ownership outcome=dead_runtime_dropped pid=%s sessions=%d",

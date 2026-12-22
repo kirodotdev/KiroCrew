@@ -915,7 +915,7 @@ itself and the injection works as described above.
    planned follow-up.
 
 5. **With the runtime fabric on, a gateway lifts the slice soft ceiling an off gateway of
-   the same user wrote (Linux).** `kirocrew-agents.slice` is one per user. A gateway whose
+   the same user wrote (Linux).** A pod does not: it writes main's line there, switch or not. `kirocrew-agents.slice` is one per user. A gateway whose
    own answer lifts `MemoryHigh` puts `infinity` back on each pressure-sampler tick where
    the slice reads it finite (`sandbox_slice_fabric.restore_own_slice_pair`), and a
    gateway with the fabric off writes its line only once per process per login session,

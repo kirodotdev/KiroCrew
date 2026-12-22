@@ -33,8 +33,8 @@ from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 # The original module's logger name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.session_control")
 
-# The children whose creating edge landed (:func:`checked_edge`), for :func:`withdrawn`.
-_EDGE_LANDED: "weakref.WeakSet[Any]" = weakref.WeakSet()
+# The children a creating edge was written for, landed or still queued, for :func:`withdrawn`.
+_EDGE_WRITTEN: "weakref.WeakSet[Any]" = weakref.WeakSet()
 
 
 async def birth_and_edge(
@@ -272,22 +272,51 @@ async def checked_edge(check: Callable[[], None], caller_key: str, child: Any) -
     from kiro_crew.dashboard.ready_worker import edge_waits_for_take
 
     await drained_to_thread(check)
-    landed = not edge_waits_for_take() and await record_spawn(caller_key, child)
-    if landed:
-        _EDGE_LANDED.add(child)
-    return landed
+    if edge_waits_for_take():
+        return False
+    _EDGE_WRITTEN.add(child)
+    return await record_spawn(caller_key, child)
 
 
 def withdrawn(child: Any) -> None:
-    """A create retracted *child* after its creating edge landed: logged, since no record
-    withdraws the edge (a creator's workers panel keeps a ``starting`` row for it)."""
-    if child in _EDGE_LANDED:
+    """A create retracted *child*: :func:`take_back_edge`, and log it."""
+    if child in _EDGE_WRITTEN:
         logger.warning("create_session: %s withdrawn after its edge", child.key)
+        take_back_edge(child)
+
+
+def take_back_edge(child: Any) -> None:
+    """Take back the creating edge of a *child* that never became a session, if written.
+
+    A second ``session/spawned`` marked ``withdrawn`` goes to the creator's log behind the
+    first, so the session tree and the creator's workers panel drop the child, after a
+    restart too. Queued, not waited for: the caller is already answering a failure.
+    """
+    if child not in _EDGE_WRITTEN:
+        return
+    _EDGE_WRITTEN.discard(child)
+    creator_sid = str(getattr(child, "_created_by_sid", "") or "")
+    child_slot = child.key
+
+    def settled(wrote: bool) -> None:
+        if wrote:
+            from kiro_crew.crew_log.spawn_eviction_fabric import withdraw_spawned
+
+            withdraw_spawned(creator_sid, child_slot)
+
+    crew_log_emit._write(
+        creator_sid,
+        "session/spawned",
+        {"child": {"slot": child_slot}, "withdrawn": True},
+        src="gateway",
+        on_settled=settled,
+    )
 
 
 async def fork_edge(landed: list[bool], caller_key: str, child: Any) -> bool:
     """A fork's creating edge, awaited right before its birth save (``fork_slot``'s
     ``before_birth``); its answer is appended to *landed* and returned."""
+    _EDGE_WRITTEN.add(child)
     landed.append(await record_spawn(caller_key, child))
     return landed[-1]
 

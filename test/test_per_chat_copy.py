@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -16,7 +18,7 @@ from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import per_chat_copy
 from kiro_crew.mcp_gateway.backend import Backend
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -387,6 +389,38 @@ async def test_spawn_copy_wraps_then_starts_under_the_engines_rlimit_profile(
 
 
 @pytest.mark.asyncio
+async def test_a_start_cancelled_while_its_wrap_is_made_leaves_no_wrap_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    wrap_file = tmp_path / "launcher.sh"
+    wrapping, may_finish = threading.Event(), threading.Event()
+
+    def wrap(launch: Any, cmd: str, args: list[str], **kw: Any) -> tuple[list[str], str]:
+        wrapping.set()
+        may_finish.wait(FALLBACK_TIMEOUT_SECS)
+        wrap_file.write_text("")
+        return [cmd, *args], str(wrap_file)
+
+    monkeypatch.setattr(per_chat_copy, "wrap_argv_for_copy", wrap)
+    launch = per_chat_copy.parse_launch(_wire())
+    assert launch is not None
+    start = asyncio.ensure_future(
+        per_chat_copy.spawn_copy(
+            _copy_key(tmp_path), launch, "srv", [], {}, str(tmp_path), 10.0, "g", "a"
+        )
+    )
+    try:
+        await async_wait_until(wrapping.is_set)
+        start.cancel()
+        await asyncio.sleep(0)
+    finally:
+        may_finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    assert not wrap_file.exists()
+
+
+@pytest.mark.asyncio
 async def test_a_copy_is_spawned_in_its_own_process_group(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -592,6 +626,8 @@ def test_the_copys_scope_is_named_as_a_copy_and_read_back(
         per_chat_copy.scope_unit_of(["systemd-run", "--unit", "kirocrew-rt-x.scope", "--"]) is None
     )
     assert per_chat_copy.scope_unit_of(["node", "--", "--unit", "kirocrew-pc-x.scope"]) is None
+    # Nor is one a server that got no scope names in its own arguments.
+    assert per_chat_copy.scope_unit_of(["node", "s.js", "--unit", "kirocrew-pc-x.scope"]) is None
 
 
 @pytest.mark.asyncio

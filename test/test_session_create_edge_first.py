@@ -235,11 +235,57 @@ def test_a_cancel_during_the_edge_wait_leaves_a_created_unseeded_child(tmp_path,
     assert stp.creator_of(child) == caller.key
 
 
+def _reseed() -> None:
+    """The session tree of a new process, read from the disk."""
+    stp.reset_for_tests()
+    emit.reset_caches()
+    stp.projection().ensure_seeded()
+
+
+def _drawn_workers(creator) -> list[str]:
+    """The workers *creator*'s log alone draws, folded afresh as a new process folds it."""
+    from kiro_crew.crew_log import projection
+    from kiro_crew.crew_log import projection_workers as pw
+
+    emit.flush()
+    projection.forget_slot_folds()
+    own = projection.fold_slot_warm("workers", (CREATOR_SID,), slot=creator.key).state
+    return [row["slot"] for row in pw.merge_render(own, creator.key, {})["items"]]
+
+
 @pytest.mark.usefixtures("runtime_fabric_on")  # edge-first is the fabric's order
-def test_a_birth_write_that_fails_after_the_edge_leaves_the_edge(tmp_path, monkeypatch, caplog):
-    """No record withdraws an edge, so the creator's tree still names the child it
-    withdrew: the workers panel shows it ``starting``, as it shows an unseeded child
-    its creator closed. Nothing else reads it as a session."""
+def test_a_fork_withdrawn_after_its_edge_takes_the_edge_back(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import chat_fork
+
+    state = _make_state(tmp_path)
+    caller = _creator(state, trust=True)
+    _agent_resolves(monkeypatch, "default")
+    caller.messages.extend(
+        [{"role": "user", "content": "m0"}, {"role": "assistant", "content": "m1"}]
+    )
+    before = set(state._slots)
+    drawn: list[list[str]] = []
+
+    async def _save(state_, slot, *a, **kw):
+        if slot is not caller and getattr(slot, "_lineage_minted", False):
+            drawn.append(_drawn_workers(caller))
+            raise OSError("disk full")
+        return True
+
+    monkeypatch.setattr(chat_fork, "save_slot_off_loop", _save)
+    with pytest.raises(Exception):
+        asyncio.run(sc.fork_session(state, caller_session_key=_key(caller), source=caller.key))
+    assert set(state._slots) == before
+    assert len(drawn) == 1 and len(drawn[0]) == 1  # the edge was on disk before the save
+    assert _drawn_workers(caller) == [] and stp.created_children(caller.key) == ()
+    _reseed()
+    assert stp.created_children(caller.key) == ()
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")  # edge-first is the fabric's order
+def test_a_birth_write_that_fails_after_the_edge_takes_the_edge_back(tmp_path, monkeypatch, caplog):
+    """The creator's tree and its workers panel drop the child, a slot no session has,
+    and so does a gateway that reads the log afresh."""
     state = _make_state(tmp_path)
     caller = _creator(state, trust=True)
     _agent_resolves(monkeypatch, "default")
@@ -255,8 +301,12 @@ def test_a_birth_write_that_fails_after_the_edge_leaves_the_edge(tmp_path, monke
         with pytest.raises(OSError):
             _create(state, caller)
     assert set(state._slots) == before
-    assert stp.created_children(caller.key) == (born[0],)
+    emit.flush()
+    assert len(born) == 1 and stp.created_children(caller.key) == ()
     assert any("withdrawn after its edge" in r.getMessage() for r in caplog.records)
+    assert _drawn_workers(caller) == []
+    _reseed()
+    assert stp.created_children(caller.key) == () and stp.creator_of(born[0]) == ""
     # A revive by its creator finds no transcript for it.
     with pytest.raises(sc.SessionControlError):
         asyncio.run(sc.revive_session(state, caller_session_key=_key(caller), target=born[0]))

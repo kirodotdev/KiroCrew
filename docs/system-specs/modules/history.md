@@ -335,7 +335,7 @@ stats every `dashboard_chat-*` transcript, so it is kept and amended rather than
 dropped. A slot save writes its transcript itself and then names its tab id
 (`note_tab_id`); a tab id the built index has no chain for starts one with that key
 when one directory listing shows no transcript other than this key's own missing
-from the names the index covers (the log's `_tab_index_names`, which only the fabric's rebuild records) and no chain holds the key
+from the names the index covers (the log's `_tab_index_names`, which only the fabric's rebuild records, and only for a transcript whose metadata it read: one it could not read sends the write to a rebuild) and no chain holds the key
 (`joins_as_only_new_file`). Dropping the index there made a ramp of new chats
 rebuild it once per chat, 21% of the gateway's GIL over 2000 sessions.
 `update_metadata` and `update_metadata_if` drop it only when the tab id moved from one

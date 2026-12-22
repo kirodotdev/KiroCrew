@@ -1084,7 +1084,7 @@ def apply_setup_failure_report(
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
         _require_still_bound(item, worker_key)
-        if item.status == "done" or item.reason is not None:
+        if (item.status == "done" and item.verdict != "fail") or item.reason is not None:
             return None
         item.status = "blocked"
         item.reason = reason
@@ -1121,7 +1121,7 @@ def apply_recovery_report(
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
         _require_still_bound(item, worker_key)
-        if item.status == "done" or item.reason is not None:
+        if (item.status == "done" and item.verdict != "fail") or item.reason is not None:
             return None
         item.status = "progress"
         item.reason = None

@@ -1449,6 +1449,32 @@ async def test_a_steer_outlives_the_event_logs_cap():
     assert all(e.kind != "steer" for e in wl.read_events(CONDUCTOR_A, item_id))
 
 
+def test_the_crew_log_fold_keeps_the_same_events_as_the_store():
+    """A rebuild compares the two by event id, and writes the fold's when they agree."""
+    from kiro_crew.crew_log.projection_work import WORK_EVENT_LIMIT, _work_add_event
+
+    item: dict[str, Any] = {"events": []}
+    kinds = [("steer", None)] + [("report", "blocked")] * (WORK_EVENT_LIMIT + 5)
+    for at, (kind, status) in enumerate(kinds):
+        _work_add_event(item, {"id": str(at), "kind": kind, "status": status, "_t": at})
+    assert len(item["events"]) == WORK_EVENT_LIMIT and item["events"][0]["kind"] == "steer"
+    assert item["events"][1]["id"] == str(len(kinds) - WORK_EVENT_LIMIT + 1)
+    _work_add_event(item, {"id": "d", "kind": "decision", "status": None, "_t": len(kinds)})
+    assert all(e["kind"] != "steer" for e in item["events"])
+
+
+def test_a_summary_page_is_cut_by_the_units_kas_counts():
+    row = {"item_id": "it_0", "needs": ["blocked"], "summary": "\U0001f600" * 400}
+    doc = {
+        "needs_you": [dict(row, item_id=f"it_{i:08d}") for i in range(40)],
+        "next_after": None,
+        "read_budget": 29_000,
+    }
+    text = work_board_summary.fit_summary(doc)
+    assert len(text.encode("utf-16-le")) // 2 <= 29_000
+    assert 0 < len(doc["needs_you"]) < 40 and doc["next_after"]
+
+
 @pytest.mark.asyncio
 async def test_a_worker_whose_seed_waits_on_its_paused_slot_is_not_silent(monkeypatch):
     wl.ensure_conductor(CONDUCTOR_A, goal="fleet")
@@ -1488,3 +1514,26 @@ async def test_a_settle_never_lands_on_a_report_corrected_in_the_same_second(mon
     status, answer = await _record(CONDUCTOR_A, {**body, **write})
     assert status == 400 and "reported again" in answer["error"], answer
     assert wl.read_work_item(CONDUCTOR_A, item_id).state == "open"
+
+
+@pytest.mark.asyncio
+async def test_a_report_the_conductor_answered_is_not_the_conductors_to_act_on():
+    """A corrected ``done`` and a decided ``question`` are the worker's again."""
+    wl.ensure_conductor(CONDUCTOR_A, goal="fleet")
+    ids = []
+    for index, status in enumerate(("done", "question")):
+        item = wl.apply_conductor_action(
+            CONDUCTOR_A, "create", title="t", acceptance={"kind": "human_approval"}
+        )["item"]
+        worker = f"chat-w{index}"
+        _dispatched(worker, CONDUCTOR_A)
+        wl.apply_conductor_action(
+            CONDUCTOR_A, "bind", item_id=item.item_id, worker_session_key=worker
+        )
+        wl.apply_worker_report(CONDUCTOR_A, item.item_id, status=status, summary="s")
+        ids.append(item.item_id)
+    assert (await _read("?summary=true"))["needs_you_total"] == 2
+    wl.apply_conductor_action(CONDUCTOR_A, "verdict", item_id=ids[0], verdict="fail", fails=1)
+    wl.apply_conductor_action(CONDUCTOR_A, "decide", item_id=ids[1], decision="use b")
+    page = await _read("?summary=true")
+    assert page["needs_you"] == [] and page["reconcile"]["open_working"] == 2

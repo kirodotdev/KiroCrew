@@ -43,13 +43,14 @@ def _index_key_filename(key: str) -> str:
 
 
 def rebuild_tab_id_index(proj: "TranscriptReadProjection") -> None:
-    """Main's rebuild, recording the names it globbed. Under the owner lock."""
+    """Main's rebuild, recording the names whose tab id (or none) it read. A file it could
+    not read stays out of them, so no chain is amended in place until a rebuild reads it.
+    Under the owner lock."""
     log = proj._log
     facade = _facade()
     index: dict[str, list[str]] = {}
-    globbed = sorted(log._dir.glob(facade._TAB_ID_INDEX_GLOB))
-    setattr(log, _NAMES, {path.name for path in globbed})
-    for path in globbed:
+    names: set[str] = set()
+    for path in sorted(log._dir.glob(facade._TAB_ID_INDEX_GLOB)):
         key = facade._index_key_for_stem(path.stem)
         try:
             stat = path.stat()
@@ -73,8 +74,10 @@ def rebuild_tab_id_index(proj: "TranscriptReadProjection") -> None:
             tab_id = raw if isinstance(raw, str) else ""
             if log._tab_id_generation == generation:
                 log._tab_id_by_key[key] = (stamp, tab_id)
+        names.add(path.name)
         if tab_id:
             index.setdefault(tab_id, []).append(key)
+    setattr(log, _NAMES, names)
     log._tab_id_index = index
 
 
