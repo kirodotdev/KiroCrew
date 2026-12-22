@@ -104,6 +104,7 @@ DECLARED_SITES = frozenset(
         ("apps/manager_builtins.py", "migrated_builtin_cleanup_applies"),
         ("apps/manager_install.py", "update_app"),
         ("apps/manager_lookup.py", "_absence_is_genuine"),
+        ("apps/manager_lookup.py", "_record_absent"),
         ("apps/manager_lookup.py", "app_enabled_state"),
         ("apps/manager_tree.py", "_copy_app_tree"),
         ("apps/manager_tree.py", "_copy_app_tree._ignore"),
