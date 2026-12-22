@@ -179,6 +179,7 @@ describe('Automations state chip and kind words', () => {
     ['held (approval)', 'Held', 'warn'],
     ['stopped (owner stopped it)', 'Stopped', 'muted'],
     ['waiting', 'Waiting', 'muted'],
+    ['failing (last run failed)', 'Failing', 'warn'],
     ['something new', 'something new', 'muted'],
   ])('%s -> %s, %s', (state, label, tone) => {
     // The chip is one short word: the full reason stays in the details, where it wraps.

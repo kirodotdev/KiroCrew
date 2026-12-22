@@ -739,3 +739,37 @@ def test_a_saved_monitor_kind_is_redacted(stores) -> None:
     nudge.write_text(json.dumps(doc), encoding="utf-8")
     payload = inv.collect(home, workspace, autonudge_loaded={})
     assert secret not in json.dumps(payload)
+
+
+@pytest.mark.parametrize(
+    "fields, state",
+    [
+        # A one-shot its own failed run disabled: failing, as `cron list` says.
+        (
+            {"enabled": False, "user_paused": True, "last_status": "error", "last_run_ts": 1.0},
+            "failing (last run failed)",
+        ),
+        # The person paused it: a pause hides the failure, as `health` does.
+        (
+            {
+                "enabled": False,
+                "user_paused": True,
+                "user_pause_requested": True,
+                "last_status": "error",
+                "last_run_ts": 1.0,
+            },
+            "paused",
+        ),
+    ],
+)
+def test_a_failed_one_shot_reads_failing_and_a_user_pause_reads_paused(
+    tmp_path, fields, state
+) -> None:
+    home = tmp_path / "home"
+    CronService(base_dir=home).add_job(name="once", message="m", at_ts=time.time() + 3600)
+    (cron_path,) = list(home.rglob("crons.json"))
+    doc = json.loads(cron_path.read_text(encoding="utf-8"))
+    doc["jobs"][0].update(fields)
+    cron_path.write_text(json.dumps(doc), encoding="utf-8")
+    (row,) = inv.collect(home, tmp_path / "ws")["rows"]
+    assert row["state"] == state

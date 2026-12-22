@@ -198,10 +198,14 @@ def _cron_owner(job: Any) -> str:
 
 
 def _cron_state(job: Any) -> str:
-    if getattr(job, "auto_paused", False):
+    # ``CronJob.health`` is the one test ``kirocrew cron list`` and ``doctor``
+    # use: a one-shot its own failed run disabled is failing, not paused by
+    # the person.
+    health = job.health() if callable(getattr(job, "health", None)) else None
+    if health == "auto_paused" or getattr(job, "auto_paused", False):
         return "auto-paused"
     if not getattr(job, "enabled", True):
-        return "paused"
+        return "failing (last run failed)" if health == "error" else "paused"
     status = getattr(job, "last_status", None)
     return _text(f"on, last {status}") if status else "on"
 
