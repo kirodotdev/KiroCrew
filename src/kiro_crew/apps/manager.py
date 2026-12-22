@@ -56,9 +56,11 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.apps.manager_activation import (  # noqa: F401
+        _APPROVED_NOT_IN_EFFECT,
         _STILL_ON,
         _app_activation_denied,
         _enable_without_grant,
+        _not_in_effect,
         _owner_enable_unrecorded,
         _session_approval_consent_unrecorded_on_disk,
         disable_app,
@@ -226,7 +228,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _restore_approved_grants,
         _scan_installed_app_config_keys,
         _session_approval_consent_unrecorded,
-        _session_approval_save_rule,
         _session_control_widening,
         _staged_app_grants,
         _SwapState,
@@ -238,6 +239,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tree_swap_spanned,
         _tree_swap_state,
         _tree_swaps_active,
+        _turned_off,
         _update_in_progress,
         _update_marker_dir,
         _update_retired_tree_prefix,

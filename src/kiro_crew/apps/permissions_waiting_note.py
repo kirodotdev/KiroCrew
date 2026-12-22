@@ -23,18 +23,23 @@ to approve) and otherwise keeps it as it is. They are the enable route's approva
 (``grantsConsent``, an approval whose ``setup.onEnable`` rolls the app back
 included), the disable and uninstall routes, and the owner's site change on the
 app's page (``POST /api/apps/{name}/browser-sites``). An app disabled another way
-keeps its note until the next call for it.
+keeps its note until the next call for it. While a Crew API record or the owner's
+browser sites cannot be read, its page offers none of those entries, so a call that
+finds nothing waiting keeps the note rather than removing it over a failed read. A
+snapshot is ``None``, so nothing rings, only while a Crew API record cannot be read.
 
 Which entries wait is the backend's own held-back computation, the one an update
 uses to decide whether it widened the app (``_widening_entries``), read against
 the stored approved set, less what the page does not offer in its approval: a
-watch recipe's separate yes (``browser_recipes.WATCH_FAMILY``), a site its grant
-row does not stage (one the owner removed, turned off or added there), and a
+watch recipe's separate yes (``browser_recipes.WATCH_FAMILY``), a site or a Crew API
+entry its grant row does not stage (a site the owner removed, turned off or added
+there; every Crew API entry while what the owner approved cannot be read), and a
 framed-origin or link declaration that fails validation, which its row offers
 none of (a re-registration is not validated).
 
 The app listing reads the same set (:func:`has_permissions_waiting`), so a script
-can find every app waiting for approval without opening each page.
+can find every app waiting for approval without opening each page. So does the audit
+row of an approval, to say whether the owner approved everything (:func:`waiting_entries`).
 
 Total: a note or snapshot that cannot be worked out or stored is logged, never
 raised, so the update or approval it rides on never fails over it.
@@ -49,6 +54,7 @@ from typing import Any
 from kiro_crew.apps import (
     browser_recipes,
     browser_sites,
+    crew_api_grant,
     frame_sources,
     link_open_grants,
     link_preview_grants,
@@ -85,11 +91,26 @@ def waiting_permissions(name: str) -> dict[str, list[str]] | None:
         return None
     if app_enabled_state(name) is not True:
         return {}
+    return waiting_entries(name, _effective_approved_grants(name, record), manifest)
+
+
+def waiting_entries(
+    name: str, approved: dict[str, list[str]] | None, manifest: Any
+) -> dict[str, list[str]]:
+    """Family -> entries of *manifest* that *name*'s page still offers beside *approved*.
+
+    The one answer to "is anything left to approve": the app listing's mark, the bell
+    note and the audit row of an approval (``enable_app``) all read it, enabled or not.
+    *approved* is the stored set: some families ask their grant row, which reads it.
+    An update or adoption gate reads ``manager_records._held_back_entries`` instead: it
+    compares two sets, before what the owner removed is left out.
+    BLOCKING.
+    """
     from kiro_crew.apps.app_agent_tools import tool_approval  # noqa: PLC0415 - facade cycle
 
     held = _widening_entries(
         name,
-        _effective_approved_grants(name, record),
+        approved,
         grant_source(manifest),
         tools=tool_approval(name, manifest, live=True),
     )
@@ -99,6 +120,10 @@ def waiting_permissions(name: str) -> dict[str, list[str]] | None:
     if sites := held.get(browser_sites.GRANT_FAMILY):
         row = browser_sites.browser_sites_grant_row(name, manifest).get("browserSitesGrant", {})
         held[browser_sites.GRANT_FAMILY] = [s for s in sites if s in row.get("staged", ())]
+    # Its Crew API row stages nothing while the approvals are unread.
+    if held.get(crew_api_grant.GRANT_FAMILY):
+        row = crew_api_grant.crew_api_grant_row(name, manifest).get("crewApiGrant", {})
+        held[crew_api_grant.GRANT_FAMILY] = list(row.get("staged", ()))
     # A declaration that fails validation gets a row that stages none of it, or no row.
     for families, offers in (
         (
@@ -126,14 +151,61 @@ def has_permissions_waiting(name: str) -> bool | None:
     """Whether anything waits for the owner on *name*'s page. BLOCKING; total.
 
     A ``GET /api/apps`` row's ``permissionsWaiting`` and the PERMISSIONS column of
-    ``kirocrew app list``. ``None`` when the read raises (logged), so a listing
-    neither fails over it nor reports a guess.
+    ``kirocrew app list``. ``None`` when the read raises (logged), or when nothing is
+    found but a record cannot be read, so a listing neither fails over it nor reports a
+    guess.
     """
     try:
-        return bool(waiting_permissions(name))
+        waiting = waiting_permissions(name)
+        if not waiting and _unread(name):
+            return None
+        return bool(waiting)
     except Exception:
         logger.warning("could not read what waits on app %r", name, exc_info=True)
         return None
+
+
+def _unread(name: str) -> bool:
+    """Whether an enabled *name*'s entries are left out because a record cannot be read,
+    so that nothing waiting is no answer. BLOCKING."""
+    if app_enabled_state(name) is not True:
+        return False
+    manifest = get_app_manifest(name)
+    # An installed App whose manifest cannot be read is unknown, not uninstalled.
+    return manifest is None or approval_unread(name, manifest)
+
+
+def approval_unread(name: str, manifest: Any) -> bool:
+    """Whether a record *name*'s approval needs cannot be read, enabled or not. BLOCKING."""
+    if manifest is None:
+        return False
+    if _crew_api_unread(name, manifest):
+        return True
+    sites = browser_sites.browser_sites_grant_row(name, manifest).get("browserSitesGrant", {})
+    declared = browser_sites.browser_site_grant_entries(manifest.permissions)
+    if set(declared[browser_sites.GRANT_FAMILY]) <= set(sites.get("approved", ())):
+        return False
+    try:
+        browser_sites._owner_record(name)
+    except (OSError, ValueError):
+        return True
+    return False
+
+
+def _crew_api_unread(name: str, manifest: Any) -> bool:
+    row = crew_api_grant.crew_api_grant_row(name, manifest)
+    return row.get("crewApiGrant", {}).get("unknown") is True
+
+
+def _snapshot(name: str) -> dict[str, list[str]] | None:
+    # Only the Crew API record drops the whole snapshot. Unread browser sites leave out
+    # their own entries alone, so another family an update adds still rings.
+    waiting = waiting_permissions(name)
+    if waiting is None or app_enabled_state(name) is not True:
+        return waiting
+    if _crew_api_unread(name, get_app_manifest(name)):
+        return None
+    return waiting
 
 
 async def snapshot(name: str) -> dict[str, list[str]] | None:
@@ -143,7 +215,7 @@ async def snapshot(name: str) -> dict[str, list[str]] | None:
     registration, or when it cannot be read (an unsafe name included).
     """
     try:
-        return await asyncio.to_thread(waiting_permissions, name)
+        return await asyncio.to_thread(_snapshot, name)
     except Exception:
         logger.warning("could not read what waits on app %r", name, exc_info=True)
         return None
@@ -177,7 +249,7 @@ async def _publish(state: Any, name: str, before: dict[str, list[str]] | None) -
     waiting = await asyncio.to_thread(waiting_permissions, name)
     stored = _stored(state, name)
     if not waiting:
-        if stored:
+        if stored and not await asyncio.to_thread(_unread, name):
             _removed, persisted = await state.dismiss_notification(source="system", key=_key(name))
             if not persisted:
                 logger.warning("permissions-waiting note: could not remove the resolved note")

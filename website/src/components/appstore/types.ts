@@ -205,8 +205,8 @@ export type StagedGrantRows = {
   harnessRequirementsGrant?: { approved: string[]; staged: string[] }
   /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
   githubCliGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.crewApi` scopes: approved, and held for the owner (apps/crew_api_grant.py). */
-  crewApiGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.crewApi` scopes: approved, and held for the owner (apps/crew_api_grant.py). `unknown`: the approval could not be read, so nothing is listed as waiting. `ownBots`, on the detail row and for the owner alone: the Bots the App made, null when they could not be read. */
+  crewApiGrant?: { approved: string[]; staged: string[]; unknown?: boolean; ownBots?: string[] | null }
   /** `permissions.awsCli` operations: approved, and held for the owner (apps/aws_cli_operations.py). */
   awsCliGrant?: { approved: string[]; staged: string[] }
   /** `permissions.workflows` ids: approved, and held for the owner (apps/app_workflows.py). */

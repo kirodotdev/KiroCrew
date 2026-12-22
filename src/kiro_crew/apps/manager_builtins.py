@@ -543,6 +543,7 @@ def builtin_approved_grants(
     # module on the MCP servers' listing path.
     from kiro_crew.apps import host_data_grants  # noqa: PLC0415
     from kiro_crew.apps.builtin_adoption_checks import OWNER_HELD_FAMILIES  # noqa: PLC0415
+    from kiro_crew.apps.crew_api_grant import without_unshown_bot_entries  # noqa: PLC0415
 
     def owner_entries(family: str) -> set[str]:
         # The string entries the stored set holds for *family*; any other shape holds none.
@@ -554,6 +555,7 @@ def builtin_approved_grants(
         if held_family in approved:
             owners = owner_entries(held_family)
             approved[held_family] = [e for e in approved[held_family] if e in owners]
+    approved = without_unshown_bot_entries(approved, owner_approved)
     family = host_data_grants.GRANT_KEY
     if family in approved:
         only_owner = host_data_grants.OWNER_ONLY_ENTRIES

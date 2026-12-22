@@ -793,6 +793,7 @@ async def _resolve_permission(
     also_agent: str = "",
     turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
     turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
+    turn_approval_answered: Callable[[bool], bool] | None = None,
     deny_waivers: frozenset[str] = frozenset(),
     trust_reads: Callable[[], bool] | None = None,
     late: LateApprovals | None = None,
@@ -824,7 +825,9 @@ async def _resolve_permission(
     floor and the approval (an unattended task's grant can end while the gate judges the
     call). It is read right before the approval is sent and, on a provider whose type
     takes ``withdraw_if``, again by the transport under its write lock; a ``(reason, mechanism)`` it returns refuses the call as the floor does. It is
-    cheap and never raises.
+    cheap and never raises. *turn_approval_answered*, when given, is called with
+    whether that approval was sent, once the transport answered it; it never raises. True
+    says the turn already wrote the audit row of that approval, so none is added here.
 
     *also_agent*, when given, is a second name the hook gate judges the call under,
     beside *agent*, and the stricter verdict holds: a deny under either name denies,
@@ -885,7 +888,7 @@ async def _resolve_permission(
         _waived |= await asyncio.to_thread(_answer.waivers)
     _waiver_kwargs: dict[str, Any] = {"deny_waivers": _waived} if _waived else {}
 
-    def _log(outcome: str, **extra):
+    def _log(outcome: str, *, audited: bool = False, **extra):
         # Single funnel for every decision path, so the sink cannot miss one.
         if on_decision is not None:
             _meta = extra.get("metadata") or {}
@@ -898,6 +901,8 @@ async def _resolve_permission(
                 )
             except Exception:
                 logger.debug("on_decision sink failed", exc_info=True)
+        if audited:
+            return
         sel().log_tool_invocation(
             session_key=session_key,
             agent=agent,
@@ -970,6 +975,10 @@ async def _resolve_permission(
             await provider.reject_tool(event.request_id, **reject_kwargs)
             return False
 
+    def _turn_recorded(sent: bool) -> bool:
+        """Tell the turn how the send ended; True when it already wrote this approval's row."""
+        return turn_approval_answered is not None and turn_approval_answered(sent)
+
     async def _approve(**approved: Any) -> bool:
         """Send the approval and audit it; True once sent. Refused if the turn withdraws it.
 
@@ -988,10 +997,11 @@ async def _resolve_permission(
             try:
                 approval_sent = await provider.approve_tool(event.request_id, **guard)
                 if approval_sent is not False:
-                    _log("auto_approved", **approved)
+                    _log("auto_approved", audited=_turn_recorded(True), **approved)
                     if late is not None:
                         late.note_approved(event, provider)
                 else:
+                    _turn_recorded(False)
                     _log_send_refused()
                 return approval_sent is not False
             except permission_floor.ApprovalWithdrawn:

@@ -3563,9 +3563,15 @@ for each turn and ending when the turn ends; turns for one Bot run one at a time
 session cannot start other work: it has no session control, sub-agent, task, workflow,
 monitor, webhook or scheduling tool, so do the work in the turn. Each tool call is judged
 under your app, the Bot's name and the agent it runs, the strictest answer holding, and a
-call nothing approves asks the person. Your text is the whole prompt, so put the Bot's role
-in it. A Bot whose worker runs on a harness that cannot hold those tools off runs no turn
-(`harness_unsupported`).
+call nothing approves asks the person. From level 117, a call on your App's own
+`turns.unattended` list ([`permissions.crewApi`](manifest-reference.md), the tools the
+owner approved at install) runs without asking once the owner approved it for work you give
+your own Bots, which an install shows and approves and an App installed earlier waits for on
+its page. It runs with the same checks a Crew API turn of
+your App's grant uses: the owner turning your App off, pausing or revoking its Crew API
+access stops it on the next call. Your text is the whole prompt, so
+put the Bot's role in it. A Bot whose worker runs on a harness that cannot hold those tools
+off runs no turn (`harness_unsupported`).
 
 From level 63, `create(..., agent="<your agent's name>")` makes the Bot on one of your own
 agents, by the `name` its spec in `agents/` declares: the Bot is made as above and then
@@ -5982,7 +5988,7 @@ dashboard, app, or internal credential; a bare `curl` request is not authenticat
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page; absent when its read raises an error) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
+| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page; absent when its read raises an error, or when nothing is found while a Crew API approval record or the owner's browser sites cannot be read) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
 | GET | `/api/apps/registry` | List available apps from registry |
 | GET | `/api/apps/blob?repo=&path=&ref=` | Proxy images from a registry app's git repo |
 | POST | `/api/apps/install` | Install from local path (owner only) |

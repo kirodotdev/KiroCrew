@@ -71,6 +71,9 @@ from kiro_crew.dashboard import (
     crew_api_memory_terms,
 )
 from kiro_crew.dashboard import local_authorization_roots as roots_terms
+from kiro_crew.dashboard import (
+    remote_credential_stops,
+)
 from kiro_crew.dashboard.crew_api_instance_events import (
     GRANT_REVOKED,
     InstanceLog,
@@ -1447,6 +1450,8 @@ class LocalAuthorization:
                 return False
             if grant["status"] == "revoked":
                 return True
+            if _kind(grant) == KIND_OWNER_REMOTE:
+                remote_credential_stops.note()
             _revoke(grant, now)
             serialized = self._encode(state, now)
             change = Change("local_auth.revoke", "revoked", f"grant={grant_id}")
@@ -1548,6 +1553,8 @@ class LocalAuthorization:
             ):
                 return grant, False
             if newly_paused:
+                if _kind(grant) == KIND_OWNER_REMOTE:
+                    remote_credential_stops.note()
                 grant["status"] = PAUSED
                 grant["pause"] = {"by": PAUSED_BY_USER, "at": int(now)}
             if kept != held:

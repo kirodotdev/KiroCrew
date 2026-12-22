@@ -700,7 +700,7 @@ def _repository_grant_denied_for_binding(
                 from kiro_crew.apps.manager import get_app
                 from kiro_crew.apps.registry import resolve_installed_trust_repository
 
-                installed = get_app(app_name)
+                installed = get_app(app_name, grant_rows=False)
                 if installed is not None:
                     resolved, installed_repository = resolve_installed_trust_repository(
                         installed, allow_registry_lookup=False
@@ -740,7 +740,7 @@ def _repository_grant_denied_for_binding(
             from kiro_crew.apps.manager import get_app
             from kiro_crew.apps.registry import resolve_installed_trust_repository
 
-            installed = get_app(app_name)
+            installed = get_app(app_name, grant_rows=False)
             if installed is None:
                 actual = ""
             else:
@@ -789,7 +789,7 @@ def _is_installed_source(app_name: str, repository: str) -> bool:
     from kiro_crew.apps.manager import get_app
     from kiro_crew.apps.registry import _same_git_url_text
 
-    installed = get_app(app_name)
+    installed = get_app(app_name, grant_rows=False)
     source_url = installed.get("sourceUrl") if installed is not None else None
     return isinstance(source_url, str) and _same_git_url_text(source_url, repository)
 

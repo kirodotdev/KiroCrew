@@ -3,7 +3,8 @@
 Contract under test (``apps/permissions_waiting_note.has_permissions_waiting``):
 - a ``GET /api/apps`` row carries ``permissionsWaiting``, true for an enabled app an
   update left with an entry waiting, false once the owner approves it, for a
-  disabled app, and for an app with nothing waiting; absent when the read raises;
+  disabled app, and for an app with nothing waiting; absent when the read raises,
+  or when nothing is found while a record cannot be read;
 - ``kirocrew app list`` prints the same answer as its PERMISSIONS column
   (``waiting`` or ``-``) on stdout, and on stderr one line saying where to approve
   only while some app waits;
@@ -20,7 +21,7 @@ import json
 import pytest
 
 from kiro_crew import cli_commands, sandbox_launch_mark, sandbox_unavailable
-from kiro_crew.apps import permissions_waiting_note, routes
+from kiro_crew.apps import permissions_waiting_note, protected_app_state, routes
 from kiro_crew.apps.manager import (
     APP_MANIFEST_FILENAME,
     disable_app,
@@ -135,3 +136,46 @@ def test_the_listing_says_it_cannot_tell_in_a_sandbox_or_on_a_failed_read(
     _lines, err, column = _listed(capsys)
     assert column == {"perm-wait": "?", "perm-none": "?"}
     assert UNKNOWN in err
+
+
+@pytest.mark.parametrize(
+    ("api", "damaged", "row", "cell"),
+    [
+        ([OLD_API], True, True, "waiting"),
+        ([], True, "absent", "?"),
+        ([], False, False, "-"),
+    ],
+    ids=["known-waiting-and-unread", "unread-only", "nothing-waiting"],
+)
+def test_an_unread_crew_api_record_is_never_read_as_nothing_waiting(
+    tmp_path, app_home, capsys, api, damaged, row, cell
+):
+    src = _source(tmp_path, "perm-crew", "v1", api=api)
+    manifest = json.loads((src / APP_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    manifest["permissions"]["crewApi"] = ["instance:read"]
+    (src / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+    assert install_app(src).ok
+    assert enable_app("perm-crew").ok
+    if damaged:
+        protected_app_state.write_grants_text("perm-crew", "{not json")
+
+    assert _rows() == {"perm-crew": row}
+    _lines, _err, column = _listed(capsys)
+    assert column == {"perm-crew": cell}
+
+
+def test_unread_owner_browser_sites_are_never_read_as_nothing_waiting(tmp_path, app_home, capsys):
+    src = _source(tmp_path, "perm-sites", "v1", api=[])
+    manifest = json.loads((src / APP_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    manifest["permissions"]["browserSites"] = ["https://example.com/*"]
+    (src / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+    assert install_app(src).ok
+    assert enable_app("perm-sites").ok
+    assert _rows() == {"perm-sites": True}
+    record = protected_app_state._owner_sites_path("perm-sites")
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("{not json", encoding="utf-8")
+
+    assert _rows() == {"perm-sites": "absent"}
+    _lines, _err, column = _listed(capsys)
+    assert column == {"perm-sites": "?"}

@@ -85,6 +85,18 @@ describe('AppDetailPage — approved flag grants', () => {
     enableApp.mockResolvedValue({ ok: true })
   })
 
+  it('does not say the app can use an approval that may not be in effect', async () => {
+    const said = 'The permissions you approved are saved. They may not all be in effect yet.'
+    enableApp.mockResolvedValue({ ok: true, notice: 'approval_not_in_effect', warnings: [said] })
+    getApp.mockResolvedValue(installedApp({ podsGrant: { approved: false, staged: true } }))
+    renderDetail()
+    await screen.findByTestId('app-icon')
+    getApp.mockResolvedValue(installedApp({}))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
+    expect(await screen.findByText(said, { exact: false })).toBeTruthy()
+    expect(screen.queryByText(/^Approved: /)).toBeNull()
+  })
+
   it('names a held-back pods grant by its label', async () => {
     const text = await approve({ podsGrant: { approved: false, staged: true } }, () => {
       expect(screen.getByTestId('pods-staged').textContent).toMatch(/^Reading a running pod's API/)

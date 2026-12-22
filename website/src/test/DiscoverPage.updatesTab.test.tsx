@@ -436,7 +436,7 @@ describe('Updates sub-page — empty state', () => {
 
 describe('Updates sub-page — permissions waiting', () => {
   // An installed app whose update declared one api entry outside its approved
-  // set: its detail page shows the approve banner (`hasPermissionsWaiting`).
+  // set: its detail page shows the approve banner, and the list marks it.
   const waiting = (over: Record<string, unknown> = {}) => ({
     name: 'weather', displayName: 'Weather', version: '1.1.0', origin: 'local', enabled: true,
     manifest: { permissions: { api: ['/api/sessions', '/api/chat'] } },
@@ -451,6 +451,7 @@ describe('Updates sub-page — permissions waiting', () => {
         waiting({ name: 'maps', displayName: 'Maps', enabled: false }),
         waiting({ name: 'clock', displayName: 'Clock', approvedGrants: { api: ['/api/sessions', '/api/chat'] } }),
         waiting({ name: 'radio', displayName: 'Radio', unavailable: { reason: 'missing' } }),
+        waiting({ name: 'notes', displayName: 'Notes', approvedGrants: { api: ['/api/sessions', '/api/chat'] }, crewApiGrant: { approved: [], staged: [], unknown: true } }),
       ],
       installedApps: [], updatables: [],
     }))
@@ -458,9 +459,9 @@ describe('Updates sub-page — permissions waiting', () => {
     expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_empty')
     const list = screen.getByRole('region', { name: 'app.app_permissions_waiting' })
     const open = within(list).getAllByRole('button')
-    // Only the enabled app with an entry waiting: not the disabled, approved or unavailable one.
+    // Only the enabled apps with an entry waiting or an unread approval: not the disabled, approved or unavailable one.
     // Its button reads the bell note's words, named with the row's app.
-    expect(open).toHaveLength(1)
+    expect(open).toHaveLength(2)
     expect(open[0]).toHaveAccessibleName('components.notifications.systemNote.app_permissions_waiting_link Weather')
     fireEvent.click(open[0])
     expect(mocks.openDetail).toHaveBeenCalledWith('weather', expect.anything())

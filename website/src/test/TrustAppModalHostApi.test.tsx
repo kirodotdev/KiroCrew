@@ -63,7 +63,7 @@ describe('listedGrantsConsent', () => {
   it('sends back the pods flag and the api entries the dialog lists, an exact own entry included', () => {
     expect(listedGrantsConsent('crew-app', {
       pods: true, api: ['=/api/apps/crew-app/relay', '/api/apps/crew-app/read', '/api/chat'],
-    })).toEqual({ pods: ['pinnedCheckouts', 'detachedLifecycle'], api: ['=/api/apps/crew-app/relay', '/api/chat'], hosts: [], ownerActions: [] })
+    })).toEqual({ pods: ['pinnedCheckouts', 'detachedLifecycle'], api: ['=/api/apps/crew-app/relay', '/api/chat'], hosts: [], crewApi: [], ownerActions: [] })
   })
 
   it('sends back the hosts entry only when the dialog shows the hosts box', () => {
@@ -72,8 +72,8 @@ describe('listedGrantsConsent', () => {
   })
 
   it('sends back nothing for a flag that is not true or no permissions', () => {
-    expect(listedGrantsConsent('crew-app', { pods: 'yes' })).toEqual({ pods: [], api: [], hosts: [], ownerActions: [] })
-    expect(listedGrantsConsent('crew-app', undefined)).toEqual({ pods: [], api: [], hosts: [], ownerActions: [] })
+    expect(listedGrantsConsent('crew-app', { pods: 'yes' })).toEqual({ pods: [], api: [], hosts: [], crewApi: [], ownerActions: [] })
+    expect(listedGrantsConsent('crew-app', undefined)).toEqual({ pods: [], api: [], hosts: [], crewApi: [], ownerActions: [] })
   })
 
   it('sends back the entry of each owner action the dialog lists', () => {
@@ -83,6 +83,24 @@ describe('listedGrantsConsent', () => {
       { kind: 'no.entry', performer: 'app', words: '', risk: 'low' },
     ]
     expect(listedGrantsConsent('crew-app', undefined, rows).ownerActions).toEqual(['host.attach@aa', 'main.pull_build@bb'])
+  })
+
+  it('sends back the crewApi entries the dialog lists, the Bots\' part included', () => {
+    const crewApi = ['responses:write', 'turns.unattended:fs_read']
+    expect(listedGrantsConsent('crew-app', { crewApi }).crewApi).toEqual(crewApi)
+    expect(listedGrantsConsent('crew-app', { crewApi, members: true }).crewApi)
+      .toEqual([...crewApi, 'turns.unattended.bots:fs_read'])
+    expect(listedGrantsConsent('crew-app', { crewApi: 'responses:write' }).crewApi).toEqual([])
+  })
+
+  it('travels with every install that a trust card precedes', () => {
+    // The gateway approves no crewApi entry on a fresh install without the card's list,
+    // so a source line that sends the card's agent tools must send its grants too.
+    const sources = import.meta.glob<string>(['../**/*.tsx', '../**/*.ts', '!../**/*.test.*', '!../test/**'], { eager: true, query: '?raw', import: 'default' })
+    const lines = Object.entries(sources).flatMap(([file, text]) =>
+      text.split('\n').filter(line => line.includes('agentToolEntries(') && !line.includes('export function')).map(line => [file, line]))
+    expect(lines.length).toBeGreaterThan(0)
+    for (const [file, line] of lines) expect([file, line.includes('listedGrantsConsent(')]).toEqual([file, true])
   })
 })
 

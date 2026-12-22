@@ -38,7 +38,7 @@ import TrustAppDesktopBox from './TrustAppDesktopBox'
 import TrustAppHostDataBox from './TrustAppHostDataBox'
 import type { DesktopRequest } from './desktopRequest'
 import { i18nT } from '../../i18n/t'
-import { CrewApiScopeList } from './crewApiScopes'
+import { CrewApiScopeList, crewApiInstallEntries, reachesTickedBots } from './crewApiScopes'
 import { findReport, isGatewayConnected, subscribeGatewayConnected } from '../../utils/errorReport'
 import { safeHref } from '../../utils/safeHref'
 import { appHostCost } from '../../utils/appHostCost'
@@ -563,17 +563,20 @@ export function hostApiPaths(name: string, api: unknown): string[] {
 }
 
 /**
- * The `pods`, `api`, `hosts` and `ownerActions` entries this dialog lists for
+ * The `pods`, `api`, `hosts`, `crewApi` and `ownerActions` entries this dialog lists for
  * *permissions* and the disclosed *ownerActions* rows, as an install it precedes sends
  * them back (`grantsConsent`). The gateway counts a built-in's owner-held entry approved
  * only where the row's dialog lists it and this names it, and on a fresh install
- * approves `permissions.hosts` and each owner action only where this names it.
+ * approves `permissions.hosts`, `permissions.crewApi` and each owner action only where
+ * this names it.
  */
-export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown; hosts?: unknown } | undefined, ownerActions?: unknown): Record<string, string[]> {
+export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown; hosts?: unknown; crewApi?: unknown; members?: unknown } | undefined, ownerActions?: unknown): Record<string, string[]> {
+  const crewApi = Array.isArray(permissions?.crewApi) ? permissions.crewApi.filter((s): s is string => typeof s === 'string') : []
   return {
     pods: permissions?.pods === true ? [...PODS_GRANT_ENTRIES] : [],
     api: hostApiPaths(name, permissions?.api),
     hosts: permissions?.hosts === true ? ['ownLaunches'] : [],
+    crewApi: crewApiInstallEntries(crewApi, permissions?.members === true),
     ownerActions: declaredOwnerActions(ownerActions).map(action => action.entry),
   }
 }
@@ -796,7 +799,7 @@ export default function TrustAppModal({
   const kiroOperations = Array.isArray(app?.kiroOperations) ? app.kiroOperations.filter(op => typeof op === 'string') : []
   const harnessRequirements = knownHarnessRequirements(app?.harnessRequirements)
   const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
-  const crewApi = Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : []
+  const crewApi = crewApiInstallEntries(Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : [], app?.members === true)
   const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
   const workflows = Array.isArray(app?.workflows) ? app.workflows.filter(id => typeof id === 'string') : []
   const browserRecipes = recipeLines(app?.browserRecipes)
@@ -1127,7 +1130,7 @@ export default function TrustAppModal({
                 <span>{i18nT('components.appstore.trustAppModal.crew_api_heading')}</span>
               </div>
               <CrewApiScopeList scopes={crewApi} testId="trust-crew-api-scopes" />
-              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.crew_api_note')}</p>
+              <p className="text-muted leading-relaxed">{i18nT(reachesTickedBots(crewApi) ? 'components.appstore.trustAppModal.crew_api_note' : 'components.appstore.trustAppModal.crew_api_note_own')}</p>
             </div>
           )}
           {/* `permissions.workflows`: every workflow the app ships and runs as itself, by id. */}
