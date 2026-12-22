@@ -22,8 +22,8 @@ a prompt for a session another engine holds. The turn is then refused with the c
 still pending, as main refuses one it could not apply, and nothing is loaded elsewhere.
 A start that finds such a close still unanswered goes back to that engine although the
 fact now refuses a shared one, with the engine's servers held back
-(``providers.chat_share_fabric``, :func:`hold_back`); once a close is answered, the next
-start opens an engine of its own.
+(``providers.chat_share_fabric``, :func:`hold_back`). A change it meets there is applied
+in place; once a close is answered, the next start opens an engine of its own.
 """
 
 from __future__ import annotations
@@ -126,9 +126,13 @@ async def settle_engine_native(self: AcpSessionProvider, agent: str | None) -> N
         if native is Tri.NO:
             _defer(runtime._harness, key, False)
             return
+        # Held back already with an earlier close still unanswered: a chat a start brought
+        # back here. Asking to leave again would refuse each of its turns that carries a
+        # change, so it applies the change in place and leaves at a later start.
+        stuck = deferred(runtime._harness, key) and old.session_id in runtime._unconfirmed_teardowns
         # The last thing asked before the close, with no await between: work that
         # arrives later finds the session closed, never closes under it.
-        if await _must_stay(key):
+        if stuck or await _must_stay(key):
             _defer(runtime._harness, key, True)
             logger.info(
                 "session %s: engine_native_deferred: its agent starts MCP servers from its "

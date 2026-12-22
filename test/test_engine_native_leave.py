@@ -347,6 +347,31 @@ async def test_the_next_start_after_an_unanswered_close_is_the_same_engine_held_
 
 @fabric
 @pytest.mark.asyncio
+async def test_a_chat_back_on_its_engine_applies_a_change_in_place_until_a_close_is_answered(
+    shared, starts
+):
+    """Its first turn may carry a change of its own, so asking to leave again would refuse
+    the very turn the restart was for."""
+    await starts.leave_unanswered()
+    _, share, _ = await starts.start()
+    provider = shared.provider
+    provider._runtime_lease = share.lease
+    shared.sent.clear()
+
+    await shared.turn()
+
+    assert shared.sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+    assert shared.deferred and provider._mcp_reinject_pending is False
+
+    provider._handle.active_agent = "mine"
+    shared.answers_close = True
+    assert await shared.runtime.evict_session(_SID)
+    with pytest.raises(leave.EngineNativeLeave):
+        await shared.turn()
+
+
+@fabric
+@pytest.mark.asyncio
 async def test_a_start_once_the_close_is_answered_has_its_own_engine(shared, starts):
     await starts.leave_unanswered()
     _, share, _ = await starts.start()

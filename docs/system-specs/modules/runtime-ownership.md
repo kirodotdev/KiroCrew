@@ -405,8 +405,10 @@ NO goes on as main. On YES or an unreadable answer:
   (`FabricRuntimeOwnership.resident_engines`, `goes_back`), and the placement reads both
   again before it confirms. The engine's own servers are held back there from before the
   load is projected (`engine_native_leave.hold_back`, the mark above), so the session's
-  `engine_native` fact is NO for its sub-agents. Once a close is answered, the next start
-  opens an engine of its own. An engine that ended, is full or has another pool key takes
+  `engine_native` fact is NO for its sub-agents. A change such a chat meets there while the
+  close is still unanswered (its first turn may bring one, `http_rule`'s hand-back) is
+  applied in place, so its turns are not refused over and over. Once a close is answered,
+  the next start opens an engine of its own. An engine that ended, is full or has another pool key takes
   nobody back, and the refusal stands.
 
 Pinned by `test_engine_native_leave.py`.
