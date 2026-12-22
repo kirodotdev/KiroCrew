@@ -23,6 +23,7 @@ from aiohttp import web
 from kiro_crew.dashboard.origin import check_origin, is_https_request
 from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
+    SuccessorRotationPending,
     _get_state,
     generate_refresh_token,
     grace_clock_now,
@@ -41,6 +42,7 @@ from kiro_crew.dashboard.refresh_tokens import (
 )
 from kiro_crew.dashboard.tailnet import (
     TailnetTrust,
+    client_is_daemon,
     login_allowed,
     peer_pin_key,
     peer_pin_key_for_claim,
@@ -221,8 +223,10 @@ def _set_access_cookie(
     request: web.Request,
     token: str,
     session_exp: float,
-) -> None:
+) -> bool:
     """Set the per-port access cookie. Mirrors the middleware's logic.
+
+    Returns whether the cookie was set.
 
     No-op when the session is already expired (max_age <= 0) — we never
     want to silently extend a stale session by falling back to the full
@@ -235,7 +239,7 @@ def _set_access_cookie(
         # Already-expired session: don't set a cookie. Caller treats
         # this as "session is over" — the existing 403 / re-mint flow
         # surfaces normally.
-        return
+        return False
     max_age = min(remaining, MAX_SESSION_TTL_SECS)
     resp.set_cookie(
         cookie_name,
@@ -250,6 +254,19 @@ def _set_access_cookie(
         secure=is_https_request(request),
         path="/",
         max_age=max_age,
+    )
+    return True
+
+
+def _rotation_in_flight(user_id: str, chain_id: str) -> web.Response:
+    """Tell a duplicate that a rotation it depends on is unfinished; revokes nothing."""
+    _audit(user_id, "refresh_token_use", "rotation_in_flight", chain_id)
+    return web.json_response(
+        {
+            "error": "This token's rotation did not complete. Retry the refresh.",
+            "code": "refresh_state_unavailable",
+        },
+        status=503,
     )
 
 
@@ -464,7 +481,10 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
 
     Implements the rotation-on-use semantics: each call consumes the
     presented refresh ``jti`` and issues a NEW one with the same ``chain_id``.
-    Reuse outside the multi-tab grace window auto-revokes the chain.
+    Reuse outside the multi-tab grace window auto-revokes the chain; for a chain
+    bound to one tailnet node, a replay of the chain head by that verified node
+    is re-served for ``REFRESH_PEER_GRACE_SECS`` instead, when the kernel proves the
+    connection came from the tailnet proxy.
 
     A chain opened by a daemon-verified tailnet peer may only be rotated FOR
     THAT PEER. The binding is read from two independent
@@ -534,7 +554,10 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
     # unverified caller destroy a legitimate 30-day session by replaying one
     # consumed token — a sign-out handed to anyone who can reach the port. An
     # unverified caller gets 401 either way, so refusing first loses no theft
-    # signal: a thief who CAN verify still trips reuse detection normally.
+    # signal: a thief who CAN verify still trips reuse detection normally. The
+    # one exception is the verified-device window below: a replay of the chain
+    # head by the very node a node-bound chain is pinned to is re-served rather
+    # than revoked, because that caller is the device the session belongs to.
     #
     # A refusal does NOT revoke. Identity resolution fails transiently (daemon
     # restart, a stripped header), and burning a 30-day credential over a blip
@@ -616,14 +639,33 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
             )
             cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
             if not cached and (pending or not state.is_consumed(jti)):
-                _audit(user_id, "refresh_token_use", "rotation_in_flight", chain_id)
-                return web.json_response(
-                    {
-                        "error": "This token's rotation did not complete. Retry the refresh.",
-                        "code": "refresh_state_unavailable",
-                    },
-                    status=503,
+                return _rotation_in_flight(user_id, chain_id)
+        # Verified-device replay. A chain bound to one tailnet node is only reached
+        # here once the caller was verified as that node (the peer check above), so a
+        # replay of the chain head past the 60-second window is that device coming
+        # back with a rotation response it never stored -- an iOS home-screen app
+        # suspended between the server's rotation and its ``Set-Cookie``. Re-serve the
+        # same head pair rather than revoke a session nobody stole. The store decides
+        # the window: only the head, the same address and a node-scoped key that
+        # equals this caller's qualify, so an older jti still revokes below.
+        #
+        # The peer check names the node from a forwarded header, which any local
+        # process can send, so this window also needs the kernel's proof that the
+        # connection came from the tailnet proxy. Without it the 60-second rule holds.
+        peer_grace = False
+        if not cached and require_peer and await client_is_daemon(request):
+            try:
+                cached = state.grace_replacement(
+                    chain_id,
+                    jti,
+                    client_ip,
+                    now=now,
+                    mono_now=mono_now,
+                    verified_peer_key=verified_peer_key,
                 )
+            except SuccessorRotationPending:
+                return _rotation_in_flight(user_id, chain_id)
+            peer_grace = bool(cached)
         if cached:
             # Multi-tab race: re-serve the same replacement pair.
             try:
@@ -637,13 +679,24 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
                 # where JS or a network observer can read them.
                 public = {k: v for k, v in payload.items() if not k.startswith("_")}
                 resp = web.json_response(public)
-                _set_access_cookie(resp, request, payload["_access_token"], payload["session_exp"])
-                _set_refresh_cookie(
-                    resp, request, payload["_refresh_token"], payload["refresh_exp"]
+                signed_in = _set_access_cookie(
+                    resp, request, payload["_access_token"], payload["session_exp"]
                 )
-                _expire_foreign_port_cookies(resp, request)
-                _audit(user_id, "refresh_token_use", "grace_replay")
-                return resp
+                # The verified-device window ends with the access token it re-serves.
+                # A pair whose access cookie is too old to set would answer 200 and
+                # leave the caller signed out, so it counts as past the window.
+                if signed_in or not peer_grace:
+                    _set_refresh_cookie(
+                        resp, request, payload["_refresh_token"], payload["refresh_exp"]
+                    )
+                    _expire_foreign_port_cookies(resp, request)
+                    if peer_grace:
+                        # Its own outcome, with the chain, so a replay this window
+                        # absorbed stays visible in the security log.
+                        _audit(user_id, "refresh_token_use", "peer_grace_replay", chain_id)
+                    else:
+                        _audit(user_id, "refresh_token_use", "grace_replay")
+                    return resp
         # Genuine reuse → revoke the chain.
         # We use the now+MAX_REFRESH_TTL_SECS as the eviction floor so the
         # revocation outlives any token in this chain.

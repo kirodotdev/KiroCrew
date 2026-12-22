@@ -108,6 +108,55 @@ COOKIE_JAR_PRUNE_THRESHOLD_BYTES = 6 * 1024
 # treated as theft and the chain is revoked.
 REFRESH_GRACE_SECS = 60
 
+# Verified-device grace window: how long the chain head of a chain bound to one
+# tailnet NODE (a ``ts:node:`` peer key) may still be replayed, when the caller has
+# just been verified as that node. A phone's home-screen web app can be suspended
+# after the server rotated its cookie and before the new ``Set-Cookie`` was stored,
+# so it comes back minutes later presenting the head it already spent. The caller's
+# identity was checked against the chain's pinned node before reuse detection runs,
+# so such a replay comes from the device the session belongs to, and the source-IP
+# test cannot tell devices apart behind ``tailscale serve`` (every request reaches
+# the gateway from 127.0.0.1). It equals the access token's lifetime
+# (``token_auth_tokens.MAX_SESSION_TTL_SECS``), so the access token in the pair
+# this re-serves is still live; defined here rather than imported to keep this
+# module's imports light, and pinned equal by a test. Only the head qualifies: an
+# older consumed jti, a login-scoped or unbound chain, and an unverified caller
+# keep the 60-second rule above. The refresh handler asks for this window only for a
+# connection the kernel proves came from ``tailscaled``, and serves the pair only
+# while its access token can still be set as a cookie.
+REFRESH_PEER_GRACE_SECS = 20 * 3600
+
+# Prefix of a peer key that names one tailnet node (``tailnet.peer_pin_key``). A
+# login-scoped key names a person, whose other devices it also matches, so it does
+# not show that a replay came from the device the session was issued to.
+_NODE_PEER_KEY_PREFIX = "ts:node:"
+
+
+class SuccessorRotationPending(Exception):
+    """A verified-device replay arrived while the head's replacement is being rotated.
+
+    The cached pair then holds a refresh token that is already spent, so it must not
+    be served; the replay is not reuse either. The caller answers with a retry.
+    """
+
+
+def _longest_grace_window(entry_peer_key: str) -> float:
+    """The longest window a grace entry bound to *entry_peer_key* can ever answer."""
+    if entry_peer_key.startswith(_NODE_PEER_KEY_PREFIX):
+        return REFRESH_PEER_GRACE_SECS
+    return REFRESH_GRACE_SECS
+
+
+def _grace_window(entry_peer_key: str, caller_peer_key: str) -> float:
+    """How long a grace entry bound to *entry_peer_key* answers *caller_peer_key*.
+
+    The long window applies only when the caller was verified as exactly the node
+    the entry was recorded for; anything else gets :data:`REFRESH_GRACE_SECS`.
+    """
+    if caller_peer_key and caller_peer_key == entry_peer_key:
+        return _longest_grace_window(entry_peer_key)
+    return REFRESH_GRACE_SECS
+
 
 def grace_clock_now() -> float:
     """Seconds on the clock the multi-tab grace window is aged on beside the wall clock.
@@ -234,7 +283,10 @@ class RefreshStateManager:
     clock and also on :func:`grace_clock_now`, a clock that keeps counting through a
     suspend (``CLOCK_BOOTTIME`` on Linux). So a wall clock set back cannot keep it
     alive past the window, even across a suspend. The refresh handler takes both
-    samples when it starts on the request.
+    samples when it starts on the request. An entry for a chain bound to one tailnet
+    node is kept for up to ``REFRESH_PEER_GRACE_SECS`` instead, so that node can
+    recover a lost rotation response (see ``grace_replacement``); a restart still
+    drops it.
     """
 
     def __init__(self, state_path: Path | None = None) -> None:
@@ -277,7 +329,11 @@ class RefreshStateManager:
         # signal. The recorded replacement always carries the current live
         # head token, so re-serving it can never roll a shared cookie jar back
         # to an already-consumed jti.
-        self._grace_replacements: dict[str, tuple[str, float, str, str, float]] = {}
+        #
+        # The fifth field is the write's ``grace_clock_now()`` reading. The sixth is the
+        # peer key the rotation bound the chain to ("" for an unbound chain); it decides
+        # whether the verified-device window applies.
+        self._grace_replacements: dict[str, tuple[str, float, str, str, float, str]] = {}
         # The rotation whose write is in flight, per chain: ``(jti, ip, done)``. Set in the
         # same critical section that marks the jti consumed and removed in the one that
         # installs the grace entry or rolls the mark back, so a duplicate refresh that finds a
@@ -420,6 +476,7 @@ class RefreshStateManager:
                 ip,
                 replacement,
                 grace_clock_now(),
+                peer_key,
             )
             self._pending_rotations.pop(chain_id, None)
         return True
@@ -565,6 +622,8 @@ class RefreshStateManager:
         ip: str,
         now: float | None = None,
         mono_now: float | None = None,
+        *,
+        verified_peer_key: str = "",
     ) -> str | None:
         """Return the CHAIN-HEAD replacement payload if the multi-tab grace applies.
 
@@ -596,6 +655,18 @@ class RefreshStateManager:
         slow lagging response can never roll a shared cookie jar back to an
         already-consumed jti.
 
+        ``verified_peer_key`` is the tailnet identity the caller has JUST been
+        verified as, against the chain's pinned peer. Pass it only after that
+        check, and only for a connection proven to come from the tailnet proxy.
+        When it equals the node-scoped key the head's rotation bound the
+        chain to, the window is ``REFRESH_PEER_GRACE_SECS`` instead of
+        ``REFRESH_GRACE_SECS``: that device recovering a rotation response it
+        never stored. It is measured on the same two clocks. Every other condition
+        is unchanged, so an older jti or another address still gets ``None``.
+        With this key, a head that qualifies while another rotation of the chain is
+        being written raises :class:`SuccessorRotationPending`: the pair it would
+        serve is already being spent.
+
         Returns the JSON-encoded head payload to re-serve, or ``None`` if no
         grace applies.
         """
@@ -607,17 +678,23 @@ class RefreshStateManager:
             entry = self._grace_replacements.get(chain_id)
             if entry is None:
                 return None
-            head_jti, ts, cached_ip, replacement, steady_ts = entry
+            head_jti, ts, cached_ip, replacement, steady_ts, bound_peer_key = entry
             # Chain-head-only: accept a replay of ONLY the single most-recently-
             # rotated jti. Anything older is suspected reuse -> no grace.
             if jti != head_jti:
                 return None
             if cached_ip != ip:
                 return None
-            if now - ts > REFRESH_GRACE_SECS:
+            window = _grace_window(bound_peer_key, verified_peer_key)
+            if now - ts > window:
                 return None
-            if mono_now - steady_ts > REFRESH_GRACE_SECS:
+            if mono_now - steady_ts > window:
                 return None
+            # Read under the same lock as the entry: ``_mark_consumed_locked`` marks
+            # the served token spent and records the rotation in one critical section,
+            # and installs the new head and drops the record in another.
+            if verified_peer_key and chain_id in self._pending_rotations:
+                raise SuccessorRotationPending
             return replacement
 
     def evict_expired(self, now: float | None = None) -> None:
@@ -639,10 +716,10 @@ class RefreshStateManager:
                 # Grace entries are short-lived: drop any older than 2x the
                 # grace window on either clock, the wall clock or the
                 # grace_clock_now() clock, which keeps counting through a suspend.
-                if (
-                    now - entry[1] > REFRESH_GRACE_SECS * 2
-                    or steady_now - entry[4] > REFRESH_GRACE_SECS * 2
-                ):
+                # A node-bound entry is kept for the verified-device window instead,
+                # or the replay that window allows would find nothing to re-serve.
+                keep = max(REFRESH_GRACE_SECS * 2, _longest_grace_window(entry[5]))
+                if now - entry[1] > keep or steady_now - entry[4] > keep:
                     self._grace_replacements.pop(chain_id, None)
 
     def clear_all(self) -> None:

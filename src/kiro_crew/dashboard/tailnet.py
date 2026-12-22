@@ -1373,7 +1373,7 @@ async def resolve_forwarded_peer(request: web.Request, trust: TailnetTrust) -> F
         # header is read; an unproven one is refused by forwarded_peer_refusal.
         # Without the preview that refusal does not run, so the proof is
         # skipped too and the daemon still names the peer for the allowlist deny.
-        if not await _client_is_daemon(request, loop):
+        if not await client_is_daemon(request):
             return None
     # (e) the daemon decides identity. Offloaded onto the DEDICATED subprocess
     # executor, not asyncio.to_thread's shared default pool: waiters can hold a
@@ -1399,8 +1399,9 @@ async def resolve_forwarded_peer(request: web.Request, trust: TailnetTrust) -> F
     return ForwardedPeer(login=login, node=node, address=addr)
 
 
-async def _client_is_daemon(request: web.Request, loop: asyncio.AbstractEventLoop) -> bool:
+async def client_is_daemon(request: web.Request) -> bool:
     """Whether the kernel proves this loopback client is ``tailscaled``."""
+    loop = asyncio.get_running_loop()
     transport = getattr(request, "transport", None)
     sock_peer = transport.get_extra_info("peername") if transport is not None else None
     sock_local = transport.get_extra_info("sockname") if transport is not None else None
