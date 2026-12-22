@@ -11910,6 +11910,10 @@
         "move_all_waiting": "Eine Aufgabe, die auf deine Freigabe wartet, kann noch nicht in den Hintergrund.",
         "move_all_failed": "Die laufenden Aufgaben konnten nicht in den Hintergrund verschoben werden.",
         "panel_keys_tip": "X stoppt die umrandete Aufgabe. Umschalt+X stoppt jede laufende Hintergrundaufgabe in diesem Chat, auch eine noch nicht gelistete, und den Turn des Agenten für eine Hintergrundaufgabe."
+      },
+      "cronForkHint": {
+        "fork": "In neuem Chat weitermachen",
+        "hint": "Der Chat dieses geplanten Jobs hat eingeschränkte Berechtigungen. Ein neuer Chat nutzt deine üblichen."
       }
     },
     "chatPage": {

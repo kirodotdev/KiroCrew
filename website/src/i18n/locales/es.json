@@ -12173,6 +12173,10 @@
         "move_all_waiting": "Una tarea que espera tu aprobación aún no puede pasar a segundo plano.",
         "move_all_failed": "No se pudieron mover las tareas en curso a segundo plano.",
         "panel_keys_tip": "X detiene la tarea resaltada. Mayús+X detiene todas las tareas en segundo plano en curso de este chat, también las que aún no aparecen, y el turno del agente para una tarea en segundo plano."
+      },
+      "cronForkHint": {
+        "fork": "Continuar en un chat nuevo",
+        "hint": "El chat de esta tarea programada tiene permisos limitados. Un chat nuevo usa tus permisos habituales."
       }
     },
     "chatPage": {

@@ -12668,6 +12668,10 @@
         "move_all_waiting": "Onayınızı bekleyen bir görev henüz arka plana taşınamaz.",
         "move_all_failed": "Çalışan görevler arka plana taşınamadı.",
         "panel_keys_tip": "X, çerçeveli görevi durdurur. Shift+X, bu sohbette çalışan tüm arka plan görevlerini (henüz listelenmeyenler dahil) ve ajanın bir arka plan görevi için turunu durdurur."
+      },
+      "cronForkHint": {
+        "fork": "Yeni sohbette devam et",
+        "hint": "Bu zamanlanmış görevin sohbetinin izinleri sınırlıdır. Yeni bir sohbet olağan izinlerinizi kullanır."
       }
     },
     "chatPage": {

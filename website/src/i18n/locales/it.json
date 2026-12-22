@@ -12173,6 +12173,10 @@
         "move_all_waiting": "Un'attività in attesa della tua approvazione non può ancora passare in background.",
         "move_all_failed": "Impossibile spostare in background le attività in corso.",
         "panel_keys_tip": "X arresta l'attività evidenziata. Maiusc+X arresta tutte le attività in background in corso di questa chat, anche quelle non ancora elencate, e il turno dell'agente per un'attività in background."
+      },
+      "cronForkHint": {
+        "fork": "Continua in una nuova chat",
+        "hint": "La chat di questo job pianificato ha permessi limitati. Una nuova chat usa i tuoi permessi abituali."
       }
     },
     "chatPage": {

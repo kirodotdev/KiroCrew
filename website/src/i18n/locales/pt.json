@@ -12173,6 +12173,10 @@
         "move_all_waiting": "Uma tarefa que aguarda sua aprovação ainda não pode ir para segundo plano.",
         "move_all_failed": "Não foi possível mover as tarefas em execução para segundo plano.",
         "panel_keys_tip": "X interrompe a tarefa destacada. Shift+X interrompe todas as tarefas em segundo plano em execução deste chat, inclusive as ainda não listadas, e o turno do agente para uma tarefa em segundo plano."
+      },
+      "cronForkHint": {
+        "fork": "Continuar em um novo chat",
+        "hint": "O chat desta tarefa agendada tem permissões limitadas. Um novo chat usa suas permissões habituais."
       }
     },
     "chatPage": {
