@@ -587,7 +587,7 @@ def _selected_roles_need_path_node(cfg: KiroCrewConfig, *, bundle_route: bool) -
     from kiro_crew.acp_backends import ACP_BACKEND_LAUNCH
     from kiro_crew.agent_sdk.drivers.acp import self_served_binary
     from kiro_crew.crewmate_harness import configured_harness_choices
-    from kiro_crew.hook_runtime.windows_paths import is_unc_shape, unc_probe_allowed
+    from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
 
     choices = configured_harness_choices(cfg)
     if not choices:

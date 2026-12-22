@@ -97,7 +97,7 @@ def test_an_override_on_a_network_share_needs_node_without_resolving(monkeypatch
     resolved: list[str] = []
     monkeypatch.setenv(ACP_BACKEND_LAUNCH[ACP_BACKEND_OPENCODE].bin_env_var, r"\\host\share\oc.exe")
     monkeypatch.setattr(os, "name", "nt")
-    monkeypatch.setattr("kiro_crew.hook_runtime.windows_paths.unc_probe_allowed", lambda raw: False)
+    monkeypatch.setattr("kiro_crew.hooks.unc_probe_allowed", lambda raw: False)
     monkeypatch.setattr(
         "kiro_crew.crewmate_harness.configured_harness_choices",
         lambda cfg, **_kw: [ACP_BACKEND_OPENCODE],
