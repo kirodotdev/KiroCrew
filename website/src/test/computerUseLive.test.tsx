@@ -22,8 +22,13 @@ import { createBrowserAndComputerUseEndpoints } from '../api/client/browserAndCo
 import type { ClientTransport } from '../api/client/transport'
 import { TAB_ID } from '../api/tabId'
 import { fmtTimeNumeric } from '../i18n/format'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { createTestStore, renderWithProviders } from './helpers'
+
+/** The card's time: in one piece, so no space in it is one a line can break at. */
+const clock = (ts: number) => fmtTimeNumeric(ts).replaceAll(' ', '\u00a0')
 
 /**
  * The owner's live view of the driven window: the socket store, the chat card's
@@ -399,7 +404,7 @@ describe('the desktop card', () => {
     expect(canvas.width).toBe(640)
     expect(canvas.className).not.toContain('hidden')
     expect(relayed()).toBeNull()
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Live · read-only')
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Read-only')
   })
 
   it('paints nothing for another session and nothing before the gateway answered', async () => {
@@ -424,7 +429,7 @@ describe('the desktop card', () => {
     await answer()
     expect(ctx.drawImage).toHaveBeenCalledTimes(1)
     expect(ack.mock.calls).toEqual([[LIVE_KEY, 'st1', 1]])
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Live · read-only')
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Read-only')
   })
 
   it('paints a frame that came after the answer but before the card listened', async () => {
@@ -522,8 +527,8 @@ describe('the desktop card', () => {
     })
     expect(canvasHidden()).toBe(false)
     expect(relayed()).toBeNull()
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Paused: password field')
-    expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(at(30))}`)
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Live view paused: password field')
+    expect(screen.getByTestId('cu-live-time').textContent).toBe(`Last live picture ${clock(at(30))}`)
     expect(badge()).toBeNull()
   })
 
@@ -540,7 +545,7 @@ describe('the desktop card', () => {
       expect(badge(), reason).toBeNull()
     }
     // The canvas holds the stream's last frame, not a screenshot of the agent.
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Not updating')
+    expect(screen.queryByTestId('cu-live-status')).toBeNull()
   })
 
   it('keeps the last live frame and no badge while a new stream has painted nothing yet', async () => {
@@ -554,12 +559,12 @@ describe('the desktop card', () => {
     })
     expect(canvasHidden()).toBe(false)
     expect(relayed()).toBeNull()
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Not updating')
+    expect(screen.queryByTestId('cu-live-status')).toBeNull()
     expect(badge()).toBeNull()
     // The new stream's first frame is what shows the badge again.
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(2, { stream: 'st2' })) })
     await settle()
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Live · read-only')
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Read-only')
     expect(badge()).not.toBeNull()
   })
 
@@ -573,7 +578,7 @@ describe('the desktop card', () => {
     })
     expect(canvasHidden()).toBe(true)
     expect(relayed()).toBeInTheDocument()
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Not updating')
+    expect(screen.queryByTestId('cu-live-status')).toBeNull()
     expect(badge()).toBeNull()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
     await settle()
@@ -598,7 +603,7 @@ describe('the desktop card', () => {
     })
     expect(relayed()).toBeInTheDocument()
     expect(canvasHidden()).toBe(true)
-    expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(at(20))}`)
+    expect(screen.getByTestId('cu-live-time').textContent).toBe(`Agent's screenshot ${clock(at(20))}`)
   })
 
   it('keeps the last live frame and its time when it scrolls off, and when the tab hides and shows again', async () => {
@@ -615,7 +620,7 @@ describe('the desktop card', () => {
     await setTabHidden(false)
     expect(canvasHidden()).toBe(false)
     expect(relayed()).toBeNull()
-    expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(at(30))}`)
+    expect(screen.getByTestId('cu-live-time').textContent).toBe(`Last live picture ${clock(at(30))}`)
     expect(badge()).toBeNull()
   })
 
@@ -639,8 +644,8 @@ describe('the desktop card', () => {
     expect(canvasHidden()).toBe(true)
     expect(relayed()).toBeInTheDocument()
     expect(app()).toBe('TextEdit')
-    expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(at(0))}`)
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Not updating')
+    expect(screen.getByTestId('cu-live-time').textContent).toBe(`Agent's screenshot ${clock(at(0))}`)
+    expect(screen.queryByTestId('cu-live-status')).toBeNull()
     expect(badge()).toBeNull()
     expect(createImageBitmap).toHaveBeenCalledTimes(1)
     expect(ctx.drawImage).toHaveBeenCalledTimes(1)
@@ -652,7 +657,7 @@ describe('the desktop card', () => {
     expect(canvasHidden()).toBe(false)
     expect(relayed()).toBeNull()
     expect(app()).toBe('Calculator')
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Live · read-only')
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Read-only')
     expect(screen.queryByTestId('cu-live-time')).toBeNull()
     expect(badge()).not.toBeNull()
     expect(ctx.drawImage).toHaveBeenCalledTimes(2)
@@ -680,7 +685,7 @@ describe('the desktop card', () => {
     expect(ack).not.toHaveBeenCalled()
     expect(canvasHidden()).toBe(true)
     expect(relayed()).toBeInTheDocument()
-    expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(at(40))}`)
+    expect(screen.getByTestId('cu-live-time').textContent).toBe(`Agent's screenshot ${clock(at(40))}`)
   })
 
   it('shows the last live frame only under its own session, also when the clock steps back', async () => {
@@ -737,10 +742,10 @@ describe('the desktop card', () => {
     view.unmount()
     visibility.mockImplementation(async (_key: string, visible: boolean) => ({ ok: true, session_key: LIVE_KEY, visible, heartbeat_s: 10 }))
     await show()
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Not updating')
+    expect(screen.queryByTestId('cu-live-status')).toBeNull()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
     await settle()
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Live · read-only')
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Read-only')
   })
 
   it('names the app of the picture it shows: the live frame\'s on the canvas, the relay\'s otherwise', async () => {
@@ -787,12 +792,14 @@ describe('the desktop card', () => {
       await act(async () => {
         computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'ended', reason })
       })
+      // The card ended that stream itself, so the picture alone speaks.
+      if (reason === 'not_watched') { expect(screen.queryByTestId('cu-live-status')).toBeNull(); continue }
       const text = screen.getByTestId('cu-live-status').textContent ?? ''
       expect(text, reason).not.toBe(reason)
       expect(text, reason).not.toContain('_')
       expect(text, reason).not.toMatch(/^components\./)
     }
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Paused')
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Live view paused')
   })
 })
 
@@ -828,65 +835,315 @@ describe('cardCaption', () => {
   const RELAY = { frame: 'data:image/jpeg;base64,QUJD', lastTs: 20, gatewayTs: null, appName: 'TextEdit' }
   const NEWER_RELAY = { ...RELAY, lastTs: 40 }
   const NO_RELAY = { frame: null, lastTs: null, gatewayTs: null, appName: null }
-  /** A picture the card no longer updates, the relayed screenshot or the stream's last
-   *  frame alike: the line never names where it came from (`canvas` says which shows). */
-  const STILL = 'Not updating'
-  /** No picture at all: the line claims none. */
+  /** No picture and nothing to say. */
   const NOTHING = 'Read-only'
   /** A view the gateway turned away as off: no stream ever ran. */
   const OFF = 'Live view is off'
   /** A stream that ran, then ended because the live view went off. */
-  const STOPPED_OFF = 'Stopped: live view off'
+  const STOPPED_OFF = 'Live view stopped: turned off in Settings'
+  const PASSWORD = 'Live view paused: password field'
   const ENDED_OFF: ComputerUseLiveStatus = { stream: 'st1', state: 'ended', reason: 'live_off' }
   /** A live frame painted at 30, of Calculator; `live` while its stream is. */
   const painted = (status: ComputerUseLiveStatus | null, live = false): LiveViewState =>
     ({ status, paintedAt: 30, app: 'Calculator', size: { w: 640, h: 400 }, live, refusal: null })
   const unpainted = (status: ComputerUseLiveStatus | null, refusal: string | null = null): LiveViewState =>
     ({ status, paintedAt: null, app: null, size: null, live: false, refusal })
-  const onCanvas = (line: string, live = false) => ({ canvas: true, app: 'Calculator', at: live ? null : 30, line })
-  const onRelay = (line: string, at = 20) => ({ canvas: false, app: 'TextEdit', at, line })
-  const empty = (line: string) => ({ canvas: false, app: null, at: null, line })
+  // The three pictures: a live frame that no longer updates, a relayed screenshot, none.
+  const onCanvas = (line: string | null, link: object | null = null) =>
+    ({ canvas: true, app: 'Calculator', taken: `Last live picture ${clock(30)}`, line, link })
+  const onRelay = (line: string | null, at = 20, link: object | null = null) =>
+    ({ canvas: false, app: 'TextEdit', taken: `Agent's screenshot ${clock(at)}`, line, link })
+  const empty = (line: string, link: object | null = null) => ({ canvas: false, app: null, taken: null, line, link })
+  // The switch behind a line that says one is off, for the link beside it.
+  const LIVE_SWITCH = 'computer-use.live-view-of-the-agent-s-window'
+  const COMPUTER_USE_SWITCH = 'computer-use.enable-computer-use'
+  // The desktop agent's setup, which only its Mac app shows and Settings search skips.
+  const SCREENSHOTS_SWITCH = 'key:desktop-agent-screenshots'
+  const DISABLED = 'Live view stopped: Computer Use off'
+  // The header's badge says "Live", so the line does not.
+  const LIVE_NOW = { canvas: true, app: 'Calculator', taken: null, line: 'Read-only', link: null }
 
   it.each([
-    ['a live stream, over a newer relay', painted(LIVE, true), NEWER_RELAY, onCanvas('Live · read-only', true)],
+    ['a live stream, over a newer relay', painted(LIVE, true), NEWER_RELAY, LIVE_NOW],
     ['a live frame that names no app, over a relay that names one',
-      { ...painted(LIVE, true), app: null }, RELAY, { ...onCanvas('Live · read-only', true), app: null }],
-    ['a paused stream, its frame newer than the relay', painted(PAUSED), RELAY, onCanvas('Paused: password field')],
-    ['a paused stream and a relay as old as its frame', painted(PAUSED), { ...RELAY, lastTs: 30 },
-      onCanvas('Paused: password field')],
-    ['a stream the card stopped watching', painted(ENDED), RELAY, onCanvas(STILL)],
-    ['a closed socket under the last live frame', painted(null), RELAY, onCanvas(STILL)],
-    ['a new stream that painted nothing yet, over the last live frame', painted(NEW_STREAM), RELAY,
-      onCanvas(STILL)],
+      { ...painted(LIVE, true), app: null }, RELAY, { ...LIVE_NOW, app: null }],
+    ['a paused stream, its frame newer than the relay', painted(PAUSED), RELAY, onCanvas(PASSWORD)],
+    ['a paused stream and a relay as old as its frame', painted(PAUSED), { ...RELAY, lastTs: 30 }, onCanvas(PASSWORD)],
+    ['a stream the card stopped watching', painted(ENDED), RELAY, onCanvas(null)],
+    ['a closed socket under the last live frame', painted(null), RELAY, onCanvas(null)],
+    ['a new stream that painted nothing yet, over the last live frame', painted(NEW_STREAM), RELAY, onCanvas(null)],
     ['a live frame kept once the gateway turned the watch away as off', { ...painted(null), refusal: 'live_off' },
-      RELAY, onCanvas(STOPPED_OFF)],
-    ['a live frame kept under another refusal', { ...painted(null), refusal: 'computer_use_disabled' }, RELAY,
-      onCanvas(STILL)],
-    ['a stream waiting for another chat\'s window, its frame kept',
-      painted({ stream: 'st1', state: 'paused', reason: 'another_window' }), RELAY,
-      onCanvas("Paused: waiting for another chat's window")],
-    ['a paused stream and a relay newer than its frame', painted(PAUSED), NEWER_RELAY,
-      onRelay('Paused: password field', 40)],
-    ['a closed socket and a relay newer than the live frame', painted(null), NEWER_RELAY, onRelay(STILL, 40)],
-    ['no stream under a relay', unpainted(null), RELAY, onRelay(STILL)],
+      RELAY, onCanvas(STOPPED_OFF, LIVE_SWITCH)],
+    ['a live frame kept once the gateway turned the watch away as Computer Use is off',
+      { ...painted(null), refusal: 'computer_use_disabled' }, RELAY, onCanvas(DISABLED, COMPUTER_USE_SWITCH)],
+    ['a live frame kept under another refusal', { ...painted(null), refusal: 'owner_only' }, RELAY, onCanvas(null)],
+    ['a paused stream and a relay newer than its frame', painted(PAUSED), NEWER_RELAY, onRelay(PASSWORD, 40)],
+    ['a closed socket and a relay newer than the live frame', painted(null), NEWER_RELAY, onRelay(null, 40)],
+    ['no stream under a relay', unpainted(null), RELAY, onRelay(null)],
     ['no stream and nothing yet', unpainted(null), NO_RELAY, empty(NOTHING)],
-    ['another refusal, and nothing yet', unpainted(null, 'computer_use_disabled'), NO_RELAY, empty(NOTHING)],
-    ['the view off, under a relay', unpainted(null, 'live_off'), RELAY, onRelay(OFF)],
-    ['the view off, and nothing yet', unpainted(null, 'live_off'), NO_RELAY, empty(OFF)],
-    ['another refusal, under a relay', unpainted(null, 'computer_use_disabled'), RELAY, onRelay(STILL)],
-    ['a stream that painted nothing yet, under a relay', unpainted(LIVE), RELAY, onRelay(STILL)],
+    ['Computer Use off, and nothing yet', unpainted(null, 'computer_use_disabled'), NO_RELAY,
+      empty(DISABLED, COMPUTER_USE_SWITCH)],
+    ['another refusal, and nothing yet', unpainted(null, 'owner_only'), NO_RELAY, empty(NOTHING)],
+    ['the view off, under a relay', unpainted(null, 'live_off'), RELAY, onRelay(OFF, 20, LIVE_SWITCH)],
+    ['the view off, and nothing yet', unpainted(null, 'live_off'), NO_RELAY, empty(OFF, LIVE_SWITCH)],
+    ['Computer Use off, under a relay', unpainted(null, 'computer_use_disabled'), RELAY,
+      onRelay(DISABLED, 20, COMPUTER_USE_SWITCH)],
+    ['another refusal, under a relay', unpainted(null, 'owner_only'), RELAY, onRelay(null)],
+    ['a stream that painted nothing yet, under a relay', unpainted(LIVE), RELAY, onRelay(null)],
     ['a stream that painted nothing yet, and no relay', unpainted(LIVE), NO_RELAY, empty(NOTHING)],
-    ['a paused stream that painted nothing, under a relay', unpainted(PAUSED), RELAY,
-      onRelay('Paused: password field')],
+    ['a paused stream that painted nothing, under a relay', unpainted(PAUSED), RELAY, onRelay(PASSWORD)],
+    ['a paused stream that painted nothing, and no relay', unpainted(PAUSED), NO_RELAY, empty(PASSWORD)],
     ['a stream the card stopped watching that painted nothing, under a relay', unpainted(ENDED), RELAY,
-      onRelay(STILL)],
+      onRelay(null)],
     ['a stream that ran and stopped as the view went off, its frame kept', painted(ENDED_OFF), RELAY,
-      onCanvas(STOPPED_OFF)],
+      onCanvas(STOPPED_OFF, LIVE_SWITCH)],
     ['a stream that stopped as the view went off before it painted, under a relay', unpainted(ENDED_OFF), RELAY,
-      onRelay(STOPPED_OFF)],
+      onRelay(STOPPED_OFF, 20, LIVE_SWITCH)],
   ])('captions %s', (_name, live, relay, expected) => {
     expect(cardCaption(live, relay)).toEqual(expected)
   })
+
+  // A reason speaks of the live view, never of the work, and its verb says what comes next:
+  // it pauses, waits or starts later and comes back by itself, or it stopped and needs the
+  // person.
+  const WORDS: Record<Exclude<(typeof COMPUTER_USE_LIVE_REASONS)[number], 'not_watched'> | 'other', string> = {
+    secure_field: PASSWORD,
+    walk_incomplete: 'Live view paused: window too large',
+    window_unavailable: 'Live view paused: window unavailable',
+    minimized: 'Live view paused: window minimized',
+    blank: 'Live view paused: window looks blank',
+    denied_app: 'Live view paused: app not allowed',
+    observation_withheld: 'Live view stopped: screenshots denied',
+    no_desktop_session: "Live view stopped: can't reach a desktop",
+    screen_locked: 'Live view paused: screen locked',
+    not_responding: 'Live view paused: window not responding',
+    not_driving: 'Live view paused: agent idle',
+    stalled: 'Live view paused: capture too slow',
+    consent_pending: "Live view waits for the agent's first screenshot",
+    busy: "Starts when another chat's live view ends.",
+    another_window: "Paused: waiting for another chat's window",
+    disabled: DISABLED,
+    not_allowed: 'Live view stopped: Computer Use not allowed here',
+    live_off: STOPPED_OFF,
+    unsupported: 'Live view not available here',
+    other: 'Live view paused',
+  }
+  it('says each reason in the same words over every picture', () => {
+    expect(Object.keys(WORDS).sort()).toEqual([...COMPUTER_USE_LIVE_REASONS, 'other'].filter(r => r !== 'not_watched').sort())
+    for (const [reason, words] of Object.entries(WORDS)) {
+      const status = { stream: 'st1', state: 'paused', reason } as ComputerUseLiveStatus
+      const link = { live_off: LIVE_SWITCH, disabled: COMPUTER_USE_SWITCH, observation_withheld: SCREENSHOTS_SWITCH }[reason] ?? null
+      expect(cardCaption(painted(status), RELAY)).toEqual(onCanvas(words, link))
+      expect(cardCaption(unpainted(status), RELAY)).toEqual(onRelay(words, 20, link))
+      expect(cardCaption(unpainted(status), NO_RELAY)).toEqual(empty(words, link))
+    }
+  })
+})
+
+describe('the line across the next heartbeat and a fresh mount', () => {
+  const SRC = resolve(__dirname, '../../../src/kiro_crew')
+  // One line end on every checkout: the slices below look for `\n`.
+  const source = (path: string) => readFileSync(resolve(SRC, path), 'utf8').replaceAll('\r\n', '\n')
+  const between = (text: string, from: string, to: string) => {
+    const start = text.indexOf(from)
+    expect(start, from).toBeGreaterThan(-1)
+    const end = text.indexOf(to, start + from.length)
+    expect(end, `the end of ${from}`).toBeGreaterThan(-1)
+    return text.slice(start, end)
+  }
+  const found = (text: string, re: RegExp) => [...text.matchAll(re)].map(m => m[1])
+
+  /** Every code the two routes can refuse with, read from the handlers. */
+  const refusalCodes = () => new Set([
+    ...found(source('dashboard/handlers/computer_use_live.py'), /_error\(\s*"(\w+)"/g),
+    ...found(between(source('dashboard/handlers/browser_live.py'), 'async def _owner_gate', '\n\n\n'), /_error\(\s*"(\w+)"/g),
+    ...found(between(source('dashboard/handlers/_shared_access.py'), 'def _owner_denial_response', ') ->'), /error_code: str = "(\w+)"/g),
+    ...found(source('dashboard/handlers/source_providers.py'), /^STALE_OWNER_SESSION_CODE.*"(\w+)"/gm),
+    ...found(between(source('dashboard/handlers/_shared_request_body.py'), 'async def read_bounded_json', '\nasync def open_multipart'), /"code": "(\w+)"/g),
+    ...found(between(source('dashboard/handlers/_shared_request_body.py'), 'def _json_content_type_error', '\n\n\n'), /"code": "(\w+)"/g),
+  ])
+  const SETTINGS = '/settings/computer-use?highlight='
+  const LIVE = `${SETTINGS}computer-use.live-view-of-the-agent-s-window`
+  const CU = `${SETTINGS}computer-use.enable-computer-use`
+  type Seen = [line: string | null, link: string | null]
+  const seen = (): Seen => [
+    screen.queryByTestId('cu-live-status')?.textContent ?? null,
+    screen.queryByTestId('cu-live-settings')?.getAttribute('href') ?? null,
+  ]
+  const beat = async () => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    await settle()
+  }
+  const allow = () => visibility.mockImplementation(async (_key: string, visible: boolean) => ({ ok: true, session_key: LIVE_KEY, visible, heartbeat_s: 10 }))
+  const refuse = (code: string) => visibility.mockImplementation(async (_key: string, visible: boolean) => visible
+    ? { ok: false, code }
+    : { ok: true, session_key: LIVE_KEY, visible, heartbeat_s: 10 })
+
+  /** What each refusal of a beat makes the card say over the last live frame, and what a
+   *  card that mounts later says over a relayed screenshot. The other codes say nothing
+   *  about the live view, so the picture speaks alone. */
+  const NOT_ALLOWED = 'Live view stopped: Computer Use not allowed here'
+  const SAYS: Record<string, { kept: Seen; fresh: Seen }> = {
+    live_off: { kept: ['Live view stopped: turned off in Settings', LIVE], fresh: ['Live view is off', LIVE] },
+    computer_use_disabled: { kept: ['Live view stopped: Computer Use off', CU], fresh: ['Live view stopped: Computer Use off', CU] },
+    // A policy, or this edition, is over the switch: no link to one nobody here can move.
+    computer_use_not_allowed: { kept: [NOT_ALLOWED, null], fresh: [NOT_ALLOWED, null] },
+  }
+  const SILENT = [
+    'owner_only', 'stale_session_reauth', 'internal_secret_required', 'unknown_session', 'invalid_json', 'invalid_visible', 'invalid_client',
+    'invalid_seq', 'invalid_stream', 'payload_too_large', 'body_not_object', 'unsupported_media_type',
+  ]
+
+  it('has a row for every code the routes can answer', () => {
+    const rows = new Set([...Object.keys(SAYS), ...SILENT])
+    const codes = refusalCodes()
+    expect(codes.size).toBeGreaterThan(8)
+    expect([...codes].filter(code => !rows.has(code))).toEqual([])
+    // No row outlives its code.
+    expect([...rows].filter(code => !codes.has(code))).toEqual([])
+  })
+
+  it.each([...Object.keys(SAYS), ...SILENT])('a beat refused %s', async code => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const says = SAYS[code] ?? { kept: [null, null], fresh: [null, null] }
+    const { unmount } = await show()
+    await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
+    await settle()
+    expect(seen()).toEqual(['Read-only', null])
+    refuse(code)
+    await beat()
+    expect(seen(), 'kept').toEqual(says.kept)
+    await beat()
+    expect(seen(), 'a beat later').toEqual(says.kept)
+    unmount()
+    await act(async () => { pushRelayFrame() })
+    await show()
+    await act(async () => { pushRelayFrame() })
+    await settle()
+    expect(seen(), 'fresh').toEqual(says.fresh)
+  })
+
+  // The two switches: the stream names the reason first, then every beat is refused.
+  it.each([['live_off', 'live_off'], ['disabled', 'computer_use_disabled'], ['not_allowed', 'computer_use_not_allowed']])(
+    'a stream that ended %s says the same once its beats are refused %s', async (reason, code) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await show()
+      await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
+      await settle()
+      await act(async () => { computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'ended', reason }) })
+      expect(seen()).toEqual(SAYS[code].kept)
+      refuse(code)
+      await beat()
+      expect(seen()).toEqual(SAYS[code].kept)
+      // Turned on again: the next beat is answered, and nothing says a switch is off.
+      allow()
+      await beat()
+      expect(seen()).toEqual([null, null])
+    })
+
+  // The agent is idle from here on, so the gateway sends no event: the answered post is
+  // all the page hears of a switch that is back on.
+  const ENDED_OFF = [['live_off', 'live_off'], ['disabled', 'computer_use_disabled'], ['not_allowed', 'computer_use_not_allowed']] as const
+  const endAs = (reason: string) => act(async () => {
+    computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'ended', reason })
+  })
+  it.each(ENDED_OFF)('a stream that ended %s: back from Settings with the switch on, the card asks for nothing', async (reason, code) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { unmount } = await show()
+    await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
+    await settle()
+    await endAs(reason)
+    expect(seen()).toEqual(SAYS[code].kept)
+    // The link leads to Settings, so the chat unmounts; there the switch goes on.
+    unmount()
+    await settle()
+    await show()
+    await act(async () => { pushRelayFrame() })
+    await settle()
+    expect(seen()).toEqual([null, null])
+    expect(badge()).toBeNull()
+    expect(screen.getByTestId('cu-live-time')).toHaveTextContent(/^Agent's screenshot /)
+    await beat()
+    expect(seen()).toEqual([null, null])
+  })
+
+  it.each(ENDED_OFF)('a stream that ended %s: a card that stayed drops the line at its next beat, over its last live picture', async reason => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await show()
+    await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
+    await settle()
+    await endAs(reason)
+    // Turned off and on again between two beats: no post was refused.
+    await beat()
+    expect(seen()).toEqual([null, null])
+    expect(badge()).toBeNull()
+    expect(screen.getByTestId('cu-live-time')).toHaveTextContent(/^Last live picture /)
+  })
+
+  it.each(ENDED_OFF)('a turn that ended while its beats were refused for %s asks for nothing in its full-screen view', async (_reason, code) => {
+    refuse(code)
+    const { rerender } = await show()
+    await act(async () => { pushRelayFrame() })
+    await settle()
+    expect(seen()).toEqual(SAYS[code].fresh)
+    // Its beats stop with the turn, so nothing would tell it that the switch is on again.
+    rerender(createElement(ComputerUseLiveCard, { sessionKey: RELAY_KEY, anchorKey: 'call:c1', anchorTs: null, running: false }))
+    await settle()
+    await act(async () => { screen.getByTestId('cu-live-expand').click() })
+    await settle()
+    expect(screen.getByTestId('cu-live-sheet')).toBeInTheDocument()
+    expect(seen()).toEqual([null, null])
+  })
+
+  it.each(ENDED_OFF)('an answer to a post sent before %s was told does not take that line away', async (reason, code) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await show()
+    await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
+    await settle()
+    // The beat passes while both switches are on; the end overtakes its answer.
+    const answer = holdAnswers()
+    await beat()
+    await endAs(reason)
+    await answer()
+    expect(seen()).toEqual(SAYS[code].kept)
+    // The next beat is sent after it, so its answer does.
+    await beat()
+    expect(seen()).toEqual([null, null])
+  })
+
+  it('an answered post leaves every other reason, and every other session, as told', () => {
+    const store = new ComputerUseLiveStore()
+    for (const reason of COMPUTER_USE_LIVE_REASONS) {
+      store.applyEvent({ session_key: 'a', stream: 'st1', state: 'ended', reason })
+      store.applyEvent({ session_key: 'b', stream: 'st1', state: 'ended', reason })
+      store.switchesOn('a', store.told())
+      expect(store.status('a')?.reason ?? null).toBe(['live_off', 'disabled', 'not_allowed'].includes(reason) ? null : reason)
+      expect(store.status('b')?.reason).toBe(reason)
+    }
+  })
+
+  // Every other reason comes with beats that are answered, so nothing takes it away, and
+  // the gateway tells it again to a card that joins.
+  it.each(COMPUTER_USE_LIVE_REASONS.filter(r => r !== 'live_off' && r !== 'disabled' && r !== 'not_allowed'))(
+    'a stream that says %s says it after the next beat and to a card that mounts later', async reason => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const tell = () => act(async () => { computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'ended', reason }) })
+      const { unmount } = await show()
+      await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
+      await settle()
+      await tell()
+      const said = seen()
+      expect(said[0] === null).toBe(reason === 'not_watched')
+      await beat()
+      expect(seen()).toEqual(said)
+      unmount()
+      await show()
+      await tell()
+      await act(async () => { pushRelayFrame() })
+      await settle()
+      // Waiting for the first screenshot or another chat, with a picture there: the same words.
+      expect(seen()).toEqual(said)
+    })
 })
 
 describe('the visibility post', () => {
