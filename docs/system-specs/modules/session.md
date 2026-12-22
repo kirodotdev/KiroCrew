@@ -2740,15 +2740,27 @@ against sweep completeness, and are torn down at `close_all`.
   then one window of that shorter timeout. A person's next turn clears the
   stamp. The sweep reads the value at every pass; with `session.timeout_secs`
   at 0 the sweep does not run, so it has no effect.
-  **Hibernation** ends a resumable session's resident copy long before that
-  timeout. `session_idle_clock.hibernate_limit` shortens the limit the sweep
-  applies to `HIBERNATE_AFTER_SECS` (300) for a session served by KAS (positive
-  identity) in persistent memory mode, and to `AUTOMATED_HIBERNATE_AFTER_SECS`
-  (60) when its last turn was automated (a worker, background or cron turn). A
-  session on a shared process (its `AcpSessionProvider._shared_runtime`) waits
-  `SHARED_HIBERNATE_AFTER_SECS` (1800) either way: there it holds a few MB and no
-  MCP process of its own, while leaving costs a `session/close` on the busy node
-  thread and coming back a `session/load` through the start queues. Not
+  **Hibernation** ends a resumable session's resident copy before that timeout.
+  `session_idle_clock.hibernate_limit` caps the limit the sweep applies to a session
+  served by KAS (positive identity):
+
+  | Session | On a process of its own | On a shared process |
+  |---|---|---|
+  | A person's (last turn not automated), or an app's own (`owning_app`) | 3600 s (`PERSON_HIBERNATE_AFTER_SECS`) | 3600 s |
+  | Any other whose last turn was automated (a worker, a wake) | 60 s (`AUTOMATED_HIBERNATE_AFTER_SECS`) | 1800 s (`SHARED_HIBERNATE_AFTER_SECS`) |
+  | A sub-agent kept for `spawn_continue`, whose runs declare no trigger | 300 s (`HIBERNATE_AFTER_SECS`) | 1800 s |
+
+  3600 s is the default `session.timeout_secs`, so with that default a person's chat
+  ends when it does with the fabric off and never hibernates; a longer timeout still
+  lets it leave its process after an hour, and defers only the expiry. A session no
+  later start can resume keeps `session.timeout_secs` (`session_hibernate.resumable`,
+  the `resumable` fact of `fabric_session_verdict`): an incognito or temporary one,
+  and any stateless key (`session_parts/policy.py`: a side chat, a reply thread, a
+  cron, task or workflow run, a sub-agent) unless it is continuable. Its next start
+  skips `session/load`, so ending it early would lose what it was told. A
+  background session leaves a shared process later than one of its own because there
+  it holds a few MB, while leaving costs a `session/close` on the busy node
+  thread and coming back a `session/load` through the start queues. The 60 s is not
   0: the clock counts backend frames only up to one window past the last turn, so
   at 0 a session whose engine still works after the turn would be closed mid-work.
   A session that holds live work never hibernates (`session_hibernate.limit_for`,

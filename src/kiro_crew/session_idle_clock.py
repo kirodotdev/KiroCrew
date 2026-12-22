@@ -94,12 +94,16 @@ def idle_limit(session: object, timeout_secs: int, automated_timeout_secs: int) 
     return timeout_secs
 
 
-#: Idle seconds after which a resumable KAS session leaves its process. Its
+#: Idle seconds after which a person's or an app's session leaves its process: the
+#: default idle timeout, so with that default such a session never leaves early.
+PERSON_HIBERNATE_AFTER_SECS = 3600
+
+#: Idle seconds after which a kept sub-agent's session leaves a process of its own. Its
 #: conversation stays on disk and the next message loads it back through
 #: ``session/load`` (measured: 0.04-0.05 s in the same process, 0.4 s in a new
-#: one, plus the engine's start), so an idle session holds no engine memory and no
-#: MCP servers. A session whose last turn no person sent (a worker, a background
-#: or cron turn) leaves sooner (:data:`AUTOMATED_HIBERNATE_AFTER_SECS`).
+#: one, plus the engine's start), so it holds no engine memory and no MCP servers.
+#: One whose last turn declared automation leaves sooner
+#: (:data:`AUTOMATED_HIBERNATE_AFTER_SECS`).
 HIBERNATE_AFTER_SECS = 300
 
 #: Idle seconds after a turn no person sent before its session leaves: short, but
@@ -108,8 +112,8 @@ HIBERNATE_AFTER_SECS = 300
 #: background shell, a KAS workflow) would be closed on the next sweep mid-work.
 AUTOMATED_HIBERNATE_AFTER_SECS = 60
 
-#: Idle seconds after which a session on a SHARED process leaves it. There an idle
-#: session holds about 4-16 MB of the engine and no MCP process of its own, while
+#: Idle seconds after which a background session on a SHARED process leaves it. There an
+#: idle session holds about 4-16 MB of the engine and no MCP process of its own, while
 #: leaving costs a ``session/close`` on the busy node thread (62 of them timed out
 #: at 5 s in a 512-chat run) and coming back a ``session/load`` through the start
 #: queues. The same window as kiro-cli's own idle session timeout.
@@ -122,15 +126,17 @@ def turn_waiting(owner: object, key: str) -> bool:
     return callable(probe) and probe(key) is True
 
 
-def hibernate_limit(session: object, limit: int) -> int:
+def hibernate_limit(session: object, limit: int, *, key: str = "") -> int:
     """The idle seconds after which the sweep ends *session*'s resident copy.
 
-    Never longer than *limit* (the idle timeout already in force). Shorter only
-    for a session that can be brought back as it was: one served by KAS (positive
-    identity, harness-parity) in persistent memory mode, whose record a later
-    ``session/load`` restores. An incognito or temporary session has nothing to
-    load, so it keeps *limit*. With the runtime fabric off no session hibernates:
-    every one keeps *limit*.
+    Never longer than *limit* (the idle timeout already in force), and shorter only for
+    a session served by KAS (positive identity, harness-parity). Whether the session can
+    be brought back is the caller's question (``session_hibernate.limit_for``). With the
+    runtime fabric off no session hibernates: every one keeps *limit*.
+
+    A session is background when its last turn declared a starter that is not a person,
+    or when it is a sub-agent's (*key*), whose runs declare none. An app's own session is
+    not, whoever started its last turn: the app is its user.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
@@ -139,11 +145,14 @@ def hibernate_limit(session: object, limit: int) -> int:
     provider = getattr(session, "provider", None)
     if getattr(provider, "is_kas_backend", False) is not True:  # harness-ok: KAS only
         return limit
-    if getattr(provider, "memory_mode", None) != "persistent":
-        return limit
+    subagent = key.startswith("subagent:")
+    app = getattr(provider, "owning_app", "")
+    app_owned = isinstance(app, str) and bool(app) and not subagent
+    automated = getattr(session, "last_turn_automated", False) is True and not app_owned
+    if not automated and not subagent:
+        return min(limit, PERSON_HIBERNATE_AFTER_SECS)
     if getattr(getattr(provider, "_client", None), "_shared_runtime", False) is True:
         return min(limit, SHARED_HIBERNATE_AFTER_SECS)
-    automated = getattr(session, "last_turn_automated", False) is True
     after = AUTOMATED_HIBERNATE_AFTER_SECS if automated else HIBERNATE_AFTER_SECS
     return min(limit, after)
 

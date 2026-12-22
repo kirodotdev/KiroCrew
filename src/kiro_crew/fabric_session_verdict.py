@@ -3,8 +3,10 @@
 Fabric-only: with the ``runtime_fabric`` switch off nothing imports it. The share
 placement (``providers.chat_share_fabric``) asks :func:`join_refusal`, and a sub-agent or
 workflow step about to run on its parent chat's engine asks the same question through
-:func:`child_may_ride`; the other two answers have no caller yet. An answer decides only from the facts here; the checks a
-caller already makes stay with it (``chat_sharing_ineligible_reason``, ``session_idle_clock.hibernate_limit``,
+:func:`child_may_ride`. The idle sweep asks :func:`may_hibernate_early`
+(``session_hibernate``); :func:`http_replace_scope` has no caller yet. An answer decides
+only from the facts here; the checks a caller already makes stay with it
+(``chat_sharing_ineligible_reason``, ``session_idle_clock.hibernate_limit``,
 ``fabric_runtime_session_setup.session_confined``), and every one of them must agree.
 
 The answers:
@@ -63,7 +65,7 @@ class SessionFacts:
       of ``mcp_gateway.http_rule.VERDICTS``. Kept on the Crew session record. Owner:
       the same setup; decides the HTTP scope.
     * ``resumable``: whether a later ``session/load`` can bring the session back
-      (``session_parts.policy``). Owner: the idle sweep; decides early hibernation.
+      (``session_hibernate.resumable``). Owner: the idle sweep; decides early hibernation.
     * ``engine_native``: whether the engine starts MCP servers of its own for the
       session, outside Crew's session scope (``agent_sdk.kas_engine_native``). UNKNOWN:
       unreadable, which counts as YES. Owner: the share placement; decides joining, and
@@ -311,7 +313,8 @@ def http_replace_scope(facts: SessionFacts) -> HttpScope:
 def may_hibernate_early(facts: SessionFacts) -> bool:
     """Whether no fact here holds an idle session to the ordinary idle timeout.
 
-    A remote workspace does, as ``session_hibernate.workspace_hold`` does: ending the
-    runtime stops the commands still running there.
+    A remote workspace does (ending the runtime stops the commands still running there),
+    and so does a session that cannot be resumed: its next start would know nothing of
+    the conversation.
     """
-    return not facts.remote_workspace
+    return not facts.remote_workspace and facts.resumable is not False

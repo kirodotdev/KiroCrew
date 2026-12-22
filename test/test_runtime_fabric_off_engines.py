@@ -27,7 +27,7 @@ from test_scope_oom_levers import _defaults_for
 from test_session_hibernate import KEY, TIMEOUT, _idle_for, _manager, _turn
 
 from kiro_crew.acp.liveness import VERDICT_WORKING
-from kiro_crew.session_idle_clock import AUTOMATED_HIBERNATE_AFTER_SECS, HIBERNATE_AFTER_SECS
+from kiro_crew.session_idle_clock import PERSON_HIBERNATE_AFTER_SECS
 
 # MAIN_BASE value: sandbox.cgroup_scope_argv(["kiro-cli", "acp"]) under _scope_argv's patches
 _MAIN_SCOPE_ARGV = [
@@ -87,7 +87,7 @@ async def test_an_idle_kas_session_keeps_its_idle_timeout(automated, remote, mon
         monkeypatch.setitem(se._remote_workspaces, KEY, ("rfbox", "/home/user/work"))
     manager, expired = _manager()
     await _turn(manager, TRIGGER_CRON if automated else TRIGGER_USER)
-    await _idle_for(manager, max(HIBERNATE_AFTER_SECS, AUTOMATED_HIBERNATE_AFTER_SECS) + 60)
+    await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
     assert KEY in manager._sessions
     assert expired == [] and manager._cleanup.state.hibernated == {}
