@@ -57,7 +57,7 @@ so KAS sees the same failure it saw without it. Only a stop this launcher chose
 is hidden. The server runs in a process group of its own, which a stop signals as
 a whole (``npx`` runs the server as a grandchild); a signal to this launcher stops
 the server first. On Windows each run of the server is held in a job object
-(:class:`_WindowsJob`): a stop ends everything in it, a grandchild whose parent has
+(``kas_mcp_lazy_windows_job``): a stop ends everything in it, a grandchild whose parent has
 gone included, and so does the end of this launcher, however it ends. Where no job can
 be made the tree is ended with ``taskkill /T``, started from the full path
 ``--taskkill PATH`` names (the launch module resolves it from the system directory): a
@@ -78,6 +78,7 @@ the server has at that moment.
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import os
 import queue
@@ -215,122 +216,27 @@ def _unlock_turn(fd: int) -> None:
             pass
 
 
-#: ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK``, as in
-#: ``kas_env_shim``: the job ends its members when its last handle closes, and a server
-#: that asks for ``CREATE_BREAKAWAY_FROM_JOB`` may still detach a process.
-_JOB_LIMITS = 0x2000 | 0x0800
-#: ``JobObjectExtendedLimitInformation``, the information class of the struct.
-_JOB_EXTENDED_LIMITS = 9
+#: ``CREATE_SUSPENDED``: the job holds the server before the server runs.
 _CREATE_SUSPENDED = 0x00000004
+#: The file beside this one that holds the job.
+_JOB_FILE = "kas_mcp_lazy_windows_job.py"
 
 
-def _job_limits() -> Any:
-    """``JOBOBJECT_EXTENDED_LIMIT_INFORMATION`` holding :data:`_JOB_LIMITS`.
+def _new_job() -> Any:
+    """A new empty Windows job (``kas_mcp_lazy_windows_job._WindowsJob``), or ``None``
+    where one cannot be made: containment only, the server still runs.
 
-    A copy of ``platform_compat_native._JobObjectExtendedLimitInformation`` (this file
-    imports nothing of the package). ``ctypes`` is imported here: only Windows needs it.
+    Loaded from the file beside this one, since ``-I -S`` leaves the package out.
     """
-    import ctypes
-    from ctypes import wintypes
-
-    class _Basic(ctypes.Structure):
-        _fields_ = [
-            ("PerProcessUserTimeLimit", ctypes.c_longlong),
-            ("PerJobUserTimeLimit", ctypes.c_longlong),
-            ("LimitFlags", wintypes.DWORD),
-            ("MinimumWorkingSetSize", ctypes.c_size_t),
-            ("MaximumWorkingSetSize", ctypes.c_size_t),
-            ("ActiveProcessLimit", wintypes.DWORD),
-            ("Affinity", ctypes.c_size_t),
-            ("PriorityClass", wintypes.DWORD),
-            ("SchedulingClass", wintypes.DWORD),
-        ]
-
-    class _Extended(ctypes.Structure):
-        _fields_ = [
-            ("BasicLimitInformation", _Basic),
-            ("IoInfo", ctypes.c_ulonglong * 6),
-            ("ProcessMemoryLimit", ctypes.c_size_t),
-            ("JobMemoryLimit", ctypes.c_size_t),
-            ("PeakProcessMemoryUsed", ctypes.c_size_t),
-            ("PeakJobMemoryUsed", ctypes.c_size_t),
-        ]
-
-    info = _Extended()
-    info.BasicLimitInformation.LimitFlags = _JOB_LIMITS
-    return info
-
-
-def _windows_apis() -> tuple[Any, Any]:
-    """``(kernel32, ntdll)`` with the signatures :class:`_WindowsJob` calls."""
-    import ctypes
-
-    load = ctypes.WinDLL  # type: ignore[attr-defined]
-    kernel32, ntdll = load("kernel32", use_last_error=True), load("ntdll")
-    handle, integer = ctypes.c_void_p, ctypes.c_int
-    kernel32.CreateJobObjectW.argtypes = [handle, ctypes.c_wchar_p]
-    kernel32.CreateJobObjectW.restype = handle
-    kernel32.SetInformationJobObject.argtypes = [handle, integer, handle, ctypes.c_uint32]
-    kernel32.SetInformationJobObject.restype = integer
-    kernel32.AssignProcessToJobObject.argtypes = [handle, handle]
-    kernel32.AssignProcessToJobObject.restype = integer
-    kernel32.TerminateJobObject.argtypes = [handle, ctypes.c_uint32]
-    kernel32.TerminateJobObject.restype = integer
-    kernel32.CloseHandle.argtypes = [handle]
-    kernel32.CloseHandle.restype = integer
-    ntdll.NtResumeProcess.argtypes = [handle]
-    ntdll.NtResumeProcess.restype = ctypes.c_long
-    return kernel32, ntdll
-
-
-class _WindowsJob:
-    """The Windows job one run of the server lives in, with everything it starts.
-
-    The server is created suspended (:data:`_CREATE_SUSPENDED`), put in the job and
-    then let run, so nothing it starts is outside. The handle is this process's alone
-    and is never inherited, so the kernel ends the job when this launcher ends.
-    """
-
-    def __init__(self, kernel32: Any, ntdll: Any, handle: int) -> None:
-        self.kernel32, self.ntdll, self.handle = kernel32, ntdll, handle
-
-    @classmethod
-    def make(cls) -> _WindowsJob | None:
-        """A new empty job, or ``None`` where one cannot be made."""
-        try:
-            import ctypes
-
-            kernel32, ntdll = _windows_apis()
-            handle = kernel32.CreateJobObjectW(None, None)
-            if not handle:
-                return None
-            info = _job_limits()
-            if not kernel32.SetInformationJobObject(
-                handle, _JOB_EXTENDED_LIMITS, ctypes.byref(info), ctypes.sizeof(info)
-            ):
-                kernel32.CloseHandle(handle)
-                return None
-            return cls(kernel32, ntdll, handle)
-        except Exception:
-            # Containment only: a host that cannot make the job still runs the server.
-            return None
-
-    def hold(self, process: int) -> bool:
-        """Put the suspended *process* (its handle) in the job, then let it run.
-
-        Whether the job holds it; ``OSError`` when it cannot be let run.
-        """
-        held = bool(self.kernel32.AssignProcessToJobObject(self.handle, process))
-        if self.ntdll.NtResumeProcess(process) < 0:
-            raise OSError("the MCP server could not be resumed after its start")
-        return held
-
-    def end(self) -> None:
-        """End every process in the job. Idempotent."""
-        handle, self.handle = self.handle, 0
-        if handle:
-            self.kernel32.TerminateJobObject(handle, 1)
-            self.kernel32.CloseHandle(handle)
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), _JOB_FILE)
+        spec = importlib.util.spec_from_file_location("_kas_mcp_lazy_windows_job", path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module._WindowsJob.make()
+    except Exception:
+        return None
 
 
 class _Lines:
@@ -676,7 +582,7 @@ class _Backend:
     """One run of the server process and what is still owed on it."""
 
     #: The job this run and everything it starts live in (Windows only).
-    job: _WindowsJob | None = None
+    job: Any = None
     #: When the run was started, on the launcher's clock (:data:`_SLOT_HOLD_SECS`).
     started_at = 0.0
 
@@ -699,7 +605,7 @@ class _Backend:
             if resolved is None:
                 raise FileNotFoundError(f"{argv[0]!r} is not on the server's PATH")
             argv = [resolved, *argv[1:]]
-            self.job = _WindowsJob.make()
+            self.job = _new_job()
             if self.job is not None:
                 kwargs["creationflags"] |= _CREATE_SUSPENDED
         else:
@@ -732,7 +638,7 @@ class _Backend:
         self.ready = threading.Event()
         self.ready_ok = False
 
-    def _enter_job(self, job: _WindowsJob) -> None:
+    def _enter_job(self, job: Any) -> None:
         try:
             held = job.hold(int(getattr(self.proc, "_handle")))
         except BaseException:
