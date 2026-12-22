@@ -992,6 +992,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # order), moved beside it so the rules version can hash it. It returns
         # the redacted string to chat_utils and emits nothing of its own.
         "dashboard/display_battery.py",
+        # The send meta normalizers moved out of chat_delivery: they return bounded,
+        # redacted attachment, quote and knowledge meta to its callers and emit nothing.
+        "dashboard/chat_delivery_meta.py",
         # The welcome page's greeting, scrubbed when it is read and kept on the slot.
         # It reaches the browser only in the slot summary, which
         # dashboard/slot_projection.py redacts again; it emits nothing of its own.
