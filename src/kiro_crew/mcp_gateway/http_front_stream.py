@@ -45,12 +45,17 @@ async def _handle_get(request: Any) -> Any:
     from aiohttp import web
 
     from kiro_crew.mcp_gateway import http_front as front
+    from kiro_crew.mcp_gateway import http_rule
 
     grant = await front._authorized_or_held(request)
     if grant is None:
         return front._refuse(request, 401)
     session_id = request.headers.get("Mcp-Session-Id", "")
     server = request.match_info.get("server", "")
+    if server in grant.registers:
+        refusal = await http_rule.held_back(grant, server)
+        if refusal is not None:  # as a POST: neither served nor rebuilt
+            return http_rule.refused(request, grant, None, refusal)
     session = grant.sessions.get(session_id)
     if session_id and (session is None or session_id in grant.rebuilding):
         session = await front._rejoin(request, grant, server, session_id)

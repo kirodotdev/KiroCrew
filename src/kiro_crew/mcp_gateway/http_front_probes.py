@@ -30,7 +30,8 @@ def _open_ahead(grant: _Grant) -> None:
     running yet takes about 0.7 s to start, and the session start waits for every
     Crew server to connect. Opened here, the register and ``ensure_backend`` (which
     starts the backend) overlap ``session/new``, and the first ``initialize`` is
-    answered by a backend already starting. On a first grant KAS connects every
+    answered by a backend already starting. A person's server waits here for the
+    session's verdict under the organization's rule, as its first request does. On a first grant KAS connects every
     server its session declares, so nothing starts that would not have started
     anyway.
 
@@ -60,13 +61,6 @@ async def _open_one_ahead(
     session = front._VirtualSession(grant, server)
     try:
         await session.open(serve)
-    except asyncio.CancelledError:
-        # Dropped with its grant before it opened (:func:`_discard_ahead`). Hanging
-        # up is what frees its handler, as for a stub that hangs up mid-acquire: the
-        # acquire it waits in, holding the server's spawn lock and a gate place, ends.
-        if session.writer is not None:
-            session.writer.close()
-        raise
     except (ConnectionError, OSError, ValueError) as exc:
         # The first initialize opens one of its own and reports what fails then.
         logger.debug("http MCP session for %s not opened ahead: %s", server, exc)
@@ -86,9 +80,10 @@ async def _take_ahead(grant: _Grant, server: str) -> Optional[_VirtualSession]:
 def _discard_ahead(grant: _Grant) -> None:
     """Close at once every session opened ahead that no ``initialize`` took.
 
-    One still opening is cancelled: its handler may wait at the spawn gate holding
-    the server's spawn lock, and a stub of another chat for that server would wait
-    behind it with no frame until the gate admits it or its budget ends.
+    One still opening is cancelled, which hangs up (``_VirtualSession.open``) and so
+    frees its handler, as for a stub that hangs up mid-acquire: it may wait at the spawn
+    gate holding the server's spawn lock, and a stub of another chat for that server
+    would wait behind it with no frame until the gate admits it or its budget ends.
     """
     from kiro_crew.mcp_gateway import http_front as front
 

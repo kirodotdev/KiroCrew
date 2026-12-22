@@ -41,7 +41,8 @@ Who may call
 * ``Host`` must be the listener's own loopback address and an ``Origin`` header is
   refused, so a web page cannot reach the endpoint through DNS rebinding.
 * Any OS user can connect to a loopback port, so the listener holds at most
-  :func:`_connection_cap` connections (one past it is closed at once), and runs on
+  :func:`_connection_cap` connections (one past it is closed at once), its connections
+  and its sessions share one descriptor budget (``http_front_budget``), and it runs on
   the dashboard's hardened runner (``dashboard.slowloris``): a connection that has
   not finished a request's headers within its bound (30 s), or sits idle between
   requests past 75 s, is closed.
@@ -49,7 +50,9 @@ Who may call
   is ``400`` and reaches no backend.
 * A request to a server that is not Kiro Crew's waits for the session's verdict under
   the organization's sandbox rule and is served only when no sandbox is required
-  (:mod:`kiro_crew.mcp_gateway.http_rule`); a per-chat copy starts under the same gate.
+  (:mod:`kiro_crew.mcp_gateway.http_rule`). Every session's opening passes the same gate
+  (:meth:`_VirtualSession.open`), whatever asked for it: a request, an event stream's
+  rejoin, an open ahead of any request, a per-chat copy's start.
   One to Kiro Crew's own servers never waits, and is refused only when the engine could
   not read the rules.
 
@@ -90,6 +93,13 @@ from typing import Any, Optional
 
 from kiro_crew.mcp_caller import ORIGINS, CallerContext
 from kiro_crew.mcp_gateway import http_rule
+from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
+    _MIN_CONNECTIONS,
+    _cap_connections,
+    _connection_cap,
+    open_pair,
+    room_for_pairs,
+)
 from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
     _backend_up,
     _close_unclaimed,
@@ -131,8 +141,6 @@ _SERVE_END_SECS = 5.0
 _ENSURE_BUDGET_SECS = 600
 #: How often a grant's runtime is checked for still being the same process.
 _PID_RECHECK_SECS = 5.0
-#: The connections the listener holds at once where no descriptor limit can be read.
-_MIN_CONNECTIONS = 1024
 _ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight here"}
 #: What one request's line and headers may hold before the token is checked: the
 #: parser buffers them all first. KAS's MCP client sends about 15 headers (undici's
@@ -492,6 +500,10 @@ def apply_grant(
             "http grant refused: %d live grants; the session keeps its stubs", len(_GRANTS)
         )
         return {"type": "http-refused", "reason": "full"}
+    if not rejoin and not room_for_pairs(len(registers) - len(per_chat)):
+        # Its first ``initialize`` would be refused; a stub holds one descriptor here.
+        logger.warning("http grant refused: descriptors run short; the session keeps its stubs")
+        return {"type": "http-refused", "reason": "full"}
     grant.per_chat = per_chat
     grant.rejoined = rejoin
     http_rule.take_from_frame(grant, frame)
@@ -601,7 +613,18 @@ class _VirtualSession:
         self.request_callers: dict[str, CallerContext] = {}
 
     async def open(self, serve: ServeVirtual) -> None:
-        mine, theirs = socket.socketpair()
+        """Connect to the daemon's stub handler and get the backend, starting it if none runs.
+
+        The one place a session's backend is asked for, so the organization's rule is
+        asked here (``http_rule.held_back``), before anything opens. ``ConnectionError``
+        or ``OSError`` when it does not open; then nothing of it stays open.
+        """
+        refusal = await http_rule.held_back(self.grant, self.server)
+        if refusal is not None:
+            raise ConnectionError(refusal)
+        if self.closed:
+            raise ConnectionError("the MCP session is closed")
+        mine, theirs = open_pair()
         daemon_end: Any = theirs
         try:
             daemon_reader, daemon_writer = await asyncio.open_connection(
@@ -628,23 +651,29 @@ class _VirtualSession:
             serve(daemon_reader, daemon_writer, identity), name=f"mcp-http-{self.server}"
         )
         self.tasks.append(self.serve_task)
+        try:
+            await self._attach(reader)
+        except BaseException:
+            self.close()  # its descriptors go now, not with the garbage collector
+            raise
+        self.tasks.append(asyncio.create_task(self._pump(reader), name="mcp-http-pump"))
+
+    async def _attach(self, reader: asyncio.StreamReader) -> None:
+        """Register on the daemon and wait until it says the backend is ready."""
         register = dict(self.grant.registers[self.server])
         register["stub_uuid"] = str(uuid.uuid4())
         await self._write(register)
         first = await self._read_control(reader)
         if first.get("type") != "registered":
-            self.close()
             raise ConnectionError(f"the daemon refused the register: {first.get('reason')}")
         await self._write({"type": "ensure_backend", "wait_budget_secs": _ENSURE_BUDGET_SECS})
         while True:
             frame = await self._read_control(reader)
             if frame.get("type") == "ready":
-                break
+                return
             if frame.get("type") in ("queued", "keepalive", "pong"):
                 continue
-            self.close()
             raise ConnectionError(f"no backend for {self.server}: {frame.get('reason')}")
-        self.tasks.append(asyncio.create_task(self._pump(reader), name="mcp-http-pump"))
 
     async def _read_control(self, reader: asyncio.StreamReader) -> dict[str, Any]:
         line = await reader.readline()
@@ -1203,44 +1232,6 @@ async def _handle_delete(request: Any) -> Any:
     if session is not None and session.server == request.match_info.get("server", ""):
         session.close()
     return web.Response(status=200)
-
-
-def _connection_cap() -> int:
-    """Connections the listener holds at once: half the descriptor limit.
-
-    It counts connections only, not the socketpair (2 descriptors) each virtual session
-    holds, kept sessions included, so gatewayd can still run out of descriptors before
-    the cap. The floor applies only where no limit reads (``0``: unlimited, Windows, a
-    failed read); a small limit gives half of it, never below 1.
-    """
-    from kiro_crew import platform_compat
-
-    try:
-        soft = int(platform_compat.nofile_soft_limit())
-    except (OSError, ValueError, TypeError):
-        soft = 0
-    return max(1, soft // 2) if soft > 0 else _MIN_CONNECTIONS
-
-
-def _cap_connections(server: Any) -> None:
-    """Close at once each connection past :func:`_connection_cap` that *server* accepts.
-
-    Wraps the aiohttp ``web.Server``'s own connection hook, which every connection
-    of this runner passes through. The header-read bound is the dashboard's own
-    (``dashboard.slowloris``), on the same runner.
-    """
-    made = server.connection_made
-    cap = _connection_cap()
-
-    def connection_made(handler: Any, transport: Any) -> None:
-        made(handler, transport)
-        if len(server._connections) > cap:
-            if time.monotonic() - _STATE.get("cap_warned", -60.0) >= 60:  # one a minute
-                _STATE["cap_warned"] = time.monotonic()
-                logger.warning("http MCP cap of %d connections: refused; raise ulimit -n", cap)
-            transport.close()
-
-    server.connection_made = connection_made
 
 
 async def start(

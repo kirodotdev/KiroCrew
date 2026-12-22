@@ -21,6 +21,7 @@ import pytest
 from mcp_http_front_helpers import release, start_front
 
 from kiro_crew.mcp_gateway import http_front, http_per_chat, http_rule, http_session
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import finished
 
 GOV = http_rule.GOVERNANCE
@@ -221,7 +222,9 @@ async def test_a_handed_back_chat_keeps_its_other_servers_as_stubs(
     monkeypatch.setattr(setup.http_listener, "SUPPORTED", True)
     monkeypatch.setattr(setup, "session_confined", lambda runtime: False)
     monkeypatch.setattr(setup, "_per_chat_launch", lambda *a: None)
-    runtime = SimpleNamespace(_mcp_gateway_socket="/sock", pid=4242, acp_backend=ACP_BACKEND_KAS)
+    runtime = SimpleNamespace(
+        _mcp_gateway_socket="/sock", pid=UNALLOCATABLE_PID, acp_backend=ACP_BACKEND_KAS
+    )
     await setup.served_over_http(runtime, "dashboard:chat-a", "tok", [], "/w")
     runtime._http_rule_handed_back = {"dashboard:chat-a"}
     await setup.served_over_http(runtime, "dashboard:chat-a", "tok", [], "/w")

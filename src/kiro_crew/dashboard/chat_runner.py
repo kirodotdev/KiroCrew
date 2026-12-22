@@ -1803,9 +1803,15 @@ async def _run_chat(
         # sessions; a retry arm leaves `died_notice` None, so an auto-recovering
         # turn is silent.
         if turn.died_notice:
+            if runtime_fabric_on():
+                from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
+
+                await worker_recovery.read_bound(turn)  # holds a cancel, re-raised below
             _notify_turn_died(turn, turn.died_notice)
         await _turn_release_handles(turn)
         _held_flush_cancel = await _turn_flush_file_changes(turn)
+        if runtime_fabric_on():
+            _held_flush_cancel = _held_flush_cancel or getattr(turn, "bound_read_cancel", None)
         await _turn_settle_debts(turn)
         await _turn_release_session(turn)
         # Retire the in-flight marker once every transcript mutation is complete

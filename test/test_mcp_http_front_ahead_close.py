@@ -199,7 +199,7 @@ async def test_an_open_cancelled_before_its_writer_closes_both_ends(monkeypatch)
         return pair
 
     monkeypatch.setattr(asyncio, "open_connection", opening)
-    session = http_front._VirtualSession(http_front._Grant(None, 1, None, "", {}), "fetch")
+    session = http_front._VirtualSession(http_front._Grant(None, 1, None, "", {}), "kirocrew-core")
     task = asyncio.ensure_future(session.open(lambda *a: None))
     await finished(second_call.wait(), "the second end is being opened")
     task.cancel()
