@@ -39,19 +39,20 @@ async def scope_argv(
     """*argv* in its cgroup scope, and whether no person waits on the engine. An engine
     no person waits on takes the lower CPU weight: the same class its placement used
     (``runtime_ownership._person_start``). The scope's memory ceiling judges this
-    engine's own *backend*."""
+    engine's own *backend*, and its session's join refusal when it has one
+    (``chat_share_fabric.carry_refusal``): an engine of one session keeps main's."""
     background = no_person_waits(host)
     if background:
         scope = _background_scope(scope)
-    with arriving(backend):
+    with arriving(backend, getattr(host, "_join_refusal", "")):
         return await host._to_thread_guarding_sandbox(scope, argv), background
 
 
 async def inject_xdist_auto_cap(
     host: Any, backend: str, inject: Callable[[Any], None], env: Any
 ) -> None:
-    """The xdist cap, judged for this engine's own *backend*."""
-    with arriving(backend):
+    """The xdist cap, judged for this engine's own *backend* and join refusal."""
+    with arriving(backend, getattr(host, "_join_refusal", "")):
         await host._to_thread_guarding_sandbox(inject, env)
 
 
