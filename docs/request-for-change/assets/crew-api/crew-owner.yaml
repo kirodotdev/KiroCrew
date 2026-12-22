@@ -3388,8 +3388,8 @@ components:
             session_allow:
               type: string
               description: Set when an allow covers this kind of call for the rest of the chat's session. Names each
-                scope it covers, one a line: a cloud service, limit:<text> for a Bot limit. Opens with 1 when none is a
-                cloud service.
+                scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when
+                none is a cloud service.
             deny_override_rule:
               type: string
               description: Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
