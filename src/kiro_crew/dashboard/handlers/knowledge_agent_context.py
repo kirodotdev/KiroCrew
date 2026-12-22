@@ -273,7 +273,10 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
             "This chat keeps nothing after it ends. Add the document from a chat "
             "that keeps memory.",
         )
-    if member_id is None and not KiroCrewConfig.load().knowledge.auto_add_documents:
+    if (
+        member_id is None
+        and not (await asyncio.to_thread(KiroCrewConfig.load)).knowledge.auto_add_documents
+    ):
         return web.json_response(
             {
                 "error": "Adding documents to the knowledge library is turned off "

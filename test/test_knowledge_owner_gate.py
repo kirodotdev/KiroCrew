@@ -295,7 +295,9 @@ async def test_a_live_incognito_chat_with_the_switch_on(
 )
 async def test_a_right_lost_during_the_upload_adds_nothing(monkeypatch, lost, code):
     """The route decides after the whole body is in: a grant revoked, a bot chat
-    turned incognito, or the switch turned off while a document uploads stops it."""
+    turned incognito, or the switch turned off while a document uploads stops it.
+    The switch is read off the event loop: a slow config file must not hold it."""
+    import threading
     from types import SimpleNamespace
 
     from kiro_crew.dashboard import crew_api_app_turn as app_turn
@@ -311,10 +313,14 @@ async def test_a_right_lost_during_the_upload_adds_nothing(monkeypatch, lost, co
     async def scope_of(_request):
         return _member_scope("dashboard:x", True, member)
 
+    loaded_on: list[int] = []
+
+    def load(_cls):
+        loaded_on.append(threading.get_ident())
+        return MagicMock(knowledge=switch)
+
     monkeypatch.setattr(la, "gateway_local_authorization", lambda: grants)
-    monkeypatch.setattr(
-        kh.KiroCrewConfig, "load", classmethod(lambda cls: MagicMock(knowledge=switch))
-    )
+    monkeypatch.setattr(kh.KiroCrewConfig, "load", classmethod(load))
     monkeypatch.setattr("kiro_crew.dashboard.handlers._shared.member_request_scope", scope_of)
     add_doc = AsyncMock(return_value={"status": "added", "title": "t"})
     monkeypatch.setattr(kh, "add_agent_document", add_doc)
@@ -348,6 +354,8 @@ async def test_a_right_lost_during_the_upload_adds_nothing(monkeypatch, lost, co
         )
         body = await resp.json()
     assert (resp.status, body.get("code")) == (403 if code else 200, code)
+    assert threading.get_ident() not in loaded_on
+    assert bool(loaded_on) is (lost == "switch")
     assert add_doc.await_count == (0 if code else 1)
 
 
