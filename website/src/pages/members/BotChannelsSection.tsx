@@ -59,9 +59,11 @@ const hasToken = (c: BotChannelConnection, id: string) =>
 
 /**
  * Saved over the relay, then the transport went back to socket: the host does not
- * start an entry missing a token, so no restart connects it.
+ * start an entry missing a token, so no restart connects it. Only an entry this
+ * page wrote: a hand-written one may load its tokens from a file instead.
  */
 const needsTokens = (c: BotChannelConnection, slackRelay: boolean) =>
+  c.managed &&
   !(slackRelay && c.channel_type === 'slack') &&
   (CHANNEL_FORMS[c.channel_type]?.tokens.some((f) => !hasToken(c, f.id)) ?? false)
 
