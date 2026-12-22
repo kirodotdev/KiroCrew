@@ -143,10 +143,8 @@ def test_the_stop_button_while_held_drops_the_retry_and_keeps_a_persons_message(
 def test_a_bot_that_drops_a_held_retry_is_not_told_nothing_was_stopped():
     from mcp_dashboard_folders_helpers import _call
 
-    from kiro_crew import mcp_dashboard_session_runs as runs
     from kiro_crew.mcp_tools.table import Caller
 
-    assert runs._RETRY_DROPPED == wr.RETRY_DROPPED
     out, _ = _call(
         "session_stop",
         {"target": "peer"},

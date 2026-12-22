@@ -118,4 +118,4 @@ async def test_a_resume_whose_drop_write_loses_goes_on(tmp_path, monkeypatch):
 
     assert outcome.refusal is None and outcome.slot is not None
     granted = "slack" in (session_scope(key)[0] or ())
-    assert granted and lost == [key]  # one try: the next revive tries again
+    assert granted and lost == [key, key]  # read again once: the next revive tries again

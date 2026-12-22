@@ -14,8 +14,7 @@ value is two folds merged when it is read:
 :func:`merge_render` draws one row per worker from the two. Each reads only entries
 the crew log already writes:
 
-* ``session/spawned`` in the crewmate's own unit: a worker exists, and when it began
-  (one marked ``withdrawn`` takes that back: its create failed);
+* ``session/spawned`` in the crewmate's own unit: a worker exists, and when it began;
 * ``session/opened`` in a child unit whose ``parent.slot`` is this crewmate: the
   worker's own log, and its agent;
 * ``turn/started`` and ``turn/completed``: running, or between turns, or failed;
@@ -271,6 +270,7 @@ def _workers_step(state: dict[str, Any], entry: Entry) -> None:
         if own and state.get("unit_slot") == own and child_slot and child_slot != own:
             from kiro_crew.edition_locks import runtime_fabric_on
 
+            # Its create failed: the entry takes the earlier one back.
             if runtime_fabric_on() and data.get("withdrawn") is True:
                 state["rows"].pop(child_slot, None)
                 return
