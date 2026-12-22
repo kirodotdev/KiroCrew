@@ -1050,6 +1050,66 @@ class TestApiTerminalWs:
         assert len(deletes) == 1
 
     @pytest.mark.asyncio
+    async def test_a_cancel_during_the_close_requested_kill_still_ends_the_shell(self):
+        """The shell is already out of the registry when the opener ends it for a
+        DELETE that arrived while it started, so nothing else can find it: a
+        cancellation landing mid-kill waits for the kill, then re-raises."""
+        registry: dict = {}
+        req = _make_request(registry=registry, session_id="cancel-kill")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        delete_req = _make_request(registry=registry, session_id="cancel-kill")
+        delete_req.app = req.app
+        ws = AsyncMock()
+        ws.closed = False
+        proc = _make_session().proc
+        kill_started, kill_release, killed = asyncio.Event(), asyncio.Event(), []
+        controller_fd, worker_fd = os.pipe()
+
+        async def spawn(*_args, **_kwargs):
+            await terminal.api_terminal_delete(delete_req)
+            return proc
+
+        async def kill(sess):
+            kill_started.set()
+            await kill_release.wait()
+            killed.append(sess.proc)
+
+        try:
+            with (
+                patch.object(terminal.platform_compat, "IS_POSIX", True),
+                patch.object(terminal.platform_compat, "IS_WINDOWS", False),
+                patch.object(terminal._pty, "openpty", return_value=(controller_fd, worker_fd)),
+                patch.object(terminal.fcntl, "ioctl", lambda *a: None),
+                patch.object(
+                    terminal.asyncio, "create_subprocess_exec", AsyncMock(side_effect=spawn)
+                ),
+                patch.object(terminal, "_kill_session", kill),
+                patch.object(terminal, "_get_config", return_value={"enabled": True}),
+                patch.object(
+                    terminal.ws_heartbeat, "LagTolerantWebSocketResponse", return_value=ws
+                ),
+                patch.object(terminal, "_sel") as mock_sel,
+            ):
+                mock_sel.return_value.log_api_access = MagicMock()
+                task = asyncio.create_task(terminal.api_terminal_ws(req))
+                try:
+                    await await_until(kill_started, what="the close-requested kill starting")
+                    task.cancel()
+                    await asyncio.sleep(0)
+                finally:
+                    kill_release.set()
+                    (outcome,) = await await_until(
+                        asyncio.gather(task, return_exceptions=True),
+                        what="the cancelled terminal open settling",
+                    )
+        finally:
+            os.close(controller_fd)
+
+        assert isinstance(outcome, asyncio.CancelledError)
+        assert killed == [proc]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("shell", "keeps_module_path"),
         [

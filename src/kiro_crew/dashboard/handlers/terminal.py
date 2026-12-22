@@ -1072,9 +1072,10 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         close_requests.discard(session_id)
         if registry.get(session_id) is sess:
             del registry[session_id]
-            # The DELETE handler already audited the close. The shell ends first, so a slow close handshake cannot keep it
-            # running outside the registry.
-            await _kill_session(sess)
+            # The DELETE handler already audited the close. The shell ends first,
+            # so a slow close handshake cannot keep it running outside the
+            # registry, and shielded, since nothing else can find it now.
+            await platform_compat._run_cleanup_shielded(_kill_session(sess))
             await _close_terminal_ws_bounded(ws)
         return ws
 
