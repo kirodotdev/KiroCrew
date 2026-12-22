@@ -73,6 +73,24 @@ async def _settle_release(lease: str) -> AcpRuntime | None:
     return cast("AcpRuntime | None", task.result())
 
 
+def _in_instance_slice(
+    spawn: Callable[[], Awaitable[AcpRuntime]],
+) -> Callable[[], Awaitable[AcpRuntime]]:
+    """*spawn* for an engine other chats may join: started in the instance slice.
+
+    A process sits in one cgroup, and with Shared Crew's fair admission a start runs in
+    its person's slice: that person's ``MemoryMax`` would then end every tenant's turn.
+    """
+
+    async def found() -> AcpRuntime:
+        from kiro_crew.shared_crew.containment import principal_scope
+
+        with principal_scope(None):
+            return await spawn()
+
+    return found
+
+
 class ChatSharePlacement(main.ChatSharePlacement):
     """Main's placement with the fabric's key and start path; every other method is main's."""
 
@@ -251,7 +269,11 @@ class ChatSharePlacement(main.ChatSharePlacement):
             return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
         for _ in range(_PLACEMENT_ATTEMPTS):
             placed = await cast(FabricRuntimeOwnership, runtime_ownership.table()).acquire(
-                self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
+                self.key,
+                self.session_key,
+                _in_instance_slice(spawn),
+                cap=self.cap,
+                clock=self._clock,
             )
             turn_timing.lap("place", "acquire")
             try:
@@ -281,6 +303,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 or generation == self._spec_generation
             )
             unreadable = facts.masks is Tri.UNKNOWN
+            refused = fabric_session_verdict.join_refusal(facts)
             # Masks that appeared or went are another key; the tree itself does not move.
             masks_hold = unreadable or bool(self.key.mask_tree) is (facts.masks is Tri.YES)
             _keep_facts(self._provider, facts)
@@ -292,12 +315,12 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 and forward == self._forward_ssh
                 and telemetry == self._kas_telemetry
             ):
-                if native or unreadable:
+                if native or refused:
                     # The spec changed after the admission read in a way that
-                    # fixes the process (native subagents, tool surface), or the
-                    # session's masks cannot be read now, so this session takes a
-                    # process nothing else can join.
-                    why = "spec changed" if native else "session masks unreadable"
+                    # fixes the process (native subagents, tool surface), or a fact
+                    # read now refuses a shared one (masks unreadable, hard mode
+                    # turned on), so this session takes a process nothing else can join.
+                    why = "spec changed" if native else refused
                     await main._kill_stranded(
                         await _settle_release(placed.lease),
                         f"chat runtime sharing: {why} during placement",
@@ -365,7 +388,10 @@ class ChatSharePlacement(main.ChatSharePlacement):
     async def _place_alone(
         self, spawn: Callable[[], Awaitable[AcpRuntime]], why: str
     ) -> AcpRuntime:
-        """Found this session a process under a key nothing can match."""
+        """Found this session a process under a key nothing can match.
+
+        One session's own, so it starts in the slice the start runs in, as on main.
+        """
         # A unique spec generation and principal: a KAS key leaves the spec
         # generation out, so only a unique scope makes that key unmatchable.
         self._spec_generation = f"unsettled-{uuid.uuid4().hex}"

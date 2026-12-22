@@ -121,7 +121,7 @@ def own_scope(session_key: str, backend_override: str | None = None) -> bool:
     asked for the session's own pin: below the sharing floor, registry mode, or no KAS
     start has read that pin's engine as sharing yet), or a session a fact in memory
     refuses (``fabric_session_verdict.join_refusal``: a working directory of its own, a
-    remote workspace). The operator's switches off are
+    remote workspace, Shared Crew's hard mode). The operator's switches off are
     not structure: with them off a session weighs one slot, a Bot pinned to KAS
     included. Memory only, on the loop."""
     from kiro_crew.edition_locks import runtime_fabric_on
