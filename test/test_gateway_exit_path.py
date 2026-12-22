@@ -37,7 +37,7 @@ from kiro_crew import session as session_mod
 from kiro_crew import skill_usage
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.slack import gateway as gw
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 from kiro_crew.tracing import provider as tracing_provider
 
 
@@ -748,15 +748,17 @@ async def test_the_exit_path_waits_for_a_connection_renewal(monkeypatch, seams) 
 
     monkeypatch.setattr(renewal_tasks, "_running", set())
     monkeypatch.setattr(gw, "drain_sign_in_refresher", AsyncMock())
-    answered, order = asyncio.Event(), []
+    started, answered, order = asyncio.Event(), asyncio.Event(), []
 
     async def _renewal() -> None:
+        started.set()
         await answered.wait()
         for _ in range(3):  # the vault write takes a few more turns of the loop
             await asyncio.to_thread(lambda: None)
         order.append("stored")
 
     renewal = asyncio.create_task(renewal_tasks.run_to_end(_renewal()))
+    await await_until(started)
     no_exit = _NoExitOs()
     no_exit._exit = MagicMock(side_effect=lambda _code: order.append("exit"))
     monkeypatch.setattr(gw, "os", no_exit)
