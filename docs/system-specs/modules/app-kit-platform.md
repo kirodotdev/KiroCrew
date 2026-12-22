@@ -15202,7 +15202,10 @@ to it, never lower it, on a new slot and an existing one alike. The order is gov
 first record exists: the floor is stamped without yielding, with no extra birth-line
 writer. Codec-based first writes include it. For a chat with a saved line, the floor-only
 update is awaited and checked before publication; a failure raises without publishing the
-raise. Both full saves and
+raise. Its guard checks the first line freshly under the transcript writer's lock: a
+corrupt line is refused, not repaired into a possibly looser floor. A transient read also
+raises `OSError` with the record reader's reason, leaving the bytes and live floor alone.
+An absent line still leaves the floor memory-owned. Both full saves and
 empty-window merges retain the stricter of the live floor and the line read under the
 transcript lock. A cold `open` restores the saved floor before attempting another write,
 so a write failure still leaves the durable floor in force. No HTTP route takes a floor.
@@ -15210,7 +15213,11 @@ Every cold start of a chat reads it back in one place, whichever route or person
 the chat: `SessionManager.get_or_create` awaits `restore_saved_floor` before the warm pool,
 the shared backend and the provider factory are asked
 (`session_allocation_parts/get_or_create.py`). A key whose floor is already noted reads
-nothing; any other key reads its metadata line once, off the loop. A sub-agent's own process
+nothing; any other key reads only its own metadata line, off the loop. A channel-shaped
+dashboard name is not channel provenance and never reads the channel's transcript.
+`surface_channel_session` restores the floor from the transcript it already holds, including
+onto an unbound channel slot whose session key is a dashboard key. Restart restore and
+History resume carry it through `metadata_codec` and `bind_transcript`. A sub-agent's own process
 (`subagent_manager/turn_session.py`) and a companion process of the chat
 (`session_allocation_parts/companions.py`) restore the chat's floor the same way. A key with
 no line starts as before. A line that exists and cannot be read refuses the start, because the
@@ -15238,10 +15245,16 @@ start, from its parent and from the chat its spawn tree started from
 A later looser `agent.sandbox` leaves the chat at its floor. `status` adds `sandbox_floor`
 (`""` for none) and `sandbox_level`, the tier a new launch would be confined at:
 `"off"` when unconfined, `""` when not known yet or refused. Status reads the cached
-host verdict without probing or loading config/profiles; every SDK `open` of a slot with a
-floor resolves the verdict off the loop for the stricter of the gateway's tier and that
-floor, and a failed probe does not fail the open. Backend resets and changed config, governance or enclosing-sandbox inputs
-make the cached verdict unknown. Delegated harness confinement is not attested by this
+host verdict without probing or loading config/profiles. Both it and SDK `open` use
+`slot_requested_tier`: the session manager's current config, the same
+`configured_backend_for_session` selection used by the dashboard (the session's backend
+pick, a crewmate's pin, the member route, then the configured default),
+`harness_sandbox_mode`, the chat floor, and any stricter live provider spawn tier.
+An unavailable config or backend answers `""`, never an assumed gateway tier. Every SDK
+`open` of a slot with a floor resolves that tier's host verdict off the loop; a failed
+probe does not fail the open. The verdict applies governance's `sandbox.min_level` at
+the wrap, along with the host backend and enclosing sandbox. Backend resets and changed
+config, governance or enclosing-sandbox inputs make the cached verdict unknown. Delegated harness confinement is not attested by this
 host verdict. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the

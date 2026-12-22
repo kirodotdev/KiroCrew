@@ -574,7 +574,7 @@ class ChatSlotSDK:
             await _load_window(existing)
             await self._read_floor(existing)
             await self._stamp_floor(state, existing, floor)
-            await self._resolve_level(existing, sandbox)
+            await self._resolve_level(state, existing, sandbox)
             return existing, False
         # An empty model leaves the choice to the chat runner, as the route does, and
         # an empty agent or workspace leaves the slot's own default.
@@ -604,7 +604,7 @@ class ChatSlotSDK:
             _host("kiro_crew.chat_sandbox_floor", "stamp_newborn")(slot, floor)
         else:
             await self._stamp_floor(state, slot, floor)
-        await self._resolve_level(slot, sandbox)
+        await self._resolve_level(state, slot, sandbox)
         return slot, True
 
     async def _judged_floor(self, sandbox: str | None) -> str:
@@ -614,12 +614,13 @@ class ChatSlotSDK:
         gateway = await asyncio.to_thread(_host("kiro_crew.sandbox", "configured_sandbox_mode"))
         return str(_host("kiro_crew.chat_sandbox_floor", "judged_floor")(sandbox, gateway))
 
-    async def _resolve_level(self, slot: Any, sandbox: str | None) -> None:
+    async def _resolve_level(self, state: Any, slot: Any, sandbox: str | None) -> None:
         """Resolve, off the loop, the host verdict :meth:`status` reads for *slot*.
 
-        The tier is the one the chat requests: the stricter of the gateway's and its
-        floor. Last in an open, since a mint can load governance state, which makes a
-        verdict resolved before it stale. A slot with no floor whose open named no
+        The tier comes from the same reader as status, including the selected harness
+        floor and a live process's spawn tier. Last in an open, since a mint can load
+        governance state, which makes a verdict resolved before it stale. A slot with
+        no floor whose open named no
         *sandbox* costs nothing. A probe that fails leaves ``sandbox_level`` unknown and
         never fails the open.
         """
@@ -628,9 +629,12 @@ class ChatSlotSDK:
             return
 
         def resolve() -> None:
-            gateway = _host("kiro_crew.sandbox", "configured_sandbox_mode")()
-            tier = _host("kiro_crew.chat_sandbox_floor", "strictest")(gateway, floor)
-            _host("kiro_crew.sandbox", "applied_sandbox_state")(tier or gateway)
+            session_key = _host("kiro_crew.dashboard.chat_utils_slots", "effective_session_key")
+            tier = _host("kiro_crew.chat_sandbox_floor", "slot_requested_tier")(
+                state, slot, session_key(slot)
+            )
+            if tier:
+                _host("kiro_crew.sandbox", "applied_sandbox_state")(tier)
 
         try:
             await asyncio.to_thread(resolve)

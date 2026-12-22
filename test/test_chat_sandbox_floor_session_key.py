@@ -141,6 +141,34 @@ async def test_a_chat_rebuilt_by_a_background_path_starts_at_its_saved_floor(
     assert await started_tier(key) == ("auto" if builder == "new-cron-run" else "strict")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("foreign_line", ["strict", "corrupt"])
+async def test_only_a_proven_channel_slot_adopts_the_channel_floor(
+    tmp_path, monkeypatch, foreign_line
+):
+    from kiro_crew.dashboard.channel_slots import surface_channel_session
+
+    state = _make_state(tmp_path)
+    share_store(monkeypatch, state)
+    stem = "telegram_100200300"
+    key = f"dashboard:{stem}"
+    log = state.conversation_log
+    await asyncio.to_thread(log.update_metadata, stem, {"sandbox_floor": "strict"})
+    meta = await asyncio.to_thread(log.get_metadata, stem)
+    if foreign_line == "corrupt":
+        await asyncio.to_thread(log._path(stem).write_bytes, b"{not json\n")
+    ordinary = state.get_or_create_slot(name=stem)
+    assert not ordinary.channel_origin
+    assert await started_tier(key) == "auto"
+    assert chat_sandbox_floor.floor_for(key) == ""
+
+    del state._slots[stem]
+    channel = surface_channel_session(state, {"key": stem}, meta, [], session_key="")
+    assert channel.channel_origin and not channel.linked_session_key
+    assert channel.sandbox_floor == chat_sandbox_floor.floor_for(key) == "strict"
+    assert await started_tier(key) == "strict"
+
+
 def test_a_later_link_carries_the_chats_floor_onto_the_linked_session(tmp_path):
     from kiro_crew.dashboard.transcript_binding import bind_transcript
 

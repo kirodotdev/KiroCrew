@@ -15,8 +15,9 @@ the stricter of the two: a floor is raised, never lowered.
 The floor sticks to the chat. It rides the slot's metadata line (:data:`META_KEY`) and is
 noted here under the session key the chat's turns run on. Every cold start of a key with no
 noted floor reads it back from the line (:func:`restore_saved_floor`), so a chat reopened by
-any route starts at its floor and no route restores it by itself. A slot rebuilt from its
-line carries it before any session starts, for status and saves (``metadata_codec``), and a
+any route starts at its floor. A slot rebuilt from its line carries it before any session
+starts, for status and saves (``metadata_codec``). The channel surfacer also restores it
+from the adopted transcript, since an unbound channel slot runs on a dashboard key. A
 link that moves the chat onto another session takes it along (``bind_transcript``). The
 provider factory reads it here for every start of the key, whoever asks for it: a turn,
 an eager spawn, a reset or hard-stop respawn, a compaction restart, a model swap. A live
@@ -183,25 +184,13 @@ def slot_floor(slot: Any) -> str:
 def _read_saved_floor(session_key: str) -> tuple[str, str]:
     """The floor on *session_key*'s saved line and the line's ``METADATA_LINE_*`` state. Blocking.
 
-    A ``dashboard:`` session named by a channel stem can be a channel conversation the
-    dashboard could not bind, whose transcript is the channel's (``slot_history_key``), so
-    that line is read as well.
+    Only this key's line is its own. A channel-shaped dashboard name proves no
+    provenance; a builder adopting a channel transcript restores its floor on the slot.
     """
     from kiro_crew.execution_context import _session_record_state
-    from kiro_crew.history_metadata_line import METADATA_LINE_READABLE
-    from kiro_crew.messaging.link import is_channel_session_key
 
-    keys = [session_key]
-    name = _key(session_key)
-    if name != session_key and is_channel_session_key(name):
-        keys.append(name)
-    floor = ""
-    for key in keys:
-        line, line_state = _session_record_state(key)
-        if line_state != METADATA_LINE_READABLE:
-            return "", line_state
-        floor = strictest(floor, restored(line.get(META_KEY)))
-    return floor, METADATA_LINE_READABLE
+    line, line_state = _session_record_state(session_key)
+    return restored(line.get(META_KEY)), line_state
 
 
 async def restore_saved_floor(session_key: str) -> None:
@@ -235,11 +224,17 @@ def stamp_newborn(slot: Any, floor: str) -> None:
 
 
 async def stamp_slot(state: Any, slot: Any, floor: str, session_key: str) -> None:
-    """Raise an existing line before publishing; a line-less chat stays memory-owned."""
+    """Raise a readable line before publishing; a line-less chat stays memory-owned.
+
+    Readability is judged under the writer's lock, before its corrupt-line repair can
+    discard an unknowable floor. A corrupt or transient read refuses without a write.
+    """
     if not floor:
         return
     from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
     from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.execution_context import _unreadable_reason_for
+    from kiro_crew.history_metadata_line import METADATA_LINE_READABLE
 
     log = state.conversation_log
     if log is None:
@@ -258,6 +253,12 @@ async def stamp_slot(state: Any, slot: Any, floor: str, session_key: str) -> Non
             or log.delete_in_flight(history_key)
         ):
             return False
+        # The writer may pass a synthetic record for damaged bytes. Read fresh under
+        # its lock: metadata_line_state takes no writer lock of its own.
+        log._meta_cache.pop(history_key, None)
+        line_state = log.metadata_line_state(history_key)
+        if line_state != METADATA_LINE_READABLE:
+            raise OSError(_unreadable_reason_for(line_state))
         no_line = not meta
         if no_line:
             return False
@@ -269,6 +270,11 @@ async def stamp_slot(state: Any, slot: Any, floor: str, session_key: str) -> Non
             log.update_metadata_if, history_key, fields, guard, require_write=True
         )
         if not written and not no_line:
+            # A transient read can refuse before guard runs. No write landed; this
+            # read only chooses the reason, never authorizes a retry or publication.
+            line_state = await asyncio.to_thread(log.metadata_line_state, history_key)
+            if line_state != METADATA_LINE_READABLE:
+                raise OSError(_unreadable_reason_for(line_state))
             raise OSError("Could not save the chat's sandbox floor")
         if state.get_slot(slot.key) is not slot or slot_history_key(slot) != history_key:
             raise OSError("The chat changed while saving its sandbox floor")
@@ -297,31 +303,52 @@ def restore_slot_floor(slot: Any, meta: Mapping[str, Any]) -> None:
     note_floor(effective_session_key(slot), slot_floor(slot))
 
 
+def slot_requested_tier(state: Any, slot: Any, session_key: str) -> str:
+    """The tier this chat requests before the host wrap; ``""`` if not known.
+
+    Use the factory's backend selector and harness floor, over the session manager's
+    current config, never a config load. The selector reads held state on the event
+    loop. Include the live spawn tier: a running process does not loosen when config
+    does. The host verdict separately applies governance and enclosing confinement.
+    """
+    from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
+    from kiro_crew.dashboard.chat_handlers import configured_backend_for_session
+
+    sessions = getattr(state, "sessions", None)
+    cfg = getattr(sessions, "_cfg", None)
+    if sessions is None or cfg is None:
+        return ""
+    try:
+        gateway = cfg.agent.sandbox
+        backend = configured_backend_for_session(session_key, cfg)
+        if not isinstance(gateway, str) or not isinstance(backend, str):
+            return ""
+        requested = session_tier(
+            harness_sandbox_mode(backend, gateway, cfg.agent.harness_sandbox), session_key
+        )
+        provider = sessions.get_provider(session_key)
+        live = getattr(provider, "sandbox_mode", None)
+        return strictest(requested, slot_floor(slot), live)
+    except Exception:
+        # Missing config or an unstartable harness is unknown, never the gateway default.
+        return ""
+
+
 def slot_sandbox_status(state: Any, slot: Any, session_key: str) -> dict[str, str]:
     """The chat's requested floor and the confinement a new launch would apply (level 105).
 
-    The requested tier is the strictest of the live session's spawn tier, the gateway
-    setting and the floor. ``sandbox.cached_applied_sandbox_state`` reads the last known
-    verdict without probing or loading config/profiles. ``sandbox_level`` is the tier
-    a new launch would be confined at, ``"off"`` when unconfined, or ``""`` when not
-    known yet or refused. Answers without blocking.
+    ``slot_requested_tier`` is also the SDK open's input to the host verdict.
+    ``sandbox.cached_applied_sandbox_state`` reads the last known verdict without
+    probing or loading config/profiles. ``sandbox_level`` is the tier a new launch
+    would be confined at, ``"off"`` when unconfined, or ``""`` when not known yet or
+    refused. Answers without blocking.
     """
-    sessions = getattr(state, "sessions", None)
-    get_provider = getattr(sessions, "get_provider", None)
-    provider = get_provider(session_key) if callable(get_provider) else None
-    cfg = getattr(sessions, "_cfg", None)
-    gateway = getattr(getattr(cfg, "agent", None), "sandbox", None)
-    if not isinstance(gateway, str):
-        from kiro_crew.sandbox_tiers import _SANDBOX_MODE_FALLBACK
-
-        gateway = _SANDBOX_MODE_FALLBACK
-    floor = strictest(slot_floor(slot), floor_for(session_key))
-    live = getattr(provider, "sandbox_mode", None) if provider is not None else None
     from kiro_crew.sandbox import cached_applied_sandbox_state
 
-    requested = strictest(live, gateway, floor)
+    floor = strictest(slot_floor(slot), floor_for(session_key))
+    requested = slot_requested_tier(state, slot, session_key)
     try:
-        applied = cached_applied_sandbox_state(requested)
+        applied = cached_applied_sandbox_state(requested) if requested else None
         level = ""
         if applied is not None:
             level = str(applied["tier"]) if applied["state"] == "enforced" else "off"
@@ -348,6 +375,7 @@ __all__ = [
     "restored",
     "session_tier",
     "slot_floor",
+    "slot_requested_tier",
     "slot_sandbox_status",
     "stamp_newborn",
     "stamp_slot",

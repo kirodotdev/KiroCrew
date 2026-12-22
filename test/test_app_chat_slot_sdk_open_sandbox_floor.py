@@ -14,6 +14,7 @@ from sandbox_floor_helpers import share_store, started_tier
 
 from kiro_crew import chat_sandbox_floor, sandbox
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.shared_crew.host_hooks import ensure_slot_recorded
 
 APP = "slot-probe"
@@ -27,7 +28,7 @@ async def test_a_chat_opened_strict_on_an_auto_gateway_runs_and_reports_strict(
 ):
     monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
     state = _make_state(tmp_path)
-    state.sessions._cfg = SimpleNamespace(agent=SimpleNamespace(sandbox="auto"))
+    state.sessions._cfg = KiroCrewConfig()
     monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
     monkeypatch.setattr(sandbox, "enclosing_sandbox_tier", lambda: None)
     monkeypatch.setattr(sandbox, "_backend", "namespace")
@@ -96,6 +97,96 @@ async def test_a_failed_floor_write_leaves_the_previous_floor_unpublished(
         await sdk.open(state, KEY, sandbox="strict")
     assert slot.sandbox_floor == ""
     assert chat_sandbox_floor.floor_for(SESSION) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line_state", ["corrupt", "transient", "absent"])
+async def test_a_live_floor_write_requires_a_readable_line(tmp_path, monkeypatch, line_state):
+    from kiro_crew.execution_context import _unreadable_reason_for
+    from kiro_crew.history_projection_reads import TranscriptReadProjection
+
+    monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+    state = _live_state(tmp_path)
+    share_store(monkeypatch, state)
+    slot = state.get_or_create_slot(name=KEY, app=APP)
+    log = state.conversation_log
+    if line_state == "absent":
+        await ChatSlotSDK(APP).open(state, KEY, sandbox="standard")
+        assert slot.sandbox_floor == chat_sandbox_floor.floor_for(SESSION) == "standard"
+        assert not await asyncio.to_thread(log.has_log, SESSION)
+        return
+
+    await _save(state, app=APP, sandbox_floor="strict")
+    path = log._path(SESSION)
+    if line_state == "corrupt":
+        await asyncio.to_thread(path.write_bytes, b"{not json\n")
+    else:
+        monkeypatch.setattr(
+            TranscriptReadProjection, "_read_metadata_state", lambda self, key: ({}, "transient")
+        )
+    before = await asyncio.to_thread(path.read_bytes)
+    assert slot.sandbox_floor == chat_sandbox_floor.floor_for(SESSION) == ""
+
+    with pytest.raises(OSError) as refused:
+        await ChatSlotSDK(APP).open(state, KEY, sandbox="standard")
+
+    assert str(refused.value) == _unreadable_reason_for(line_state)
+    assert await asyncio.to_thread(path.read_bytes) == before
+    assert slot.sandbox_floor == chat_sandbox_floor.floor_for(SESSION) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection", ["default", "session", "member", "crew"])
+async def test_prelaunch_status_uses_the_factory_harness_floor(tmp_path, monkeypatch, selection):
+    from kiro_crew import members
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+
+    def probe(**kwargs):
+        sandbox._backend = "namespace"
+        return "namespace"
+
+    _host(monkeypatch, probe)
+    state = _live_state(tmp_path)
+    cfg = KiroCrewConfig()
+    cfg.agent.sandbox = "auto"
+    cfg.agent.acp_backend = "codex" if selection == "default" else "claude"
+    cfg.agent.harness_sandbox = {"codex": "strict"}
+    if selection == "session":
+        members.note_session_backend_pick(SESSION, "codex")
+    elif selection in {"member", "crew"}:
+        member_id = "floor-0123456789ab"
+        members.note_crewmate_worker_session(SESSION, member_id)
+        cfg.agent.member_acp_backend = "codex" if selection == "member" else "kas"
+        cfg.agents["floor"] = KiroCrewAgentConfig(
+            member_id=member_id, acp_backend="codex" if selection == "crew" else ""
+        )
+    state.sessions._cfg = cfg
+    sdk = ChatSlotSDK(APP)
+
+    await sdk.open(state, KEY, sandbox="standard")
+    provider = await asyncio.to_thread(
+        cfg.create_provider_factory(),
+        session_key=SESSION,
+        backend_override=members.session_backend_pick(SESSION),
+    )
+
+    def no_io(*args, **kwargs):
+        raise AssertionError("status must not load config or probe")
+
+    assert provider.client.backend == "codex"
+    with monkeypatch.context() as display:
+        display.setattr(KiroCrewConfig, "load", no_io)
+        display.setattr(sandbox, "detect_backend", no_io)
+        assert sdk.status(state, KEY)["sandbox_level"] == provider.sandbox_mode == "strict"
+        cfg.agent.harness_sandbox = {}
+        assert sdk.status(state, KEY)["sandbox_level"] == ""  # standard is not resolved yet
+        state.sessions.get_provider.return_value = provider
+        assert sdk.status(state, KEY)["sandbox_level"] == "strict"  # live spawn does not loosen
+        state.sessions.get_provider.return_value = None
+        cfg.agent.sandbox = "strict"
+        assert sdk.status(state, KEY)["sandbox_level"] == "strict"
+        state.sessions._cfg = None
+        assert sdk.status(state, KEY)["sandbox_level"] == ""
 
 
 @pytest.mark.asyncio
@@ -251,7 +342,7 @@ async def test_round_two_concurrent_save_keeps_the_committed_floor(tmp_path, mon
 
 def test_round_two_unconfined_status_reports_off(tmp_path, monkeypatch):
     state = _make_state(tmp_path)
-    state.sessions._cfg = SimpleNamespace(agent=SimpleNamespace(sandbox="auto"))
+    state.sessions._cfg = KiroCrewConfig()
     slot = state.get_or_create_slot(name=KEY, app=APP)
     slot.sandbox_floor = "strict"
     monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
@@ -266,7 +357,7 @@ def test_round_two_unconfined_status_reports_off(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_status_does_not_probe_a_cold_backend(tmp_path, monkeypatch):
     state = _make_state(tmp_path)
-    state.sessions._cfg = SimpleNamespace(agent=SimpleNamespace(sandbox="auto"))
+    state.sessions._cfg = KiroCrewConfig()
     slot = state.get_or_create_slot(name=KEY, app=APP)
     slot.sandbox_floor = "strict"
     calls = []
@@ -316,7 +407,7 @@ def _host(monkeypatch, probe):
 
 def _live_state(tmp_path):
     state = _make_state(tmp_path)
-    state.sessions._cfg = SimpleNamespace(agent=SimpleNamespace(sandbox="auto"))
+    state.sessions._cfg = KiroCrewConfig()
     state.sessions.get_provider.return_value = None
     state.sessions.session_keys.return_value = set()
     return state
