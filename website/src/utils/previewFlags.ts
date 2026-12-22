@@ -129,7 +129,9 @@ export const PREVIEW_SLACK_V2 = `${PREVIEW_FLAG_PREFIX}slack-v2`
  * `dashboard.feature_previews.bot_messaging` to start the chat server and its event
  * delivery (at start; it needs no other preview, {@link PREVIEW_MCP_EVENTS} included),
  * answer its `/v1/crew/bot-messaging` routes and grant its tools; the Bot page reads this
- * key to show the Channels section. Default OFF.
+ * key to show the Channels section. Default ON on the gateway
+ * (`FEATURE_PREVIEW_DEFAULT_ON` in `config/sections_dashboard.py`): the config body the
+ * dashboard reads carries `true` until the owner saves `false`.
  */
 export const PREVIEW_BOT_MESSAGING = `${PREVIEW_FLAG_PREFIX}bot-messaging`
 

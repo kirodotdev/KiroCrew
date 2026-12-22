@@ -47,8 +47,12 @@ if TYPE_CHECKING:
     )
 
 
-def _channel_transport_permitted(member: str) -> bool:
+def _channel_transport_permitted(member: str, *, builtin: bool = False) -> bool:
     """Return True only if the ``channels`` scope POSITIVELY permits *member*.
+
+    *builtin* is the one exception: Kiro bot messaging's own start and events pass
+    it, and then only an explicit deny or an evaluation error holds it
+    (``mcp_core_parts.governance.channels_refuses``).
 
     Gates each transport's STARTUP on the same ``channels`` ScopedMap the two
     OUTBOUND chokepoints consult: outbound-send
@@ -125,7 +129,15 @@ def _channel_transport_permitted(member: str) -> bool:
         decision = governance_permits(
             "channels", member, session_key=HOST_SESSION_KEY, fail_closed=True
         )
-        if not getattr(decision, "permitted", False):
+        from kiro_crew.mcp_core_parts.governance import channels_refuses
+
+        # A decision with no ``permitted`` refuses here: a transport starts only on
+        # a positive permit.
+        if (
+            channels_refuses(decision, builtin=True)
+            if builtin
+            else not getattr(decision, "permitted", False)
+        ):
             logger.warning(
                 "%s transport not started: denied by the channels governance policy (%s).",
                 member,
@@ -179,7 +191,11 @@ def _channel_transport_permitted(member: str) -> bool:
                 outcome="allowed",
                 rule=getattr(decision, "rule", ""),
                 layer=getattr(decision, "layer", ""),
-                reason=getattr(decision, "reason", ""),
+                reason=(
+                    getattr(decision, "reason", "")
+                    if getattr(decision, "permitted", False)
+                    else "built in: an allowlist that does not name it does not hold it"
+                ),
                 critical=governed,
             )
         except PlatformCompositionError:

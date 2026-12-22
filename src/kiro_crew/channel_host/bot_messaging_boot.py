@@ -11,6 +11,7 @@ server's events itself. It needs no
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -31,8 +32,19 @@ HOME_RELOAD_NOTICE = (
 started_with_preview = False
 
 
+def builtin_channels_permitted(member: str) -> bool:
+    """The gateway's ``channels`` start gate in its built-in form, for bot messaging."""
+    from kiro_crew.slack import gateway
+
+    return gateway._channel_transport_permitted(member, builtin=True)
+
+
 async def start_bot_messaging(orch: Any, permitted: Callable[[str], bool]) -> None:
     """Start bot messaging as a detached task on *orch*; a no-op when off or already running.
+
+    *permitted* is the gateway's ``channels`` gate in its built-in form, asked at the
+    start and for each event: an allowlist that does not name ``bot-messaging`` does
+    not hold it, an explicit deny does (``channels_refuses``).
 
     Never holds the gateway's start: the server starts in that task, and until it
     listens the status route says it is not connected, with any error.
@@ -324,7 +336,8 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
         deliver,
         dict,
         permitted_now,
-        bot_permitted,
+        # Built in: only an explicit deny holds its posting (channels_refuses).
+        functools.partial(bot_permitted, builtin=True),
         routed={bot_messaging.SERVER: chat.routes},
         pre_route=admitted,
         turn=lambda session_key: running_turn(orch, session_key),

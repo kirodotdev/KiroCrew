@@ -92,6 +92,7 @@ from kiro_crew.platform.governance_parts.archetypes import (
     CapabilityGate,
     OrdinalControl,
     RulesetLike,
+    refusal_binds,
 )
 from kiro_crew.platform.governance_parts.carriers import GovernanceCeiling, Profile
 from kiro_crew.platform.governance_parts.catalog import ORDINAL, SCOPE_CATALOG
@@ -1309,6 +1310,7 @@ def assert_governance_paths_protected() -> None:
 
 __all__ = [
     "Decision",
+    "refusal_binds",
     "RulesetLike",
     "ScopedRuleset",
     "OrdinalControl",

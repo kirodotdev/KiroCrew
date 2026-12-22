@@ -62,10 +62,18 @@ def connect(server: str, bot: str, builtin: bool = False, only: str = "") -> int
     ):
         print("channel connect: the key file is not one this host wrote", file=sys.stderr)
         return 2
-    return _serve(url, key, server, member, session, only)
+    return _serve(url, key, server, member, session, only, builtin)
 
 
-def _serve(url: str, key: str, server: str, member: str, session: str, only: str = "") -> int:
+def _serve(
+    url: str,
+    key: str,
+    server: str,
+    member: str,
+    session: str,
+    only: str = "",
+    builtin: bool = False,
+) -> int:
     from kiro_crew.channel_host.facade_bridge import ChannelBridge
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.mcp_core_parts.governance import (
@@ -81,10 +89,11 @@ def _serve(url: str, key: str, server: str, member: str, session: str, only: str
 
     def permitted() -> bool:
         # The same two gates the core send_message tool asks, for the BOT's own
-        # session: its capabilities.messaging grant, then the channels member.
+        # session: its capabilities.messaging grant, then the channels member
+        # (Kiro bot messaging's own, *builtin*, is held only by an explicit deny).
         return (
             _vet_messaging_governance(session, "channel_server") is None
-            and _vet_channel_governance(session, member, "channel_server") is None
+            and _vet_channel_governance(session, member, "channel_server", builtin=builtin) is None
         )
 
     bridge = ChannelBridge(

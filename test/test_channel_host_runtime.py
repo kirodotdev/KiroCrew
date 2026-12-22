@@ -130,6 +130,8 @@ class TestMcpHttpClient:
             {"result": {"structuredContent": {"a": 1}}},
             _text('{"b": 2}'),
             {"result": {"isError": True, "content": [{"text": "boom"}]}},
+            # The MCP SDK's prefix is dropped: the tool's own message is read.
+            {"result": {"isError": True, "content": [{"text": "Error executing tool t: no x"}]}},
             _text("not json"),
             _text("[1]"),
             {"error": {"message": "bad request"}},
@@ -139,7 +141,14 @@ class TestMcpHttpClient:
             async with McpHttpClient(str(srv.make_url("/mcp")), "k") as client:
                 assert await client.call_tool("t", {}, 30) == {"a": 1}
                 assert await client.call_tool("t", {}, 30) == {"b": 2}
-                for why in ("boom", "not JSON", "not an object", "bad request", "HTTP 503"):
+                for why in (
+                    "boom",
+                    "^no x$",
+                    "not JSON",
+                    "not an object",
+                    "bad request",
+                    "HTTP 503",
+                ):
                     with pytest.raises(ChannelServerError, match=why):
                         await client.call_tool("t", {}, 30)
         headers = seen[-1]["headers"]
@@ -1094,7 +1103,8 @@ class TestBootWiring:
             "kiro_crew.mcp_core_parts.governance._vet_messaging_governance", lambda s, k: None
         )
         monkeypatch.setattr(
-            "kiro_crew.mcp_core_parts.governance._vet_channel_governance", lambda s, m, k: "no"
+            "kiro_crew.mcp_core_parts.governance._vet_channel_governance",
+            lambda s, m, k, builtin=False: "no",
         )
         allow = {"chat": True}
         orch = self._orch()
@@ -1396,7 +1406,7 @@ class TestConnectServe:
         )
         monkeypatch.setattr(
             "kiro_crew.mcp_core_parts.governance._vet_channel_governance",
-            lambda s, m, k: asked.append(("channel", s, m)) or None,
+            lambda s, m, k, builtin=False: asked.append(("channel", s, m)) or None,
         )
         key_file = host.runtime_file(tmp_path / boot.STATE_DIRNAME, "chat", "momo")
         key_file.parent.mkdir(parents=True)
