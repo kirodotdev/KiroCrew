@@ -928,10 +928,10 @@ async def _token_refresh_loop(self: SshTunnelManager, instance_id: str) -> None:
             delay = self._refresh_delay(instance_id) or delay
             if not refreshed:
                 # A full interval after a failure lands past the token's expiry;
-                # retry inside what is left of it.
+                # retry inside what is left of it. The floor only spaces retries
+                # once the token is already dead or its life is unknown.
                 left = self.token_ttl_remaining(instance_id)
-                if left is not None:
-                    delay = min(delay, max(_REMINT_RETRY_FLOOR_SECS, left / 2))
+                delay = min(delay, left / 2 if left else _REMINT_RETRY_FLOOR_SECS)
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # never let the refresh loop crash silently
