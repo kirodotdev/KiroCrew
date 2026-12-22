@@ -64,7 +64,7 @@ _PACKAGE = service_package.__name__
 #: the module (under ``kiro_crew``) its function has always come from.
 _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "__init__": ("function", False, "a34214912333", "cron"),
-    "_ack_job_locked": ("function", False, "1dcd84422c4a", "job_writes"),
+    "_ack_job_locked": ("function", False, "7ee334a793bb", "job_writes"),
     "_adopt_job_locked": ("function", False, "a32584aeae3d", "job_ownership"),
     "_alert_interrupt": ("function", False, "a8bd674a6d78", "run_execution"),
     "_alert_timeout": ("function", False, "82eb4de9eff9", "run_execution"),
@@ -158,8 +158,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_unreadable_error": ("function", False, "f5125dfea80e", "store_sync"),
     "_update_job_locked": ("function", False, "b04f778a42dc", "cron"),
     "_update_job_locked_kw": ("function", False, "189e74a8c74e", "job_writes"),
-    "ack_job": ("function", False, "1dcd84422c4a", "job_writes"),
-    "ack_job_async": ("function", True, "1dcd84422c4a", "job_writes"),
+    "ack_job": ("function", False, "7ee334a793bb", "job_writes"),
+    "ack_job_async": ("function", True, "7ee334a793bb", "job_writes"),
     "active_session_keys": ("function", False, "602c14087aa8", "run_registry"),
     "job_session_keys": ("function", False, "0d468a849265", "run_registry"),
     "add_job": ("function", False, "c13344d82998", "job_writes"),

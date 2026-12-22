@@ -1690,6 +1690,7 @@ async def _start_next_queued_turn(
         # This is a loss-of-provenance marker, never authority recovered from disk.
         # Persist it on the row so auto-titling and refresh rebase both exclude it.
         _drained_meta[RESTORED_TURN_META_KEY] = True
+    responsive_chat.stamp_turn_began(slot, consumed)
     current_row = responsive_chat.reusable_row(slot, consumed, next_msg)
     if current_row is None:
         if row_role == "user" and "relay" in _drained_meta:

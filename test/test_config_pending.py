@@ -554,6 +554,7 @@ async def test_an_outside_edit_is_announced_once_two_scans_see_it(edit: str) -> 
     await _beat(state, 100.0)
     [note] = _live_notes(state)
     assert note["config_pending_leaf"] == "config.json"
+    assert note["waits_on_person"] is True
 
 
 @pytest.mark.parametrize("read", [False, True], ids=["unread", "read"])

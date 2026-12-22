@@ -57,6 +57,7 @@ from kiro_crew.dashboard.state_parts.notification_log import (
 from kiro_crew.dashboard.state_parts.transcript_rows import _mark_permission_resolved
 from kiro_crew.dashboard.websocket_hub import WebSocketHub
 from kiro_crew.messaging.link import is_channel_session_key
+from kiro_crew.notifications import inbox
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.preview_text import strip_markdown_preview
 from kiro_crew.safety_override import safety_override
@@ -716,6 +717,15 @@ def _redact_questions(self: DashboardState, questions: list[dict]) -> list[dict]
     )
 
 
+def _redact_brief(self: DashboardState, brief: dict[str, str] | None) -> dict[str, str]:
+    """Redact a question card's brief as its questions are redacted."""
+    return _questions_for(self).redact_brief(
+        brief,
+        redact_url=redact_exfiltration_urls,
+        redact_secret=redact_credentials,
+    )
+
+
 async def post_question_card(
     self: DashboardState, slot_key: str, questions: list[dict], *, native: bool = False
 ) -> int:
@@ -808,6 +818,7 @@ async def request_question(
     slot_key: str,
     questions: list[dict],
     timeout: int | None = None,
+    brief: dict[str, str] | None = None,
 ) -> dict[str, str] | None:
     """Run the legacy blocking owner question round-trip."""
     return await _questions_for(self).request(
@@ -816,6 +827,7 @@ async def request_question(
         slot_key,
         questions,
         timeout,
+        brief,
     )
 
 
@@ -842,7 +854,12 @@ def resolve_question(
 
 
 async def open_agent_ask(
-    self: DashboardState, ask_id: str, slot_key: str, session_key: str, questions: list[dict]
+    self: DashboardState,
+    ask_id: str,
+    slot_key: str,
+    session_key: str,
+    questions: list[dict],
+    brief: dict[str, str] | None = None,
 ) -> int | None:
     """Open a blocking MCP ask, or return ``None`` when live asks fill the cap.
 
@@ -854,7 +871,9 @@ async def open_agent_ask(
     slot = (getattr(self, "_slots", None) or {}).get(slot_key)
     if slot is not None and (slot_asks_nobody(slot) or wake_waits(self, slot)):
         return 0
-    return await _questions_for(self).open_agent_ask(self, ask_id, slot_key, session_key, questions)
+    return await _questions_for(self).open_agent_ask(
+        self, ask_id, slot_key, session_key, questions, brief
+    )
 
 
 async def wait_agent_ask(
@@ -910,8 +929,10 @@ def notify(
     publisher_session: str | None = None,
     i18n: dict[str, Any] | None = None,
     dnd_exempt: bool = False,
-) -> None:
-    """Validate and deliver a legacy notification without raising.
+    waits_on_person: bool = False,
+    kas_ask: str = "",
+) -> dict[str, Any] | None:
+    """Validate and deliver a legacy notification without raising; return the note.
 
     ``channel`` overrides the system channel ``kind`` maps to (see
     :func:`payload_from_legacy`); ``kind`` still reaches the frontend.
@@ -919,8 +940,9 @@ def notify(
     ``publisher_session`` is the attested session publishing it; its mute applies.
     ``i18n`` names the dashboard copy the bell renders in the reader's language.
     ``dnd_exempt`` marks a note Do Not Disturb must not hold; a session mute still applies.
+    ``waits_on_person`` marks a note that waits on the person (``notifications.inbox``).
     """
-    _notifications_for(self).notify(
+    return _notifications_for(self).notify(
         self,
         kind,
         title,
@@ -933,6 +955,8 @@ def notify(
         publisher_session=publisher_session,
         i18n=i18n,
         dnd_exempt=dnd_exempt,
+        waits_on_person=waits_on_person,
+        **inbox.wait_fields(kas_ask=kas_ask),
     )
 
 
@@ -1165,9 +1189,10 @@ async def clear_visible_notifications(
 
 
 async def acknowledge_visible_notifications(
-    self: DashboardState, hidden: Callable[[dict[str, Any]], bool]
-) -> bool:
-    """Persist, then acknowledge the unread notes *hidden* does not withhold."""
+    self: DashboardState, hidden: Callable[[dict[str, Any]], bool] | None
+) -> list[Any] | None:
+    """Persist, then acknowledge the unread notes *hidden* does not withhold: their stamps,
+    or ``None`` when they could not be written."""
     return await _notifications_for(self).acknowledge_visible(self, hidden)
 
 

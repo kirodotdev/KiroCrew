@@ -459,7 +459,11 @@ from kiro_crew.dashboard.slowloris import (  # noqa: F401
     build_hardened_runner,
     reject_compressed_body_middleware,
 )
-from kiro_crew.dashboard.state import _DEFAULT_PORT, DashboardState
+from kiro_crew.dashboard.state import (  # noqa: F401
+    _DEFAULT_PORT,
+    DashboardState,
+    hold_file_to_ring,
+)
 from kiro_crew.dashboard.token_auth import (  # noqa: F401
     _cookie_port_from_host,
     _is_spa_shell_request,

@@ -556,22 +556,40 @@ async def enable_job_async(
     return ok
 
 
-def ack_job(self: CronService, job_id: str, summary: str, ack_id: str = "") -> bool:
+def ack_job(
+    self: CronService,
+    job_id: str,
+    summary: str,
+    ack_id: str = "",
+    *,
+    pending: Callable[[str], bool] | None = None,
+) -> bool:
     """Acknowledge a cron notification — stores summary for future context.
 
     *ack_id* names this entry so :meth:`unack_job` can take back exactly it.
-    Raises :class:`CronStoreBusy` on lock contention; see
+    With *pending*, the id is also saved as a receipt, so a repeat of it adds
+    nothing even after the entry aged out of the last 20. *pending* says whether
+    an id's notification still waits for its ack to settle; a receipt it answers
+    ``False`` for is dropped. It is called under the store's lock, on the thread
+    that saves. Raises :class:`CronStoreBusy` on lock contention; see
     :meth:`ack_job_async` for the event-loop-safe variant.
     """
-    return self._ack_job_locked(job_id, summary, ack_id)
+    return self._ack_job_locked(job_id, summary, ack_id, pending=pending)
 
 
-async def ack_job_async(self: CronService, job_id: str, summary: str, ack_id: str = "") -> bool:
+async def ack_job_async(
+    self: CronService,
+    job_id: str,
+    summary: str,
+    ack_id: str = "",
+    *,
+    pending: Callable[[str], bool] | None = None,
+) -> bool:
     """Event-loop-safe :meth:`ack_job`: the lock+save runs off the loop.
 
     Raises :class:`CronStoreBusy` (retryable) on sustained contention.
     """
-    ok = await asyncio.to_thread(self._ack_job_locked, job_id, summary, ack_id)
+    ok = await asyncio.to_thread(self._ack_job_locked, job_id, summary, ack_id, pending=pending)
     # ack itself changes no schedule. If the worker's _sync() reloaded an
     # external change, its _load() re-armed the timer thread-safely via the
     # bound loop (see _arm_timer) — no drain needed here.
@@ -605,12 +623,21 @@ def _aligned_ack_ids(job: CronJob) -> list[str]:
     return [i if isinstance(i, str) else "" for i in ids]
 
 
-def _ack_job_locked(self: CronService, job_id: str, summary: str, ack_id: str = "") -> bool:
+def _ack_job_locked(
+    self: CronService,
+    job_id: str,
+    summary: str,
+    ack_id: str = "",
+    *,
+    pending: Callable[[str], bool] | None = None,
+) -> bool:
     """Lock/reload/mutate/save core of :meth:`ack_job`."""
     with self._file_lock():
         self._sync_for_write()
         for job in self._jobs:
             if job.id == job_id:
+                if ack_id and (ack_id in job.ack_receipts or ack_id in _aligned_ack_ids(job)):
+                    return True  # the job already took this ack (a repeat of it)
                 before = job.acked_items
                 before_ids = job.acked_item_ids
                 before_digest = job.acked_item_ids_digest
@@ -619,7 +646,11 @@ def _ack_job_locked(self: CronService, job_id: str, summary: str, ack_id: str = 
                 items = [*job.acked_items, summary[:500]][-20:]
                 ids = [*_aligned_ack_ids(job), ack_id][-20:]
                 digest = _acked_items_digest(items)
+                before_receipts = receipts = job.ack_receipts
+                if ack_id and pending is not None:
+                    receipts = [*filter(pending, receipts), ack_id]
                 job.acked_items, job.acked_item_ids, job.acked_item_ids_digest = items, ids, digest
+                job.ack_receipts = receipts
                 # Restore the list a failed save never persisted: the mutated
                 # object is the one ``list_jobs`` already handed out, so a
                 # rejected ack must not linger in the live cache.
@@ -629,6 +660,7 @@ def _ack_job_locked(self: CronService, job_id: str, summary: str, ack_id: str = 
                     job.acked_items = before
                     job.acked_item_ids = before_ids
                     job.acked_item_ids_digest = before_digest
+                    job.ack_receipts = before_receipts
                     raise
                 return True
     return False

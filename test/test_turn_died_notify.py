@@ -276,6 +276,27 @@ class TestTheErrorCardNamesASignIn:
         assert (record.rows("error")[-1].get("meta") or {}).get("kind") == row_kind
         assert [note["i18n"] for note in bus.delivered] == [{"id": note_id}]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("on", [False, True])
+    async def test_an_end_whose_card_offers_the_fix_rings_only_with_smart_notification_on(
+        self, monkeypatch, on: bool
+    ) -> None:
+        """A retry repeats such an end, so the bell stays out of it, until the bell is the
+        list of everything that waits on the person: the chat waits on that fix."""
+        from kiro_crew.memory_stores import UnknownMemoryStore
+
+        monkeypatch.setattr("kiro_crew.notifications.inbox.enabled", lambda: on)
+        bus = BusState()
+
+        def _setup(ctx: TurnContext) -> None:
+            ctx.state.notification_bus = bus.notification_bus
+
+        script = TurnScript(events=[Raise(UnknownMemoryStore("team"))], setup=_setup)
+        record = await run_turn(script)
+        assert record.rows("error")[-1]["meta"]["code"] == "memory_unavailable"
+        want = [{"id": "chat_stopped_error"}] if on else []
+        assert [note["i18n"] for note in bus.delivered] == want
+
 
 #: Past the default turn time limit, in the harness's virtual seconds.
 _PAST_THE_LIMIT = Wait(CHAT_TURN_TIMEOUT * 2)

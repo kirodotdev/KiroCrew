@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useSmartNotificationKept } from '../../utils/smartNotification'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { AnimatePresence, motion, useReducedMotion, type TargetAndTransition } from 'framer-motion'
 import { i18nT } from '../../i18n/t'
 import { store, useAppDispatch, useAppSelector } from '../../store'
-import { ackNotification } from '../../store/notificationsSlice'
+import { ackNotification, noteShown } from '../../store/notificationsSlice'
 import { setActiveId } from '../../store/instancesSlice'
 import { useLocalCrewHidden } from '../overlayRoot'
 import { useIsMobile } from '../../hooks/useIsMobile'
@@ -308,6 +309,15 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
       removeNotes(pendingRef.current.map(n => n.ts))
     }
   }, [popoverOpen, onInbox, enabled, clearTimer, removeNotes])
+
+  // Smart notification turned on while cards wait: a card the dashboard no longer
+  // lists announces nothing, so it leaves (`shouldBannerNote` reads the same rule).
+  const smartOn = useSmartNotificationKept()
+  useEffect(() => {
+    if (!smartOn) return
+    const gone = pendingRef.current.filter(n => !noteShown(n, true)).map(n => n.ts)
+    if (gone.length) removeNotes(gone)
+  }, [smartOn, removeNotes])
 
   // ---- Escape dismisses the whole stack ---------------------------------------
   // One press clears every card, so a stack never stands between the user and

@@ -4745,6 +4745,7 @@
       "predicate_has_open_sessions": "önce bir oturum açın (oturumlar kenar çubuğu düğmesi, bir oturum açıldığında görünür)",
       "predicate_has_schedules": "ilk zamanlanmış görevinizi oluşturun (görev listesi, bir görev var olduğunda görünür)",
       "predicate_monitor_running": "Bu sohbeti izleyen bir izleyici yok, dolayısıyla durdurulacak bir şey yok.",
+      "predicate_smart_notification_on": "Akıllı bildirim kapalı, bu yüzden zil tüm bildirimleri listeler. Yalnızca seni bekleyenleri görmek için Ayarlar → Bildirimler'den aç.",
       "predicate_mouse_input": "fare veya dokunmatik yüzey kullanın (dokunmatik ekranda ataş simgesi doğrudan dosya seçiciyi açar)",
       "predicate_no_response_running": "geçerli yanıtın bitmesini bekleyin veya yanıtı durdurun (yanıt sürerken model değiştirilemez)",
       "predicate_not_on_sessions_page": "Oturumlar sayfasından çıkın (orada menünün yerini sayfanın kendi çekmecesi alır)",
@@ -6222,6 +6223,36 @@
       },
       "notificationCard": {
         "from_app": "{{name}} tarafından"
+      },
+      "notificationInbox": {
+        "approve_leads_to": "Bir kez onayla: bu tek çağrı şimdi çalışır. Onay gerektiren bir sonraki çağrı yeniden sorar.",
+        "approve_request_leads_to": "Onayla: yukarıdaki istek şimdi çalışır. Onay gerektiren sonraki bir istek yeniden sorar.",
+        "approve_session_leads_to": "{{button}}: yukarıdaki istek şimdi çalışır. Aynı türden sonraki istekler, bu oturum bitene kadar sorulmadan çalışır.",
+        "bell_count_one": "Sizi bekleyen {{count}} öğe",
+        "bell_count_other": "Sizi bekleyen {{count}} öğe",
+        "brief_background": "Arka plan",
+        "brief_consequences": "Sonuçlar",
+        "brief_last_reply": "Son yanıt",
+        "brief_truncated": "Burada kısaltıldı. Devamı için sohbeti açın.",
+        "brief_reason_given": "Belirtilen gerekçe",
+        "brief_why_you": "Neden siz",
+        "brief_you_asked": "İsteğiniz",
+        "done": "Bitti",
+        "mark_read_leads_to": "Okundu olarak işaretle: yalnızca bu bildirimi listeden çıkarır. Hiçbir şey iptal edilmez ve iş sizi beklemeye devam eder.",
+        "continue_in_task_runner": "Task Runner’da devam et",
+        "done_failed": "“{{title}}” listeden çıkarılamadı. Tekrar deneyin.",
+        "decision_not_taken": "“{{title}}” için kararınız uygulanmadı: istek başka yerde karara bağlandı veya önce sona erdi.",
+        "brief_load_failed": "Bu öğenin arka planı yüklenemedi. Yine de yanıtlayabilirsiniz.",
+        "done_unknown": "Bunu listeden çıkarıp çıkaramayacağınız denetlenemedi. Denetim çalışınca düğme görünür.",
+        "chat_only": "Bu yalnızca kendi sohbetinde yanıtlanabilir.",
+        "chat_only_options": "Bazı seçenekler yalnızca sohbette yanıtlanabilir.",
+        "empty": "Sizi bekleyen bir şey yok",
+        "open_chat": "Sohbeti aç",
+        "reject_leads_to": "Bir kez reddet: bu çağrı çalışmaz ve ajana bildirilir. Ajan yeniden sorabilir veya başka bir yol deneyebilir.",
+        "reject_request_leads_to": "Reddet: istek çalışmaz ve isteği yapan tarafa reddedildiği bildirilir.",
+        "row_meta": "{{chat}} · {{time}}",
+        "title": "Sizi bekleyenler",
+        "waiting_title": "Yanıtınızı bekliyor"
       }
     },
     "onboardingChapterShell": {
@@ -6777,7 +6808,8 @@
       "question_x_of_y": "Soru {{current}}/{{total}}",
       "select_many_rule": "Bir veya daha fazla seçenek belirleyin.",
       "select_one_rule": "Bir seçenek belirleyin. Temizlemek için yeniden seçin.",
-      "submit": "Gönder"
+      "submit": "Gönder",
+      "recommended": "Önerilen"
     },
     "queueStack": {
       "cancel_and_move_back_to_input": "İptal et ve giriş kutusuna geri taşı",
@@ -19806,6 +19838,10 @@
         "session_expired_sign_in_again_to_create_a_link": "Oturumunuzun süresi doldu. Yeniden oturum açın, ardından bağlantıyı oluşturun."
       },
       "notificationsPanel": {
+        "smart_notification": "Akıllı bildirimler",
+        "smart_notification_hint": "Zil yalnızca tüm sohbetlerde sizi bekleyenleri, örneğin onayları, soruları ve seçimleri gösterir. Çoğunu orada yanıtlayabilirsiniz. Bir görevin kendisinin sohbet uygulamasına gönderdiği yine de ulaşır.",
+        "smart_notification_hides": "Başarısız olan zamanlanmış görevler ve diğer görevler dahil, sizden bir şey beklemeyen her şeyi gizler ve sessize alır. Hatalar Zamanlama ve Task Runner sayfalarında görünmeye devam eder; bunu kapattığınızda gizlenen bildirimler yeniden görünür.",
+        "smart_notification_save_failed": "Akıllı bildirimler kaydedilemedi. Tekrar deneyin.",
         "allow_system_notifications": "Sistem bildirimlerine izin ver",
         "always_interrupts_cannot_be_muted_or_lowered": "Her zaman araya girer — sessize alınamaz veya düşürülemez",
         "app": "uygulama",

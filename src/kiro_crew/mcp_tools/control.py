@@ -65,6 +65,7 @@ from kiro_crew.validation import (
     WAIT_SCHEMA,
     ValidationError,
     format_ask_answers,
+    validate_ask_brief,
     validate_ask_user_question,
     validate_tool_args,
 )
@@ -510,6 +511,7 @@ def ask_question(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         questions = validate_ask_user_question(args)
     except ValidationError as exc:
         return f"Error: {exc}"
+    brief = validate_ask_brief(args)
     if mcp_core.directive_capture_active():
         # A gateway-side replay (``derive_directive``) runs this handler on the
         # gateway's own event loop, where a blocking loopback POST back to the
@@ -517,7 +519,7 @@ def ask_question(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         # (reproduced: the loop-stall watchdog fired). This tool publishes no
         # directive, so the replay has nothing to derive.
         return ""
-    return _ask_question_blocking(sk, questions)
+    return _ask_question_blocking(sk, questions, brief)
 
 
 #: Consecutive failed wait round-trips (gateway restarting, transport error)
@@ -527,7 +529,9 @@ ASK_WAIT_MAX_ERRORS = 6
 ASK_OPEN_ATTEMPTS = 3
 
 
-def _ask_question_blocking(sk: str, questions: list[dict]) -> "str | DeferredTool":
+def _ask_question_blocking(
+    sk: str, questions: list[dict], brief: dict[str, str] | None = None
+) -> "str | DeferredTool":
     """Show a blocking card on *sk*'s slot and return the outcome as tool text.
 
     Always returns the tool result: the user's answers, how the card ended, or
@@ -541,7 +545,9 @@ def _ask_question_blocking(sk: str, questions: list[dict]) -> "str | DeferredToo
     opened: Any = None
     for attempt in range(ASK_OPEN_ATTEMPTS):
         opened = mcp_core._post(
-            "/api/agent-ask/open", {"questions": questions, "ask_id": ask_id}, session_key=sk
+            "/api/agent-ask/open",
+            {"questions": questions, "ask_id": ask_id, **(brief or {})},
+            session_key=sk,
         )
         if not (isinstance(opened, dict) and opened.get("transport_error")):
             break
@@ -782,6 +788,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_tools.control_parts.schemas import (  # noqa: F401
         _ARMING_STEER_STRUCTURED_BY_DEFAULT,
         _ARMING_STEER_STRUCTURED_ON_CONDITION,
+        _ASK_BRIEF_OPTION_PROPERTIES,
+        _ASK_BRIEF_PROPERTIES,
+        _ASK_BRIEF_QUESTION_PROPERTIES,
+        _ASK_BRIEF_SENTENCE,
         _FOLLOWUP_CARD_BUDGET_CHARS,
         _MONITOR_MESSAGE_BUDGET_CHARS,
         _WATCH_STEER_STRUCTURED_DEFAULT,
@@ -790,6 +800,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ending_clause,
         _prefers_structured_arming,
         schemas,
+        smart_notification_on,
     )
 if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still served here
     from kiro_crew import autonudge, session_directive  # noqa: F401

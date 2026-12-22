@@ -1398,6 +1398,7 @@ def _announce_cron_quarantine(self: GatewayOrchestrator) -> None:
         "tasks. Nothing was deleted. To restore: fix that copy, stop Kiro Crew, "
         f"move it back to {data_home() / 'cron-store' / 'crons.json'}, and start again. "
         "`kirocrew doctor` shows the same steps.",
+        waits_on_person=True,
     )
 
 
