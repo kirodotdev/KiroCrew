@@ -39,7 +39,7 @@ import random
 import re
 from collections import Counter, deque
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable
 
 from kiro_crew.atomic_write import replace_with_retry
 
@@ -456,6 +456,10 @@ class _Starts:
         self._starting: dict[tuple[str, str], asyncio.Event] = {}
         #: conductor -> seats its starts hold between their seat check and their create.
         self._seats: Counter[str] = Counter()
+        #: Starts parked until a session closes or a held seat goes (:meth:`seat_changed`).
+        self._seat_waiters: list[asyncio.Future[None]] = []
+        #: The open slots a pass of the slot list last showed (:meth:`slots_are`).
+        self._slots_seen: frozenset[str] = frozenset()
         #: conductor -> item -> why its start ended, when the decide was refused too.
         self.failed: dict[str, dict[str, str]] = {}
 
@@ -525,8 +529,35 @@ class _Starts:
                 self._seats[key] -= 1
                 if self._seats[key] <= 0:
                     del self._seats[key]
+                self.seat_changed()
 
         return release
+
+    def seat_changed(self) -> None:
+        """A seat may be free: every parked start looks again, now."""
+        waiters, self._seat_waiters = self._seat_waiters, []
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
+
+    def slots_are(self, slots: Iterable[str]) -> None:
+        """The slots open now: a change since the last call is a seat change. Read only while
+        a start is parked."""
+        if self._seat_waiters and (now := frozenset(slots)) != self._slots_seen:
+            self._slots_seen = now
+            self.seat_changed()
+
+    async def next_seat_change(self, bound: float) -> None:
+        """Return at the next :meth:`seat_changed`, or after *bound* seconds."""
+        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._seat_waiters.append(waiter)
+        try:
+            await asyncio.wait_for(waiter, bound)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            if waiter in self._seat_waiters:
+                self._seat_waiters.remove(waiter)
 
 
 STARTS = _Starts()
@@ -732,9 +763,10 @@ async def _run_to_end(runs: list[Awaitable[None]]) -> None:
             await task  # its own cancel or raise, unchanged
 
 
-#: How often a start that has no seat looks again, and how long it waits in all
-#: before it tries the create anyway (whose refusal is then written on the item).
-SEAT_POLL_SECS = 2.0
+#: How long a start that has no seat waits for one to free before it looks again unasked
+#: (a cap raised in the settings frees no seat, and says so to nobody), and how long it waits
+#: in all before it tries the create anyway (whose refusal is then written on the item).
+SEAT_RECHECK_SECS = 30.0
 SEAT_WAIT_MAX_SECS = 3600.0
 
 
@@ -775,10 +807,15 @@ async def _wait_for_a_seat(state: Any, key: str) -> bool:
     create refused for the cap is not one to retry blindly: the refused create has
     already spent its item's exemption from the session-create window, so its retry
     is paced at that window's 20 per 5 minutes. Waiting here keeps the create from
-    being refused at all; the seat frees as the conductor closes accepted workers.
+    being refused at all; the seat frees as the conductor closes accepted workers, and the
+    close wakes this wait (``start_waits_push_fabric``).
     """
-    waited = 0.0
-    while waited < SEAT_WAIT_MAX_SECS:
+    from kiro_crew.agent_budget import AGENT_BUDGET
+    from kiro_crew.start_waits_fabric import SEAT
+
+    loop = asyncio.get_running_loop()
+    end = loop.time() + SEAT_WAIT_MAX_SECS
+    while (left := end - loop.time()) > 0:
         try:
             if _seat_refusal(state, key) is None:
                 return True
@@ -787,8 +824,8 @@ async def _wait_for_a_seat(state: Any, key: str) -> bool:
             return False
         if _stopping():
             return False
-        await asyncio.sleep(SEAT_POLL_SECS)
-        waited += SEAT_POLL_SECS
+        with AGENT_BUDGET.waits.note(key, SEAT):
+            await STARTS.next_seat_change(min(SEAT_RECHECK_SECS, left))
     return False
 
 
