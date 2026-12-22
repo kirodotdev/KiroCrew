@@ -47,8 +47,9 @@ kirocrew pod down   <wt> [--expect-checkout PATH [--expect-missing]] [--json]  #
 ```
 
 `<wt>` is a friendly worktree name. It is resolved to a checkout **git-natively**:
-`kirocrew pod up <name>` matches a linked worktree by its directory basename, its
-branch (`<name>` or `feat/<name>`), or an exact path — run it from inside any
+`kirocrew pod up <name>` matches a linked worktree by its directory basename, then its
+branch (`<name>` or `feat/<name>`), then an exact path, so a folder named `<name>` wins
+over another worktree whose branch is `<name>` — run it from inside any
 Kiro Crew checkout (or set `KIROCREW_POD_REPO`). The resolved path is pinned so the
 pod's gateway boots without re-consulting git. `pod up <wt> --checkout PATH` names the
 checkout instead: PATH is resolved once to its real path, every link followed, and that
