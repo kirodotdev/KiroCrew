@@ -642,6 +642,8 @@ class LazyServer:
         self.lock = threading.RLock()
         self.out_lock = threading.Lock()
         self.backend: _Backend | None = None
+        #: Every server started here whose stop has not finished (:meth:`end_running`).
+        self.running: list[_Backend] = []
         self.init_request: dict[str, Any] | None = None
         self.initialized_seen = False
         self.log_level: Any = None
@@ -685,6 +687,7 @@ class LazyServer:
         backend = _Backend(
             self.argv, slot if taken else self.slots.acquire(), taskkill=self.taskkill
         )
+        self.running.append(backend)
         threading.Thread(target=self._pump, args=(backend,), daemon=True).start()
         return backend
 
@@ -1125,7 +1128,7 @@ class LazyServer:
                 self._no_server()
                 backend.stopping = True
             # Outside the lock: a request arriving meanwhile starts a new process.
-            backend.stop()
+            self._stop_backend(backend)
 
     def finish(self, code: int) -> None:
         with self.lock:
@@ -1135,8 +1138,32 @@ class LazyServer:
             self.backend = None
             self._no_server()
         if backend is not None:
-            backend.stop()
+            self._stop_backend(backend)
         self.done.set()
+
+    def _stop_backend(self, backend: _Backend) -> None:
+        backend.stop()
+        if backend in self.running:
+            self.running.remove(backend)
+
+    def end_running(self) -> None:
+        """End every server whose stop has not finished, before this process ends.
+
+        A stop runs on whichever thread chose it, for up to three graces. This process
+        ending in the middle of one (the engine's SIGTERM after it closed stdin, or stdin
+        closing during an idle stop) would leave the server, in a group of its own, to
+        run on. Takes no lock: a signal may have interrupted the thread that holds one.
+        """
+        left = list(self.running)
+        for backend in left:
+            backend._signal_group()
+        deadline = time.monotonic() + _END_GRACE_SECS
+        for backend in left:
+            try:
+                backend.proc.wait(max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                pass
+            backend._signal_group(kill=True)
 
     def run(self, stdin: Any) -> int:
         threading.Thread(target=self.watch_idle, daemon=True).start()
@@ -1146,6 +1173,7 @@ class LazyServer:
             if line.strip():
                 self.from_client(line)
         self.finish(0)
+        self.end_running()
         return self.exit_code or 0
 
 
@@ -1214,6 +1242,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def _stop(signum: int, _frame: Any) -> None:
         server.finish(128 + signum)
+        server.end_running()
         os._exit(server.exit_code or 0)
 
     for name in ("SIGTERM", "SIGHUP", "SIGINT"):

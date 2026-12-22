@@ -185,3 +185,66 @@ def test_an_ask_that_times_out_leaves_no_waiter(monkeypatch):
     server.lists = {_TOOLS: {"tools": []}}
     assert server.answer_ask() is False
     assert server.ask_waiters == []
+
+
+# -- this process ending in the middle of a stop --
+
+
+class _Stubborn:
+    """A server that ignores stdin EOF and SIGTERM, and what it was sent."""
+
+    def __init__(self) -> None:
+        self.signals: list[str] = []
+        self.stops = 0
+        self.proc = SimpleNamespace(wait=self._wait)
+
+    @staticmethod
+    def _wait(_timeout: float) -> int:
+        raise lazy.subprocess.TimeoutExpired("srv", 0)
+
+    def _signal_group(self, kill: bool = False) -> None:
+        self.signals.append("KILL" if kill else "TERM")
+
+    def stop(self) -> None:
+        self.stops += 1
+
+
+def test_a_server_whose_stop_was_cut_short_is_ended_before_the_launcher_goes():
+    server, _out = _server(None)
+    stubborn: Any = _Stubborn()
+    server.running = [stubborn]  # another stop holds it: ``backend`` is None already
+    assert server.run(io.BytesIO(b"")) == 0
+    assert stubborn.signals == ["TERM", "KILL"]
+
+
+def test_a_signal_during_a_stop_ends_the_server_before_the_exit(monkeypatch):
+    handlers: dict[int, Any] = {}
+    stubborn: Any = _Stubborn()
+    monkeypatch.setattr(lazy.signal, "signal", lambda sig, fn: handlers.__setitem__(sig, fn))
+
+    class _Exit(Exception):
+        pass
+
+    def _exit(_code: int) -> None:
+        raise _Exit
+
+    monkeypatch.setattr(lazy.os, "_exit", _exit)
+
+    def _run(self: lazy.LazyServer, _stdin: Any) -> int:
+        self.running = [stubborn]
+        next(iter(handlers.values()))(15, None)
+        return 0
+
+    monkeypatch.setattr(lazy.LazyServer, "run", _run)
+    with pytest.raises(_Exit):
+        lazy.main(["--", "srv"])
+    assert stubborn.signals == ["TERM", "KILL"]
+
+
+def test_a_stop_that_finished_leaves_nothing_to_end():
+    stubborn: Any = _Stubborn()
+    server, _out = _server(stubborn)
+    server.running = [stubborn]
+    server.finish(0)
+    server.end_running()
+    assert stubborn.stops == 1 and server.running == [] and stubborn.signals == []
