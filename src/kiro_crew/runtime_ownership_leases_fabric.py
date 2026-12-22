@@ -504,16 +504,20 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         cap: int,
         joined: bool,
         held: float | None = None,
+        starting: bool = True,
     ) -> Acquisition:
+        """Main's mint. *starting* False: a lease that is no chat start, so it takes none of
+        the entry's :data:`START_BURST` places and leaves the cap of its last placement."""
         if held is not None:  # a start held past the room leaves by joining
             self._log_founding("joined", entry.key, entry.person, None)
         from kiro_crew import runtime_spare
 
         runtime_spare.claimed(entry)
         lease = uuid.uuid4().hex
-        entry.cap = cap
         entry.leases[lease] = session_key
-        entry.minted_at[lease] = _now()
+        if starting:
+            entry.cap = cap
+            entry.minted_at[lease] = _now()
         self._by_lease[lease] = entry
         self._last_for_session[session_key] = entry
         logger.info(
@@ -720,7 +724,10 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         Join only: never spawns, and answers None when the holder holds no lease on a
         live, open runtime or *accept* refuses that runtime's key. Not bounded by the
         cap: the caller is a short task the holder's own work asked for, which ends
-        and releases before the holder's next turn would need the room.
+        and releases before the holder's next turn would need the room. Nor is it a start
+        in flight: :data:`START_BURST` guards the engine's thread while a chat connects its
+        MCP servers, and a background session has none (``person_background`` opens it with
+        ``mcp_servers=[]``).
         """
         self._drop_dead()
         entry = self._last_for_session.get(holder_session_key)
@@ -733,7 +740,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             or not accept(entry.key, entry.runtime)
         ):
             return None
-        return self._mint(entry, session_key, cap=len(entry.leases) + 1, joined=True)
+        return self._mint(entry, session_key, cap=entry.cap, joined=True, starting=False)
 
     def lease_keys_on_runtime(self, runtime: object) -> list[Hashable]:
         """The key of each live entry holding a lease on this runtime OBJECT.

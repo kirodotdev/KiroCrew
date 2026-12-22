@@ -1,7 +1,7 @@
-"""Where a session goes when it comes back to the shared engines.
+"""Where a session goes when it comes back to the shared engines, and what counts as starting.
 
 Pins runtime-ownership.md: a returning session goes back to its last engine only under
-that engine's start burst.
+that engine's start burst, and a background task's lease takes none of the burst.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import pytest
 
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
+from kiro_crew import cpu_lane
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
@@ -95,3 +96,22 @@ def test_a_session_returning_under_the_burst_takes_its_own_engine_again(table, s
 
     engine, back = asyncio.run(scenario())
     assert back.runtime is engine
+
+
+def test_background_tasks_take_none_of_an_engines_start_burst(table, spawn):
+    """A title or a card session connects no MCP server, so four of them do not make an
+    engine look mid-burst, and its cap stays the one its chats were placed at."""
+
+    async def scenario():
+        cpu_lane.PERSON_PLACEMENT.set(True)
+        owners = [_key(i) for i in range(4)]
+        [first, *_rest] = await _settled(table, spawn, owners)
+        for owner in owners:
+            assert table.join_holder_runtime(owner, f"{owner}#bg", lambda *_a: True) is not None
+        [entry] = table._entries
+        free, cap = table.join_place_free(), entry.cap
+        return first.runtime, free, cap, await table.acquire("k", _key("new"), spawn, cap=64)
+
+    engine, free, cap, late = asyncio.run(scenario())
+    assert free is True and cap == 64
+    assert late.joined and late.runtime is engine

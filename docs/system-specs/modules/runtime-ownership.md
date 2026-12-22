@@ -219,7 +219,9 @@ runtime the chat holds a lease on, only when the runtime's trust scope is in the
 `share_principal_of` names for the chat, and only when main's background backend for
 the turn is KAS. The task gets one fresh background-agent session with an empty MCP array, which
 is destroyed with its record when the task ends, and the lease goes back (the last
-holder's release ends the process). A `background_turn` there first runs the `_bg`
+holder's release ends the process). The lease counts toward the engine's cap while it is
+held, but it is no start in flight and leaves the cap of the engine's last placement: a
+background session has no MCP server to connect, which is what `START_BURST` guards. A `background_turn` there first runs the `_bg`
 path's after-start tool-free read and rewrite gate, judged for the background agent
 (`agent_specs.session_spec_declares_zero_tools`), and destroys the session when it is
 not confirmed. Any other case, and any failed start or check, takes the
