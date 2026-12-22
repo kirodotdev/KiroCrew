@@ -129,12 +129,6 @@ def open_slot_snapshot_in(path: "Path") -> "tuple[list[object], dict[str, str]] 
     return open_slot_snapshot_of(text)
 
 
-def open_slot_keys_in(path: "Path") -> "list[object] | None":
-    """:func:`open_slot_keys_of` for *path*, preserving the unreadable state."""
-    snapshot = open_slot_snapshot_in(path)
-    return snapshot[0] if snapshot is not None else None
-
-
 def read_open_slot_snapshot(
     config_dir: "Path",
 ) -> "tuple[list[object], dict[str, str], bool]":
@@ -185,12 +179,6 @@ def read_open_slot_snapshot(
     # from a live file nobody ever managed to read. Restoring the stale set is still
     # right -- stale tabs beat absent ones -- but it must not license a prune.
     return keys, transcripts, current_known
-
-
-def read_open_slot_keys(config_dir: "Path") -> "tuple[list[object], bool]":
-    """The open-tab keys to restore from, and whether the live set is known."""
-    keys, _transcripts, known = read_open_slot_snapshot(config_dir)
-    return keys, known
 
 
 def read_open_slot_focus(config_dir: "Path") -> "tuple[str, list[str]]":
@@ -273,9 +261,10 @@ def _read_open_slots_keys() -> list[object]:
     reaches path construction. Returns ``[]`` when neither the current file nor
     the previous generation holds a key list, which is the documented no-op.
 
-    A file that holds no answer falls back to the previous generation
-    (:func:`read_open_slot_keys`): the live file is rewritten in place every time the
-    open-tab set changes, so a crash before its data blocks commit leaves a
+    A file that holds no answer falls back to the previous generation through
+    :func:`read_open_slot_snapshot`, whose generation reads use
+    :func:`open_slot_snapshot_in`: the live file is rewritten in place every time
+    the open-tab set changes, so a crash before its data blocks commit leaves a
     zero-length file in place of the whole working set, and reading that as "no
     tabs were open" is what makes the loss permanent.
 

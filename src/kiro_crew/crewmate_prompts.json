@@ -129,6 +129,7 @@
     "worker_report.sign_in": "mate_capability_catalog.py:sign_in_line, under a [Worker report] (dashboard/mate_thread_wakes.py:report_prompt) once per Bot thread and server while a worker session with a chat on this gateway reports a mounted server as waiting for authorization. {servers} the names (plain, whole), {first} the first one, {where} the worker's dashboard chat: a link with no click token, or its session key.",
     "worker_report.sign_in_key": "dashboard/mate_thread_wakes.py:_sign_in_where, the {where} of worker_report.sign_in when no dashboard origin is configured. {key} the worker session key.",
     "worker_report.sign_in_link": "dashboard/mate_thread_wakes.py:_sign_in_where, the {where} of worker_report.sign_in. {url} the worker chat's dashboard link, never with a click token.",
+    "worker_report.session_link": "dashboard/mate_thread_wakes.py:report_prompt, under worker_report.session for a worker session (never a scheduled run). {url} the Members page link that opens it in the Bot's side panel (member_message_notes.thread_url), over the configured dashboard origin when the Bot's thread is mirrored to Slack or Discord (_session_links).",
     "worker_report.session": "dashboard/mate_thread_wakes.py:report_prompt, one per report. {title}, {key} the worker session, {ended} worker_report.ended_*."
   },
   "capabilities.already_has_not_loaded": "{server} is in your worker's kit, but its session did not get it ({how}). Asking for it again changes nothing. Tell the user why, and the fix.",
@@ -498,5 +499,6 @@
   "worker_report.sign_in": "A person has to sign in before your worker can use these MCP servers: {servers}. You cannot sign in for them, and the user cannot do it in this thread. Tell the user in this turn's reply, in a sentence or two: the owner of this Crew opens {where}, and if it shows no sign-in button, sends that chat a message naming the server, such as \"Sign in to {first}\". Give the link exactly as written here. Never ask anyone to paste a password, code or token into this thread.",
   "worker_report.sign_in_key": "the worker's chat ({key}) in the Kiro Crew dashboard",
   "worker_report.sign_in_link": "the worker's chat in the Kiro Crew dashboard at {url}",
+  "worker_report.session_link": "When you name this session to the user, link it with {url}, which opens it beside this thread.",
   "worker_report.session": "Your worker session \"{title}\" ({key}) {ended}."
 }

@@ -1454,7 +1454,12 @@ class TestForkGptRefusalTerminalState(
             # than the same-repo lane -- the prompt embeds the fork author's
             # title/body, and the reviewer echoes the diff, which for a PR
             # touching the workflow itself contains the signature verbatim.
-            assert f'tee "$RUNNER_TEMP/codex-pass-{n}-log.txt"' in step
+            # gpt_call (the capacity-fallback helper) tees the combined
+            # stream to the log path it is handed.
+            assert (
+                f'gpt_call "pass {n}" codex-pass-{n}.md "$RUNNER_TEMP/codex-pass-{n}-log.txt" "$PASS_WALL"'
+                in step
+            )
             assert "REFUSAL_SIGNATURE:" in step
             assert (
                 f'tail -c 4000 "$RUNNER_TEMP/codex-pass-{n}-log.txt" | grep -q "^$REFUSAL_SIGNATURE"'

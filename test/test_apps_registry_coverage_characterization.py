@@ -87,7 +87,7 @@ class TestCacheFilenamesAreFrozen:
         )
         assert registry._external_registry_cache_path(identity) == self._ROOT / (
             "_registry_https-forge-example-com-Org-Registry-git-https-forge-example-com-"
-            "Org-Registry-main-4c88372e47c939563a95031708fea521cb97e46ce6ba87b79a6ce0c70dc83d25"
+            "Org-Registry-ma-4c88372e47c939563a95031708fea521cb97e46ce6ba87b79a6ce0c70dc83d25"
             ".json"
         )
         # The pre-hardening name the migration removes, byte-identical to what an

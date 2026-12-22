@@ -152,14 +152,15 @@ def test_a_patched_sel_reaches_the_class_and_the_breadcrumb_reader() -> None:
     assert vars(sys.modules["kiro_crew.safety_override_grant"])["sel"] is safety_override.sel
 
 
-def test_the_clock_the_tests_patch_resolves_through_the_facade() -> None:
-    """``mock.patch("kiro_crew.safety_override.time.monotonic")`` patches the stdlib clock
-    the facade names: ``safety_override.time`` is still that module, and it is the one the
-    grant owner's ``SafetyOverride`` reads."""
-    import time
+def test_the_clock_the_tests_patch_is_the_one_the_grant_reads() -> None:
+    """``mock.patch("kiro_crew.platform_compat.deadline_now")`` moves every grant deadline:
+    the grant owner holds the ``platform_compat`` facade itself, not the function, so it
+    reads the patched name on each call, and it reads no ``time`` module of its own."""
+    from kiro_crew import platform_compat
 
-    assert safety_override.time is time
-    assert vars(sys.modules["kiro_crew.safety_override_grant"])["time"] is time
+    grant_globals = vars(sys.modules["kiro_crew.safety_override_grant"])
+    assert grant_globals["platform_compat"] is platform_compat
+    assert "time" not in grant_globals
 
 
 def test_the_owners_load_lowest_layer_first() -> None:

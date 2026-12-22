@@ -17,6 +17,7 @@
 import { installSessionExpiryHandler } from './sessionExpirySignal'
 import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal, withOutageRead } from './apiError'
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
+import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
 import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
@@ -406,6 +407,7 @@ export function removeAuthBanner(): void {
   // hand-off. Deliberately after the stale-owner return above: that denial is not
   // disproved by an unrelated success, and re-asking the hub for it loops forever.
   _embeddedHandoffPosted = false
+  noteNotSignedIn(false)
   if (!_sessionExpiredShown) return
   _sessionExpiredShown = false
   const el = document.getElementById('mc-session-expired')
@@ -597,7 +599,9 @@ function showSessionExpiredBanner(lead?: string): void {
   el.id = 'mc-session-expired'
   el.style.cssText = AUTH_BANNER_CSS
   const b = document.createElement('b')
-  b.textContent = lead ?? i18nT('api.client.session_expired')
+  // Raised once the refresh answered: with no refresh cookie at all nothing expired.
+  b.textContent = lead
+    ?? (isNotSignedIn() ? i18nT('api.client.browser_not_signed_in') : i18nT('api.client.session_expired'))
   const input = document.createElement('input')
   input.type = 'text'
   input.placeholder = i18nT('api.client.paste_token_url_or_raw_token')

@@ -909,7 +909,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     stop=_stop,
                 )
                 if _by := override_answered_by(state, slot, turn, _override_key, event, stop=_stop):
-                    _bg().note_timed_grant_call(event, _by == "yolo", session_key)  # YOLO alone
+                    _bg().note_timed_grant_call(event, _by == "yolo", _bg().grant_chat(slot, turn))
                     return await _answer_override_by_grant(turn, event, turn._deny_override, _by)
                 _bg().note_card_call(event, slot.key)  # its card, which a YOLO may answer
                 return None
@@ -1469,15 +1469,15 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     "Approve this command explicitly.",
                 )
                 matched = None
-        # The program-name check above and the transport's own floor
-        # check are awaited hops, long enough for a timed grant to
-        # pass its deadline (a slow pool, a host suspended mid-call).
-        # An approval that rests on timed grants carries their
-        # deadline down to the send, where the transport checks it
-        # last; one the chat-long patterns cover alone carries none.
+        # The checks above are awaited hops, long enough for a timed grant to pass
+        # its deadline or to leave the map (a host suspended mid-call, a worker
+        # lease ending), so a match made while one was live, or with one in the map
+        # now, is judged again on the grants left. Its deadline goes down to the
+        # transport, which checks it last, after its own awaited floor check; a part
+        # none covers gets one already past. Chat-long cover alone carries none.
         _tp_deadline: GrantDeadline | None = (
-            _timed_grant_deadline(_tp_command, slot._trusted_patterns, _tp_deadlines)
-            if matched and _tp_deadlines
+            _timed_grant_deadline(_tp_command, slot._trusted_patterns, _tp_deadlines or {})
+            if matched and (_tp_deadlines or _tp_live is not slot._trusted_patterns)
             else None
         )
         # A host grant: the op route checks the tab is still on that host. A note that
@@ -1722,8 +1722,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             return _Flow.CONTINUE
         if await _pre_tool_hooks_refused(turn, event, validated_tool):
             return _Flow.CONTINUE
-        # Read before the approval's await, which the timed grant may outlive.
-        _yolo_only = yolo_active and not (slot_trusted or afm_allows) and _bg().timed_grant_on(slot)
+        _yolo_only = yolo_active and not (slot_trusted or afm_allows)
+        _yolo_by = _bg().timed_grant_chat(slot, turn) if _yolo_only else None  # before the await
         # always=False — Kiro Crew owns trust scope; per-call request_permission
         # is required for PreToolUse hooks to run on every tool invocation.
         approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
@@ -1733,7 +1733,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         _wt_note_approved(turn, event)
         if (slot_trusted or yolo_active) and not afm_allows:
             note_grant_approved_call(turn, event)
-        _bg().note_timed_grant_call(event, _yolo_only, checked=True)
+        _bg().note_timed_grant_call(event, _yolo_by is not None, _yolo_by or "", checked=True)
         _tool_title = _broadcast_auto_tool(state, slot, event)
         # Defense-in-depth: re-redact before the sel log (idempotent).
         _tool_title, _ = redact_exfiltration_urls(_tool_title)

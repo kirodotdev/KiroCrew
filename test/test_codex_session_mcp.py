@@ -1392,7 +1392,7 @@ class Model(BaseHTTPRequestHandler):
             n = len(log)
             log.append({"method": "POST", "path": self.path,
                         "encoding": self.headers.get("Content-Encoding"), "body": text})
-            hold = not held and "TURN-ONE-PELICAN" in text
+            hold = not held and '"TURN-ONE-PELICAN: remember it."' in text  # the title turn quotes it mid-string
             if hold:
                 held.append(n)
         self.send_response(200)

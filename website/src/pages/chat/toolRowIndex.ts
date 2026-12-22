@@ -2,6 +2,7 @@ import { createSelector } from '@reduxjs/toolkit'
 import type { ChatMessage, ToolActivity } from '../../types'
 import { endsTrailingToolRun } from '../../store/chatSlice'
 import { isToolCallRow, isToolRefusedRow } from '../../lib/toolRowContract'
+import { isRejectedDecision } from '../../utils/approvalDecision'
 
 /**
  * Per-slot index over a transcript's messages + tool log, built ONCE per
@@ -130,6 +131,22 @@ export function isNewestOccurrence(index: ToolRowIndex, toolCallId: string | und
     if (isToolCallRow(siblings[j].content)) return siblings[j] === ownMessage
   }
   return false
+}
+
+/**
+ * Whether `message`, a row the tool log has no entry for (a transcript read
+ * mid-call: a reload, a URL opened), is a call that still runs: the turn
+ * runs, the server has not marked it done (`meta.done`, set by a terminal
+ * result), no permission refused it, no Refused: sibling blocked it, and
+ * nothing but its tool run follows it. The tool row reads its state from this,
+ * and the move-to-background chord finds the restored calls it can move with it.
+ */
+export function isRestoredRowRunning(index: ToolRowIndex, message: ChatMessage, slotRunning: boolean): boolean {
+  const toolCallId = message.meta?.tool_call_id as string | undefined
+  if (!slotRunning || !toolCallId || message.meta?.done === true) return false
+  const perm = index.lastPermById.get(toolCallId)
+  if (perm && isRejectedDecision(perm.meta?.resolved)) return false
+  return !denySiblingContent(index, toolCallId, message) && index.trailingToolRows.has(message)
 }
 
 /**

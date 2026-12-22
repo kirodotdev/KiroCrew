@@ -7160,9 +7160,16 @@ for preferences: an explicit `save_or_enrich()` insert of a `preference` lesson 
 the stored `preference` lessons in the same scope whose keywords overlap it by at least
 half of the larger set (the vector store's topic-overlap rule, `lesson_keywords`), so two
 contradicting preferences are never both in effect (newest wins). A finding (`on_topic`)
-never replaces a standing or unstated row. The automatic writers (`save()`) never
-supersede. The replaced rule texts reach the caller through `superseded_out` and the
-route reports them as `superseded`, the same as a vector-store supersede.
+never replaces a standing or unstated row. An insert with no NOT-clause that conflicts
+with a stored preference that has one is not saved and deletes nothing: it returns
+`deduped`, the kept row comes back through `kept_out`, and the route answers
+`stored_clause_kept` naming it as `winner`, as the vector store does. This store keeps no
+source, so every stored row with a clause that can reach a prompt is kept, whoever wrote
+it (one with volatile text or a present but inadmissible stored scope is replaced); a
+standing insert over an `on_topic` row still replaces it. The automatic writers
+(`save()`) never supersede. The replaced rule texts reach the caller through
+`superseded_out` and the route reports them as `superseded`, the same as a vector-store
+supersede.
 
 The distinction matters because two outcomes mean "your lesson did not land"
 (`refused`, `deduped`) while two mean "your lesson is fine, there was nothing to do"
@@ -7816,28 +7823,45 @@ off-by-default, once a week, the restart read and each bad-file case.
 
 ### Conflict resolution: which layer wins
 
-Priority, highest first. A lower layer never overrides a higher one:
+Priority, highest first. Below the two rule tiers (1 and 2), a lower layer never
+overrides a higher one:
 
-1. **Lessons** (`lesson.*`, `user_explicit`, confidence 1.0)
-2. **Semantic memory, user-explicit writes**
-3. **Semantic memory, automated writes** (confidence ≥ 0.8 required)
-4. **Preferences / projects** (consolidation-generated Markdown)
-5. **Episodic memory** (relevance-scored fragments)
-6. **Recent history** (time-decayed summaries)
+1. **Preferences** (`preferences.md`)
+2. **Lessons** (`lesson.*`)
+3. **Semantic memory, user-explicit writes**
+4. **Semantic memory, automated writes** (confidence ≥
+   `memory.semantic_confidence_threshold` required, default 0.8), which
+   include the `pref.*` and `user.*` facts consolidation learns and the `pref.*`
+   facts `migrate_from_markdown` copies from `preferences.md` bullets (source
+   `migration`)
+5. **Projects** (`projects.md`)
+6. **Episodic memory** (relevance-scored fragments)
+7. **Recent history** (time-decayed summaries)
 
-Lessons top the memory ladder, and rank under the CRITICAL RULES ask policy: the
-block header says each lesson binds under CRITICAL RULES but adds no ask case.
+Preferences and lessons are the two rule tiers. The session-start memory header
+(`get_context`) says "Preferences in the user preference document remain rules"
+and calls the structured semantic values below it DATA, not instructions; the
+`[Semantic Memory]` block header says the same of every fact. So a `pref.*` fact
+that disagrees with `preferences.md`, such as a migration copy of a bullet the
+user later edited, does not override the file. Neither rule tier's header names
+the other, so nothing in the prompt settles a conflict between a preference and
+a lesson. Between tiers 1 and 2 the ladder gives only the order the user guide
+documents (`src/kiro_crew/docs/memory-and-learning.md`, "How instructions rank")
+and the order the session start injects them: the preferences block
+(`get_context`) before the lessons block (`session_lessons_part`, in
+`src/kiro_crew/context_assembly/session_start.py`).
+Lessons rank under the CRITICAL RULES ask policy: the block header says each
+lesson binds under CRITICAL RULES but adds no ask case.
 Every session-start rule block, from either store, and the block `memory_recall`
 returns open with the same `LESSON_RULES_HEADER` (`lesson_validation.py`), which
 first says "Follow explicit user rules; stored inferences do not override the
 current user.", so a recalled inference never reads as an order the session
 start would not give.
-The `[Learned corrections]` framing is what makes a lesson beat a contradicting
-preference in the same prompt.
 
 | Conflict | Resolution | Code path |
 |----------|------------|-----------|
-| Lesson contradicts a preference | Lesson wins via the `[Learned corrections]` framing | `context.py` |
+| Lesson contradicts a preference | Nothing in the prompt settles it: both are injected as rules and neither header names the other. At session start the preferences block comes first, which is an order, not a precedence. Editing or removing the lesson (or the preference) clears the conflict | `MemoryStore.get_context`, `src/kiro_crew/context_assembly/session_start.py` |
+| A `pref.*` fact contradicts `preferences.md` | The file wins: it is injected as rules, the fact as DATA. The migration copy of a bullet is not updated when the file is edited, so it can disagree with the file | `MemoryStore.get_context`, `get_preferences_context` |
 | Two semantic writes to one key in V1 | User-explicit writes win; automated writes cannot replace a user-explicit fact, and otherwise use the existing confidence precedence | `vector_memory._write_semantic()` |
 | Two semantic writes to one key in V2 | Owner correction or verified transcript correction with matching revision replaces the fact; other changed automated assertions remain reviewable proposals | `vector_memory._write_semantic()` |
 | Duplicate lessons in V1 | Substring dedup (contained-in-stored declines; contains-a-stored-one deletes it, longer wins), then topic-overlap dedup (shared keywords cover at least 50% of the LARGER keyword set; newer replaces older), then embedding dedup (cosine > 0.85; newer replaces older unless a stored near-duplicate outranks the write: `user_explicit` over a lower-authority source, or strictly higher stored confidence). No branch deletes a row that outranks the write by that same rule: a submission that contains such a row or reaches the 50% keyword rule against it is declined (`deduped` / `higher_authority_overlap`, naming the row), so a consolidation rewording neither retires the user's own lesson nor is stored beside it; a standing submission over an `on_topic` row and a legacy `lessons.jsonl` import (`source="migration"`) are the lexical matches still stored beside it. A `user_explicit` submission with no NOT-clause that reaches the 50% keyword rule against a `user_explicit` row with one, or contains its rule and adds no significant word, is declined (`deduped` / `stored_clause_kept`, naming the row) rather than retiring it; the two tier cases are outside this: an `on_topic` submission over a standing or unstated row is stored beside it, and a standing submission over an `on_topic` row retires it (newest wins). A non-mutating authority pre-pass decides semantic-match refusals before the scan; it skips the rows the earlier substring/topic branches claim. Every branch's deletions are deferred and execute only after the semantic write commits, so a call that stores nothing deletes nothing: a `deduped` verdict from any branch and a `refused` from the semantic write each preserve every live lesson row and report empty `superseded` (a lazy embedding backfill for a row the call read may still have flushed, which changes a vector and no lesson). `delete_semantic` takes an optional `expect_value_json`, carrying the comparison inside its own UPDATE, so a queued row is tombstoned only while its stored body is still the version the scan read and one a competing writer changed is skipped -- the same compare-and-write contract the lazy embedding backfill applies, atomic against another process, and what covers the write's own key once `set_semantic` has committed under it. A drain that stops partway (raised error, killed process) keeps the submission and leaves the rows it had not reached: the residue is a duplicate, never a lost lesson, and the next write matching those rows retires them. Every completed deletion is named in `LessonWriteResult.superseded` | `vector_memory.write_lesson()` |
@@ -8443,6 +8467,7 @@ calls the function owning the rule:
 | `authoring` | `create_skill`, `update_skill`, `set_pinned` and `set_inject_on_trigger` |
 | `auto_skills` | Generated-skill create, refine and similarity, the lifecycle (archive, restore, eviction), the slug allocator and staging, and queue dismissal and pruning |
 | `versions` | Live auto-skill versions, `.versions/` snapshots and their pruning, and the frontmatter rewrite an update approval writes |
+| `shared_walk` | The process-wide record of the newest catalog walk per root set, which revalidations of loaders of the same roots share, and the process generation every invalidation moves |
 
 A member whose body lives in a top-level `kiro_crew.skills_<role>` owner is bound instead:
 the owner's module function carries the member's name and takes `self`, left unannotated
@@ -9937,6 +9962,33 @@ per-file updates would buy a smaller refresh, not a faster turn — the whole wa
 already off the request path — at the cost of a new dependency and a second source of
 truth about what the tree holds.
 
+**Loaders of one root set share the re-walk** (`skill_runtime/shared_walk.py`). Each
+loader keeps its own list, so without sharing every loader in a process (the context
+builder, the metrics inventory, the Slack Home tab, the dashboard) walked the same tree
+once per TTL. `_run_catalog_build` claims every walk first (`shared_walk.claim`), keyed
+by `_catalog_scope_id` (skills dir, extra paths and trusted project key, so one project's
+rows never reach another scope). A REVALIDATION (the scope's list is still held) on a
+loader with no pending failed drop reuses the newest walk of its scope id when that walk
+started under the same process generation and index epoch the build reads, and it is
+still running, or it published its rows and started less than `_ITER_CACHE_TTL_SECS`
+before the claim; the reused list's TTL runs from that start, so an out-of-band change
+is no staler than before. The process generation moves with every invalidation of any loader,
+`skill_live_loaders.invalidate_loaders_of` included. A reuser is fenced as the adoption
+of a stored snapshot is: by its own loader's generation at publish, and by the epoch it
+reads again after it publishes.
+A walk is shared only once its own loader published it, after a plain store that checked
+the epoch (or when no epoch could be read): a store that landed an owed drop filed the rows
+under an epoch no joiner read. A reuser whose walk published nothing claims again, under
+the epoch read again, while its build is still wanted. A cold build, and the rebuild an
+invalidation queues, always walk. A reuser does not store the rows again: the walk's
+loader stored them in the same index (same skills dir) against the same epoch. Another
+process's drop moves the epoch but not the process generation, so the reuser re-reads the
+epoch after it publishes, as `_adopt_snapshot` does, and when it moved makes the list due
+at once (unless its loader was invalidated since the publish, which retracts the list):
+the rows stay served and the next read queues a build, which claims under the new epoch.
+A build that registers a walk forgets every finished walk that started a TTL or more
+before it.
+
 Mutations drop the stored snapshot AND move two counters. Both are needed, for
 different races: leaving the snapshot lets the next process serve the pre-mutation
 list; leaving the counters alone lets a walk already in flight publish its
@@ -10868,7 +10920,7 @@ Key v2 elements (all under `skills.*`):
 - **Staged approval:** new skills route to `auto/.pending/<slug>/`; approve promotes to `auto/<slug>/` (dashboard: Skills → Pending review; the Agent Capabilities rail's Skills row carries the waiting count from any tab, and each queue row is badged New or Update by whether it adds a skill or changes a live one). Auto-approve for NEW prose-only candidates is opt-in via `approval_required=false`; **a script-bearing candidate never auto-publishes**: with approval enabled it stages (only validator-passed scripts kept), and with approval disabled a candidate whose supplied scripts ALL fail validation is rejected outright (SEL audit, reason `all_scripts_rejected`) rather than staged into a queue the user opted out of or published as disguised prose. **An UPDATE candidate for a live skill always stages, whatever `approval_required` says**: the flag governs NEW candidates only. The separate refine pass (`auto_refine_on_deviation`, default off) rewrites a live auto-skill in place without staging.
 - **Scripts:** deterministic procedures may ship a validated **Python** helper (`generate_scripts`, default true); statically validated (regex denylist + AST policy: no dynamic exec/import, destructive fs, process exec, network egress, ≤4 KB) and re-validated at the approve choke point.
 - **Cited scripts that did not ship:** a NEW candidate's procedure is reconciled with the scripts that survived validation (`skills_script_refs.reconcile_script_references`). Each line that invokes a script the candidate does not ship — `scripts/<name>` outside a longer path (or `./scripts/<name>` where it starts a word, behind nothing but opening quotes, backticks, brackets or Markdown emphasis), `python3`/`bash <name>`, `./<name>`, `run|execute|invoke <name>` — gets a `[script <name> not shipped with this skill]` marker (after the closing fence for a fenced line; fence lines come from `messaging.split.iter_fence_lines`, so only a run of the opening character at least as long closes a fence, a fence shown inside a fenced template stays fenced text, and a backtick run with a backtick after it is an inline span that opens no fence), on the staged and the auto-published path alike; a mere mention of a file name is left alone, since a body may name project files it never asks anyone to run. A staged candidate's `.meta.json` lists those names as `missing_scripts`, and every script the validator refused keeps its redacted findings as `rejected_scripts` (new and update candidates), bounded by `bound_rejected_scripts` (16 entries, 8 findings each, 200 characters per string, and half of `_PENDING_DOCUMENT_MAX_BYTES` serialized, any cut recorded under a `<truncated>` entry) so the report can never push `.meta.json` past the detail read's document cap. A validated script whose name staging refuses to write (nested, containing `..`, or containing `:`, which on Windows names another drive as in `Z:helper.py`) counts as not shipped. An annotation that would push the body past `AUTO_SKILL_MAX_PROCEDURE_CHARS` is dropped and the metadata alone carries the names. An UPDATE candidate's body is not marked: approval keeps the live skill's own scripts, which this path does not see.
-- **Bounding:** archive-not-delete lifecycle `active→stale(`stale_after_days`,30)→archived(`archive_after_days`,90)`, `max_auto_skills` (100) backstop, pin + cron-referenced exemptions, never-used grace floor; pending TTL `pending_ttl_days` (30). Two callers prune the pending queue by that TTL: the review-list read (`GET /api/skills/-/pending`), and the hourly lifecycle step of a non-member consolidation pass, which runs whatever `auto_create_from_sessions` says and reads the TTL from config at that moment, so an expired candidate leaves even when nobody opens the list. Approve, archive and restore move the skill directory with `atomic_write.rename_with_retry`, never a copy-then-delete: on Windows a file held open in the tree refuses the rename, and a refused move leaves the skill where it was (approve answers `promotion_failed`, archive `False`, restore `None`; the lifecycle pass goes on).
+- **Bounding:** archive-not-delete lifecycle `active→stale(`stale_after_days`,30)→archived(`archive_after_days`,90)`, `max_auto_skills` (100) backstop, pin + cron-referenced exemptions, never-used grace floor; pending TTL `pending_ttl_days` (30). Two callers prune the pending queue by that TTL: the review-list read (`GET /api/skills/-/pending`), and the hourly lifecycle step of a non-member consolidation pass, which runs whatever `auto_create_from_sessions` says and reads the TTL from config at that moment, so an expired candidate leaves even when nobody opens the list. Approve, archive and restore move the skill directory with `atomic_write.rename_with_retry`, never a copy-then-delete: on Windows a file held open in the tree refuses the rename, and a refused move leaves the skill where it was (approve answers `promotion_failed`, archive `False`, restore `None`; the lifecycle pass goes on). While the catalog is incomplete (`catalog_status()` is `"building"`: a catalog walk, the first build or a re-walk after a change, outlasted the 2-second wait) the lifecycle pass archives nothing and returns `catalog_incomplete: true`; the hourly step then tries again on the first consolidation 5 minutes or more later instead of an hour later. A failed pass logs a warning on the hourly and the auto-create callers.
 - **Dedupe:** embedding-free metadata comparison over all generated skills (`judge_model`). `parse_dedupe_verdict` reads the judge's reply in order: the first `NONE`/`DUP`/`UPDATE` word decides (`NEW` is not one, since the prompt itself says "NEW candidate"; a bare `NEW` reply still parses as new) (a capitalised one over lowercase prose), and its key is the first existing skill key named after it, else before it, so a later "nothing new to update" or a second key named in passing cannot change the verdict or the skill it targets.
 - **Queue-wide audit (read-only):** `SkillsLoader.audit()` (`skill_runtime/audit.py`) compares pending and live skills pairwise using description and positive-trigger word-set overlap and writes nothing. It caps each untrusted source field before tokenization, admits pending entries first up to the entry limit, retains matching relationships up to the relation limit, and reports both omission counts. Pending entries are admitted during the directory scan: `_pending_slugs_bounded` keeps at most the entry limit of slug names and counts the rest, and only admitted candidates have their `.meta.json` read, through `_read_pending_meta(max_bytes=_AUDIT_MAX_META_BYTES)`, which reads at most one byte past the cap and refuses a larger file. Live `SKILL.md` files are read through `_read_enumerated_skill_bytes(max_bytes=...)`, which on its unconfined branch also bounds the read itself rather than trusting an earlier stat, and parsed without touching the frontmatter cache; a larger one is omitted and counted. Pending members are named from their validated slug; a live name over 256 characters is omitted and counted. Connected clusters are tagged `duplicate`, `subsumed`, or `overlapping`; the default thresholds are 0.85 (`skills.auto_similarity_threshold`, for `duplicate`) and 0.5 (`_AUDIT_OVERLAP_THRESHOLD`, for `overlapping`). The dashboard endpoint is `GET /api/skills/-/audit` (`handlers/skills_audit.py`); `_bound_skill_audit_clusters` keeps pending members ahead of live ones and reports per-cluster `omitted_members` and `omitted_relations`. Live skills are enumerated through `_iter_visible()`, so a disabled app's skills are left out, matching the Skills page. A pending `kind: update` candidate is never paired with the live auto-skill named by its `target`, since it is meant to replace that skill. Approval, dismissal and update proposals are unchanged and stay human dashboard actions. The audit modal ships in the Skills tab chunk and renders inside an `ErrorBoundary`.
 - **On-demand:** the `crystallize` builtin skill stages a candidate from the current session.

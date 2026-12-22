@@ -38,7 +38,6 @@ other track's work.
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import functools
 import logging
 import os
@@ -52,6 +51,7 @@ from pathlib import Path
 from .. import common
 from ..common import Settings
 from ..common.config import BACKEND_DRAIN_SECS, FRONT_DRAIN_SECS, SIDECAR_DRAIN_SECS
+from ..common.dumpable import make_non_dumpable
 from ..sidecar import generation as generation_mod
 from ..sidecar import restore as restore_mod
 from ..sidecar.store import S3ObjectStore
@@ -80,9 +80,23 @@ log = logging.getLogger("container.supervisor")
 _TEARDOWN_SWEEP_ROUNDS: int = 8
 
 
+def _env_without(*names: str) -> dict[str, str]:
+    """This process's environment minus *names*: what a child is started with."""
+    return {key: value for key, value in os.environ.items() if key not in names}
+
+
 def _start_front(settings: Settings) -> ProcessGroup:
-    """Launch Track S1's front process (its documented ``__main__``)."""
-    return spawn_process_group("front", [sys.executable, "-m", "container.front"])
+    """Launch Track S1's front process (its documented ``__main__``).
+
+    It keeps ``SMC_CONTROL_SECRET`` (``front/app.py`` checks the control header against
+    it) and the task role (``front/transcript.py`` reads transcripts from the bucket),
+    and is started without the claimed incarnation only the sidecar reads.
+    """
+    return spawn_process_group(
+        "front",
+        [sys.executable, "-m", "container.front"],
+        env=_env_without(generation_mod.ENV_CLAIMED_INCARNATION),
+    )
 
 
 #: The shutdown reason a spent lifetime produces.
@@ -102,7 +116,13 @@ def _start_sidecar(settings: Settings) -> ProcessGroup | None:
             "does not survive replacement. Set SMC_BACKUP_BUCKET to make it durable."
         )
         return None
-    child = spawn_process_group("sidecar", [sys.executable, "-m", "container.sidecar"])
+    # It keeps the task role (``sidecar/store.py`` writes the bucket) and is started
+    # without ``SMC_CONTROL_SECRET``, which nothing in the sidecar reads.
+    child = spawn_process_group(
+        "sidecar",
+        [sys.executable, "-m", "container.sidecar"],
+        env=_env_without(backend_mod.ENV_CONTROL_SECRET),
+    )
     log.info("sidecar: started")
     return child
 
@@ -727,66 +747,6 @@ def _user_namespaces_available() -> str:
     )
 
 
-#: ``prctl`` option number for the dumpable flag (``linux/prctl.h``). Value 0 clears it.
-PR_SET_DUMPABLE: int = 4
-
-
-def _clear_dumpable() -> str:
-    """Clear this process's dumpable flag. Returns "" on success, else a reason.
-
-    A string rather than a bool so the caller can report WHY, and a reason rather than
-    an exception so a platform without ``prctl`` is distinguishable from a ``prctl``
-    that ran and refused.
-    """
-    try:
-        libc = ctypes.CDLL("libc.so.6", use_errno=True)
-    except OSError as err:
-        # Not Linux, or a libc under another name. The image is Linux; this path exists
-        # so importing this module on a developer's or CI runner's other platform does
-        # not fail.
-        return f"libc.so.6 not loadable ({err})"
-    if not hasattr(libc, "prctl"):
-        return "libc has no prctl"
-    if libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
-        return f"prctl(PR_SET_DUMPABLE, 0) failed with errno {ctypes.get_errno()}"
-    return ""
-
-
-def make_non_dumpable(*, clear=_clear_dumpable) -> None:
-    """Make this process's ``/proc`` entries unreadable by other processes of its uid.
-
-    The credential reaches this process in its environment, and `/proc/<pid>/environ`
-    exposes the region the exec set up rather than the live ``environ`` array -- so
-    clearing the variable does not unpublish the value. The model worker runs under this
-    same uid with no PID namespace between them, so it can read this process's
-    environment directly, and it runs an auto-approved shell on untrusted prompt
-    content. Clearing the dumpable flag makes the kernel reparent this process's
-    ``/proc`` entries to root, and a same-uid reader then gets ``EACCES``.
-
-    Side effects, and why they are acceptable here: a non-dumpable process cannot be
-    ``ptrace``d and produces no core dump. The supervisor needs neither -- it spawns and
-    drains children and reads no ``/proc`` entry of its own.
-
-    On Linux a ``prctl`` that RAN and refused is fatal: the alternative is to serve
-    turns with the credential published to the worker. A platform with no ``prctl`` at
-    all is a different case and only logs, because this module is imported by tests on
-    runners that are not the image.
-    """
-    reason = clear()
-    if not reason:
-        log.info("supervisor is non-dumpable: its /proc entries are root-owned")
-        return
-    if sys.platform.startswith("linux"):
-        raise common.ConfigError(
-            f"could not make the supervisor non-dumpable: {reason}. This process holds "
-            "the model identity in its environment, and the model worker runs under the "
-            "same uid with no PID namespace, so without this its /proc entries are "
-            "readable by a worker that auto-approves every tool it calls on untrusted "
-            "prompt content. Refusing to start."
-        )
-    log.warning("not making this process non-dumpable (%s): %s", sys.platform, reason)
-
-
 def verify_sandbox(
     settings: Settings, *, env: Mapping[str, str], probe=_user_namespaces_available
 ) -> None:
@@ -959,12 +919,12 @@ def run(settings: Settings, *, wait_for_shutdown=None) -> int:
             "which would authenticate the task as another account without saying so."
         )
     backend_mod.require_model_identity(settings)
-    # Now drop BOTH credential shapes from this process's own environment. The front is
-    # spawned with no env argument and so inherits this one whole, and
+    # Now drop BOTH credential shapes from this process's own environment. The front and
+    # the sidecar are started with a copy of this one (`_env_without`), and
     # `build_backend_env` only ever cleaned the COPY handed to the backend -- so without
-    # this a credential reaches a second long-lived process for no reason. The front's
-    # own exec resets the dumpable flag cleared below, so its `/proc` entry is readable
-    # by a same-uid worker whatever this process does about its own.
+    # this a credential reaches two more long-lived processes for no reason. Their own
+    # exec sets the dumpable flag again whatever this process does about its own, which
+    # is why each of them clears it at the start of its `main` (`container.common.dumpable`).
     #
     # `ENV_KIRO_API_KEY` is popped even though nothing is supposed to deliver it. The
     # secrets path derives each destination variable from its secret's name with no
@@ -984,7 +944,7 @@ def run(settings: Settings, *, wait_for_shutdown=None) -> int:
     # `PR_SET_DUMPABLE=0` makes the kernel reparent this process's `/proc` entries to
     # root, so a same-uid reader gets EACCES. Before the spawn, because after it the
     # window is already open.
-    make_non_dumpable()
+    make_non_dumpable(process="supervisor")
     verify_sandbox(settings, env=env)
     # Install the crew into the paths Kiro Crew reads BEFORE the backend starts,
     # so "it started" means "the named crew is installed" rather than a default
