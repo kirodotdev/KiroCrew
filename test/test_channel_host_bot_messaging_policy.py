@@ -136,3 +136,31 @@ def test_the_deny_all_profile_fallback_holds_it() -> None:
         decision = resolve(None, deny_all_profile(), "channels", member)
         assert channels_refuses(decision, builtin=True) is True
         assert channels_refuses(decision) is True
+
+
+class _Sel:
+    def __init__(self, fail: bool = False) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.fail = fail
+
+    def log_governance_decision(self, **row: Any) -> None:
+        if self.fail and row.get("critical"):
+            raise OSError("SEL file unwritable")
+        self.rows.append(row)
+
+
+def test_a_built_in_post_past_an_allowlist_is_audited_or_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import kiro_crew.sel as sel_mod
+
+    _install(ALLOW_SLACK)
+    written = _Sel()
+    monkeypatch.setattr(sel_mod, "sel", lambda: written)
+    assert _posting(bot_messaging.SERVER, builtin=True) is None
+    (row,) = written.rows
+    assert row["outcome"] == "allowed" and row["critical"] is True
+    assert row["session_key"] == "cli_chat" and row["item"] == bot_messaging.SERVER
+    # The grant is never made unaudited: a record that cannot be written refuses.
+    monkeypatch.setattr(sel_mod, "sel", lambda: _Sel(fail=True))
+    assert _posting(bot_messaging.SERVER, builtin=True) is not None

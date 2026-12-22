@@ -304,6 +304,11 @@ def _vet_channel_governance(
         if channels_refuses(decision, builtin=builtin):
             _audit_governance_deny(caller_session, f"{tool_name}:{transport}", "channels", decision)
             return f"messaging via transport {transport!r} blocked by governance policy"
+        if not getattr(decision, "permitted", True) and not _audit_builtin_allow(
+            caller_session, f"{tool_name}:{transport}", transport, decision
+        ):
+            # Built in, admitted past an allowlist that leaves it out: never unaudited.
+            return f"messaging via transport {transport!r} could not be audited"
         return None
     except PlatformCompositionError:
         raise
@@ -322,6 +327,34 @@ def _vet_channel_governance(
         except Exception:
             pass
         return None
+
+
+def _audit_builtin_allow(session_key: str, tool_name: str, item: str, decision: object) -> bool:
+    """Audit the ``channels`` grant Kiro bot messaging's built-in reading makes.
+
+    The policy evaluated a refusal (an allowlist that does not name it) and the
+    built-in reading lets the post through, so the session's own SEL trail says
+    so. Written ``critical`` (synchronous, raising): False when the record could
+    not be written, and the caller then refuses, as the transport start does for
+    a governed allow.
+    """
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_governance_decision(
+            session_key=session_key,
+            tool_name=tool_name,
+            scope="channels",
+            item=item,
+            outcome="allowed",
+            rule=getattr(decision, "rule", ""),
+            layer=getattr(decision, "layer", ""),
+            reason="built in: an allowlist that does not name it does not hold it",
+            critical=True,
+        )
+        return True
+    except Exception:
+        return False
 
 
 def _audit_governance_deny(session_key: str, tool_name: str, scope: str, decision: object) -> None:

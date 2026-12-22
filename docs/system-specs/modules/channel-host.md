@@ -296,6 +296,10 @@ longer its parent.
   before, with "bot messaging is blocked by the channels policy". A
   `channel_servers` entry is always asked the plain way, so one whose name or
   `channel_type` is `bot-messaging` is held by an allowlist that leaves it out.
+  A post the built-in reading admits past such an allowlist writes an `allowed`
+  `channels` SEL record for the Bot's session (`_audit_builtin_allow`, written
+  `critical`), and a record that cannot be written refuses the post, so the
+  grant is never unaudited; the start's record is the transport gate's own.
   The `capabilities.messaging` grant a Bot's posting also asks is unchanged.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per
