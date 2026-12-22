@@ -210,7 +210,9 @@ def in_scope(path: str, files: set[str], seams: set[str]) -> bool:
 
 
 def scope(changed: Iterable[str], root: Path = ROOT) -> bool:
-    files = set(lane_files(root))
+    # A ledgered file counts when it is gone too: its rows then name tests that never run.
+    ledger = load_ledger(root / LEDGER.relative_to(ROOT))
+    files = set(lane_files(root, ledger)) | {line.path for line in ledger}
     seams = guard_paths(root / GUARD_DATA.relative_to(ROOT))
     return any(in_scope(path.strip(), files, seams) for path in changed if path.strip())
 
