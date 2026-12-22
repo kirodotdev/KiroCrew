@@ -503,13 +503,15 @@ describe('dashboardSlice', () => {
       state = reducer(state, markSlotUnread({ slot: 'chat-1', ts: '2026-01-01T00:00:00Z' }))
       state = reducer(state, sseConnected())
       state = reducer(state, fetchSlots.fulfilled([slot2], 'requestId'))
-      expect(state.slots.map(s => s.key)).toEqual(['chat-2'])
+      // The row stays too: the reply does not say whether its list is complete.
+      expect(state.slots.map(s => s.key)).toEqual(['chat-2', 'chat-1'])
       expect(state.unreadSlots).toEqual(['chat-1'])
       expect(state.unreadSince['chat-1']).toBe('2026-01-01T00:00:00Z')
       expect(Object.keys(JSON.parse(sharedItem('mc-unread-shared') ?? '{}'))).toContain('chat-1')
       // The first complete frame drains what is genuinely gone.
       state = reducer(state, sseSlotsPartial(false))
       state = reducer(state, sseSlots([slot2]))
+      expect(state.slots.map(s => s.key)).toEqual(['chat-2'])
       expect(state.unreadSlots).toEqual([])
       expect(state.unreadSince['chat-1']).toBeUndefined()
       expect(Object.keys(JSON.parse(sharedItem('mc-unread-shared') ?? '{}'))).not.toContain('chat-1')

@@ -3306,7 +3306,10 @@ The owners, lowest layer first:
 - `state_parts/slots_diff.py` — the coalesced slot list as row deltas for
   `slot_diff.1` sockets: the per-view base (`DiffBase`), the delta and its full-frame
   fallbacks, the shared row texts every slots frame of a pass is built from, the
-  `slots_resync` answer and the `FULL_FRAME_REASONS` counters. `ws_slot_diff.py`
+  `slots_resync` answer and the `FULL_FRAME_REASONS` counters. A tab sends
+  `slots_resync` when a delta missed its base, or when its connect snapshot has not
+  come 10 s after a reconnect; a socket that was sent no numbered list is answered
+  with a rebuilt list, not the held base. `ws_slot_diff.py`
   holds the per-socket handshake parts: the `KIROCREW_WS_DISABLED_CAPS` kill switch,
   the once-per-process note of a cap-less dashboard socket and the `slots_resync`
   handler.

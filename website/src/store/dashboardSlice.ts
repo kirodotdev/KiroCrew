@@ -498,12 +498,13 @@ const retainUnlistedMembers = (state: DashboardState, rows: ChatSlot[]): ChatSlo
 }
 
 /** The rows a list from a gateway that still restores sessions should be applied as: its own, then
- *  the rows on screen it does not list. A page that stays open over a restart holds
- *  sessions the gateway has not restored yet, and dropping them would empty the
+ *  the rows on screen it does not list. A GET reply that lands before this socket's first list
+ *  carries no label, so it may be such a list and is applied the same way. A page that stays
+ *  open over a restart holds sessions the gateway has not restored yet, and dropping them would empty the
  *  sidebar and close the open chat. A chat closed meanwhile leaves through its own
  *  hold or `removed` patch, and the first list after the restore drops whatever is gone. */
 const retainUnrestored = (state: DashboardState, rows: ChatSlot[]): ChatSlot[] => {
-  if (!listRestoring(state)) return rows
+  if (!listRestoring(state) && !state.slotsAwaitSocketList) return rows
   const listed = new Set(rows.map(s => s.key))
   const kept = (state.slots ?? []).filter(s =>
     !listed.has(s.key) && !state.closingSlots?.[s.key] && !state.durablyRemoved?.[s.key])

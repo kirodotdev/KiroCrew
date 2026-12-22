@@ -34,9 +34,9 @@ export interface CatchUpContext {
 }
 
 /** How long a reconnect waits for the socket's connect snapshot before it reads
- *  the slot list over HTTP. The gateway sends the snapshot as the socket's first
- *  frame, right after the handshake, so only a connect whose snapshot failed
- *  waits this long. */
+ *  the slot list over HTTP and asks the socket for a list. The gateway sends the
+ *  snapshot as the socket's first frame, right after the handshake, so only a
+ *  connect whose snapshot failed waits this long. */
 export const RECONNECT_SNAPSHOT_WAIT_MS = 10_000
 
 /** The reconnect catch-up window (`reconnectingRef`): open from a reconnect's
@@ -61,6 +61,7 @@ export function createReconnectSnapshotWait(
   dispatch: AppDispatch,
   reconnectingRef: MutableRefObject<boolean>,
   queryClient?: QueryClient,
+  requestList?: () => void,
 ): ReconnectSnapshotWait {
   let count = 0
   let open = 0  // the window holding `reconnectingRef`, 0 when none
@@ -94,6 +95,9 @@ export function createReconnectSnapshotWait(
         if (waiting !== gen) return
         waiting = 0
         readList(gen, true)
+        // The reply says nothing about whether it is complete, so the rows it
+        // leaves out stay until this socket sends a list (`slotsAwaitSocketList`).
+        requestList?.()
       }, RECONNECT_SNAPSHOT_WAIT_MS)
     },
     onSlots(rows) {

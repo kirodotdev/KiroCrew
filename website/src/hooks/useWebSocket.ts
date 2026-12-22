@@ -176,7 +176,9 @@ export function useWebSocket() {
   // The reconnect catch-up window, closed by the new socket's connect snapshot.
   const reconnectSnapshotRef = useRef<ReconnectSnapshotWait | null>(null)
   if (reconnectSnapshotRef.current === null) {
-    reconnectSnapshotRef.current = createReconnectSnapshotWait(dispatch, reconnectingRef, queryClient)
+    reconnectSnapshotRef.current = createReconnectSnapshotWait(
+      dispatch, reconnectingRef, queryClient, () => socket.sendIfOpen({ type: 'slots_resync' }),
+    )
   }
   const reconnectSnapshot = reconnectSnapshotRef.current
   const voice = useVoicePlayback(dispatch)

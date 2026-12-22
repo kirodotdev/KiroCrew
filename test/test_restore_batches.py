@@ -15,6 +15,7 @@ from open_slots_persistence_helpers import _seed_session
 from kiro_crew.dashboard import channel_slots, chat_persistence
 from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 NAMES = ["chat-1-a", "chat-2-b", "chat-9-c"]
 
@@ -183,7 +184,7 @@ def boot_state(monkeypatch, tmp_path) -> DashboardState:
     )
     monkeypatch.setattr(srv.cautious_boot, "pause_before", AsyncMock(return_value=None))
     monkeypatch.setattr(srv.chat, "restore_recent_sessions_async", AsyncMock(return_value=0))
-    monkeypatch.setattr(channel_slots, "RECONCILE_INTERVAL_SECS", 3600)
+    monkeypatch.setattr(channel_slots, "RECONCILE_INTERVAL_SECS", 3600)  # flake-ok: never elapses
     # A tab that could not be read keeps ``slotsPartial`` on after the restore.
     state.unrestored_slot_keys = {"chat-2-unreadable"}
     return state
@@ -245,22 +246,17 @@ async def _boot_until_first_pass(state, monkeypatch, first_pass) -> list[dict]:
     state.begin_slot_list_rebuild()
     try:
         await srv._restore_dashboard_sessions(state, _boot_cfg())
-        await asyncio.wait_for(entered.wait(), 5)
+        await await_until(entered, what="first channel pass")
         # Between the open tabs and the first channel pass: still restoring, no count.
         assert seen == [(0, 0), (0, 0)]
         state._do_slots_broadcast()
         assert tuple(frames[-1]["slotsRestoring"]) == (0, 0)
         sent = len(frames)
         release.set()
-        await asyncio.wait_for(_until(lambda: state.restore_progress is None), 5)
+        await async_wait_until(lambda: state.restore_progress is None)
         return frames[sent:]
     finally:
         await _stop(state)
-
-
-async def _until(check) -> None:
-    while not check():
-        await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
@@ -297,7 +293,7 @@ async def test_later_channel_passes_leave_the_restore_ended(boot_state, monkeypa
     boot_state.begin_slot_list_rebuild()
     try:
         await srv._restore_dashboard_sessions(boot_state, _boot_cfg())
-        await asyncio.wait_for(_until(lambda: len(passes) >= 3), 5)
+        await async_wait_until(lambda: len(passes) >= 3)
     finally:
         await _stop(boot_state)
     assert passes[0] == (0, 0)

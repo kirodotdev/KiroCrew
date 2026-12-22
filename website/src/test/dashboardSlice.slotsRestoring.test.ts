@@ -1,7 +1,7 @@
 /** A list the gateway labels partial while it restores chats after a start. */
 import { describe, it, expect, vi } from 'vitest'
 import reducer, {
-  addSlotOptimistic, fetchSlots, selectSlotListComplete, selectSlotListLoading, selectSlotListRestoring, selectSlotListWaiting,
+  addSlotOptimistic, fetchSlots, removeSlotOptimistic, selectSlotListComplete, selectSlotListLoading, selectSlotListRestoring, selectSlotListWaiting,
   sseConnected, sseSlotListHolds, sseSlotPatch, sseSlots, sseSlotsPartial, sseSlotsRestoring,
 } from '../store/dashboardSlice'
 import type { ChatSlot } from '../types'
@@ -30,6 +30,33 @@ describe('a partial slot list', () => {
   it('keeps them for a GET reply too', () => {
     const state = run(reconnected(), ...restoring, fetchSlots.fulfilled([b], 'r1'))
     expect(keys(state).sort()).toEqual(['chat-1', 'chat-2', 'chat-3'])
+  })
+
+  it('keeps them for a GET reply that lands before this socket sent its first list', () => {
+    let state = run(reconnected(), fetchSlots.fulfilled([b], 'r1'))
+    expect(keys(state).sort()).toEqual(['chat-1', 'chat-2', 'chat-3'])
+    state = run(state, ...restoring, sseSlots([b]))
+    expect(keys(state).sort()).toEqual(['chat-1', 'chat-2', 'chat-3'])
+    state = run(state, sseSlotsPartial(false), sseSlotsRestoring(null), sseSlots([a, b]))
+    expect(keys(state)).toEqual(['chat-1', 'chat-2'])
+  })
+
+  it('does not keep or bring back a chat closed here before this socket sent its first list', () => {
+    const close = { arg: 'chat-3', requestId: 'close' }
+    let state = run(reconnected(), fetchSlots.pending('r1'),
+      { type: 'chat/deleteSlot/pending', meta: close }, removeSlotOptimistic('chat-3'))
+    state = run(state, { type: 'chat/deleteSlot/fulfilled', payload: 'chat-3', meta: close })
+    // One reply from before the close still lists it; the next one does not.
+    state = run(state, fetchSlots.fulfilled([b, c], 'r1'))
+    expect(keys(state).sort()).toEqual(['chat-1', 'chat-2'])
+    state = run(state, fetchSlots.pending('r2'), fetchSlots.fulfilled([b], 'r2'))
+    expect(keys(state).sort()).toEqual(['chat-1', 'chat-2'])
+  })
+
+  it('drops a chat the gateway says is removed before this socket sent its first list', () => {
+    const state = run(reconnected(), fetchSlots.fulfilled([a, b, c], 'r1'),
+      sseSlotPatch({ slots: [], removed: ['chat-3'] }), fetchSlots.fulfilled([b], 'r2'))
+    expect(keys(state).sort()).toEqual(['chat-1', 'chat-2'])
   })
 
   it('does not bring back a chat closed meanwhile', () => {

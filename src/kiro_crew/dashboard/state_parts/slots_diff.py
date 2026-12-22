@@ -271,14 +271,16 @@ def answer_resync(state: "DashboardState", ws: web.WebSocketResponse) -> None:
     else. When the view holds no base yet, or a ``slot_patch`` went out after it
     (the tab applied that patch, so replaying the base would undo it), the answer
     is a coalesced push instead, which rebuilds the list and owes it to every
-    consumer.
+    consumer. So it is for a socket no numbered list was sent to: a tab whose
+    connect snapshot failed. A base from before it connected can still name a chat
+    that closed while no tab was open.
     """
-    ws.pop(SLOT_DIFF_SEQ_KEY, None)
+    held = ws.pop(SLOT_DIFF_SEQ_KEY, None)
     _note_resync(ws)
     owners = getattr(state, "_owner_ws_clients", None) or set()
     view = OWNER_VIEW if ws in owners else USER_VIEW
     base = (state._slot_diff_bases or {}).get(view)
-    if base is None or base.patched:
+    if held is None or base is None or base.patched:
         state.push_slots_update()
         return
     texts = [base.rows[key] for key in base.keys]
