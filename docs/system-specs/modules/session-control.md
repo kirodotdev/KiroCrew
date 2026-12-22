@@ -854,7 +854,10 @@ read): a create past it, and a dry run that finds it full, is refused
 counts like any other (`fabric_session_create.spend_create_rate` is not called then). With the
 fabric on, a create past the window waits for room instead (it looks again at least
 every second, so it takes a place given back within that) and an own-ledger dispatch
-is not counted, once per item. The place is taken before the create's own checks, so a
+is not counted, once per item. The `session_create` route waits at most
+`create_rate_limit_fabric.TOOL_CALL_WAIT_SECS` (60 s): room that would come later than
+that is refused `create_rate_limited` at once, so no session opens after the tool call
+that asked for it has ended. A batch start and a workflow have no such call and wait on. The place is taken before the create's own checks, so a
 create refused before the rate guard (where main spends it) gives it back through the
 route's and a batch start's refusal path (`release_ledger_exempt`), under the caller
 key it was taken under, so a caller whose tab closed meanwhile gets it back; a workflow's

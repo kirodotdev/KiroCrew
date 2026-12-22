@@ -1,7 +1,8 @@
 """The runtime fabric's create windows (:mod:`kiro_crew.dashboard.create_rate_limit`),
 loaded only with the switch on: the session-create budget is the
 ``dashboard.session_create_rate`` setting (``0`` turns the window off), and a create
-past the window waits for its place instead of being refused.
+past the window waits for its place instead of being refused, up to
+:data:`TOOL_CALL_WAIT_SECS` for one a tool call waits on.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from kiro_crew.dashboard.create_rate_limit import (
     _lock,
     allow_create,
 )
+from kiro_crew.validation_parts.input_bounds import KIRO_CLI_MCP_TIMEOUT_MS
 
 
 def budget(verb: str, default: int) -> int:
@@ -81,6 +83,14 @@ _waiters: dict[tuple[int, str, str], _Fifo] = {}
 TOOK: "ContextVar[float | None]" = ContextVar("kiro_crew_create_took", default=None)
 
 
+#: The most seconds :func:`wait_for_create` waits in this context, else no bound: set by
+#: the ``session_create`` route, whose caller is a tool call the harness ends.
+WAIT_AT_MOST: "ContextVar[float | None]" = ContextVar("kiro_crew_create_wait", default=None)
+#: What that route waits: half of one MCP call, so the create and its reply fit the rest
+#: and no session opens after its caller stopped listening.
+TOOL_CALL_WAIT_SECS = KIRO_CLI_MCP_TIMEOUT_MS / 1000 / 2
+
+
 async def wait_for_create(
     verb: str,
     caller_key: str,
@@ -93,14 +103,17 @@ async def wait_for_create(
     A create past the window waits, in arrival order, until the oldest create in
     the window ages out, so a runaway loop is slowed to the window's rate and an
     honest burst is never refused. The wait holds no session and no slot: nothing
-    has been allocated yet. False only for what :func:`allow_create` fails closed
-    on (an unknown verb or an empty key), which no wait can change.
+    has been allocated yet. False for what :func:`allow_create` fails closed on (an
+    unknown verb or an empty key), which no wait can change, and at once when the
+    place would free later than :data:`WAIT_AT_MOST` allows.
 
     shortcut: the waiters are a per-caller FIFO, not a place in the gateway's
     model-turn queue; a create waits behind its own caller's creates only.
     """
     if verb not in _BUDGETS or not caller_key:
         return False
+    at_most = WAIT_AT_MOST.get()
+    give_up = None if at_most is None else clock() + at_most
     key = (id(asyncio.get_running_loop()), verb, caller_key)
     fifo = _waiters.setdefault(key, _Fifo())
     fifo.count += 1
@@ -116,6 +129,8 @@ async def wait_for_create(
                 # The window counts a create made exactly WINDOW_SECS ago, so the
                 # place frees just after that instant.
                 free_in = _next_free_at(verb, caller_key) - clock()
+                if give_up is not None and clock() + free_in > give_up:
+                    return False
                 await sleep(min(_RECHECK_SECS, max(_WAIT_STEP_SECS, free_in)))
             with _lock:  # the window off appends nothing: then this call took no place
                 took = _buckets.get((verb, caller_key), deque()).count(now) > held
