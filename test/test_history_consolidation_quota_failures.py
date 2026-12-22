@@ -18,10 +18,12 @@ from history_consolidation_retry_helpers import KEY, _make_consolidator, _seed_l
 
 from kiro_crew import history as history_mod
 from kiro_crew import history_consolidation as consolidation_facade
+from kiro_crew import usage_limit_pause
 from kiro_crew.history_consolidation import (
     _CONSOLIDATION_BACKOFF_MAX_SECS,
     _CONSOLIDATION_MAX_ATTEMPTS,
 )
+from kiro_crew.usage_limit_contract import UsageWindowReading
 
 ROWS = 5
 
@@ -67,6 +69,25 @@ async def test_quota_refusals_past_the_cap_leave_the_span_pending(tmp_path, tag)
     attempts, retry_at = log.consolidation_retry_state(KEY)
     assert attempts == 0
     assert before < retry_at <= time.time() + _CONSOLIDATION_BACKOFF_MAX_SECS
+
+
+@pytest.mark.asyncio
+async def test_a_kiro_402_reads_usage_and_holds_until_the_reset(tmp_path):
+    """With no dashboard tab polling, the pass reads usage itself, so the next pass waits
+    for the spent window's reset instead of sending again on its ordinary backoff."""
+    log = _seed_log(tmp_path, count=ROWS)
+    c = _make_consolidator(log, sessions=object())
+    reset_at = time.time() + 3600
+    refusal = _ProviderRefusal(usage_limit=True)
+    refusal.kiro_usage_limit = True  # the 402 names no reset
+
+    async def refresher() -> None:
+        usage_limit_pause.note_usage_windows([UsageWindowReading("5-hour limit", 100.0, reset_at)])
+
+    usage_limit_pause.set_usage_refresher(refresher)
+    await _fail_history_passes(c, refusal, 1)
+
+    assert usage_limit_pause.hold_until() == reset_at
 
 
 @pytest.mark.asyncio
