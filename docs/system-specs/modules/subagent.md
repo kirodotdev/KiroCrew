@@ -665,7 +665,9 @@ floor line compare the rounded figure it returns, so they all decide alike; a
 reading within 0.005 GB of the bar counts as the figure it rounds to.
 Below that a spawn waits in the queue (`low_memory`), durable or not; a capacity
 verdict never fails it, but the wait is bounded by `agent.subagent_queue_max_wait_secs`
-(§ Durable task queue, "A memory deferral has a max wait"). The governance, cwd and memory-identity checks that run
+(§ Durable task queue, "A memory deferral has a max wait"). With the runtime fabric on the
+agent budget's line is that wait and `agent_budget.hold` applies the same bound to it; a claim
+its account's throttle or learned cap holds is not waiting for memory, so it waits on. The governance, cwd and memory-identity checks that run
 earlier in the same gate are refusals and stay refusals. A non-durable
 `low_memory` wait (an incognito or temporary start, or any start with no store)
 lives only in the in-memory window, so a gateway restart drops it like any other
