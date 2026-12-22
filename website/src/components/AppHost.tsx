@@ -32,6 +32,7 @@ import { appDisplayName, appDescription } from './appstore/appManifest'
 import { withBase } from '@/lib/basePath'
 import { grantedEvents, useAppSlotPush } from '../utils/appSlotPush'
 import { guideAppRootProps } from '../guide/appTargets'
+import AppGuideHost from '../guide/AppGuideHost'
 
 /** The guide root around an app's routed page adds no box: see `guide/appTargets.ts`. */
 const GUIDE_ROOT_STYLE = { display: 'contents' } as const
@@ -524,7 +525,11 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
                 {/* The guide's root for the routed page (`guide/appTargets.ts`).
                     `display: contents` draws no box of its own, so the app's own
                     elements lay out exactly as they would without it. */}
-                {guideRoot ? <div style={GUIDE_ROOT_STYLE} {...guideAppRootProps(app.name)}><LazyApp /></div> : <LazyApp />}
+                {guideRoot ? (
+                  <AppGuideHost app={app.name} displayName={appDisplayName(app)} active={active}>
+                    <div style={GUIDE_ROOT_STYLE} {...guideAppRootProps(app.name)}><LazyApp /></div>
+                  </AppGuideHost>
+                ) : <LazyApp />}
               </ChatLinkClaimContext.Provider>
             </KeepAliveContext.Provider>
           )}

@@ -1563,6 +1563,103 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
   that returns `true` takes the link.
 - Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.
 
+## Guide on Your Page
+
+Show people around your own page. You name the controls and write the steps; the
+dashboard draws the outline, the arrow and the card beside each control, scrolls to it,
+and handles phones, dark mode and screen readers. It needs `APP_SDK_LEVEL >= 105` and no
+`permissions.api` entry. Use the namespace import: an older host lacks these names, and a
+named import of a missing one stops your whole app from loading.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+
+const STEPS = [
+  { target: 'filter', text: 'Pick a month here.' },
+  { target: 'export', text: 'Export sends that month as a file.' },
+]
+
+function Reports() {
+  const [step, setStep] = useState<number | null>(null)
+  const filterRef = sdk.useGuideTarget?.('filter')
+  const exportRef = sdk.useGuideTarget?.('export')
+  return (
+    <>
+      {sdk.AppGuide && <button onClick={() => setStep(0)}>Show me around</button>}
+      <select ref={filterRef}>…</select>
+      <button ref={exportRef}>Export</button>
+      {sdk.AppGuide && <sdk.AppGuide steps={STEPS} step={step} onStep={setStep} />}
+    </>
+  )
+}
+```
+
+| `AppGuide` prop | Meaning |
+|---|---|
+| `steps` | Each step's `target` (the id you gave `useGuideTarget`) and `text` (one or two short sentences, in the person's language). Add `caution: true` when the control removes data: the step then says so |
+| `step` | The index of the step shown; `null` is closed. Your page holds it |
+| `onStep(next, finished)` | The person pressed Next (`next` is the next index), or the guide ended (`next` is `null`). `finished` is true only when they reached the end; Close and Escape give `false` |
+
+- **Start it from a press.** The person asks for the guide; do not open it by itself over
+  their work.
+- To wait for the person to do something, leave `step` as it is and set the next one when
+  they have done it. Pressing the control itself does not move the guide on.
+- A step whose control is not on screen still shows its text, with Next and Close, and
+  keeps looking for the control. The console says when none, or more than one, is shown.
+- It hides while a modal dialog is open, while the dashboard's own guide is showing and
+  while your kept page is hidden, then returns at the same step.
+- It works on your routed page only, not in a side-panel tab, a startup component or a
+  desktop window. It cannot point into a frame, or into a dialog that is outside your page.
+
+### Your own look
+
+Give the dashboard your components and it draws with them, for `AppGuide` and for an
+agent's [`app.show`](manifest-reference.md) guide on your page alike:
+
+```tsx
+import type { GuideStepProps } from '@kirocrew/app-sdk'
+
+const Circle = ({ rect }: GuideStepProps) => (
+  <div style={{ position: 'absolute', ...rect, borderRadius: '50%', outline: '3px solid var(--accent)' }} />
+)
+const Bubble = ({ text, step, total, next }: GuideStepProps) => (
+  <div className="my-bubble">
+    <p>{text}</p>
+    <button onClick={next}>{step === total ? 'Done' : 'Next'}</button>
+  </div>
+)
+
+sdk.useGuideUi?.({ highlight: Circle, showStep: Bubble })
+```
+
+Call it in your routed page. It holds until that component unmounts. Leave a part out and
+the dashboard draws that part.
+
+| Prop both components get | Meaning |
+|---|---|
+| `source` | `'page'` for your `AppGuide`, `'agent'` for an agent's guide |
+| `app`, `target`, `text` | Your app's display name, the control's id and the step's line |
+| `rect` | The control's box, in pixels from the corner of the layer `highlight` draws in |
+| `step`, `total` | 1-based, over the whole guide |
+| `caution` | The control removes something. The dashboard shows its warning above your drawing |
+| `next()` | The person went on. On the last step this finishes the guide. It does nothing once another step is shown |
+| `close()` | The person ended it early |
+
+- **Define the components at module level.** One made while rendering is a new component
+  each time, so React remounts it; the console says so.
+- `highlight` draws over the page area only and takes no clicks. `showStep` draws in a box
+  beside the control. Each box clips what you draw, `position: fixed` included.
+- The dashboard always draws "From &lt;your app&gt;" and a Close button above `showStep`,
+  so you need no close button of your own.
+- Label the button that calls `next()` Next, and Done on the last step: the line of an
+  agent's guide names them.
+- When a component throws while drawing, the dashboard draws that part itself, at the same
+  step, until the page is loaded again. An error in your click handler is yours to catch.
+- Your look appears only while the control is on screen; otherwise the dashboard's card
+  says what is going on.
+- Follow `useTheme()` and the person's reduced-motion setting. Never make a step look like
+  an approval: no Allow, Approve or Trust button.
+
 ## Drafts
 
 An app send to `POST /api/chat` that sets `"hold_for_draft": true` is answered

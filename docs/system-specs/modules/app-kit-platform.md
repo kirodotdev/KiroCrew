@@ -7551,12 +7551,38 @@ fence. The offer card and the pill name the app by its display name
 (`useGuideTitleVars`). A control the app draws inside its own frame
 (`ui.frameSources`) is not reached, and reads as a missing target.
 
+**The page's own guide, and the app's own drawing (seam level 105).** `AppHost` puts
+`AppGuideHost` around that root: one store per mounted routed page
+(`guide/appGuideStore.ts`), given to the page by context and found by app name from
+`GuideLayer`. `AppGuide` puts the page's steps in it and `PageGuide` draws them with
+`GuideLayer`'s own arrow, panel and tracker; no request is sent and the gateway knows
+nothing of them. `useGuideUi` puts the app's `highlight` and `showStep` in it. For a page
+step or an agent's `app.show` whose control is on screen, the guide lends two elements and
+`AppGuideHost` portals the app's components into them, each in its own error boundary. It
+is a sibling of the app's page, so a press there never reaches the page's React handlers
+and a throw never reaches `AppErrorBoundary`; a part that threw is drawn by the dashboard
+until the document reloads.
+
+- The host keeps the strip ("From &lt;app&gt;", the caution line, an agent's note, Close)
+  outside the app's element and stacked above it. Both elements carry
+  `data-guide-untrusted` and `contain: layout paint`; the highlight layer is the box of
+  `#main-content` and is `inert`.
+- `next()` and `close()` make the reports the dashboard's own buttons make. The app's page
+  can already press those buttons, so this grants nothing.
+- One guide at a time: a page's guide hides while `GuideLayer` shows anything, while an
+  `aria-modal` dialog is open and while its page is hidden. It returns `false` from the
+  tracker's `onMissing`, so it never stops looking for a control.
+- That the person starts a page's guide, and that a drawing does not look like an
+  approval, are documented rules for the app, not checks.
+
 Code: `apps/manifest_guide_targets.py`, `apps/manifest_contributes.py`,
 `guide_app_show.py`, `guide_catalog.py`, `dashboard/handlers/guide.py`,
 `dashboard/guide_runs.py`, `mcp_guide.py`, `mcp_guide_tool_list.py`;
 `website/src/guide/appTargets.ts`, `website/src/guide/guideActions.ts`,
 `website/src/guide/useGuideTitleVars.ts`, `website/src/components/AppHost.tsx`,
-`website/src/app-sdk/index.ts`.
+`website/src/app-sdk/index.ts`, `website/src/app-sdk/appGuide.ts`,
+`website/src/guide/appGuideStore.ts`, `website/src/guide/AppGuideHost.tsx`,
+`website/src/guide/appDrawing.tsx`, `website/src/guide/PageGuide.tsx`.
 
 ## 18p. A routed app page on screen may show a hover card's chat link itself
 

@@ -46,6 +46,8 @@ import { useGuideTitleVars } from './useGuideTitleVars'
 import { clearFrozenPicks, factVerdict, freezePick, isGuideTargetVisible, offStepRoute, pickMade, resolveGuideTarget, resolveStepTarget, useGuideStepTracker, type GuideRect } from './useGuideStepTracker'
 import { GUIDE_PREDICATE_TEXT_KEYS, GUIDE_PREDICATE_TICK_MS, GUIDE_SELECTION_TEXT_KEYS, isRuntimePredicate, selectedName, useUnmetPredicates } from './guidePredicates'
 import GuideMateNote from './GuideMateNote'
+import { setGuideLayerBusy, useMountedAppGuideHost } from './appGuideStore'
+import { AppHighlightLayer, AppStepCard, useAppDrawing } from './appDrawing'
 import { openDialogsNow, watchConfirmDialog } from './guideConfirmWatch'
 import { accessibleName, contextOf, findCandidates, findPick, searchByName, setFindPick, type FindQuery } from './findByName'
 import { isCautionTarget } from './findTargetPolicy'
@@ -358,7 +360,7 @@ export function namedPickShown(step: GuideStepPlan): string | null {
 }
 
 /** Whether a page modal is open, re-read while *enabled* as the document changes. */
-function useOpenModal(enabled: boolean): boolean {
+export function useOpenModal(enabled: boolean): boolean {
   const [open, setOpen] = useState(false)
   useEffect(() => {
     if (!enabled) { setOpen(false); return }
@@ -369,6 +371,33 @@ function useOpenModal(enabled: boolean): boolean {
     return () => mo.disconnect()
   }, [enabled])
   return open
+}
+
+/** The boxes the arrow and the panel keep clear of around *anchor*. */
+export function useGuideSurroundings(anchor: GuideRect | null): { obstacles: readonly Box[]; reserved: readonly Box[] } {
+  // The neighbouring controls the arrow keeps clear of, read from the page as
+  // laid out now; the tracker hands back a new rect whenever the target moves.
+  // The page can still be moving while the target stays put (a wizard step
+  // sliding in after a recovery, a panel expanding), so the boxes the arrow
+  // and panel avoid are re-measured on a slow tick too, not only when the
+  // target moves; an unchanged measurement keeps the same arrays.
+  const [layoutTick, setLayoutTick] = useState(0)
+  const anchored = !!anchor
+  useEffect(() => {
+    if (!anchored) return
+    const id = setInterval(() => setLayoutTick(n => n + 1), GUIDE_RELAYOUT_MS)
+    return () => clearInterval(id)
+  }, [anchored])
+  const obstacles = useStableBoxes(useMemo(() => {
+    if (!anchor) return NO_BOXES
+    const vp = { width: window.innerWidth, height: window.innerHeight }
+    return nearbyControlBoxes(anchor, document, Infinity, vp)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anchor, layoutTick]))
+  const reserved = useStableBoxes(useMemo(() => (anchor ? pageChromeBoxes({ width: window.innerWidth, height: window.innerHeight }) : NO_BOXES),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [anchor, layoutTick]))
+  return { obstacles, reserved }
 }
 
 /** The part of *rect* inside the viewport (a table taller than the screen is outlined where it shows). */
@@ -528,15 +557,21 @@ function useMeasuredHeight(): [(el: HTMLElement | null) => void, number] {
  * same element (reduced motion drops the motion, not the element); following
  * a scrolling target snaps, so it never trails the control it describes.
  */
-function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, panelRef, onFocus, onBlur, wide = false, children }: {
+export function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, panelRef, onFocus, onBlur, wide = false, bare = false, area, onShown, children }: {
   rect: GuideRect | null
   obstacles: readonly Box[]
   reserved: readonly Box[]
   label: string
   reduceMotion: boolean
   panelRef: React.MutableRefObject<HTMLElement | null>
-  onFocus: (e: React.FocusEvent<HTMLElement>) => void
-  onBlur: (e: React.FocusEvent<HTMLElement>) => void
+  onFocus?: (e: React.FocusEvent<HTMLElement>) => void
+  onBlur?: (e: React.FocusEvent<HTMLElement>) => void
+  /** No card of its own: the body draws its background (an app's own step). */
+  bare?: boolean
+  /** The part of the page the bottom chip is centred in; the viewport without it. */
+  area?: Box
+  /** Called once the panel is visible; given, the panel can take focus. */
+  onShown?: () => void
   /** A one-row body (title plus a button) that needs more than the step width. */
   wide?: boolean
   children: React.ReactNode
@@ -567,6 +602,10 @@ function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, panelRef, 
   }, [rect, anchoredOnce])
   const hidden = !rect && !anchoredOnce && !chipDue
 
+  const onShownRef = useRef(onShown)
+  onShownRef.current = onShown
+  useEffect(() => { if (!hidden) onShownRef.current?.() }, [hidden])
+
   const width = wide
     ? Math.min(WIDE_PANEL_MAX_WIDTH, Math.max(0, viewport.width - 2 * PANEL_MARGIN))
     : panelWidth(viewport.width)
@@ -574,6 +613,12 @@ function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, panelRef, 
   const style: React.CSSProperties = place
     ? { top: place.top, left: place.left, width: place.width }
     : { width }
+  if (!place && area) {
+    style.left = Math.max(PANEL_MARGIN, (area.left + area.right - width) / 2)
+    style.right = 'auto'
+    style.marginLeft = 0
+    style.marginRight = 0
+  }
   // The bottom chip sits above the composer, never over what is typed there.
   if (!place) {
     const below = keepClearBoxes(viewport).filter(b => b.bottom >= viewport.height - KEEP_CLEAR_REPLY_PX * 3)
@@ -600,11 +645,12 @@ function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, panelRef, 
       data-placement={place ? place.side : 'chip'}
       onFocus={onFocus}
       onBlur={onBlur}
+      tabIndex={onShown ? -1 : undefined}
       // No layout animation before the first placement, so the panel never
       // slides in from where it waited while hidden.
       layout={reduceMotion || !anchoredOnce ? false : 'position'}
       transition={{ layout: { duration: animateSwitch ? 0.2 : 0, ease: 'easeOut' } }}
-      className={`pointer-events-auto fixed z-[10003] flex flex-col gap-2 overflow-y-auto rounded-xl border border-border bg-card px-3 py-2.5 text-[13px] text-text shadow-lg ${place ? '' : 'left-safe right-safe bottom-safe-offset-4 mx-auto'} ${hidden ? 'invisible' : ''}`}
+      className={`pointer-events-auto fixed z-[10003] flex flex-col overflow-y-auto rounded-xl text-[13px] text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${bare ? 'gap-1.5' : 'gap-2 border border-border bg-card px-3 py-2.5 shadow-lg'} ${place ? '' : 'left-safe right-safe bottom-safe-offset-4 mx-auto'} ${hidden ? 'invisible' : ''}`}
       style={style}
     >
       {children}
@@ -616,7 +662,7 @@ const ARROW_ICONS = { up: ArrowUp, down: ArrowDown, left: ArrowLeft, right: Arro
 /** The arrow's nudge toward the target. */
 const ARROW_NUDGE: Record<ArrowDir, { x?: number[]; y?: number[] }> = { up: { y: [0, ARROW_TRAVEL, 0] }, down: { y: [0, -ARROW_TRAVEL, 0] }, left: { x: [0, ARROW_TRAVEL, 0] }, right: { x: [0, -ARROW_TRAVEL, 0] } }
 
-function GuideArrow({ rect, also = [], obstacles, reduceMotion }: { rect: GuideRect; also?: readonly GuideRect[]; obstacles: readonly Box[]; reduceMotion: boolean }) {
+export function GuideArrow({ rect, also = [], obstacles, reduceMotion }: { rect: GuideRect; also?: readonly GuideRect[]; obstacles: readonly Box[]; reduceMotion: boolean }) {
   const place = arrowPlacement(rect, { width: window.innerWidth, height: window.innerHeight }, obstacles)
   const Icon = ARROW_ICONS[place.dir]
   return (
@@ -839,6 +885,29 @@ export function tourStopNote(view: GuideView): string | null {
 }
 
 /**
+ * The offering agent's own words, always under the dashboard's line: the intro
+ * on the guide's first step, an action's note on that action's last. A step
+ * that is both shows one block, the note when there is one, so a one-step
+ * guide never stacks two "From" lines.
+ */
+function StepNote({ view }: { view: GuideView }) {
+  const first = view.guide.action_index === 0 && view.guide.step_index === 0
+  const last = !!view.action && view.guide.step_index === view.action.steps.length - 1
+  const note = last ? view.guide.actions[view.guide.action_index]?.note : undefined
+  if (last && typeof note === 'string' && note.trim()) return <GuideMateNote text={note} testId="guide-step-note" slotKey={view.guide.slot_key} />
+  return first ? <GuideMateNote text={view.guide.intro} testId="guide-step-intro" slotKey={view.guide.slot_key} /> : null
+}
+
+/** While mounted, `GuideLayer` has something on screen: an app page's own guide waits. */
+function LayerBusy() {
+  useEffect(() => {
+    setGuideLayerBusy(true)
+    return () => setGuideLayerBusy(false)
+  }, [])
+  return null
+}
+
+/**
  * Why the current step's control cannot be drawn right now, in the person's
  * words: one line per unmet runtime predicate. Nothing when none is unmet.
  */
@@ -992,19 +1061,8 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
           <span>{t(step.cautionKey ?? 'components.guideLayer.step_caution')}</span>
         </p>
       )}
-      {/* The offering agent's own words, always under the dashboard's line: the
-          intro on the guide's first step, an action's note on that action's
-          last. A step that is both shows one block, the note when there is one,
-          so a one-step guide never stacks two "From" lines. A tour stop
-          already says its note as the step's own line. */}
-      {(() => {
-        if (tourLine !== null && tourNote) return null
-        const first = view.guide.action_index === 0 && view.guide.step_index === 0
-        const last = !!view.action && view.guide.step_index === view.action.steps.length - 1
-        const note = last ? view.guide.actions[view.guide.action_index]?.note : undefined
-        if (last && typeof note === 'string' && note.trim()) return <GuideMateNote text={note} testId="guide-step-note" slotKey={view.guide.slot_key} />
-        return first ? <GuideMateNote text={view.guide.intro} testId="guide-step-intro" slotKey={view.guide.slot_key} /> : null
-      })()}
+      {/* A tour stop already says its note as the step's own line. */}
+      {!(tourLine !== null && tourNote) && <StepNote view={view} />}
       {!factBlocked && looking && unmet.length > 0 && <PredicateBlocker unmet={unmet} />}
       {!factBlocked && looking && unmet.length === 0 && (
         // Retries exhausted: the wait will not end by itself, so say the guide
@@ -1220,28 +1278,22 @@ export default function GuideLayer() {
       el.removeEventListener('click', onPress)
     }
   }, [pressStep, stepId])
-  // The neighbouring controls the arrow keeps clear of, read from the page as
-  // laid out now; the tracker hands back a new rect whenever the target moves.
-  // The page can still be moving while the target stays put (a wizard step
-  // sliding in after a recovery, a panel expanding), so the boxes the arrow
-  // and panel avoid are re-measured on a slow tick too, not only when the
-  // target moves; an unchanged measurement keeps the same arrays.
-  const [layoutTick, setLayoutTick] = useState(0)
-  const anchored = !!anchor
-  useEffect(() => {
-    if (!anchored) return
-    const id = setInterval(() => setLayoutTick(n => n + 1), GUIDE_RELAYOUT_MS)
-    return () => clearInterval(id)
-  }, [anchored])
-  const obstacles = useStableBoxes(useMemo(() => {
-    if (!anchor) return NO_BOXES
-    const vp = { width: window.innerWidth, height: window.innerHeight }
-    return nearbyControlBoxes(anchor, document, Infinity, vp)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [anchor, layoutTick]))
-  const reserved = useStableBoxes(useMemo(() => (anchor ? pageChromeBoxes({ width: window.innerWidth, height: window.innerHeight }) : NO_BOXES),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [anchor, layoutTick]))
+  const { obstacles, reserved } = useGuideSurroundings(anchor)
+  // An agent's guide on an app's control may be drawn by that app's own components.
+  const appStep = tracking && view?.action?.id === 'app.show' && view.step?.target.kind === 'appTarget' ? view.step : null
+  const appTarget = appStep?.target.kind === 'appTarget' ? appStep.target : null
+  const appEl = appStep && anchor ? resolveGuideTarget(appStep.target) : null
+  const drawing = useAppDrawing(useMountedAppGuideHost(appTarget?.app ?? null), appStep && appTarget && view?.resolved.ok ? {
+    source: 'agent',
+    app: titleVars?.app ?? appTarget.app,
+    target: appTarget.target,
+    text: t(appEl && isDisabled(appEl) ? 'components.guideLayer.step_target_disabled' : appStep.textKey, appStep.textVars),
+    step: view.guide.action_index + 1,
+    total: view.resolved.actions.length,
+    caution: stepCaution(appStep, null),
+    next: () => { if (!offStepRoute(appStep)) ctx?.pressNext(false) },
+    close: () => ctx?.cancel(),
+  } : null, anchor)
   const notePageSeen = ctx?.notePageSeen
   const seenTarget = !!rect && tracking
   // Re-run on arrival too: the target can be found in the render before the
@@ -1267,14 +1319,14 @@ export default function GuideLayer() {
   const panelEl = useRef<HTMLElement | null>(null)
   const focusInside = useRef(false)
   const focusBefore = useRef<HTMLElement | null>(null)
-  const onPanelFocus = useCallback((e: React.FocusEvent<HTMLElement>) => {
+  const onPanelFocus = useCallback((e: Pick<FocusEvent, 'relatedTarget'>) => {
     if (!focusInside.current) {
       const from = e.relatedTarget
       focusBefore.current = from instanceof HTMLElement && !panelEl.current?.contains(from) ? from : null
     }
     focusInside.current = true
   }, [])
-  const onPanelBlur = useCallback((e: React.FocusEvent<HTMLElement>) => {
+  const onPanelBlur = useCallback((e: Pick<FocusEvent, 'relatedTarget'>) => {
     const to = e.relatedTarget
     if (to instanceof Node && !panelEl.current?.contains(to)) focusInside.current = false
   }, [])
@@ -1459,7 +1511,12 @@ export default function GuideLayer() {
         </>
       )
     } else if (view.step) {
-      body = (
+      body = drawing.showStep ? (
+        <AppStepCard drawing={drawing} onFocus={onPanelFocus} onBlur={onPanelBlur}>
+          <StepNote view={view} />
+          {error}
+        </AppStepCard>
+      ) : (
         <>
           <PillHead title={title} closeLabel={closeLabel} />
           <ActiveStep view={view} rect={rect} preselected={preselected} awaitingConfirm={!!stepId && awaitingStep === stepId} />
@@ -1505,9 +1562,11 @@ export default function GuideLayer() {
           guide is announced into a region that already exists. Silent on the
           slot's own chat, whose result line announces it instead. */}
       <OverlayPortal><div role="status" aria-live="polite" className="sr-only" data-testid="guide-finished-status">{announced}</div></OverlayPortal>
-      {body && anchor && <OverlayPortal><GuideArrow rect={anchor} also={view?.step ? pickAlternativeRects(view.step, { width: window.innerWidth, height: window.innerHeight }) : []} obstacles={obstacles} reduceMotion={reduceMotion} /></OverlayPortal>}
+      {body && <LayerBusy />}
+      {body && drawing.highlight && <AppHighlightLayer drawing={drawing} />}
+      {body && anchor && !drawing.highlight && <OverlayPortal><GuideArrow rect={anchor} also={view?.step ? pickAlternativeRects(view.step, { width: window.innerWidth, height: window.innerHeight }) : []} obstacles={obstacles} reduceMotion={reduceMotion} /></OverlayPortal>}
       {body && (
-        <GuidePanel rect={anchor} obstacles={obstacles} reserved={reserved} label={label} reduceMotion={reduceMotion} panelRef={panelEl} onFocus={onPanelFocus} onBlur={onPanelBlur} wide={!!announced}>
+        <GuidePanel rect={anchor} obstacles={obstacles} reserved={reserved} label={label} reduceMotion={reduceMotion} panelRef={panelEl} onFocus={onPanelFocus} onBlur={onPanelBlur} wide={!!announced} bare={!!body && drawing.showStep}>
           {body}
         </GuidePanel>
       )}

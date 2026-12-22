@@ -1,0 +1,289 @@
+/**
+ * An app's guide on its own page: the steps its page starts (`AppGuide`), drawn
+ * by the dashboard or by the app's own components (`useGuideUi`). The agent's
+ * `app.show` through the same components is in `appDrawing.appShow.test.tsx`.
+ *
+ * happy-dom lays nothing out, so each control fakes its own box.
+ */
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
+import { AppGuide, useGuideUi, type AppGuideStep, type GuideStepProps, type GuideUi } from '../app-sdk/appGuide'
+import AppGuideHost from './AppGuideHost'
+import { setGuideLayerBusy } from './appGuideStore'
+import { appTargetRef, guideAppRootProps } from './appTargets'
+import { GUIDE_TARGET_WAIT_MS } from './useGuideStepTracker'
+import { tickTracker } from '../test/GuideLayerTestUtils'
+import './PageGuide'
+
+const APP = 'ledger-lens'
+const STEPS: readonly AppGuideStep[] = [
+  { target: 'filter', text: 'Pick a month here.' },
+  { target: 'export', text: 'Export sends that month as a file.' },
+]
+const BOX = { top: 100, left: 120, width: 60, height: 24 }
+
+function Control({ id }: { id: string }) {
+  const own = appTargetRef(APP, id)
+  return (
+    <button type="button" ref={(el) => {
+      if (el) el.getBoundingClientRect = () => ({ ...BOX, right: 180, bottom: 124, x: 120, y: 100, toJSON: () => ({}) }) as DOMRect
+      own?.(el)
+    }}>{id}</button>
+  )
+}
+
+const onStep = vi.fn()
+
+function Page({ steps = STEPS, ui, controls = ['filter', 'export'] }: { steps?: readonly AppGuideStep[]; ui?: GuideUi; controls?: readonly string[] }) {
+  const [step, setStep] = useState<number | null>(null)
+  useGuideUi(ui ?? {})
+  return (
+    <>
+      <button type="button" onClick={() => setStep(0)}>Show me around</button>
+      <button type="button" onClick={() => setStep(9)}>Bad step</button>
+      <input aria-label="draft" />
+      {controls.map((id, i) => <Control key={i} id={id} />)}
+      <AppGuide steps={steps} step={step} onStep={(next, finished) => { onStep(next, finished); setStep(next) }} />
+    </>
+  )
+}
+
+function Host({ active = true, dialog = false, ...page }: { active?: boolean; dialog?: boolean } & Parameters<typeof Page>[0]) {
+  return (
+    <>
+      <AppGuideHost app={APP} displayName="Ledger Lens" active={active}>
+        <div {...guideAppRootProps(APP)}><Page {...page} /></div>
+      </AppGuideHost>
+      {dialog && <div role="dialog" aria-modal="true">A dialog</div>}
+    </>
+  )
+}
+
+const Bubble = ({ app, text, step, total, next, close }: GuideStepProps) => (
+  <div data-testid="bubble">
+    <p>{`${app}: ${text} (${step}/${total})`}</p>
+    <button type="button" onClick={next}>Go on</button>
+    <button type="button" onClick={close}>Stop</button>
+  </div>
+)
+const Circle = ({ rect }: GuideStepProps) => <i data-testid="circle" data-rect={JSON.stringify(rect)} />
+const Broken = () => { throw new Error('bad drawing') }
+
+const card = () => screen.queryByTestId('guide-pill')
+
+async function start() {
+  const button = screen.getByText('Show me around')
+  button.focus()
+  fireEvent.click(button)
+  await tickTracker(2)
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onStep.mockReset()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+describe('the page starts its own steps, drawn by the dashboard', () => {
+  it('walks to Done, names the app, and gives the keyboard back', async () => {
+    render(<Host />)
+    expect(card()).toBeNull()
+    await start()
+    expect(screen.getByTestId('guide-from-app').textContent).toBe('From Ledger Lens')
+    expect(screen.getByTestId('guide-step-text').textContent).toBe('Pick a month here.')
+    expect(screen.getByTestId('guide-target-outline')).toBeTruthy()
+    expect(document.activeElement).toBe(card())
+
+    fireEvent.click(screen.getByTestId('guide-next'))
+    await tickTracker(2)
+    expect(onStep).toHaveBeenLastCalledWith(1, false)
+    expect(screen.getByTestId('guide-next').textContent).toBe('Done')
+    screen.getByTestId('guide-next').focus()
+    fireEvent.click(screen.getByTestId('guide-next'))
+    await tickTracker()
+    expect(onStep).toHaveBeenLastCalledWith(null, true)
+    expect(card()).toBeNull()
+    expect(document.activeElement).toBe(screen.getByText('Show me around'))
+  })
+
+  it('Close and Escape end it early', async () => {
+    render(<Host />)
+    await start()
+    fireEvent.click(screen.getByTestId('guide-app-close'))
+    expect(onStep).toHaveBeenLastCalledWith(null, false)
+    expect(card()).toBeNull()
+
+    await start()
+    onStep.mockReset()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onStep).toHaveBeenCalledTimes(1)
+    expect(onStep).toHaveBeenLastCalledWith(null, false)
+    expect(card()).toBeNull()
+  })
+
+  it('leaves the screen with its page, dead to Escape, and returns at the same step', async () => {
+    const view = render(<Host />)
+    await start()
+    fireEvent.click(screen.getByTestId('guide-next'))
+    onStep.mockReset()
+    view.rerender(<Host active={false} />)
+    expect(card()).toBeNull()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onStep).not.toHaveBeenCalled()
+    view.rerender(<Host />)
+    await tickTracker(2)
+    expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[1].text)
+    view.unmount()
+    expect(card()).toBeNull()
+  })
+
+  it.each([
+    ['a modal dialog', (view: ReturnType<typeof render>, on: boolean) => view.rerender(<Host dialog={on} />)],
+    ['the dashboard\'s own guide', (_: ReturnType<typeof render>, on: boolean) => setGuideLayerBusy(on)],
+  ])('waits behind %s and comes back at the same step', async (_name, toggle) => {
+    const view = render(<Host />)
+    await start()
+    await act(async () => { toggle(view, true) })
+    expect(card()).toBeNull()
+    expect(screen.queryByTestId('guide-target-outline')).toBeNull()
+    await act(async () => { toggle(view, false) })
+    await tickTracker(2)
+    expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+  })
+
+  it('stays usable with the control missing, and finds one that comes very late', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const view = render(<Host controls={[]} />)
+    await start()
+    // Past every attempt the tracker would make for a guide that gives up.
+    for (let i = 0; i < 6; i++) await act(async () => { await vi.advanceTimersByTimeAsync(GUIDE_TARGET_WAIT_MS) })
+    expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+    expect(screen.queryByTestId('guide-target-outline')).toBeNull()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0].join(' ')).toContain('no control marked "filter"')
+    view.rerender(<Host controls={['filter']} />)
+    await tickTracker(2)
+    expect(screen.getByTestId('guide-target-outline')).toBeTruthy()
+  })
+
+  it('says when several copies are shown, and draws nothing for a step that is not there', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    render(<Host controls={['filter', 'filter']} />)
+    await start()
+    await act(async () => { await vi.advanceTimersByTimeAsync(GUIDE_TARGET_WAIT_MS * 2) })
+    expect(warn.mock.calls[0].join(' ')).toContain('several controls marked "filter"')
+    fireEvent.click(screen.getByText('Bad step'))
+    expect(card()).toBeNull()
+    expect(warn.mock.calls.at(-1)?.join(' ')).toContain('no step 9')
+  })
+
+  it('draws nothing off the app\'s own page, and says so', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    render(<AppGuide steps={STEPS} step={0} onStep={onStep} />)
+    expect(card()).toBeNull()
+    expect(warn.mock.calls[0].join(' ')).toContain('only on the app\'s own page')
+  })
+})
+
+describe('the app draws its own look', () => {
+  it('draws both parts, under our strip, and reports through the same calls', async () => {
+    render(<Host ui={{ highlight: Circle, showStep: Bubble }} />)
+    await start()
+    expect(screen.getByTestId('bubble').textContent).toContain('Ledger Lens: Pick a month here. (1/2)')
+    expect(JSON.parse(screen.getByTestId('circle').dataset.rect!)).toEqual(BOX)
+    expect(screen.queryByTestId('guide-target-outline')).toBeNull()
+    expect(screen.queryByTestId('guide-step-text')).toBeNull()
+    // Ours whatever the app draws, and outside the app's elements.
+    expect(screen.getByTestId('guide-from-app').textContent).toBe('From Ledger Lens')
+    expect(screen.getByTestId('guide-app-step').contains(screen.getByTestId('guide-app-close'))).toBe(false)
+    expect(screen.getByTestId('guide-app-highlight').hasAttribute('inert')).toBe(true)
+
+    fireEvent.click(screen.getByText('Go on'))
+    await tickTracker(2)
+    expect(onStep).toHaveBeenLastCalledWith(1, false)
+    expect(screen.getByTestId('bubble').textContent).toContain('(2/2)')
+    fireEvent.click(screen.getByText('Go on'))
+    expect(onStep).toHaveBeenLastCalledWith(null, true)
+    expect(screen.queryByTestId('bubble')).toBeNull()
+
+    await start()
+    fireEvent.click(screen.getByText('Stop'))
+    expect(onStep).toHaveBeenLastCalledWith(null, false)
+  })
+
+  it('keeps our part for the one the app leaves out', async () => {
+    render(<Host ui={{ showStep: Bubble }} />)
+    await start()
+    expect(screen.getByTestId('bubble')).toBeTruthy()
+    expect(screen.getByTestId('guide-target-outline')).toBeTruthy()
+  })
+
+  it('warns about a control that removes data in both looks, and tells the app', async () => {
+    const steps = [{ ...STEPS[0], caution: true }, STEPS[1]]
+    const CautionBubble = ({ caution, next }: GuideStepProps) => <button type="button" onClick={next}>{caution ? 'careful' : 'safe'}</button>
+    const view = render(<Host steps={steps} />)
+    await start()
+    expect(screen.getByTestId('guide-step-caution')).toBeTruthy()
+    view.rerender(<Host steps={steps} ui={{ showStep: CautionBubble }} />)
+    await tickTracker(2)
+    expect(screen.getByTestId('guide-step-caution')).toBeTruthy()
+    fireEvent.click(screen.getByText('careful'))
+    await tickTracker(2)
+    expect(screen.getByText('safe')).toBeTruthy()
+    expect(screen.queryByTestId('guide-step-caution')).toBeNull()
+  })
+
+  it('uses our card while the control is not on screen', async () => {
+    render(<Host ui={{ showStep: Bubble }} controls={[]} />)
+    await start()
+    await tickTracker(4)
+    expect(screen.queryByTestId('bubble')).toBeNull()
+    expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+  })
+
+  it('falls back to ours at the same step when a part throws, and the page keeps its input', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    render(<Host ui={{ highlight: Broken, showStep: Broken }} />)
+    const draft = screen.getByLabelText<HTMLInputElement>('draft')
+    fireEvent.change(draft, { target: { value: 'half typed' } })
+    await start()
+    expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+    expect(screen.getByTestId('guide-target-outline')).toBeTruthy()
+    expect(screen.getByLabelText('draft')).toBe(draft)
+    expect(draft.value).toBe('half typed')
+  })
+
+  it('ignores a next() that comes after another step is shown', async () => {
+    const got: GuideStepProps[] = []
+    const Keeps = (props: GuideStepProps) => { got.push(props); return <button type="button" onClick={props.next}>Go on</button> }
+    render(<Host ui={{ showStep: Keeps }} />)
+    await start()
+    const late = got[0]
+    fireEvent.click(screen.getByText('Go on'))
+    await tickTracker(2)
+    onStep.mockReset()
+    act(() => { late.next(); late.close() })
+    expect(onStep).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Go on'))
+    expect(onStep).toHaveBeenLastCalledWith(null, true)
+  })
+
+  it('warns when the components are new on every render, not when the page switches looks', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const warned = () => warn.mock.calls.filter(c => c.join(' ').includes('keeps getting new components')).length
+    const view = render(<Host />)
+    for (let i = 0; i < 8; i++) {
+      const ui = i % 2 ? {} : { showStep: Bubble }
+      view.rerender(<Host ui={ui} />)
+      view.rerender(<Host ui={ui} />)
+    }
+    expect(warned()).toBe(0)
+    for (let i = 0; i < 6; i++) view.rerender(<Host ui={{ showStep: () => null }} />)
+    expect(warned()).toBe(1)
+  })
+})

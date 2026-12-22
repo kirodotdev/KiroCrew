@@ -2,12 +2,13 @@
  * Oncall Watchtower — full-featured example app.
  *
  * Demonstrates: useAppApi, useAppEvents, useNavBadge, IssueList, PageHeader,
- * StatCard, Card, Badge, and real-time event handling.
+ * StatCard, Card, Badge, real-time event handling, and a tour of the page (Tour.tsx).
  */
 import { useAppApi, useAppEvents, useNavBadge } from '@kirocrew/app-sdk'
 import * as sdk from '@kirocrew/app-sdk'
 import { Card, CardTitle, PageHeader, StatCard, Badge, EmptyState } from '@kirocrew/app-sdk/ui'
 import { useState, useEffect } from 'react'
+import Tour from './Tour'
 
 interface Ticket {
   id: string
@@ -46,16 +47,22 @@ export default function OncallWatchtower() {
   const urgentCount = tickets.filter(t => t.severity === 'sev-1').length
   const activeCount = tickets.filter(t => t.status === 'open').length
 
+  // The controls the tour points at; undefined on a host below level 80.
+  const summaryRef = sdk.useGuideTarget?.('summary')
+  const ticketsRef = sdk.useGuideTarget?.('tickets')
+  const issuesRef = sdk.useGuideTarget?.('issues')
+
   return (
     <>
       <PageHeader title="Oncall Watchtower" subtitle="Your on-call dashboard" />
       <div className="px-6 pb-8 overflow-y-auto flex-1 min-h-0">
-        <div className="grid gap-3.5 grid-cols-[repeat(auto-fit,minmax(150px,1fr))] mb-6">
+        <div className="mb-4"><Tour /></div>
+        <div ref={summaryRef} className="grid gap-3.5 grid-cols-[repeat(auto-fit,minmax(150px,1fr))] mb-6">
           <StatCard label="Open Tickets" value={activeCount} accent />
           <StatCard label="Urgent (Sev-1)" value={urgentCount} />
           <StatCard label="Total" value={tickets.length} />
         </div>
-        <Card>
+        <div ref={ticketsRef}><Card>
           <CardTitle>Recent Tickets</CardTitle>
           {tickets.length === 0 ? (
             <EmptyState icon="📋" title="No tickets" />
@@ -85,11 +92,11 @@ export default function OncallWatchtower() {
               </tbody>
             </table>
           )}
-        </Card>
+        </Card></div>
         {/* Needs `/api/source/issues` in permissions.api; a host below level 6
             has no IssueList, so the namespace import is feature-detected. */}
         {sdk.APP_SDK_LEVEL >= 6 && sdk.IssueList && (
-          <Card>
+          <div ref={issuesRef}><Card>
             <CardTitle>My oncall issues</CardTitle>
             <sdk.IssueList
               query={{ provider: 'github', scope: 'acme/oncall', assignee: 'me', labels: ['oncall'] }}
@@ -97,7 +104,7 @@ export default function OncallWatchtower() {
               showFilters
               emptyText="Nothing assigned to you"
             />
-          </Card>
+          </Card></div>
         )}
       </div>
     </>

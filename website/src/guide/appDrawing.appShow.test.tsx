@@ -1,0 +1,172 @@
+/**
+ * An agent's `app.show` guide on an app's page, drawn by that app's own
+ * components (`useGuideUi`): the same components and props as the page's own
+ * steps (`PageGuide.test.tsx`), reporting through the guide's own calls.
+ */
+import { describe, it, expect, afterEach, beforeAll, beforeEach, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { MemoryRouter } from 'react-router-dom'
+import { http, HttpResponse } from 'msw'
+import { server } from '../../integration/mocks/server'
+import '../api/client'
+import { store } from '../store'
+import { setActiveSlot } from '../store/chatSlice'
+import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
+import type { Guide } from '../api/guide'
+import { _resetViewedThreadForTests } from '../lib/viewedThread'
+import { AppGuide, useGuideUi, type GuideStepProps, type GuideUi } from '../app-sdk/appGuide'
+import { GuideProvider } from './GuideContext'
+import { loadGuideEngine } from './guideEngineLoader'
+import GuideLayer from './GuideLayer'
+import GuideOfferCard from './GuideOfferCard'
+import AppGuideHost from './AppGuideHost'
+import { appTargetRef, guideAppRootProps } from './appTargets'
+import { claimed, guide, tickTracker, waitFor } from '../test/GuideLayerTestUtils'
+import './PageGuide'
+
+const APP = 'ledger-lens'
+const show = (target: string, label: string, over: Record<string, unknown> = {}) => ({ id: 'app.show', params: { app: APP, target }, label, page: '', ...over })
+
+let current: Guide
+let outcomes: string[]
+
+function Control({ id }: { id: string }) {
+  const own = appTargetRef(APP, id)
+  return (
+    <button type="button" ref={(el) => {
+      if (el) el.getBoundingClientRect = () => ({ top: 100, left: 120, width: 60, height: 24, right: 180, bottom: 124, x: 120, y: 100, toJSON: () => ({}) }) as DOMRect
+      own?.(el)
+    }}>{id}</button>
+  )
+}
+
+const seen: GuideStepProps[] = []
+function Bubble(props: GuideStepProps) {
+  seen.push(props)
+  return (
+    <div data-testid="bubble">
+      {`${props.text} (${props.step}/${props.total})`}
+      <button type="button" onClick={() => { props.next(); props.next() }}>Go on</button>
+      <button type="button" onClick={props.close}>Stop</button>
+    </div>
+  )
+}
+const Circle = () => <i data-testid="circle" />
+const Broken = () => { throw new Error('bad drawing') }
+
+function Page({ ui, own }: { ui: GuideUi; own: boolean }) {
+  useGuideUi(ui)
+  return (
+    <>
+      <Control id="export" />
+      <Control id="filter" />
+      {own && <AppGuide steps={[{ target: 'filter', text: 'The page\'s own step.' }]} step={0} onStep={() => {}} />}
+    </>
+  )
+}
+
+async function start(ui: GuideUi, own = false) {
+  render(
+    <Provider store={store}>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={[`/apps/${APP}`]}>
+          <NavigationLeaveGuardProvider>
+            <GuideProvider>
+              <GuideLayer />
+              <GuideOfferCard guideId="g1" slotKey="slot-A" />
+              <AppGuideHost app={APP} displayName="Ledger Lens" active>
+                <div {...guideAppRootProps(APP)}><Page ui={ui} own={own} /></div>
+              </AppGuideHost>
+            </GuideProvider>
+          </NavigationLeaveGuardProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  )
+  fireEvent.click(await screen.findByTestId('guide-start'))
+  await waitFor(() => expect(screen.queryByTestId('bubble') ?? screen.queryByTestId('guide-target-outline')).toBeTruthy())
+}
+
+beforeAll(async () => { await loadGuideEngine() })
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  seen.length = 0
+  outcomes = []
+  current = guide({ actions: [show('export', 'Export', { note: 'Your boss asks for this file.' }), show('filter', 'Filter', { caution: true })] })
+  _resetViewedThreadForTests()
+  store.dispatch(setActiveSlot('slot-A'))
+  server.use(
+    http.get('/api/guide/pending', () => HttpResponse.json({ guides: [current] })),
+    http.post('/api/guide/claim', () => { current = claimed(current); return HttpResponse.json({ guide: current }) }),
+    http.post('/api/guide/progress', async ({ request }) => {
+      const body = (await request.json()) as { outcome: string }
+      outcomes.push(body.outcome)
+      const last = current.action_index + 1 >= current.actions.length
+      current = { ...current, revision: current.revision + 1, ...(last ? { status: 'completed' } : { action_index: current.action_index + 1 }) }
+      return HttpResponse.json({ guide: current })
+    }),
+    http.post('/api/guide/cancel', () => {
+      outcomes.push('cancel')
+      current = { ...current, revision: current.revision + 1, status: 'cancelled' }
+      return HttpResponse.json({ guide: current })
+    }),
+    ...['heartbeat', 'replan', 'dismiss'].map(name => http.post(`/api/guide/${name}`, () => HttpResponse.json({ guide: current }))),
+  )
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+describe('an agent\'s app.show drawn by the app', () => {
+  it('gets the same props, keeps our strip and the agent\'s note, and reports one step once', async () => {
+    await start({ highlight: Circle, showStep: Bubble })
+    expect(screen.getByTestId('bubble').textContent).toContain('(1/2)')
+    expect(seen.at(-1)).toMatchObject({ source: 'agent', app: APP, target: 'export', step: 1, total: 2, caution: false })
+    expect(screen.getByTestId('circle')).toBeTruthy()
+    expect(screen.queryByTestId('guide-target-outline')).toBeNull()
+    expect(screen.getByTestId('guide-from-app').textContent).toBe(`From ${APP}`)
+    expect(screen.getByTestId('guide-step-note').textContent).toContain('Your boss asks for this file.')
+
+    // The bubble calls next() twice on one press.
+    fireEvent.click(screen.getByText('Go on'))
+    await waitFor(() => expect(outcomes).toEqual(['observed']))
+    // The next action is offered as today, with Continue, in our card.
+    fireEvent.click(await screen.findByTestId('guide-continue'))
+    await waitFor(() => expect(screen.getByTestId('bubble').textContent).toContain('(2/2)'))
+    expect(seen.at(-1)).toMatchObject({ target: 'filter', caution: true })
+    expect(screen.getByTestId('guide-step-caution')).toBeTruthy()
+    fireEvent.click(screen.getByText('Go on'))
+    await waitFor(() => expect(current.status).toBe('completed'))
+    expect(outcomes).toEqual(['observed', 'observed'])
+    expect(screen.queryByTestId('bubble')).toBeNull()
+  })
+
+  it.each([['the app\'s own button', 'Stop'], ['our Close', null]])('%s cancels it, never counting the step as done', async (_name, label) => {
+    await start({ showStep: Bubble })
+    fireEvent.click(label ? screen.getByText(label) : screen.getByTestId('guide-app-close'))
+    await waitFor(() => expect(outcomes).toEqual(['cancel']))
+  })
+
+  it.each<[string, GuideUi]>([['with no drawing', {}], ['whose drawing throws', { highlight: Broken, showStep: Broken }]])('draws our own card for an app %s', async (_name, ui) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await start(ui)
+    await tickTracker(2)
+    expect(screen.getByTestId('guide-target-outline')).toBeTruthy()
+    expect(screen.getByTestId('guide-step-text')).toBeTruthy()
+    expect(screen.queryByTestId('guide-app-strip')).toBeNull()
+    fireEvent.click(screen.getByTestId('guide-next'))
+    await waitFor(() => expect(outcomes).toEqual(['observed']))
+  })
+
+  it('goes before the page\'s own guide: one card at a time', async () => {
+    await start({}, true)
+    await tickTracker(2)
+    expect(screen.getAllByTestId('guide-pill')).toHaveLength(1)
+    expect(screen.queryByText('The page\'s own step.')).toBeNull()
+  })
+})

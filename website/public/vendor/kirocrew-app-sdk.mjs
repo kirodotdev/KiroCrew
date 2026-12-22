@@ -34,6 +34,8 @@ export const {
   useKeepAlive,
   // Mark a declared control a guide may point at (level 80).
   useGuideTarget,
+  // Guide steps the page starts itself, and the app's own drawing of a guide (level 105).
+  AppGuide, useGuideUi,
   // Show a hover card's chat link on the routed page instead of moving to /chat (level 86).
   useClaimChatLinks,
   // Hold an app send that waits for drafts while the page keeps one (level 95).
