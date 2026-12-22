@@ -1114,19 +1114,23 @@ def build_permission_event(
         ):
             # A Claude PreToolUse hook answers updatedInput.command: the request
             # carries the command that runs, the cached frame the model's own.
-            _hook_rewrote_command = harness_backend == ACP_BACKEND_CLAUDE and _only_command_differs(
-                _own_args, _cached_args
+            _hook_rewrote_command = (
+                harness_backend == ACP_BACKEND_CLAUDE
+                and shell_cache is not None
+                and bool(shell_cache.get(_ck))
+                and _only_command_differs(_own_args, _cached_args)
             )
             _tool_call_id_reused = not _hook_rewrote_command
             tool_call = {**tool_call, "input": _own_args}
-            # The rewrite keeps the frame's shell verdict, so the command ceiling and
-            # chain checks judge the rewritten command read from this request's own
-            # arguments; no cached argument is reused.
-            if not _hook_rewrote_command:
-                shell_cache = None
+            # No cached argument is reused. A rewrite of a shell call keeps what the
+            # frame proved about the tool itself: the command ceiling and chain checks
+            # judge the rewritten command, and a PreToolUse hook matching the shell
+            # tool by name still fires.
             raw_params_cache = tool_input_cache = tool_input_redacted_cache = None
-            mcp_server_name_cache = tool_name_cache = diff_path_cache = tool_kind_cache = None
-            identity_unreadable_cache = harness_tool_name_cache = None
+            diff_path_cache = None
+            if not _hook_rewrote_command:
+                shell_cache = tool_kind_cache = identity_unreadable_cache = None
+                mcp_server_name_cache = tool_name_cache = harness_tool_name_cache = None
     # A permission frame that names no ``kind`` takes the one its preceding
     # ``tool_call`` frame carried, under the same origin-scoped id. KAS sends
     # ``toolCall: {toolCallId, status, title}`` here and puts ``kind`` on the

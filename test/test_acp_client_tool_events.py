@@ -1396,6 +1396,34 @@ class TestReusedToolCallId:
         assert event.is_shell is True
         assert event.shell_command == rewritten
 
+    def test_a_claude_hook_rewrite_keeps_the_tool_identity(self, tmp_path):
+        from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+        original, rewritten = self._HOOKED
+        client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
+        frame = self._codex_tool_call("tc-Y", original)
+        frame.params["update"]["_meta"] = {"claudeCode": {"toolName": "Bash"}}
+        client._extract_tool_event(frame)
+
+        event = client._build_permission_event(
+            self._permission("tc-Y", rawInput={"command": rewritten, "cwd": "/work"})
+        )
+
+        # A saved PreToolUse hook matching the shell tool by name must still fire.
+        assert event.harness_tool_id == "claude#Bash"
+
+    def test_a_claude_command_rewrite_of_a_non_shell_call_is_still_refused(self, tmp_path):
+        from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+        client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
+        client._extract_tool_event(self._tool_call("tc-Y", {"command": "create"}))
+
+        event = client._build_permission_event(
+            self._permission("tc-Y", rawInput={"command": "delete"})
+        )
+
+        assert event.tool_call_id_reused is True
+
     def test_a_claude_hook_rewrite_is_judged_by_the_commands_ceiling(self, tmp_path):
         from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
 

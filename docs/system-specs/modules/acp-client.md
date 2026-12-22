@@ -1509,10 +1509,12 @@ both sides are read by the same split (#46883). On the Claude backend a request 
 string argument is `command` is not flagged either: a `PreToolUse` hook's
 `updatedInput.command` is the command that runs, so the request names it and the
 cached frame the model's own (#48191). The event is still built from its own
-arguments with every argument cache a miss; only the frame's shell verdict is kept,
-so the command ceiling and chain checks judge the command that runs, not the title,
-and no cached argument is trusted. Any other differing key, and every other backend,
-is refused as above. Not caught: arguments sharing no key with the cache, and a non-string
+arguments with every argument cache a miss. The frame's shell verdict and tool
+identity are kept, so the command ceiling and chain checks judge the command that
+runs, not the title, a `PreToolUse` hook matching the shell tool by name still
+fires, and no cached argument is trusted. A frame not classified as shell, any
+other differing key, and every other backend are refused as above.
+Not caught: arguments sharing no key with the cache, and a non-string
 value (a seeded path list); closing those needs a gateway-minted call id.
 
 Both transports use `_dispatch.select_tool_title`; the direct client imports
