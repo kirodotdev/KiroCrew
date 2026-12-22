@@ -102,8 +102,8 @@ a shell rule is your decision to make.
   undone, a command that one of your denied-command rules refuses, and a call under a
   limit your Bot asks you about first. Your yes covers that kind of call until the
   chat ends or Kiro Crew restarts, and the card's button says so, for example
-  **Allow all aws ec2 commands for this session** or **Allow file permission changes for
-  this session**. A few rules held for you (wiping a disk or a home folder, a push that can
+  **Allow for this session: all aws ec2 commands** or **Allow for this session: file
+  permission changes**. A few rules held for you (wiping a disk or a home folder, a push that can
   reach a protected branch, a reverse shell) ask on every call, on YOLO too, with
   **Allow once** only. An MCP question that asks you to type or pick something and a
   sign-in link also wait for you. See
