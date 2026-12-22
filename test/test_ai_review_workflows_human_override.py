@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -740,7 +741,7 @@ class TestHumanOverrideHandler:
         )
         # Keep the bounded backoff from costing this test its own wall clock.
         _write_stub(bin_dir / "sleep", "exit 0\n")
-        _write_stub(bin_dir / "python3", f'exec "{Path(sys.executable).as_posix()}" "$@"\n')
+        _write_stub(bin_dir / "python3", f'exec {shlex.quote(Path(sys.executable).as_posix())} "$@"\n')
 
         out_file = tmp_path / "gh-output"
         out_file.touch()
@@ -1326,7 +1327,7 @@ class TestOverrideHandlerRecordsAClass:
             "exit 9\n",
         )
         _write_stub(bin_dir / "sleep", "exit 0\n")
-        _write_stub(bin_dir / "python3", f'exec "{Path(sys.executable).as_posix()}" "$@"\n')
+        _write_stub(bin_dir / "python3", f'exec {shlex.quote(Path(sys.executable).as_posix())} "$@"\n')
         out_file = tmp_path / "gh-output"
         out_file.touch()
         step = _step_script(

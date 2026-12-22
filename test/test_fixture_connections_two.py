@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -11,16 +14,30 @@ from kiro_crew import mcp_discovery
 from kiro_crew.testing.fixtures import seeded_home
 
 
+def _python3_only_path(bin_dir: Path) -> str:
+    """A search path holding only a ``python3`` stand-in for this interpreter.
+
+    The fixture's healthy server runs ``python3``, which a python.org Windows
+    install does not ship (it has ``python.exe`` and ``py.exe``), and nothing
+    on this path answers the broken server's command.
+    """
+    bin_dir.mkdir()
+    if os.name == "nt":
+        (bin_dir / "python3.cmd").write_text(f'@"{sys.executable}" %*\r\n', encoding="utf-8")
+    else:
+        stub = bin_dir / "python3"
+        stub.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+        stub.chmod(0o755)
+    return str(bin_dir)
+
+
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    os.name == "nt" and shutil.which("python3") is None,
-    reason="the fixture's healthy server runs python3, which a python.org Windows "
-    "install does not ship (it has python.exe and py.exe)",
-)
 async def test_connections_two_drives_real_mcp_discovery(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Discover both data-home entries and enforce the disabled spawn gate."""
+    monkeypatch.setenv("PATH", _python3_only_path(tmp_path / "bin"))
     spawned: list[tuple[object, ...]] = []
 
     async def _refuse_spawn(*args: object, **_kwargs: object) -> None:
