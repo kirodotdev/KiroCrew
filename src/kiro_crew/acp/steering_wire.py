@@ -82,12 +82,6 @@ def claude_cycle_update(params: object, session_id: str) -> dict[str, Any] | Non
     return update
 
 
-def claude_cycle_output(params: object, session_id: str) -> bool:
-    """Whether *params* is output only a running model cycle of *session_id* sends."""
-    update = claude_cycle_update(params, session_id)
-    return update is not None and update.get("sessionUpdate") in _CLAUDE_CYCLE_OUTPUT
-
-
 def goose_announced_run(params: object) -> tuple[bool, str | None]:
     """``(announced, run_id)`` for a goose ``session/update`` *params*.
 
@@ -215,6 +209,22 @@ class ClaudeSteerRuns:
         ):
             self.landed(wrapped)
 
+    def _own_output(self, update: dict[str, Any]) -> bool:
+        """Whether *update*, already known to name no child, is output of Claude's own
+        cycle, by the rules :meth:`observe` states."""
+        kind = update.get("sessionUpdate")
+        if kind == "tool_call":
+            return self._workflows is None or not self._workflows.ran
+        if kind == "agent_message_chunk":
+            return not _is_compaction_notice(update.get("content"))
+        return kind in _CLAUDE_CYCLE_OUTPUT
+
+    def proves_cycle(self, params: object, session_id: str) -> bool:
+        """Whether a ``session/update`` *params* shows a model cycle of *session_id*
+        running, as :meth:`observe` judges it. Reads only, and advances no steer."""
+        update = claude_cycle_update(params, session_id)
+        return update is not None and self._own_output(update)
+
     def observe(self, params: object, session_id: str) -> None:
         """Advance the noted steers past a ``session/update`` *params* of *session_id*.
 
@@ -236,13 +246,9 @@ class ClaudeSteerRuns:
             self._closed.extend(self._landed)
             self._landed.clear()
             return
-        if kind not in _CLAUDE_CYCLE_OUTPUT:
-            return
-        if kind == "tool_call" and self._workflows is not None and self._workflows.ran:
+        if not self._own_output(update):
             return
         is_text = kind == "agent_message_chunk"
-        if is_text and _is_compaction_notice(update.get("content")):
-            return
         self.own_output += 1
         if self._closed:
             self._ran.extend(self._closed)

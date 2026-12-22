@@ -28,7 +28,9 @@ A steer is reported consumed as soon as the turn has read it:
 * its own answer is ``end_turn`` (the adapter settled it at its result, or at the
   echo of a later steer, so Claude Code had it either way); or
 * it is the oldest steer still outstanding after a hand-off, and the session's own
-  model then sends cycle output (text, a thought or a tool call). Claude Code took
+  model then sends cycle output (text, a thought or a tool call, as
+  ``ClaudeSteerRuns.proves_cycle`` judges it: a Workflow agent's call and a
+  compaction notice prove nothing). Claude Code took
   it in at the hand-off or started its turn on it, and ``session/cancel`` keeps it
   in the conversation, so a Stop after this point does not queue it to run twice.
 
@@ -45,7 +47,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp.steering_wire import claude_cycle_output, prompt_queueing_advertised
+from kiro_crew.acp.steering_wire import claude_steer_runs, prompt_queueing_advertised
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
     EVENT_STEER_CONSUMED,
@@ -125,7 +127,7 @@ def read(
         action == "update"
         and turn.next_unreported
         and msg.is_method(METHOD_SESSION_UPDATE)
-        and claude_cycle_output(msg.params, client._session_id or "")
+        and claude_steer_runs(client).proves_cycle(msg.params, client._session_id or "")
     ):
         turn.next_unreported = False
         waiting = [rid for rid in _outstanding(turn) if rid not in turn.reported]

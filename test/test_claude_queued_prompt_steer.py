@@ -22,7 +22,7 @@ import pytest
 from kiro_crew.acp import claude_queued_steer
 from kiro_crew.acp import client as acp_client
 from kiro_crew.acp.client import AcpClient
-from kiro_crew.acp.steering_wire import prompt_queueing_advertised
+from kiro_crew.acp.steering_wire import claude_steer_runs, prompt_queueing_advertised
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_STEER_CONSUMED,
@@ -430,3 +430,36 @@ def test_no_other_backend_takes_the_queued_prompt_path():
     client._initialize_result = _QUEUEING
     assert claude_queued_steer.ready(client) is False
     assert getattr(client, "steer_reaches_next_step", False) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proof_of_nothing", ["workflow agent's call", "compaction notice"])
+async def test_what_claude_did_not_write_after_the_hand_off_does_not_report_the_steer(
+    proof_of_nothing: str,
+):
+    """A Workflow agent's tool call comes on the session with no stamp, and the adapter
+    writes its compaction notice as text. Neither shows that Claude read the steer; the
+    text Claude writes next does."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        steer_id = await _steer(client, wire, "please change course")
+        if proof_of_nothing == "compaction notice":
+            frame = _text("Compacting...")
+        else:
+            claude_steer_runs(client)._workflows.ran = True  # type: ignore[union-attr]
+            frame = _open_tool("agents-call")
+        wire.answer(PROMPT_ID)
+        wire.put(frame)
+        await _read_all(wire)
+        # A second frame read proves the turn handled the first one.
+        wire.put(_child_tool_call())
+        await _read_all(wire)
+        assert turn.consumed() == []
+
+        wire.put(_text("On it."))
+        await async_wait_until(lambda: turn.consumed() == [_wrapped("please change course")])
+        wire.answer(steer_id)
+        await turn.done()
+        assert turn.consumed() == [_wrapped("please change course")]
