@@ -1379,18 +1379,31 @@ def _doctor_agents_janitor(issues: list[str], sweep_backups: bool) -> None:
 
 
 def _doctor_kas_watched_dirs(issues: list[str]) -> None:
-    """Name a directory the KAS engine watches that holds enough files to stop a spawn.
+    """Name the directories the KAS engine watches when together they hold enough files to stop a spawn.
 
     The engine keeps one descriptor per watched file on macOS, and a process past the
-    limit fails every spawn with ``EBADF``; a restart does not help. Reports and moves
-    nothing: the files can be the person's own. Silent when no directory is crowded.
+    limit fails every spawn with ``EBADF``; a restart does not help. So the check runs
+    only on macOS and only when a role selects KAS (as ``_doctor_kas`` does), and then
+    counts as an issue. Reports and moves nothing: the files can be the person's own.
+    Silent when nothing is crowded.
     """
+    if sys.platform != "darwin":
+        return
     from kiro_crew.acp.kas_watch_crowding import crowded_directories, describe
+    from kiro_crew.agent_sdk import kas_bundle
 
-    for found in crowded_directories(Path.cwd()):
-        print(f"  watched:     ⚠️  {describe(found)}")
-        print(f"               Fix: move what is not config out of {found.heaviest}.")
-        issues.append("KAS-watched directory holds too many files")
+    if not kas_bundle.kas_selected_for_a_role():
+        return
+    found = crowded_directories(Path.cwd())
+    for crowded in found:
+        print(
+            f"  watched:     ⚠️  {describe(crowded, lambda path: render._safe_display(str(path)))}"
+        )
+    if found:
+        print(
+            f"               Fix: move what is not config out of {render._safe_display(str(found[0].heaviest))}."
+        )
+        issues.append("KAS-watched directories hold too many files")
 
 
 # Orphaned sidecars or leftover ``<alias>.lock`` files above which the doctor

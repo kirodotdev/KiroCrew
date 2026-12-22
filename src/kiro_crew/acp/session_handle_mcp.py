@@ -705,6 +705,12 @@ def _spawn_ebadf_hint(failure: str, crowded: list[CrowdedDirectory] | None = Non
     """
     if "spawn EBADF" not in failure:
         return ""
+    if crowded and crowded[0].path.name == "agents":
+        return (
+            f". The agent engine watches every file in {describe(crowded[0])}, more descriptors"
+            " than a process can hold. Restart Kiro Crew: its start-up sweep removes the numbered"
+            " copies of its own agent files, which is usually most of that directory."
+        )
     if crowded:
         named = "; ".join(describe(found) for found in crowded)
         return (
