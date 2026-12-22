@@ -16,6 +16,7 @@ from test_return_gate import _list, _Runtime
 from kiro_crew import agent_budget as budget_mod
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.agent_budget import PRIORITY_BACKGROUND, AgentBudget
+from kiro_crew.fabric_engine_capacity import ANYONE
 from kiro_crew.learned_throttle_cap import START_WIDTH_CEILING, StartWidth
 from kiro_crew.testing.wait import finished
 
@@ -85,8 +86,11 @@ async def _mixed(monkeypatch, unheld: int, kind: str, steady: bool, n_kas: int =
     clock.now += 31
     if kind == "kas":
         await _kas_lets_go(budget, others)
-        assert budget._held_kind_agents == 0 and budget.agent_in_flight == unheld
-    budget._width().note(budget.agent_in_flight, clock.now)
+        assert (
+            budget.capacity.throttle(ANYONE).held_kind_agents == 0
+            and budget.agent_in_flight == unheld
+        )
+    budget._width_of(budget.capacity.throttle(ANYONE)).note(budget.agent_in_flight, clock.now)
     t0 = clock.now
     ends = {k: clock.now + 300.0 * (i + 1) / unheld for i, k in enumerate(others)}
     arrive = {k: t0 + _SPREAD_SECS * i / (n_kas - 1) for i, k in enumerate(kas)}
@@ -120,7 +124,7 @@ async def _mixed(monkeypatch, unheld: int, kind: str, steady: bool, n_kas: int =
                 budget.release(key)
                 del running[key]
                 done += 1
-        most = max(most, budget._held_kind_agents)
+        most = max(most, budget.capacity.throttle(ANYONE).held_kind_agents)
         clock.now += _TICK
         await asyncio.sleep(0)
     return {"done": done, "finish": clock.now - t0, "most_held_kind": most}
@@ -130,9 +134,9 @@ async def _mixed(monkeypatch, unheld: int, kind: str, steady: bool, n_kas: int =
 async def test_an_unmarked_counted_turn_that_ends_leaves_the_held_kind_count_at_zero():
     budget = _budget(_Clock())
     await _grant(budget, "u-0")  # counted by the learned cap, never through the hold point
-    assert budget.agent_in_flight == 1 and budget._held_kind_agents == 0
+    assert budget.agent_in_flight == 1 and budget.capacity.throttle(ANYONE).held_kind_agents == 0
     budget.release("u-0")
-    assert budget.agent_in_flight == 0 and budget._held_kind_agents == 0
+    assert budget.agent_in_flight == 0 and budget.capacity.throttle(ANYONE).held_kind_agents == 0
 
 
 @pytest.mark.parametrize("kind", ["claude_code", "codex", "kas"])
@@ -157,7 +161,7 @@ async def test_a_burst_of_returns_keeps_the_held_kind_in_flight_at_the_ceiling()
         budget.note_in_tool(key, True)
     width = StartWidth()
     width.note(37, clock.now - 200)  # the ramp before the burst
-    budget._start_width = width
+    budget.capacity.throttle(ANYONE).start_width = width
     clock.now += 31
     t0 = clock.now
     arrive = {k: t0 + _SPREAD_SECS * i / 999 for i, k in enumerate(keys)}
@@ -187,4 +191,4 @@ async def test_a_burst_of_returns_keeps_the_held_kind_in_flight_at_the_ceiling()
         await asyncio.sleep(0)
     assert done == 1000
     assert most <= START_WIDTH_CEILING
-    assert budget._held_kind_agents == budget.agent_in_flight == 0
+    assert budget.capacity.throttle(ANYONE).held_kind_agents == budget.agent_in_flight == 0

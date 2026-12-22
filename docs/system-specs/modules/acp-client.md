@@ -3709,7 +3709,12 @@ scope, every user stdio element is wrapped in the lazy launcher
 (`acp.kas_mcp_lazy_launch`, which KAS runs as `python -I -S kas_mcp_lazy.py --mode
 session|shared -- <command>`). It relays the handshake (`initialize`, or
 `server/discover` for the stateless protocol), records it, and stops the server
-once the session has been quiet for the idle window with nothing in flight. A list
+once the session has been quiet for the idle window with nothing in flight. It does so
+once: a server started again after that stop stays until the session ends, used or not, so
+one that indexes its workspace on start does not do it on every start. Between two
+deadlines (the idle stop, the next list recheck) the launcher sleeps, and with none it
+sleeps until the session or the server does something (`LazyServer.next_deadline`,
+`test_kas_mcp_lazy_deadlines.py`). A list
 request (`tools/list`, `prompts/list`, `resources/list`,
 `resources/templates/list`) is then answered from the server's own last answer
 until it sends the matching `list_changed`; `ping` and `logging/setLevel` are
@@ -3720,12 +3725,20 @@ recorded handshake replayed. A server stays from its first such request
 long as before; `session` is the launcher's one mode, and a `--mode shared` an engine
 started before the upgrade still declares runs as `session`. A server that exits on its own ends the
 launcher with its status, so KAS sees the same failure; only a stop the launcher
-chose is hidden. On Windows a stop ends the server's tree with `taskkill /T /F`,
-started by the full path the launch module passes as `--taskkill`
+chose is hidden. On Windows each run of the server lives in a job object of its own
+(`kas_mcp_lazy._WindowsJob`, kill on close, its struct a pinned copy of
+`platform_compat_native`'s): the server is created suspended, put in the job and then
+resumed, so nothing it starts is outside. A stop ends the job, a grandchild whose own
+parent has gone included, and the kernel ends it when the launcher ends, however that
+happens. The launcher runs on the base interpreter, not a venv's `python.exe`
+(`kas_mcp_lazy_launch.launcher_python`): that file starts the interpreter as a child and
+stays, so a launcher was two processes. A server that asks for
+`CREATE_BREAKAWAY_FROM_JOB` may still detach a process. Where no job can be made, a stop
+ends the tree with `taskkill /T /F`, started by the full path the launch module passes as `--taskkill`
 (`platform_compat.trusted_system_bin("taskkill")`), because the launcher imports
 nothing of the package and `CreateProcess` looks a bare name up in the current
-directory first; with no such path it ends only the server's own process
-(`test_kas_mcp_lazy_tree_kill.py`). Every other program the launcher starts is
+directory first; with neither it ends only the server's own process
+(`test_kas_mcp_lazy_tree_kill.py`, `test_kas_mcp_lazy_windows_job.py`). Every other program the launcher starts is
 already a full path: the Python it runs on (`isolated_python_argv`), a Windows
 server command (`windows_child_command`) and a direct `npx`/`uvx` bin.
 `KIROCREW_MCP_LAZY=off` in a declaration's `env` keeps it
@@ -3780,8 +3793,10 @@ handshake (the stateless protocol) gets the session's own request first, with it
 `_meta` envelope, and every list asked again after it carries the same envelope: the
 2026 SDK fixes a connection's protocol era on its first request, and a bare list ahead
 of the call made it refuse the call's 2026-07-28 envelope ("this connection serves the
-handshake protocol era"). A running server is asked its lists again every `--recheck` seconds
-(`LIST_RECHECK_SECS`, 30), a restarted one after the request it was started for, and
+handshake protocol era"). A running server is asked again every `--recheck` seconds
+(`LIST_RECHECK_SECS`, 30) for the lists its handshake did not declare `listChanged` for (a
+stateless server's declaration counts only while the session's `subscriptions/listen`
+stream is open), a restarted one after the request it was started for, and
 one whose answer names an unknown tool at once; a changed list is announced with its
 `list_changed`. A list served from memory while nothing runs starts the server behind
 the answer once the window has passed. KAS keeps one connection, and one tool list,
@@ -3815,8 +3830,14 @@ parent declared `--gen 0`, and it stays with that copy when the lists change lat
 until the owner itself is declared again. A key its owner never declared, or a child
 whose owner has not declared since a restart, gets the current generation. Starts are taken in turns: at most `START_CAP` (4) servers of
 one engine process are between start and handshake answer, counted with `flock`
-files under `cache/mcp-lazy/starts/<engine pid>.<n>` (POSIX only; a turn not
-granted in 60 s is skipped), since an engine starting every server of 99 sessions
+files under `cache/mcp-lazy/starts/<engine pid>.<n>` (a byte locked with
+`msvcrt.locking` on Windows; a turn not granted in 60 s is skipped, and a start whose
+handshake is unanswered gives its turn up after `_SLOT_HOLD_SECS`, 10 s, and keeps
+starting, so servers of one chat stuck in theirs hold a turn another chat's server waits
+for that long at most. Known limit: the engine has a gate of its own in front of this one.
+KAS (0.66.179) connects at most 4 stdio servers of one engine at once and keeps each place
+until the connect ends or its timeout does, 120 s by default, so with four of one chat's
+servers stuck in a first connect, another chat's launcher is not even started until then), since an engine starting every server of 99 sessions
 at once ran out of process ids. An `npx` or `uvx` server starts through its
 launcher, as KAS starts it: each picks the package against settings and registry
 state only it reads (npm's project tree, prefix, config and registry checks; uv's

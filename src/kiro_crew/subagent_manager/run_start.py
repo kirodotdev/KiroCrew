@@ -742,8 +742,11 @@ async def _create_shared_session_impl(
 
     if runtime_fabric_on():
         from kiro_crew.agent_sdk.kas_mcp_sessions import share_parent_scope
+        from kiro_crew.claims_fabric import bind_throttle, binding_adopter
 
         share_parent_scope(session_key, info.parent_session_key)
+        # Its budget slot counts under the account of the process its session opens on.
+        _late_adopter = binding_adopter(_late_adopter, info, session_key)  # noqa: F811
     handle = await runtime.create_session(
         cwd=cwd or None,
         agent=agent or None,
@@ -759,6 +762,8 @@ async def _create_shared_session_impl(
         late_adopter=_late_adopter,
     )
     provider = await self._manager._bind_shared_handle(info, session_key, runtime, handle)
+    if runtime_fabric_on():
+        bind_throttle(session_key, provider)
     await _serve_cli_default(handle)
     return provider
 
