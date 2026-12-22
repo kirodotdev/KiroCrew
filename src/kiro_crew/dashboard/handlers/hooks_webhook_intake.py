@@ -221,6 +221,13 @@ def _with_restored_context(saved_context: str, message: str) -> str:
     )
 
 
+def _hook_registered(session_key: str) -> bool:
+    """Whether *session_key*'s ``hook:`` id is a registered ``hooks.json`` row
+    (:func:`_read_hook_registrations`); read only with the routing core on for
+    the webhook source, to tell a ``register_hook`` callback from any other."""
+    return session_key.removeprefix(_HOOK_SESSION_PREFIX) in _read_hook_registrations()
+
+
 def _load_hook_execution(session_key: str) -> ExecutionContext:
     """Capture a registration's identity without consulting current member labels."""
     from kiro_crew.execution_context import capture_session_execution, execution_from_record

@@ -682,6 +682,17 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   implementation with their tool: harness key only, numeric cursor, long-poll,
   `mac`, `message.stop`. Both keep `events_poll` for third-party hosts and old
   clients. `Mcp-Name` is not sent.
+- **Event-routing core.** Each event the shim hands `take` is, after the
+  `server.ready` gate, an `event_core` envelope (`event_handlers/channel_host.py`,
+  part `channel_host`) resolved over the shim's own branches as bindings, in their
+  order: `stop` (a Stop while the host has a Stop handler), `member` and `routed`
+  (a server routed per session), `direct`. The predicates and branch handlers are
+  the host's, injected in `ChannelHost._shim`. Off resolves the registry and runs
+  the handler (the old branch chain); shadow adds the router's reading; on
+  dispatches through `EventRouter`. A refusal or no route answers `False` (held,
+  cursor kept), never `DROPPED`. The auto events shim does the same after its
+  `mcp` ceiling (`event_handlers/mcp_events.py`, part `mcp_events`, one binding
+  `session_wake`). Guards come from `routing_boot.inbound_guards()` (none today).
 - **Whose message.** In plain words: while the Bot's chat is on Trust or YOLO,
   anyone on the Bot's allowed senders list can run tools with no approval, as
   the owner can from the dashboard. An id written in the list is followed

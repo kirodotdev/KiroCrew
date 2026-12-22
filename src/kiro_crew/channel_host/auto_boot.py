@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import routing_boot, routing_core
 from kiro_crew.channel_host import auto_detect
 
 logger = logging.getLogger(__name__)
@@ -326,6 +327,8 @@ class AutoEvents:
         from kiro_crew.channel_host.deliver import deliver_to_session, mcp_event_text
         from kiro_crew.channel_host.mcp_stdio import McpStdioClient
         from kiro_crew.channel_host.shim import SPEC_CURSOR, CursorStore, SpecEventsShim, SpecPage
+        from kiro_crew.event_core import EventRouter
+        from kiro_crew.event_handlers import mcp_events
 
         tag = _checkpoint_tag(session_key, server, sub, entry, work_dir)
         folder = self.state_root / AUTO_DIRNAME
@@ -343,6 +346,22 @@ class AutoEvents:
             permitted = functools.partial(mcp_server_permitted, session_key, agent, server, app=app)
             if not await asyncio.to_thread(permitted):
                 return False
+            # ``routing.core`` (part ``mcp_events``): after the ceiling, the source's
+            # one ``session_wake`` binding (``event_handlers.mcp_events``). A refusal
+            # or no route holds the event, as a session that cannot take it does.
+            evt = mcp_events.mcp_event(event)
+            mode = routing_core.mode(mcp_events.SOURCE)
+            if mode == "on":
+                outcome = await router.dispatch(evt, trigger="mcp_event")
+                return False if outcome.is_refused else outcome.unwrap()
+            chosen = registry.resolve(evt)
+            if mode == "shadow":
+                router.shadow_settle(router.shadow_resolve(evt), chosen.name if chosen else "")
+            if chosen is None:  # one catch-all binding; never reached
+                return False
+            return (await chosen.handler.handle(evt, runtime)).unwrap()
+
+        async def wake(event: dict[str, Any]) -> bool:
             # The session and binding the ceiling judged are the ones the turn starts
             # under: the resolved slot is asked again with no wait before it starts.
             return await deliver_to_session(
@@ -352,6 +371,10 @@ class AutoEvents:
                 admit=lambda slot: _slot_bound_as(slot, session_key, binding),
                 hold_under_grants=True,
             )
+
+        registry = mcp_events.mcp_events_registry(wake=wake)
+        runtime = routing_boot.gateway_runtime(self.orch)
+        router = EventRouter(registry, guards=routing_boot.inbound_guards(), runtime=runtime)
 
         return SpecEventsShim(
             server,

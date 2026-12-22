@@ -37,3 +37,14 @@ def cron_guards() -> tuple[Guard, ...]:
     service's own and run inside the handler, as they do with the core off.
     """
     return ()
+
+
+def inbound_guards() -> tuple[Guard, ...]:
+    """The guards the inbound routers (``mcp_events``, ``channel_host``, ``webhooks``)
+    check before a handler runs.
+
+    None today: each inbound source's gates (the ``mcp`` ceiling, the server-ready
+    gate, the webhook's auth, claim and capacity) run before the router, as they do
+    with the core off.
+    """
+    return ()

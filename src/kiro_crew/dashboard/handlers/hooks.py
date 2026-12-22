@@ -21,11 +21,12 @@ import logging
 import secrets
 import sys as _sys
 import time
+from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
-from kiro_crew import _facade_mirror, running_bot_turns, webhooks
+from kiro_crew import _facade_mirror, routing_boot, routing_core, running_bot_turns, webhooks
 from kiro_crew.agent import (  # noqa: F401
     _VALID_HOOK_EVENTS,
     _shipped_defaults,
@@ -60,6 +61,7 @@ from kiro_crew.dashboard.handlers.hooks_webhook_intake import (
     _HOOK_TIMEOUT_MAX,
     _hook_credential,
     _hook_inflight_sessions,
+    _hook_registered,
     _hook_semaphore,
     _HookBodyTooLarge,
     _installed_agent_names,
@@ -71,6 +73,8 @@ from kiro_crew.dashboard.handlers.hooks_webhook_intake import (
     _with_restored_context,
 )
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.event_core import BindingRegistry, Event, EventRouter
+from kiro_crew.event_handlers import webhooks as webhook_handlers
 from kiro_crew.execution_context import ExecutionContext, clear_session_execution
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
 from kiro_crew.memory_startup import MemoryStartupUnavailable, wait_for_memory_preparation
@@ -647,9 +651,21 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
         )
 
     permit_acquired = False
+    # ``routing.core`` (parts ``webhooks`` and ``register_hook``, see
+    # ``event_handlers.webhooks``): a registered callback runs in ``register_hook``'s
+    # mode, any other in ``webhooks'``. With both off nothing below differs from
+    # the route without the core; every gate above stays ahead of the router.
+    modes = {
+        part: routing_core.mode(part)
+        for part in (webhook_handlers.SOURCE, webhook_handlers.PART_REGISTER_HOOK)
+    }
+    routing_read = any(m != "off" for m in modes.values())
+    registered = False
     try:
         try:
             execution = await asyncio.to_thread(_load_hook_execution, session_key)
+            if routing_read:
+                registered = await asyncio.to_thread(_hook_registered, session_key)
         except (OSError, ValueError):
             _hook_inflight_sessions.discard(session_key)
             webhooks.count_request(webhooks.METRIC_OUTCOME_UNAVAILABLE)
@@ -662,6 +678,31 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
         # makes this await yield.
         await _hook_semaphore.acquire()
         permit_acquired = True
+        mode = modes[webhook_handlers.part_of(registered)] if routing_read else "off"
+        call = (
+            (state, session_key, message, name, agent, deliver, timeout_secs),
+            {"token_id": token_id, "execution_context": execution},
+        )
+        hook_evt = None
+        if mode != "off":
+            registry, router = _webhook_router()
+            hook_evt = webhook_handlers.hook_event(session_key, registered, call)
+            if mode == "shadow":
+                router.shadow_settle(
+                    router.shadow_resolve(hook_evt), webhook_handlers.taken_by(registered)
+                )
+            else:
+                # Asked here, in the request task that owns the claim and the
+                # permit, so a refusal releases both and still answers; the task
+                # below then dispatches.
+                refused = webhook_handlers.refusal(
+                    registry, hook_evt, routing_boot.inbound_guards()
+                )
+                if refused:
+                    _hook_inflight_sessions.discard(session_key)
+                    permit_acquired = False
+                    _hook_semaphore.release()
+                    return _route_refused(session_key, refused)
         _sel().log_api_access(
             caller="webhook",
             operation="hooks.agent",
@@ -672,19 +713,22 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
         # The caller passed the token and signature checks above: join its trace when
         # asked to (tracing/inbound.py).
         traceparent = trace_inbound.begin(request.headers)
-        task = asyncio.create_task(
-            _run_hook_agent(
-                state,
-                session_key,
-                message,
-                name,
-                agent,
-                deliver,
-                timeout_secs,
-                token_id=token_id,
-                execution_context=execution,
+        if mode == "on" and hook_evt is not None:
+            task = asyncio.create_task(_dispatch_hook(router, hook_evt, session_key))
+        else:
+            task = asyncio.create_task(
+                _run_hook_agent(
+                    state,
+                    session_key,
+                    message,
+                    name,
+                    agent,
+                    deliver,
+                    timeout_secs,
+                    token_id=token_id,
+                    execution_context=execution,
+                )
             )
-        )
     except BaseException:
         # No runner exists to release the claim or permit. This also covers
         # audit failures between acquire and create_task.
@@ -700,6 +744,51 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
         extra.update(await _answer_fields(body, task))
     headers = {"traceparent": traceparent} if traceparent else None
     return web.json_response({"status": "accepted", **extra}, headers=headers)
+
+
+def _webhook_router() -> tuple[BindingRegistry, EventRouter]:
+    """The webhook source's registry and router (``event_handlers.webhooks``).
+
+    Both bindings run :func:`_run_hook_agent`, read at call time so a patch of it
+    reaches the router too.
+    shortcut: built per call, so the router's in-memory attempts and shadow
+    counters cover one call (each attempt is still logged); keep one on the
+    dashboard state if a caller needs the history.
+    """
+
+    def run(call: tuple[tuple[Any, ...], dict[str, Any]]) -> Coroutine[Any, Any, Any]:
+        args, kwargs = call
+        return _run_hook_agent(*args, **kwargs)
+
+    registry = webhook_handlers.webhooks_registry(run=run)
+    return registry, EventRouter(registry, guards=routing_boot.inbound_guards())
+
+
+def _route_refused(session_key: str, reason: str) -> web.Response:
+    """The answer to a call the webhook router refused (mode ``on``), counted as
+    ``unavailable``; the caller has released the claim and the permit."""
+    logger.warning("webhook router refused %s: %s", session_key, reason)
+    webhooks.count_request(webhooks.METRIC_OUTCOME_UNAVAILABLE)
+    return web.json_response(
+        {"error": "no route for this hook call", "code": "route_refused"}, status=503
+    )
+
+
+async def _dispatch_hook(router: EventRouter, evt: Event, session_key: str) -> tuple[str, str]:
+    """The webhook turn through *router* (mode ``on``): the runner's own answer.
+
+    The request task asked for a refusal before it created this task; one the
+    router gives here all the same never reached the runner, whose ``finally``
+    would have released the claim and the permit, so they are released here.
+    """
+    outcome = await router.dispatch(evt, trigger="webhook")
+    if outcome.is_refused:
+        _hook_inflight_sessions.discard(session_key)
+        _hook_semaphore.release()
+        logger.warning("webhook router refused %s in its task: %s", session_key, outcome.reason)
+        return webhooks.OUTCOME_ERROR, ""
+    result: tuple[str, str] = outcome.unwrap()
+    return result
 
 
 async def api_hooks_agent_status(request: web.Request) -> web.Response:

@@ -29,11 +29,14 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from kiro_crew import routing_boot, routing_core
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
+from kiro_crew.event_core import EventRouter, NullRuntime
+from kiro_crew.event_handlers import channel_host as channel_handlers
 
 logger = logging.getLogger(__name__)
 
@@ -705,52 +708,56 @@ class ChannelHost:
     def _shim(self, server: ServerProcess, bot: str, session_key: str) -> EventsShim:
         routes = self.routed.get(server.spec.name)
 
-        async def take(event: dict[str, Any]) -> bool | str:
-            if not server.ready.is_set():
+        async def stop(event: dict[str, Any]) -> bool | str:
+            # A person pressed Stop: the running turn is cancelled now, not
+            # handed a "(stop)" message once it has finished.
+            cancel = self.stop
+            if cancel is None:  # bound only while the host has one
                 return False
-            if event["data"].get("kind") == "stop" and self.stop is not None:
-                # A person pressed Stop: the running turn is cancelled now, not
-                # handed a "(stop)" message once it has finished.
-                try:
-                    await self.stop(
-                        server.spec.name,
-                        bot,
-                        session_key,
-                        str(event["data"].get("conversation_id") or ""),
-                    )
-                except Exception:  # noqa: BLE001 - the Stop stays unacked and is tried again
-                    logger.exception("channel host: stop in %r failed", session_key)
-                    return False
-                return True
-            if routes is not None:
-                if event["data"].get("kind") == "member":
-                    # Who joined or left starts no turn, so it opens no session
-                    # (nor takes a seat of the Bot's session cap).
-                    return True
-                delivery = self.deliveries[server.spec.name]
-                try:
-                    if self.pre_route is not None:
-                        # Asked before routing: a conversation the policy refuses
-                        # opens no session and takes no seat of the Bot's cap. The
-                        # delivery asks again, for a policy changed while queued.
-                        allowed = await self.pre_route(bot, event)
-                        if allowed is DROPPED:
-                            return True
-                        if allowed is not True:
-                            return False
-                    # Routed and queued as one step (see ``Routes.admit``). False (no
-                    # session yet, a failed write): left unacked, tried again.
-                    return await routes.admit(
-                        bot,
-                        event,
-                        lambda target: delivery.put(target, bot, event),
-                        lambda key: bool(delivery.queues.get(key)),
-                    )
-                except Exception:  # noqa: BLE001 - the event stays unacked and is tried again
-                    logger.exception(
-                        "channel host: routing for %s/%s failed", server.spec.name, bot
-                    )
-                    return False
+            try:
+                await cancel(
+                    server.spec.name,
+                    bot,
+                    session_key,
+                    str(event["data"].get("conversation_id") or ""),
+                )
+            except Exception:  # noqa: BLE001 - the Stop stays unacked and is tried again
+                logger.exception("channel host: stop in %r failed", session_key)
+                return False
+            return True
+
+        async def member(event: dict[str, Any]) -> bool | str:
+            # Who joined or left starts no turn, so it opens no session
+            # (nor takes a seat of the Bot's session cap).
+            return True
+
+        async def routed(event: dict[str, Any]) -> bool | str:
+            if routes is None:  # bound only for a routed server
+                return False
+            delivery = self.deliveries[server.spec.name]
+            try:
+                if self.pre_route is not None:
+                    # Asked before routing: a conversation the policy refuses
+                    # opens no session and takes no seat of the Bot's cap. The
+                    # delivery asks again, for a policy changed while queued.
+                    allowed = await self.pre_route(bot, event)
+                    if allowed is DROPPED:
+                        return True
+                    if allowed is not True:
+                        return False
+                # Routed and queued as one step (see ``Routes.admit``). False (no
+                # session yet, a failed write): left unacked, tried again.
+                return await routes.admit(
+                    bot,
+                    event,
+                    lambda target: delivery.put(target, bot, event),
+                    lambda key: bool(delivery.queues.get(key)),
+                )
+            except Exception:  # noqa: BLE001 - the event stays unacked and is tried again
+                logger.exception("channel host: routing for %s/%s failed", server.spec.name, bot)
+                return False
+
+        async def direct(event: dict[str, Any]) -> bool | str:
             try:
                 taken = await self.deliver(server.spec.name, bot, session_key, event)
             except Exception:  # noqa: BLE001 - the event stays unacked and is tried again
@@ -760,6 +767,38 @@ class ChannelHost:
             # policy or the bot's own list refuses). Passed on, so the shim knows
             # it started no turn.
             return DROPPED if taken is DROPPED else bool(taken)
+
+        # The branches this shim always had, in their order, as the source's
+        # bindings (``event_handlers.channel_host``); predicates asked per event.
+        registry = channel_handlers.channel_host_registry(
+            is_stop=lambda e: e["data"].get("kind") == "stop" and self.stop is not None,
+            is_member=lambda e: routes is not None and e["data"].get("kind") == "member",
+            is_routed=lambda _e: routes is not None,
+            stop=stop,
+            member=member,
+            routed=routed,
+            direct=direct,
+        )
+        runtime = NullRuntime()
+        router = EventRouter(registry, guards=routing_boot.inbound_guards(), runtime=runtime)
+
+        async def take(event: dict[str, Any]) -> bool | str:
+            if not server.ready.is_set():
+                return False
+            # ``routing.core`` (part ``channel_host``): after the ready gate, the
+            # branches above. A refusal or no route holds the event (False), never
+            # ``DROPPED``, which would ack it.
+            evt = channel_handlers.channel_event(event)
+            mode = routing_core.mode(channel_handlers.SOURCE)
+            if mode == "on":
+                outcome = await router.dispatch(evt, trigger="events_poll")
+                return False if outcome.is_refused else outcome.unwrap()
+            chosen = registry.resolve(evt)
+            if mode == "shadow":
+                router.shadow_settle(router.shadow_resolve(evt), chosen.name if chosen else "")
+            if chosen is None:  # ends in the ``direct`` catch-all; never reached
+                return False
+            return (await chosen.handler.handle(evt, runtime)).unwrap()
 
         return EventsShim(
             server.spec.name,
