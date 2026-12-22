@@ -130,6 +130,8 @@ async def _cron_run_sequence(
     # step ran or the failing attempt's prompt went out, the failing step and its
     # provider, whether the gate verdict counted this run, the errors to report
     # and read a sign-in expiry from, and the error a failed re-run ended with.
+    job.run_output = ""
+    job.active_sequence_agent = None
     _seq_steps_ran = False
     _seq_dispatched = False
     _seq_failing_agent, _seq_failing_key = "", f"cron:{job.id}"
@@ -276,6 +278,8 @@ async def _cron_run_sequence(
         for step in steps:
             # Each agent is its own turn of the run's trace, not an attempt of the
             # previous one; outside the re-load loop, so a re-run stays an attempt.
+            job.active_sequence_agent = step.alias
+            refusals_before = _gate.refused + _gate.unresolved
             trace_turns.next_turn()
             # A failed step runs again by the single-agent site's rules (``_cron_turn_reloads``,
             # ``_cron_turn_backs_off``): once on a fresh runtime that session/loads the same id,
@@ -441,6 +445,7 @@ async def _cron_run_sequence(
                                 f"the session of sequence step {step.alias!r} was replaced "
                                 "by a Stop; the steps before it ran, the rest did not"
                             )
+                        job.finish_sequence_step("stopped", job.last_error or "")
                         return None
                     # Publish this turn's session identity so managed MCP
                     # tools resolve their parent session. The cron path was
@@ -895,6 +900,12 @@ async def _cron_run_sequence(
                         ):
                             self.cron_svc.clear_active_session_key(job.id, agent_session_key)
                         raise
+            status = "ok"
+            if _seq_stopped:
+                status = "stopped"
+            elif _gate.refused + _gate.unresolved > refusals_before:
+                status = "tool refused"
+            job.finish_sequence_step(status, result_text)
             _seq_steps_ran = True
             if _seq_stopped:
                 break
@@ -960,7 +971,11 @@ async def _cron_run_sequence(
         )
         _record_delivered_success(job, _gate, _seq_stopped)
         return stored_result
+    except asyncio.CancelledError:
+        job.finish_sequence_step("interrupted")
+        raise
     except Exception as exc:
+        job.finish_sequence_step("error", str(exc))
         # The single-agent site's failure path: the same deferral, alert and
         # charge, so a failed multi-agent run reaches its owner and auto-pause.
         # A re-run of the first step whose process died before its tools ran is refused

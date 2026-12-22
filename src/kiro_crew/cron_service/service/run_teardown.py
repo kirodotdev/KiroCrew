@@ -250,6 +250,9 @@ async def _force_reap(
             # Cancel the asyncio task and release the claim directly. Don't rely on
             # _run_job_isolated's finally — the reaper exists for cases where the
             # normal path is stuck (idempotent with finally).
+            run_trace = (
+                taken.job.sequence_trace("timeout") if taken.outcome_reset and taken.job else ""
+            )
             self._runs.finish_taken(job_id)
         # One name for the record and the audit: a failure that escaped the
         # kill (re-raised below) or one the SIGKILL reported.
@@ -340,6 +343,7 @@ async def _force_reap(
                     finished_at=seams.time.time(),
                     duration_ms=int(elapsed * 1000),
                     status="timeout",
+                    trace=run_trace,
                     summary=job.last_error or "",
                     error=job.last_error or "",
                 )
@@ -496,6 +500,9 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
         finally:
             # 3. Cancel the asyncio task and release the claim directly
             # (idempotent with _run_job_isolated's finally).
+            run_trace = (
+                claim.job.sequence_trace("cancelled") if claim.outcome_reset and claim.job else ""
+            )
             self._runs.finish_taken(job_id)
         # One name for the record and the audit: a failure that escaped the
         # kill (re-raised below) or one the SIGKILL reported.
@@ -634,6 +641,7 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
                     finished_at=seams.time.time(),
                     duration_ms=int(elapsed * 1000),
                     status="cancelled",
+                    trace=run_trace,
                     summary=history_error,
                     error=history_error,
                 )

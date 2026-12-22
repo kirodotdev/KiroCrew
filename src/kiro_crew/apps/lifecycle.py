@@ -412,10 +412,9 @@ class LifecycleDispatcher:
             self._audit_event(name, hook_name, hook_path, "failed")
             return None
 
-        async def _run() -> None:
+        async def _run() -> Any:
             result = func(ctx, dict(event))
-            if asyncio.iscoroutine(result):
-                await result
+            return await result if asyncio.iscoroutine(result) else result
 
         task = asyncio.ensure_future(_run())
         _DETACHED_HOOK_TASKS.setdefault(name, set()).add(task)

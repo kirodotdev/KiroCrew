@@ -23,7 +23,7 @@ from cron_gate_pool_stub import inline_cron_gate_pool
 from cron_gateway_integration_helpers import _make_gw_for_llm, _make_llm_job
 
 from kiro_crew import execution_context
-from kiro_crew.cron import CronJob
+from kiro_crew.cron import CronJob, CronService
 from kiro_crew.cron_service.turn_hooks import CronTurnHooks
 
 #: A job id of the shape ``uuid4().hex[:8]``, as every stored job has.
@@ -67,7 +67,7 @@ def _dashboard() -> MagicMock:
 class _Gateway:
     """One gateway whose cron callback is real; each agent's reply is scripted."""
 
-    def __init__(self, replies: list[str]) -> None:
+    def __init__(self, replies: list[str | Exception]) -> None:
         self.replies = replies
         self.acquired: list[str] = []
         self.state = _dashboard()
@@ -271,3 +271,58 @@ def test_a_repeat_is_judged_on_the_missing_servers_and_not_on_the_spec_notices(
             gateway.fire(job)
 
     assert len(slack.post_blocks.await_args_list) == posts
+
+
+@pytest.mark.asyncio
+async def test_each_finished_step_is_visible_in_the_saved_run(tmp_path) -> None:
+    gateway = _Gateway(["routed", "triaged", "built"])
+    async with gateway.callback() as callback:
+        service = CronService(base_dir=tmp_path, on_job=callback)
+        job = await service.add_job_async(
+            "review", "start", every_secs=120, agent_sequence=["first", "second", "third"]
+        )
+        claim = service._claim_run(job.id, "manual")
+        await service._run_job_isolated(job, claim)
+        record = await service.get_history().get_run_detail(job.id, claim.marker_run)
+
+    assert record is not None
+    assert record["summary"] == "built"
+    assert record["trace"].splitlines() == [
+        "first [ok] routed",
+        "second [ok] triaged",
+        "third [ok] built",
+        "",
+        "built",
+    ]
+
+
+def test_a_failed_step_keeps_the_earlier_steps_in_the_run_trace() -> None:
+    job = _job(["first", "second", "third"])
+    gateway = _Gateway(["routed", RuntimeError("service unavailable")])
+    with pytest.raises(RuntimeError, match="service unavailable"):
+        gateway.fire(job)
+    assert job.run_output.splitlines() == [
+        "first [ok] routed",
+        "second [error] service unavailable",
+    ]
+    assert len(gateway.acquired) == 2
+
+
+def test_confirmed_idle_job_acquires_no_agent_session() -> None:
+    job = _job(["first", "second"], created_by="app:queue")
+    gateway = _Gateway([])
+    with patch("kiro_crew.apps.hooks_integration.app_cron_is_idle", return_value=True) as check:
+        assert gateway.fire(job) == [None]
+    check.assert_awaited_once_with("app:queue", job.id, job.name)
+    assert job.idle_run and job.run_skipped
+    assert gateway.acquired == []
+
+
+@pytest.mark.parametrize("status", ["timeout", "cancelled"])
+def test_interrupted_sequence_reports_the_active_step_and_keeps_finished_steps(status):
+    job = _job(["first", "second"])
+    job.active_sequence_agent = "first"
+    job.finish_sequence_step("ok", "routed")
+    job.active_sequence_agent = "second"
+    assert job.sequence_trace(status).splitlines() == ["first [ok] routed", f"second [{status}]"]
+    assert job.run_output == "first [ok] routed"

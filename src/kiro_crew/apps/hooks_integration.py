@@ -132,6 +132,7 @@ def hook_signature(app_info: dict[str, Any]) -> tuple[Any, ...]:
             "routes",
             "on_browser_media_ended",
             "on_session_title_ready",
+            "on_cron_check_idle",
         )
         if (spec := hooks.get(key, ""))
         if spec.split(":", 1)[0]
@@ -378,9 +379,12 @@ def get_lifecycle_dispatcher() -> LifecycleDispatcher | None:
 _EVENT_ADMIT_TIMEOUT_SEC = 10.0
 
 
-async def dispatch_app_event(app_name: str, hook_name: str, event: dict[str, Any]) -> bool:
+async def dispatch_app_event(
+    app_name: str, hook_name: str, event: dict[str, Any], *, require_true: bool = False
+) -> bool:
     """Hand *event* to *app_name*'s ``backend.hooks.<hook_name>``; ``True`` when it ran.
 
+    With ``require_true``, only a hook that completed and returned ``True`` counts.
     Only to an app whose hooks this gateway has loaded, that is still enabled and
     still allowed to execute: a disabled, uninstalled or untrusted app gets nothing.
     The checks and the start run under the app's lifecycle lock, the lock disable,
@@ -410,7 +414,21 @@ async def dispatch_app_event(app_name: str, hook_name: str, event: dict[str, Any
     if task is None:
         return False
     hook_path = dispatcher._get_hook(app_info, hook_name)
-    return await dispatcher.finish_event(app_name, hook_name, hook_path, task)
+    completed = await dispatcher.finish_event(app_name, hook_name, hook_path, task)
+    return completed and (not require_true or task.result() is True)
+
+
+async def app_cron_is_idle(created_by: str, job_id: str, job_name: str) -> bool:
+    """Only the owning app's admitted hook can positively identify an idle run."""
+    from kiro_crew.apps.cron_sdk import app_owner_name
+
+    owner = app_owner_name(created_by)
+    manifest = loaded_hook_manifest(owner) if owner else None
+    if not manifest or not manifest.get("backend", {}).get("hooks", {}).get("on_cron_check_idle"):
+        return False
+    return await dispatch_app_event(
+        owner, "on_cron_check_idle", {"id": job_id, "name": job_name}, require_true=True
+    )
 
 
 async def stop_retained_startup_hooks(app_name: str, *, bounded: bool) -> bool:

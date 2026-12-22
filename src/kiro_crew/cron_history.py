@@ -171,6 +171,15 @@ def truncate_summary(text: str, cap: int) -> str:
     return "\n".join(parts)
 
 
+def sequence_step_output(agent: str, status: str, reply: str = "") -> str:
+    """A single-line entry for the run trace. Redact before cutting either field."""
+    from kiro_crew.platform.context import redact_via_context
+
+    name = keep_ends(" ".join(redact_via_context(agent).split()), 160)
+    preview = keep_ends(" ".join(redact_via_context(reply).split()), 400)
+    return f"{name} [{status}]" + (f" {preview}" if preview else "")
+
+
 def keep_ends(text: str, cap: int) -> str:
     """Cut ``text`` to one line of at most ``cap`` characters by removing its middle.
 
@@ -467,7 +476,7 @@ class CronRunRecord:
     error: str = ""
     # The run's CronJob.last_error_kind, including "host_sign_in_held".
     last_error_kind: str = ""
-    idle: bool = False  # a script's Skip(): it ran and found nothing to do
+    idle: bool = False  # the job checked and found nothing to do
 
     def to_dict(self, include_trace: bool = True) -> dict[str, Any]:
         d = asdict(self)
