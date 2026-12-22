@@ -1,5 +1,5 @@
-"""Per-test reset of what running cron turns note: their agents for the spawn gate, and
-their mode for the asks a mode answers.
+"""Per-test resets of what running cron turns note: their agents for the spawn gate, their
+mode for the asks a mode answers, and the runs whose output pipes are still held.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -40,3 +40,28 @@ def _forget_cron_turn_agents():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _drop_held_cron_output_pipes():
+    """Start and end every test with no cron run's output pipes held.
+
+    ``cron_script_procs._HELD_PIPES`` keeps the pipes of a run whose child exited while a
+    process it started held them, until that process closes them. A test that ends with
+    that process still running would leave its pipes there, counted against
+    ``MAX_HELD_READS`` by the next test on the worker. Only the entry is dropped: its
+    reader thread ends once the process closes the pipes, and closing them here would
+    fail that process's next write.
+    """
+
+    def drop():
+        module = sys.modules.get("kiro_crew.cron_script_procs")
+        held = getattr(module, "_HELD_PIPES", None)
+        if held:
+            held.clear()
+
+    drop()
+    try:
+        yield
+    finally:
+        drop()
