@@ -145,6 +145,11 @@ def _app(store: CardStore, seen: dict[str, Any]) -> web.Application:
     app.router.add_post("/api/sessions/restart", restart)
 
     async def launch(request: web.Request) -> web.Response:
+        # What every owner view had been sent by the time the launch check ran.
+        frames = request.app["state"].frames
+        seen["told_in_launch"] = [p["card"] for k, p in frames if k == "card_update"]
+        if seen.get("launch_raises"):
+            raise web.HTTPBadGateway(text='{"error": "no launch"}', content_type="application/json")
         if seen.get("real_launch"):
             return await mcp_mod.api_mcp_gateway_server_launch(request)
         if "launches" in seen:
@@ -581,6 +586,21 @@ def test_a_request_that_cannot_apply_is_refused_with_its_reason(env, tmp_path, b
     assert out["code"] == code
 
 
+def test_a_plan_step_the_hook_does_not_record_raises_no_card(env, tmp_path, monkeypatch):
+    # With the restart step unhooked, the card would run that step, record nothing
+    # and stay applying.
+    unhooked = catalog.HOOKED_ROUTES - {("POST", "/api/sessions/restart")}
+    monkeypatch.setattr(catalog, "HOOKED_ROUTES", unhooked)
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        return await _ask(c, ADD)
+
+    status, out = _run(store, env, go)
+    assert (status, out.get("code")) == (400, "step_not_recorded"), out
+    assert store.pending(None) == []
+
+
 @pytest.mark.parametrize(
     "entry, reason",
     [
@@ -756,6 +776,27 @@ def test_sharing_applies_with_the_launch_the_write_produced(env, tmp_path):
         }
     ]
     assert env["enabled"] == []
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_every_view_hears_the_launch_check_run_and_end(env, tmp_path, raises):
+    env["sharing"]["sharing_on"] = True
+    env["launch_raises"] = raises
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        statuses = await _apply(c, (await _ask_shared(c, ADD))[1])
+        return statuses, [p["card"] for k, p in c.server.app["state"].frames if k == "card_update"]
+
+    statuses, frames = _run(store, env, go)
+    assert statuses == ([200, 502] if raises else [200, 200, 200, 200])
+    told = env["told_in_launch"]
+    # While the check runs, no other view reads the card as stopped partway.
+    assert (told[-1]["status"], told[-1].get("step_running")) == ("applying", True)
+    # Its answer, or its withdrawal when it raised, reaches every view.
+    ended = frames[len(told)]
+    assert (ended["status"], ended.get("step_running")) == ("applying", None)
+    assert ended["resume"]["step"] == (1 if raises else 2)
 
 
 @pytest.mark.parametrize(

@@ -274,8 +274,9 @@ describe('sidebar: a folder with nothing in it has no body', () => {
     // And the row agrees: inert, showing 0 rather than 1.
     const shell = container.querySelector(`[data-testid="folder-collapse-${EMPTY_FOLDER}"]`)?.parentElement as HTMLElement
     expect(shell.tagName).toBe('SPAN')
-    expect(shell.textContent).toContain('0')
-    expect(shell.textContent).not.toContain('1')
+    // The count is the row's last item, after its action cluster.
+    const count = container.querySelector(`[data-folder-row="${EMPTY_FOLDER}"]`)?.lastElementChild as HTMLElement
+    expect(count.textContent).toBe('0')
   })
 
   it('keeps an empty list row reachable by keyboard while it is draggable', () => {

@@ -702,7 +702,9 @@ the catalogue's `describe-voices`, the consent gate's probes and synthesis.
 aws-cli v1 is a Python program, so this keeps the gateway's `PYTHONPATH` /
 `PYTHONHOME` from making it import the gateway's packages, with or without a
 sandbox backend. Nothing else is dropped by it. The consent probes get it at
-`cloud.aws.run_aws`.
+`cloud.aws.run_aws`. Synthesis and the consent probes also drop the gateway-owned
+credentials the standard launcher keeps (`sandbox.scrub_agent_denied_env`);
+`describe-voices` does not.
 
 `_synthesize_polly()` runs its command through
 `wrap_argv_async(..., _prepare=wrap_argv)`. `_synthesize_system()` instead delegates

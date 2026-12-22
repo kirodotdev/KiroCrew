@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "9e8c0e59cefa"
+MAIN_BASE = "e53e4f33abbb"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -124,6 +124,7 @@ BYTE_MOVE: dict[str, str] = {
     "kiro_crew.acp.session_provider_stream": "L6b",
     "kiro_crew.acp.session_start_withheld": "L6b",
     "kiro_crew.channel_containment": "L5b-2",
+    "kiro_crew.acp.launch_readback": "L3",
     "kiro_crew.config.sections_agent_permissions": "L1",
     "kiro_crew.crew_log.session_tree_cycles": "L8b",
     "kiro_crew.dashboard.chat_api.send_prep": "L9",
@@ -1103,6 +1104,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/kas_route.py": "L1",
     "src/kiro_crew/acp/kas_subagent_sharing.py": "L3",
     "src/kiro_crew/acp/launch.py": "L3",
+    "src/kiro_crew/acp/launch_readback.py": "L3",
     "src/kiro_crew/acp/liveness.py": "L6a",
     "src/kiro_crew/acp/fabric_liveness_owner.py": "L6a",
     "src/kiro_crew/acp/liveness_proc.py": "L6a",
