@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import posixpath
 from typing import Any
 
 from kiro_crew.messaging.outbound_files import angle_destination_close
@@ -88,21 +89,25 @@ def _attachment_labels(paths: tuple[str, ...]) -> dict[str, str]:
     normalized = {p: p.replace("\\", "/").rstrip("/") for p in paths if p}
     labels: dict[str, str] = {}
     for original, norm in normalized.items():
-        segments = [s for s in norm.split("/") if s]
+        segments = [s for s in norm.split(posixpath.sep) if s]
         if not segments:
             labels[original] = ""
             continue
         depth = 1
         while depth < len(segments):
-            mine = "/".join(segments[-depth:])
+            mine = posixpath.sep.join(segments[-depth:])
             clash = any(
-                other != norm and "/".join([s for s in other.split("/") if s][-depth:]) == mine
+                other != norm
+                and posixpath.sep.join([s for s in other.split(posixpath.sep) if s][-depth:])
+                == mine
                 for other in normalized.values()
             )
             if not clash:
                 break
             depth += 1
-        labels[original] = "/".join(segments[-depth:])[:_TITLE_MAX_ATTACHMENT_LABEL_LENGTH]
+        labels[original] = posixpath.sep.join(segments[-depth:])[
+            :_TITLE_MAX_ATTACHMENT_LABEL_LENGTH
+        ]
     return labels
 
 
