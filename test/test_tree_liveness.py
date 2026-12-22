@@ -229,7 +229,7 @@ class TestEntryPointLiveness:
         dashboard_return = dashboard_source.index("return runner, state")
         assert "await start_dashboard(" in init_dashboard_source
         assert (
-            "await chat.restore_open_slots_async(state)" in restore_source
+            "await chat.restore_open_slots_async(state, on_restored=_on_restored)" in restore_source
         ), "the open-tab restore must finish before start_dashboard returns"
         imported = source.index(
             "from kiro_crew.platform.tree_liveness import hold_running_tree_lock"

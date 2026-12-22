@@ -1637,7 +1637,11 @@ const dashboardSlice = createSlice({
         // `addedWhileInFlight` is included because a membership add stamps only
         // `slotMemberAt`, so a pure add (no content stamp) leaves `outranked`
         // empty yet still needs the live-row map to re-add its omitted key.
-        const current = staleKeys.size || outranked.size || addedWhileInFlight.size
+        // A complete frame that arrived while this request was in flight is the
+        // newer list, so a row it lists is re-added too when the reply omits it.
+        const completeKeys = requestMark?.completeKeys ?? null
+        const readd = new Set([...addedWhileInFlight, ...(completeKeys ?? [])])
+        const current = staleKeys.size || outranked.size || readd.size
           ? new Map((state.slots ?? []).map(s => [s.key, s]))
           : undefined
         const rows: ChatSlot[] = current
@@ -1667,9 +1671,9 @@ const dashboardSlice = createSlice({
         // while the WS is disconnected (GPT F1). The #14831 case re-adds on every
         // pre-add reply — two `fetchSlots` can overlap — and heals on the next
         // authoritative list either way.
-        if (current && addedWhileInFlight.size) {
+        if (current && readd.size) {
           const present = new Set(rows.map(s => s.key))
-          for (const key of addedWhileInFlight) {
+          for (const key of readd) {
             if (present.has(key)) continue
             const live = current.get(key)
             if (live) rows.push(live)
@@ -1699,7 +1703,6 @@ const dashboardSlice = createSlice({
         // stale the reply, and a key both omit is genuinely gone. That is what
         // releases the hold this request was dispatched under. A key deleted
         // after the frame lingers until the next frame, which drains it.
-        const completeKeys = requestMark?.completeKeys ?? null
         reconcileSlots(
           state,
           completeKeys ? new Set([...replyKeys, ...completeKeys]) : replyKeys,
