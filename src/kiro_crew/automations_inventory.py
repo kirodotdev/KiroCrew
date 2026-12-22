@@ -89,13 +89,19 @@ class StoreReport:
     rows: list[AutomationRow] = field(default_factory=list)
 
 
+def _redact(text: str) -> str:
+    """*text* with credentials masked by the active platform policy, as the other
+    dashboard serializers mask them. The module's one redaction seam: display
+    text, ids and Open links all go through it."""
+    from kiro_crew.platform import redact_via_context
+
+    return redact_via_context(text)
+
+
 def _text(value: object) -> str:
     """*value* as one redacted line, at most :data:`TEXT_MAX_CHARS` long."""
-    from kiro_crew.security.redaction import redact_credentials
-
     text = value if isinstance(value, str) else ("" if value is None else str(value))
-    text = " ".join(text.split())
-    text, _warnings = redact_credentials(text)
+    text = _redact(" ".join(text.split()))
     return text if len(text) <= TEXT_MAX_CHARS else text[: TEXT_MAX_CHARS - 1] + "…"
 
 
@@ -591,12 +597,10 @@ def _safe_link(row: dict[str, Any]) -> dict[str, Any]:
     """
     from urllib.parse import unquote
 
-    from kiro_crew.security.redaction import redact_credentials
-
     link = row.get("open")
     if isinstance(link, str):
         decoded = unquote(link)
-        if redact_credentials(decoded)[0] != decoded:
+        if _redact(decoded) != decoded:
             row["open"] = None
     return row
 

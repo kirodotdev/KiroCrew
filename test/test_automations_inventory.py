@@ -670,3 +670,38 @@ def test_a_refused_lookup_names_what_it_could_not_reach(stores, monkeypatch) -> 
     (cron,) = [s for s in inv.collect(home, workspace)["stores"] if s["source"] == "cron"]
     assert cron["state"] == inv.STORE_UNREADABLE and cron["access_denied"] is True
     assert cron["path"].endswith("cron")
+
+
+def test_display_text_and_links_use_the_platform_s_credential_policy(stores, monkeypatch) -> None:
+    # A companion policy can mask a value the built-in redactor does not know.
+    home, workspace, _ = stores
+    monkeypatch.setattr(
+        "kiro_crew.platform.redact_via_context", lambda text: text.replace("chat-1-1", "[MASKED]")
+    )
+    payload = inv.collect(home, workspace)
+    (loop,) = _by_source(payload)["autonudge"]
+    assert "chat-1-1" not in json.dumps(payload)
+    assert loop["open"] is None
+
+
+@pytest.mark.xfail(strict=True, reason="deferred to #57060: callbacks do not name their Bot yet")
+def test_a_webhook_callback_shows_the_bot_that_registered_it(tmp_path) -> None:
+    from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+
+    home = tmp_path / "home"
+    home.mkdir()
+    execution = ExecutionContext(
+        member_id="scout",
+        store=MemoryStoreRef(store_id="s1", member_id="scout"),
+        selection_kind="member",
+        template_id="kirocrew",
+    )
+    entry = {
+        "session_key": "hook:s",
+        "context_summary": "c",
+        "registered_at": time.time(),
+        "execution_context": execution.to_record(),
+    }
+    (home / "hooks.json").write_text(json.dumps({"review:pr-1": entry}), encoding="utf-8")
+    (row,) = inv.collect(home, tmp_path / "ws")["rows"]
+    assert row["owner"] == "scout"
