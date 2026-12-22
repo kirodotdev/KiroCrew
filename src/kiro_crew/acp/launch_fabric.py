@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping
 from kiro_crew import cpu_lane
 from kiro_crew.acp import child_spawn_record
 from kiro_crew.limits_off import arriving
+from kiro_crew.session_scratch_fabric import SCRATCH_ENV, open_folder
 from kiro_crew.start_priority import StartPriority
 
 
@@ -39,19 +40,34 @@ async def scope_argv(
     """*argv* in its cgroup scope, and whether no person waits on the engine. An engine
     no person waits on takes the lower CPU weight: the same class its placement used
     (``runtime_ownership._person_start``). The scope's memory ceiling judges this
-    engine's own *backend*."""
+    engine's own *backend*, and its session's join refusal when it has one
+    (``chat_share_fabric.carry_refusal``): an engine of one session keeps main's."""
     background = no_person_waits(host)
     if background:
         scope = _background_scope(scope)
-    with arriving(backend):
+    with arriving(backend, getattr(host, "_join_refusal", "")):
         return await host._to_thread_guarding_sandbox(scope, argv), background
+
+
+async def session_scratch(host: Any, backend: str, env: Any) -> None:
+    """Name the starting chat's own scratch folder, where it has one (``session_scratch_fabric``).
+
+    A per-chat process reads it from here, and so does a command the Kiro engine's
+    background-process tool starts, which takes no per-session value."""
+    if getattr(host, "_remote_workspace", None) is not None:
+        return
+    key = getattr(host, "_founder_session_key", "") or getattr(host, "_session_key", "")
+    window = host._shared_scratch or host._scratch_dir
+    folder = await host._to_thread_guarding_sandbox(open_folder, key or "", window, backend)
+    if folder is not None:
+        env[SCRATCH_ENV] = str(folder)
 
 
 async def inject_xdist_auto_cap(
     host: Any, backend: str, inject: Callable[[Any], None], env: Any
 ) -> None:
-    """The xdist cap, judged for this engine's own *backend*."""
-    with arriving(backend):
+    """The xdist cap, judged for this engine's own *backend* and join refusal."""
+    with arriving(backend, getattr(host, "_join_refusal", "")):
         await host._to_thread_guarding_sandbox(inject, env)
 
 

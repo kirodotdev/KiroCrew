@@ -134,6 +134,13 @@ REFUSAL_REASONS: tuple[str, ...] = (
     "auto_permission_mode",
 )
 
+#: The same with the runtime fabric on: plus the refusals only the fabric gives
+#: (``fabric_session_verdict.JOIN_REFUSALS``, a row with no main twin).
+FABRIC_REFUSAL_REASONS: tuple[str, ...] = REFUSAL_REASONS + (
+    "session_masks_unreadable",
+    "shared_crew_hard_limits",
+)
+
 #: ``8-10`` holds the default per-process cap
 #: (``agent.chat_runtime_sharing_max_sessions``, 10), so a full process reads apart
 #: from a half-full one; ``11+`` is only reachable with a raised cap.
@@ -332,7 +339,11 @@ def record_refused(reason: Any, *, backend: Any = None) -> None:
         PLACED,
         {
             "outcome": "refused",
-            "reason": _closed(reason, REFUSAL_REASONS),
+            "reason": (
+                _closed(reason, FABRIC_REFUSAL_REASONS)
+                if runtime_fabric_on()
+                else _closed(reason, REFUSAL_REASONS)
+            ),
             "tenants": NONE,
             "tree": NONE,
             ATTR_HARNESS: harness_for_backend(backend),

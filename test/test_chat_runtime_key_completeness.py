@@ -132,6 +132,11 @@ _SETTINGS_KEYED = {
 #: it. Neither population above can carry these, and a field with no producer at
 #: all is dead weight in a compatibility key -- so each names its source here.
 _OBSERVED_KEYED = {
+    "mask_tree": (
+        "The session tree of a session the edition hides or seals directories for "
+        "(SandboxPolicy.session_masks), which the launch resolves once for the "
+        "session a process is started for. Empty where the edition asks for nothing."
+    ),
     "project_seal": (
         "The project MCP files that exist in the session's folder, which the spawn "
         "seals read-only once (project_mcp_targets via the project_folder wrap "

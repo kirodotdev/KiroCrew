@@ -1119,12 +1119,20 @@ class SessionAllocationService:
             if host_chosen
             else {}
         )
-        if runtime_fabric_on() and host_chosen:
-            # A step on its chat's own process joins that chat's user servers, as
-            # the engine's dedupe does on main (``kas_mcp_session_scope``).
-            from kiro_crew.agent_sdk.kas_mcp_sessions import share_parent_scope  # noqa: PLC0415
+        if runtime_fabric_on():
+            from kiro_crew.session_scratch_fabric import follow_parent  # noqa: PLC0415
 
-            share_parent_scope(key, parent_session_key)
+            # Every session of one run works in one scratch folder: a later step and
+            # the reviewer read what an earlier step left there.
+            follow_parent(key, parent_session_key)
+            if host_chosen:
+                # A step on its chat's own process joins that chat's user servers, as
+                # the engine's dedupe does on main (``kas_mcp_session_scope``).
+                from kiro_crew.agent_sdk.kas_mcp_sessions import (  # noqa: PLC0415
+                    share_parent_scope,
+                )
+
+                share_parent_scope(key, parent_session_key)
         try:
             handle = await runtime.create_session(
                 cwd=cwd or None,

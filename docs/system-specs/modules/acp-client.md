@@ -7173,6 +7173,13 @@ that demuxes frames by `params.sessionId` into per-session queues (no
 **`AcpSessionProvider`** adapts a handle to the `LLMProvider` interface so it is
 a drop-in replacement for `AcpClient`.
 
+With the runtime fabric on, sessions of different session trees share a runtime, except
+where the edition hides or seals directories for a session: the masks belong to the
+process, so such a session shares only inside its own tree, and one whose masks cannot be
+read gets a runtime of its own, as every session does under Shared Crew's
+`hard_limits` ([runtime-ownership](runtime-ownership.md), "The session
+verdict").
+
 Both transports share one parser — `acp/_dispatch.py` and its owners in
 `acp/_dispatch_parts/` (`parse_session_update`, `build_permission_event`,
 `parse_usage_update`, …) — so they cannot drift. `AcpRuntime.load_session()` mirrors `AcpClient`'s resume
@@ -7907,6 +7914,19 @@ frame, so aggregating by it would give the counter an unbounded key space while
 aggregating without it would discard the only identifying datum; both are also
 bounded by the requests this runtime issued, so neither has the after-teardown
 steady state.
+
+**The reader does not keep the class of the work that opened the engine.** With the
+runtime fabric on, `spawn()` starts the reader through `cpu_lane.outliving_task`: the
+starter's context with its class mark cleared, so `cpu_lane.ThreadGate` never holds
+the reader's calls or those of the answer tasks it makes. A task copies its creator's
+context. An engine a pre-warm opened therefore had a reader marked background for the
+engine's life, and each `_kiro/secret/get` it answered for a chat that joined later
+waited out the 2 s hold behind that chat's own turn: about six in a row, 12-13 s in
+one `session/load`. The start that opened the engine keeps its mark. The stderr drain
+and the exit watch stay in the starter's context: the drain's one thread call records
+a refused start that nobody waits on, and the watch makes none. A task or thread that
+outlives a marked start and then answers other sessions takes the same helper. With
+the fabric off the reader is a plain task, as on main.
 
 **An agent file KAS skipped is logged, not dropped.** KAS rescans the agents
 directories on every `session/new` and reports each file it cannot load as
