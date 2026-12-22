@@ -29,6 +29,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Optional, TypeVar
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import call_gate, folder_scope, hazards, tab_tenancy
@@ -866,6 +867,10 @@ def seed_caller_folder(self: Backend, caller: Optional[CallerContext]) -> None:
 
 async def forget_stub(self: Backend, stub_uuid: str) -> None:
     """Drop *stub_uuid*'s session. Its folder stays served (``_attached_union``)."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import tab_tenancy_fabric  # noqa: PLC0415 -- on only
+
+        tab_tenancy_fabric.session_left(self, state(self).stub_sessions.get(stub_uuid, ""))
     state(self).stub_sessions.pop(stub_uuid, None)
 
 

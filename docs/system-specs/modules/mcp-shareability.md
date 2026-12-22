@@ -400,8 +400,13 @@ earlier tab of its own, that index moves down by one. A browser server with one 
 `*navigate` tool taking `url`, and no tabs tool of that shape: puppeteer) is
 recorded as `single_page_browser` from its tool list, and the next chat gets its
 own copy through the hazard retreat. Tabs a departed chat left open
-stay until the backend goes (shortcut: closed on detach once a detach can queue
-work on the gate).
+stay until the backend goes. With the runtime fabric on they are closed
+(`mcp_gateway/tab_tenancy_fabric.py`) once none of the chat's connections has been
+attached for 120 s, so a config change or a move to another engine keeps its page. The
+close is the chat's own close call, made through the gate, and touches no other chat's
+tabs. It runs only where some chat has a tab, since a listing would start the browser. A
+tabs tool offers no way to end a context, so an empty one stays, with its cookies, until
+the backend goes (`test_mcp_tab_close_fabric.py`).
 
 ## Session-bound by construction, which is not the same as "ours"
 

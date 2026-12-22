@@ -404,6 +404,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # L5a, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.mcp_gateway.folder_scope", "forget_session_folders"),
         ("kiro_crew.mcp_gateway.backend", "spawn_backend"),
+        ("kiro_crew.mcp_gateway.backend_caller_scope", "forget_stub"),
         ("kiro_crew.mcp_gateway.backend_record", "publish"),
         ("kiro_crew.mcp_gateway.backend_record", "reap"),
         ("kiro_crew.mcp_gateway.backend_liveness", "_broadcast_backend_gone"),
@@ -1381,6 +1382,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/mcp_dashboard_session_tools.py": "L8a",
     "src/kiro_crew/mcp_gateway/admission.py": "L5a",
     "src/kiro_crew/mcp_gateway/backend.py": "L5a",
+    "src/kiro_crew/mcp_gateway/backend_caller_scope.py": "L5a",
     "src/kiro_crew/mcp_gateway/backend_liveness.py": "L5a",
     "src/kiro_crew/mcp_gateway/backend_record.py": "L5a",
     "src/kiro_crew/mcp_gateway/claim.py": "L5a",
