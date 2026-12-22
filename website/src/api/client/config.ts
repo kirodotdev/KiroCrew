@@ -168,11 +168,12 @@ export interface AcpBackendProbe {
    * no `auth` at all, and the panel already treats absent probe information as
    * "say nothing, gate nothing".
    *
-   * `sign_in_remedy` is a complete sentence rendered VERBATIM: the server owns
-   * the wording, so it carries no placeholder to interpolate and is not
-   * translated here. `signs_in_separately` is what decides whether the sentence
-   * is shown at all -- a harness authenticating through Crew's own identity
-   * store has no separate sign-in to finish.
+   * `sign_in_remedy` is a complete sentence rendered as sent: the server owns
+   * the wording, so it carries no placeholder to interpolate, and the dashboard
+   * translates it only by its exact English (`localizedServerCopy`).
+   * `signs_in_separately` decides whether the sentence is shown at all -- a
+   * harness authenticating through Crew's own identity store has no separate
+   * sign-in to finish.
    */
   auth?: {
     sign_in_remedy: string
