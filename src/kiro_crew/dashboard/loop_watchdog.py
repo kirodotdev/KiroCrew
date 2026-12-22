@@ -262,6 +262,15 @@ def host_memory_stalled() -> bool:
 #: so a queue that deep has already failed them many times over.
 EXECUTOR_STALL_SECS: float = 300.0
 
+#: A no-op queued this long means calls wait for a default executor worker, so
+#: pages, new chats and turns wait too: every worker is busy, or the host is slow
+#: to start another. The WARNING then names the calls that hold the workers, which
+#: nothing else records unless the wait reaches :data:`EXECUTOR_STALL_SECS`.
+EXECUTOR_BUSY_SECS: float = 5.0
+#: At most one such WARNING in this time: once per short burst, and again while
+#: a long one lasts, because the calls holding the workers can change.
+EXECUTOR_BUSY_LOG_EVERY_SECS: float = 60.0
+
 #: The WARNING a paging deferral logs, once per silence, in two forms selected
 #: by the grace cap -- already how the macOS watchdog is distinguished without a
 #: platform branch (see :data:`PAGING_GRACE_MAX_SECS_MACOS`). The Linux signal
@@ -802,6 +811,7 @@ class LoopStallWatchdog:
         # daemon thread reads the flag to skip the paging deferral.
         self._executor_probe: asyncio.Future[None] | None = None
         self._executor_probe_at = 0.0
+        self._executor_busy_log_at: float | None = None
         self._executor_stalled = False
 
     def beat(self) -> None:
@@ -844,6 +854,7 @@ class LoopStallWatchdog:
         probe = self._executor_probe
         if probe is not None and not probe.done():
             waited = self._now() - self._executor_probe_at
+            self._note_executor_busy(loop, waited)
             if waited < EXECUTOR_STALL_SECS:
                 return True
             if not self._executor_stalled:
@@ -862,6 +873,27 @@ class LoopStallWatchdog:
         self._executor_probe_at = self._now()
         self._executor_probe = loop.run_in_executor(None, _executor_noop)
         return True
+
+    def _note_executor_busy(self, loop: asyncio.AbstractEventLoop, waited: float) -> None:
+        """Log what holds the default executor once a probe waited :data:`EXECUTOR_BUSY_SECS`."""
+        now = self._now()
+        if waited < EXECUTOR_BUSY_SECS or (
+            self._executor_busy_log_at is not None
+            and now - self._executor_busy_log_at < EXECUTOR_BUSY_LOG_EVERY_SECS
+        ):
+            return
+        describe = getattr(getattr(loop, "_default_executor", None), "describe_running", None)
+        if describe is None:
+            return  # an executor Kiro Crew did not build
+        self._executor_busy_log_at = now
+        try:
+            self._log.warning(
+                "default executor busy: a call has waited %.0fs for a worker; %s",
+                waited,
+                describe(),
+            )
+        except Exception:  # noqa: BLE001 - a record must never stop the heartbeat
+            self._log.debug("default executor holders not read", exc_info=True)
 
     def _rearm_alarm(self, seconds: float, *, unless_beat_since: int | None = None) -> bool:
         """Cancel the pending alarm and arm a fresh one ``seconds`` from now.
