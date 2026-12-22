@@ -314,12 +314,13 @@ class TestProjectChipLabel:
         self, repo, jj, mock_sel, monkeypatch
     ):
         """A ``.jj/repo`` on a hung hard mount blocks in the kernel, before jj's own timeout."""
-        release, stuck = threading.Event(), []
+        release, stuck, entered = threading.Event(), [], threading.Event()
         trusted = files_mod._jj_repo_dir
 
         def hung(root):
             if not release.is_set():
                 stuck.append(threading.current_thread())
+                entered.set()
             release.wait(FALLBACK_TIMEOUT_SECS)
             return trusted(root)
 
@@ -330,6 +331,7 @@ class TestProjectChipLabel:
                 resp, data = await _route(repo)
                 assert resp.status == 200
                 _today(data)
+                assert await asyncio.to_thread(entered.wait, FALLBACK_TIMEOUT_SECS)
         finally:
             release.set()
             for thread in stuck:
@@ -380,6 +382,22 @@ class TestProjectChipLabel:
         assert await asyncio.to_thread(second_asked.wait, FALLBACK_TIMEOUT_SECS)
         release.set()
         assert await asyncio.gather(first, second) == [{"jjLabel": _LABEL}] * 2
+
+    @pytest.mark.asyncio
+    async def test_a_git_project_never_waits_for_the_jj_lookup(self, repo, monkeypatch):
+        """A lookup stuck on a dead mount holds the lock; a project with no ``.jj`` never asks."""
+        asked = []
+
+        class Spy:
+            def acquire(self, blocking=True, timeout=-1):
+                asked.append(timeout)
+                return False
+
+        shutil.rmtree(repo / ".jj")
+        monkeypatch.setattr(files_mod, "_JJ_LOOKUP_BUSY", Spy())
+        monkeypatch.setattr(files_mod, "_JJ_LABEL_DEADLINE_S", FALLBACK_TIMEOUT_SECS)
+        assert await files_mod._with_jj_label_by_deadline(os.path.realpath(str(repo)), {}) == {}
+        assert asked == []
 
     def test_a_git_repo_without_a_jj_directory_gets_exactly_todays_answer(self, repo, jj):
         shutil.rmtree(repo / ".jj")
