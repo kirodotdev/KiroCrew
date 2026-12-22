@@ -1632,7 +1632,11 @@ address it. The overlay is read as the loader reads it (`read_endorsed_config_te
 shared with the `config defaults --adopt` report through `_read_overlay`. The
 warning points at `config get` and
 `config set --local`. The overlay's value is not printed. For a shadowed `agent.bot_name` the "will load as" sanitizer warning is
-left out, since the typed name does not load at all.
+left out, since the typed name does not load at all. A `config set --file` install on
+`config.json` prints the same warning after its success line, by the same rule with each
+top-level key of the installed document as a written key, all judged against one read of
+the overlay; a top-level key with a literal dot names no section and is left out. A `--local`
+install and a refused install print no such warning.
 
 ### Who owns an overlay key (`config/overlay_owners.py`)
 
