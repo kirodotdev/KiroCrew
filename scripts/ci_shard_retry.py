@@ -106,6 +106,8 @@ ENV_RESULTS = "CI_SHARD_RETRY_RESULTS"
 ENV_TARGETS = "CI_SHARD_RETRY_TARGETS"
 PLUGIN = "scripts.ci_shard_retry"
 MAX_RETRY = 5
+# BENCH ONLY: the --max-worker-restart the Linux shard passes with the crash retry on.
+_BENCH_MAX_WORKER_RESTART = 2
 # The record's `outcome` for a retried test.
 PASSED_ON_RETRY = record.PASSED_ON_RETRY
 FAILED_AGAIN = record.FAILED_AGAIN
@@ -382,6 +384,7 @@ class _Retry:
         self.config = config
         self.failures: dict[str, str] = {}
         self.crashed = False
+        self.crash_reports = 0
         self.collection_failed = False
         # Failed reports, counted the way pytest counts `session.testsfailed`.
         self.failed_reports = 0
@@ -395,8 +398,14 @@ class _Retry:
             return
         if report.when not in _PHASES:
             # BENCH ONLY: with $CI_SHARD_RETRY_CRASHED=1 a crashed worker's test
-            # (an out-of-memory kill) is retried like a plain failure.
-            if os.environ.get("CI_SHARD_RETRY_CRASHED") != "1":
+            # (an out-of-memory kill) is retried like a plain failure, but only
+            # while xdist can still replace the worker: past its restart limit
+            # it stops the session, so later tests never ran and nothing retries.
+            self.crash_reports += 1
+            if (
+                os.environ.get("CI_SHARD_RETRY_CRASHED") != "1"
+                or self.crash_reports > _BENCH_MAX_WORKER_RESTART
+            ):
                 self.crashed = True
                 return
         if not hasattr(report, "wasxfail"):

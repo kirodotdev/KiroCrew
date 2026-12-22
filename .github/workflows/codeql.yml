@@ -117,7 +117,7 @@ jobs:
         id: bench
         # A repository variable, read only on the benchmark branch; '0' everywhere else.
         env:
-          BENCH_CODEQL_XL: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && vars.BENCH_CODEQL_XL || '0' }}
+          BENCH_CODEQL_XL: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && github.event.pull_request.head.repo.full_name == github.repository && vars.BENCH_CODEQL_XL || '0' }}
         run: |
           v="$BENCH_CODEQL_XL"; [ "$v" = 1 ] || v=0
           echo "BENCH_CODEQL_XL=$v" | tee -a "$GITHUB_OUTPUT"

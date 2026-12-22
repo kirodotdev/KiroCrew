@@ -183,9 +183,9 @@ jobs:
         id: bench
         # Repository variables, read only on the benchmark branch; '0' everywhere else.
         env:
-          BENCH_CRASH_RETRY: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && vars.BENCH_CRASH_RETRY || '0' }}
-          BENCH_WINDOWS_FAST: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && vars.BENCH_WINDOWS_FAST || '0' }}
-          BENCH_LINUX_XL: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && vars.BENCH_LINUX_XL || '0' }}
+          BENCH_CRASH_RETRY: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && github.event.pull_request.head.repo.full_name == github.repository && vars.BENCH_CRASH_RETRY || '0' }}
+          BENCH_WINDOWS_FAST: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && github.event.pull_request.head.repo.full_name == github.repository && vars.BENCH_WINDOWS_FAST || '0' }}
+          BENCH_LINUX_XL: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && github.event.pull_request.head.repo.full_name == github.repository && vars.BENCH_LINUX_XL || '0' }}
         run: |
           for k in BENCH_CRASH_RETRY BENCH_WINDOWS_FAST BENCH_LINUX_XL; do
             v="${!k}"; [ "$v" = 1 ] || v=0
