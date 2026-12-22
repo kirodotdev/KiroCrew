@@ -78,7 +78,11 @@ def autonudge_stop(name: str, args: dict[str, Any]) -> str:
         )
     return _emit_directive(
         "autonudge_stop",
-        {"reason": str(args.get("reason") or "").strip()},
+        {
+            "reason": str(args.get("reason") or "").strip(),
+            # Optional: absent leaves the directive's shape as it was.
+            **({"watch_id": str(args["watch_id"]).strip()} if args.get("watch_id") else {}),
+        },
         # NOT a confirmation, and worded so a model cannot read it as one: this
         # tool resolves no session, so it cannot know whether a loop is bound
         # here. The consumer applies the stop and records the real outcome —
@@ -389,6 +393,11 @@ def _arming_preflight_refusal(
         if isinstance(monitor_kind, str) and monitor_kind not in ALSO_WAKE_KINDS:
             return f"monitor_update: NOT applied — {ALSO_WAKE_KIND_REFUSAL}."
     if reading.get("active"):
+        return ""
+    if isinstance(reading.get("watches"), list) and len(reading["watches"]) > 1:
+        # Per-watch identity on and several watches: the legacy row this reading
+        # judges may not be the watch this call addresses, so the turn boundary,
+        # which resolves the watch, decides alone (fail open, as above).
         return ""
     loop = reading.get("autonudge_loop")
     gate_state = (loop.get("watch") if isinstance(loop, dict) else None) or {}
@@ -751,7 +760,11 @@ def monitor_stop(name: str, args: dict[str, Any]) -> str:
         )
     return _emit_directive(
         "monitor_stop",
-        {"reason": str(args.get("reason") or "").strip()},
+        {
+            "reason": str(args.get("reason") or "").strip(),
+            # Optional: absent leaves the directive's shape as it was.
+            **({"watch_id": str(args["watch_id"]).strip()} if args.get("watch_id") else {}),
+        },
         "Monitor stop requested for this session. In a Bot's chat or a Bot's "
         "worker session the applied outcome, stopped or nothing to stop, arrives "
         "as an [Automation notice] message that starts a new turn.",
@@ -855,7 +868,10 @@ def monitor_update(name: str, args: dict[str, Any]) -> str:
         return preflight_refusal
     return _emit_directive(
         "monitor_update",
-        {"patch": patch},
+        {
+            "patch": patch,
+            **({"watch_id": str(args["watch_id"]).strip()} if args.get("watch_id") else {}),
+        },
         f"Monitor-loop update requested for this session "
         f"({', '.join(sorted(patch))}); it applies only if a loop is active "
         "here, so do not assume the change landed.",

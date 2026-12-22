@@ -16,6 +16,7 @@ import logging
 import time
 from typing import Any
 
+from kiro_crew import autonudge_watches as watches
 from kiro_crew.autonudge import (
     APPROVAL_STALL_REASON,
     AUTONUDGE_STOP_REASON,
@@ -96,12 +97,21 @@ def _refuse_stale_wake_arm(
         row = svc.get_by_slot(binding) if binding else None
     if require_current:
         binding = _binding(session_key)
-        current = svc.get_by_slot(binding) if binding else None
+        # Per-watch identity on: judged against the current row of the wake's OWN
+        # watch, so a stopped watch's late wake cannot act through a sibling.
+        current = watches.current_row(svc, binding, loop_id=wake_loop_id) if binding else None
         if current is None or getattr(current, "id", "") != wake_loop_id:
             raise _DirectiveDenied(
                 "Monitor NOT changed: the loop that delivered this wake is no longer "
                 "this session's monitor; a new user request is required."
             )
+    if row is not None and wake_loop_id and not require_current and watches.watches_on():
+        # Per-watch identity on: the wake's loop must still be the current row of its
+        # own watch, so a stale wake of a stopped or replaced watch cannot revive it.
+        binding = _binding(session_key)
+        current = watches.current_row(svc, binding, loop_id=wake_loop_id) if binding else None
+        if current is None or getattr(current, "id", "") != wake_loop_id:
+            row = None
     if row is None:
         raise _DirectiveDenied(
             "Monitor NOT armed: the loop that delivered this wake was stopped or "
@@ -143,7 +153,7 @@ def _refuse_stale_wake_stop(session_key: str, wake_loop_id: str) -> None:
         # The applier answers a disabled host on its own, with its own wording.
         return
     binding = _binding(session_key)
-    current = svc.get_by_slot(binding) if binding else None
+    current = watches.current_row(svc, binding, loop_id=wake_loop_id) if binding else None
     if current is None or getattr(current, "id", "") != wake_loop_id:
         raise _DirectiveDenied(
             "Monitor NOT stopped: the loop that delivered this wake is no longer "
@@ -176,10 +186,12 @@ class _StaleWakeStopGuard:
     reached neither never took the lock, and the stop may not claim success.
     """
 
-    def __init__(self, svc: Any, binding: str, wake_loop_id: str) -> None:
+    def __init__(self, svc: Any, binding: str, wake_loop_id: str, watch: str = "") -> None:
         self._svc = svc
         self._binding = binding
         self._wake_loop_id = wake_loop_id
+        #: The wake's own watch (per-watch identity on); ignored off.
+        self._watch = watch
         #: ``""`` until a check fails; then ``"current"`` or ``"person"``.
         self.refusal = ""
         #: Set when the service found no row under the lock and nothing replaced it.
@@ -187,11 +199,16 @@ class _StaleWakeStopGuard:
 
     def on_absent(self) -> None:
         """Called by the service under ``_lock`` when the wake's row is missing."""
-        current = self._svc.get_by_slot(self._binding)
+        current = self._current()
         if current is not None and getattr(current, "id", "") != self._wake_loop_id:
             self.refusal = "current"
             return
         self.gone = True
+
+    def _current(self) -> Any:
+        return watches.current_row(
+            self._svc, self._binding, loop_id=self._wake_loop_id, watch=self._watch
+        )
 
     def raise_unless_stopped(self, applied: bool) -> None:
         """Raise unless the write applied or the row was confirmed gone under the lock."""
@@ -206,7 +223,7 @@ class _StaleWakeStopGuard:
     def __call__(self, row: Any) -> bool:
         from kiro_crew.autonudge import _stopped_row_is_replaceable
 
-        current = self._svc.get_by_slot(self._binding)
+        current = self._current()
         if (
             getattr(row, "id", "") != self._wake_loop_id
             or getattr(row, "slot_key", "") != self._binding
@@ -493,6 +510,7 @@ async def _monitor_update(
     self_arm_ok: bool = False,
     allow_rearm: bool = True,
     producer_is_channel: bool = False,
+    wake_loop_id: str = "",
 ) -> str:
     from kiro_crew.autonudge import get_instance, is_structured_monitor_loop
     from kiro_crew.autonudge_authz import (
@@ -510,7 +528,11 @@ async def _monitor_update(
     binding = _binding(session_key)
     if not binding:
         raise _DirectiveDenied("monitor_update is not supported from this session type.")
-    loop = svc.get_by_slot(binding)
+    loop, refusal = watches.resolve_target(
+        svc, binding, str(args.get("watch_id") or ""), wake_loop_id=wake_loop_id
+    )
+    if refusal:
+        raise _DirectiveDenied(f"Monitor NOT changed: {refusal}")
     if not loop:
         raise _DirectiveDenied("No active monitor loop on this session to update.")
     if not allow_rearm and not loop.active:
@@ -1027,14 +1049,15 @@ async def _stop_resolved_loop(
     # ``on_absent`` checks the slot in that same hold); a replacement refuses,
     # because it is still running. A write that reached neither never took the
     # lock (maintenance quiesce) and may not be reported as a stop.
-    guard = _StaleWakeStopGuard(svc, binding, wake_loop_id) if wake_loop_id else None
+    watch = watches.watch_identity(loop)
+    guard = _StaleWakeStopGuard(svc, binding, wake_loop_id, watch) if wake_loop_id else None
     # A guard-less stop (a person's own request) has no identity to re-check, but
     # it still may not report a write that never happened, nor a stop of a loop
     # a concurrent arm replaced: it too learns under the lock what the slot holds.
     absent_outcome: list[str] = []
 
     def _mark_absent() -> None:
-        current = svc.get_by_slot(binding)
+        current = watches.current_row(svc, binding, loop_id=loop_id, watch=watch)
         replaced = current is not None and getattr(current, "id", "") != loop_id
         absent_outcome.append("replaced" if replaced else "gone")
 
@@ -1095,7 +1118,11 @@ async def _monitor_stop(
     binding = _binding(session_key)
     if not binding:
         raise _DirectiveDenied("monitor_stop is not supported from this session type.")
-    loop = svc.get_by_slot(binding)
+    loop, refusal = watches.resolve_target(
+        svc, binding, str(args.get("watch_id") or ""), wake_loop_id=wake_loop_id
+    )
+    if refusal:
+        raise _DirectiveDenied(f"Monitor NOT stopped: {refusal}")
     if not loop:
         return _no_loop_message(svc, binding)
     return await _stop_resolved_loop(
@@ -1128,7 +1155,11 @@ async def _autonudge_stop(
     binding = _binding(session_key)
     if not binding:
         raise _DirectiveDenied("autonudge_stop is not supported from this session type.")
-    loop = svc.get_by_slot(binding)
+    loop, refusal = watches.resolve_target(
+        svc, binding, str(args.get("watch_id") or ""), wake_loop_id=wake_loop_id
+    )
+    if refusal:
+        raise _DirectiveDenied(f"Monitor NOT stopped: {refusal}")
     if not loop:
         return _no_loop_message(svc, binding)
     return await _stop_resolved_loop(

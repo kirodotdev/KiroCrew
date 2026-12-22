@@ -606,6 +606,12 @@ class NudgeLoop:
     # gateway's fallback. Persisted so the rule survives a restart. Only an
     # explicit boolean True counts; anything else decodes to False.
     default_patrol: bool = False
+    # Per-watch identity (``routing.core`` part ``watches``, see
+    # ``autonudge_watches``). Empty is the slot's legacy watch, stored in
+    # ``"loops"`` exactly as before; set is an additional watch beside it, stored in
+    # the store's ``"watches"`` list. Never written when empty, so the legacy row's
+    # wire shape is unchanged.
+    watch_id: str = ""
 
 
 def is_structured_monitor_loop(loop: NudgeLoop) -> bool:

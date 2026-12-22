@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import autonudge_stop_log
+from kiro_crew import autonudge_watches as watches
 from kiro_crew.autonudge_service.gate import _clear_short_reading_hold
 from kiro_crew.autonudge_service.maintenance import (
     _assert_mutation_lock_owned,
@@ -357,7 +358,18 @@ async def _add_unserialized(
         # One loop per slot — replace any existing loop on this slot.
         # persist=False: the offloaded write below persists the combined
         # removal+add atomically, avoiding a duplicate blocking save here.
-        existing = self._find_by_slot(slot_key)
+        # Per-watch identity on (``watches``): ``existing`` is THIS watch's row, so a
+        # different watch on the slot (a PR watch beside the patrol) is never touched.
+        existing, new_watch_id = watches.legacy_or_watch(
+            self,
+            slot_key,
+            watches.prompt_watch_id(watch, default_patrol),
+            replace_existing=replace_existing,
+            replace_stopped=replace_stopped,
+            displaces=lambda row: bool(
+                row is not None and row.default_patrol is True and row.active and not default_patrol
+            ),
+        )
         restore_existing_provider_credentials = False
         detached_timer: Any = None
         # An agent's own create-only arm replaces the gateway's ACTIVE default
@@ -533,6 +545,8 @@ async def _add_unserialized(
             self_armed=self_armed,
             default_patrol=bool(default_patrol),
         )
+        if new_watch_id:
+            loop.watch_id = new_watch_id
         # The budget counts from here on the monotonic clock, not from the first
         # read a whole interval later, when the wall clock may have stepped.
         restart_runtime_clock(loop)
@@ -1470,17 +1484,24 @@ async def remove_by_slot(self: AutoNudgeService, slot_key: str) -> NudgeLoop | N
     async with lock:
         _claim_mutation_lock(lock)
         try:
-            loop = self._find_by_slot(slot_key)
+            # Per-watch identity on: the session's every watch retires with it.
+            rows = (
+                watches.find_all(self, slot_key)
+                if watches.watches_on()
+                else [self._find_by_slot(slot_key)]
+            )
+            loop = rows[0] if rows else None
             if loop is None:
                 return None
-            if is_structured_monitor_loop(loop):
-                await self.retire_monitor_for_session_close(loop.id)
-            else:
-                await self._remove_unserialized(
-                    loop.id,
-                    stop_reason="session_closed",
-                    mutation_lock=lock,
-                )
+            for row in rows:
+                if is_structured_monitor_loop(row):
+                    await self.retire_monitor_for_session_close(row.id)
+                else:
+                    await self._remove_unserialized(
+                        row.id,
+                        stop_reason="session_closed",
+                        mutation_lock=lock,
+                    )
             return loop
         finally:
             _unclaim_mutation_lock(lock)

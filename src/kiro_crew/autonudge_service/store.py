@@ -69,6 +69,28 @@ def row_digest(row: Any) -> str:
     return hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
+def split_watch_rows(payload: dict, held: list[Any]) -> dict:
+    """*payload* with each additional watch moved from ``loops`` to ``watches``.
+
+    A row whose ``watch_id`` is set is an additional watch on its slot
+    (``autonudge_watches``): a gateway predating per-watch identity reads only
+    ``loops``, so it never arms one, and drops the list on its next write (extra
+    watches stop; the slot's legacy watch keeps running). *held* rows (not armed by
+    this gateway) ride the same list verbatim. With no watch and nothing held the
+    payload is returned unchanged, so a store that never had one keeps its bytes.
+    """
+    rows = payload.get("loops")
+    if not isinstance(rows, list):
+        return payload
+    watches = [row for row in rows if isinstance(row, dict) and row.get("watch_id")]
+    if not watches and not held:
+        return payload
+    out = dict(payload)
+    out["loops"] = [row for row in rows if not (isinstance(row, dict) and row.get("watch_id"))]
+    out["watches"] = watches + list(held)
+    return out
+
+
 def _quarantine_row_key(row: dict) -> str:
     """Stable identity for a held-aside row, for de-duplicating an additive write.
 
@@ -143,6 +165,11 @@ class LoopStore:
         # Rows ``_load`` could not parse, kept VERBATIM so a rewrite round-trips them:
         # skipping a row must not delete the entry the operator was warned to repair.
         self.unparsed_rows: list[Any] = []
+        # Rows of the store's ``"watches"`` list this gateway does not arm (the
+        # ``watches`` routing part was not ``on`` at load, or the row could not be
+        # parsed), kept VERBATIM and re-emitted into that list on every write, so a
+        # flag flip back to ``on`` resumes them (``autonudge_watches``).
+        self.held_watches: list[Any] = []
         # Persisted but rolled back in memory for the delivery window, so another
         # writer snapshotting mid-turn records the claim rather than erasing it.
         self.delivering_claim: dict[str, tuple[int, float]] = {}
@@ -204,6 +231,9 @@ class LoopStore:
     @staticmethod
     def serialize_loop(loop: NudgeLoop) -> dict[str, Any]:
         payload = asdict(loop)
+        if not payload.get("watch_id"):
+            # The legacy watch keeps the wire shape it had before per-watch identity.
+            payload.pop("watch_id", None)
         # In-memory only: the load path re-mints it unconditionally, so a persisted
         # value could never be honoured and writing one would dirty a clean store.
         payload.pop("goal_token", None)
@@ -231,9 +261,13 @@ class LoopStore:
                 "restart; the file on disk is untouched."
             )
         ensure_directory(self.path.parent)
+        # Every payload builder hands all rows in ``loops``; an additional watch is
+        # moved to ``watches`` here, the one sink, so no builder can misplace one.
+        payload = split_watch_rows(payload, self.held_watches)
         text = json.dumps(payload, indent=2)
         # Digested from the text this write commits, read back as ``_load`` will read it.
-        rows = _rows_or_empty(json.loads(text).get("loops"))
+        committed = json.loads(text)
+        rows = _rows_or_empty(committed.get("loops")) + _rows_or_empty(committed.get("watches"))
         digests = frozenset(row_digest(row) for row in rows)
         fd, tmp_path = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
         try:
@@ -368,7 +402,9 @@ class LoopStore:
         counters are one diff read in two directions (see
         :meth:`_record_starts_committed`).
         """
-        rows = payload.get("loops") or []
+        rows = (payload.get("loops") or []) + [
+            row for row in (payload.get("watches") or []) if row not in self.held_watches
+        ]
         try:
             records = autonudge_stop_log.stop_records(self.committed_active, rows, self.stop_notes)
             outcomes = monitor_loop_metrics.monitor_outcomes(rows) if records else {}

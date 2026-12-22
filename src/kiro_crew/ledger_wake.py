@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from kiro_crew import autonudge_watches as watches
 from kiro_crew import irq, platform_compat
 from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
@@ -348,11 +349,12 @@ def _any_loop(nudge_service: Any, session_key: str, fires: Callable[[Any], bool]
         return False
     for candidate in _loop_keys(session_key):
         try:
-            loop = getter(candidate)
+            # Every watch under per-watch identity ``on``; today's one loop otherwise.
+            rows = watches.slot_rows(nudge_service, candidate)
         except Exception:
             logger.debug("wake gate: loop lookup failed for %s", candidate, exc_info=True)
             return False
-        if loop is not None and fires(loop):
+        if any(fires(loop) for loop in rows):
             return True
     return False
 
@@ -373,8 +375,9 @@ def worker_loop_failing(nudge_service: Any, session_key: str) -> bool:
         return True
     try:
         for candidate in _loop_keys(session_key):
-            loop = getter(candidate)
-            if loop is not None and getattr(loop, "active", False) is True:
+            for loop in watches.slot_rows(nudge_service, candidate):
+                if getattr(loop, "active", False) is not True:
+                    continue
                 if (getattr(loop, "consecutive_failed_cycles", 0) or 0) > 0 or (
                     getattr(loop, "consecutive_start_failures", 0) or 0
                 ) > 0:
@@ -405,12 +408,21 @@ def worker_loop_held(nudge_service: Any, session_key: str) -> bool:
         from kiro_crew.autonudge_service.model import budget_elapsed, cap_reached
 
         for candidate in _loop_keys(session_key):
-            loop = getter(candidate)
-            if loop is not None and getattr(loop, "active", False) is True:
-                return bool(
-                    getattr(loop, "approval_stalled", False)
-                    or budget_elapsed(loop)
-                    or cap_reached(loop)
+            active = [
+                loop
+                for loop in watches.slot_rows(nudge_service, candidate)
+                if getattr(loop, "active", False) is True
+            ]
+            if active:
+                # Held only when EVERY active watch is held: one that can still fire
+                # keeps the worker's ``wake_at`` honoured (one row off = today).
+                return all(
+                    bool(
+                        getattr(loop, "approval_stalled", False)
+                        or budget_elapsed(loop)
+                        or cap_reached(loop)
+                    )
+                    for loop in active
                 )
     except Exception:
         logger.debug("wake gate: loop hold lookup failed for %s", session_key, exc_info=True)

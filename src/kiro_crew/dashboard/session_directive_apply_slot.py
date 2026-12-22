@@ -181,7 +181,14 @@ async def _refuse_unvouched_wake_reset(
     def _live_loop() -> Any:
         svc = get_instance()
         binding = _binding(session_key)
-        current = svc.get_by_slot(binding) if svc is not None and binding else None
+        from kiro_crew import autonudge_watches as watches
+
+        # Per-watch identity on: the current row of the wake's own watch.
+        current = (
+            watches.current_row(svc, binding, loop_id=wake_loop_id)
+            if svc is not None and binding
+            else None
+        )
         if (
             not wake_loop_id
             or current is None

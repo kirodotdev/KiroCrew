@@ -366,6 +366,9 @@ _BASE_NUDGELOOP_FIELDS: list[tuple[str, str | None]] = [
     ("self_armed", "False"),
     ("config_generation", "0"),
     ("default_patrol", "False"),
+    # Per-watch identity (routing part ``watches``): appended, defaulted, never written
+    # when empty, so every pre-existing row and the store bytes below are unchanged.
+    ("watch_id", "''"),
 ]
 
 

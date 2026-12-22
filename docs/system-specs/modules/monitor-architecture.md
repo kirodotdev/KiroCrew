@@ -2016,3 +2016,68 @@ pieces hold today's behaviour in place. Neither changes what runs.
   `register_hook` callbacks. Each test names its case in its docstring. Where
   `main` differs from the routing design, the docstring says `Finding:` and the
   test pins what `main` does.
+
+## Per-watch identity: several watches on one session (`routing.core` part `watches`)
+
+Owner-approved behaviour change, active only while `routing_core.mode("watches")` is
+`on`. Off, and with the part listed in `routing.fallback`, everything above holds
+unchanged: one loop per slot, the create-only 409, the default-patrol displacement
+and `active-other-watch` on a bind. Shadow runs today's code and only records, per
+arm, what the per-watch arm would have done (`"<today>-><per-watch>"`, for example
+`refused->arm-beside`; `autonudge_watches.shadow_stats(svc)`), and per fire whether
+the admission claim below would have read busy. Module: `kiro_crew/autonudge_watches.py`.
+
+**Identity.** A watch is one `NudgeLoop` row; its stable id (`watch_identity`) is
+`work-ledger` for the patrol (a monitor of kind `work-ledger`, or a default patrol),
+`pr:<owner/repo#n>` for a `monitor_watch` on a pull request (`<kind>:<target>` for
+another structured kind) and `prompt` for a `monitor_start` loop. A re-arm of the same
+id meets its own row under every rule above (create-only, retained evidence, wake in
+flight, future version, default-patrol displacement); a different id arms beside it.
+A slot holds at most `MAX_WATCHES_PER_SLOT` (4) rows; past that the arm is refused.
+The other per-watch fields already exist on the row: owner (`self_armed`,
+`monitor.creation_surface`), subject, next check (`next_due_ts`,
+`monitor.next_probe_at`), last observation, budget, stop rule and revision
+(`config_generation`, per row). Timers, the fire window and cycle claims are keyed by
+loop id, so stopping one watch never touches a sibling's timer.
+
+**Store.** The slot's first watch is its legacy watch: `watch_id` empty, stored in
+`"loops"` with exactly today's bytes (an empty `watch_id` is never written). A watch
+armed beside it carries `watch_id` and is moved, at the store's one write sink
+(`store.split_watch_rows`), into a top-level `"watches"` list of the same
+`autonudge.json`: same atomic write, same row digests, same quarantine. With the part
+not `on` at load, `"watches"` rows are held verbatim (`LoopStore.held_watches`) and
+re-emitted by every write, never armed; a later load under `on` arms them. A gateway
+predating this field reads only `"loops"`, runs the legacy watch, and drops
+`"watches"` on its next write: **downgrading stops the extra watches** (fail safe:
+they never fire unattended under a build that cannot address them).
+
+**Turn admission.** Still one turn per session. `firing._run_fire_cycle` takes a
+per-slot, non-blocking claim (`admit_turn`) around the fire callback; a watch whose
+slot is admitting a sibling's turn reads as busy, its cycle claim is released and it
+re-arms on its ordinary busy backoff. Non-blocking because a channel fire awaits its
+whole turn.
+
+**Readers.** Under `on` the slot-scoped readers are plural: the turn hooks
+(`notify_turn_complete`, `notify_user_input`, `notify_cycle_landed` act on every
+watch; a turn's `nudge_turn` label and a start failure go to the watch that fired
+last, a shortcut until the hook carries the loop id), the approval hold (an
+unanswered prompt holds every watch; a person releases every watch),
+`remove_by_slot`, `conductor_patrol` (the `work-ledger` watch only, so the patrol
+arms beside a PR watch), `conductor_wake.work_ledger_loop_id`, `ledger_wake`
+(`worker_loop_will_fire` / `_failing`: any watch; `worker_loop_held`: only when
+every active watch is held). `GET /api/autonudge/slot/{slot}` and
+`/api/autonudge/session-monitor` keep `loop` / `monitor` as the legacy watch and add
+`watches: [...]`. `monitor_stop`, `autonudge_stop` and `monitor_update` take an
+optional `watch_id`: absent with one watch is today; absent with several is refused,
+naming the ids (a wake addresses its own watch); off the argument is ignored.
+
+**Stale wakes.** Every stale-wake check compares the wake's loop id with the current
+row of the wake's OWN watch (`current_row`), never with a sibling, and an arm from a
+wake whose loop is no longer its watch's current row is refused, so a late wake of a
+stopped watch cannot revive it.
+
+**Runtime port.** The watch controller (`WatchController`, built by the service with
+its collaborators injected: the loop table, the slot-key fold, the fire predicate and
+the mode) implements `event_core.ports.LoopDrivesQuery`; `watch_queries.AutoNudgeLoopDrives`
+(what `routing_boot.gateway_runtime` hands `runtime_port.Runtime`) asks it for every
+watch under `on`, so a held patrol does not hide a prompt loop beside it.

@@ -974,13 +974,19 @@ def work_ledger_loop_id(svc: Any, conductor_slot_key: str) -> str:
     """
     if svc is None or not conductor_slot_key:
         return ""
+    from kiro_crew import autonudge_watches as watches
     from kiro_crew import probes
 
     getter = getattr(svc, "get_by_slot", None)
     if not callable(getter):
         return ""
     try:
-        loop = getter(conductor_slot_key)
+        # Per-watch identity on: the slot's ``work-ledger`` watch, beside any other.
+        loop = (
+            watches.find_watch(svc, conductor_slot_key, watches.WORK_LEDGER_WATCH)
+            if watches.watches_on()
+            else getter(conductor_slot_key)
+        )
     except Exception:  # pragma: no cover - a loop-table read must not fail a trigger
         logger.debug("conductor wake: loop lookup failed for %s", conductor_slot_key)
         return ""

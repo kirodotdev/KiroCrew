@@ -23,7 +23,9 @@ import time
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import autonudge_stop_log, validation
+from kiro_crew import autonudge_stop_log
+from kiro_crew import autonudge_watches as watches
+from kiro_crew import validation
 from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.autonudge_service.gate import _MAX_QUIET_STREAK
 from kiro_crew.autonudge_service.model import (
@@ -478,6 +480,7 @@ def _load(self: AutoNudgeService) -> None:
     self._store.sidecar_seen = set()
     # Re-read per load: a row repaired between loads must stop being carried.
     self._store.unparsed_rows = []
+    self._store.held_watches = []
     # No turn is in flight across a load, so no claim can be owed.
     self._store.delivering_claim = {}
     # Re-derived below from each row's own marker, never carried across a load.
@@ -546,7 +549,26 @@ def _load(self: AutoNudgeService) -> None:
             type(data["loops"]).__name__,
         )
         return
+    if "watches" in data and not isinstance(data["watches"], list):
+        self._store.load_refused = True
+        logger.error(
+            "AutoNudge: refusing to arm any loop — the store at %s carries %s under "
+            "'watches' instead of a list, so its rows cannot be enumerated. Writes are "
+            "refused (a write would delete them); fix the file and restart.",
+            self._path,
+            type(data["watches"]).__name__,
+        )
+        return
     store_rows = _rows_or_empty(data.get("loops"))
+    # Additional watches (``autonudge_watches``): armed beside the slot's
+    # legacy watch only while the ``watches`` routing part is ``on``; otherwise held
+    # verbatim and re-emitted by every write, never armed.
+    watch_rows = _rows_or_empty(data.get("watches"))
+    if watch_rows and not watches.arms_stored_watches():
+        self._store.held_watches = deepcopy(watch_rows)
+        watch_rows = []
+    watch_row_ids = {id(raw) for raw in watch_rows}
+    store_rows = store_rows + watch_rows
     # The store is agent-writable, so only a row whose digest the gateway recorded at
     # its commit may arm. No record yet is the first start on this build: adopt, once.
     recorded = self._store.read_row_digests()
@@ -987,7 +1009,13 @@ def _load(self: AutoNudgeService) -> None:
             )
             # Without this, a sibling flagging the store dirty makes the rewrite delete
             # this row permanently -- the warning above is then its only other trace.
-            self._store.unparsed_rows.append(raw)
+            if id(raw) in watch_row_ids:
+                self._store.held_watches.append(raw)
+            else:
+                self._store.unparsed_rows.append(raw)
+            continue
+        if not watches.loaded_watch_ok(loop, from_watches=id(raw) in watch_row_ids):
+            self._store.held_watches.append(raw)
             continue
         self._loops[loop.id] = loop
         if repaired != loop.stop_sentinel_path:

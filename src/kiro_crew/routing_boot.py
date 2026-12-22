@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew import routing_core
 from kiro_crew.event_core.ports import Guard
 from kiro_crew.runtime_port import Runtime
 from kiro_crew.watch_queries import AutoNudgeLoopDrives
@@ -17,7 +18,7 @@ def loop_drives_query() -> AutoNudgeLoopDrives:
     """The watch side's ``LoopDrivesQuery`` over the running AutoNudge service."""
     from kiro_crew.autonudge import get_instance
 
-    return AutoNudgeLoopDrives(get_instance)
+    return AutoNudgeLoopDrives(get_instance, mode=lambda: routing_core.mode("watches"))
 
 
 def gateway_runtime(gateway: Any) -> Runtime:

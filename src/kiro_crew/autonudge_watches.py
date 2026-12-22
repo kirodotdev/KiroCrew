@@ -1,0 +1,444 @@
+"""Per-watch identity: several watches on one session slot (``routing.core`` part ``watches``).
+
+Owner-approved behaviour change, active only while ``routing_core.mode("watches")`` is
+``on``. Off (and with the part in ``routing.fallback``) every caller takes today's path
+unchanged: one loop per slot, create-only 409s and default-patrol displacement exactly as
+before. Shadow runs today's path and only records what the per-watch arm would have done.
+
+A **watch** is one ``NudgeLoop`` row. Its identity (:func:`watch_identity`) is stable so a
+re-arm finds its own watch instead of stacking a second one:
+
+* ``work-ledger`` -- the conductor patrol (any loop whose monitor reads the work ledger,
+  or a default patrol);
+* ``pr:<owner/repo#n>`` -- a ``monitor_watch`` on a pull request; ``<kind>:<target>`` for
+  any other structured monitor kind;
+* ``prompt`` -- a ``monitor_start`` prompt loop.
+
+The slot's first watch is its **legacy watch**: ``watch_id`` empty, stored in the store's
+``"loops"`` list exactly as before. A watch armed beside it carries its ``watch_id`` and is
+stored in a top-level ``"watches"`` list of the same file (``store.split_watch_rows``),
+which a gateway predating this module never reads: it runs the legacy watch only and drops
+the list on its next write, so the extra watches stop rather than fire unattended.
+
+Every other per-watch field already exists on the row: owner (``self_armed``, the monitor's
+``creation_surface``), subject (``watch``, ``monitor.kind``/``target``), next check
+(``next_due_ts``), last observation, budget (``max_cycles``, ``max_runtime_secs``,
+``monitor.budgets``), stop rule (``stopped_reason``, ``stop_sentinel_path``) and revision
+(``config_generation``). Timers, the fire window and cycle claims are keyed by loop id, so
+stopping one watch never touches a sibling's timer.
+
+Turn admission stays one turn per session: :func:`admit_turn` is a per-slot, non-blocking
+claim taken around the fire callback, so two watches due at once start exactly one turn and
+the loser re-arms on its ordinary busy backoff.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import Counter
+from typing import TYPE_CHECKING, Any, Callable, Iterable
+
+from kiro_crew import routing_core
+
+if TYPE_CHECKING:
+    from kiro_crew.autonudge import AutoNudgeService
+
+logger = logging.getLogger("kiro_crew.autonudge")
+
+PART = "watches"
+WORK_LEDGER_WATCH = "work-ledger"
+PROMPT_WATCH = "prompt"
+#: Rows (active or retained) one slot may hold under ``on``; an arm past it is refused.
+MAX_WATCHES_PER_SLOT = 4
+#: Longest stored ``watch_id``; a longer stored value is cut, never trusted to grow.
+MAX_WATCH_ID_CHARS = 200
+#: The GitHub pull-request kind (``monitoring.registry.GITHUB_PULL_REQUEST``), spelled here
+#: so this module stays import-light.
+_PR_KIND = "github_pull_request"
+_WORK_LEDGER_KIND = "work-ledger"
+
+
+def mode() -> str:
+    """This part's mode, read live (``routing_core.mode``)."""
+    return routing_core.mode(PART)
+
+
+def watches_on() -> bool:
+    return mode() == "on"
+
+
+def arms_stored_watches() -> bool:
+    """Whether a load arms the store's ``"watches"`` rows (else they are held)."""
+    return watches_on()
+
+
+def shadow_stats(svc: Any) -> dict[str, int]:
+    """The shadow readings *svc*'s controller counted, ``"<today>-><per-watch>"`` -> n."""
+    controller = controller_of(svc)
+    return dict(controller.shadow_counts) if controller is not None else {}
+
+
+def _shadow_record(svc: Any, key: str, detail: str, started: float) -> None:
+    controller = controller_of(svc)
+    if controller is not None:
+        controller.shadow_counts[key] += 1
+    logger.info(
+        "AutoNudge watches shadow: %s (%s) in %.1fms",
+        key,
+        detail,
+        (time.perf_counter() - started) * 1000.0,
+    )
+
+
+# ── identity ──
+
+
+def monitor_watch_id(kind: str, target: str) -> str:
+    kind, target = str(kind or ""), str(target or "")
+    if kind == _WORK_LEDGER_KIND:
+        return WORK_LEDGER_WATCH
+    if kind == _PR_KIND:
+        return f"pr:{target}"
+    return f"{kind}:{target}"
+
+
+def prompt_watch_id(watch: str, default_patrol: bool) -> str:
+    """The watch a prompt-loop arm (``monitor_start``, the patrol) addresses."""
+    if default_patrol or str(watch or "").strip() == WORK_LEDGER_WATCH:
+        return WORK_LEDGER_WATCH
+    return PROMPT_WATCH
+
+
+def watch_identity(loop: Any) -> str:
+    """*loop*'s stable watch id: its stored ``watch_id``, else derived from the row."""
+    stored = getattr(loop, "watch_id", "")
+    if isinstance(stored, str) and stored:
+        return stored
+    monitor = getattr(loop, "monitor", None)
+    kind = str(getattr(monitor, "kind", "") or "") if monitor is not None else ""
+    if kind == _WORK_LEDGER_KIND or getattr(loop, "default_patrol", False) is True:
+        return WORK_LEDGER_WATCH
+    if monitor is not None and not getattr(loop, "gate", False):
+        return monitor_watch_id(kind, str(getattr(monitor, "target", "") or ""))
+    return PROMPT_WATCH
+
+
+def loaded_watch_ok(loop: Any, *, from_watches: bool) -> bool:
+    """Normalise a loaded row's ``watch_id``; False holds a ``"watches"`` row unarmed.
+
+    A ``"loops"`` row is the legacy watch by where it is stored, so any ``watch_id`` it
+    carries is cleared. A ``"watches"`` row without a usable id cannot be addressed.
+    """
+    raw = getattr(loop, "watch_id", "")
+    if not from_watches:
+        loop.watch_id = ""
+        return True
+    if not isinstance(raw, str) or not raw.strip():
+        logger.warning("AutoNudge: holding stored watch %s -- it has no watch_id", loop.id)
+        return False
+    loop.watch_id = raw.strip()[:MAX_WATCH_ID_CHARS]
+    return True
+
+
+# ── slot lookups ──
+
+
+class WatchController:
+    """The slot -> watches view of one service's loop table, with its collaborators injected.
+
+    Built once by the service at construction (``AutoNudgeService.__init__``): *rows* reads
+    the live loop table, *is_channel_key* and *fold* are the slot-key rules ``_find_by_slot``
+    uses, and *will_fire* is the per-row "its next tick fires a turn" predicate
+    (``ledger_wake``'s). Nothing here looks up a service, a gateway or a config singleton.
+
+    :meth:`drives` is this controller's ``LoopDrivesQuery``: the Runtime asks it whether a
+    session's loops will drive its next turn, instead of importing the watch module.
+    """
+
+    def __init__(
+        self,
+        *,
+        rows: Callable[[], Iterable[Any]],
+        is_channel_key: Callable[[str], bool],
+        fold: Callable[[str], str],
+        will_fire: Callable[[Any], bool],
+        mode: Callable[[], str],
+    ) -> None:
+        self._rows = rows
+        self._is_channel_key = is_channel_key
+        self._fold = fold
+        self._will_fire = will_fire
+        self._mode = mode
+        #: Shadow readings, in memory only (:func:`shadow_stats`).
+        self.shadow_counts: Counter[str] = Counter()
+        #: Slot keys admitting a fire callback right now (:func:`admit_turn`).
+        self.admitting: set[str] = set()
+        self.admitting_shadow: set[str] = set()
+
+    def find_all(self, slot_key: str) -> list[Any]:
+        """Every row on *slot_key* (legacy watch first): exact match, else the fold."""
+        rows = list(self._rows())
+        found = [lp for lp in rows if lp.slot_key == slot_key]
+        if not found and slot_key and not self._is_channel_key(slot_key):
+            found = [
+                lp
+                for lp in rows
+                if self._is_channel_key(lp.slot_key) and self._fold(lp.slot_key) == slot_key
+            ]
+        return sorted(found, key=lambda lp: 0 if not getattr(lp, "watch_id", "") else 1)
+
+    def find_watch(self, slot_key: str, watch_id: str) -> Any:
+        for lp in self.find_all(slot_key):
+            if watch_identity(lp) == watch_id:
+                return lp
+        return None
+
+    def drives(self, session_key: str) -> bool:
+        """``LoopDrivesQuery``: whether an ACTIVE watch on *session_key* fires its next turn.
+
+        Every watch under ``on``; the slot's legacy watch otherwise. Unreadable is False.
+        """
+        try:
+            rows = self.find_all(session_key)
+            if self._mode() != "on":
+                rows = rows[:1]
+            return any(getattr(lp, "active", False) is True and self._will_fire(lp) for lp in rows)
+        except Exception:  # noqa: BLE001 - a query never fails its caller
+            logger.debug("watches: drives(%s) unreadable", session_key, exc_info=True)
+            return False
+
+
+def controller_of(svc: Any) -> WatchController | None:
+    """The controller the service was built with, or ``None`` (a test fake)."""
+    found = getattr(svc, "_watches", None)
+    return found if isinstance(found, WatchController) else None
+
+
+def find_all(svc: Any, slot_key: str) -> list[Any]:
+    """Every row on *slot_key* (legacy watch first). A service without a controller (a
+    test fake) answers through ``get_by_slot``."""
+    controller = controller_of(svc)
+    if controller is not None:
+        return controller.find_all(slot_key)
+    getter = getattr(svc, "get_by_slot", None)
+    one = getter(slot_key) if callable(getter) else None
+    return [one] if one is not None else []
+
+
+def find_watch(svc: Any, slot_key: str, watch_id: str) -> Any:
+    for lp in find_all(svc, slot_key):
+        if watch_identity(lp) == watch_id:
+            return lp
+    return None
+
+
+def slot_rows(svc: Any, slot_key: str) -> list[Any]:
+    """The rows a slot-scoped reader judges: every watch under ``on``, else the legacy row.
+
+    Off answers exactly ``[get_by_slot(slot_key)]`` (or ``[]``), so a plural reader keeps
+    today's reading byte for byte. Lookup errors propagate, as they did.
+    """
+    if watches_on() and controller_of(svc) is not None:
+        return find_all(svc, slot_key)
+    getter = getattr(svc, "get_by_slot", None)
+    one = getter(slot_key) if callable(getter) else None
+    return [one] if one is not None else []
+
+
+def legacy_row(svc: Any, slot_key: str) -> Any:
+    rows = find_all(svc, slot_key)
+    return rows[0] if rows else None
+
+
+def current_row(svc: Any, binding: str, *, loop_id: str = "", watch: str = "") -> Any:
+    """The row a stale-wake check compares a wake's loop id against.
+
+    Off: the slot's one loop (``get_by_slot``), as today. On: the current row of the
+    WAKE'S OWN watch (*watch*, else the identity of the row *loop_id* names), so a wake
+    is judged against its watch and never against a sibling. A wake whose row is gone
+    and whose watch is unknown has no current row.
+    """
+    if not watches_on():
+        return svc.get_by_slot(binding)
+    wid = watch
+    if not wid and loop_id:
+        row = svc.get_by_id(loop_id)
+        if row is not None and row in find_all(svc, binding):
+            wid = watch_identity(row)
+    return find_watch(svc, binding, wid) if wid else None
+
+
+def resolve_target(
+    svc: Any, binding: str, watch_id: str = "", *, wake_loop_id: str = ""
+) -> tuple[Any, str]:
+    """The row a stop or update addresses, and a refusal text when it cannot be chosen.
+
+    Off: ``get_by_slot`` (the optional ``watch_id`` argument is ignored, as today's tools
+    have none). On: a named watch must exist; with none named, a wake addresses its own
+    watch, one watch is the target as today, and several are refused by name -- a stop
+    never ends every watch silently.
+    """
+    if not watches_on():
+        return svc.get_by_slot(binding), ""
+    rows = find_all(svc, binding)
+    ids = ", ".join(watch_identity(lp) for lp in rows)
+    if watch_id:
+        for lp in rows:
+            if watch_identity(lp) == watch_id or lp.id == watch_id:
+                return lp, ""
+        if not rows:
+            return None, ""
+        return None, f"No watch {watch_id!r} on this session; its watches are: {ids}."
+    if wake_loop_id:
+        for lp in rows:
+            if lp.id == wake_loop_id:
+                return lp, ""
+    if len(rows) <= 1:
+        return (rows[0] if rows else None), ""
+    return None, (
+        f"This session holds several watches ({ids}); pass watch_id to choose one. "
+        "Nothing was changed."
+    )
+
+
+# ── arming ──
+
+
+def _arm_outcome(
+    existing: Any, *, replace_existing: bool, replace_stopped: bool, displaces_default: bool
+) -> str:
+    if existing is None:
+        return "new"
+    if displaces_default:
+        return "displaced"
+    if not replace_existing and (getattr(existing, "active", False) or not replace_stopped):
+        return "refused"
+    return "replaced"
+
+
+def arm_existing(svc: AutoNudgeService, slot_key: str, watch_id: str) -> tuple[Any, str]:
+    """Under ``on``: (the row of *watch_id* on the slot or ``None``, the new row's ``watch_id``).
+
+    The new row keeps the replaced row's placement; a first watch on an empty slot is the
+    legacy watch (``""``); any other is stored beside it under *watch_id*. Every existing
+    create-only, evidence and in-flight rule then applies to the returned row only.
+    """
+    from kiro_crew.autonudge_service.model import MonitorUpdateConflict
+
+    rows = find_all(svc, slot_key)
+    existing = next((lp for lp in rows if watch_identity(lp) == watch_id), None)
+    if existing is not None:
+        return existing, existing.watch_id
+    if not rows:
+        return None, ""
+    if len(rows) >= MAX_WATCHES_PER_SLOT:
+        raise MonitorUpdateConflict(
+            f"session already holds {len(rows)} watches (the limit); stop one first"
+        )
+    return None, watch_id
+
+
+def legacy_or_watch(
+    svc: AutoNudgeService,
+    slot_key: str,
+    watch_id: str,
+    *,
+    replace_existing: bool,
+    replace_stopped: bool,
+    displaces: Any,
+) -> tuple[Any, str | None]:
+    """The arm path's lookup: ``(existing, new watch_id or None)``.
+
+    ``None`` as the second value means today's path (off or shadow): *existing* is the
+    slot's one loop. Shadow also records what the per-watch arm would have done;
+    *displaces* answers the default-patrol displacement for a candidate row.
+    """
+    current = mode()
+    if current == "on":
+        return arm_existing(svc, slot_key, watch_id)
+    legacy = svc._find_by_slot(slot_key)
+    if current == "shadow":
+        started = time.perf_counter()
+        try:
+            today = _arm_outcome(
+                legacy,
+                replace_existing=replace_existing,
+                replace_stopped=replace_stopped,
+                displaces_default=bool(displaces(legacy)),
+            )
+            target = next(
+                (lp for lp in find_all(svc, slot_key) if watch_identity(lp) == watch_id), None
+            )
+            would = (
+                "arm-beside"
+                if target is None and legacy is not None
+                else _arm_outcome(
+                    target,
+                    replace_existing=replace_existing,
+                    replace_stopped=replace_stopped,
+                    displaces_default=bool(displaces(target)),
+                )
+            )
+            _shadow_record(svc, f"{today}->{would}", f"slot {slot_key} watch {watch_id}", started)
+        except Exception:  # noqa: BLE001 - shadow never reaches the old path
+            logger.debug("AutoNudge watches shadow failed", exc_info=True)
+    return legacy, None
+
+
+# ── turn admission ──
+
+
+def admit_turn(svc: Any, loop: Any) -> tuple[bool, str]:
+    """Claim *loop*'s slot for one fire callback: ``(admitted, key to release)``.
+
+    Non-blocking: a held slot answers not admitted, which the fire path settles as a busy
+    refusal (the watch re-arms on backoff), because a channel fire awaits its whole turn
+    and a blocking lock would queue watches behind it. Off admits everything and claims
+    nothing; shadow claims a shadow set and only counts what would have been refused.
+    """
+    current = mode()
+    controller = controller_of(svc)
+    if current == "off" or controller is None:
+        return True, ""
+    key = str(getattr(loop, "slot_key", "") or "")
+    if current == "shadow":
+        try:
+            held = controller.admitting_shadow
+            if key in held:
+                _shadow_record(
+                    svc, "admitted->busy", f"slot {key} loop {loop.id}", time.perf_counter()
+                )
+                return True, ""
+            held.add(key)
+            return True, "shadow:" + key
+        except Exception:  # noqa: BLE001 - shadow never reaches the old path
+            return True, ""
+    held = controller.admitting
+    if key in held:
+        logger.info(
+            "AutoNudge: watch %s found its session admitting another watch's turn -- busy",
+            loop.id,
+        )
+        return False, ""
+    held.add(key)
+    return True, key
+
+
+def release_turn(svc: Any, key: str) -> None:
+    controller = controller_of(svc)
+    if not key or controller is None:
+        return
+    if key.startswith("shadow:"):
+        controller.admitting_shadow.discard(key[len("shadow:") :])
+        return
+    controller.admitting.discard(key)
+
+
+def busiest_watch(rows: list[Any]) -> Any:
+    """The watch whose turn most recently fired: the one a turn's facts belong to.
+
+    shortcut: the turn-end hook does not carry the delivering loop id, so the latest
+    ``last_fire_ts`` stands in for it; upgrade when ``notify_turn_complete`` gets the id.
+    """
+    return max(rows, key=lambda lp: getattr(lp, "last_fire_ts", 0.0) or 0.0) if rows else None

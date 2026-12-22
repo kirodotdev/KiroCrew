@@ -26,6 +26,7 @@ from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Awaitable, Callable, Iterator, Mapping, Sequence
 
 from kiro_crew import autonudge_stop_log
+from kiro_crew import autonudge_watches as watches
 from kiro_crew.autonudge_service.maintenance import (
     _DurabilityDrain,
     _maintenance_lock,
@@ -236,7 +237,22 @@ async def _add_monitor_locked(
                     "session changed before monitor arm committed",
                     reason=NudgeAdmissionReason.SESSION_CHANGED,
                 )
-            existing = self._find_by_slot(slot_key)
+            # Per-watch identity on (``watches``): ``existing`` is THIS watch's row; a
+            # restart names its row by id, so it addresses that row whatever its watch.
+            existing, new_watch_id = watches.legacy_or_watch(
+                self,
+                slot_key,
+                watches.monitor_watch_id(kind, target),
+                replace_existing=replace_existing,
+                replace_stopped=replace_stopped,
+                displaces=lambda row: bool(
+                    row is not None and row.default_patrol is True and row.active
+                ),
+            )
+            if new_watch_id is not None and expected_existing_monitor_id is not None:
+                named = self._loops.get(expected_existing_monitor_id)
+                if named is not None and named in watches.find_all(self, slot_key):
+                    existing, new_watch_id = named, named.watch_id
             if expected_existing_monitor_id is not None:
                 existing_monitor = existing.monitor if existing is not None else None
                 if (
@@ -353,6 +369,8 @@ async def _add_monitor_locked(
                 monitor=monitor,
                 self_armed=self_armed,
             )
+            if new_watch_id:
+                loop.watch_id = new_watch_id
             deferred_prior = (
                 deepcopy(existing)
                 if existing is not None and defer_replaced_trust_revocation

@@ -1396,8 +1396,16 @@ async def authorize_and_add_nudge(
     if len(message) > 8000:
         return _deny("message too long (max 8000 chars)", 400)
     if monitor is None:
+        from kiro_crew import autonudge_watches as watches
+
         get_by_slot = getattr(svc, "get_by_slot", None)
-        existing = get_by_slot(slot_key) if callable(get_by_slot) else None
+        if watches.watches_on():
+            # Per-watch identity: the arm meets only its own watch's row.
+            existing = watches.find_watch(
+                svc, slot_key, watches.prompt_watch_id(watch, default_patrol)
+            )
+        else:
+            existing = get_by_slot(slot_key) if callable(get_by_slot) else None
         existing_monitor = getattr(existing, "monitor", None)
         # The service lets a non-default arm replace an ACTIVE default patrol even
         # mid-wake (``mutations._add_unserialized``); refusing here first would

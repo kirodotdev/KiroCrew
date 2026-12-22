@@ -351,6 +351,13 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "Why the loop is being stopped (logged for audit)",
                     },
+                    "watch_id": {
+                        "type": "string",
+                        "description": (
+                            "Optional: which watch on this session to address when it holds several "
+                            "(e.g. work-ledger, pr:owner/repo#12, prompt). Omit when it holds one."
+                        ),
+                    },
                 },
             },
         },
@@ -566,7 +573,16 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             ),
             "inputSchema": {
                 "type": "object",
-                "properties": {"reason": {"type": "string"}},
+                "properties": {
+                    "reason": {"type": "string"},
+                    "watch_id": {
+                        "type": "string",
+                        "description": (
+                            "Optional: which watch on this session to address when it holds several "
+                            "(e.g. work-ledger, pr:owner/repo#12, prompt). Omit when it holds one."
+                        ),
+                    },
+                },
             },
         },
         {
@@ -846,6 +862,13 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "watch_id": {
+                        "type": "string",
+                        "description": (
+                            "Optional: which watch on this session to address when it holds several "
+                            "(e.g. work-ledger, pr:owner/repo#12, prompt). Omit when it holds one."
+                        ),
+                    },
                     "message": {
                         "type": "string",
                         "description": (

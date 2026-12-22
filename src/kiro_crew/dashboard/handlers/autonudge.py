@@ -10,6 +10,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import autonudge_watches as watches
 from kiro_crew.apps.permissions import (
     CHAT_SLOTS_NOT_DECLARED,
     SESSION_APPROVAL_DISABLED,
@@ -222,6 +223,9 @@ def _serialize(loop: Any) -> dict[str, Any]:
     # which is the watched subject's discussion by another name. No surface renders
     # it, so no reader is worse off without it.
     payload.pop("judge_pr_seen", None)
+    if not payload.get("watch_id"):
+        # The legacy watch keeps its exact shape (per-watch identity, ``autonudge_watches``).
+        payload.pop("watch_id", None)
     for key, value in payload.items():
         payload[key] = _project_field(key, value)
     if loop.monitor is None:
@@ -287,6 +291,8 @@ def _serialize_monitor(loop: Any) -> dict[str, Any]:
 #: ``goal_token`` is an authorisation a client sends back, not a fact about the subject.
 _MONITOR_WITHHELD_LEGACY_FIELDS = frozenset(
     {
+        # Per-watch identity: the ``watches`` list of the slot route carries it.
+        "watch_id",
         "monitor",
         "message",
         "banner",
@@ -760,12 +766,17 @@ async def api_autonudge_get(request: web.Request) -> web.Response:
     if svc is None:
         return web.json_response({"enabled": False, "loop": None})
     loop = svc.get_by_slot(slot_key)
-    return web.json_response(
-        {
-            "enabled": True,
-            "loop": _serialize_for_legacy_reader(loop) if loop is not None else None,
-        }
-    )
+    payload: dict[str, Any] = {
+        "enabled": True,
+        "loop": _serialize_for_legacy_reader(loop) if loop is not None else None,
+    }
+    if watches.watches_on():
+        # Additive (per-watch identity on): ``loop`` stays the legacy watch for old clients.
+        payload["watches"] = [
+            {**_serialize_for_legacy_reader(lp), "watch_id": watches.watch_identity(lp)}
+            for lp in watches.find_all(svc, slot_key)
+        ]
+    return web.json_response(payload)
 
 
 async def api_session_monitor_get(request: web.Request) -> web.Response:
@@ -811,6 +822,10 @@ async def api_session_monitor_get(request: web.Request) -> web.Response:
     def _reading(payload: dict[str, Any]) -> web.Response:
         if hosting_refusal:
             payload["hosting_refusal"] = hosting_refusal
+        if watches.watches_on():
+            # Additive (per-watch identity on): the top-level reading stays the legacy
+            # watch; every watch on the session is listed beside it.
+            payload["watches"] = [_watch_reading(lp) for lp in watches.find_all(svc, binding)]
         return web.json_response(payload)
 
     loop = svc.get_by_slot(binding)
@@ -841,6 +856,23 @@ async def api_session_monitor_get(request: web.Request) -> web.Response:
             "autonudge_loop": None,
         }
     )
+
+
+def _watch_reading(loop: Any) -> dict[str, Any]:
+    """One watch of ``/api/autonudge/session-monitor``'s ``watches`` list."""
+    structured = is_structured_monitor_loop(loop)
+    monitor = loop.monitor if structured else None
+    return {
+        "watch_id": watches.watch_identity(loop),
+        "monitor_id": loop.id,
+        "active": bool(loop.active),
+        "monitor": (
+            _redact_monitor_value(monitor_state_public_dict(monitor))
+            if monitor is not None
+            else None
+        ),
+        "autonudge_loop": None if structured else _autonudge_loop_reading(loop),
+    }
 
 
 async def api_monitors_list(request: web.Request) -> web.Response:
@@ -1729,7 +1761,15 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
     # would find the loop still paused and the press would do nothing. Unarmed,
     # because fire_now arms the tick itself.
     try:
-        await svc.release_approval_hold(existing.slot_key, why="fired by hand", arm=False)
+        if watches.watches_on():
+            # Per-watch identity on: release the watch fired, not the slot's legacy one.
+            from kiro_crew.autonudge_service.timers import release_watch_hold
+
+            await release_watch_hold(
+                svc, existing.slot_key, existing.id, why="fired by hand", arm=False
+            )
+        else:
+            await svc.release_approval_hold(existing.slot_key, why="fired by hand", arm=False)
     except Exception as exc:
         if (
             isinstance(exc, NudgeAdmissionRefused)

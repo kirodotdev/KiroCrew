@@ -56,11 +56,13 @@ import time  # noqa: F401 -- read off this module by callers and tests
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from kiro_crew import autonudge_stop_log  # noqa: F401 -- re-exported
 from kiro_crew import irq  # noqa: F401 -- read off this module by callers and tests
 from kiro_crew import platform_compat  # noqa: F401 -- re-exported
 from kiro_crew import probes  # noqa: F401 -- re-exported
 from kiro_crew import shutdown_event  # noqa: F401 -- re-exported
-from kiro_crew import autonudge_stop_log, validation  # noqa: F401 -- re-exported
+from kiro_crew import validation  # noqa: F401 -- re-exported
+from kiro_crew import autonudge_watches as _watches
 from kiro_crew.atomic_write import (  # noqa: F401 -- read off this module by callers and tests
     fsync_dir,
     replace_with_retry,
@@ -446,6 +448,20 @@ def release_approval_hold_for(slot_key: str | None, *, why: str, arm: bool = Tru
         logger.debug("autonudge.release_approval_hold failed", exc_info=True)
 
 
+def _fold_slot_key(slot_key: str) -> str:
+    # Lazy: autonudge is imported BY the dashboard chat layer.
+    from kiro_crew.dashboard.state import _normalize_slot_key
+
+    return _normalize_slot_key(slot_key)
+
+
+def _will_fire(loop: NudgeLoop) -> bool:
+    # Lazy: ledger_wake reads this service through the watch helpers.
+    from kiro_crew import ledger_wake
+
+    return ledger_wake._loop_can_fire(loop) and not loop.waiting_on_person
+
+
 class AutoNudgeService:
     """Manages reactive per-slot nudge loops with restart-survival."""
 
@@ -514,6 +530,15 @@ class AutoNudgeService:
         #: keeps such a patrol's ticks running while its slot runs a turn.
         self._remote_patrols: set[str] = set()
         self._loops: dict[str, NudgeLoop] = {}
+        #: Per-watch identity (``autonudge_watches``): the slot -> watches view of
+        #: ``_loops``, with its collaborators injected here, once.
+        self._watches = _watches.WatchController(
+            rows=lambda: self._loops.values(),
+            is_channel_key=is_channel_key,
+            fold=_fold_slot_key,
+            will_fire=_will_fire,
+            mode=_watches.mode,
+        )
         self._timers: dict[str, asyncio.Task] = {}
         # Loop ids whose re-arm was requested while their fire window was open.
         # Applied when the window closes (see _timer): a dashboard turn can
@@ -1267,7 +1292,14 @@ class AutoNudgeService:
 
         Exact match wins; the fold is a fallback, and is computed with the
         dashboard's own normalizer so no second derivation of the name exists.
+
+        With per-watch identity on (``autonudge_watches``) a slot may hold
+        several watches; this answers the slot's legacy watch (its first), and
+        ``autonudge_watches.find_all`` answers all of them.
         """
+        if _watches.watches_on():
+            rows = self._watches.find_all(slot_key)
+            return rows[0] if rows else None
         for lp in self._loops.values():
             if lp.slot_key == slot_key:
                 return lp

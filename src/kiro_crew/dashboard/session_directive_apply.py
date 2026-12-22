@@ -49,6 +49,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew import _facade_mirror
+from kiro_crew import autonudge_watches as watches
 from kiro_crew.dashboard.session_directive_apply_monitor import (
     _autonudge_stop,
     _monitor_start,
@@ -404,6 +405,12 @@ async def apply_session_directive_outcome(
                 self_arm_ok=self_arm_ok,
                 producer_is_channel=producer_is_channel,
                 allow_rearm=not producer_is_self_wake,
+                # Per-watch identity on: a wake's revision addresses its own watch.
+                **(
+                    {"wake_loop_id": producer_wake_loop_id if producer_is_self_wake else ""}
+                    if watches.watches_on()
+                    else {}
+                ),
             )
         elif kind == "monitor_stop":
             result = await _monitor_stop(

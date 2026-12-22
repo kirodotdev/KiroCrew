@@ -437,6 +437,13 @@ def _stopped_row_is_replaceable(loop: Any) -> bool:
 
 
 def _loop_on(state: Any, conductor_key: str) -> tuple[Any, Any, str | None]:
+    """The service, the slot's patrol-relevant loop and the slot.
+
+    Today the slot's one loop. With per-watch identity on (``routing.core`` part
+    ``watches``) the slot's ``work-ledger`` watch only, so a PR watch beside it no
+    longer reads as "the slot is taken" and the patrol arms beside it.
+    """
+    from kiro_crew import autonudge_watches as watches
     from kiro_crew.autonudge import get_instance
 
     svc = get_instance()
@@ -444,6 +451,8 @@ def _loop_on(state: Any, conductor_key: str) -> tuple[Any, Any, str | None]:
     if svc is None or slot is None:
         return svc, None, slot
     try:
+        if watches.watches_on():
+            return svc, watches.find_watch(svc, slot, watches.WORK_LEDGER_WATCH), slot
         return svc, svc.get_by_slot(slot), slot
     except Exception:  # noqa: BLE001 - a store read must not fail the caller
         logger.debug("loop lookup failed for %s", slot, exc_info=True)

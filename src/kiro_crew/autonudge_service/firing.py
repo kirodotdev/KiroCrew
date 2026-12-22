@@ -25,6 +25,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew import autonudge_watches as watches
 from kiro_crew import probes, shutdown_event
 from kiro_crew.autonudge_service.gate import (
     _WAKE_FOLLOWUP_TICKS,
@@ -578,8 +579,12 @@ async def _run_fire_cycle(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # Before the await: the turn carrying a wake can fail before delivery returns.
     sent_streak = _failure_streak(loop)
     callback_raised = False
+    # One turn per session however many watches it holds (``watches``): a watch whose
+    # slot is admitting a sibling's turn reads as busy, its claim is released below and
+    # it re-arms on backoff. Off admits without claiming anything.
+    admitted, admission_key = watches.admit_turn(self, loop)
     try:
-        delivered = await self._on_fire(loop)
+        delivered = await self._on_fire(loop) if admitted else False
     except Exception:
         delivered = False
         callback_raised = True
@@ -594,6 +599,8 @@ async def _run_fire_cycle(self: AutoNudgeService, loop: NudgeLoop) -> None:
                 loop.id,
                 self._rearm_fail_count.get(loop.id, 0) + 1,
             )
+    finally:
+        watches.release_turn(self, admission_key)
     # The tick's verdict, counted once before any early exit below. ``failed`` (a
     # defect) and ``refused`` (the slot was mid-turn) stay apart so a wedged callback
     # is not mistaken for a busy session. A refusal counts only while the loop is

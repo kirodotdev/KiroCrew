@@ -28,6 +28,7 @@ from contextlib import AbstractContextManager, contextmanager
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Concatenate, Iterator, ParamSpec, TypeVar
 
+from kiro_crew import autonudge_watches as watches
 from kiro_crew import probes, shutdown_event
 from kiro_crew.autonudge_service.maintenance import _DurabilityDrain
 from kiro_crew.autonudge_service.model import (
@@ -365,6 +366,22 @@ def _held_tick_rearms(loop: NudgeLoop) -> bool:
     return target is not None and target.kind == probes.GH_PR
 
 
+def _hook_rows(svc: AutoNudgeService, slot_key: str) -> list[NudgeLoop]:
+    """The rows a turn-lifecycle hook acts on: every watch on the slot under ``watches``
+    ``on``, else the slot's one loop (today)."""
+    if watches.watches_on():
+        return watches.find_all(svc, slot_key)
+    one = svc._find_by_slot(slot_key)
+    return [one] if one is not None else []
+
+
+def _hook_loop(svc: AutoNudgeService, slot_key: str, loop_id: str) -> NudgeLoop | None:
+    """*loop_id*'s row when a per-watch hook names one, else the slot's one loop."""
+    if loop_id:
+        return svc._loops.get(loop_id)
+    return svc._find_by_slot(slot_key)
+
+
 def notify_approval_stalled(self: AutoNudgeService, slot_key: str) -> None:
     """Record that a tool approval in *slot_key* went unanswered: hold the loop.
 
@@ -385,8 +402,21 @@ def notify_approval_stalled(self: AutoNudgeService, slot_key: str) -> None:
     closes admission is drained, so it is on disk before ``shutdown()`` returns (the
     restart is the next wake that reads it); one after closure is dropped at DEBUG.
     Nothing raises into the approval path.
+
+    With per-watch identity on, every watch on the slot holds: the evidence is that
+    the session cannot act unattended, which no watch of it can then.
     """
-    loop = self._find_by_slot(slot_key)
+    if watches.watches_on():
+        for row in _hook_rows(self, slot_key):
+            _notify_approval_stalled_one(self, slot_key, row, row.id)
+        return
+    _notify_approval_stalled_one(self, slot_key, self._find_by_slot(slot_key), "")
+
+
+def _notify_approval_stalled_one(
+    svc: AutoNudgeService, slot_key: str, loop: NudgeLoop | None, loop_id: str
+) -> None:
+    self = svc
     if not loop or not loop.active or loop.approval_stalled:
         return
     try:
@@ -398,7 +428,9 @@ def notify_approval_stalled(self: AutoNudgeService, slot_key: str) -> None:
         )
         return
     try:
-        task = asyncio.ensure_future(_record_approval_hold(self, slot_key, admission=admission))
+        task = asyncio.ensure_future(
+            _record_approval_hold(self, slot_key, admission=admission, loop_id=loop_id)
+        )
     except RuntimeError:
         # No running loop to write on. The hold is not recorded, which costs at
         # most one more declined cycle, and the next unanswered prompt records it.
@@ -423,6 +455,7 @@ async def _record_approval_hold(
     slot_key: str,
     *,
     admission: _MutationAdmission | None = None,
+    loop_id: str = "",
 ) -> None:
     """Set *slot_key*'s approval hold durably, then announce it.
 
@@ -446,7 +479,7 @@ async def _record_approval_hold(
             )
             return
     async with svc._lock:
-        loop = svc._find_by_slot(slot_key)
+        loop = _hook_loop(svc, slot_key, loop_id)
         if not loop or not loop.active or loop.approval_stalled:
             return
         # A structured monitor does not hold: its tick path never reads the flag
@@ -529,11 +562,26 @@ async def release_approval_hold(
     arms nothing. After closure a held loop's direct caller gets
     ``NudgeAdmissionRefused`` (manual fire answers 503); with no hold, False.
     """
+    return await release_watch_hold(self, slot_key, "", why=why, arm=arm, admission=admission)
+
+
+async def release_watch_hold(
+    svc: AutoNudgeService,
+    slot_key: str,
+    loop_id: str,
+    *,
+    why: str,
+    arm: bool = True,
+    admission: _MutationAdmission | None = None,
+) -> bool:
+    """:meth:`release_approval_hold` for one watch: *loop_id*'s row, or with ``""`` the
+    slot's one loop (per-watch identity, ``kiro_crew.autonudge_watches``)."""
+    self = svc
     if admission is None:
         try:
             admission = self._admit_mutation()
         except NudgeAdmissionRefused:
-            current = self._find_by_slot(slot_key)
+            current = _hook_loop(self, slot_key, loop_id)
             if (
                 not current
                 or not current.active
@@ -556,6 +604,7 @@ async def release_approval_hold(
             why=why,
             arm=arm,
             admission=admission,
+            loop_id=loop_id,
         ),
         cancel_callback_on_exit=True,
         on_failure_log="AutoNudge: detached approval-hold release failed",
@@ -570,10 +619,11 @@ async def _release_approval_hold_admitted(
     why: str,
     arm: bool,
     admission: _MutationAdmission,
+    loop_id: str = "",
 ) -> bool:
     """The approval-hold release transaction once its caller is admitted."""
     async with svc._lock:
-        loop = svc._find_by_slot(slot_key)
+        loop = _hook_loop(svc, slot_key, loop_id)
         if (
             not loop
             or not loop.active
@@ -672,7 +722,23 @@ def _schedule_release(svc: AutoNudgeService, slot_key: str, *, why: str, arm: bo
     """
     if not slot_key:
         return
-    loop = svc._find_by_slot(slot_key)
+    if watches.watches_on():
+        # A person back in the session releases every watch it holds.
+        for row in _hook_rows(svc, slot_key):
+            _schedule_release_one(svc, slot_key, row, why=why, arm=arm, loop_id=row.id)
+        return
+    _schedule_release_one(svc, slot_key, svc._find_by_slot(slot_key), why=why, arm=arm)
+
+
+def _schedule_release_one(
+    svc: AutoNudgeService,
+    slot_key: str,
+    loop: NudgeLoop | None,
+    *,
+    why: str,
+    arm: bool,
+    loop_id: str = "",
+) -> None:
     if loop is None or not loop.approval_stalled:
         return
     try:
@@ -687,6 +753,8 @@ def _schedule_release(svc: AutoNudgeService, slot_key: str, *, why: str, arm: bo
     try:
         task = asyncio.ensure_future(
             svc.release_approval_hold(slot_key, why=why, arm=arm, admission=admission)
+            if not loop_id
+            else release_watch_hold(svc, slot_key, loop_id, why=why, arm=arm, admission=admission)
         )
     except RuntimeError:
         # No running loop: nothing to schedule onto, and the hold stays until the
@@ -730,8 +798,14 @@ def notify_cycle_start_failed(self: AutoNudgeService, slot_key: str) -> None:
     left to ``_timer``, which owns every terminal and scheduling decision and
     evaluates them serialized before a fire -- deciding here would mean
     touching a timer that may be mid-fire.
+
+    With per-watch identity on, the failed cycle is charged to the watch that fired
+    last (``watches.busiest_watch``), not to every watch on the slot.
     """
-    loop = self._find_by_slot(slot_key)
+    if watches.watches_on():
+        loop = watches.busiest_watch([lp for lp in _hook_rows(self, slot_key) if lp.active])
+    else:
+        loop = self._find_by_slot(slot_key)
     if not loop or not loop.active:
         return
     loop.consecutive_start_failures += 1
@@ -873,8 +947,18 @@ def notify_cycle_landed(self: AutoNudgeService, slot_key: str) -> None:
     detached via ``_persist_soon``: a lost clear only leaves a stale streak, which can
     slow a loop but never fire one early. The dangerous direction is the increment,
     which ``notify_cycle_failed`` awaits under the lock with rollback.
+
+    With per-watch identity on, a landed turn clears every watch on the slot.
     """
-    loop = self._find_by_slot(slot_key)
+    if watches.watches_on():
+        for row in _hook_rows(self, slot_key):
+            _notify_cycle_landed_one(self, row)
+        return
+    _notify_cycle_landed_one(self, self._find_by_slot(slot_key))
+
+
+def _notify_cycle_landed_one(svc: AutoNudgeService, loop: NudgeLoop | None) -> None:
+    self = svc
     if loop is not None:
         # A landed turn read the board, so the work-ledger wake it answers owes no retry.
         self._ledger_wake_streak.pop(loop.id, None)
@@ -913,8 +997,46 @@ def notify_turn_complete(
     label is worse than a missing one. *reply_flushed* says the text is only the
     reply's final segment. None is stored: the rule reduces them to one boolean, two
     numbers and a flag.
+
+    With per-watch identity on, every watch on the slot resumes its countdown, and
+    *nudge_turn* labels only the watch whose turn this was (``watches.busiest_watch``).
     """
-    loop = self._find_by_slot(slot_key)
+    if watches.watches_on():
+        rows = [lp for lp in _hook_rows(self, slot_key) if lp.active]
+        owner = watches.busiest_watch(rows)
+        for row in rows:
+            _notify_turn_complete_one(
+                self,
+                row,
+                tool_calls=tool_calls,
+                reply_text=reply_text,
+                reply_flushed=reply_flushed,
+                nudge_turn=nudge_turn if row is owner else None,
+                tool_identities=tool_identities,
+            )
+        return
+    _notify_turn_complete_one(
+        self,
+        self._find_by_slot(slot_key),
+        tool_calls=tool_calls,
+        reply_text=reply_text,
+        reply_flushed=reply_flushed,
+        nudge_turn=nudge_turn,
+        tool_identities=tool_identities,
+    )
+
+
+def _notify_turn_complete_one(
+    svc: AutoNudgeService,
+    loop: NudgeLoop | None,
+    *,
+    tool_calls: int | None,
+    reply_text: str | None,
+    reply_flushed: bool,
+    nudge_turn: bool | None,
+    tool_identities: object,
+) -> None:
+    self = svc
     if not loop or not loop.active:
         return
     # Before the re-arm and before the mid-fire deferral, because this labels the
@@ -1022,7 +1144,16 @@ def notify_user_input(self: AutoNudgeService, slot_key: str, *, human: bool = Fa
     """
     if human:
         _schedule_release(self, slot_key, why="a person sent a message", arm=False)
-    loop = self._find_by_slot(slot_key)
+    if watches.watches_on():
+        # The user wins over every watch on the slot.
+        for row in _hook_rows(self, slot_key):
+            _notify_user_input_one(self, row)
+        return
+    _notify_user_input_one(self, self._find_by_slot(slot_key))
+
+
+def _notify_user_input_one(svc: AutoNudgeService, loop: NudgeLoop | None) -> None:
+    self = svc
     if not loop:
         return
     # A user turn starting is proof the slot is alive: restart the
