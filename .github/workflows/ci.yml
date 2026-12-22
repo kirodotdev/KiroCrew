@@ -2624,6 +2624,8 @@ jobs:
           CI_SHARD_RETRY_EVENT: ${{ github.event_name }}
           CI_SHARD_RETRY_RECORD: ${{ runner.temp }}/ci-shard-retry.jsonl
           CI_SHARD_RETRY_SHARD: windows-${{ matrix.group }}
+          # BENCH ONLY: the shard's instance size; on xlarge the workers are capped below.
+          BENCH_WINDOWS_SIZE: ${{ needs.changes.outputs.bench_windows_size || 'large' }}
           CI_SHARD_RETRY_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           # Written by "List the files this pull request changed". A failed test
           # in one of those files is never retried, and with no list nothing is.
@@ -2648,6 +2650,8 @@ jobs:
           mem_mib=$(python -c "from kiro_crew.platform_compat import host_total_mib; print(host_total_mib(), end='')")
           by_mem=$(( (mem_mib - 2048) / 1536 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
+          # BENCH ONLY: 36 workers on the 36 vCPU / 96 GB xlarge ran the host out of memory.
+          if [ "${BENCH_WINDOWS_SIZE:-large}" = xlarge ] && [ "$WORKERS" -gt 16 ]; then WORKERS=16; fi
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
           # Host memory in use (total - available), sampled every 5s; the
