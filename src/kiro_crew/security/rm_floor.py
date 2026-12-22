@@ -11,6 +11,7 @@ import re
 
 from .. import platform_compat
 from ..trust_patterns import ENV_ASSIGNMENT_RE
+from . import rm_floor_carriers as _carriers
 from . import shell_commands as _commands
 from . import shell_normalizer as _shell
 from .denied_rules import BUILTIN_DENIED_RULES
@@ -992,8 +993,24 @@ def _rm_wipe_targets_nested(command: str) -> "set[str]":
     """:func:`_rm_wipe_targets` over *command* and each nested-shell payload in it.
 
     A payload inert in its own command (``echo bash -c '...'``) or an ``eval`` / ``source``
-    argument is skipped. A payload is shorter than its parent, so the walk ends.
+    argument is skipped. A payload is shorter than its parent, so the walk ends. The
+    script a cmd or PowerShell carrier runs (``cmd /c …``, ``pwsh -Command …``) is a
+    payload too.
     """
+    if not _carriers.mentions_carrier(command):
+        return _walk_nested(command, carriers=False)
+    try:
+        return _walk_nested(command, carriers=True)
+    except Exception:  # incl. RecursionError
+        # The carrier payloads only add reading: when they push the walk past what it
+        # can read, the targets the walk without them finds still stand.
+        if kinds := _walk_nested(command, carriers=False):
+            return kinds
+        raise
+
+
+def _walk_nested(command: str, carriers: bool) -> "set[str]":
+    """The walk of :func:`_rm_wipe_targets_nested`, with or without carrier payloads."""
     kinds: set[str] = set()
     pending, seen = [command], {command}
     verbatim = _expands_nothing(command)
@@ -1022,6 +1039,9 @@ def _rm_wipe_targets_nested(command: str) -> "set[str]":
         readings = dict.fromkeys((*views, *map(_carrier_home, (*views, folded))))
         for tokens in (t for view in readings for t in _command_tokens(view, pipelines=True)):
             payloads = _shell._nested_shell_payloads(tokens, allow_join=False)
+            if carriers and (launched := _launched(tokens, _wrappers())):
+                # the program itself is the carrier, past any launcher
+                payloads = [*payloads, *_carriers.carrier_payloads(launched)]
             if not payloads:
                 continue
             if "|" not in tokens and _launched(tokens, _wrappers()) is None:

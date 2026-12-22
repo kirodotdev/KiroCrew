@@ -307,21 +307,24 @@ def _program_args(tokens: "list[str]") -> "tuple[str, list[str]] | None":
     return _shell._program_basename(tokens[i]), tokens[i + 1 :]
 
 
-def _cmd_line_args(args: "list[str]") -> "list[str] | None":
+def _cmd_line_args(args: "list[str]", older: bool = True) -> "list[str] | None":
     """The words after ``/c`` or ``/k`` in a ``cmd`` argv, past other ``/x`` switches.
 
     cmd.exe also takes the switch glued to another switch or to the line (``/s/c``,
-    ``/c"dir"``); the rest of that word is then the first word of the line.
+    ``/c"dir"``); the rest of that word is then the first word of the line. With
+    *older*, ``/r``, cmd's older spelling of ``/c``, is read too, and only where no
+    ``/c`` or ``/k`` is found, so it reads a line only where none was read.
     """
-    for i, arg in enumerate(args):
-        if not arg.startswith("/"):
-            return None
-        low = arg.lower()
-        for switch in ("/c", "/k"):
-            at = low.find(switch)
-            if at != -1:
-                tail = arg[at + 2 :]
-                return ([tail] if tail else []) + args[i + 1 :]
+    for switches in (("/c", "/k"), ("/r",)) if older else (("/c", "/k"),):
+        for i, arg in enumerate(args):
+            if not arg.startswith("/"):
+                break
+            low = arg.lower()
+            for switch in switches:
+                at = low.find(switch)
+                if at != -1:
+                    tail = arg[at + 2 :]
+                    return ([tail] if tail else []) + args[i + 1 :]
     return None
 
 
@@ -330,7 +333,10 @@ def _win_program_index(tokens: "list[str]") -> "int | None":
     start = 0
     while (found := _program_args(tokens[start:])) is not None:
         program, args = found
-        rest = _cmd_line_args(args) if _strip_win_program_suffix(program) == "cmd" else None
+        # ``/r`` is not stepped over: the views that read ``cmd.exe /r x`` as ``cmd /r x``
+        # read the word found here, and moving it to ``x`` would drop that reading
+        cmd = _strip_win_program_suffix(program) == "cmd"
+        rest = _cmd_line_args(args, older=False) if cmd else None
         if not rest:
             return len(tokens) - len(args) - 1
         start = len(tokens) - len(rest)
