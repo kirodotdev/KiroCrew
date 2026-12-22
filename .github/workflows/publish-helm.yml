@@ -1,10 +1,23 @@
 name: Publish Helm chart
 
 # Package deploy/helm/kiro-crew and push it to GitHub Container Registry as an
-# OCI chart: oci://ghcr.io/<owner>/charts/kiro-crew, tagged with the chart's
-# own Chart.yaml version. The chart is versioned separately from Kiro Crew:
-# its appVersion and default image digest name the Crew release it runs, and
-# publishing the chart builds no image.
+# OCI chart: oci://ghcr.io/<owner>/charts/kiro-crew. Publishing the chart
+# builds no image.
+#
+# Two versioning routes:
+#   - release.yml calls this workflow (workflow_call) after publish-docker on
+#     every insider and stable release, with the release's version and the
+#     image index digest publish-docker pushed or promoted. The run stamps
+#     them into the checked-out chart: chart version and appVersion become the
+#     release version, image.digest the release's own image. Nothing is typed
+#     by hand, and the chart version names the Kiro Crew release it runs
+#     (an insider version is a SemVer pre-release, which `helm install`
+#     without --version skips).
+#   - workflow_dispatch, or a release a person publishes, packages the chart
+#     as committed, under its own Chart.yaml version.
+#
+# publish=false is a dry run: it stamps, lints, renders and packages the
+# chart, and logs in to, reads and pushes to no registry.
 #
 # Modeled on publish-docker.yml: GHCR with the workflow's own GITHUB_TOKEN
 # (packages: write, no AWS credentials), SLSA provenance attested against the
@@ -18,14 +31,52 @@ name: Publish Helm chart
 # change below: the first run pushes and attests, then fails the anonymous
 # check because GHCR creates every new package private.
 #
-# Triggers: workflow_dispatch from main, and a published, non-prerelease
-# GitHub Release. A release that release.yml creates with GITHUB_TOKEN starts
-# no other workflow (GitHub suppresses events from that token), so dispatch is
-# the reliable route; the release trigger fires when a person publishes one.
+# Triggers: workflow_call from release.yml, workflow_dispatch from main, and a
+# published, non-prerelease GitHub Release. A release that release.yml creates
+# with GITHUB_TOKEN starts no other workflow (GitHub suppresses events from
+# that token), which is why release.yml calls this workflow itself; the
+# release trigger fires only when a person publishes one.
 
 on:
+  workflow_call:
+    inputs:
+      version:
+        description: >-
+          Kiro Crew release version (X.Y.Z or X.Y.Z-<pre-release>), stamped as
+          the chart version and appVersion.
+        required: true
+        type: string
+      image_digest:
+        description: >-
+          sha256:<64 hex> of the release's multi-arch image index, stamped as
+          image.digest.
+        required: true
+        type: string
+      image_repository:
+        description: >-
+          The release image's repository (publish-docker's image output, such
+          as ghcr.io/kirodotdev/kirocrew), stamped as image.repository.
+        required: true
+        type: string
+      publish:
+        description: "Push to the registry; false is a dry run"
+        required: false
+        type: boolean
+        default: true
+      require_public_access:
+        description: >-
+          Require an anonymous pull to succeed after publishing. The check runs
+          only when github.repository_owner is kirodotdev.
+        required: false
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
+      publish:
+        description: "Push to the registry; false is a dry run"
+        required: false
+        type: boolean
+        default: true
       require_public_access:
         description: >-
           Require an anonymous pull to succeed after publishing. The check runs
@@ -52,7 +103,11 @@ env:
 jobs:
   publish-helm:
     name: Publish Helm chart
+    # A workflow_call run carries the caller's event (release.yml: a tag
+    # push), so it is recognized by its version input, which only
+    # workflow_call declares.
     if: >-
+      inputs.version != '' ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'release' && !github.event.release.prerelease &&
       startsWith(github.event.release.tag_name, 'v'))
@@ -65,6 +120,7 @@ jobs:
       attestations: write # store the chart's provenance attestation
     env:
       REQUIRE_PUBLIC_ACCESS: ${{ github.event_name == 'release' || inputs.require_public_access }}
+      PUBLISH: ${{ github.event_name == 'release' || inputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,19 +142,68 @@ jobs:
           echo "$RUNNER_TEMP/helm" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/helm/helm" version
 
+      - name: Stamp the release version and image
+        if: inputs.version != ''
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          IMAGE_REPOSITORY: ${{ inputs.image_repository }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$IMAGE_REPOSITORY" =~ ^ghcr\.io/[a-z0-9._-]+/kirocrew$ ]]; then
+            echo "::error::image_repository '${IMAGE_REPOSITORY}' is not ghcr.io/<owner>/kirocrew."
+            exit 1
+          fi
+          if ! [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::version '${RELEASE_VERSION}' is not X.Y.Z or X.Y.Z-<pre-release>."
+            exit 1
+          fi
+          if ! [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::image_digest '${IMAGE_DIGEST}' is not sha256:<64 lowercase hex>."
+            exit 1
+          fi
+          CHART="$CHART_DIR/Chart.yaml"
+          VALUES="$CHART_DIR/values.yaml"
+          sed -i -E \
+            -e "s/^version: .*/version: ${RELEASE_VERSION}/" \
+            -e "s/^appVersion: .*/appVersion: \"${RELEASE_VERSION}\"/" \
+            -e "s/--version [0-9A-Za-z.-]+\`/--version ${RELEASE_VERSION}\`/" \
+            "$CHART"
+          # image.repository and image.digest are the only two-space-indented
+          # repository and digest keys in values.yaml; the sidecar and
+          # installer images sit deeper.
+          if [ "$(grep -c '^  digest: ' "$VALUES")" != "1" ] || [ "$(grep -c '^  repository: ' "$VALUES")" != "1" ]; then
+            echo "::error::values.yaml must have exactly one two-space-indented repository and digest (image.*)."
+            exit 1
+          fi
+          sed -i -E \
+            -e "s|^  repository: .*|  repository: ${IMAGE_REPOSITORY}|" \
+            -e "s/^  digest: .*/  digest: ${IMAGE_DIGEST}/" \
+            "$VALUES"
+          grep -E '^(version|appVersion):' "$CHART"
+          grep -E '^  (repository|digest):' "$VALUES"
+
       - name: Resolve chart reference
         id: chart
         env:
           REPOSITORY_OWNER: ${{ github.repository_owner }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           # Owner lowercased: OCI references must be lowercase.
           OWNER="$(echo "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           NAME="$(helm show chart "$CHART_DIR" | awk '$1 == "name:" {print $2}')"
           VERSION="$(helm show chart "$CHART_DIR" | awk '$1 == "version:" {print $2}')"
-          if ! [[ "$NAME" =~ ^[a-z0-9-]+$ ]] || ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Chart.yaml name '${NAME}' or version '${VERSION}' is not a plain name and X.Y.Z version."
+          if ! [[ "$NAME" =~ ^[a-z0-9-]+$ ]] || ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Chart.yaml name '${NAME}' or version '${VERSION}' is not a plain name and X.Y.Z[-<pre-release>] version."
             exit 1
+          fi
+          if [ -n "$RELEASE_VERSION" ]; then
+            APP="$(helm show chart "$CHART_DIR" | awk '$1 == "appVersion:" {print $2}' | tr -d '"')"
+            if [ "$VERSION" != "$RELEASE_VERSION" ] || [ "$APP" != "$RELEASE_VERSION" ]; then
+              echo "::error::Stamped chart has version '${VERSION}' and appVersion '${APP}', expected '${RELEASE_VERSION}'."
+              exit 1
+            fi
           fi
           {
             echo "registry=oci://ghcr.io/${OWNER}/charts"
@@ -109,10 +214,20 @@ jobs:
           echo "Chart ${NAME} ${VERSION} -> oci://ghcr.io/${OWNER}/charts/${NAME}"
 
       - name: Lint and render the chart
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          IMAGE_REPOSITORY: ${{ inputs.image_repository }}
         run: |
           set -euo pipefail
           helm lint "$CHART_DIR"
-          helm template kiro-crew-check "$CHART_DIR" --namespace kiro-crew-check > /dev/null
+          DEFAULT="$(helm template kiro-crew-check "$CHART_DIR" --namespace kiro-crew-check)"
+          if [ -n "$IMAGE_DIGEST" ]; then
+            IMAGES="$(grep -E '^ +image: .*/kirocrew[@:]' <<< "$DEFAULT" | awk '{print $2}' | sort -u)"
+            if [ "$IMAGES" != "${IMAGE_REPOSITORY}@${IMAGE_DIGEST}" ]; then
+              echo "::error::The stamped chart renders '${IMAGES}', expected ${IMAGE_REPOSITORY}@${IMAGE_DIGEST}."
+              exit 1
+            fi
+          fi
           # Relay on: crew-hub names the lease host, and a lease URL on a port
           # the client refuses fails the render.
           RELAY="relay.enabled=true,relay.credential.source=secret,relay.credential.secretName=lease"
@@ -131,9 +246,22 @@ jobs:
             exit 1
           fi
 
+      - name: Package (dry run)
+        if: env.PUBLISH != 'true'
+        env:
+          CHART: ${{ steps.chart.outputs.chart }}
+          VERSION: ${{ steps.chart.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dist"
+          helm package "$CHART_DIR" --destination "$RUNNER_TEMP/dist"
+          test -f "$RUNNER_TEMP/dist/${CHART}-${VERSION}.tgz"
+          echo "Dry run: packaged ${CHART}-${VERSION}.tgz; nothing pushed."
+
       # helm push and the attestation's registry push both need credentials:
       # helm reads its own registry config, the attest action reads Docker's.
       - name: Log in to GitHub Container Registry
+        if: env.PUBLISH == 'true'
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ghcr.io
@@ -141,6 +269,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Log in to GitHub Container Registry (Helm)
+        if: env.PUBLISH == 'true'
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REGISTRY_USER: ${{ github.actor }}
@@ -150,6 +279,7 @@ jobs:
       # auth failure fails the job: treating it as absent could push different
       # bytes under a published version.
       - name: Check for existing chart version
+        if: env.PUBLISH == 'true'
         id: existing
         env:
           NAME: ${{ steps.chart.outputs.name }}
@@ -181,7 +311,7 @@ jobs:
           fi
 
       - name: Package and push
-        if: steps.existing.outputs.exists == 'false'
+        if: env.PUBLISH == 'true' && steps.existing.outputs.exists == 'false'
         id: push
         env:
           REGISTRY: ${{ steps.chart.outputs.registry }}
@@ -209,6 +339,7 @@ jobs:
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
       - name: Select published digest
+        if: env.PUBLISH == 'true'
         id: digest
         env:
           EXISTS: ${{ steps.existing.outputs.exists }}
@@ -229,7 +360,7 @@ jobs:
       # Fresh pushes only: this workflow never signs bytes it did not push.
       - name: Attest chart provenance (fresh push)
         id: attest_chart
-        if: steps.existing.outputs.exists == 'false'
+        if: env.PUBLISH == 'true' && steps.existing.outputs.exists == 'false'
         # A network failure minting the attestation (Sigstore Fulcio/Rekor)
         # gets one paused retry of the identical step below; the retry has no
         # continue-on-error, so two failures fail the job. Pinned by
@@ -245,11 +376,11 @@ jobs:
           create-storage-record: false
 
       - name: Pause before retrying chart provenance
-        if: ${{ (steps.existing.outputs.exists == 'false') && steps.attest_chart.outcome == 'failure' }}
+        if: ${{ env.PUBLISH == 'true' && (steps.existing.outputs.exists == 'false') && steps.attest_chart.outcome == 'failure' }}
         run: sleep 45
 
       - name: Attest chart provenance (fresh push) (retry)
-        if: ${{ (steps.existing.outputs.exists == 'false') && steps.attest_chart.outcome == 'failure' }}
+        if: ${{ env.PUBLISH == 'true' && (steps.existing.outputs.exists == 'false') && steps.attest_chart.outcome == 'failure' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.chart.outputs.name }}
@@ -261,7 +392,7 @@ jobs:
       # that died between push and attest fails here; delete that version in
       # the package settings and run again.
       - name: Verify existing digest provenance (re-run)
-        if: steps.existing.outputs.exists == 'true'
+        if: env.PUBLISH == 'true' && steps.existing.outputs.exists == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NAME: ${{ steps.chart.outputs.name }}
@@ -280,7 +411,7 @@ jobs:
       # GHCR creates every new package private and never inherits visibility
       # from the repository.
       - name: Verify anonymous pull (package visibility)
-        if: github.repository_owner == 'kirodotdev' && env.REQUIRE_PUBLIC_ACCESS == 'true'
+        if: env.PUBLISH == 'true' && github.repository_owner == 'kirodotdev' && env.REQUIRE_PUBLIC_ACCESS == 'true'
         env:
           NAME: ${{ steps.chart.outputs.name }}
           VERSION: ${{ steps.chart.outputs.version }}
@@ -312,6 +443,7 @@ jobs:
           echo "Anonymous pull OK: ${NAME}:${VERSION}@${DIGEST}"
 
       - name: Summary
+        if: env.PUBLISH == 'true'
         env:
           NAME: ${{ steps.chart.outputs.name }}
           VERSION: ${{ steps.chart.outputs.version }}

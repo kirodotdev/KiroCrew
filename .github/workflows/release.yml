@@ -820,6 +820,30 @@ jobs:
     # (implicitly available to reusable workflows). Inheriting would expose
     # every repo secret (signing, CDN) to a lane documented as needing none.
 
+  # ── Helm chart publish ────────────────────────────────────────────────
+  # The kiro-crew chart for this release, after the image it pins exists:
+  # chart version and appVersion are this release's version, image.digest
+  # the index digest publish-docker just pushed or promoted. A GitHub
+  # Release created with GITHUB_TOKEN fires no `release` event, so this
+  # call is the only route by which a release publishes its chart. A re-run
+  # finds the chart version in the registry and pushes nothing.
+  publish-helm:
+    name: Publish Helm chart (${{ needs.version.outputs.channel }} channel)
+    needs: [version, publish-docker]
+    if: ${{ always() && needs.version.result == 'success' && needs.publish-docker.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/publish-helm.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      image_digest: ${{ needs.publish-docker.outputs.digest }}
+      image_repository: ${{ needs.publish-docker.outputs.image }}
+      require_public_access: true
+    # No `secrets: inherit`, for the reason publish-docker gives.
+
   # Caller job for the reusable sign-and-notarize workflow: a workflow_call
   # callee can never exceed the caller job's permissions, so the caller must
   # grant id-token explicitly. The signing job holds AWS creds (id-token)
