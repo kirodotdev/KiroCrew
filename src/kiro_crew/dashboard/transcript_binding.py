@@ -222,15 +222,20 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
       affecting the group it left.
     * Otherwise keep the binding.
 
+    The chat's sandbox floor is noted under the session key the binding settles
+    (``chat_sandbox_floor``), so a link never leaves it behind.
+
     Membership is derived from ``state._slots`` on every call rather than kept in a
     registry, so a closed slot can never leave a stale group behind.
     """
-    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.chat_sandbox_floor import note_floor, slot_floor
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
 
     own = getattr(slot, "_binding", None)
     slots = getattr(state, "_slots", None)
     if not isinstance(own, TranscriptBinding) or not isinstance(slots, dict):
         return  # a slot-shaped stand-in, or a state with no slot table
+    note_floor(effective_session_key(slot), slot_floor(slot))
     key = slot_history_key(slot)
     # Only real slots carry a binding; a slot-shaped double in ``_slots`` has none.
     live = [

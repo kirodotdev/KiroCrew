@@ -13,11 +13,11 @@ A floor the order does not know is refused, and so is one looser than the gatewa
 the stricter of the two: a floor is raised, never lowered.
 
 The floor sticks to the chat. It rides the slot's metadata line (:data:`META_KEY`) and is
-noted here under the session key the chat's turns run on: at birth, at each restore once
-the slot's link is read, and whenever a link moves the chat onto another session. A path
-that mints a slot by a caller's name reads the name's saved line first
-(:func:`saved_line_for_mint`) and restores the newborn from it (:func:`restore_slot_floor`),
-so a chat reopened by name keeps its floor; a line that cannot be read mints nothing. The
+noted here under the session key the chat's turns run on. Every cold start of a key with no
+noted floor reads it back from the line (:func:`restore_saved_floor`), so a chat reopened by
+any route starts at its floor and no route restores it by itself. A slot rebuilt from its
+line carries it before any session starts, for status and saves (``metadata_codec``), and a
+link that moves the chat onto another session takes it along (``bind_transcript``). The
 provider factory reads it here for every start of the key, whoever asks for it: a turn,
 an eager spawn, a reset or hard-stop respawn, a compaction restart, a model swap. A live
 session spawned looser than the floor is recycled at its next claim, as for a stricter
@@ -34,7 +34,6 @@ Owning spec: ``docs/system-specs/modules/app-kit-platform.md`` § 41.
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -45,12 +44,12 @@ META_KEY = "sandbox_floor"
 UNKNOWN_SANDBOX = "unknown_sandbox"
 SANDBOX_LOOSER_THAN_GATEWAY = "sandbox_looser_than_gateway"
 
-#: Every chat's floor, by session key without its ``dashboard`` layer prefix. Noted under
-#: the key a chat's turns run on: at birth, at each restore once its link is read, at each
-#: later link, and for a dedicated sub-agent process from its parent's. The provider factory
-#: reads it with no file read. An entry is only raised during the chat's lifetime. It is
-#: retired, once no live slot or runtime owns its key, by a confirmed permanent deletion, by
-#: a sub-agent run's teardown, and by a mint of a name whose earlier chat was never saved.
+#: Every chat's floor, by session key without its ``dashboard`` layer prefix. Noted at birth,
+#: when a session start or a slot rebuild reads the saved line, at each later link, and for a
+#: dedicated sub-agent process from its parent's. The provider factory reads it with no file
+#: read. An entry is only raised while its chat lives. It is retired, once no live slot or
+#: runtime owns its key, by a confirmed permanent deletion, by a sub-agent run's teardown,
+#: and by the mint of a new slot under the name.
 _FLOORS: dict[str, str] = {}
 
 
@@ -139,13 +138,25 @@ def forget_floor(session_key: str, *, live_keys: Iterable[str]) -> None:
         _FLOORS.pop(key, None)
 
 
-def inherit_floor(child_key: str, parent_key: str | None, root_key: str | None = None) -> None:
-    """Give a sub-agent's own session *child_key* the floor of the chat that spawned it.
+def forget_unowned_floor(state: Any, session_key: str) -> None:
+    """Retire *session_key*'s floor unless a slot or runtime of *state* still owns the key.
 
-    *root_key* is the chat its spawn tree started from: a parent that is itself a finished
-    sub-agent has already had its entry retired.
+    A confirmed permanent deletion calls it, and so does every slot mint: the entry an
+    earlier chat of the name left is not the new slot's, and a saved floor comes back from
+    the line at the session start. Synchronous, so nothing can take the key in between.
     """
-    note_floor(child_key, strictest(floor_for(parent_key), floor_for(root_key)))
+    if not floor_for(session_key):
+        return
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    slots = [effective_session_key(slot) for slot in state._slots.values()]
+    sessions = state.sessions.session_keys() if state.sessions else ()
+    forget_floor(session_key, live_keys=(*slots, *sessions))
+
+
+def inherit_floor(child_key: str, parent_key: str | None) -> None:
+    """Give a sub-agent's own session *child_key* the floor of the chat that spawned it."""
+    note_floor(child_key, floor_for(parent_key))
 
 
 def session_tier(mode: str, session_key: str | None) -> str:
@@ -163,55 +174,57 @@ def session_tier(mode: str, session_key: str | None) -> str:
 
 
 def slot_floor(slot: Any) -> str:
-    """*slot*'s floor, or ``""``."""
-    value = getattr(slot, META_KEY, "")
-    return value if isinstance(value, str) else ""
+    """*slot*'s floor, or ``""``: its own, or the one a session start noted for its key."""
+    key = getattr(slot, "key", "")
+    noted = floor_for(key) if isinstance(key, str) else ""
+    return strictest(getattr(slot, META_KEY, ""), noted)
 
 
-async def saved_line_for_mint(state: Any, name: str, app: str = "") -> dict[str, Any] | None:
-    """The metadata line a mint named *name* would reopen: ``{}`` for a new chat.
+def _read_saved_floor(session_key: str) -> tuple[str, str]:
+    """The floor on *session_key*'s saved line and the line's ``METADATA_LINE_*`` state. Blocking.
 
-    ``None`` when a line is there and cannot be read: its floor is unknown, so the caller
-    mints no slot rather than run the chat looser. *app* is the slot's owner; only a
-    person's slot adopts a channel conversation from its name. The read runs off the loop.
-    With no line, an entry left by an earlier chat of the name that closed unsaved is
-    dropped here, unless a live slot or runtime owns the key: one noted after this read
-    belongs to a newer chat and stays.
+    A ``dashboard:`` session named by a channel stem can be a channel conversation the
+    dashboard could not bind, whose transcript is the channel's (``slot_history_key``), so
+    that line is read as well.
     """
-    from kiro_crew.dashboard.chat_utils_slots import _history_key_for, effective_session_key
-    from kiro_crew.dashboard.state import _normalize_slot_key
+    from kiro_crew.execution_context import _session_record_state
+    from kiro_crew.history_metadata_line import METADATA_LINE_READABLE
     from kiro_crew.messaging.link import is_channel_session_key
 
-    log = getattr(state, "conversation_log", None)
-    if log is None:
-        return {}
-    key = _normalize_slot_key(name)
-    if app or not is_channel_session_key(key):
-        key = _history_key_for(key)
-    try:
-        meta, readable = await asyncio.to_thread(log.get_metadata_status, key)
-    except Exception:
-        logging.getLogger(__name__).warning("Could not read a chat's saved floor", exc_info=True)
-        return None
-    if not readable:
-        return None
-    if not meta and floor_for(key):
-        slots = [effective_session_key(slot) for slot in state._slots.values()]
-        forget_floor(key, live_keys=(*slots, *state.sessions.session_keys()))
-    return dict(meta)
+    keys = [session_key]
+    name = _key(session_key)
+    if name != session_key and is_channel_session_key(name):
+        keys.append(name)
+    floor = ""
+    for key in keys:
+        line, line_state = _session_record_state(key)
+        if line_state != METADATA_LINE_READABLE:
+            return "", line_state
+        floor = strictest(floor, restored(line.get(META_KEY)))
+    return floor, METADATA_LINE_READABLE
 
 
-def unread_line_refusal() -> Any:
-    """The retryable 503 for a named mint whose saved line could not be read."""
-    from aiohttp import web
+async def restore_saved_floor(session_key: str) -> None:
+    """Note the floor saved on *session_key*'s line, before a process starts for the key.
 
-    return web.json_response(
-        {
-            "error": "Could not read the saved session. Try again.",
-            "code": "history_unavailable",
-        },
-        status=503,
-    )
+    THE restore point: every cold start of a chat awaits it
+    (``session_allocation_parts.get_or_create``), so a chat keeps its floor whichever
+    route reopened it. A key with a noted floor costs nothing; any other costs one
+    metadata-line read off the event loop. No line, or a line with no floor, notes nothing.
+
+    A line that exists and cannot be read, for now or because it is damaged, raises the
+    refusal the start's own record read raises for it (``read_session_execution``): the
+    floor it held is unknowable, so nothing starts in the chat's place.
+    """
+    if not isinstance(session_key, str) or not session_key or floor_for(session_key):
+        return
+    from kiro_crew.execution_context import _unavailable, _unreadable_reason_for
+    from kiro_crew.history_metadata_line import METADATA_LINE_READABLE
+
+    floor, line_state = await asyncio.to_thread(_read_saved_floor, session_key)
+    if line_state != METADATA_LINE_READABLE:
+        raise _unavailable(_unreadable_reason_for(line_state))
+    note_floor(session_key, floor)
 
 
 def stamp_newborn(slot: Any, floor: str) -> None:
@@ -302,11 +315,11 @@ def slot_sandbox_status(state: Any, slot: Any, session_key: str) -> dict[str, st
         from kiro_crew.sandbox_tiers import _SANDBOX_MODE_FALLBACK
 
         gateway = _SANDBOX_MODE_FALLBACK
-    floor = slot_floor(slot)
+    floor = strictest(slot_floor(slot), floor_for(session_key))
     live = getattr(provider, "sandbox_mode", None) if provider is not None else None
     from kiro_crew.sandbox import cached_applied_sandbox_state
 
-    requested = strictest(live, gateway, floor, floor_for(session_key))
+    requested = strictest(live, gateway, floor)
     try:
         applied = cached_applied_sandbox_state(requested)
         level = ""
@@ -326,12 +339,13 @@ __all__ = [
     "SandboxFloorRefused",
     "floor_for",
     "forget_floor",
+    "forget_unowned_floor",
     "inherit_floor",
     "judged_floor",
     "note_floor",
+    "restore_saved_floor",
     "restore_slot_floor",
     "restored",
-    "saved_line_for_mint",
     "session_tier",
     "slot_floor",
     "slot_sandbox_status",
@@ -339,5 +353,4 @@ __all__ = [
     "stamp_slot",
     "strictest",
     "tier_name",
-    "unread_line_refusal",
 ]

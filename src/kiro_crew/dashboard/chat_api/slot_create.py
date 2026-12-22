@@ -693,11 +693,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         )
     ):
         return slot_not_found()
-    # A name can reopen a saved chat; its sandbox floor is on the line read here.
-    from kiro_crew import chat_sandbox_floor as floor
-
-    reopens = is_new_slot and bool(_requested_key)
-    saved_line = await floor.saved_line_for_mint(state, name, request_app) if reopens else None
 
     # Coalesce every push inside into ONE broadcast at exit, so the first frame
     # any client sees already carries the folder, title, artifact binding and
@@ -748,9 +743,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             if launch_refused is not None:
                 return launch_refused
         is_new_slot = not _requested_key or _requested_key not in state._slots
-        if is_new_slot and _requested_key and saved_line is None:
-            # Unreadable, or a live slot closed since: its floor is unknown.
-            return floor.unread_line_refusal()
         # The binding is stamped only on the owner's own fresh local create below;
         # any request that would skip that branch is refused, never left unbound.
         if app_agent_owner and not (
@@ -812,8 +804,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     exc,
                 )
             return web.json_response({"error": str(exc)}, status=409)
-        if is_new_slot and saved_line is not None:
-            floor.restore_slot_floor(slot, saved_line)
         joined = is_new_slot and joined_agent_holder(slot, held)
         if joined:
             # Minted onto a live conversation, so it holds that conversation's agent:

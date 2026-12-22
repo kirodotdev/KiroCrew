@@ -914,6 +914,10 @@ def get_or_create_slot(
     from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
 
     approve_for_me_keys(self).discard(f"dashboard:{name}")
+    # Nor does it take the sandbox floor an earlier chat of the name left in memory.
+    from kiro_crew.chat_sandbox_floor import forget_unowned_floor
+
+    forget_unowned_floor(self, f"dashboard:{name}")
     # Hydrate only a complete, genuine Slack link. Other transports still
     # write their namespaced origin id through the legacy channel field;
     # those are projected separately via ``links`` and must never make the

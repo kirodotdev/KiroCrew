@@ -56,7 +56,7 @@ from kiro_crew.aws_project_profiles import (
     bound_profile_env,
     configured_project_profiles,
 )
-from kiro_crew.chat_sandbox_floor import floor_for
+from kiro_crew.chat_sandbox_floor import floor_for, restore_saved_floor
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.mcp_gateway.claim import await_rekey_handoff
@@ -828,6 +828,9 @@ async def _get_or_create_impl(
     # So would a prefetch of a sid whose load already replayed no turn (recorded below).
     if speculative and resume_sid and self.state.refused_resume_sids.get(key) == resume_sid:
         raise SpeculativeResumeRefused(key)
+
+    # Before the pool, shared-backend and factory decisions below, which all read it.
+    await restore_saved_floor(key)
 
     from kiro_crew.session_capabilities import prepare_runtime
 

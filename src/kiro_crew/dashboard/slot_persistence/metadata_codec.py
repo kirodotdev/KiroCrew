@@ -28,10 +28,7 @@ The interface:
   :meth:`AppliedMeta.settle` finishes the fields whose read needs the loaded
   window;
 * :func:`encode` -- the line a save writes from slot state, in the form's key
-  order, given the values the save folds against the disk (:class:`SaveFolds`);
-* :func:`seed_session_keyed` -- the in-memory, session-keyed values (compaction
-  threshold, sandbox floor) a hydrated slot pushes to its final key; ``apply`` calls
-  it, and a reader that restores a link after ``apply`` calls it again.
+  order, given the values the save folds against the disk (:class:`SaveFolds`).
 
 The line is a file the agent's own tools can write. Each row's read keeps exactly
 the checks its hand-written reader applied, no more and no fewer: some values are
@@ -557,8 +554,8 @@ def _sandbox_floor(slot: Any, folds: SaveFolds) -> Any:
 
 
 def _read_sandbox_floor(r: _Read) -> None:
-    # The tier an app opened the chat at; ``apply`` notes it for the session key once
-    # the link row has run. A malformed value reads as none. Lazy, as above.
+    # The tier an app opened the chat at; ``bind_transcript`` notes it for the session
+    # key once the link row has run. A malformed value reads as none. Lazy, as above.
     from kiro_crew.chat_sandbox_floor import META_KEY, restored
 
     r.slot.sandbox_floor = restored(r.meta.get(META_KEY))
@@ -1828,9 +1825,8 @@ def apply(
     """Read *meta* onto the freshly constructed *slot* for *purpose*.
 
     Applies every row whose ``purposes`` include *purpose*, in :data:`FIELDS`
-    order, then re-seeds the session's compaction override and notes the chat's
-    sandbox floor (after the link, so a linked slot seeds the session its turns run
-    on). A slot that already
+    order, then re-seeds the session's compaction override (after the link, so a
+    channel-born slot seeds the session its turns run on). A slot that already
     shares a live alias's agent unit reads none of the unit's rows, unless it is a
     member DM tab, and one that shares a chosen model unit reads none of its rows;
     one that joins only at the link decides at that join
@@ -1877,22 +1873,8 @@ def apply(
     # Read through getattr: a reader may hand a partial slot that never observed a line.
     if getattr(slot, "_disk_meta_created_at", "") or getattr(slot, "_disk_meta_observed", False):
         slot._disk_meta_key = slot_history_key(slot)
-    seed_session_keyed(state, slot)
-    return applied
-
-
-def seed_session_keyed(state: DashboardState, slot: _ChatSlot) -> None:
-    """Push *slot*'s process-local, session-keyed values to the key its turns run on.
-
-    The SessionManager's compaction override map and the sandbox floor registry
-    (``chat_sandbox_floor``) live in memory by session key, so a hydrated slot pushes
-    its persisted threshold and floor back, or the session compacts at the global
-    threshold and starts at the gateway's tier. :func:`apply` calls it once the link
-    row has run; a reader that restores a link afterwards calls it again for that key.
-    """
-    from kiro_crew.chat_sandbox_floor import note_floor, slot_floor
-
+    # The SessionManager's override map is process-local, so a hydrated slot
+    # pushes its persisted value back or the session compacts at the global one.
     if slot.autocompact_pct is not None and state.sessions:
         state.sessions.set_autocompact_pct(effective_session_key(slot), slot.autocompact_pct)
-    if floor := slot_floor(slot):
-        note_floor(effective_session_key(slot), floor)
+    return applied

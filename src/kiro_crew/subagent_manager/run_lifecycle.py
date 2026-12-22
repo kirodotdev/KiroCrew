@@ -904,19 +904,21 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             if not info.reaped:
                 await self._manager._teardown_run_session(info, session_key)
         finally:
-            # The floor the run inherited goes with its session, unless a continuation
-            # already started on the same conversation. Every later start inherits again.
+            # The floor the run inherited goes with its session, and so does the one its
+            # start noted for a sub-agent parent (``turn_session._start_session``), unless
+            # another run is on that conversation or was spawned by it. Every later start
+            # inherits again. A chat's own floor is never retired here.
             try:
                 from kiro_crew.chat_sandbox_floor import forget_floor
 
-                running = (
-                    run.conversation_key or f"subagent:{run.id}"
-                    for run in self._manager._agents.values()
-                    if run is not info and not run.done
-                )
-                forget_floor(
-                    session_key, live_keys=(*running, *self._manager._sessions.session_keys())
-                )
+                live = list(self._manager._sessions.session_keys())
+                for run in self._manager._agents.values():
+                    if run is not info and not run.done:
+                        live.append(run.conversation_key or f"subagent:{run.id}")
+                        live.append(run.parent_session_key or "")
+                for held in (session_key, info.parent_session_key or ""):
+                    if held.startswith("subagent:"):
+                        forget_floor(held, live_keys=live)
             except Exception:
                 logger.debug("sandbox floor retire failed for %s", info.id, exc_info=True)
             # Guard 2 of 3 — SLOT accounting on its own one-shot token, so

@@ -537,28 +537,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 },
                 status=409,
             )
-        # A cold thread id reopens the chat saved under it, at that chat's sandbox
-        # floor. An app caller mints nothing here, so it is told nothing of the line.
-        from kiro_crew.chat_sandbox_floor import restore_slot_floor, saved_line_for_mint
-
-        saved_line: dict | None = {}
-        reopens = not caller_app and _normalize_slot_key(slot_id) not in state._slots
-        if reopens:
-            saved_line = await saved_line_for_mint(state, slot_id)
         freshly_created = _normalize_slot_key(slot_id) not in state._slots
-        if freshly_created and saved_line is None:
-            message, code = "Could not read the saved session. Try again.", "history_unavailable"
-            return web.json_response(
-                {
-                    "error": {
-                        "message": message,
-                        "type": "service_unavailable_error",
-                        "code": code,
-                    },
-                    "code": code,
-                },
-                status=503,
-            )
         try:
             slot = state.get_or_create_slot(slot_id)
         except ValueError as exc:
@@ -579,8 +558,6 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 },
                 status=409,
             )
-        if freshly_created and reopens and saved_line is not None:
-            restore_slot_floor(slot, saved_line)
         # Busy check — prevent concurrent writes to the same slot.
         if slot.running is True:
             return _slot_busy_response(request, slot_id)

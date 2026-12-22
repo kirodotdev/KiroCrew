@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.chat_attachments import same_text_modulo_images
-from kiro_crew.chat_sandbox_floor import note_floor, restore_slot_floor, slot_floor
 from kiro_crew.dashboard.chat_persistence import (
     _restore_dismissed_source_links,
     _validate_turn_timeout_secs,
@@ -763,7 +762,6 @@ def _bind_cron_slot(
         # ``stored_line`` is the ``cron:{id}`` line, so a run's own tab takes nothing.
         if link_key == f"cron:{job.id}":
             take_stored_created_at(slot, stored_line)
-            restore_slot_floor(slot, stored_line or {})
         # A cron link is exempt from the channel class, so this records nothing in
         # practice. It is here so EVERY assignment site reaches the recorder and the
         # derived pin needs no exception for this one.
@@ -774,8 +772,6 @@ def _bind_cron_slot(
         )
 
         bind_transcript(state, slot)
-        # A floor the tab already carries follows it onto the job's session key.
-        note_floor(effective_session_key(slot), slot_floor(slot))
         rows, hidden = history if isinstance(history, tuple) else (history or [], (0, 0))
         hydrate_slot_from_history(slot, rows, hidden)
         # The tab's own turn time limit lives on the transcript's metadata line,

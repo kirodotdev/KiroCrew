@@ -41,7 +41,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
-from kiro_crew.chat_sandbox_floor import inherit_floor
+from kiro_crew.chat_sandbox_floor import inherit_floor, restore_saved_floor
 
 if TYPE_CHECKING:
     from ..subagent import SubagentInfo
@@ -597,8 +597,13 @@ async def _start_session(
     _sa = _facade()
     # A dedicated process starts at the chat's sandbox floor too; a shared session
     # already runs in the parent's process, at its tier. Every start inherits again:
-    # the run's teardown retires the entry (``_run_impl``).
-    inherit_floor(session_key, info.parent_session_key, getattr(info, "root_session_key", ""))
+    # the run's teardown retires both entries noted here (``_run_impl``).
+    root_key = getattr(info, "root_session_key", "") or ""
+    for chat_key in (info.parent_session_key or "", root_key):
+        await restore_saved_floor(chat_key)
+    # A finished sub-agent parent has no entry, and a companion process is its parent's.
+    inherit_floor(info.parent_session_key or "", root_key)
+    inherit_floor(session_key, info.parent_session_key)
     # Each arm judges the backend it is about to start on before the session is
     # asked for; ``run_turn`` judges the session that came back once more.
     from kiro_crew import subagent_backend_guards as guards

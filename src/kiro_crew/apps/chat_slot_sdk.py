@@ -54,6 +54,7 @@ working when they move, and the place the identity checks live.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import logging
 from contextlib import asynccontextmanager
@@ -336,13 +337,23 @@ class ChatSlotSDK:
             self._audit_denial(operation, getattr(slot, "key", ""), reason)
             raise
 
-    def _saved_meta(self, state: Any, key: str) -> dict[str, Any]:
-        """The metadata line of the saved transcript under *key*; ``{}`` for none. Blocking."""
+    def _saved_meta(self, state: Any, key: str, *, refuse_unread: bool = False) -> dict[str, Any]:
+        """The metadata line of the saved transcript under *key*; ``{}`` for none. Blocking.
+
+        *refuse_unread* raises :class:`OSError` for a line that is there and cannot be
+        read, damaged or not, which reads as ``{}`` otherwise.
+        """
         log = getattr(state, "conversation_log", None)
         if log is None:
             return {}
         history_key = _host("kiro_crew.dashboard.chat_utils", "_history_key_for")(key)
-        meta = log.get_metadata(history_key)
+        if refuse_unread:
+            meta, readable = log.get_metadata_status(history_key)
+            if not readable:
+                reason = _host("kiro_crew.execution_context", "_unreadable_record_reason")
+                raise OSError(f"cannot open {key!r}: {reason(log, history_key)}")
+        else:
+            meta = log.get_metadata(history_key)
         return meta if isinstance(meta, dict) else {}
 
     def _saved_owner(self, state: Any, key: str) -> str:
@@ -509,8 +520,9 @@ class ChatSlotSDK:
         yielding or writing an extra line; codec-based first writes persist it. An
         existing line is raised before success; a failed write raises :class:`OSError`
         without publishing the raise. A cold open restores the saved floor before any
-        write, retaining it even if that write fails; a saved line that cannot be read
-        raises :class:`OSError` and creates nothing. ``""`` or ``None`` adds no floor.
+        write, retaining it even if that write fails; a saved line that cannot be read,
+        damaged or not, raises :class:`OSError` and creates nothing. ``""`` or ``None``
+        adds no floor.
         Every open of a slot with a floor resolves the host verdict off the event loop;
         :meth:`status` reports the confinement the host can apply, not just the request.
         """
@@ -531,12 +543,7 @@ class ChatSlotSDK:
         birth_project = ""
         birth_workspace = ""
         if existing is None:
-            saved = await _host("kiro_crew.chat_sandbox_floor", "saved_line_for_mint")(
-                state, key, self._app
-            )
-            if saved is None:
-                raise OSError(f"the saved conversation under {key!r} could not be read; try again")
-            meta = saved
+            meta = await asyncio.to_thread(self._saved_meta, state, key, refuse_unread=True)
             if meta and str(meta.get("app") or "") != self._app:
                 raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
             if self.is_legacy_key(key) and str(meta.get("app") or "") != self._app:
@@ -565,6 +572,7 @@ class ChatSlotSDK:
         if existing is not None:
             self._require_own(existing)
             await _load_window(existing)
+            await self._read_floor(existing)
             await self._stamp_floor(state, existing, floor)
             await self._resolve_level(existing, sandbox)
             return existing, False
@@ -628,6 +636,17 @@ class ChatSlotSDK:
             await asyncio.to_thread(resolve)
         except Exception:
             logger.debug("Sandbox display verdict unavailable", exc_info=True)
+
+    async def _read_floor(self, slot: Any) -> None:
+        """Note the saved floor of a slot another route reopened, for :meth:`status`.
+
+        The session start reads it too and decides there, so an unreadable line is no
+        reason to fail the open of a live slot.
+        """
+        session_key = _host("kiro_crew.dashboard.chat_utils_slots", "effective_session_key")
+        restore = _host("kiro_crew.chat_sandbox_floor", "restore_saved_floor")
+        with contextlib.suppress(ValueError):
+            await restore(session_key(slot))
 
     async def _stamp_floor(self, state: Any, slot: Any, floor: str) -> None:
         """Save *slot*'s raised floor before publishing it for the session its turns run on."""

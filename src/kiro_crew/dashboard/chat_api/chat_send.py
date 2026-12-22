@@ -527,11 +527,6 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if refusal is not None:
             return refusal
 
-    # A cold send reopens the chat saved under the name, at that chat's sandbox floor.
-    from kiro_crew import chat_sandbox_floor as floor
-
-    reopens = bool(_requested_key) and _requested_key not in state._slots
-    saved_line = await floor.saved_line_for_mint(state, slot_name, request_app) if reopens else None
     if request_app and _requested_key:
         denied = await _app_slot_acquisition_recheck(
             state,
@@ -547,8 +542,6 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     if created_in_send and not message:
         # Refused before the mint, so an empty send leaves no new chat behind.
         return message_required_error()
-    if created_in_send and _requested_key and saved_line is None:
-        return floor.unread_line_refusal()
     # A History delete in flight on this key (a row delete, an untouched session's
     # discard) unlinks the transcript a slot minted now would write; refuse
     # retryably, as resume does.
@@ -585,8 +578,6 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 state, request_app, _requested_key, acquisition_judged, exc
             )
         return web.json_response({"error": str(exc)}, status=409)
-    if created_in_send and saved_line is not None:
-        floor.restore_slot_floor(slot, saved_line)
     if cron_creator and created_in_send:
         # Attribute the slot to the cron that opened it, inside the synchronous
         # window after the mint, as session_control.create_session does for an

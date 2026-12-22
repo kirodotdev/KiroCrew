@@ -356,9 +356,7 @@ async def acquire_worker_slot(
     until release or *trust_ttl_secs* (capped at :data:`MAX_TRUST_TTL_SECS`); a
     grant whose audit cannot be written is not made, and
     :attr:`WorkerSlotLease.trust_granted` reports that. Every acquire pushes a
-    slot-list update so the dashboard hides the app's slot at once. A slot created on a
-    saved chat keeps that chat's sandbox floor; a saved chat that cannot be read raises
-    ``OSError`` and creates nothing.
+    slot-list update so the dashboard hides the app's slot at once.
     """
     _require_app(app)
     if not isinstance(key, str) or not key.strip():
@@ -380,14 +378,6 @@ async def acquire_worker_slot(
     cond = _registry.condition()
     lease: WorkerSlotLease | None = None
     try:
-        from kiro_crew.chat_sandbox_floor import restore_slot_floor, saved_line_for_mint
-
-        saved_line = None
-        if state.get_slot(key) is None:
-            saved_line = await saved_line_for_mint(state, key, app)
-        minted = state.get_slot(key) is None
-        if minted and saved_line is None:
-            raise OSError(f"the saved chat under {key!r} could not be read; try again")
         slot = state.get_or_create_slot(name=key, agent=agent, app=app, model=model)
         owner = str(getattr(slot, "_app", "") or "")
         if owner and owner != app:
@@ -407,8 +397,6 @@ async def acquire_worker_slot(
             raise ValueError(f"slot {canonical!r} is already leased")
         slot._app = app
         slot.project = project
-        if minted and saved_line is not None:
-            restore_slot_floor(slot, saved_line)
         lease = WorkerSlotLease(
             app=app, key=canonical, slot=slot, _state=state, _audit=AuditSDK(app)
         )

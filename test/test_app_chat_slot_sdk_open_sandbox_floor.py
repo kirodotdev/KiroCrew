@@ -10,6 +10,7 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 from body_stream_helpers import BodyStreamPayload
 from chat_test_helpers import _make_state
+from sandbox_floor_helpers import share_store, started_tier
 
 from kiro_crew import chat_sandbox_floor, sandbox
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
@@ -385,28 +386,73 @@ async def test_a_name_minted_again_after_a_restart_keeps_its_saved_floor(
     await _save(state, app=app, sandbox_floor="strict", closed=True)
     assert chat_sandbox_floor.floor_for(SESSION) == ""
 
+    share_store(monkeypatch, state)
+
     slot = await _mint(path, state, monkeypatch)
 
-    assert getattr(slot, "sandbox_floor", slot) == "strict"
-    assert chat_sandbox_floor.session_tier("auto", SESSION) == "strict"
+    assert slot is state.get_slot(KEY)
+    assert await started_tier(SESSION) == "strict"
+    assert chat_sandbox_floor.slot_sandbox_status(state, slot, SESSION)["sandbox_floor"] == "strict"
+
+
+@pytest.mark.asyncio
+async def test_an_open_reports_the_floor_of_a_chat_a_route_reopened(tmp_path, monkeypatch):
+    _host(monkeypatch, lambda **kw: "namespace")
+    state = _live_state(tmp_path)
+    share_store(monkeypatch, state)
+    await _save(state, app=APP, sandbox_floor="strict", closed=True)
+    state.get_or_create_slot(name=KEY, app=APP)
+    sdk = ChatSlotSDK(APP)
+
+    _, created = await sdk.open(state, KEY)
+
+    assert not created
+    assert sdk.status(state, KEY)["sandbox_floor"] == "strict"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", MINTS)
-async def test_a_name_whose_saved_line_cannot_be_read_mints_nothing(tmp_path, monkeypatch, path):
+async def test_a_line_that_cannot_be_read_just_now_starts_nothing_and_keeps_its_floor(
+    tmp_path, monkeypatch, path
+):
+    from kiro_crew.history import METADATA_LINE_TRANSIENT
+    from kiro_crew.history_projection_reads import TranscriptReadProjection
+
     monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
     state = _live_state(tmp_path)
-    await _save(state, app=APP, sandbox_floor="strict", closed=True)
-    monkeypatch.setattr(state.conversation_log, "get_metadata_status", lambda key: ({}, False))
+    share_store(monkeypatch, state)
+    await _save(state, app=APP if path in ("worker", "sdk") else "", sandbox_floor="strict")
+    with monkeypatch.context() as unread:
+        unread.setattr(
+            TranscriptReadProjection,
+            "_read_metadata_state",
+            lambda self, key: ({}, METADATA_LINE_TRANSIENT),
+        )
+        if path == "sdk":
+            with pytest.raises(OSError):
+                await _mint(path, state, monkeypatch)
+            assert state.get_slot(KEY) is None
+        else:
+            assert await _mint(path, state, monkeypatch) is state.get_slot(KEY)
+        with pytest.raises(ValueError, match="session record is unreadable"):
+            await started_tier(SESSION)
 
-    if path in ("worker", "sdk"):
-        with pytest.raises(OSError):
-            await _mint(path, state, monkeypatch)
-    else:
-        response = await _mint(path, state, monkeypatch)
-        assert response.status == 503, response.text
-        assert json.loads(response.text)["code"] == "history_unavailable"
+    assert await started_tier(SESSION) == "strict"
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_line_refuses_its_apps_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+    state = _live_state(tmp_path)
+    await _save(state, app=APP)
+    path = state.conversation_log._path(SESSION)
+    await asyncio.to_thread(path.write_bytes, b"{not json\n")
+
+    with pytest.raises(OSError, match="its first line is damaged"):
+        await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
+
     assert state.get_slot(KEY) is None
+    assert await asyncio.to_thread(path.read_bytes) == b"{not json\n"
 
 
 @pytest.mark.asyncio
@@ -414,9 +460,10 @@ async def test_a_name_whose_saved_line_cannot_be_read_mints_nothing(tmp_path, mo
 async def test_an_ordinary_new_chat_has_no_floor(tmp_path, monkeypatch, path):
     monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
     state = _live_state(tmp_path)
+    share_store(monkeypatch, state)
     slot = await _mint(path, state, monkeypatch)
     assert getattr(slot, "sandbox_floor", slot) == ""
-    assert chat_sandbox_floor.session_tier("auto", SESSION) == "auto"
+    assert await started_tier(SESSION) == "auto"
 
 
 @pytest.mark.asyncio
@@ -494,3 +541,23 @@ async def test_a_failed_host_probe_does_not_fail_the_open(tmp_path, monkeypatch,
     slot, created = await sdk.open(state, KEY, sandbox="strict")
     assert created and slot.sandbox_floor == "strict"
     assert sdk.status(state, KEY)["sandbox_level"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full", [False, True], ids=["merge", "full"])
+async def test_a_save_of_a_slot_with_no_floor_keeps_the_saved_one(tmp_path, monkeypatch, full):
+    from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _live_state(tmp_path)
+    await _save(state, app=APP, sandbox_floor="strict", closed=True)
+    slot = state.get_or_create_slot(name=KEY, app=APP)
+    assert chat_sandbox_floor.slot_floor(slot) == ""
+    slot.pinned = True
+    if full:
+        slot.append("user", "a row")
+
+    assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
+
+    meta = await asyncio.to_thread(state.conversation_log.get_metadata, SESSION)
+    assert meta["pinned"] and meta["sandbox_floor"] == "strict"

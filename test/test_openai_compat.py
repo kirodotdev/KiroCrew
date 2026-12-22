@@ -342,7 +342,6 @@ def _make_state(slot):
     state._slots = {slot.key: slot}
     state._background_tasks = set()
     state.session_still_loading = AsyncMock(return_value=False)
-    state.conversation_log.get_metadata_status = MagicMock(return_value=({}, True))
     return state
 
 

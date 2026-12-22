@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import agent_scratch_trees
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
+from kiro_crew.chat_sandbox_floor import floor_for, restore_saved_floor, session_tier
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.platform.governance import _ORDINAL_SCALES
 from kiro_crew.sandbox_tiers import _SANDBOX_MODE_ALIASES, _SANDBOX_MODE_FALLBACK
@@ -198,6 +199,9 @@ async def get_subagent_runtime(
                 START_QUEUE_COMPANION,
             )
         try:
+            # A parent with no session of its own yet has not had its saved floor read.
+            # Before the lock check, so nothing read below is older than this wait.
+            await restore_saved_floor(parent_session_key)
             if self._subagent_runtime_locks.get(parent_session_key) is not lock:
                 # release_subagent_runtime removed the lock while we waited;
                 # retry under the newly-canonical lock without spending a
@@ -212,6 +216,10 @@ async def get_subagent_runtime(
                 _SANDBOX_MODE_FALLBACK, configured
             ):
                 kwargs["sandbox_mode"] = configured
+            if floor_for(parent_session_key):
+                kwargs["sandbox_mode"] = session_tier(
+                    kwargs.get("sandbox_mode", _SANDBOX_MODE_FALLBACK), parent_session_key
+                )
             # A live runtime spawned looser than a fresh one would be is replaced,
             # its runs stopped first so each reads its death as that stop.
             alive = existing is not None and existing.is_alive()

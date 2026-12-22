@@ -15189,19 +15189,28 @@ update is awaited and checked before publication; a failure raises without publi
 raise. Both full saves and
 empty-window merges retain the stricter of the live floor and the line read under the
 transcript lock. A cold `open` restores the saved floor before attempting another write,
-so a write failure still leaves the durable floor in force. No HTTP route takes a floor, but
-every path that mints a slot by a caller's name restores the one on that name's saved line
-before a session can start: `open`, `POST /api/chat/slots`, a cold `POST /api/chat`, a cold
-OpenAI-compatible thread id and `acquire_worker_slot` (`saved_line_for_mint`,
-`restore_slot_floor`). A line that is there and cannot be read mints nothing: the routes
-answer the retryable 503 `history_unavailable` and the SDKs raise `OSError`. A name with no
-line is a new chat, which drops a floor left by an earlier chat of that name that closed
-unsaved. The floor is noted under the session key the chat's turns run on: at birth, at each restore once the link is read (`metadata_codec.seed_session_keyed`),
-and wherever a link moves the chat (a History resume past its refusals, a cron or workflow
-bind, or a channel rebind). Fresh channel surfaces, cron tabs and workflow result tabs
-also restore the floor from the saved line. Confirmed permanent deletion retires the
+so a write failure still leaves the durable floor in force. No HTTP route takes a floor.
+Every cold start of a chat reads it back in one place, whichever route or person reopened
+the chat: `SessionManager.get_or_create` awaits `restore_saved_floor` before the warm pool,
+the shared backend and the provider factory are asked
+(`session_allocation_parts/get_or_create.py`). A key whose floor is already noted reads
+nothing; any other key reads its metadata line once, off the loop. A sub-agent's own process
+(`subagent_manager/turn_session.py`) and a companion process of the chat
+(`session_allocation_parts/companions.py`) restore the chat's floor the same way. A key with
+no line starts as before. A line that exists and cannot be read refuses the start, because the
+floor it held is unknowable; the record check before it already refuses that line unless a
+live execution answers for the key. A damaged line, which no retry reads, is refused with the
+reason that names the step that works: start a new chat, or archive this one. A slot rebuilt from its line carries the floor before any session starts, for
+`status` and saves (`metadata_codec`), and `open` reads it for the same reason: a line it
+cannot read raises `OSError`. A slot an app-token route reopened answers `""` until
+its first session start or `open`.
+The floor is noted under the session key the chat's turns run on, and `bind_transcript`
+carries it whenever a link moves the chat (a History resume, a cron or workflow bind, a
+channel rebind). A mint drops an entry that no live slot or runtime owns, so a deleted chat's
+floor does not come back with its name. Confirmed permanent deletion retires the
 entry only when no live slot or runtime owns that key, and a sub-agent run's teardown retires
-the entry it inherited unless another run or runtime holds its conversation. The provider factory raises every
+the entry it inherited, and the one it noted for a sub-agent parent, unless another run or
+runtime holds that conversation or a running child of it still needs it. The provider factory raises every
 start of that key to it after `agent.harness_sandbox` (`config/loader_config.py`), so a turn,
 an eager spawn, a reset or hard-stop respawn, a compaction restart and a model swap all
 start at it. A live session spawned looser is recycled at its next claim, the check a stricter

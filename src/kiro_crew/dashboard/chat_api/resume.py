@@ -1974,13 +1974,13 @@ async def _resume_slot_from_history_noted(
     # payload while under construction. End construction and push once: this is
     # the first frame any client sees, and it shows a fully hydrated session.
     state.end_slot_construction(slot.key)
-    if relinked:
-        # The materialiser seeded the compaction override and the floor under the pre-link
-        # key. Seed them under the linked key only now, past every refusal: it names another
-        # conversation's live session, which a refused resume or revive must leave untouched.
-        from kiro_crew.dashboard.slot_persistence.metadata_codec import seed_session_keyed
-
-        seed_session_keyed(state, slot)
+    if relinked and slot.autocompact_pct is not None and state.sessions:
+        # The materialiser seeded the restored compaction override under the
+        # pre-link key, and the link moves ``effective_session_key`` to the
+        # linked session. Seed it there only now, past every refusal: the linked
+        # key names another conversation's live session, so a refused resume or
+        # revive must leave that session's threshold untouched.
+        state.sessions.set_autocompact_pct(effective_session_key(slot), slot.autocompact_pct)
     _sync_dashboard_slots(state)
     # Committed: the block's exit logs a failing broadcast instead of 500ing it.
     with state.suspend_slots_push():
