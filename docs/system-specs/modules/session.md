@@ -2792,7 +2792,9 @@ against sweep completeness, and are torn down at `close_all`.
   last holder; an unconfirmed close closes the process to joins instead of
   freeing room), on a process of its own the process ends. The session map
   still names the session id, so the next message resumes it with `session/load`
-  and nothing is shown. One sweep ends every expired tenant of a shared process:
+  and nothing is shown. That message's prompt tells the model once that its tool
+  processes were stopped and started again (`session_hibernate.return_note`), unless the
+  ordinary timeout passed first or the key starts a new conversation. One sweep ends every expired tenant of a shared process:
   ending one makes the engine send frames to its co-tenants, so once the sweep
   has ended a tenant of a shared chat process, a co-tenant is re-read with the
   frame stamp its scan saw (`session_hibernate.recheck_activity`); a turn, read

@@ -11,7 +11,8 @@ returns its lease (the process dies with its last holder), on a process of its
 own it ends the process. The conversation stays on disk, and the next message
 reaches it through the usual resume: the session map still names the session
 id, so the start loads it (``session/load``). Nothing is shown to the person,
-because nothing about the conversation changed. A session that carries a server which may
+because nothing about the conversation changed; the model is told once that its tool
+processes started again (:func:`return_note`). A session that carries a server which may
 keep state in its process stays until the idle timeout (:func:`holds_tool_state`).
 
 What hibernation must NOT do is run the session's expiry early. Expiry
@@ -179,6 +180,45 @@ def defer_expiry(
     return True
 
 
+#: Sessions a sweep hibernated whose next prompt has not said so yet, oldest first.
+_left_early: dict[str, None] = {}
+_LEFT_EARLY_MAX = 4096
+
+_RETURN_NOTE = (
+    "[SESSION RESUMED — while this session was idle its tool processes were stopped to "
+    "free memory, and they have started again. Anything a tool kept only in its own "
+    "process (a shell's variables or directory, an open page, a login, loaded data) is "
+    "gone; the conversation and the files on disk are unchanged. Set such state up again "
+    "before relying on it.]\n\n"
+)
+
+
+def note_left_early(key: str) -> None:
+    """Record that a sweep hibernated *key*, so its return says so once."""
+    from kiro_crew.messaging.link import canonical_key
+
+    key = canonical_key(key)
+    if len(_left_early) >= _LEFT_EARLY_MAX:
+        _left_early.pop(next(iter(_left_early)))
+    _left_early[key] = None
+
+
+def return_note(session_key: str | None, *, has_history: bool) -> str:
+    """The line the first prompt after *session_key*'s hibernation carries, else ``""``.
+
+    With the runtime fabric off no session hibernates, so its tools live until the idle
+    timeout. A session that starts with no history of its own (*has_history* false: a new
+    conversation under the key) had no tools to lose, so its record is dropped unsaid.
+    """
+    from kiro_crew.messaging.link import canonical_key
+
+    key = canonical_key(session_key or "")
+    if key not in _left_early:
+        return ""
+    del _left_early[key]
+    return _RETURN_NOTE if has_history else ""
+
+
 async def expire_hibernated(cleanup: SessionCleanup, now: float) -> None:
     """Fire the expiry of every hibernated session whose idle timeout has passed.
 
@@ -188,6 +228,8 @@ async def expire_hibernated(cleanup: SessionCleanup, now: float) -> None:
     hibernated = cleanup.state.hibernated
     if not hibernated:
         return
+    from kiro_crew.messaging.link import canonical_key
+
     live = cleanup._owner._sessions
     for key, due in list(hibernated.items()):
         if key in live:
@@ -196,6 +238,8 @@ async def expire_hibernated(cleanup: SessionCleanup, now: float) -> None:
         if now < due:
             continue
         hibernated.pop(key, None)
+        # Past the ordinary timeout its tools would have ended with the fabric off too.
+        _left_early.pop(canonical_key(key), None)
         callback = cleanup._owner.on_session_expire
         if not callback:
             continue

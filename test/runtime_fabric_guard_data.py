@@ -489,6 +489,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mate_capability_catalog", "lookup"),
         # An app's backend keeps main's soft memory ceiling on.
         ("kiro_crew.apps.backend", "_start_app_backend_body"),
+        # The one line a session that hibernated early is told on return.
+        ("kiro_crew.context_assembly.turn_message", "build_message"),
         # A worker another session opened never reads as the owner's.
         ("kiro_crew.shared_crew.attribution", "_another_session_opened"),
         ("kiro_crew.mcp_tools.browser", "_card_wait"),

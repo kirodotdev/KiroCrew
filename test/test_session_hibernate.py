@@ -530,3 +530,92 @@ async def test_rf_row_12_an_unreadable_report_keeps_the_session():
     await manager._expire_idle(TIMEOUT)
     assert KEY in manager._sessions
     await manager.close_all()
+
+
+@pytest.fixture
+def _no_marks(monkeypatch):
+    from kiro_crew import session_hibernate
+
+    monkeypatch.setattr(session_hibernate, "_left_early", {})
+
+
+@pytest.mark.asyncio
+async def test_rf_row_60_a_session_back_early_is_told_once(_no_marks):
+    from kiro_crew.session_hibernate import return_note
+
+    manager, _expired = _manager()
+    await _turn(manager, TRIGGER_CRON)
+    assert return_note(KEY, has_history=True) == ""
+    await _idle_for(manager, AUTOMATED_HIBERNATE_AFTER_SECS + 1)
+    await manager._expire_idle(TIMEOUT)
+    await _turn(manager)
+    # A sweep between the return and its first prompt does not lose the note.
+    await manager._expire_idle(TIMEOUT)
+    assert "tool processes were stopped" in return_note(KEY, has_history=True)
+    assert return_note(KEY, has_history=True) == ""
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_rf_row_60_nothing_is_said_past_mains_timeout_or_to_a_new_conversation(_no_marks):
+    from kiro_crew.session_hibernate import return_note
+
+    manager, expired = _manager()
+    for past_main in (True, False):
+        await _turn(manager, TRIGGER_CRON)
+        await _idle_for(manager, AUTOMATED_HIBERNATE_AFTER_SECS + 1)
+        await manager._expire_idle(TIMEOUT)
+        if past_main:
+            manager._cleanup.state.hibernated[KEY] = time.monotonic() - 1
+            await manager._expire_idle(TIMEOUT)
+            assert expired == [KEY] and return_note(KEY, has_history=True) == ""
+        else:
+            assert return_note(KEY, has_history=False) == ""
+            assert return_note(KEY, has_history=True) == ""
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_rf_row_60_an_ordinary_expiry_and_a_declined_reset_say_nothing(
+    _no_marks, monkeypatch
+):
+    from kiro_crew.session_hibernate import return_note
+
+    manager, _expired = _manager()
+    await _turn(manager, TRIGGER_CRON)
+    await _idle_for(manager, TIMEOUT + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY not in manager._sessions and return_note(KEY, has_history=True) == ""
+    await _turn(manager, TRIGGER_CRON)
+    await _idle_for(manager, AUTOMATED_HIBERNATE_AFTER_SECS + 1)
+    with monkeypatch.context() as patched:
+        patched.setattr(manager, "reset", AsyncMock(return_value=False))
+        await manager._expire_idle(TIMEOUT)
+    assert return_note(KEY, has_history=True) == ""
+    await manager.close_all()
+
+
+def test_rf_row_60_the_first_prompt_back_carries_the_note_once(_no_marks, monkeypatch, tmp_path):
+    """A resumed session's first prompt says it; the next one, and a chat that never left,
+    do not. Off, no prompt asks."""
+    from kiro_crew.context import ContextBuilder
+    from kiro_crew.memory import MemoryStore
+    from kiro_crew.session_hibernate import note_left_early
+    from kiro_crew.skills import SkillsLoader
+
+    builder = ContextBuilder(
+        MemoryStore(tmp_path / "ws"),
+        skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+    )
+
+    def prompt(**kw) -> str:
+        return builder.build_message("go on", session_key=KEY, agent="kirocrew", **kw)[0]
+
+    said = "tool processes were stopped"
+    assert said not in prompt(is_new_session=True, resumed=True)
+    note_left_early(KEY)
+    assert said in prompt(is_new_session=True, resumed=True)
+    assert said not in prompt(is_new_session=False)
+    note_left_early(KEY)
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC")
+    assert said not in prompt(is_new_session=True, resumed=True)
