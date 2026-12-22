@@ -1880,7 +1880,9 @@ async def api_sessions_usage_refresh(request: web.Request) -> web.Response:
     * :func:`reject_if_kiro_unverified` -- the scrape shells out to ``kiro-cli
       chat``, which opens a browser login while signed out (same as the GET).
       Skipped, as on the GET, when :func:`_vault_owns_usage` holds: that
-      refresh reads Crew's own sign-in and spawns no kiro-cli.
+      refresh reads Crew's own sign-in and spawns no kiro-cli. On a Claude main
+      with nothing on kiro-cli (``_whoami_skip_allowed``) the answer is the GET's
+      "no reading", with no gate and no refresh.
     * Single flight -- while a refresh is in progress (the timer's or another
       click's) a second POST is refused with 409 ``refresh_in_flight`` rather
       than started: a refresh is a whoami + scrape subprocess pair that can
@@ -1900,6 +1902,9 @@ async def api_sessions_usage_refresh(request: web.Request) -> web.Response:
     """
     vault_owned = await _vault_owns_usage()
     if not vault_owned:
+        # As on the GET: nothing here signs in via kiro-cli, so there is no reading.
+        if await asyncio.to_thread(_whoami_skip_allowed):
+            return web.json_response({"usage": {"available": False}})
         blocked = await reject_if_kiro_unverified(request)
         if blocked is not None:
             return blocked

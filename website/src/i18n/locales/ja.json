@@ -195,8 +195,9 @@
       "file_pending_review_outside_app_exit": "保存できませんでした。この設定ファイルは {{productName}} の外で変更されています。「{{control}}」を押し、設定 → セキュリティ で変更を確認してから、もう一度お試しください。",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "ターミナルで kirocrew token を実行し、下にサインイン URL を貼り付けて Enter を押してください。",
+      "browser_not_signed_in": "このブラウザーはサインインしていません。",
       "session_expired": "セッションの有効期限が切れました。",
-      "session_expired_sign_in_again": "サインインが無効になりました。ターミナルで kirocrew token を実行し、このページ上部のバナーにサインイン URL を貼り付けて再度サインインしてください。",
+      "session_expired_sign_in_again": "サインインするには、ターミナルで kirocrew token を実行し、このページ上部のバナーにサインイン URL を貼り付けてください。",
       "stale_owner_session": "このセッションはオーナー設定前のものです。再度サインインしてください。",
       "stale_owner_session_sign_in_again": "このセッションはオーナー設定前のものです（KIROCREW_OWNER_ID の設定前にサインインされました）。ターミナルで kirocrew token を実行し、このページ上部のバナーにサインイン URL を貼り付けて再度サインインしてください。",
       "stream_ended_without_completion": "ストリームが完了せずに終了しました",
@@ -256,6 +257,7 @@
     "host_offline_title": "ゲートウェイに接続できません。",
     "host_offline_reconnects": "ゲートウェイがこのマシンにある場合は、ターミナルで {{command}} を実行して起動してください。ポート転送で接続している場合は、転送がまだ有効か確認してください。ゲートウェイが戻ると、このページは自動で再接続します。",
     "host_offline_sessions_kept": "セッションは保持されています。",
+    "not_signed_in_see_banner_above": "サインインしていません — 上のバナーを参照してください",
     "gateway_offline_session_expired_see_banner_above": "ゲートウェイがオフライン — セッションの有効期限が切れました。上のバナーを参照してください",
     "i_d_like_to_request_a_feature": "機能をリクエストしたいです！",
     "iam_identity_center": "IAM Identity Center",
@@ -3430,32 +3432,14 @@
       "hide_resolved_count_other": "解決済み {{count}} 件を非表示"
     },
     "computerUseLiveView": {
-      "close": "閉じる",
-      "close_live_desktop_view": "ライブデスクトップビューを閉じる",
-      "desktop": "デスクトップ",
-      "desktop_app": "デスクトップ — {{name}}",
-      "desktop_live": "デスクトップ — ライブ",
-      "drag_to_resize": "ドラッグしてサイズ変更",
-      "enlarge": "拡大",
-      "enlarge_live_desktop_view": "ライブデスクトップビューを拡大",
+      "agents_window": "エージェントのウィンドウ",
+      "ended": "終了",
       "live_desktop_view": "ライブデスクトップビュー",
-      "minimize_live_desktop_view_to_corner": "ライブデスクトップビューをコーナーに最小化",
-      "minimize_to_corner": "コーナーに最小化",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "デスクトップフレームはまだありません。フレームはエージェントがアプリウィンドウを読み取るときに表示されます — ただしパスワードフィールドを含むウィンドウからは表示されません。",
+      "no_picture_yet": "まだ画像はありません。",
+      "password_windows_never_shown": "パスワード欄のあるウィンドウは表示されません。",
       "read_only": "読み取り専用",
-      "read_only_relayed_from_the_agent_s_own_screensho": "読み取り専用 — エージェント自身のスクリーンショットから中継",
-      "resize_live_desktop_view_bottom": "ライブデスクトップビューのサイズを変更（下）",
-      "resize_live_desktop_view_bottom_left": "ライブデスクトップビューのサイズを変更（左下）",
-      "resize_live_desktop_view_bottom_right": "ライブデスクトップビューのサイズを変更（右下）",
-      "resize_live_desktop_view_left": "ライブデスクトップビューのサイズを変更（左）",
-      "resize_live_desktop_view_right": "ライブデスクトップビューのサイズを変更（右）",
-      "resize_live_desktop_view_top": "ライブデスクトップビューのサイズを変更（上）",
-      "resize_live_desktop_view_top_left": "ライブデスクトップビューのサイズを変更（左上）",
-      "resize_live_desktop_view_top_right": "ライブデスクトップビューのサイズを変更（右上）",
-      "show_live_desktop_view": "ライブデスクトップビューを表示",
-      "shrink": "縮小",
-      "shrink_live_desktop_view": "ライブデスクトップビューを縮小",
-      "updated": "更新"
+      "updated": "更新",
+      "view_full_screen": "全画面で表示"
     },
     "contentRenderer": {
       "changes_update_svg_preview_as_you_type": "入力内容に合わせてプレビューが更新されます。",
@@ -4358,6 +4342,7 @@
       "set_up_kiro": "Kiro をセットアップする",
       "setup": "セットアップ",
       "setup_check_unavailable": "セットアップチェックは利用できません",
+      "sign_in_to_continue": "続行するにはサインインしてください。",
       "sign_in_again_to_continue": "続行するには再度サインインしてください。",
       "sign_in_bundled_hint": "この長いパスはデスクトップアプリに同梱された Kiro CLI ({{binary}}) です。どちらかのコマンドをそのまま実行してください。",
       "sign_in_bundled_hint_windows": "長い前半部分は PowerShell を起動し、自動更新を止めた状態でデスクトップアプリに同梱された Kiro CLI ({{binary}}) を実行します。どちらかのコマンドを PowerShell かコマンドプロンプトでそのまま実行してください。",
@@ -4421,6 +4406,12 @@
       "agent_install_adapter_on_host": "ゲートウェイホストに {{name}} の ACP アダプター（{{components}}）をインストールします。",
       "agent_cli_found": "ゲートウェイホストで {{name}} CLI が見つかりました。",
       "agent_missing_components": "不足しているコンポーネント：{{components}}",
+      "server_copy_antigravity_install": "{{url}} をダウンロードして {{server}} と {{helper}} を PATH 上の同じディレクトリに展開するか、ANTIGRAVITY_ACP_BIN にその agy_acp_server 実行ファイルを指定してください。",
+      "server_copy_antigravity_verified": "{{productName}} が検証済みなのは Google Antigravity ACP {{versions}} のみで、ほかのバージョンは検証されるまで拒否されます。",
+      "server_copy_antigravity_install_any_host": "{{version}} をインストールしてください。https://dl.google.com/agy-extensions/releases/OS/ から agy-acp-server-{{version}}-PLATFORM.zip をダウンロードするか（OS は macos、linux、windows のいずれか、PLATFORM は darwin-arm64、darwin-x86_64、linux-x86_64、linux-arm64、windows-x86_64、windows-arm64 のいずれか）、ANTIGRAVITY_ACP_BIN にその agy_acp_server 実行ファイルを指定してください。",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP は自分でサインインします。ゲートウェイホストのターミナルで $GEMINI_HOME/antigravity-acp/settings.json の auth.type を oauth-personal に設定して新しいチャットを開始すると、ランタイムがブラウザーで Google のサインインを開きます。",
+      "server_copy_host_terminal_note": "セットアップ後は、ゲートウェイの所有者がダッシュボードのターミナルパネルからこのようなターミナルを開けます（このパネルが有効な場合）。",
+      "server_copy_antigravity_verified_only": "{{productName}} が検証済みなのは Google Antigravity ACP {{versions}} のみで、ほかのバージョンは拒否されます。",
       "agent_install_needs_node": "このコマンドには、ゲートウェイホストに Node.js と npm が必要です。<0>Node.js をダウンロード</0>",
       "agent_install_then_check": "インストール後に「再度確認」を押すと、ゲートウェイが {{name}} をもう一度探します。",
       "agent_recheck_still_missing": "確認しました: {{name}} はゲートウェイホストで使用できません。",
@@ -5791,6 +5782,7 @@
     },
     "sidePanelLayout": {
       "more_below": "下にもあります",
+      "resize_section_list": "セクション一覧のサイズを変更",
       "update_available": "アップデート利用可能"
     },
     "sideSheet": {
@@ -7676,6 +7668,7 @@
       "status_applying": "適用中…",
       "status_applying_step": "ステップ {{done}}/{{total}} を適用中…",
       "status_previewing": "プレビューを更新中…",
+      "status_stopped_step": "ステップ {{step}}/{{total}} が完了しませんでした。「続行」を押すとこのステップから再開します。",
       "status_undoing": "元に戻しています…",
       "status_waiting_signin": "サインインの完了を待っています…",
       "title_hook_create": "Hook を追加: {{name}}",
@@ -8536,7 +8529,9 @@
     },
     "computerUseLive": {
       "live": "ライブ · 読み取り専用",
-      "last_screenshot": "最後のスクリーンショット",
+      "live_view_off": "ライブビューはオフです",
+      "not_updating": "更新されていません",
+      "turn_on_in_settings": "設定でオンにする",
       "reason_secure_field": "一時停止：パスワード欄",
       "reason_walk_incomplete": "一時停止：ウィンドウが大きい",
       "reason_window_unavailable": "一時停止：ウィンドウ利用不可",
@@ -8550,10 +8545,11 @@
       "reason_not_driving": "停止：エージェント待機中",
       "reason_consent_pending": "最初のスクリーンショット待ち",
       "reason_stalled": "停止：キャプチャが遅すぎます",
-      "reason_busy": "停止：別のチャットがライブ中",
+      "reason_busy": "別のチャットのライブビューが終わると始まります。",
       "reason_disabled": "停止：コンピューター使用がオフ",
       "reason_live_off": "停止：ライブビューがオフ",
       "reason_unsupported": "ここでは使えません",
+      "reason_another_window": "一時停止：別のチャットのウィンドウを待機中",
       "reason_other": "一時停止"
     },
     "yoloMigrationNotice": {
@@ -11637,6 +11633,10 @@
         "move_all_waiting": "承認待ちのタスクはまだバックグラウンドへ移せません。",
         "move_all_failed": "実行中のタスクをバックグラウンドへ移せませんでした。",
         "panel_keys_tip": "X で枠線のあるタスクを停止します。Shift+X でこのチャットの実行中のすべてのバックグラウンドタスク (まだ一覧にないものも含む) と、バックグラウンドタスクのためのエージェントのターンを停止します。"
+      },
+      "cronForkHint": {
+        "fork": "新しいチャットで続ける",
+        "hint": "このスケジュール済みジョブのチャットは権限が制限されています。新しいチャットでは通常の権限を使います。"
       }
     },
     "chatPage": {
@@ -12348,6 +12348,7 @@
       "muted": "ミュート中: 音・通知・バッジなし",
       "process_released": "休止中: 次のメッセージで再開",
       "chat_with_folder": "{{folder}} とチャット",
+      "open_bot_of_folder": "{{name}} を開く",
       "conductor_tag": "コンダクター",
       "models": "モデルで絞り込む",
       "model_default_label": "モデル未選択（エージェントの既定）",
@@ -13975,6 +13976,16 @@
         "extraction_effort_label": "抽出の effort",
         "effort_hint": "「デフォルト」はレベルを選ぶまで High の effort で動きます。",
         "effort_model_unknown_hint": "モデルは実行時に選択されるため、effort は解決されたモデルが対応している場合にのみ適用されます。デフォルトは High の effort で動きます。"
+      },
+      "audience": {
+        "all_sources": "すべてのソース",
+        "global": "グローバル（すべての Bot）",
+        "global_only": "グローバルのみ",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot の一覧を読み込めませんでした。",
+        "for_bot": "Bot {{name}} 専用",
+        "removed_bot": "削除された Bot",
+        "add_for": "対象"
       }
     },
     "localStorageDebug": {
@@ -19439,6 +19450,8 @@
       },
       "remoteControlCard": {
         "title": "リモートコントロール",
+        "endpoint_id": "エンドポイント ID",
+        "copy_endpoint_id": "エンドポイント ID をコピー",
         "on": "リモートコントロールはオンです。Kiro アカウントを使って、ほかのデバイスから {{productName}} にアクセスできます。",
         "not_connected": "リモートコントロールはオンですが、接続されていません。{{productName}} を前回起動した後に設定した場合は、{{productName}} を再起動してください。概要のトンネルタイルにエラーがあれば、そのエラーが理由を示します。リモートコントロールがこのクルーの Kiro サインインを使う場合は、有効な会社の SSO サインインが必要です。設定 → Kiro アカウント で会社の SSO でサインインしてください。",
         "connecting": "リモートコントロールはオンで、接続中です。再起動は不要です。",
@@ -21955,6 +21968,8 @@
     "copy_reason_bot_deleted": "{{target}} は削除されました。元に戻すには、その記憶を使うボットを作成してください。",
     "copy_reason_restored": "停止：{{store}} の記憶がバックアップから復元されました。もう一度コピーすると続けられます。",
     "copy_reason_repeated_error": "停止：3 回続けて失敗しました。もう一度コピーすると続けられます。",
+    "knowledge_docs_failed": "この Bot の Knowledge ソースを読み込めませんでした。",
+    "knowledge_docs": "この Bot の知識: {{formatted}}",
     "undecodable_files_title": "記憶から除外：有効な UTF-8 ではありません",
     "undecodable_files_fix": "記憶フォルダー内の各ファイルを UTF-8 テキストとして保存してください：{{files}}",
     "undecodable_files_more": "他 {{more}} 件"

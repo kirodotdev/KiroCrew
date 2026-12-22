@@ -269,7 +269,16 @@ full suites are CI's job and the Phase 3 poll is the authority on them. Read
    for frontend changes; `scripts/local-gate.py` runs both surfaces' related sets
    at once. **There is no automatic path to a full local suite**: `local-gate.py
    --full` is for a human who asks; the agent never passes it. `related: 0` is
-   normal; exit 2 means nothing ran — fix that. **When CI
+   normal; exit 2 means nothing ran — fix that. **Deferring tests to CI defers
+   the full suites, never a gate:** every `gates[]` entry (lint, types, static
+   ratchets, commit subjects, frontend build) and every check in
+   `references/phase-2-gates.md` that applies must exit 0 on the exact head
+   before EVERY push, so CI gets no red a local run could show. In a profile
+   other than Kiro Crew's, a gate that runs a whole test suite (an auto-detected
+   `python -m pytest -q`) is a full suite and stays CI's. A gate whose tool
+   is missing is reported by name, not skipped silently. Only a user who forbids
+   every local pytest run in so many words turns off the pytest gates; name them
+   as not run in the report. **When CI
    reports failing tests**: reproduce EXACTLY the node ids from
    `gh run view <run-id> --log-failed`; fix; push.
 
@@ -313,6 +322,14 @@ identical tree. Read `references/rerun-red.md` first.
 
 2. **Create/update the PR** from Phase 1 step 5's checked body file, as
    `references/body.md` (*create or update the PR*) says; verify the body landed.
+   When the profile sets `single_commit` (Kiro Crew does), the PR title is the
+   commit's subject, word for word: the commit-subject gate checked that text,
+   and PR Hygiene checks the title the same way. With `single_commit`, on an open
+   PR, read the title (`gh pr view <n> --json title`) before every push and run
+   `gh pr edit <n> --title "$(git log -1 --no-show-signature --format=%s)"`
+   when it differs, whether or not the body changed. Pass the subject from git, never retyped: a backtick
+   in it would run as a command. Without `single_commit`, keep one title for the
+   whole PR.
 
 
    **Then report the PR's full `https://.../pull/<n>` URL in your chat message.**

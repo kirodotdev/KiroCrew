@@ -195,8 +195,9 @@
       "file_pending_review_outside_app_exit": "저장하지 못했습니다. 이 설정 파일이 {{productName}} 밖에서 변경되었습니다. ‘{{control}}’을 누르고 설정 → 보안에서 변경 사항을 확인한 다음 다시 시도하세요.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "터미널에서 kirocrew token 을 실행한 다음 아래에 로그인 URL을 붙여넣고 Enter를 누르세요.",
+      "browser_not_signed_in": "이 브라우저는 로그인되어 있지 않습니다.",
       "session_expired": "세션이 만료되었습니다.",
-      "session_expired_sign_in_again": "로그인이 더 이상 유효하지 않습니다. 터미널에서 kirocrew token 을 실행한 뒤 이 페이지 상단 배너에 로그인 URL을 붙여넣어 다시 로그인하세요.",
+      "session_expired_sign_in_again": "로그인하려면 터미널에서 kirocrew token 을 실행한 뒤 이 페이지 상단 배너에 로그인 URL을 붙여넣으세요.",
       "stale_owner_session": "이 세션은 소유자 설정 이전에 만들어졌습니다. 다시 로그인하세요.",
       "stale_owner_session_sign_in_again": "이 세션은 소유자 설정 이전에 만들어졌습니다(KIROCREW_OWNER_ID 설정 전에 로그인됨). 터미널에서 kirocrew token 을 실행한 뒤 이 페이지 상단 배너에 로그인 URL을 붙여넣어 다시 로그인하세요.",
       "stream_ended_without_completion": "스트림이 완료되지 않은 채 종료되었습니다",
@@ -256,6 +257,7 @@
     "host_offline_title": "게이트웨이에 연결할 수 없습니다.",
     "host_offline_reconnects": "게이트웨이가 이 컴퓨터에 있다면 터미널에서 {{command}}(으)로 실행하세요. 포트 포워딩으로 접속한다면 포워딩이 아직 켜져 있는지 확인하세요. 게이트웨이가 돌아오면 이 페이지가 자동으로 다시 연결됩니다.",
     "host_offline_sessions_kept": "세션은 그대로 유지됩니다.",
+    "not_signed_in_see_banner_above": "로그인되어 있지 않습니다 — 위 배너를 확인하세요",
     "gateway_offline_session_expired_see_banner_above": "게이트웨이 오프라인 — 세션이 만료되었습니다. 위 배너를 확인하세요",
     "i_d_like_to_request_a_feature": "기능을 요청하고 싶습니다!",
     "iam_identity_center": "IAM Identity Center",
@@ -3430,32 +3432,14 @@
       "hide_resolved_count_other": "해결됨 {{count}}개 숨기기"
     },
     "computerUseLiveView": {
-      "close": "닫기",
-      "close_live_desktop_view": "라이브 데스크톱 뷰 닫기",
-      "desktop": "데스크톱",
-      "desktop_app": "데스크톱 — {{name}}",
-      "desktop_live": "데스크톱 — 라이브",
-      "drag_to_resize": "드래그하여 크기 조절",
-      "enlarge": "확대",
-      "enlarge_live_desktop_view": "라이브 데스크톱 뷰 확대",
+      "agents_window": "에이전트 창",
+      "ended": "종료됨",
       "live_desktop_view": "라이브 데스크톱 뷰",
-      "minimize_live_desktop_view_to_corner": "라이브 데스크톱 뷰를 모서리로 최소화",
-      "minimize_to_corner": "모서리로 최소화",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "아직 데스크톱 프레임이 없습니다. 프레임은 에이전트가 앱 창을 읽을 때 표시됩니다 — 비밀번호 필드가 있는 창에서는 절대 표시되지 않습니다.",
+      "no_picture_yet": "아직 화면이 없습니다.",
+      "password_windows_never_shown": "비밀번호 입력란이 있는 창은 표시하지 않습니다.",
       "read_only": "읽기 전용",
-      "read_only_relayed_from_the_agent_s_own_screensho": "읽기 전용 — 에이전트 자체 스크린샷에서 중계됨",
-      "resize_live_desktop_view_bottom": "라이브 데스크톱 뷰 크기 조절 (아래)",
-      "resize_live_desktop_view_bottom_left": "라이브 데스크톱 뷰 크기 조절 (왼쪽 아래)",
-      "resize_live_desktop_view_bottom_right": "라이브 데스크톱 뷰 크기 조절 (오른쪽 아래)",
-      "resize_live_desktop_view_left": "라이브 데스크톱 뷰 크기 조절 (왼쪽)",
-      "resize_live_desktop_view_right": "라이브 데스크톱 뷰 크기 조절 (오른쪽)",
-      "resize_live_desktop_view_top": "라이브 데스크톱 뷰 크기 조절 (위)",
-      "resize_live_desktop_view_top_left": "라이브 데스크톱 뷰 크기 조절 (왼쪽 위)",
-      "resize_live_desktop_view_top_right": "라이브 데스크톱 뷰 크기 조절 (오른쪽 위)",
-      "show_live_desktop_view": "라이브 데스크톱 뷰 표시",
-      "shrink": "축소",
-      "shrink_live_desktop_view": "라이브 데스크톱 뷰 축소",
-      "updated": "업데이트됨"
+      "updated": "업데이트됨",
+      "view_full_screen": "전체 화면으로 보기"
     },
     "contentRenderer": {
       "changes_update_svg_preview_as_you_type": "입력하는 동안 변경 사항이 미리보기에 반영됩니다.",
@@ -4358,6 +4342,7 @@
       "set_up_kiro": "Kiro 설정",
       "setup": "설정",
       "setup_check_unavailable": "설정 확인을 사용할 수 없음",
+      "sign_in_to_continue": "계속하려면 로그인하세요.",
       "sign_in_again_to_continue": "계속하려면 다시 로그인하세요.",
       "sign_in_bundled_hint": "이 긴 경로는 데스크톱 앱에 포함된 Kiro CLI({{binary}})입니다. 두 명령 중 하나를 그대로 실행하세요.",
       "sign_in_bundled_hint_windows": "긴 앞부분은 PowerShell을 열고 자동 업데이트를 끈 채로 데스크톱 앱에 포함된 Kiro CLI({{binary}})를 실행합니다. 두 명령 중 하나를 PowerShell이나 명령 프롬프트에서 그대로 실행하세요.",
@@ -4421,6 +4406,12 @@
       "agent_install_adapter_on_host": "게이트웨이 호스트에 {{name}} ACP 어댑터({{components}})를 설치하세요.",
       "agent_cli_found": "게이트웨이 호스트에서 {{name}} CLI를 찾았습니다.",
       "agent_missing_components": "누락된 구성 요소: {{components}}",
+      "server_copy_antigravity_install": "{{url}}을(를) 다운로드하고 {{server}}와(과) {{helper}}을(를) PATH에 있는 한 디렉터리에 압축 해제하거나, ANTIGRAVITY_ACP_BIN을 해당 agy_acp_server 실행 파일로 설정하세요.",
+      "server_copy_antigravity_verified": "{{productName}}은(는) Google Antigravity ACP {{versions}}만 검증하며, 다른 버전은 검증될 때까지 거부합니다.",
+      "server_copy_antigravity_install_any_host": "{{version}}을(를) 설치하세요. https://dl.google.com/agy-extensions/releases/OS/ 에서 agy-acp-server-{{version}}-PLATFORM.zip을 다운로드하거나(OS는 macos, linux 또는 windows, PLATFORM은 darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 또는 windows-arm64), ANTIGRAVITY_ACP_BIN을 해당 agy_acp_server 실행 파일로 설정하세요.",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP는 따로 로그인합니다. 게이트웨이 호스트의 터미널에서 $GEMINI_HOME/antigravity-acp/settings.json의 auth.type을 oauth-personal로 설정하고 새 채팅을 시작하세요. 런타임이 브라우저에서 Google 로그인을 엽니다.",
+      "server_copy_host_terminal_note": "설정이 끝나면 게이트웨이 소유자가 대시보드의 터미널 패널에서 이런 터미널을 열 수 있습니다(이 패널이 켜져 있는 경우).",
+      "server_copy_antigravity_verified_only": "{{productName}}은(는) Google Antigravity ACP {{versions}}만 검증하며 다른 버전은 거부합니다.",
       "agent_install_needs_node": "이 명령을 실행하려면 게이트웨이 호스트에 Node.js와 npm이 있어야 합니다. <0>Node.js 다운로드</0>",
       "agent_install_then_check": "설치한 후 다시 확인을 눌러 게이트웨이가 {{name}}을(를) 다시 찾도록 하세요.",
       "agent_recheck_still_missing": "확인함: 게이트웨이 호스트에서 {{name}}을(를) 사용할 수 없습니다.",
@@ -5791,6 +5782,7 @@
     },
     "sidePanelLayout": {
       "more_below": "아래에 더 있어요",
+      "resize_section_list": "섹션 목록 크기 조절",
       "update_available": "업데이트 가능"
     },
     "sideSheet": {
@@ -7676,6 +7668,7 @@
       "status_applying": "적용 중…",
       "status_applying_step": "{{total}}단계 중 {{done}}단계 적용 중…",
       "status_previewing": "미리 보기 업데이트 중…",
+      "status_stopped_step": "{{total}}단계 중 {{step}}단계가 완료되지 않았습니다. ‘계속’을 누르면 그 단계부터 다시 시작합니다.",
       "status_undoing": "되돌리는 중…",
       "status_waiting_signin": "로그인을 마칠 때까지 기다리는 중…",
       "title_hook_create": "Hook 추가: {{name}}",
@@ -8536,7 +8529,9 @@
     },
     "computerUseLive": {
       "live": "라이브 · 읽기 전용",
-      "last_screenshot": "마지막 스크린샷",
+      "live_view_off": "라이브 뷰가 꺼져 있음",
+      "not_updating": "업데이트되지 않음",
+      "turn_on_in_settings": "설정에서 켜기",
       "reason_secure_field": "일시 중지: 비밀번호 입력란",
       "reason_walk_incomplete": "일시 중지: 창이 너무 큼",
       "reason_window_unavailable": "일시 중지: 창을 사용할 수 없음",
@@ -8550,10 +8545,11 @@
       "reason_not_driving": "중지됨: 에이전트 대기 중",
       "reason_consent_pending": "첫 스크린샷 대기 중",
       "reason_stalled": "중지됨: 캡처가 너무 느림",
-      "reason_busy": "중지됨: 다른 채팅 라이브 중",
+      "reason_busy": "다른 채팅의 라이브 뷰가 끝나면 시작됩니다.",
       "reason_disabled": "중지됨: 컴퓨터 사용 꺼짐",
       "reason_live_off": "중지됨: 라이브 뷰 꺼짐",
       "reason_unsupported": "여기서는 사용할 수 없음",
+      "reason_another_window": "일시 중지: 다른 채팅의 창을 기다리는 중",
       "reason_other": "일시 중지"
     },
     "yoloMigrationNotice": {
@@ -11637,6 +11633,10 @@
         "move_all_waiting": "승인을 기다리는 작업은 아직 백그라운드로 옮길 수 없습니다.",
         "move_all_failed": "실행 중인 작업을 백그라운드로 옮기지 못했습니다.",
         "panel_keys_tip": "X는 테두리가 표시된 작업을 중지합니다. Shift+X는 이 채팅에서 실행 중인 모든 백그라운드 작업(아직 목록에 없는 작업 포함)과, 백그라운드 작업을 위한 에이전트의 턴을 중지합니다."
+      },
+      "cronForkHint": {
+        "fork": "새 채팅에서 계속",
+        "hint": "이 예약 작업의 채팅은 권한이 제한되어 있습니다. 새 채팅은 평소 권한을 사용합니다."
       }
     },
     "chatPage": {
@@ -12348,6 +12348,7 @@
       "muted": "음소거됨: 알림음, 알림, 배지 없음",
       "process_released": "휴면 중: 다음 메시지에서 다시 시작",
       "chat_with_folder": "{{folder}}와(과) 채팅",
+      "open_bot_of_folder": "{{name}} 열기",
       "conductor_tag": "지휘자",
       "models": "모델로 필터링",
       "model_default_label": "선택한 모델 없음 (에이전트 기본값)",
@@ -13975,6 +13976,16 @@
         "extraction_effort_label": "추론 노력(추출)",
         "effort_hint": "기본값은 수준을 선택할 때까지 High effort로 동작합니다.",
         "effort_model_unknown_hint": "모델은 실행 시점에 선택되므로, effort는 확인된 모델이 지원할 때만 적용됩니다. 기본값은 High effort로 동작합니다."
+      },
+      "audience": {
+        "all_sources": "모든 소스",
+        "global": "전체 (모든 Bot)",
+        "global_only": "전역만",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot 목록을 불러오지 못했습니다.",
+        "for_bot": "Bot {{name}} 전용",
+        "removed_bot": "삭제된 Bot",
+        "add_for": "대상"
       }
     },
     "localStorageDebug": {
@@ -19439,6 +19450,8 @@
       },
       "remoteControlCard": {
         "title": "원격 제어",
+        "endpoint_id": "엔드포인트 ID",
+        "copy_endpoint_id": "엔드포인트 ID 복사",
         "on": "원격 제어가 켜져 있습니다. Kiro 계정으로 다른 기기에서 {{productName}}에 접속할 수 있습니다.",
         "not_connected": "원격 제어가 켜져 있지만 연결되지 않았습니다. {{productName}}을(를) 마지막으로 시작한 뒤 설정했다면 {{productName}}을(를) 다시 시작하세요. 개요의 터널 타일에 오류가 보이면 그 오류가 이유를 알려 줍니다. 원격 제어가 이 크루의 Kiro 로그인을 사용하면 유효한 회사 SSO 로그인이 필요합니다. 설정 → Kiro 계정에서 회사 SSO로 로그인하세요.",
         "connecting": "원격 제어가 켜져 있고 연결 중입니다. 다시 시작할 필요는 없습니다.",
@@ -21955,6 +21968,8 @@
     "copy_reason_bot_deleted": "{{target}} 봇이 삭제되었습니다. 실행 취소하려면 그 기억으로 봇을 만드세요.",
     "copy_reason_restored": "멈춤: {{store}}의 기억이 백업에서 복원되었습니다. 다시 복사하면 이어서 진행됩니다.",
     "copy_reason_repeated_error": "멈춤: 3번 연속 실패했습니다. 다시 복사하면 이어서 진행됩니다.",
+    "knowledge_docs_failed": "이 Bot의 Knowledge 소스를 읽지 못했습니다.",
+    "knowledge_docs": "이 Bot의 지식: {{formatted}}",
     "undecodable_files_title": "메모리에서 제외됨: 올바른 UTF-8이 아님",
     "undecodable_files_fix": "메모리 폴더의 각 파일을 UTF-8 텍스트로 저장하세요: {{files}}",
     "undecodable_files_more": "외 {{more}}건"
