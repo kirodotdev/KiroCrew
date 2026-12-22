@@ -289,25 +289,6 @@ export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
 export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-app-crew-api`
 
 /**
- * Usage limit windows: a Kiro usage limit that names its window (5-hour, weekly or
- * monthly) shows which one ran out and when it resets, on the limit's error card
- * and in the usage readout (`kiro_crew/usage_limit_contract.py`). Server-only: the
- * gateway reads `dashboard.feature_previews.usage_limit_windows` through
- * `usage_limit_windows_on`, and the dashboard renders what the gateway sends.
- * Default OFF, and OFF is every limit and usage reading as before.
- */
-export const PREVIEW_USAGE_LIMIT_WINDOWS = `${PREVIEW_FLAG_PREFIX}usage-limit-windows`
-
-/**
- * Pause agent work until your usage limit resets: a usage limit that runs out mid-turn and names its
- * reset holds Kiro Crew's own sub-agents, scheduled jobs and background passes until
- * then instead of failing them (`kiro_crew/usage_limit_pause.py`). Server-only: the
- * gateway reads `dashboard.feature_previews.usage_limit_pause` through
- * `usage_limit_pause_on`. Default OFF, and OFF is every limit handled as before.
- */
-export const PREVIEW_USAGE_LIMIT_PAUSE = `${PREVIEW_FLAG_PREFIX}usage-limit-pause`
-
-/**
  * Background compaction (KAS): on KAS dashboard chats (not cron chats) the
  * conversation summary is written in the background before the context fills up,
  * and the chat moves to a fresh session between two turns; Crew's own threshold
@@ -415,9 +396,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_WIDGETS,
   PREVIEW_CREW_CLIENT,
   PREVIEW_CREW_REPLY_STATUS,
-  PREVIEW_USAGE_LIMIT_WINDOWS,
   PREVIEW_CREW_API_DATA,
-  PREVIEW_USAGE_LIMIT_PAUSE,
   PREVIEW_BACKGROUND_COMPACTION,
   PREVIEW_AUTOMATIONS,
 ]
