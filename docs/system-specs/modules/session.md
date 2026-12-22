@@ -8242,7 +8242,12 @@ free memory buys (`subagent._available_memory_gb`, cgroup-clamped, less
 `RESERVE_MB`, over `SESSION_COST_MB`, the measured cost of one more active session
 on KAS), fixed when read and re-read every 30 s. Free memory already excludes
 what running sessions use, so their slots are added back rather than counted
-twice. It never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
+twice. At or below main's danger line (`resource_status.resolve_memory_lines`'s critical
+figure, asked through `fabric_engine_capacity.EngineCapacity.below_line`) agent work has
+no floor: a claim that is neither a person's nor a conductor's own is not granted past
+the slots held at the reading, until it has waited `LOW_HOLD_SECS` (1,200 s, the lease
+table's own bound), after which it meets the ordinary limit. Above the line, and for a
+person or a conductor always, it never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
 rises past `machine_slots`, what the whole machine buys at the same price
 (physical memory, or the container's cgroup limit when lower, less `RESERVE_MB`),
 so a slot held whose session has not yet taken its memory, and so is read again as
@@ -8420,7 +8425,7 @@ registry mode and 5 every-server claims where chats share, against 6 and 13 befo
 line, model), so heavy claims still run beside other work. A heavy waiter held only by its line
 (it fits the limit) never holds back a waiter of one slot or less behind it that fits, as a
 throttled or capped waiter does not (`AgentBudget._wake`, one walk that asks each waiter's
-price once a wake, plus once more for a fairest pick that is not the head); claims heavier than a slot keep their order among themselves, and
+price once a wake, plus once more for a fairest pick that is not the head, which is judged by its own throttle and limit); claims heavier than a slot keep their order among themselves, and
 waiters full at the limit keep theirs. So it
 waits while lighter claims hold `in_use` above its line less its weight, with no bound:
 lighter claims that keep arriving keep passing it. On the 32 GB host in registry mode
@@ -8490,7 +8495,16 @@ agent work like any child: the learned cap and a throttle hold it, it never
 overdraws, and the first borrows its parent's slot. A person never waits on
 a full budget: up to `PERSON_OVERDRAFT` (8) person turns run past the limit at
 once on slots no running turn gives up, so nothing is interrupted, and an
-overdraft slot that ends frees no room for the line. Background work that has
+overdraft slot that ends frees no room for the line. A message cron run's session is
+not held by a full budget either, as on main: cron runs get their first `CRON_SEATS`
+(8) slots, all runs together and in weight, whatever the line holds
+(`cron_wake_fabric.take_seat`). Those slots count in `in_use`, so the line waits for
+their room and no holder is ended; with a person's overdraft they are at most
+`RESERVE_MB`. A run past them waits in the ordinary line, at or below the danger line
+a run waits `LOW_HOLD_SECS` like other background work, and a throttle holds it; none
+of that wait counts against its wake deadline
+([learn-cron-dashboard](learn-cron-dashboard.md), *Queue time and the wake deadline*).
+Background work that has
 waited `BACKGROUND_PROMOTE_SECS` (120 s) is served as a child's, so a stream of
 children cannot starve it; it stays behind a person's own sub-agents. Who is a person is the start's own source
 (`StartPriority`): a message the user sent in the dashboard or a channel, or an
@@ -8546,7 +8560,8 @@ for new parentless lean background claims (`_fit_now`, the rule `reserve` grants
 While a learned cap is on it gives no number (`lean_room`, and the forecast's `fit` and
 `wait`, are `None`; `held_by` is `learned_cap`): each wake re-reads the cap, sweeping
 parked turns and admitting waiters and resumers, which a read-only forecast cannot follow.
-Otherwise none while a throttle holds or anyone waits; else each at its price,
+Otherwise none while any account's throttle holds (a forecast names no account, so one
+account's hold forecasts none for all; the grant asks the claim's own) or anyone waits; else each at its price,
 lean under the lean line and a whole slot above it, up to the limit.
 `lean_priced` is false where a lean claim weighs a whole slot (no free reading, or no
 lean claim has yet found an engine that shares chats); then the room is not called lean

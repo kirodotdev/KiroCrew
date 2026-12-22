@@ -2,11 +2,13 @@
 
 Pins runtime-ownership.md, "People and background on their own engines": the owner's
 return to a saved chat (``focus_resume``) and the respawn after their own ``/clear``
-place on a person's engine, while the start keeps its BACKGROUND queue order.
+place on a person's engine, while the start keeps its BACKGROUND queue order, and a
+person's own chat takes one whatever turn starts it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,6 +17,7 @@ import pytest
 from kiro_crew import cpu_lane
 from kiro_crew.acp import launch_fabric
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard.state import SlotOrigin, _ChatSlot
 from kiro_crew.runtime_ownership import table
 from kiro_crew.session import SessionManager
 from kiro_crew.start_priority import StartPriority
@@ -142,3 +145,81 @@ async def test_a_claim_without_the_flag_clears_one_its_task_inherited():
     assert seen == [(StartPriority.BACKGROUND, True, False)]
     mgr.release(_KEY)
     await mgr.close_all()
+
+
+class _Tabs:
+    """The dashboard's tabs, as ``person_chats_fabric.bind`` reads them."""
+
+    def __init__(self, **slot_fields: object) -> None:
+        slot = _ChatSlot(_KEY.removeprefix("dashboard:"))
+        slot._origin = SlotOrigin.USER
+        for name, value in slot_fields.items():
+            setattr(slot, name, value)
+        self._slots = {slot.key: slot}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # a person's engine is the fabric's placement
+@pytest.mark.parametrize(
+    ("fields", "person"),
+    [
+        ({}, True),
+        ({"_created_by": "chat-9-9"}, False),
+        ({"_origin": SlotOrigin.CRON}, False),
+        ({"_origin": SlotOrigin.APP, "_app": "notes"}, False),
+        ({"linked_session_key": "cron:job-1"}, False),
+    ],
+    ids=["a_persons_chat", "an_agent_opened_it", "a_crons_tab", "an_apps_tab", "runs_on_a_cron"],
+)
+async def test_an_automatic_turn_starts_a_chat_in_the_chats_own_class(fields, person):
+    """A cron notification wakes a hibernated chat with a turn no person sent: a person's
+    chat takes a person's engine (full CPU weight, no park hook) at its BACKGROUND queue
+    order, and a worker's or a cron's chat stays on a background one."""
+    from kiro_crew.dashboard import person_chats_fabric
+
+    mgr, seen = _manager()
+    tabs = _Tabs(**fields)
+    person_chats_fabric.bind(tabs)  # type: ignore[arg-type]
+    await mgr.get_or_create(_KEY)
+    assert seen == [(StartPriority.BACKGROUND, not person, person)]
+    assert cpu_lane.PERSON_PLACEMENT.get() is False, "the flag outlived its claim"
+    mgr.release(_KEY)
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # a person's engine is the fabric's placement
+async def test_a_restart_after_the_claim_keeps_the_chats_class():
+    """A session restarted inside its turn is placed after the claim reset the flag: the
+    placement asks by key, and the launch it makes reads the same class."""
+    from kiro_crew.dashboard import person_chats_fabric
+
+    tabs = _Tabs()
+    person_chats_fabric.bind(tabs)  # type: ignore[arg-type]
+    launched_as: list[bool] = []
+
+    async def spawn() -> _Runtime:
+        launched_as.append(launch_fabric.no_person_waits(object()))
+        return _Runtime()
+
+    placed = await table().acquire("k", _KEY, spawn, cap=16)
+    other = await table().acquire("k", "dashboard:chat-2-2", spawn, cap=16)
+    assert launched_as == [False, True]
+    assert table()._by_lease[placed.lease].person and not table()._by_lease[other.lease].person
+    assert cpu_lane.PERSON_PLACEMENT.get() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the start place is the fabric's
+async def test_a_prewarm_of_a_persons_chat_predicts_the_class_its_claim_takes():
+    from kiro_crew.dashboard import chat_eager_spawn_fabric, person_chats_fabric
+
+    tabs = _Tabs()
+    person_chats_fabric.bind(tabs)  # type: ignore[arg-type]
+    slot = next(iter(tabs._slots.values()))
+
+    async def flag() -> bool:
+        async with chat_eager_spawn_fabric.start_place(StartPriority.BACKGROUND, False, slot):
+            return cpu_lane.PERSON_PLACEMENT.get()
+
+    assert await asyncio.create_task(flag()) is True

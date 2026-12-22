@@ -583,6 +583,10 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # session also gets a co-tenant's sessionless frame (``_owns_mcp_frame``).
         spawn_receipts=frame_sid == self._session_id,
     )
+    if runtime_fabric_on() and frame_sid == self._session_id:
+        from kiro_crew.spawn_receipts_fabric import note_result  # noqa: PLC0415 -- on only
+
+        note_result(self._session_id, getattr(self._runtime, "acp_backend", "") or "", update)
     if (
         session_update in (UPDATE_AGENT_MESSAGE_CHUNK, UPDATE_AGENT_THOUGHT_CHUNK)
         and not msg.fanout_no_owner
