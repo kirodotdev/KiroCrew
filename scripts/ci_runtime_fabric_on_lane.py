@@ -225,6 +225,8 @@ class Verdict:
     reds: int
     ledgered: int
     ran: int
+    errored: int
+    skipped: int
     not_run: list[str] = field(default_factory=list)
     skip_runs: list[str] = field(default_factory=list)
 
@@ -337,7 +339,9 @@ def compare(
         probe_errors=probe_errors,
         reds=len(reds),
         ledgered=len(held),
-        ran=len(outcomes),
+        ran=sum(outcome in ("passed", "failed") for outcome in outcomes.values()),
+        errored=sum(outcome == "error" for outcome in outcomes.values()),
+        skipped=sum(outcome == "skipped" for outcome in outcomes.values()),
         not_run=not_run,
         skip_runs=skip_runs,
     )
@@ -348,7 +352,8 @@ def render(verdict: Verdict) -> str:
     lines = [
         f"## Runtime Fabric On: {head}",
         "",
-        f"{verdict.ran} tests ran with the switch on; {verdict.reds} failed; "
+        f"{verdict.ran} tests passed or failed with the switch on; {verdict.errored} more "
+        f"errored outside the test and {verdict.skipped} skipped. {verdict.reds} are red; "
         f"the ledger holds {verdict.ledgered}.",
     ]
     sections = (
