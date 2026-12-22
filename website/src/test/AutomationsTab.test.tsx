@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
-import AutomationsTab, { kindLabel, stateChip } from '../pages/overview/AutomationsTab'
+import AutomationsTab, { kindLabel, openLabel, stateChip } from '../pages/overview/AutomationsTab'
 import { getAdvertisedSurfaces } from '../surfaces/registry'
 import '../surfaces/builtins'
 import { PREVIEW_AUTOMATIONS } from '../utils/previewFlags'
@@ -79,7 +79,7 @@ describe('AutomationsTab', () => {
     expect(screen.getByTestId('automations-tab').querySelector('table')).toBeNull()
   })
 
-  it('opens a row in place to its details and its Open link', async () => {
+  it('opens a row in place to its details and a link naming where it goes', async () => {
     const user = userEvent.setup()
     renderWithProviders(<AutomationsTab />)
     await screen.findByTestId('automations-total')
@@ -91,10 +91,11 @@ describe('AutomationsTab', () => {
     const detail = screen.getByTestId('automation-detail-cron-c1')
     expect(button).toHaveAttribute('aria-controls', detail.id)
     expect(within(detail).getByText('default')).toBeInTheDocument()
-    expect(within(detail).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/schedule?job=c1')
+    // The link names the page it goes to.
+    expect(within(detail).getByRole('link', { name: 'Open in Schedule' })).toHaveAttribute('href', '/schedule?job=c1')
     // A check-in opens its Bot.
     await openRow(user, 'automation-row-cron-c2')
-    expect(within(screen.getByTestId('automation-detail-cron-c2')).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/members?member=scout')
+    expect(within(screen.getByTestId('automation-detail-cron-c2')).getByRole('link', { name: 'Open Bot' })).toHaveAttribute('href', '/members?member=scout')
   })
 
   it('switches sub-tabs from the keyboard, and this browser keeps the one left open', async () => {
@@ -185,6 +186,14 @@ describe('Automations state chip and kind words', () => {
     expect(kindLabel('reminder')).toBe('Reminder')
     expect(kindLabel('monitor (github_pull_request)')).toBe('Monitor (github_pull_request)')
     expect(kindLabel('brand-new kind')).toBe('brand-new kind')
+  })
+
+  it('names the page each Open link goes to', () => {
+    expect(openLabel('/schedule?job=c1')).toBe('Open in Schedule')
+    expect(openLabel('/members?member=scout')).toBe('Open Bot')
+    expect(openLabel('/chat?slot=chat-1-1')).toBe('Open chat')
+    expect(openLabel('/webhooks')).toBe('Open in Webhooks')
+    expect(openLabel('/somewhere-new')).toBe('Open')
   })
 })
 

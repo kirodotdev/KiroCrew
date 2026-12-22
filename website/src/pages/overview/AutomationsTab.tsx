@@ -138,6 +138,19 @@ export function kindLabel(kind: string): string {
   return rest ? `${label()} (${rest}` : label()
 }
 
+/** The Open link's words, naming the page it goes to; another page reads "Open". */
+const OPEN_WORDS: Record<string, () => string> = {
+  '/schedule': () => i18nT('pages.automationsPage.open_schedule'),
+  '/members': () => i18nT('pages.automationsPage.open_bot'),
+  '/chat': () => i18nT('pages.automationsPage.open_chat'),
+  '/webhooks': () => i18nT('pages.automationsPage.open_webhooks'),
+}
+
+export function openLabel(path: string): string {
+  const label = OPEN_WORDS[path.split(/[?#]/, 1)[0]]
+  return label ? label() : i18nT('pages.automationsPage.open')
+}
+
 /** A store a section reads, when it could not be read. */
 const unreadable = (data: AutomationsResponse, store: string) =>
   data.stores.find(s => s.source === store && s.state === 'unreadable')
@@ -193,7 +206,7 @@ function TriggerItem({ row }: { row: AutomationRow }) {
           </dl>
           {row.open?.startsWith('/') && (
             <Link to={row.open} className="inline-flex min-h-11 items-center text-[13px] font-medium text-accent hover:underline sm:min-h-0">
-              {i18nT('pages.automationsPage.open')}
+              {openLabel(row.open)}
             </Link>
           )}
         </div>
