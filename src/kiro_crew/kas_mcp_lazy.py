@@ -41,9 +41,9 @@ still name, are accepted and change nothing (:data:`_VALUED_OPTIONS`).
 
 Starts are taken in turns: at most :data:`START_CAP` servers of one engine process
 (this launcher's parent) are between their start and their handshake answer at
-once, counted with lock files under ``DIR/starts`` (POSIX only). An engine
-process that starts every server of 99 sessions at once otherwise ran out of
-process ids (``spawn ... EAGAIN``).
+once, counted with lock files under ``DIR/starts`` (``flock``, ``msvcrt.locking`` on
+Windows). An engine process that starts every server of 99 sessions at once otherwise
+ran out of process ids (``spawn ... EAGAIN``).
 
 The server command runs as the declaration names it: an ``npx`` or ``uvx`` server
 starts through its launcher, which picks the package against settings and
@@ -53,10 +53,13 @@ A server that exits on its own ends this launcher with the server's exit status,
 so KAS sees the same failure it saw without it. Only a stop this launcher chose
 is hidden. The server runs in a process group of its own, which a stop signals as
 a whole (``npx`` runs the server as a grandchild); a signal to this launcher stops
-the server first. On Windows the group is ended with ``taskkill /T``, started from
-the full path ``--taskkill PATH`` names (the launch module resolves it from the
-system directory): a bare name would be looked up in the current directory first.
-Without it only the server's own process is ended.
+the server first. On Windows each run of the server is held in a job object
+(:class:`_WindowsJob`): a stop ends everything in it, a grandchild whose parent has
+gone included, and so does the end of this launcher, however it ends. Where no job can
+be made the tree is ended with ``taskkill /T``, started from the full path
+``--taskkill PATH`` names (the launch module resolves it from the system directory): a
+bare name would be looked up in the current directory first. Without either only the
+server's own process is ended.
 
 Standard library only, and run as a file with ``-I -S``: one of these runs per
 session per server, so it must not import the package or ``site``.
@@ -71,6 +74,7 @@ the server has at that moment.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import queue
@@ -160,8 +164,152 @@ START_CAP = 4
 
 try:
     import fcntl
-except ImportError:  # Windows: starts are not taken in turns there.
+except ImportError:  # Windows: a turn is a byte locked with ``msvcrt`` there.
     fcntl = None  # type: ignore[assignment]
+try:
+    msvcrt: Any = importlib.import_module("msvcrt")
+except ImportError:
+    msvcrt = None
+
+
+def _lock_turn(fd: int) -> bool:
+    """Take the turn file *fd* is open on, without waiting; False while another holds it."""
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock_turn(fd: int) -> None:
+    """Windows frees a closed file's locks when it gets to it, so free this one first."""
+    if fcntl is None and msvcrt is not None:
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+
+
+#: ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK``, as in
+#: ``kas_env_shim``: the job ends its members when its last handle closes, and a server
+#: that asks for ``CREATE_BREAKAWAY_FROM_JOB`` may still detach a process.
+_JOB_LIMITS = 0x2000 | 0x0800
+#: ``JobObjectExtendedLimitInformation``, the information class of the struct.
+_JOB_EXTENDED_LIMITS = 9
+_CREATE_SUSPENDED = 0x00000004
+
+
+def _job_limits() -> Any:
+    """``JOBOBJECT_EXTENDED_LIMIT_INFORMATION`` holding :data:`_JOB_LIMITS`.
+
+    A copy of ``platform_compat_native._JobObjectExtendedLimitInformation`` (this file
+    imports nothing of the package). ``ctypes`` is imported here: only Windows needs it.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class _Basic(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_longlong),
+            ("PerJobUserTimeLimit", ctypes.c_longlong),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _Extended(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _Basic),
+            ("IoInfo", ctypes.c_ulonglong * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    info = _Extended()
+    info.BasicLimitInformation.LimitFlags = _JOB_LIMITS
+    return info
+
+
+def _windows_apis() -> tuple[Any, Any]:
+    """``(kernel32, ntdll)`` with the signatures :class:`_WindowsJob` calls."""
+    import ctypes
+
+    load = ctypes.WinDLL  # type: ignore[attr-defined]
+    kernel32, ntdll = load("kernel32", use_last_error=True), load("ntdll")
+    handle, integer = ctypes.c_void_p, ctypes.c_int
+    kernel32.CreateJobObjectW.argtypes = [handle, ctypes.c_wchar_p]
+    kernel32.CreateJobObjectW.restype = handle
+    kernel32.SetInformationJobObject.argtypes = [handle, integer, handle, ctypes.c_uint32]
+    kernel32.SetInformationJobObject.restype = integer
+    kernel32.AssignProcessToJobObject.argtypes = [handle, handle]
+    kernel32.AssignProcessToJobObject.restype = integer
+    kernel32.TerminateJobObject.argtypes = [handle, ctypes.c_uint32]
+    kernel32.TerminateJobObject.restype = integer
+    kernel32.CloseHandle.argtypes = [handle]
+    kernel32.CloseHandle.restype = integer
+    ntdll.NtResumeProcess.argtypes = [handle]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    return kernel32, ntdll
+
+
+class _WindowsJob:
+    """The Windows job one run of the server lives in, with everything it starts.
+
+    The server is created suspended (:data:`_CREATE_SUSPENDED`), put in the job and
+    then let run, so nothing it starts is outside. The handle is this process's alone
+    and is never inherited, so the kernel ends the job when this launcher ends.
+    """
+
+    def __init__(self, kernel32: Any, ntdll: Any, handle: int) -> None:
+        self.kernel32, self.ntdll, self.handle = kernel32, ntdll, handle
+
+    @classmethod
+    def make(cls) -> _WindowsJob | None:
+        """A new empty job, or ``None`` where one cannot be made."""
+        try:
+            import ctypes
+
+            kernel32, ntdll = _windows_apis()
+            handle = kernel32.CreateJobObjectW(None, None)
+            if not handle:
+                return None
+            info = _job_limits()
+            if not kernel32.SetInformationJobObject(
+                handle, _JOB_EXTENDED_LIMITS, ctypes.byref(info), ctypes.sizeof(info)
+            ):
+                kernel32.CloseHandle(handle)
+                return None
+            return cls(kernel32, ntdll, handle)
+        except Exception:
+            # Containment only: a host that cannot make the job still runs the server.
+            return None
+
+    def hold(self, process: int) -> bool:
+        """Put the suspended *process* (its handle) in the job, then let it run.
+
+        Whether the job holds it; ``OSError`` when it cannot be let run.
+        """
+        held = bool(self.kernel32.AssignProcessToJobObject(self.handle, process))
+        if self.ntdll.NtResumeProcess(process) < 0:
+            raise OSError("the MCP server could not be resumed after its start")
+        return held
+
+    def end(self) -> None:
+        """End every process in the job. Idempotent."""
+        handle, self.handle = self.handle, 0
+        if handle:
+            self.kernel32.TerminateJobObject(handle, 1)
+            self.kernel32.CloseHandle(handle)
 
 
 class _DiskCache:
@@ -290,12 +438,13 @@ class _StartSlots:
     """At most *cap* starts at once among the launchers of one engine process."""
 
     def __init__(self, directory: str | None, cap: int) -> None:
-        self.dir = os.path.join(directory, "starts") if directory and cap > 0 and fcntl else None
+        usable = bool(directory and cap > 0 and (fcntl or msvcrt))
+        self.dir = os.path.join(directory, "starts") if usable and directory else None
         self.cap = cap
 
     def acquire(self) -> int | None:
         """A held turn (an open, locked fd), or ``None`` when turns are not taken."""
-        if self.dir is None or fcntl is None:
+        if self.dir is None:
             return None
         owner = os.getppid()
         try:
@@ -313,38 +462,46 @@ class _StartSlots:
                     )
                 except OSError:
                     return None
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if _lock_turn(fd):
                     return fd
-                except OSError:
-                    os.close(fd)
+                os.close(fd)
             if time.monotonic() > deadline:
                 return None
             time.sleep(_SLOT_POLL_SECS)
 
     def _sweep(self) -> None:
-        """Remove the turn files of engine processes that are gone."""
+        """Remove the turn files of engine processes that are gone.
+
+        On Windows, where ``os.kill(pid, 0)`` ends the process it names, no pid is
+        asked: a file any process holds open refuses to be deleted, and one nobody
+        holds is a turn nobody has.
+        """
         assert self.dir is not None
         for name in os.listdir(self.dir):
             pid = name.split(".", 1)[0]
-            if not pid.isdigit():
+            if not pid.isdigit() or (fcntl is not None and not self._gone(int(pid))):
                 continue
-            # The signal-0 probe, not platform_compat.pid_exists: this file runs as
-            # ``python -I -S`` and imports nothing of kiro_crew. POSIX only: the
-            # turns are flock files, so ``self.dir`` is None where fcntl is absent.
             try:
-                os.kill(int(pid), 0)
-            except ProcessLookupError:
-                try:
-                    os.unlink(os.path.join(self.dir, name))
-                except OSError:
-                    pass
+                os.unlink(os.path.join(self.dir, name))
             except OSError:
                 pass
+
+    @staticmethod
+    def _gone(pid: int) -> bool:
+        # The signal-0 probe, not platform_compat.pid_exists: this file runs as
+        # ``python -I -S`` and imports nothing of kiro_crew. POSIX only (:meth:`_sweep`).
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass
+        return False
 
 
 def _release(fd: int | None) -> None:
     if fd is not None:
+        _unlock_turn(fd)
         try:
             os.close(fd)
         except OSError:
@@ -405,6 +562,9 @@ def _list_key(method: str, params: Any) -> str:
 class _Backend:
     """One run of the server process and what is still owed on it."""
 
+    #: The job this run and everything it starts live in (Windows only).
+    job: _WindowsJob | None = None
+
     def __init__(
         self, argv: list[str], slot: int | None = None, taskkill: str | None = None
     ) -> None:
@@ -424,6 +584,9 @@ class _Backend:
             if resolved is None:
                 raise FileNotFoundError(f"{argv[0]!r} is not on the server's PATH")
             argv = [resolved, *argv[1:]]
+            self.job = _WindowsJob.make()
+            if self.job is not None:
+                kwargs["creationflags"] |= _CREATE_SUSPENDED
         else:
             kwargs["process_group"] = 0
         #: The start turn this run holds until its handshake is answered or it ends.
@@ -437,7 +600,10 @@ class _Backend:
                 stderr=None,
                 **kwargs,
             )
+            if self.job is not None:
+                self._enter_job(self.job)
         except BaseException:
+            self.end_job()
             self.release_slot()
             raise
         self.stopping = False
@@ -449,6 +615,20 @@ class _Backend:
         self.replayed_listen = False
         self.ready = threading.Event()
         self.ready_ok = False
+
+    def _enter_job(self, job: _WindowsJob) -> None:
+        try:
+            held = job.hold(int(getattr(self.proc, "_handle")))
+        except BaseException:
+            self.proc.kill()
+            raise
+        if not held:
+            self.end_job()
+
+    def end_job(self) -> None:
+        job, self.job = self.job, None
+        if job is not None:
+            job.end()
 
     def release_slot(self) -> None:
         slot, self.slot = self.slot, None
@@ -527,6 +707,7 @@ class _Backend:
             except subprocess.TimeoutExpired:
                 self._signal_group(kill=True)
                 self.proc.wait(_STOP_GRACE_SECS)
+        self.end_job()
         if os.name != "nt":
             # The server ended first, but a grandchild (``npx``'s node) may live on in
             # the group it was started in. The group id is the server's own pid, which
@@ -541,6 +722,9 @@ class _Backend:
         if not isinstance(pid, int) or pid <= 1:
             return
         if os.name == "nt":
+            if self.job is not None:
+                self.end_job()
+                return
             if not self.taskkill:
                 # No trusted path: a bare ``taskkill`` would be looked up in the
                 # current directory first, so only the server's own process ends.

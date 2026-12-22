@@ -3720,12 +3720,20 @@ recorded handshake replayed. A server stays from its first such request
 long as before; `session` is the launcher's one mode, and a `--mode shared` an engine
 started before the upgrade still declares runs as `session`. A server that exits on its own ends the
 launcher with its status, so KAS sees the same failure; only a stop the launcher
-chose is hidden. On Windows a stop ends the server's tree with `taskkill /T /F`,
-started by the full path the launch module passes as `--taskkill`
+chose is hidden. On Windows each run of the server lives in a job object of its own
+(`kas_mcp_lazy._WindowsJob`, kill on close, its struct a pinned copy of
+`platform_compat_native`'s): the server is created suspended, put in the job and then
+resumed, so nothing it starts is outside. A stop ends the job, a grandchild whose own
+parent has gone included, and the kernel ends it when the launcher ends, however that
+happens. The launcher runs on the base interpreter, not a venv's `python.exe`
+(`kas_mcp_lazy_launch.launcher_python`): that file starts the interpreter as a child and
+stays, so a launcher was two processes. A server that asks for
+`CREATE_BREAKAWAY_FROM_JOB` may still detach a process. Where no job can be made, a stop
+ends the tree with `taskkill /T /F`, started by the full path the launch module passes as `--taskkill`
 (`platform_compat.trusted_system_bin("taskkill")`), because the launcher imports
 nothing of the package and `CreateProcess` looks a bare name up in the current
-directory first; with no such path it ends only the server's own process
-(`test_kas_mcp_lazy_tree_kill.py`). Every other program the launcher starts is
+directory first; with neither it ends only the server's own process
+(`test_kas_mcp_lazy_tree_kill.py`, `test_kas_mcp_lazy_windows_job.py`). Every other program the launcher starts is
 already a full path: the Python it runs on (`isolated_python_argv`), a Windows
 server command (`windows_child_command`) and a direct `npx`/`uvx` bin.
 `KIROCREW_MCP_LAZY=off` in a declaration's `env` keeps it
@@ -3815,8 +3823,8 @@ parent declared `--gen 0`, and it stays with that copy when the lists change lat
 until the owner itself is declared again. A key its owner never declared, or a child
 whose owner has not declared since a restart, gets the current generation. Starts are taken in turns: at most `START_CAP` (4) servers of
 one engine process are between start and handshake answer, counted with `flock`
-files under `cache/mcp-lazy/starts/<engine pid>.<n>` (POSIX only; a turn not
-granted in 60 s is skipped), since an engine starting every server of 99 sessions
+files under `cache/mcp-lazy/starts/<engine pid>.<n>` (a byte locked with
+`msvcrt.locking` on Windows; a turn not granted in 60 s is skipped), since an engine starting every server of 99 sessions
 at once ran out of process ids. An `npx` or `uvx` server starts through its
 launcher, as KAS starts it: each picks the package against settings and registry
 state only it reads (npm's project tree, prefix, config and registry checks; uv's
