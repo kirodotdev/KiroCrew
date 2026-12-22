@@ -20195,7 +20195,7 @@
       "bot_channels_senders_trust_hint": "{{trust}} では、ここに登録した Slack ボットは、登録した人と同じように確認なしでツールを実行できます。* を使うと、下に登録したチャンネルとグループ DM にいる全員も同じことができます。ボットや 1 対 1 の DM は含まれません。",
       "bot_channels_conversations": "どのチャンネルで聞くか",
       "bot_channels_conversations_hint": "空にすると、アプリが参加しているすべてのチャンネルで聞きます。1 対 1 のダイレクトメッセージは常に届きます。先にアプリを招待します。チャンネルで /invite @ とアプリ名を入力してください。チャンネル ID はチャンネル名をクリックし、About の下にあります。",
-      "bot_channels_relay_conversations_hint": "Slack は Kiro relay 経由で動くため、トークンは不要です。チャンネル ID を 1 つ以上入力してください。Bot はそのチャンネルでだけ聞き、ダイレクトメッセージは受け取りません。チャンネル ID はチャンネル名をクリックし、About の下にあります。",
+      "bot_channels_relay_conversations_hint": "チャンネル ID を 1 つ以上入力してください。Bot はそのチャンネルでだけ聞き、ダイレクトメッセージは受け取りません。",
       "bot_channels_preview_off": "チャットアプリをつなぐには、{{place}} でオンにします",
       "bot_channels_sender_owner": "オーナー",
       "bot_channels_sender_not_shared": "ゲスト: Slack アクセスを共有 に入っていません",

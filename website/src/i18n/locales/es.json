@@ -21153,7 +21153,7 @@
       "bot_channels_senders_trust_hint": "Con {{trust}}, un bot de Slack que pongas aquí puede ejecutar herramientas sin preguntarte, como una persona que pongas. * deja que todas las personas de los canales y mensajes directos de grupo de abajo hagan lo mismo, nunca un bot ni un mensaje directo entre dos.",
       "bot_channels_conversations": "En qué canales escucha",
       "bot_channels_conversations_hint": "Vacío significa todos los canales donde está la app; los mensajes directos individuales siempre llegan. Invita antes la app: escribe /invite @ y su nombre en el canal. Para copiar un ID de canal, haz clic en su nombre y baja en About.",
-      "bot_channels_relay_conversations_hint": "Slack funciona a través del Kiro relay, así que no hacen falta tokens. Indica al menos un ID de canal: el Bot solo escucha en esos canales, nunca en mensajes directos. Para copiar un ID de canal, haz clic en su nombre y baja en About.",
+      "bot_channels_relay_conversations_hint": "Indica al menos un ID de canal: el Bot solo escucha en esos canales, nunca en mensajes directos.",
       "bot_channels_preview_off": "Actívalo en {{place}} para conectar una app de chat",
       "bot_channels_sender_owner": "Propietario",
       "bot_channels_sender_not_shared": "Invitado: no está en Compartir acceso a Slack",

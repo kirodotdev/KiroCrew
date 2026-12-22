@@ -591,11 +591,19 @@ async def test_a_token_less_entry_runs_over_the_relay_and_never_on_socket_mode(
     )
     monkeypatch.setattr("kiro_crew.channel_host.host.ChannelHost", _Host)
     monkeypatch.setattr(_Host, "made", [])
+    from kiro_crew.bot_channels import MANAGED_BY
+
     # As the Bots page saves one over the relay: no token reference at all.
     bare = replace(_entry("slack-bare", ["C0BARE"]), env={"CHANNEL_REAL": "1"})
-    specs = [_entry("slack-momo", ["C0MOMO"]), bare]
+    # A hand-written entry whose launcher loads its tokens some other way.
+    hand = replace(_entry("slack-hand", ["C0HAND"]), env={"CHANNEL_REAL": "1"})
+    specs = [_entry("slack-momo", ["C0MOMO"]), bare, hand]
     monkeypatch.setattr("kiro_crew.channel_host.settings.parse_servers", lambda cfg: specs)
     cfg = KiroCrewConfig()
+    cfg.channel_servers.servers = {
+        "slack-bare": {"managed_by": MANAGED_BY},
+        "slack-hand": {"command": ["/opt/slack-launcher"]},
+    }
     cfg.dashboard.feature_previews = {"slack_v2": True, "mcp_events": True}
     orch = SimpleNamespace(
         _cfg=cfg,
@@ -609,9 +617,9 @@ async def test_a_token_less_entry_runs_over_the_relay_and_never_on_socket_mode(
         [made] = _Host.made
         names = [s.name for s in made["specs"]]
         if transport == "relay":
-            assert names == ["slack-momo", "slack-bare"]
+            assert names == ["slack-momo", "slack-bare", "slack-hand"]
         else:
-            assert names == ["slack-momo"]
+            assert names == ["slack-momo", "slack-hand"]
             assert "not starting slack-bare: no Slack bot and app token" in caplog.text
     finally:
         await boot.stop_channel_host(orch)

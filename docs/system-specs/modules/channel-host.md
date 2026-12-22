@@ -120,9 +120,11 @@ own (`channel_host/slack_relay.py`; RFC
 - The entry's own app settings (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_ENV_FILE`,
   `SLACK_API_BASE`, `SLACK_RUST_SERVER`) are dropped before the vault is read.
 - So an entry needs none of them: the Bots page saves one with no token in relay mode.
-  Outside relay mode a real-Slack entry with no `SLACK_ENV_FILE` and not both tokens
-  (`slack_relay.lacks_own_app`) is not started, and a warning names it: its server
-  would exit at start for want of a token and be respawned.
+  Outside relay mode a Bots-page entry (`managed_by: bots_page`) with no
+  `SLACK_ENV_FILE` and not both tokens (`slack_relay.lacks_own_app`) is not started,
+  and a warning names it: its server would exit at start for want of a token and be
+  respawned. A hand-written entry starts as before, since its launcher may load its
+  tokens some other way; the Bots page offers no Restart only for a Bots-page entry.
 - The gateway serves one door on `127.0.0.1` (`BotRelay`), and hands each entry its
   address and a random key of its own (`CHANNEL_SLACK_RELAY_URL`,
   `CHANNEL_SLACK_RELAY_KEY`). The server takes the door as its Web API base and the key as

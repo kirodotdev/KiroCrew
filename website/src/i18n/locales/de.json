@@ -20674,7 +20674,7 @@
       "bot_channels_senders_trust_hint": "Bei {{trust}} kann ein Slack-Bot, den du hier einträgst, Werkzeuge ausführen, ohne dich zu fragen, wie eine eingetragene Person. Mit * dürfen das alle in den unten eingetragenen Kanälen und Gruppen-Direktnachrichten auch, nie ein Slack-Bot oder eine Direktnachricht zu zweit.",
       "bot_channels_conversations": "In welchen Kanälen er zuhört",
       "bot_channels_conversations_hint": "Leer heißt: jeder Kanal, in dem die App ist; Direktnachrichten zwischen zwei Personen kommen immer durch. Lade die App zuerst ein: Tippe im Kanal /invite @ und ihren Namen. Für eine Kanal-ID auf den Kanalnamen klicken und in About nach unten scrollen.",
-      "bot_channels_relay_conversations_hint": "Slack läuft über das Kiro relay, daher sind keine Tokens nötig. Gib mindestens eine Kanal-ID an: Der Bot hört nur in diesen Kanälen, nie in Direktnachrichten. Um eine Kanal-ID zu kopieren, klicke auf den Kanalnamen und scrolle in About nach unten.",
+      "bot_channels_relay_conversations_hint": "Gib mindestens eine Kanal-ID an: Der Bot hört nur in diesen Kanälen, nie in Direktnachrichten.",
       "bot_channels_preview_off": "Unter {{place}} einschalten, um eine Chat-App zu verbinden",
       "bot_channels_sender_owner": "Besitzer",
       "bot_channels_sender_not_shared": "Gast: nicht unter Slack-Zugriff teilen",

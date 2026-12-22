@@ -240,11 +240,17 @@ async def _start_channel_host(
             )
             allowed = [s for s in allowed if not relay_entry(s)]
     if not relay_mode(orch):
+        from kiro_crew.bot_channels import MANAGED_BY
         from kiro_crew.channel_host.slack_relay import lacks_own_app
 
-        # An entry saved over the relay holds no token; over Socket Mode its server
-        # would exit at start and respawn, so it is not started until a save adds them.
-        tokenless = [s.name for s in allowed if lacks_own_app(s)]
+        # A Bots-page entry saved over the relay holds no token; over Socket Mode its
+        # server would exit at start and respawn, so it is not started until a save
+        # adds them. A hand-written entry may load its tokens some other way.
+        tokenless = [
+            s.name
+            for s in allowed
+            if lacks_own_app(s) and (cfg.servers.get(s.name) or {}).get("managed_by") == MANAGED_BY
+        ]
         if tokenless:
             logger.warning(
                 "channel host: not starting %s: no Slack bot and app token, which "

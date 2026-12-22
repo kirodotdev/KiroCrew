@@ -20195,7 +20195,7 @@
       "bot_channels_senders_trust_hint": "在 {{trust}} 下，你在这里列出的 Slack 机器人可以直接运行工具，不先问你，和你列出的人一样。* 让下面的频道和群组私信里的所有人也可以这样，但从不包括机器人或一对一私信。",
       "bot_channels_conversations": "它在哪些频道里听",
       "bot_channels_conversations_hint": "留空即应用所在的每个频道，一对一私信始终能送达。先邀请应用：在频道里输入 /invite @ 加应用名称。复制频道 ID：点击频道名称，滚动到 About 底部。",
-      "bot_channels_relay_conversations_hint": "Slack 通过 Kiro relay 运行，因此不需要令牌。至少列出一个频道 ID：Bot 只在这些频道里收听，从不接收私信。复制频道 ID：点击频道名称，滚动到 About 底部。",
+      "bot_channels_relay_conversations_hint": "至少列出一个频道 ID：Bot 只在这些频道里收听，从不接收私信。",
       "bot_channels_preview_off": "在{{place}}里打开，才能连接聊天应用",
       "bot_channels_sender_owner": "所有者",
       "bot_channels_sender_not_shared": "访客：不在共享 Slack 访问权限名单里",

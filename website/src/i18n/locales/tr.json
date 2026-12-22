@@ -15454,7 +15454,7 @@
       "bot_channels_senders_trust_hint": "{{trust}} modunda, burada listelediğin bir Slack botu, listelediğin bir kişi gibi sana sormadan araç çalıştırabilir. * aşağıdaki kanallardaki ve grup doğrudan mesajlarındaki herkesin de aynısını yapmasını sağlar; hiçbir zaman bir botu ya da birebir doğrudan mesajı kapsamaz.",
       "bot_channels_conversations": "Hangi kanalları dinler",
       "bot_channels_conversations_hint": "Boş, uygulamanın bulunduğu her kanal demektir; bire bir doğrudan mesajlar her zaman ulaşır. Önce uygulamayı davet et: kanala /invite @ ve adını yaz. Kanal kimliğini kopyalamak için kanal adına tıkla ve About'ta aşağı in.",
-      "bot_channels_relay_conversations_hint": "Slack, Kiro relay üzerinden çalışır, bu yüzden token gerekmez. En az bir kanal kimliği yaz: Bot yalnızca bu kanalları dinler, doğrudan mesajları asla. Kanal kimliğini kopyalamak için kanal adına tıkla ve About içinde aşağı kaydır.",
+      "bot_channels_relay_conversations_hint": "En az bir kanal kimliği yaz: Bot yalnızca bu kanalları dinler, doğrudan mesajları asla.",
       "bot_channels_preview_off": "Bir sohbet uygulaması bağlamak için {{place}} içinde aç",
       "bot_channels_sender_owner": "Sahip",
       "bot_channels_sender_not_shared": "Konuk: Slack erişimini paylaş listesinde değil",
