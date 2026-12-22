@@ -8,6 +8,7 @@ import { SettingsToggle } from './settings'
 import AgentSelector, { crewDisplayName, type KiroCrewAgent } from './AgentSelector'
 import SegmentedControl from './SegmentedControl'
 import SimpleSelect from './SimpleSelect'
+import JobApprovalSelect from './JobApprovalSelect'
 import TelegramDestinationSelect, { TELEGRAM_CHANNEL } from './TelegramDestinationSelect'
 import type { ChatFolder, CronJob } from '../types'
 import { orderFoldersWithPaths } from '../utils/folderTree'
@@ -468,6 +469,16 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   // stopped the save. Kept apart from `error` so it is never shown through
   // ErrorNotice (errors-use-error-notice).
   const [autoPauseHint, setAutoPauseHint] = useState('')
+  // A saved limit acts when a later failure is counted and never pauses on Save. When
+  // an enabled job's streak already reached a typed limit that Save would send (a
+  // whole number from 1 to AUTO_PAUSE_MAX), the note says that, unless a run succeeds
+  // first, its next counted failure pauses it. An agent job's note adds that a failure
+  // needing a new sign-in never auto-pauses; command and script jobs never fail that way.
+  const typedAutoPause = Number(autoPause.trim())
+  const autoPauseAtNextFailure = !!job?.enabled && autoPause.trim() !== initialAutoPause &&
+    typedAutoPause !== job?.auto_pause_after_failures &&
+    Number.isInteger(typedAutoPause) && typedAutoPause >= 1 && typedAutoPause <= AUTO_PAUSE_MAX &&
+    typedAutoPause <= (job?.consecutive_failures ?? 0)
   const showAlertAfter = !!job && typeof job.alert_after_failures === 'number'
   const [initialAlertAfter] = useState(() => (showAlertAfter ? String(job?.alert_after_failures) : ''))
   const [alertAfter, setAlertAfter] = useState(initialAlertAfter)
@@ -968,14 +979,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           />
           <Input aria-label={i18nT('components.jobForm.channel_id')} placeholder={i18nT('components.jobForm.channel_id_optional')} style={{ flex: '0 0 170px' }} value={channel} onChange={e => pickChannel(e.target.value)} />
           <TelegramDestinationSelect value={telegramTarget} onChange={pickTelegram} />
-          <SimpleSelect
-            aria-label={i18nT('components.jobForm.approval')}
-            options={['auto']}
-            optionLabels={[i18nT('components.jobForm.auto')]}
-            value={approvalMode}
-            onChange={setApprovalMode}
-            clearLabel={i18nT('components.jobForm.approval_default')}
-          />
+          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} />
           <label htmlFor="jobform-silent" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-silent" aria-label={i18nT('components.jobForm.silent')} type="checkbox" checked={silent} onChange={e => setSilent(e.target.checked)} /> {i18nT('components.jobForm.silent')}</label>
           <label htmlFor="jobform-strict-schedule" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-strict-schedule" aria-label={i18nT('components.jobForm.strict_schedule')} type="checkbox" checked={strictSchedule} onChange={e => setStrictSchedule(e.target.checked)} /> {i18nT('components.jobForm.strict_schedule')}</label>
           {waitSwitchShown && <label htmlFor="jobform-wait-host-sign-in" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-wait-host-sign-in" aria-label={i18nT('components.jobForm.wait_for_host_sign_in')} type="checkbox" checked={waitForHostSignIn ?? true} onChange={e => setWaitForHostSignIn(e.target.checked)} /> {i18nT('components.jobForm.wait_for_host_sign_in')}</label>}
@@ -1134,14 +1138,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.approval')}</span>
           <span className="text-[11px] text-muted">{i18nT('components.jobForm.how_tool_calls_are_approved_during_execution')}</span>
-          <SimpleSelect
-            options={['auto']}
-            optionLabels={[i18nT('components.jobForm.auto_approve')]}
-            value={approvalMode}
-            onChange={setApprovalMode}
-            clearLabel={i18nT('components.jobForm.default')}
-            aria-label={i18nT('components.jobForm.approval')}
-          />
+          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} />
         </div>
         )}
         <SettingsToggle
@@ -1317,7 +1314,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
               min={0}
               max={AUTO_PAUSE_MAX}
               step={1}
-              aria-describedby={autoPauseHint ? 'jobform-auto-pause-help jobform-auto-pause-hint' : 'jobform-auto-pause-help'}
+              aria-describedby={['jobform-auto-pause-help', autoPauseHint && 'jobform-auto-pause-hint', autoPauseAtNextFailure && 'jobform-auto-pause-next'].filter(Boolean).join(' ')}
               aria-invalid={autoPauseHint ? true : undefined}
               className="w-full sm:w-32 flex-none"
               value={autoPause}
@@ -1326,6 +1323,11 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             {/* Plain text, not an ErrorNotice: see `autoPauseHint`. */}
             {autoPauseHint && (
               <span id="jobform-auto-pause-hint" className="text-[11px] text-text">{autoPauseHint}</span>
+            )}
+            {autoPauseAtNextFailure && (
+              <span id="jobform-auto-pause-next" className="text-[11px] text-text">
+                {isLlmless ? i18nT('components.jobForm.auto_pause_after_failures_next_failure') : i18nT('components.jobForm.auto_pause_after_failures_next_failure_sign_in')}
+              </span>
             )}
           </div>
         )}

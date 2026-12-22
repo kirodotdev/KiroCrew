@@ -1160,6 +1160,9 @@ class MonitorState:
             or self.cadence_secs <= 0
         ):
             raise ValueError("cadence_secs must be a positive integer")
+        if self.cadence_secs > MAX_MONITOR_CADENCE_SECS:
+            # Every writer clamps; a larger stored value would overflow ``now + cadence``.
+            raise ValueError(f"cadence_secs must be at most {MAX_MONITOR_CADENCE_SECS}")
         if not isinstance(self.last_observation, dict):
             raise ValueError("last_observation must be an object")
         _validate_strict_json_object("last_observation", self.last_observation)

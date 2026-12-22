@@ -359,8 +359,12 @@ async def stop_turn(
     owned_by: Callable[[dict], bool] | None = None,
     on_soft: Callable[[], Awaitable[None]] | None = None,
     on_hard: Callable[[], Awaitable[None]] | None = None,
+    ack_budget: float | None = None,
 ) -> StopOutcome:
     """Cooperatively stop a turn, escalating to reset and eager respawn.
+
+    *ack_budget* replaces ``agent.soft_stop_budget_secs`` as the wait for the
+    cancel's acknowledgement, for a caller that knows the turn acknowledges late.
 
     *owned_by* narrows the queue clear to the entries it selects, for a Stop
     pressed by ONE member of a shared session: every member of a Slack thread
@@ -401,7 +405,7 @@ async def stop_turn(
 
     if not preserve_queue:
         owner.clear_queue(key, owned_by)
-    budget: float = owner._cfg.agent.soft_stop_budget_secs
+    budget: float = owner._cfg.agent.soft_stop_budget_secs if ack_budget is None else ack_budget
     t0 = self._deps.monotonic()
 
     if not force:

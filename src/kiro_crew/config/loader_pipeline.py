@@ -157,6 +157,8 @@ from kiro_crew.config.sections import (
     _validate_activation,
     build_channel_servers_config,
     coerce_effort,
+    dashboard_replacing_non_object,
+    previews_replacing_non_object,
 )
 from kiro_crew.config.superseded_defaults import (
     SupersededDefault,
@@ -394,6 +396,11 @@ class ConfigDocument:
     base_unreadable: bool = False
     #: ``config.local.json`` was present but unreadable or not a JSON object.
     overlay_unreadable: bool = False
+    #: ``config.json`` or ``config.local.json`` exists as a name (``lstat`` finds it)
+    #: but reads as absent: a link whose target is gone. Only a default-on preview
+    #: reads it (``edition_locks._previews_unread``); every other setting loads as
+    #: when the file is absent.
+    layer_unread: bool = False
     #: The base document's copy of each top-level section the overlay touched.
     base_shadow: dict = field(default_factory=dict)
     #: ``config.local.json`` as this read parsed it; ``{}`` on a cache hit.
@@ -414,6 +421,36 @@ class ConfigDocument:
     #: still names in the file, so the build marks ``agents`` degraded for this load
     #: only: a crewmate it drops must not read as deleted.
     agents_repaired: bool = False
+
+
+def _overlay_keeping_previews_off(base: dict, overlay: dict) -> dict:
+    """*overlay* as it merges over *base*, keeping a non-object previews value's off.
+
+    A ``dashboard`` or ``dashboard.feature_previews`` in config.json that is not an
+    object reads as every preview off, so an overlay map there keeps the default-on
+    previews it does not name off. Every other key is returned as it is.
+    """
+    base_dash, overlay_dash = base.get("dashboard"), overlay.get("dashboard")
+    if not isinstance(overlay_dash, dict):
+        return overlay
+    if "dashboard" in base and not isinstance(base_dash, dict):
+        return {**overlay, "dashboard": dashboard_replacing_non_object(overlay_dash)}
+    if not isinstance(base_dash, dict):
+        return overlay
+    previews = overlay_dash.get("feature_previews")
+    if (
+        "feature_previews" not in base_dash
+        or isinstance(base_dash["feature_previews"], dict)
+        or not isinstance(previews, dict)
+    ):
+        return overlay
+    return {
+        **overlay,
+        "dashboard": {
+            **overlay_dash,
+            "feature_previews": previews_replacing_non_object(previews),
+        },
+    }
 
 
 def read_config_document() -> ConfigDocument:
@@ -480,6 +517,7 @@ def read_config_document() -> ConfigDocument:
     legacy_lazy_stamp: str | None = None
     base_unreadable = False
     overlay_unreadable = False
+    layer_unread = False
     # Capture the invalidation generation BEFORE disk I/O. A successful
     # write advances it, so this read cannot repopulate pre-write data
     # after the writer clears the cache even if the filesystem's coarse
@@ -515,6 +553,13 @@ def read_config_document() -> ConfigDocument:
         digestible = False
         logger.warning("Failed to load config from %s: %s", path, e)
         _mark_file_degraded(path)
+    if base_doc is None and not base_unreadable and os.path.lexists(path):
+        # Present as a name that reads as absent (a link whose target is gone): every
+        # setting loads as for an absent file, but a default-on preview reads off, and
+        # the read is not cached, so the next read after the target returns is clean.
+        # The content stamp still names it as absent, as config_content_stamp does.
+        layer_unread = True
+        logger.warning("config %s exists but reads as absent (a link whose target is gone)", path)
     if base_doc is not None:
         try:
             if base_seen:
@@ -530,7 +575,7 @@ def read_config_document() -> ConfigDocument:
                 base_unreadable = True
                 logger.warning("Config is not a JSON object, using defaults")
                 _mark_file_degraded(path)
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError, OSError) as e:
             config_source_unreadable = True
             base_unreadable = True
             # A digest names the BYTES, and a document that read whole but would
@@ -595,6 +640,10 @@ def read_config_document() -> ConfigDocument:
         digestible = False
         logger.warning("Failed to load config.local.json: %s", e)
         _mark_file_degraded(local_path)
+    if local_doc is None and not overlay_unreadable and os.path.lexists(local_path):
+        # As for the base file.
+        layer_unread = True
+        logger.warning("config.local.json exists but reads as absent (a link whose target is gone)")
     if local_doc is not None:
         try:
             if local_seen:
@@ -609,7 +658,7 @@ def read_config_document() -> ConfigDocument:
                 overlay_unreadable = True
                 logger.warning("config.local.json is not a JSON object, ignoring")
                 _mark_file_degraded(local_path)
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError, OSError) as e:
             config_source_unreadable = True
             overlay_unreadable = True
             # Same rule as the base file: bytes that read whole can be named
@@ -634,7 +683,7 @@ def read_config_document() -> ConfigDocument:
         # Remember the base copy of what the overlay is about to shadow —
         # the last moment both documents exist. See _shadowed_base_sections.
         base_shadow = _shadowed_base_sections(data, local_data)
-        data = _deep_merge(data, local_data)
+        data = _deep_merge(data, _overlay_keeping_previews_off(data, local_data))
 
     # A present source that cannot be read or parsed may contain the
     # operator's hard-off switch. Preserve that unknown as disabled
@@ -659,6 +708,7 @@ def read_config_document() -> ConfigDocument:
             content_digest=_content_digest_of(read_parts) if digestible else None,
             base_unreadable=base_unreadable,
             overlay_unreadable=overlay_unreadable,
+            layer_unread=layer_unread,
         )
 
     # Preserve fail-closed security semantics before advisory schema
@@ -677,7 +727,7 @@ def read_config_document() -> ConfigDocument:
     fabric_held = _resolution.hold_fabric_keys(data)
     if isinstance(data.get("resource_limits"), dict):
         data["resource_limits"] = asdict(ResourceLimitsConfig.from_raw(data["resource_limits"]))
-    # Same fail-closed-before-validation reason for the seven agent
+    # Same fail-closed-before-validation reason for the eight agent
     # switches whose safe direction is FALSE.
     # `agent.session_control` is the operator's single withdrawal of
     # cross-session control, `agent.member_dispatch` gates whether
@@ -686,11 +736,12 @@ def read_config_document() -> ConfigDocument:
     # decides whether Crew stores remote MCP OAuth tokens,
     # `agent.conductor_own_child_verbs` lets a conductor send to its own
     # children unprompted, `agent.kas_repair_kiro_cli_extract` lets Crew
-    # move kiro-cli's broken KAS extract aside, and `agent.deny_override`
-    # decides whether a deny-rules refusal can be overridden on a card.
+    # move kiro-cli's broken KAS extract aside, `agent.deny_override`
+    # decides whether a deny-rules refusal can be overridden on a card, and
+    # `agent.kas_api_key_sign_in` hands `KIRO_API_KEY` to the engine.
     # Schema validation pops a
     # present-but-malformed value and the missing-field default is TRUE
-    # for all seven, so a quoted `"false"` -- a routine operator quoting
+    # for all eight, so a quoted `"false"` -- a routine operator quoting
     # mistake -- would silently ride that default back to the
     # capability staying enabled. Coerce a present non-bool to False
     # HERE, so validation sees a valid bool and keeps it; a genuinely
@@ -714,6 +765,7 @@ def read_config_document() -> ConfigDocument:
             "conductor_own_child_verbs",
             "kas_repair_kiro_cli_extract",
             "deny_override",
+            "kas_api_key_sign_in",
         ):
             if _fail_closed_key in _agent_section and not isinstance(
                 _agent_section[_fail_closed_key], bool
@@ -805,8 +857,9 @@ def read_config_document() -> ConfigDocument:
     # the unchanged stat fingerprint served the base settings at their
     # defaults on every later load until a file happened to change. A file
     # whose bytes read fine but would not parse is a stable fact about
-    # those bytes and still caches.
-    if digestible and close_settled:
+    # those bytes and still caches. A layer that reads as absent but is present
+    # is not cached either: a cache hit carries no ``layer_unread``.
+    if digestible and close_settled and not layer_unread:
         _store_validated_data(
             data,
             pre_read_fp,
@@ -829,6 +882,7 @@ def read_config_document() -> ConfigDocument:
         content_digest=content_digest,
         base_unreadable=base_unreadable,
         overlay_unreadable=overlay_unreadable,
+        layer_unread=layer_unread,
         base_shadow=base_shadow,
         overlay=local_data,
         overlay_keys=frozenset(local_data),
@@ -974,6 +1028,7 @@ def build_config(
         setattr(cfg.agent, KIRO_CLI_PICK_STORED_ATTR, False)
         cfg._base_unreadable = doc.base_unreadable
         cfg._overlay_unreadable = doc.overlay_unreadable
+        cfg._config_layer_unread = doc.layer_unread
         if (
             DEGRADED_WHOLE_CONFIG in _OBSERVED_DEGRADED_SECTIONS
             or "dashboard" in _OBSERVED_DEGRADED_SECTIONS
@@ -1516,6 +1571,7 @@ def build_config(
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
+    cfg._config_layer_unread = doc.layer_unread
     if (doc.base_unreadable or doc.overlay_unreadable) and (
         "sandbox_allow_unsandboxed_exec" not in agent_data
     ):

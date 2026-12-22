@@ -11,13 +11,13 @@ Git runs with the dashboard's hardened argv (``-c diff.textconv=``,
 ``core.attributesFile=/dev/null``, ``core.fsmonitor=``, ``--no-textconv``) and
 ``git_command_env()``. A repository whose own config names a program a read
 could execute (``repo_exec_driver_reason``) is refused before the first read,
-with reason ``unsafe_repo_driver``. The working file is opened only through
-the checked no-follow open (``_open_checked_file``).
+with reason ``unsafe_repo_driver``, and so is a git older than 2.32
+(``require_git``). The working file is opened only through the checked no-follow
+open (``_open_checked_file``).
 """
 
 from __future__ import annotations
 
-import codecs
 import contextlib
 import hashlib
 import os
@@ -88,6 +88,8 @@ class Side:
     #: Set on the working side of a file git ignores that the base does not hold: git
     #: reports no change for it, so it is no addition (see :func:`path_is_ignored`).
     ignored: bool = False
+    #: The git object id of a side read from git, else "".
+    oid: str = ""
 
 
 def _files() -> Any:
@@ -171,6 +173,29 @@ class Repo:
     rel: str
 
 
+#: The oldest git the engine runs. Its hardened env relies on ``GIT_CONFIG_COUNT`` (git
+#: 2.31) to pin what a read may execute and on ``GIT_CONFIG_GLOBAL`` (git 2.32) to hide the
+#: user's own config: an older git ignores both and reads what they hide.
+MIN_GIT_VERSION = (2, 32)
+_GIT_VERSION_RE = re.compile(r"git version (\d+)\.(\d+)")
+
+
+def require_git(cwd: str, *, env: Mapping[str, str], deadline: float) -> None:
+    """Refuse a git older than :data:`MIN_GIT_VERSION`, before any repository command.
+
+    The answer is ``unsafe_repo_driver`` with detail ``git_too_old``: the file cannot be
+    compared here, since the pins that keep a read from running a program would not hold.
+    A version that cannot be read is too old.
+    """
+    rc, out = _git_text(["version"], cwd=cwd, env=env, deadline=deadline)
+    if rc != 0:
+        raise DiffRefusal("not_git", "git_unavailable")
+    found = _GIT_VERSION_RE.match(out)
+    version = (int(found[1]), int(found[2])) if found else (0, 0)
+    if version < MIN_GIT_VERSION:
+        raise DiffRefusal("unsafe_repo_driver", "git_too_old")
+
+
 def _nearest_existing_dir(path: str) -> str:
     """The closest ancestor directory of *path* that exists now.
 
@@ -197,6 +222,7 @@ def repo_of(path: str, *, env: Mapping[str, str], deadline: float) -> Repo:
     there is the open's to refuse.
     """
     cwd = _nearest_existing_dir(path)
+    require_git(cwd, env=env, deadline=deadline)
     rc, top = _git_text(
         ["rev-parse", "--show-toplevel"], cwd=cwd, env=env, deadline=deadline, path=True
     )
@@ -375,12 +401,6 @@ def honours_file_mode(repo: Repo, *, env: Mapping[str, str], deadline: float) ->
     return rc != 0 or value != "false"
 
 
-#: What git's automatic detection counts as binary beside a NUL or a lone carriage
-#: return: control bytes other than backspace, tab, form feed and escape (and the
-#: line ends), and DEL, outnumbering printable ones 128 to 1 (``convert.c``).
-_AUTO_NONPRINTABLE = bytes([*(c for c in range(32) if c not in (8, 9, 10, 12, 13, 27)), 127])
-
-
 #: The most the ignore probe may take, a small share of the diff's own deadline.
 _IGNORE_PROBE_SECS = 3.0
 
@@ -428,174 +448,262 @@ def path_is_ignored(repo: Repo, *, env: Mapping[str, str], deadline: float) -> b
     return rc == 0
 
 
-def _clean_rule(
-    repo: Repo, *, env: Mapping[str, str], deadline: float
-) -> tuple[str | None, str | None]:
-    """``(eol, encoding)``: how git converts this file when it reads it in.
+#: The share of what is left of the diff's deadline the clean-checkout shortcut may use.
+#: Any failure inside it (a timeout, an error, a warning) drops the shortcut, never the diff.
+_SHORTCUT_SHARE = 0.5
 
-    *encoding* is the ``working-tree-encoding`` attribute, which git decodes to UTF-8 first.
-    *eol* is how the attributes make git convert CRLF to LF after that: ``"always"`` when
-    they FORCE it, ``"auto"`` when only what git takes for text is converted, else None.
-    In git's order: the ``text`` attribute (set converts, unset does
-    not, ``auto`` converts text), else the legacy ``crlf`` attribute the same way, else an
-    ``eol`` attribute of ``crlf`` or ``lf`` (it implies ``text``), else ``core.autocrlf``
-    of ``true`` or ``input`` (``auto``). :func:`_converted_sha256` takes git's automatic detection
-    for ``"auto"`` (a NUL, a lone carriage return, or mostly control bytes leave a file
-    alone), so a file it declines stays ``modified``. A CRLF the index already holds is
-    not read. Only attributes and configuration are read: no filter driver is started.
+#: The attributes that say how git converts a file as it reads it in.
+_CLEAN_ATTRS = ("text", "crlf", "eol", "working-tree-encoding", "ident", "filter")
+
+#: The ``text`` and ``crlf`` values git acts on, as an attributes line spells them. Any
+#: other string is no rule to git, so it is left out, as git leaves it out.
+_CRLF_SPELLINGS = {"set": "{0}", "unset": "-{0}", "auto": "{0}=auto", "input": "{0}=input"}
+
+#: A ``working-tree-encoding`` name the probe's attributes line may hold: no space, quote
+#: or control byte, so the line holds this one value and nothing else.
+_ENCODING_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+-]{0,63}")
+
+#: The variables that say which global and system config files git reads.
+_OPERATOR_CONFIG_VARS = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
+
+
+def _with_operator(env: Mapping[str, str], names: tuple[str, ...]) -> dict[str, str]:
+    """*env* with each of *names* as the operator's own environment has it (or unset)."""
+    out = {k: v for k, v in env.items() if k not in names}
+    out.update({k: os.environ[k] for k in names if k in os.environ})
+    return out
+
+
+def _operator_config(
+    repo: Repo, key: str, kind: str, *, env: Mapping[str, str], deadline: float, scope: str = ""
+) -> str | None:
+    """*key* as the operator's own git reads it, else None.
+
+    The engine env hides global and system config from every git call. This read of
+    one fixed key (``config --get`` starts no program) follows the operator's own
+    ``GIT_CONFIG_GLOBAL``, ``GIT_CONFIG_SYSTEM`` and ``GIT_CONFIG_NOSYSTEM``, or git's
+    defaults when they are unset; nothing else of that env reaches another call.
     """
+    args = ["config", *([scope] if scope else []), f"--type={kind}", "--get", key]
+    rc, value = _git_text(
+        args,
+        cwd=repo.cwd,
+        env=_with_operator(env, _OPERATOR_CONFIG_VARS),
+        deadline=deadline,
+        path=kind == "path",
+    )
+    return value if rc == 0 and value else None
+
+
+def _user_attributes_in_play(repo: Repo, *, env: Mapping[str, str], deadline: float) -> bool:
+    """Whether an attributes file outside the repository could convert this file.
+
+    ``core.attributesFile`` set in the global, system, local or worktree config (git
+    follows includes), or the default ``$XDG_CONFIG_HOME/git/attributes`` file when none
+    is set. The probe pins the attributes file to the null device, so it cannot read
+    such a file; the shortcut is not taken, and the file stays ``modified``.
+    """
+    rc, out = _git_text(
+        ["config", "--show-scope", "--get-all", "core.attributesFile"],
+        cwd=repo.cwd,
+        env=_with_operator(env, _OPERATOR_CONFIG_VARS),
+        deadline=deadline,
+    )
+    if rc == 0 and any(not line.startswith("command") for line in out.splitlines()):
+        return True
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.exists(os.path.join(xdg, "git", "attributes"))
+
+
+def _clean_attrs(repo: Repo, *, env: Mapping[str, str], deadline: float) -> dict[str, str] | None:
+    """``check-attr``'s values of :data:`_CLEAN_ATTRS` for the file, else None."""
     name = os.path.basename(repo.rel)  # git reads the path below the folder it runs in
     code, out = _git_text(
-        ["check-attr", "text", "crlf", "eol", "working-tree-encoding", "--", name],
+        ["check-attr", *_CLEAN_ATTRS, "--", name],
         cwd=repo.cwd,
-        env=env,
+        env=_with_operator(env, ("GIT_ATTR_NOSYSTEM",)),
         deadline=deadline,
     )
     if code != 0:
-        return None, None
+        return None
     attrs: dict[str, str] = {}
     for line in out.splitlines():
         # ``<path>: <attribute>: <value>``; the path may hold ``: `` itself, so read from the end.
         parts = line.rsplit(": ", 2)
         if len(parts) == 3:
             attrs[parts[1]] = parts[2]
-    encoding = attrs.get("working-tree-encoding", "unspecified")
-    enc = None if encoding in ("unspecified", "unset", "set") else encoding
-    for key in ("text", "crlf"):
-        value = attrs.get(key, "unspecified")
-        if value in ("set", "input"):
-            return "always", enc
-        if value == "auto":
-            return "auto", enc  # converts only what git takes for text
-        if value != "unspecified":
-            return None, enc
-    if attrs.get("eol", "unspecified") in ("crlf", "lf"):
-        return "always", enc
-    # The user's own setting (``git config --global core.autocrlf true``) is the usual
-    # way to set it, and the engine's env hides global and system config from every
-    # git call. This one read of a fixed key sees them: ``config --get`` runs no
-    # program, and all a planted value can do is read a file's CRLF as git would.
-    # ``--type=bool-or-str`` folds ``yes``, ``on``, ``1`` and a valueless key to ``true``.
-    own = {k: v for k, v in env.items() if k not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
-    rc, autocrlf = _git_text(
-        ["config", "--type=bool-or-str", "--get", "core.autocrlf"],
+    return attrs
+
+
+def _git_reads_text(repo: Repo, *, env: Mapping[str, str], deadline: float) -> bool:
+    """Whether git's own reading of the attributes is a forced ``text`` rule.
+
+    ``check-attr`` prints ``set`` both for the boolean and for the spelled-out string,
+    which git takes for no rule at all. ``ls-files --eol`` prints the rule git acts on.
+    """
+    rc, out = _git_text(
+        ["ls-files", "--eol", "-z", "--", f":(top,literal){repo.rel}"],
         cwd=repo.cwd,
-        env=own,
+        env=_with_operator(env, ("GIT_ATTR_NOSYSTEM",)),
         deadline=deadline,
     )
-    if rc == 0 and autocrlf.strip().lower() in ("true", "input"):
-        return "auto", enc
-    return None, enc
+    entries = [e for e in out.split("\0") if e]
+    if rc != 0 or len(entries) != 1:
+        return False
+    rule = entries[0].partition("\t")[0].partition("attr/")[2].split()
+    return rule[:1] == ["text"]
 
 
-#: The ``working-tree-encoding`` names read as a Python codec: only those whose decoding git's
-#: iconv and Python agree on, byte for byte (checked against git for every byte value), and
-#: whose decoder holds at most a few bytes between reads. The Unicode encodings with an
-#: explicit byte order, ISO-8859-1 and ISO-8859-15 (every byte is one character), and ASCII
-#: (both refuse a byte over 0x7f). A legacy multi-byte table (Shift JIS maps ``0x5c``
-#: apart), a code page with unassigned bytes, not checked on every iconv (CP1252), a stateful one
-#: (UTF-7) or a name with no counterpart (``UTF-16LE-BOM``) leaves the file `modified`.
-_WORKING_TREE_CODECS = {
-    "UTF-8": "utf-8",
-    "UTF-16LE": "utf-16-le",
-    "UTF-16BE": "utf-16-be",
-    "UTF-32LE": "utf-32-le",
-    "UTF-32BE": "utf-32-be",
-    "ISO-8859-1": "latin-1",
-    "ISO8859-1": "latin-1",
-    "ISO_8859-1": "latin-1",
-    "LATIN1": "latin-1",
-    "ISO-8859-15": "iso8859-15",
-    "US-ASCII": "ascii",
-    "ASCII": "ascii",
-}
-
-
-def _text_encoding(name: str) -> str | None:
-    """The Python codec for git's ``working-tree-encoding`` *name*, else None."""
-    return _WORKING_TREE_CODECS.get(name.strip().upper())
-
-
-def _converted_sha256(
-    work: Path,
-    *,
-    deadline: float,
-    auto: bool = False,
-    fold: bool = True,
-    encoding: str | None = None,
-) -> str | None:
-    """The SHA-256 of *work* as git would store it: decoded to UTF-8, then CRLF read as LF.
-
-    With *encoding* (a Python codec for a ``working-tree-encoding``), the bytes are decoded
-    first, as git does; bytes it cannot decode leave the file alone (None). Without *fold*
-    the line endings are kept. With *fold* every CRLF becomes LF and nothing else changes, a
-    NUL or a lone carriage return included (a forced ``text`` rule converts them as data).
-    With *auto*, None for a file git's detection takes for binary: one that holds a NUL, a
-    carriage return that ends no CRLF, or control bytes that outnumber printable ones.
-    """
-    decoder = codecs.getincrementaldecoder(encoding)("strict") if encoding else None
-    digest = hashlib.sha256()
-    held = b""  # a trailing CR waits for the next byte, which says whether it ends a CRLF
-    printable = nonprintable = 0
-    last = -1
-    with safe_open.open_read(work) as fh:
+def _holds_cr(path: Path, *, deadline: float) -> bool:
+    """Whether the file at *path* holds a carriage return anywhere."""
+    with safe_open.open_read(path) as fh:
         while True:
             remaining(deadline)
-            raw = fh.read(1 << 20)
-            chunk = raw
-            if decoder is not None:
-                try:
-                    # At the end the flush may hold the last characters, so it is hashed too.
-                    chunk = decoder.decode(raw, final=not raw).encode("utf-8")
-                except UnicodeError:
-                    return None
-            if fold:
-                data = held + chunk
-                held = b"\r" if data.endswith(b"\r") else b""
-                chunk = (data[:-1] if held else data).replace(b"\r\n", b"\n")
-                if auto:
-                    if b"\0" in chunk or b"\r" in chunk:
-                        return None
-                    if chunk:
-                        last = chunk[-1]
-                    bad = len(chunk) - len(chunk.translate(None, _AUTO_NONPRINTABLE))
-                    nonprintable += bad
-                    printable += len(chunk) - chunk.count(b"\n") - bad
-            digest.update(chunk)
-            if not raw:
-                break
-    if held:
-        if auto:
-            return None
-        digest.update(held)
-    if auto and last == 0x1A:
-        nonprintable -= 1  # git does not count a final DOS end-of-file mark
-    if auto and (printable >> 7) < nonprintable:
+            chunk = fh.read(_COPY_CHUNK)
+            if not chunk:
+                return False
+            if b"\r" in chunk:
+                return True
+
+
+def _index_holds_base(base: Side, repo: Repo, *, env: Mapping[str, str], deadline: float) -> bool:
+    """Whether the index holds the base blob itself, and that blob holds no CR.
+
+    Under an ``auto`` rule git keeps a CRLF its index entry already holds (its
+    ``has_crlf_in_index`` rule). The staged base is the one index blob read here, so
+    anything else (another blob, no entry, conflict stages) gives no answer.
+    """
+    rc, out = _git_text(
+        ["ls-files", "--stage", "-z", "--", f":(top,literal){repo.rel}"],
+        cwd=repo.cwd,
+        env=env,
+        deadline=deadline,
+    )
+    entries = [e.split(None, 3) for e in out.split("\0") if e]
+    if rc != 0 or len(entries) != 1 or entries[0][1:3] != [base.oid, "0"]:
+        return False
+    return base.raw is not None and not _holds_cr(base.raw, deadline=deadline)
+
+
+def _object_id(
+    path: Path, line: str | None, autocrlf: str, *, staging: Path, deadline: float
+) -> str | None:
+    """The blob id git gives the file at *path* as it reads it in, else None.
+
+    Run in the diff's staging folder, outside every repository, with *line* (the
+    line-ending and encoding attributes, for the name ``file``) as the only attributes
+    there are: no ``filter`` reaches it, so no driver starts. Without *line* the bytes
+    are hashed as they are. Any warning or error gives no answer.
+    """
+    args = ["-c", "core.safecrlf=false", "-c", f"core.autocrlf={autocrlf}"]
+    if line is None:
+        args += ["hash-object", "--no-filters", "--", str(path)]
+    else:
+        rules = staging / "clean.attributes"
+        safe_open.write_bytes(rules, f"/file {line}\n".encode("ascii"))
+        args = ["-c", f"core.attributesFile={rules}", *args]
+        args += ["hash-object", "--path=file", "--", str(path)]
+    env = {**git_env(), "GIT_CEILING_DIRECTORIES": str(staging.parent), "GIT_ATTR_NOSYSTEM": "1"}
+    r = run_git(
+        args,
+        cwd=str(staging),
+        env=env,
+        deadline=deadline,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    oid = (r.stdout or "").strip()
+    if r.returncode != 0 or (r.stderr or "").strip() or not _OID_RE.fullmatch(oid):
         return None
-    return digest.hexdigest()
+    return oid
+
+
+def _clean_line(attrs: Mapping[str, str]) -> tuple[str, str] | None:
+    """``(line, decides)``: the attributes line git's reading comes to, else None.
+
+    *decides* says what sets the line-ending rule: ``"auto"`` (``text=auto``, git's own
+    detection), ``"config"`` (no attribute, so ``core.autocrlf``), else ``"attributes"``.
+    None when an encoding value cannot be written as it was read.
+    """
+    words = []
+    rule = ""
+    for key in ("text", "crlf"):  # git reads ``text`` first, then the legacy ``crlf``
+        value = attrs.get(key, "unspecified")
+        if value in _CRLF_SPELLINGS:
+            words.append(_CRLF_SPELLINGS[value].format(key))
+            rule = rule or value
+    eol = attrs.get("eol", "unspecified")
+    if eol in ("crlf", "lf"):
+        words.append(f"eol={eol}")
+    encoding = attrs.get("working-tree-encoding", "unspecified")
+    if encoding not in ("unspecified", "unset"):
+        if encoding == "set" or not _ENCODING_RE.fullmatch(encoding):
+            return None  # the boolean names no encoding, and a stray value is no name
+        words.append(f"working-tree-encoding={encoding}")
+    if rule == "auto":
+        return " ".join(words), "auto"
+    if rule or eol in ("crlf", "lf"):  # an ``eol`` alone implies ``text``
+        return " ".join(words), "attributes"
+    return " ".join(words), "config"
 
 
 def worktree_matches_base(
-    base_sha256: str, work: Path, repo: Repo, *, env: Mapping[str, str], deadline: float
+    base: Side, work: Path, repo: Repo, *, env: Mapping[str, str], deadline: float
 ) -> bool:
-    """Whether the work file *work* is the staged base once git's clean conversion is applied.
+    """Whether the work file *work* is the staged *base* once git's clean conversion is applied.
 
     A clean ``eol=crlf`` checkout holds CRLF where its blob holds LF, and a file with a
-    ``working-tree-encoding`` holds that encoding where its blob holds UTF-8. The comparison
-    is made on the bytes already staged (the base's SHA-256 is of the blob read once), reads
-    only attributes and configuration, and starts no git filter driver.
+    ``working-tree-encoding`` holds that encoding where its blob holds UTF-8. The answer
+    is git's own: ``hash-object`` of the staged copy, read in with the line-ending and
+    encoding attributes git reports for the path, against the staged base's own id. It
+    runs under its own share of the deadline, and any failure is "no": the file stays
+    ``modified`` and the diff goes on.
     """
-    eol, encoding = _clean_rule(repo, env=env, deadline=deadline)
-    if encoding is not None:
-        encoding = _text_encoding(encoding)
-        if encoding is None:
-            return False  # no codec of that name: the file stays `modified`
-    if eol is None and encoding is None:
+    now = time.monotonic()
+    left = deadline - now
+    if left <= 0 or base.raw is None:
         return False
-    digest = _converted_sha256(
-        work, deadline=deadline, auto=eol == "auto", fold=eol is not None, encoding=encoding
-    )
-    return digest == base_sha256
+    try:
+        return _matches_once_read_in(
+            base, base.raw, work, repo, env=env, deadline=now + left * _SHORTCUT_SHARE
+        )
+    except (DiffRefusal, OSError):
+        return False
+
+
+def _matches_once_read_in(
+    base: Side, raw: Path, work: Path, repo: Repo, *, env: Mapping[str, str], deadline: float
+) -> bool:
+    if _user_attributes_in_play(repo, env=env, deadline=deadline):
+        return False
+    attrs = _clean_attrs(repo, env=env, deadline=deadline)
+    found = None if attrs is None else _clean_line(attrs)
+    if attrs is None or found is None:
+        return False
+    if (
+        attrs.get("ident", "unspecified") != "unspecified"
+        or attrs.get("filter", "unspecified") != "unspecified"
+    ):
+        return False  # a conversion the probe does not apply: ident expansion, a filter driver
+    line, decides = found
+    if "set" in (attrs.get("text"), attrs.get("crlf")) and not _git_reads_text(
+        repo, env=env, deadline=deadline
+    ):
+        return False  # spelled out as the string ``set``, which git reads as no rule
+    value = _operator_config(repo, "core.autocrlf", "bool-or-str", env=env, deadline=deadline)
+    # ``--type=bool-or-str`` folds ``yes``, ``on``, ``1`` and a valueless key to ``true``.
+    autocrlf = (value or "").strip().lower()
+    autocrlf = autocrlf if autocrlf in ("true", "input") else "false"
+    if not line and autocrlf == "false":
+        return False  # nothing converts: the bytes already differ
+    auto = decides == "auto" or (decides == "config" and autocrlf != "false")
+    if auto and not _index_holds_base(base, repo, env=env, deadline=deadline):
+        return False
+    want = _object_id(raw, None, autocrlf, staging=work.parent, deadline=deadline)
+    got = _object_id(work, line, autocrlf, staging=work.parent, deadline=deadline)
+    return want is not None and want == got
 
 
 def _path_absent(spec: str, repo: Repo, *, env: Mapping[str, str], deadline: float) -> bool:
@@ -753,7 +861,7 @@ def stage_git(
     if cut or size > _cap(limit):
         return Side(exists=True, raw=None, size=size, sha256=sha, over_cap=True)
     mode = _git_mode(spec, oid, repo, env=env, deadline=deadline)
-    return Side(exists=True, raw=dst, size=size, sha256=sha, mode=mode)
+    return Side(exists=True, raw=dst, size=size, sha256=sha, mode=mode, oid=oid)
 
 
 #: What every redaction tag starts with (``[REDACTED: credential]`` and the others).

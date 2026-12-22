@@ -213,7 +213,7 @@ reasoning, for one independent attempt to break it.
 | the item | `agent` |
 |---|---|
 | a leaf: one thing, or steps that follow one another | `kirocrew-worker` |
-| a line whose independent parts all land in one PR | `kirocrew-worker`; it fans them out with `spawn_run` |
+| a line whose independent parts all land in one PR | `kirocrew-worker`; it hands them to sub-agents side by side |
 | Parts that each need their own PR or acceptance | `kirocrew-conductor` (a worker opens no sessions) |
 | `select_crew` names a specialist crew that fits | that crew |
 

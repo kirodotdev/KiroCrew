@@ -503,7 +503,7 @@ ACP_BACKEND_PI = "pi"
 # applied to a session that already exists -- see
 # :data:`Routing.VERIFIED_SEEDED_SETTINGS`.
 #
-# VERIFIED RANGE: goose 1.62.x (1.62.0 is the recorded binary). Three things Crew holds
+# VERIFIED RANGE: goose 1.63.x (1.63.0 is the recorded binary). Three things Crew holds
 # this harness to are wire FACTS of that release rather than spec guarantees, and they do
 # not all fail the same way, so each is named with its direction:
 #

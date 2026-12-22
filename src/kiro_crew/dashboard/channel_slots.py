@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 import weakref
 from itertools import islice
@@ -282,13 +283,12 @@ def _close_time(meta: dict[str, Any], file_mtime: float | None) -> float | None:
     the closing save set. ``None`` means the instant is unknowable — the
     caller must treat the close as standing.
     """
-    raw = meta.get("closed_at")
-    if raw is not None:
-        try:
-            return float(raw)
-        except (TypeError, ValueError):
-            pass
-    return file_mtime
+    raw: Any = meta.get("closed_at")  # float(None) raises TypeError: falls back
+    try:
+        value = float(raw)  # a bool reads as 0/1, so it is refused below
+    except (TypeError, ValueError, OverflowError):  # OverflowError: an int past float range
+        return file_mtime
+    return value if math.isfinite(value) and not isinstance(raw, bool) else file_mtime
 
 
 def _close_stands(
@@ -727,7 +727,7 @@ def _rebuild_window(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> None:
     slot.messages.clear()
     slot._pending.clear()
     older_cut = max(0, len(messages) - _RESTORE_WINDOW)
-    slot._disk_older_count = older_cut
+    slot._disk_older_count, slot._disk_older_rotated_rows = older_cut, 0
     # Durable-only view of the same prefix (transient-role lines excluded),
     # recomputed from the transcript on every rebuild — the base absolute
     # message positions are built over. ``islice`` avoids copying the whole

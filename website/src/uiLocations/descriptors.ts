@@ -33,7 +33,7 @@
  * its other languages. The generator rejects an unknown id or locale, a blank or
  * duplicate term, and a term that only repeats the label.
  */
-import { PREVIEW_ARTIFACT_DEPLOY, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
+import { PREVIEW_ARTIFACT_DEPLOY, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
 import { LOCATIONS as apps } from './areas/apps'
 import { LOCATIONS as artifacts } from './areas/artifacts'
 import { LOCATIONS as capabilities } from './areas/capabilities'
@@ -245,15 +245,12 @@ export const PREVIEW_FLAG_ENABLERS: Record<string, string> = {
   [PREVIEW_SESSION_ENVIRONMENTS]: 'developer.session-environments',
   [PREVIEW_CONNECTED_COMPUTERS]: 'developer.connected-computers',
   [PREVIEW_EXPLORE]: 'developer.explore',
-  [PREVIEW_DASHBOARD_STALE_FIELDS]: 'developer.mark-out-of-date-dashboard-fields',
 }
 
 /** Single settings a panel draws only while a preview flag is on, on a tab that
  *  is not itself gated (e.g. Display > Explore). Keyed by setting id. */
 export const SETTING_PREVIEW: Record<string, string> = {
   'general.explore': PREVIEW_EXPLORE,
-  // Feature Previews draws the stale-wake switch only while the stale-fields mark is on.
-  'developer.wake-bots-to-update-out-of-date-fields': PREVIEW_DASHBOARD_STALE_FIELDS,
 }
 
 /** Single settings a panel draws only while a `UI_CONDITIONS` condition holds.

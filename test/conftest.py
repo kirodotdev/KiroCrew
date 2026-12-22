@@ -611,6 +611,7 @@ from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_memory_guard_hold import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_guard_inputs_published,
     _no_stall_signal_carried,
+    _no_unscoped_agent_carried,
 )
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
@@ -620,6 +621,7 @@ from conftest_resets_memory_total import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_memory_undecodable import _forget_memory_utf8_verdicts  # noqa: E402,F401
 from conftest_resets_memos import _fresh_fabric_caches, _fresh_keyed_memos  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_own_share_hosts,
     _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
 )

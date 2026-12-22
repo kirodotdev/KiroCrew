@@ -8791,8 +8791,7 @@ Electron turn the app into an accessory, which takes its tile out of the Dock an
 an active app hand activation to the next one, so a panel summoned from the main window
 would lose the keys. The panel passes `skipTransformProcessType`, so the process type
 never changes; the `type: "panel"` style alone keeps it over full-screen apps. The
-desktop window host's overlays and panels still make the call without it and put the
-app back in the Dock right after (`keep-in-dock.js`).
+desktop window host's overlays and anchored panels pass it too (app-kit-platform.md §35).
 The colors are the theme's tokens in light and dark,
 and a theme or mode picked in the main window repaints the panel at once (themes.md,
 *The desktop agent's panel follows the main window's pick*); the poses are `GhostPoses`. Every send receipt status has its own ruling, an
@@ -9036,7 +9035,8 @@ for a document that loads later). A screen lock, which leaves the window on scre
 behind it, sends the same notice (`powerMonitor`'s `lock-screen`, emitted on macOS
 and Windows only, as for the dashboard's relay in `session-lock.js`, which reaches
 only dashboard views), and until `unlock-screen` a press or the tray's Ask starts
-nothing; a press during a run still stops it. Either notice also drops a press still
+nothing; a press during a run still stops it. The Ask app's Quit sends it too
+(`askAppQuit`, above), and changes nothing else. Each notice also drops a press still
 waiting for the document to load (`panel-window.js` `drop`), and the preload drops a
 press it kept for the page's first subscriber when the notice arrives first. The panel ends its listening on it
 (`onPanelHidden`, which is `stopListening`) as Stop listening ends it: the session closes as
@@ -9089,18 +9089,40 @@ launch, once the hand-off started it, or at the check below), a dispatch source 
 its pid for the kernel's exit event, beside the workspace's termination notification,
 which can arrive late or not at all for a hidden app. A hand-off before the app runs
 arms a 60 s check: the app still absent then, the Ask app quits; running, its pid is
-watched. No path leaves the Ask app running without its containing app. Its Quit only
-quits it: the panel keeps its own Stop and hide. The ids in its Info.plist are
+watched. No path leaves the Ask app running without its containing app. The person's
+Quit (the Dock's, Cmd-Q, a quit Apple Event, a logout) quits it and first tells its
+containing app (`AskQuitAsked`): while that app runs (`runningContainer`, by its path and
+id), `applicationShouldTerminate:` opens `kirocrew://ask/quit` at it with
+`activates = NO` and answers `NSTerminateLater`, and the quit goes on once that open
+answered or after `kQuitLinkWaitSeconds` (1 s), whichever comes first, once
+(`AskQuitTold`). AppKit runs the main run loop in its modal panel mode while a quit
+waits, so that wait is scheduled in the common modes (`NSRunLoopCommonModes`, in
+`allowed-symbols.txt` for it). With the containing app not running nothing is opened,
+since the link would start it, and the Ask app's own quit once that app is gone opens
+nothing either. LaunchServices has no open that only reaches a running app except an
+Apple Event, which would raise an Automation prompt, so a containing app that exits
+between that read and the open is started by the link. A crash of the Ask app runs no
+quit and sends nothing. The panel keeps its own Stop and hide. The ids in its Info.plist are
 the ones the build uses: the `beforePack` hook `scripts/ask-app-stage.js` stages the Ask
 app at the start of every macOS pack with electron-builder's own app id
 (`packager.appInfo.id`, so a `-c.appId=` override counts).
 
-The shell takes exactly that link (`deep-link.js`) and hands it to the owner, never to
-the dashboard (`deep-link-handler.js`). It compares the string it was handed with the
-link character by character, ignoring only ASCII case, and never a parsed URL, whose
-normalization would turn a dot segment, an escape, a tab or newline, an empty user or
-port, or a trailing slash into it: every other spelling and every path under it is
-refused. `kirocrew://ask` is `ask()`: while the agent is usable it
+The shell takes exactly those two links (`deep-link.js`) and hands them to the owner,
+never to the dashboard (`deep-link-handler.js`). It compares the string it was handed
+with each link character by character, ignoring only ASCII case in the scheme and host,
+and never a parsed URL, whose normalization would turn a dot segment, an escape, a tab
+or newline, an empty user or port, or a trailing slash into one: every other spelling
+and every other path under `ask` is refused. `kirocrew://ask/quit` is `askAppQuit()`:
+the owner sends the panel's document `desktop-agent:panel-hidden`, as a screen lock
+does (below), whether or not the agent is usable, so a hands-free session closes, the
+reply it reads aloud stops, its capture lets the microphone go and its socket to
+`/api/ws/stt` closes, which ends the stream at the gateway as any client's close does
+([stt-streaming](stt-streaming.md)). Nothing shows, hides, opens or stops: any program
+on the Mac can open the link, and the most it does is end the listening, which a screen
+lock any program can start also ends. A run goes on, with its Stop in the panel and the
+tray. The handler applies it at once, whether or not the agent is ready, never holds
+it, opens no route and leaves a held link as it is; a launch it started is no Ask
+launch, so its window is built shown. `kirocrew://ask` is `ask()`: while the agent is usable it
 shows the panel as the tray's Ask does, and the panel hears `desktop-agent:summon`.
 It takes the keys only while the app in front as the link arrived is still in front
 when the panel shows (`runtime/desktop-agent/front-app.js`, `lsappinfo front` read
@@ -9249,8 +9271,8 @@ within `DOUBLE_ESCAPE_MS` (600 ms; one Escape keeps the session and does not hid
 Escape, which folds it, stands down while a session is open, so the island folds on
 the Escape after the two), the shortcut, the switch to
 typing, typing in the field (`editedDuringCapture` while the capture records),
-the panel window hiding, whatever hid it (above),
-Computer Use or streaming turned off, a voice error, a capture that will not start again,
+the panel window hiding, whatever hid it, or the notice a screen lock or the Ask app's
+Quit sends (above), Computer Use or streaming turned off, a voice error, a capture that will not start again,
 and `SESSION_IDLE_MS` (5 minutes) without an utterance meant for the agent. A bare
 name counts as one. At that idle deadline the session first waits for a decision still
 out (bounded by the panel's `ADDRESSED_DEADLINE_MS`, below; a decision a closed session
@@ -9308,7 +9330,8 @@ rejection unhandled. The panel answers it with
 `listenAskRef`, the session with its `generation`, which its close bumps. A plain
 capture's start has no record in the panel until it records, so an end of listening
 leaves it unwanted and it stops at its next ask; the session's close also discards
-its start at once (above). The Ask app's Quit is not wired yet.
+its start at once (above). The Ask app's Quit sends the notice the panel window's hide
+sends (above), so a start still out then opens and records nothing either.
 
 **One capture for the whole session.** The session runs one capture,
 `startVoice({ duplex: true })`, and the microphone stays open from its open to its

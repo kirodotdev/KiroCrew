@@ -22,7 +22,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from conftest import requires_symlinks
-from kiro_crew import kept_grants, kept_yolo
+from kiro_crew import kept_grants, kept_yolo, platform_compat
 from kiro_crew import safety_override as so
 
 
@@ -589,9 +589,9 @@ class TestTheGrantLifecycleMaintainsTheRecord:
         override = so.safety_override()
         override.adhoc_ttl = 1
         override.activate("dashboard")
-        # Walk the monotonic clock past the deadline and let is_active() reap it.
-        real_monotonic = so.time.monotonic
-        monkeypatch.setattr(so.time, "monotonic", lambda: real_monotonic() + 10.0)
+        # Walk the grant clock past the deadline and let is_active() reap it.
+        real_now = platform_compat.deadline_now
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: real_now() + 10.0)
         assert override.is_active() is False
         assert _take() is None
 

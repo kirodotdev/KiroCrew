@@ -57,6 +57,7 @@ _COMPOSED: dict[str, str] = {
     "_loop_slot_keys": "restore_drivers",
     "_may_restore_as_row": "restore_drivers",
     "_open_slot_restore_plan": "restore_drivers",
+    "_open_slot_transcript_key": "restore_drivers",
     "_restore_queue": "restore_drivers",
     "_over_restore_budget": "restore_drivers",
     "_PERSON_ORIGINS": "restore_drivers",
@@ -177,7 +178,7 @@ _BASE_IMPORTS = frozenset("""
     committed_filtered_note_ids config_dir crew_bound_on_disk deque
     drop_committed_restored_notes drop_records_without_placeholders durable_row_count
     effective_session_key file_lock hashlib is_channel_session_key is_stop_event_row
-    is_turn_interrupted islice json kiro_agents_dir_path latest_transcript_ts
+    is_task_review_link is_turn_interrupted islice json kiro_agents_dir_path latest_transcript_ts
     live_loop_slot_keys local_turn_prompt_within_bounds logging mcp_apps_render
     model_registry named_store_or_empty notify_left_in_history os pending_slot_memory_mode
     persist_inline_images queue_persist_signature re read_session_execution

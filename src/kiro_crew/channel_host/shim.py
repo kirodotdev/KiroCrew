@@ -443,8 +443,10 @@ class SpecEventsShim(EventsShim):
         cursors: CursorStore,
         deliver: Deliver,
         page: SpecPage | None = None,
+        *,
+        turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
     ):
-        super().__init__(server, bot, lambda: "", "", cursors, deliver)
+        super().__init__(server, bot, lambda: "", "", cursors, deliver, turn=turn)
         self._open = connect
         self.event_name = name
         self.arguments = arguments

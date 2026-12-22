@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "17e388b90610"
+MAIN_BASE = "9e8c0e59cefa"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -975,6 +975,7 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
         }
     ),
     "kiro_crew.crew_log.store": frozenset({"SpawnWindow"}),
+    "kiro_crew.dashboard.crew_api_responses": frozenset({"live_slot_cap"}),
     "kiro_crew.dashboard.handlers.crew_log": frozenset({"runtime_fabric_on"}),
     "kiro_crew.dashboard.handlers.work_ledger": frozenset(
         {"api_work_dispatch_batch", "runtime_fabric_on"}

@@ -42,6 +42,7 @@ from kiro_crew.acp.mcp_reattempt import (
     is_recoverable_auth_failure,
     is_refused_sign_in,
     is_sse_fallback_failure,
+    is_sse_passing_failure,
     is_start_timeout_failure,
     start_reattempt_reason,
 )
@@ -1213,7 +1214,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             if is_recoverable_auth_failure(error) or is_start_timeout_failure(error):
                 self._mcp_reattempt_waiting.add(name)
             elif is_sse_fallback_failure(error):
-                self._probe_mcp_sign_in(name)
+                self._probe_mcp_sign_in(name, passing=is_sse_passing_failure(error))
             elif inherited and room:
                 self._mcp_reattempt_waiting.add(name)
             elif inherited:
@@ -1246,7 +1247,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
         self._offer_mcp_sign_in()
 
 
-def _probe_mcp_sign_in(self: AcpSessionHandle, name: str) -> None:
+def _probe_mcp_sign_in(self: AcpSessionHandle, name: str, *, passing: bool = False) -> None:
     """Ask once, in the background, whether failed server *name* wants a sign-in.
 
     KAS can report a remote OAuth server it holds no grant for with the error of
@@ -1286,7 +1287,9 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str) -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    probe = loop.create_task(_remote_wants_sign_in(name, self._mcp_network_urls[name]))
+    probe = loop.create_task(
+        _remote_wants_sign_in(name, self._mcp_network_urls[name], passing=passing)
+    )
     self._mcp_sign_in_probes[name] = probe
 
     def _landed(done: asyncio.Future[bool]) -> None:
@@ -1302,7 +1305,7 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str) -> None:
     probe.add_done_callback(_landed)
 
 
-async def _remote_wants_sign_in(name: str, declared_url: str) -> bool:
+async def _remote_wants_sign_in(name: str, declared_url: str, *, passing: bool = False) -> bool:
     """Whether configured remote server *name* answers the tokenless probe with ``needs_auth``.
 
     The probe the MCP Servers page runs (``mcp_discovery.probe_server`` on the
@@ -1312,8 +1315,13 @@ async def _remote_wants_sign_in(name: str, declared_url: str) -> bool:
     raised.
     Also False for a row with headers: KAS withholds them, so it reaches that
     server through Crew's local bridge or without them, never as the probe asks.
-    And False when the KAS grant vault holds a grant for the url: that server
-    failed for another reason.
+    A grant the KAS vault holds for the url does not change the answer: KAS
+    reports a stored grant the server refuses at connect with the same SSE
+    fallback error (KAS 0.66.179, a ``401`` with ``error="invalid_token"``).
+    Except for a fallback answered with a status that passes (*passing*, see
+    ``mcp_reattempt.is_sse_passing_failure``): that server erred or asked for a
+    later try, so a grant the vault holds for the url makes it False, as one the
+    server did not refuse.
     """
     from kiro_crew import mcp_discovery, mcp_grant_kas  # deferred: discovery is heavy
 
@@ -1327,6 +1335,8 @@ async def _remote_wants_sign_in(name: str, declared_url: str) -> bool:
         row = await mcp_discovery.probe_server(row)
         if row.status != "needs_auth":
             return False
+        if not passing:
+            return True
         return await mcp_grant_kas.kas_grant_observed(row.url) is not True
     except Exception as exc:  # noqa: BLE001 -- no answer leaves the failure as it reads
         logger.debug(

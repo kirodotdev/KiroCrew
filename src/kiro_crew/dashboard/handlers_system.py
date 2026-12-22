@@ -388,6 +388,11 @@ def _get_static_system_info() -> dict[str, object]:
         except Exception:
             # Not Apple Silicon, or no answer: keep the arch as reported.
             pass
+    elif sys.platform == "win32":
+        # platform.machine() names the process on Windows (kiro_crew turns its
+        # WMI source off), so an x64 build on Windows on ARM64 reads AMD64; name
+        # the host beside it, as the diagnostics bundle's machine: line does.
+        arch = system_windows_probes.windows_machine_label(arch)
 
     info: dict[str, object] = {
         "hostname": platform.node(),
@@ -855,6 +860,17 @@ def _collect_system_metrics() -> dict[str, object]:
         data["child_processes"] = 0
 
     _apply_mcp_process_counts(data)
+
+    # Host battery: left out with no system battery or no readable power
+    # source, so a desktop's or a server's frame gains nothing. Imported here:
+    # test_perf_boot_path pins the battery reader off the gateway's boot.
+    from kiro_crew.platform_compat_battery import battery_percent
+
+    source = platform_compat.power_source()
+    percent = battery_percent() if source != platform_compat.POWER_UNKNOWN else None
+    if percent is not None:
+        data["battery_pct"] = percent
+        data["on_battery"] = source == platform_compat.POWER_BATTERY
 
     # In-process embedder monitoring — the model runs inside the gateway process
     # now (no external server), so report functional availability instead of a

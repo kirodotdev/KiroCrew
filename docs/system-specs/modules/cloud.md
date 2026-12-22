@@ -1120,6 +1120,17 @@ removed on the same grounds, in both of its shapes: the identity reaches the eng
 from the crew's vault through the host auth callback, so the worker needs none in its
 environment.
 
+**The processes that keep those values are non-dumpable.** The supervisor holds the
+delivered identity, the control secret and the task role; the front keeps the control
+secret (its header check) and the task role (its transcript reads); the sidecar keeps
+the task role (its bucket writes) and is started without the control secret, which it
+does not read. With no PID namespace, a same-uid worker could read any of them from
+`/proc/<pid>/environ`, and an exec sets the dumpable flag again, so each of the three
+clears its own (`container/common/dumpable.py`): the supervisor before it spawns
+anything, the front and the sidecar at the start of their `main`, before they read
+their settings. The worker then gets `EACCES`. A `prctl` that runs and refuses stops
+that process from starting.
+
 **The crew's spec is installed inside a namespace the derivation cannot own.** It lands
 at `<kiro agents>/crew-<crew_name>.json` and DECLARES `crew-<crew_name>`; `mcp.json` and
 `skills/` go to the data home unchanged. Kiro Crew derives specs of its own into the same
@@ -1168,7 +1179,8 @@ The record the prune reads sits in the data home, so its contents are an INPUT a
 state this code owns; constraining what the list may contain does not change that. It
 carries an HMAC tag keyed on `SMC_CONTROL_SECRET` -- the one value the supervisor holds
 that the worker provably does not, since `build_backend_env` removes it from the
-environment the backend is launched with and the worker inherits that environment.
+environment the backend is launched with and the worker inherits that environment, and
+the supervisor and the front, which keep it, are non-dumpable.
 Relocating the marker instead is not available: the image runs the supervisor and the
 worker as the same user, so no directory on the persistent volume is writable by one and
 not the other, and a location in the read-only image layer cannot record what a previous

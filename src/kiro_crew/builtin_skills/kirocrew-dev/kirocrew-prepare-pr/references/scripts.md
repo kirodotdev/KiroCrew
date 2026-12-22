@@ -18,7 +18,7 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 |---|---|---|---|
 | `preflight.py` | 0 | repo/branch/base/auth/permission/dirty/divergence/existing-PR blockers; fails closed on fetch failure | 0 ready · 30 blocker · 2 env |
 | `resolve_profile.py [root] [base_ref]` | 0 | the project profile as JSON | 0 · 2 env/parse, or a bundled profile that is not the base ref's |
-| `diff_signals.py [base] [--check-body]` | 1 / 2 / 3 | changed files + flagged signals; `--check-body` adds the two body checks and CI's template check on `<git-dir>/prepare-pr-body.md` | **0 · 20 unaccounted area · 21 `What changed` over `WORD_LIMIT` · 22 template section · 23 sibling list · 24 proof line · 25 a `Gate proof:` line the recorded proof contradicts · 26 Pattern harvest heading or line missing on a `fix`/`revert` · 27 Real-machine verification section missing, empty or not filled in (all `--check-body` only) · 2 env / body file missing** |
+| `diff_signals.py [base] [--check-body]` | 1 / 2 / 3 | changed files + flagged signals; `--check-body` adds the two body checks and CI's template check on `<git-dir>/prepare-pr-body.md` | **0 · 20 unaccounted area · 21 `What changed` over `WORD_LIMIT` · 22 template section · 23 sibling list · 24 proof line · 25 a `Gate proof:` line the recorded proof contradicts · 26 Pattern harvest heading or line missing on a `fix`/`revert` · 27 Real-machine verification section missing, empty or not filled in · 28 PR Hygiene's adopted-app wheel-copy check fails (all `--check-body` only) · 2 env / body file missing** |
 | `push_guard.py` | 1 / 2 / 3 | builds every commit and guards every push; each mode is shown at the step that runs it, and each refusal names its fix | **0 safe · 40 refused · 41 stray staged paths / op mid-way · 2 env · 64 usage** |
 | `pre_push_gate.py` | 2 / 3 | **optional, advisory**: runs the cheap CI gates on the diff, prints every failure, records a proof for the tree; nothing refuses a push (`references/pre-push-gate.md`) | **0 proof written · 50 a gate failed · 51 a gate could not run, no skip, or a dirty tree · 52 `--verify` found no proof · 2 env** |
 | `pr_status.py [pr#]` | 3 | readiness, rollup, threads, current-head runs and reviewer stamps; `--reviewers` pins the fleet; `--json` appends a machine line | **0 clean · 10 running · 20 failing/findings · 2 env** |
@@ -27,7 +27,7 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 | `pr_findings.py [pr#]` | 3 | failing log tails, unresolved threads, reviewer findings with stable `span=` ids, whole-design items first | 0 · 2 env |
 | `pr_findings.py [pr#] --rounds` | 1 / 3 | the loop's cross-round memory, read from the PR thread: goal, dispositions per judged head, spans, self-added code, mechanisms, recurrence | **0 · 30 retrospective due · 2 env** |
 | `fixed_pin_check.py --disposition-file F` | 3 | before posting a `> fixed in <sha>` disposition for a BLOCKING finding: did a test changed between the judged head and the fix reach the flagged file's module? `disposition-deferral-check.yml` runs it on every such comment and replies when not | **0 pinned / nothing to check · 3 fixed but not pinned · 2 env** |
-| `local_review.py --base refs/remotes/origin/<base>` | 2 | writes one review brief per profile reviewer, extracted from CI's own workflow | 0 · 40 parity failure · 2 env, or a bundled profile that is not the base ref's |
+| `local_review.py --base refs/remotes/origin/<base> [--screenshot PATH ...]` | 2 | writes one review brief per profile reviewer whose workflow would run on this diff, extracted from CI's own workflow | 0 · 40 parity failure · 2 env, or a bundled profile that is not the base ref's |
 | `monitor_armed.py [--pr N]` | 3 | did a `monitor_start` loop actually arm? | **0 armed · 20 not armed · 2 unreadable (treat as 20)** |
 | `prove.py [--base B] [--per-hunk]` | any | do the tests catch the bug? reverts production hunks in a throwaway worktree and re-runs the changed tests; prints the `Proof:` line and records it | **0 PROVEN · 20 NOT_PROVEN · 21 INCONCLUSIVE · 10 nothing · 11 frontend tests · 30 baseline red · 2 env** |
 | `enable_automerge.py [pr#] [method]` | 4 | `gh pr merge --auto` (default `squash`); idempotent | 0 enabled · 20 could-not-enable · 2 env |
@@ -57,7 +57,10 @@ write one.
 `pr_status.py` and `pr_findings.py` need the sibling `_review_contract.py`, and
 CI loads `pr_status.py` too: copy the whole `kirocrew-prepare-pr/` directory, never one
 entry point. `local_review.py` needs the siblings `_review_base_files.py`,
-`_review_models.py` (which model each review lane runs on) and
+`_review_models.py` (which model each review lane runs on), `_review_action_lanes.py`
+(the UX, First Principles, Design and Security Scope lanes), `_review_stale_copy.py`
+(the stale-copy hint on a parity failure), `_review_patch.py` (the patch each lane
+reads, rendered with the target branch tip's attributes) and
 `_review_quoting.py` (the commands that run the base commit's copy, and their POSIX,
 PowerShell and cmd.exe lines, which `resolve_profile.py` needs for its refusal too,
 `push_guard.py` for its refusals and `regen_shared.py` for its amend hint). The first reads a

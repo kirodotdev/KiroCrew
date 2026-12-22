@@ -203,15 +203,30 @@ def start_reattempt_reason(error_message: object, handle: Any, server: str) -> s
 #: How the legacy SSE transport reports a stream request answered with anything but
 #: 200; the status code follows in parentheses.
 _SSE_NON_200 = "SSE error: Non-200 status code"
+_SSE_STATUS = re.compile(re.escape(_SSE_NON_200) + r" \((\d{3})\)")
 
 
 def is_sse_fallback_failure(error_message: object) -> bool:
     """Whether a failed server's error is its legacy SSE fallback's non-200 answer.
 
     KAS reports a remote OAuth server it holds no grant for this way
-    (``SSE error: Non-200 status code (405)``), with any status code.
+    (``SSE error: Non-200 status code (405)``), with any status code, and one
+    whose stored grant the server refuses at connect.
     """
     return isinstance(error_message, str) and _SSE_NON_200 in error_message
+
+
+def is_sse_passing_failure(error_message: object) -> bool:
+    """Whether that fallback's stream request was answered with a status that passes.
+
+    A ``5xx``, or a ``408``, ``425`` or ``429`` (:data:`_TRANSIENT_REFRESH_STATUSES`):
+    the server erred or asked for a later try, so a stored grant was not refused there.
+    """
+    match = _SSE_STATUS.search(error_message) if isinstance(error_message, str) else None
+    if match is None:
+        return False
+    status = int(match.group(1))
+    return status >= 500 or status in _TRANSIENT_REFRESH_STATUSES
 
 
 #: The engine's ``errorMessage`` for a server it refused to start itself under an

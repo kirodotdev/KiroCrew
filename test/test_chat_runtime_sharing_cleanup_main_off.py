@@ -133,7 +133,7 @@ def fresh_table(monkeypatch):
     # The post-acquisition admission re-read (a KAS key carries no spec): no
     # native subagents, as the fake agents here grant none.
     monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)
-    monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t: False)
+    monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t, **_kw: False)
     return table
 
 
@@ -198,7 +198,7 @@ class TestResolveChatShare:
             share_mod, "agent_spawns_native_subagents", lambda w, a, b="": kw.get("native", False)
         )
         monkeypatch.setattr(
-            share_mod, "agent_pins_tool_surface", lambda w, a, t: kw.get("pinned", False)
+            share_mod, "agent_pins_tool_surface", lambda w, a, t, **_kw: kw.get("pinned", False)
         )
         import kiro_crew.sandbox as sandbox_mod
 

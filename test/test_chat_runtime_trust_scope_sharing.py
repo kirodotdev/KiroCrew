@@ -25,6 +25,7 @@ from unittest.mock import patch
 import pytest
 from chat_runtime_sharing_helpers import _PlacementProvider, confirming, make_placement
 
+from kiro_crew import mate_worker
 from kiro_crew import runtime_ownership as ro
 from kiro_crew.acp import chat_runtime_sharing as sharing
 from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
@@ -87,7 +88,7 @@ def _place_all(
     placements,
     cap: int = 10,
     native=lambda w, a, b="": False,
-    pins=lambda w, a, t: False,
+    pins=lambda w, a, t, **_kw: False,
 ) -> list[_Runtime]:
     spawn, made = _spawner()
 
@@ -165,6 +166,33 @@ def test_an_agent_without_a_tool_search_loader_never_joins_another_agents_proces
     assert bare.key.agent == "no-loader" and bare.key.spec_generation == "nl"
 
 
+def test_a_pinned_bot_worker_never_shares_its_process():
+    # The Bot's own file decides the worker's tool surface per session, and the
+    # key's spec generation reads only the stock worker spec.
+    worker = mate_worker.MATE_WORKER_AGENT
+    pinned = dict(agent=worker, spec_generation="w", tool_surface_pinned=True)
+    first = _kas_placement(WORKER_A, POOL, **pinned)
+    twin = _kas_placement(WORKER_B, POOL, **pinned)
+    placed = _place_all([first, twin])
+    assert placed[0].pid != placed[1].pid
+    assert [p.joined for p in (first, twin)] == [False, False]
+    assert [p.joinable for p in (first, twin)] == [False, False]
+
+
+def test_the_recheck_asks_about_the_session_it_places():
+    """A Bot worker is judged on the spec its own session runs, so the reader is told
+    which session that is."""
+    worker = _kas_placement(WORKER_A, POOL, agent=mate_worker.MATE_WORKER_AGENT)
+    asked: list[str] = []
+
+    def pins(_dir, _agent, _tool_search, *, session_key):
+        asked.append(session_key)
+        return False
+
+    _place_all([worker], pins=pins)
+    assert asked == [WORKER_A]
+
+
 def _tool_search(enabled: bool):
     return SimpleNamespace(enabled=enabled)
 
@@ -184,7 +212,7 @@ def test_a_spec_that_loses_its_loader_during_placement_takes_its_own_process():
     # read again once the process is in hand.
     lead = _kas_placement(LEAD, POOL, agent="kirocrew-team-lead")
     worker = _kas_placement(WORKER_A, POOL, agent="kirocrew-worker")
-    placed = _place_all([lead, worker], pins=lambda w, a, t: a == "kirocrew-worker")
+    placed = _place_all([lead, worker], pins=lambda w, a, t, **_kw: a == "kirocrew-worker")
     assert placed[0].pid != placed[1].pid
     assert worker.joinable is False and worker.joined is False
 
@@ -354,7 +382,7 @@ def test_a_claude_lead_and_workers_with_different_agents_land_on_one_process():
             WORKER_B, POOL, agent="kirocrew-worker", configured_model="", spec_generation="w2"
         ),
     ]
-    placed = _place_all(tree, pins=lambda w, a, t: True)
+    placed = _place_all(tree, pins=lambda w, a, t, **_kw: True)
     assert len({rt.pid for rt in placed}) == 1
     assert [p.joined for p in tree] == [False, True, True]
 

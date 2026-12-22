@@ -419,11 +419,13 @@ async def test_timeout_then_late_response_is_adopted(backend):
 
 
 @pytest.mark.asyncio
-async def test_a_late_adopted_session_receives_its_staged_init_frames():
+async def test_a_late_adopted_session_receives_its_staged_init_frames(caplog):
     """An adopted session is handed the MCP-init frames staged under its own id:
     the ones from before the caller's budget expired AND the ones that arrive
     while the collector owns the start. Those frames are what arms drain_init's
-    idle shortcut, and none of them is counted as a dropped frame."""
+    idle shortcut, and none of them is counted as a dropped frame. The adopted
+    session writes the one MCP start summary a direct start writes."""
+    caplog.set_level("INFO", logger="kiro_crew.acp.runtime")
     rt, reader, _ = _make_runtime()
     # Room to observe the pre-timeout frame; the wait below is on the reader
     # having demuxed it, never on the clock.
@@ -458,6 +460,13 @@ async def test_a_late_adopted_session_receives_its_staged_init_frames():
         assert [h.session_id for h in adopted] == ["late-sid"]
         assert adopted[0].mcp_session_report().payload()["ready"] == ["alpha", "beta"]
         assert rt._dropped_frames == {}
+        summaries = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.acp.runtime"
+            and r.getMessage().startswith("acp_session_mcp_init ")
+        ]
+        assert len(summaries) == 1 and " servers=2 starting=0 " in summaries[0], summaries
     finally:
         await _stop_reader(reader_task)
 

@@ -456,8 +456,9 @@ export function InfoPanel({ channelId, className = '', onClose }: { channelId: s
             <span className="truncate">{name(id)}</span>
             {isBot(id) && <BotTag />}
             {/* Each Bot's listen mode on its own row, so any Bot here can be set
-                from this drawer, not only the one whose chat it was opened from. */}
-            {isBot(id) && c.kind === 'channel' ? (
+                from this drawer, not only the one whose chat it was opened from.
+                A home channel's members and listen mode are fixed: no controls. */}
+            {isBot(id) && c.kind === 'channel' && !c.homeOf ? (
               <NativeSelect
                 aria-label={`${name(id)}: ${t('pages.botMessaging.listens_to')}`}
                 value={c.listen[id] === 'mentions' ? 'mentions' : 'all'}
@@ -477,7 +478,7 @@ export function InfoPanel({ channelId, className = '', onClose }: { channelId: s
             )}
             {/* No remove until the user list says who the owner is (`me` is ''
                 before it loads): the owner's own row never gets one. */}
-            {c.kind === 'channel' && !!me && id !== me && (
+            {c.kind === 'channel' && !c.homeOf && !!me && id !== me && (
               <Btn
                 aria-label={t('pages.botMessaging.remove_member', { name: name(id) })}
                 title={t('pages.botMessaging.remove_member', { name: name(id) })}
@@ -491,7 +492,7 @@ export function InfoPanel({ channelId, className = '', onClose }: { channelId: s
           </li>
         ))}
       </ul>
-      {c.kind === 'channel' && (
+      {c.kind === 'channel' && !c.homeOf && (
         <div className="flex flex-col gap-1">
           <Btn onClick={() => setAdding(v => !v)} aria-expanded={adding} className="justify-center">
             <Plus className="lucide-inline" aria-hidden="true" />{t('pages.botMessaging.add_member')}
@@ -684,7 +685,7 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
   }
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={title} data-testid="bot-messaging-conversation">
-      <header className="flex items-center gap-2 border-b border-border px-4 py-2.5" data-testid="bot-messaging-conversation-header">
+      <header className="flex items-center gap-2 border-b border-border pl-rail-offset-4 pr-rail-offset-4 py-2.5" data-testid="bot-messaging-conversation-header">
         {headerLead}
         {/* min-w-0 + truncate: a long channel name must not push the header's buttons off a phone. */}
         <span className="flex min-w-0 items-center gap-1.5 text-[15px] font-semibold text-text-strong"><ChannelIcon c={c} /><span className="truncate">{title}</span></span>

@@ -121,7 +121,7 @@ def _connections_managed_mcp_names() -> frozenset[str]:
 
 
 def _card_signs_in_on_kas(slug: str) -> bool:
-    """Whether *slug*'s Connect signs in on the KAS engine, False when unknown. Blocking."""
+    """Whether *slug*'s Connect saves its sign-in for KAS chats, False when unknown. Blocking."""
     # Local so importing the chat runner does not load the Connections mint engine.
     from kiro_crew.connections.mint_kas import kas_sign_in_entry
 
@@ -133,7 +133,7 @@ def _card_signs_in_on_kas(slug: str) -> bool:
 
 
 async def _card_owns_sign_in(client: Any, server_name: str, managed: frozenset[str]) -> bool:
-    """Whether *server_name*'s card owns its consent: membership, and on KAS a Connect on KAS."""
+    """Whether *server_name*'s card owns its consent: membership, and on KAS a saved KAS sign-in."""
     if not server_name or server_name not in managed:
         return False
     if capabilities_of(client).backend == ACP_BACKEND_KAS:  # harness-ok: KAS Connect sign-in

@@ -442,7 +442,7 @@ def test_the_container_key_switch_reads_off_from_an_unreadable_config() -> None:
     config = _crew_config({"agent": {"kas_api_key_sign_in": True}})
     assert container_api_key_verdict({}) == "nokey on base"
     with _unreadable(config):
-        assert container_api_key_verdict({}) == "nokey off none"
+        assert container_api_key_verdict({}) == "nokey off unreadable"
 
 
 def test_the_container_key_verdict_raises_on_an_unreadable_env_file() -> None:

@@ -460,6 +460,7 @@ class AutoNudgeService:
         worker_closed: Callable[[str], bool] | None = None,
         pull_remote_reports: Callable[[str], Awaitable[Any]] | None = None,
         worker_background: Callable[[str], float | None] | None = None,
+        slot_running: Callable[[str], bool] | None = None,
     ) -> None:
         self._base_dir = base_dir or config_dir()
         # The durable store's state and file protocol (see autonudge_service.store).
@@ -496,11 +497,22 @@ class AutoNudgeService:
         #: Injected for the same reason; read only for a stall wake's text, so it
         #: never changes whether that wake fires. ``None`` leaves the text without it.
         self._worker_background_resolver = worker_background
+        #: ``slot_key -> that slot has a turn running or admitted``, the state the fire
+        #: path declines a busy slot on. Injected for the same reason; read only by the
+        #: stranded-loop reconciler, which leaves such a loop to the turn's own end.
+        #: ``None`` reads every slot as idle, so the reconciler rescues as it would
+        #: with no turn to wait for.
+        self._slot_running_resolver = slot_running
         #: ``conductor key -> pull that board's remote worker reports``, awaited at the
         #: start of each work-ledger tick so the hold and the probe read them on that
         #: tick. Injected because the pull needs ``DashboardState``. ``None`` pulls
         #: nothing, which leaves local-only ledgers exactly as they are.
         self._remote_report_puller = pull_remote_reports
+        #: Work-ledger patrols whose last tick's board needed a remote pull (the puller
+        #: answered True). In memory only: set and cleared by each tick
+        #: (``firing._pull_remote_reports``), so the reconciler reads it with no I/O and
+        #: keeps such a patrol's ticks running while its slot runs a turn.
+        self._remote_patrols: set[str] = set()
         self._loops: dict[str, NudgeLoop] = {}
         self._timers: dict[str, asyncio.Task] = {}
         # Loop ids whose re-arm was requested while their fire window was open.
@@ -1052,6 +1064,7 @@ class AutoNudgeService:
         if preserve_admitted:
             return
         self._reconcile_candidates.clear()
+        self._remote_patrols.clear()
         self._terminal_reprobe_unknowns.clear()
         self._accepted_monitor_turns.clear()
         self._accepted_monitor_completion_authorities.clear()

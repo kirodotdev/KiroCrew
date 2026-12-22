@@ -82,6 +82,8 @@ def _cfg(*, contextual: bool, enabled: bool = True, explore: float = 1.0) -> Any
     d = types.SimpleNamespace(
         tips_enabled=enabled,
         tips_contextual=contextual,
+        tips_generated=True,
+        tips_rotation=False,
         tips_cadence_hours=0.0,
         tips_snooze_hours=48.0,
         tips_recency_decay=0.6,

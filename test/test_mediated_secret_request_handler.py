@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from kiro_crew import mediated_request_capability
+from kiro_crew import mediated_request_capability, platform_compat
 from kiro_crew.dashboard.handlers import mediated_secrets as sessions_mod
 from kiro_crew.secrets_mediation import dispatch as dispatch_mod
 from kiro_crew.secrets_mediation.dispatch import SanitizedResponse
@@ -796,7 +796,7 @@ def test_pending_grant_outlives_a_full_queue_of_slow_calls(monkeypatch):
     )
 
     clock = ManualClock()
-    clock.install(monkeypatch, cap)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
     _reset_capability_registries()
     try:
         token = _mint(SESSION, "tc-queued")
@@ -812,7 +812,7 @@ def test_pending_grant_outlives_a_full_queue_of_slow_calls(monkeypatch):
 def test_claimed_grant_gets_the_short_lifetime_and_expiry_is_logged(monkeypatch, caplog):
     cap = mediated_request_capability
     clock = ManualClock()
-    clock.install(monkeypatch, cap)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
 
     _reset_capability_registries()
     try:

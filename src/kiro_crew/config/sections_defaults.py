@@ -106,7 +106,7 @@ def _report_clamp(dto: type, key: str, stored: Any, used: Any) -> None:
 
 
 DEFAULT_MODEL = "auto"
-DEFAULT_SESSION_TIMEOUT = 3600  # 60 min
+DEFAULT_SESSION_TIMEOUT = 60 * 60
 # ``session.harness_background_hold_secs``: how long after a harness launches
 # background work the idle sweep and the RSS recycle still keep its session.
 DEFAULT_HARNESS_BACKGROUND_HOLD_SECS = 3600

@@ -344,6 +344,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _TIMEOUT_NOT_HANDED_OVER,
         _TIMEOUT_RETAINED,
         _TIMEOUT_UNKNOWN,
+        _TURN_WRITTEN_VIAS,
         BROADCAST_MODES,
         BROADCAST_OUT_OF_TIME_CODE,
         BROADCAST_TIMEOUT_CODE,

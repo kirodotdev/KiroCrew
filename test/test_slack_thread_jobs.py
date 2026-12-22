@@ -1,18 +1,21 @@
 """``!jobs``: a native Slack thread's background jobs, listed and stopped from the thread.
 
 The command (``slack/thread_jobs.py``) lists and stops through
-``background_settle.stop_running``; the router admits exactly ``!stop``'s people, and
-with the ``kas_background_jobs`` preview off ``!jobs`` is the unknown command it was.
+``background_settle.stop_running``; the router admits exactly ``!stop``'s people.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew import quiescence
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.messaging import dispatch
 from kiro_crew.slack import handler, thread_jobs
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -34,7 +37,6 @@ def provider(monkeypatch):
         p.cancels.append(params)
         return {"results": [{"jobId": params["jobId"], "wasRunning": True, "confirmed": True}]}
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(bt, "provider_jobs_on", lambda prov: prov is p)
     monkeypatch.setattr(
         bt, "provider_session", lambda prov: (SID, bt.BACKEND_KAS) if prov is p else ("", "")
@@ -267,17 +269,6 @@ async def _route(text: str, sessions: Any, user: str = "U1") -> tuple[bool, Magi
 
 
 @pytest.mark.asyncio
-async def test_with_the_preview_off_jobs_is_the_unknown_command_it_was(provider, monkeypatch):
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
-    sessions = _sessions(provider)
-    sessions.get_session_for_thread.return_value = None
-    with patch.object(handler, "is_owner", return_value=True), patch.object(handler, "sel"):
-        handled, slack = await _route("!jobs stop all", sessions)
-    assert handled is True and provider.cancels == []
-    assert "Unknown command `!jobs`" in slack.post_message.await_args.args[1]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("who", ["owner", "allowed", "shared"])
 async def test_the_people_who_may_stop_the_turn_may_stop_its_jobs(provider, who):
     sessions = _sessions(provider)
@@ -327,17 +318,15 @@ async def test_a_shared_user_refused_on_the_session_cannot_stop_its_jobs(provide
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("preview", [True, False])
 @pytest.mark.parametrize("text", ["!jobs stop all", "<@UBOT123> !jobs stop all"])
 async def test_a_thread_linked_to_an_open_chat_answers_jobs_instead_of_prompting_it(
-    provider, monkeypatch, tmp_path, preview, text
+    provider, monkeypatch, tmp_path, text
 ):
     """With a live linked slot, ``!jobs`` is answered with the pointer, never sent to
-    the chat as a prompt; with the preview off it is the message it was on main."""
+    the chat as a prompt."""
     from kiro_crew.dashboard.state import _ChatSlot
     from kiro_crew.history import ConversationLog
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: preview)
     slot = _ChatSlot("slot1")
     ds = MagicMock()
     ds.get_linked_slot = MagicMock(return_value=slot)
@@ -355,8 +344,176 @@ async def test_a_thread_linked_to_an_open_chat_answers_jobs_instead_of_prompting
     ):
         await handler.handle_message(slack, sessions, "C1", text, "t1", "m1", "U1")
     assert provider.cancels == []
-    if preview:
-        run_chat.assert_not_called()
-        slack.post_message.assert_awaited_with("C1", thread_jobs.LINKED_TEXT, "t1")
+    run_chat.assert_not_called()
+    slack.post_message.assert_awaited_with("C1", thread_jobs.LINKED_TEXT, "t1")
+
+
+async def _route_while_busy(
+    provider, text: str, *, router_task: bool, hooks: Any = None, admitted: bool = True
+):
+    """Route *text* in KEY's thread while a turn holds it; the orch and that turn's task.
+
+    With *router_task*, the turn is one the router started (registered on the key, not
+    holding the session yet); without it, a wake turn (holding the session, never
+    registered). Without *admitted*, the manager refuses the routed-message admission,
+    as it does while an update holds it. The caller cancels the turn.
+    """
+    from test_message_queue import _ROUTE_PATCHES, _make_route_orch
+
+    from kiro_crew.slack.events import SeenCache, _route_message
+
+    thread = KEY.removeprefix("slack:")
+    orch = _make_route_orch()
+    orch.ctx_builder = None if hooks is None else MagicMock(hooks=hooks)
+    orch.sessions.get_provider.side_effect = lambda key: provider if key == KEY else None
+    orch.sessions.get_session_for_thread.return_value = None
+    orch.sessions.has_queued.return_value = False
+    # A real manager queues a message for a session that exists and is held.
+    orch.sessions.enqueue.return_value = True
+    orch.sessions.is_busy.return_value = not router_task
+    if not admitted:
+        orch.sessions.reserve_inbound_callback.return_value = None
+        orch.sessions.update_restart_fenced = False
+    turn = asyncio.ensure_future(asyncio.Event().wait())
+    if router_task:
+        orch._session_tasks[thread] = turn
+    event = {
+        "user": "U1",
+        "text": text,
+        "ts": "1795569230.000100",
+        "thread_ts": thread,
+        "channel": "C1",
+        "channel_type": "channel",
+        "team": "T1",
+    }
+    try:
+        with contextlib.ExitStack() as stack:
+            for patcher in _ROUTE_PATCHES:
+                stack.enter_context(patcher)
+            stack.enter_context(patch.object(handler, "is_owner", return_value=True))
+            stack.enter_context(patch.object(handler, "is_shared_listed", return_value=False))
+            stack.enter_context(patch.object(handler, "sel"))
+            await _route_message(orch, event, SeenCache(), is_mention=True)
+    except BaseException:
+        await _end(turn)
+        raise
+    return orch, turn
+
+
+async def _end(turn: asyncio.Future) -> None:
+    turn.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await turn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("router_task", [True, False], ids=["typed-turn", "wake-turn"])
+async def test_a_jobs_stop_lands_while_a_turn_holds_the_thread(provider, router_task):
+    """A turn the router started and a wake turn each leave ``!jobs stop`` answered at
+    once. Queued behind the turn like any other message, the stop would wait for it."""
+    orch, turn = await _route_while_busy(provider, "!jobs stop j1", router_task=router_task)
+    try:
+        assert provider.cancels == [{"jobId": "j1"}] and not turn.done()
+        orch.sessions.enqueue.assert_not_called()
+        assert orch._pending_queue == {} and orch._handler_tasks == set()
+        reply = orch.slack.post_message.await_args.args
+        assert reply[0] == "C1" and reply[2] == KEY.removeprefix("slack:")
+        assert "Stopped 1" in reply[1]
+        # Admitted like a dequeued message: a person's input for the restart gate.
+        orch.sessions.reserve_inbound_callback.assert_called_once_with()
+        assert isinstance(orch.sessions._user_input_ledger, quiescence.ActivityLedger)
+    finally:
+        await _end(turn)
+
+
+@pytest.mark.asyncio
+async def test_a_jobs_refused_admission_queues_for_the_dequeue_path(provider):
+    """While an update holds admission, a busy-thread ``!jobs stop`` is not run here and
+    queues as on the base, unspooled: the dequeue path's own admission, which reads the
+    thread's restored privacy flags, decides whether it is spooled."""
+    with patch.object(dispatch, "spool_refused_turn", new_callable=AsyncMock) as spool:
+        orch, turn = await _route_while_busy(
+            provider, "!jobs stop j1", router_task=False, admitted=False
+        )
+    try:
+        assert provider.cancels == [] and not turn.done()
+        orch.sessions.enqueue.assert_called_once()
+        assert "!jobs stop j1" in orch.sessions.enqueue.call_args.args[2]
+        assert all(call.kwargs["route"] is None for call in spool.await_args_list)
+    finally:
+        await _end(turn)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "hook_action"),
+    [
+        ("!queue !jobs stop j1", None),
+        ("!jobs stop j1 !temporary", None),
+        ("!jobs stop j1", "reply"),
+        ("!jobs stop j1", "raises"),
+    ],
+    ids=["queue-prefix", "privacy-modifier", "hook-answers", "hook-probe-raises"],
+)
+async def test_a_jobs_that_must_wait_for_the_turn_still_queues(provider, text, hook_action):
+    """``!queue``, a privacy modifier and a message hook's reply each act at dequeue, so
+    the command waits for the turn as before and nothing is stopped yet; so does one
+    whose hook probe raises."""
+    hooks = None
+    if hook_action == "raises":
+        hooks = MagicMock()
+        hooks.on_message.side_effect = RuntimeError("hook config unreadable")
+    elif hook_action is not None:
+        hooks = MagicMock()
+        hooks.on_message.return_value = MagicMock(action=hook_action)
+    orch, turn = await _route_while_busy(provider, text, router_task=False, hooks=hooks)
+    try:
+        assert provider.cancels == [] and not turn.done()
+        orch.sessions.enqueue.assert_called_once()
+        assert "!jobs stop j1" in orch.sessions.enqueue.call_args.args[2]
+    finally:
+        await _end(turn)
+
+
+@pytest.mark.asyncio
+async def test_a_jobs_whose_command_raises_is_not_queued_again(provider):
+    """A ``!jobs`` answered ahead of the queue whose command raises is logged and left
+    there: queued, a stop that already ran would run again after the turn."""
+    with patch.object(handler, "_route_bang_command", AsyncMock(side_effect=RuntimeError("boom"))):
+        orch, turn = await _route_while_busy(provider, "!jobs stop j1", router_task=False)
+    try:
+        orch.sessions.enqueue.assert_not_called()
+        assert orch._pending_queue == {} and orch._handler_tasks == set() and not turn.done()
+    finally:
+        await _end(turn)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", ["slack", "channel"], ids=["slack-denied", "channel-refused"])
+async def test_a_jobs_the_channels_policy_refuses_after_intake_is_dropped(provider, refused):
+    """The router's intake admitted a busy-thread ``!jobs stop``, and a policy reload refuses
+    it by the time it would be answered: it meets the channels check both dequeue paths make
+    before any command, and is dropped, neither run nor queued, and no admission is taken."""
+    if refused == "slack":
+        # The intake reads the name ``kiro_crew.slack.events`` bound at import.
+        policy = patch(
+            "kiro_crew.messaging.identity.channel_inbound_permitted",
+            AsyncMock(return_value=False),
+        )
     else:
-        assert run_chat.call_args[0][2].endswith("!jobs stop all")
+
+        def refusal(channel: str, *, audit: bool = True, **_: Any) -> str:
+            # The intake's read is the unaudited one: it writes its own audit row.
+            return f"channel {channel} is not allowed" if audit else ""
+
+        policy = patch("kiro_crew.slack.channel_policy.channel_refusal", side_effect=refusal)
+    with policy:
+        orch, turn = await _route_while_busy(provider, "!jobs stop j1", router_task=False)
+    try:
+        assert provider.cancels == [] and not turn.done()
+        orch.sessions.enqueue.assert_not_called()
+        assert orch._pending_queue == {} and orch._handler_tasks == set()
+        orch.slack.post_message.assert_not_awaited()
+        orch.sessions.reserve_inbound_callback.assert_not_called()
+    finally:
+        await _end(turn)

@@ -33,10 +33,10 @@ import json
 import logging
 import math
 import threading
-import time
 import weakref
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.cron_service.model import DENY_ALLOW_EPOCH_PREFIX, DENY_ALLOW_GEN_PREFIX
 from kiro_crew.security.deny_waiver import deny_reason_key
 
@@ -53,8 +53,9 @@ _MARKS = str.maketrans("", "", "*`~")
 
 #: How long an allow-once waits for the run it was given for to start.
 _ONCE_TTL_SECS = 600.0
-#: The clock an allow-once deadline is read on (a test sets its own).
-_clock = time.monotonic
+#: The clock an allow-once deadline is read on (a test sets its own). It keeps counting
+#: while the host is suspended, so an allow-once ends after its length of real time.
+_clock = platform_compat.deadline_now
 _ONCE_LOCK = threading.Lock()
 # job id -> (what the job ran when the owner allowed it, deadline, keys, grant
 # token, claimed by a run). Kept for the whole run the owner started, its retries
@@ -236,8 +237,8 @@ def allow_once(job: Any, key: str) -> int:
     ends (``end_run``) or after ``_ONCE_TTL_SECS`` if the run never starts.
     """
     work = _job_work(job)
-    now = _clock()
     with _ONCE_LOCK:
+        now = _clock()
         entry = _ONCE.get(job.id)
         # Only a live entry for the same work is extended: a lapsed one stays lapsed.
         live = entry is not None and entry[0] == work and now < entry[1]

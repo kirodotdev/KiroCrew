@@ -121,16 +121,15 @@ done
 export _KIROCREW_CREDS_SCRUBBED=1
 export _KIROCREW_LAUNCH_CRED_KEYS
 
-# KIRO_API_KEY reaches Kiro Crew's own engine only with
-# agent.kas_api_key_sign_in on (the image carries no kiro-cli to hand it to).
-# A key the operator passed is their chosen model credential, so a first run
-# seeds the switch with the sandbox posture below; an existing config.json is
-# operator-owned, so it only gets a note naming the setting.
+# KIRO_API_KEY reaches Kiro Crew's own engine while agent.kas_api_key_sign_in is
+# on, its default (the image carries no kiro-cli to hand it to). Nothing here
+# writes the switch: an existing config.json is operator-owned, so one that turns
+# it off only gets a note naming the setting.
 #
 # Ask the PRODUCT, as for the data home: the gateway's own .env parser (which
 # trims "KEY = value") and the merged configuration (config.local.json wins over
-# config.json) answer "key|nokey on|off local|base|none|overlay-invalid", the last
-# naming the file that sets the switch. A grep of one file sees none of it.
+# config.json) answer "key|nokey on|off|pending local|base|none|overlay-invalid|unreadable",
+# the last naming the file that sets the switch. A grep of one file sees none of it.
 kas_key_verdict() {
     if ! python3 -c 'import os; from kiro_crew.auth.bridge import container_api_key_verdict as v; print(v(os.environ))' 2>/dev/null; then
         echo "[entrypoint] WARNING: could not read the KIRO_API_KEY setup via kiro_crew" \
@@ -139,33 +138,48 @@ kas_key_verdict() {
     fi
 }
 KAS_KEY_VERDICT=$(kas_key_verdict)
-KAS_KEY_SEED=""
-case "$KAS_KEY_VERDICT" in
-    "key "*) KAS_KEY_SEED=', "kas_api_key_sign_in": true' ;;
-esac
-# The resolver above has resolved the data home, so $CONFIG is authoritative:
-# present means operator-owned state (never rewrite), absent means genuine
-# first run.
-if [ -f "$CONFIG" ]; then
+# The remedy for a key the switch keeps off, from a verdict ($1). A first run
+# asks again after seeding: the seed leaves the switch to its default, but a
+# config.local.json that sets it false still wins and needs the --local remedy.
+kas_key_note() {
     # The overlay wins over config.json, so a switch it sets is changed there.
     KAS_KEY_SET="kirocrew config set agent.kas_api_key_sign_in true"
-    case "$KAS_KEY_VERDICT" in
+    case "$1" in
         *" local") KAS_KEY_SET="kirocrew config set --local agent.kas_api_key_sign_in true" ;;
     esac
-    case "$KAS_KEY_VERDICT" in
+    case "$1" in
         "key off overlay-invalid")
             echo "[entrypoint] Note: to use KIRO_API_KEY, fix the \"agent\" section of" \
                  "config.local.json: it is not an object, so it replaces every agent setting" \
                  "and chats ignore the key. Then restart, or run: docker exec -it <container> kirocrew kas login."
             ;;
+        "key off unreadable")
+            echo "[entrypoint] Note: to use KIRO_API_KEY, fix config.json and config.local.json" \
+                 "in the data home: one of them, or its \"agent\" section, cannot be read, so" \
+                 "chats ignore the key. Then restart, or run: docker exec -it <container> kirocrew kas login."
+            ;;
+        "key pending base")
+            echo "[entrypoint] Note: config.json holds the agent.kas_api_key_sign_in false that a" \
+                 "0.17 or older release wrote. The gateway removes it as it starts, and then chats" \
+                 "use KIRO_API_KEY. If the gateway cannot rewrite config.json (a file mounted on its" \
+                 "own or read-only), remove that line from it and restart, or run:" \
+                 "docker exec -it <container> kirocrew kas login."
+            ;;
         "key off "*)
             echo "[entrypoint] Note: to use KIRO_API_KEY, run" \
                  "docker exec <container> $KAS_KEY_SET" \
                  "and restart, or run: docker exec -it <container> kirocrew kas login." \
-                 "Until then chats ignore the key, because agent.kas_api_key_sign_in is not true."
+                 "Until then chats ignore the key, because agent.kas_api_key_sign_in is off."
             ;;
     esac
-    if ! grep -q sandbox_allow_unsandboxed_exec "$CONFIG"; then
+}
+# The resolver above has resolved the data home, so $CONFIG is authoritative:
+# present means operator-owned state (never rewrite), absent means genuine
+# first run. A link whose target is gone is present too: a seed written through
+# it would replace the owner's settings, so the unreadable note names it instead.
+if [ -f "$CONFIG" ] || [ -L "$CONFIG" ]; then
+    kas_key_note "$KAS_KEY_VERDICT"
+    if [ -r "$CONFIG" ] && ! grep -q sandbox_allow_unsandboxed_exec "$CONFIG"; then
         echo "[entrypoint] Note: agent.sandbox_allow_unsandboxed_exec is not set in $CONFIG." \
              "If agent commands are refused (no sandbox backend under this runtime's" \
              "seccomp profile), either permit user namespaces via a custom seccomp" \
@@ -180,7 +194,7 @@ else
     # refusal, so "auto" is the floor for all three container postures.
     if python3 -c 'from kiro_crew.sandbox import detect_backend; raise SystemExit(0 if detect_backend() != "none" else 1)' 2>/dev/null; then
         mkdir -p "$ACTIVE_HOME"
-        printf '{"agent": {"sandbox": "auto"%s}}\n' "$KAS_KEY_SEED" > "$CONFIG"
+        printf '{"agent": {"sandbox": "auto"}}\n' > "$CONFIG"
         echo "[entrypoint] First run: inner sandbox backend available — seeded" \
              "$CONFIG with agent.sandbox=auto so agent subprocesses run" \
              "namespace-isolated from gateway credentials."
@@ -192,7 +206,7 @@ else
         # isolation boundary, but agent subprocesses share the container
         # user and can read gateway-owned files.
         mkdir -p "$ACTIVE_HOME"
-        printf '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": true%s}}\n' "$KAS_KEY_SEED" > "$CONFIG"
+        printf '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": true}}\n' > "$CONFIG"
         echo "[entrypoint] First run: NO inner sandbox backend under this runtime's" \
              "seccomp policy; KIROCREW_ALLOW_UNSANDBOXED=1 given — seeded $CONFIG" \
              "with sandbox=auto + sandbox_allow_unsandboxed_exec=true. Agent" \
@@ -203,7 +217,7 @@ else
         # sandbox=auto (without the opt-out) makes the exec guard REFUSE
         # agent commands; the gateway and channel bots run fine.
         mkdir -p "$ACTIVE_HOME"
-        printf '{"agent": {"sandbox": "auto"%s}}\n' "$KAS_KEY_SEED" > "$CONFIG"
+        printf '{"agent": {"sandbox": "auto"}}\n' > "$CONFIG"
         echo "[entrypoint] First run: NO inner sandbox backend under this runtime's" \
              "seccomp policy. Seeded $CONFIG with sandbox=auto: agent command" \
              "execution is DISABLED (fail-closed) until you choose one of:" \
@@ -213,6 +227,10 @@ else
              "unsandboxed agent execution (the container is then the only isolation" \
              "boundary)."
     fi
+    # Asked again after the seed: only an overlay can still hold the switch off.
+    case "$KAS_KEY_VERDICT" in
+        "key "*) kas_key_note "$(kas_key_verdict)" ;;
+    esac
 fi
 
 if [ "${1:-gateway}" = "gateway" ]; then
@@ -224,13 +242,18 @@ if [ "${1:-gateway}" = "gateway" ]; then
     # credential: a sign-in made now would come before it, so the sign-in line is
     # printed only without one. Which credential a chat uses is the spawn's answer
     # (a stored sign-in first unless agent.kas_api_key_first), so the line says
-    # only that key sign-in is on. Asked again: a first run has just seeded it.
+    # only that key sign-in is on. A pending switch turns on as the gateway starts,
+    # so it gets no sign-in line either; the note above covers a config.json the
+    # gateway cannot rewrite. Asked again: a first run has just written config.json.
     case "$(kas_key_verdict)" in
-        "key on "*) KAS_KEY_IN_USE=1 ;;
+        "key on "*) KAS_KEY_IN_USE=on ;;
+        "key pending "*) KAS_KEY_IN_USE=pending ;;
         *) KAS_KEY_IN_USE="" ;;
     esac
-    if [ -n "$KAS_KEY_IN_USE" ]; then
+    if [ "$KAS_KEY_IN_USE" = on ]; then
         echo "[entrypoint] KIRO_API_KEY sign-in is on. A Kiro Crew sign-in stored in this volume comes first unless agent.kas_api_key_first is true."
+    elif [ "$KAS_KEY_IN_USE" = pending ]; then
+        echo "[entrypoint] KIRO_API_KEY sign-in turns on as the gateway starts and removes the old false (see the note above). A Kiro Crew sign-in stored in this volume comes first unless agent.kas_api_key_first is true."
     else
         echo "[entrypoint] Chat sessions need Kiro Crew signed in:  docker exec -it <container> kirocrew kas login"
     fi

@@ -167,13 +167,25 @@ class CrewBackendPin:
         finds no harness here that carries a Bot, still raises (H17).
         """
         runtime = self.resolve()
-        if bots_cannot_run_on(runtime):
-            landed = bot_fallback_backend()
-            if landed is None:
-                raise CrewmateHarnessUnavailable(self.crew, self.stored)
-            _note_pin_fallback(self.crew, runtime, landed)
-            return StartableCrewPin(self.crew, self.stored, landed, harness_fallback=True)
-        return StartableCrewPin(self.crew, self.stored, runtime)
+        landed = self.landing()
+        if landed is None:
+            raise CrewmateHarnessUnavailable(self.crew, self.stored)
+        if landed == runtime:
+            return StartableCrewPin(self.crew, self.stored, runtime)
+        _note_pin_fallback(self.crew, runtime, landed)
+        return StartableCrewPin(self.crew, self.stored, landed, harness_fallback=True)
+
+    def landing(self) -> str | None:
+        """The runtime backend the Bot runs on with this pin, ``None`` when it cannot start.
+
+        :meth:`checked`'s answer without its log line or its raise, for a reader
+        of the roles (:func:`configured_harness_choices`).
+        """
+        try:
+            runtime = self.resolve()
+        except CrewmateHarnessUnavailable:
+            return None
+        return bot_fallback_backend() if bots_cannot_run_on(runtime) else runtime
 
     def effective(self) -> str:
         """The runtime backend the Bot runs on with this pin; raises like :meth:`checked`."""
@@ -316,18 +328,22 @@ def _kas_bot_route_pins(config: Any) -> Iterator[str]:
 
 
 def configured_harness_choices(config: Any, *, failover: bool = True) -> list[object]:
-    """Every harness a configured role may run on. In memory.
+    """Every harness a configured role may run on.
 
-    The one read of "which roles run what": the main and crewmate backends, each
-    Bot's own pin, and the members of an enabled ``agent.acp_failover`` chain. A
-    stored value is read as written, so a pin that would land elsewhere still
-    counts. The readers that ask whether kiro-cli or KAS is part of this
-    installation (:func:`kiro_cli_runs_anywhere`,
+    The one read of "which roles run what": the main and crewmate backends, the
+    harness each Bot runs on (a pin where it lands, :meth:`CrewBackendPin.landing`,
+    and nothing for one that cannot start; KAS for a Bot with no pin that
+    :func:`worker_spec_forces_kas` keeps there), the harness the knowledge
+    extraction pool runs its own pick on (``knowledge.extraction_backend``,
+    ``knowledge.extraction_backend.runs_on``), and the members of an enabled
+    ``agent.acp_failover`` chain. The readers that ask whether kiro-cli or KAS is
+    part of this installation (:func:`kiro_cli_runs_anywhere`,
     ``agent_sdk.kas_bundle.kas_selected_for_a_role``, the KAS-only Node verdict)
     all read it, so none of them decides on the main harness alone. Never raises
     on a missing field. ``failover=False`` leaves out the chain's members, for a
     reader that asks which harness a role requires: the failover resolver skips
-    a successor that cannot start, so a chain member is never required.
+    a successor that cannot start, so a chain member is never required. In memory
+    on the event loop; off it, a Bot's worker spec may be read from its file.
     """
     from kiro_crew.acp_failover import failover_policy
 
@@ -342,7 +358,21 @@ def configured_harness_choices(config: Any, *, failover: bool = True) -> list[ob
     for crew in list(getattr(config, "agents", {}) or {}):
         pin = crewmate_pin_for(config, str(crew))
         if pin is not None:
-            chosen.append(_backends.backend_from_stored(pin.stored))
+            landed = pin.landing()
+        elif worker_spec_forces_kas(config, str(crew)):
+            landed = _backends.ACP_BACKEND_KAS
+        else:
+            landed = None
+        if landed is not None:
+            chosen.append(landed)
+    pick = getattr(getattr(config, "knowledge", None), "extraction_backend", "")
+    if isinstance(pick, str) and pick.strip():
+        # Here, not at module level: it loads the ACP driver, which a read with no pick skips.
+        from kiro_crew.knowledge.extraction_backend import runs_on
+
+        extraction = runs_on(pick.strip())
+        if extraction is not None:
+            chosen.append(extraction)
     policy = failover_policy(getattr(agent, "acp_failover", {}))
     if failover and policy.enabled:
         chosen.extend(_backends.backend_from_stored(name) for name in policy.chain)
@@ -350,11 +380,11 @@ def configured_harness_choices(config: Any, *, failover: bool = True) -> list[ob
 
 
 def kiro_cli_runs_anywhere(config: Any) -> bool:
-    """Whether any configured harness choice spawns kiro-cli. In memory.
+    """Whether any configured harness choice spawns kiro-cli.
 
     A choice (:func:`configured_harness_choices`) runs kiro-cli when it is Kiro
     CLI; KAS runs Kiro Crew's own engine (``acp/kas_route.py``). Never raises on a
-    missing field.
+    missing field. In memory on the event loop, as that read is.
     """
     return any(
         backend == _backends.ACP_BACKEND_KIRO for backend in configured_harness_choices(config)
@@ -392,7 +422,8 @@ def kiro_cli_outside_installation(config: Any = None) -> bool:
     probe, ``kirocrew doctor``, the diagnostics bundle, the sign-in card, the
     registry marker) answer from Crew's own vault and engine instead. *config*
     defaults to a fresh load; an unreadable one answers False, which keeps every
-    kiro-cli reader as it was. Blocking only when it loads config.
+    kiro-cli reader as it was. Blocking only when it loads config or, off the event
+    loop, reads a Bot's worker spec (:func:`configured_harness_choices`).
     """
     from kiro_crew.members import _SESSION_BACKEND_PICKS
 

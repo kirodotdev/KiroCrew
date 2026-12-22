@@ -237,8 +237,11 @@ async def create_crew_access_token(
     """A fresh access token for the Crew *endpoint_id*.
 
     *token_type* is ``EXTERNAL_IDP`` for an external IdP sign-in, else empty.
-    *profile_arn* is sent as ``profileArn`` when set, which CPS needs to open a
-    personal Crew. Empty sends the endpoint alone, as for a team Crew.
+    *profile_arn* is sent as ``profileArn`` when set, which CPS needs to tell which
+    account is asking, for a team Crew as much as a personal one: a mint that names
+    no profile is refused with ``ValidationException`` "profileArn is required for
+    this operation when signed in as a person". Empty sends the endpoint alone, which
+    is all a sign-in with no profile of its own (Builder ID) can do.
     """
     if not isinstance(endpoint_id, str) or not ENDPOINT_ID_RE.match(endpoint_id):
         raise CpsRefused(INVALID_REQUEST, "not a Crew endpoint ID")

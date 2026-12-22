@@ -255,9 +255,9 @@ def unrouted_child_frames(self: AcpRuntime) -> int:
     owner of a lost frame is not always known, so every session on the runtime
     reads the same count.
 
-    A turn replayed for a ``session/load`` that asked for its replay
-    (``require_replay``, the KAS resume) is not counted: the load drops its own
-    replay by design (``_note_dropped_frame``).
+    A turn replayed for a ``session/load`` still in flight (the KAS resume, the
+    MCP re-injection reload) is not counted: the load drops its own replay by
+    design (``_note_dropped_frame``).
     """
     return self._unrouted_child_frames
 
@@ -517,11 +517,9 @@ def _note_dropped_frame(
     that keeps a wrong-typed value from raising in the shared reader.
 
     *replay* marks a turn the engine replayed for a ``session/load`` of this
-    session that asked for its replay and is still in flight
-    (``_load_replay_frames``, kept only with ``require_replay``). The load
-    drops its own replay by design, so the frame is counted
-    ``method_class=replay``, apart from the hang signature, and is no frame
-    lost on its way to a session.
+    session that is still in flight (``_load_replay_frames``). The load drops
+    its own replay by design, so the frame is counted ``method_class=replay``,
+    apart from the hang signature, and is no frame lost on its way to a session.
     """
     key = (_drop_key_part(session_id), _drop_key_part(method))
     # Hang-resilience series: classify the drop by method so dashboards

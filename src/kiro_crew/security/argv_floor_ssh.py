@@ -532,7 +532,12 @@ _FUNCTION_DEF_RE = re.compile(
     # alternatives are disjoint on their first character, so the group is
     # backtracking-safe; a body nesting braces two deep stays unmatched -- same
     # one-level scope as the binder (a function calling a function is the residual).
-    r"(?:function\s+([a-z_][a-z0-9_]*)\s*(?:\(\s*\))?|([a-z_][a-z0-9_]*)\s*\(\s*\))\s*"
+    # The ``name()`` form starts only where a word starts (its leading digits are
+    # skipped too): a start inside a long word would rescan the rest of it.
+    # The keyword form's whitespace before ``()`` sits inside the optional group:
+    # two ``\s*`` side by side would share a whitespace run in every split of it.
+    r"(?:function\s+([a-z_][a-z0-9_]*)(?:\s*\(\s*\))?"
+    r"|(?<![a-z0-9_])[0-9]*([a-z_][a-z0-9_]*)\s*\(\s*\))\s*"
     r"\{((?:[^{}]|\{[^{}]*\})*)\}",
     re.DOTALL,
 )

@@ -37,16 +37,16 @@ from kiro_crew import (
 #: rendering at that first parent instead (``mains_at_parent``).
 HASHES = {
     "conductor_spec": (
-        "31a50d122086ecf86cf47221a7896dd37504119da9715bda0c440b01ba2baf57",
-        "5b42774eafaa6c817b3878eec0e409d2df2218d905fccbdb488bd7d12073ad90",
+        "cb3f39a4b5440ea46b8706d2a4e754655b8b0bfcfcd663d09e4954083c9efb74",
+        "c009d2b2f412766f5bebb74a034b097789a1fb7b3b2a7dc5d683dc7c6d827c19",
     ),
     "team_lead_spec": (
         "94a6ab1bffbe14ea58f9e6b0d6dddb1d2e25d596bf1164d11e889fd83d49ece1",
         "2a60060cd53d5457dc9bcb9121b0de5dfe8ece3b50674dd09d3b9a3652ae7304",
     ),
     "worker_spec": (
-        "efde2c2b6f35a4a1f651822a0811b59dcd2921ccedcc044abfa0936f3f7baa91",
-        "4615bcea53fc7bbbbf86bf4f3bd563c5089af0395ae4d056b6d5163c30ac41c8",
+        "05dc676b988038bb48657739a2d789c415414fdc46a35340d7f7cd91ed2c9e59",
+        "cd5f3aeb9ff5a00a553b8cf93274b6f1bfb4a4c1d6bb4cbcc6e5fa0c07c37dee",
     ),
     "member:conductor.patrol": (
         "774cfbe6d11b69e5137d75f5411f1a2eca83cef5505250be4ac3c86ac23f14c1",
@@ -339,19 +339,19 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "8b6a4748ad0bc09be40d5917b7d9ad214e556f5891915019c6196e3adb895670",
-    "builtin_skills/goal-conductor/SKILL.md": "16d5cf915db8263f49dd1a2af856f3dcbbb49702133eb2ca7c19f6ed26dbafaa",
-    "builtin_skills/goal-conductor/references/dispatch.md": "31eb1701c9cddb7317f30340110e0ec8de96c267a0bd0185f9f433427c97ec57",
+    "builtin_skills/goal-conductor/SKILL.md": "57b2803d2e494c5a5af027a0263268d22dfd5821d67ae87e5f1ea25f0a58628d",
+    "builtin_skills/goal-conductor/references/dispatch.md": "20e532b207550cd754d80f56f2a3773bc9ca0d077285954de8ab56586b62d630",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "078f44e2ce1f4c013e40ca42bf6f667ba6798002c0eb5462a74736dbb8a5bd01",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
-    "docs/agent-spec-fields.md": "0f4ba4e2d1bf7357ae8c5e728c3baf17cc3d90b72aab9a0b98a9154bd63815ba",
-    "docs/configuration.md": "a1c04840d07ac46597aec7d75650370fcd38962ec88931e238dd24db91824890",
+    "docs/agent-spec-fields.md": "be675e8c5e65ae941e529a656b4cee85c6396b2e6457887db3602700072846a3",
+    "docs/configuration.md": "ee3b56dc62ef22b31662e1cc897441f30fe81bc1b2fc91e4c114219459e5d119",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
-    "docs/memory-and-learning.md": "b115342e5623dcf3ffdcbe58d56d14eedffa55d1359ed4caf239ab1b0a434dce",
-    "docs/session-control.md": "b9e02c47c1fa5fc6ab28226eabc8fcaf445810e5aea2792b77fabd4b01ad1828",
-    "docs/subagents.md": "d9f3516290796528f37f13bf5e50e78c81b7c48b90a5d4e86360a7cc3d39f0f0",
-    "docs/work-ledger.md": "99e569197de78d39a674bde62afb56c08d4faa487028aa4225fd9ca6a14e7dcc",
+    "docs/memory-and-learning.md": "713aab531aef588201ca30006fab27441627898304d8cf78bbd4e2bd65ab252c",
+    "docs/session-control.md": "db019f33a638da9cc1d14d6bfc07dea8c4b5367b16832c05dd7f524b9d619320",
+    "docs/subagents.md": "05008cb93f100dcdccb5a24d7dacfed7c3360ecb58f31682b414a9f4333d879b",
+    "docs/work-ledger.md": "03a538640fe6e146a9209706a3dd5b94ae751fe3541b1f5e74b124d057733345",
 }
 
 

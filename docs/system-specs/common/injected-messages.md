@@ -317,8 +317,8 @@ than N pings.
 
 ## Sub-agent health notice
 
-A running sub-agent stalled, or passed a run-time milestone (one hour, then each doubling),
-and its parent decides what to do. `subagent_manager/health_notice.py` builds it and the
+A running sub-agent stalled with no tool call of its own stored by `toolCallId` and a
+liveness reading other than `working`, and its parent decides what to do. `subagent_manager/health_notice.py` builds it and the
 gateway delivers it (`_health_notify`, `slack/gateway_runtime/subagent_wiring.py`):
 
 ```
@@ -330,8 +330,7 @@ This is an automatic notice from Kiro Crew, not a message from the user. It stat
 Read spawn_status for `<id>` before you act. If it is working or has finished, do nothing: its completion event still arrives. If it is stuck or off track, correct it with spawn_steer or end it with spawn_stop (the partial result is kept and spawn_continue can resume it).
 ```
 
-The second line reads `has been running for <elapsed>` for a milestone notice, which has no
-`Liveness check` line. The notice holds only what Kiro Crew measured and fixed text: no agent name,
+The `Liveness check` line is left out when no reading exists. The notice holds only what Kiro Crew measured and fixed text: no agent name,
 task, tool title or liveness evidence. The parent reads the last tool and the transcript with
 `spawn_status`; the evidence text stays in the reaper log. It is queued under `SUBAGENT_HEALTH_PROMPT_KIND` (`subagent_health_prompt`),
 one of `GATEWAY_PROMPT_INJECT_KINDS`, so it is a system injection: an idle parent chat starts a turn
@@ -992,7 +991,22 @@ next turn into the same slot:
   actually leave behind. The rescue requires **two consecutive** eligible passes,
   because one observation cannot tell a stranded loop from a slot whose user turn is
   still running or a loop inside another coroutine's mutation window; a user turn
-  starting clears the loop's candidacy, so any sign of life restarts the clock. A
+  starting clears the loop's candidacy, so any sign of life restarts the clock. An
+  active loop whose dashboard slot has a turn running or admitted (`slot.running`, the
+  state the fire path refuses a busy slot on) is not a candidate at all: that
+  turn's end re-arms it, and a delivered nudge turn's end starts the next full
+  interval from there, so a long turn neither gets an early next fire nor a log
+  line calling the loop stranded. A turn that ends without its stop hook leaves the
+  slot idle, and the two passes count from then. An owed replay (a conductor's
+  boot replay, or a worker's push that a person's message cancelled) stays a
+  candidate on a running slot: its rescue runs the pushed tick at once without
+  touching the deadline, so a work-ledger wake still steers into that turn. So
+  does a structured monitor, whose tick is the controller's probe, an
+  approval-held gated loop naming a pull request, whose tick reads it and settles
+  a merge or close, and a work-ledger patrol whose last tick's board needed a
+  remote report pull: these ticks do their work without starting a turn. That remote mark lives in memory,
+  so a patrol has none until its first tick after a restart. A local patrol waits
+  for the turn's end; the running conductor turn reads the board itself. A
   pass that finds the service lock held defers entirely rather than arm a
   mid-rollback shape. Re-arming targets the loop's **own persisted deadline**, so a
   rescue never fires earlier than the schedule the user set. Deliberately skipped

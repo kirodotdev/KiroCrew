@@ -149,8 +149,8 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
 # Main's lists at MAIN_BASE, each sha256(json.dumps(<module>._list_tools(), sort_keys=True))
 # with KIROCREW_HOME and HOME both empty folders and KIRO_HOME / XDG_* unset.
 MAINS_LIST_SHAS = {
-    "mcp_core_tool_list": "16d35a82150f7fc024544ddc70c89bff6997f66de3b08c8448b4da6c9c4d4e76",
-    "mcp_dashboard_tool_list": "09b01713b2535f957e354891fb23dd25c14ffabf718a2909bfcac622a37b1690",
+    "mcp_core_tool_list": "df63cfd17a37aa9267bf738eb1e7239146966265b63f003895f5fa1454dabfa4",
+    "mcp_dashboard_tool_list": "9b30c02dc7c8ea3279c7bf3efc9377e5390fe72adeb840e630f79df3d135a524",
     "mcp_work_tool_list": "fce280a36fae7877b6afb00a0578da95389d131a2b58f672b6dc1553eed7108c",
 }
 #: Main's ``propose_hook`` names this platform's hook shell (``server_request._hook_shell``,

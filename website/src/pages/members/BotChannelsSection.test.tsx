@@ -1,20 +1,22 @@
-// A Bot's Channels group on its Profile card (BotChannelsSection): hidden until
-// the Channel servers preview is on, says a restart is needed, and sends tokens
-// only on save, never reading one back.
+// A Bot's Channels group on its Profile card (BotChannelsSection): one row that
+// leads to Feature Preview until the Channel servers preview is on, says a restart
+// is needed and offers it, and sends tokens only on save, never reading one back.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import BotChannelsSection from './BotChannelsSection'
 import { api } from '../../api/client'
+import { ApiError } from '../../api/apiError'
 import type { BotChannelsRead } from '../../api/client/agents'
 import { i18nT } from '../../i18n/t'
+import { setUpdateProgress } from '../../store/dashboardSlice'
 import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, setPreviewFlag } from '../../utils/previewFlags'
 
 vi.mock('../../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../../api/client')>()
   return {
     ...mod,
-    api: { ...mod.api, botChannels: vi.fn(), saveBotChannel: vi.fn(), removeBotChannel: vi.fn() },
+    api: { ...mod.api, botChannels: vi.fn(), saveBotChannel: vi.fn(), removeBotChannel: vi.fn(), restartGateway: vi.fn() },
   }
 })
 
@@ -33,25 +35,162 @@ beforeEach(() => {
   vi.mocked(api.botChannels).mockReset()
   vi.mocked(api.saveBotChannel).mockReset()
   vi.mocked(api.removeBotChannel).mockReset()
+  vi.mocked(api.restartGateway).mockReset()
   // Slack v2 needs MCP events on; the off case below turns Slack v2 itself off.
   setPreviewFlag(PREVIEW_MCP_EVENTS, true)
 })
 afterEach(() => { setPreviewFlag(PREVIEW_SLACK_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
 
 describe('BotChannelsSection', () => {
-  it('renders nothing and reads nothing while Slack v2 is on but MCP events is off', () => {
+  it('shows only the Feature Preview row and reads nothing while MCP events is off', () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     setPreviewFlag(PREVIEW_MCP_EVENTS, false)
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
-    expect(screen.queryByTestId('bot-channels')).toBeNull()
+    const row = screen.getByTestId('bot-channels-preview-off')
+    expect(row.textContent).toContain(
+      `${i18nT('pages.developer.featurePreviewsTab.mcp_events')} → ${i18nT('pages.developer.featurePreviewsTab.slack_v2')}`,
+    )
+    expect(screen.queryByTestId('bot-channel-connect-slack')).toBeNull()
     expect(api.botChannels).not.toHaveBeenCalled()
   })
 
-  it('renders nothing and reads nothing while the preview is off', () => {
+  it('wraps the setup label and preview names while the preview is off', () => {
     setPreviewFlag(PREVIEW_SLACK_V2, false)
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
-    expect(screen.queryByTestId('bot-channels')).toBeNull()
+    const row = within(screen.getByTestId('bot-channels-preview-off'))
+    const label = i18nT('pages.membersPage.bot_channels_preview_off', { place: i18nT('pages.settings.developerPanel.feature_previews') })
+    const names = `${i18nT('pages.developer.featurePreviewsTab.mcp_events')} → ${i18nT('pages.developer.featurePreviewsTab.slack_v2')}`
+    expect(row.getByText(label)).toHaveClass('break-words')
+    expect(row.getByText(names)).toHaveClass('break-words')
     expect(api.botChannels).not.toHaveBeenCalled()
+  })
+
+  it('offers a restart while a connection waits for one', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue(SAVED)
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const button = await screen.findByTestId('bot-channels-restart')
+    expect(button.textContent).toContain(i18nT('pages.developer.featurePreviewsTab.slack_v2_restart_button'))
+    // The button says it, so the group caption does not repeat it.
+    expect(screen.getByTestId('bot-channels-group').textContent).not.toContain(i18nT('pages.membersPage.bot_channels_restart_caption'))
+    // What a restart does to open work shows beside the button, before the press.
+    expect(screen.getByTestId('bot-channels-restart-note').textContent).toBe(i18nT('pages.membersPage.bot_channels_restart_note'))
+  })
+
+  it('enables the button again when the restart is refused before the POST answers', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue(SAVED)
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.restartGateway).mockReturnValue(new Promise(r => { answer = r }) as never)
+    const { store } = renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const button = await screen.findByTestId('bot-channels-restart')
+    fireEvent.click(button)
+    fireEvent.click(button)
+    await waitFor(() => expect(api.restartGateway).toHaveBeenCalled())
+    act(() => { store.dispatch(setUpdateProgress({ step: 'restarting', detail: '' })) })
+    act(() => { store.dispatch(setUpdateProgress({ step: 'error', detail: 'Sessions would not drain' })) })
+    await act(async () => { answer({ ok: true }) })
+    expect((await screen.findByTestId('bot-channels-restart-error')).textContent).toContain('Sessions would not drain')
+    await waitFor(() => expect((screen.getByTestId('bot-channels-restart') as HTMLButtonElement).disabled).toBe(false))
+  })
+
+  it('offers no restart for an invalid connection the host skips', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED, connections: [{ ...SAVED.connections[0], managed: false, valid: false, restart_needed: true }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    expect(await screen.findByTestId('bot-channel-slack-momo')).toBeTruthy()
+    expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
+  })
+
+  it('offers no restart once every connection runs', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED, connections: [{ ...SAVED.connections[0], restart_needed: false }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    expect(await screen.findByTestId('bot-channel-slack')).toBeTruthy()
+    expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
+  })
+
+  it('shows each saved sender by name with the role a Bot turn reads', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED,
+      connections: [{
+        ...SAVED.connections[0],
+        allow_senders: ['W0177LYHHB9', 'U0ADA0001', 'U0BEN0002', 'U0CAT0003'],
+        senders: [
+          { id: 'W0177LYHHB9', name: '', role: 'owner', status: 'owner' },
+          { id: 'U0ADA0001', name: 'Ada', role: 'member', status: 'applied' },
+          { id: 'U0BEN0002', name: '', role: 'guest', status: 'not_shared' },
+          { id: 'U0CAT0003', name: 'Cat', role: 'guest', status: 'sharing_off' },
+        ],
+      }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    // Folded by default: the header shows the count, no rows.
+    const toggle = screen.getByTestId('bot-channel-senders-toggle')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByTestId('bot-channel-senders-count').textContent).toBe('4')
+    expect(screen.queryByTestId('bot-channel-sender-U0ADA0001')).toBeNull()
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    // Every row has the same three parts in the same order: name, id, role or reason.
+    for (const id of ['W0177LYHHB9', 'U0ADA0001', 'U0BEN0002', 'U0CAT0003']) {
+      const row = screen.getByTestId(`bot-channel-sender-${id}`)
+      expect(row.children).toHaveLength(3)
+      expect(row.children[1].textContent).toBe(id)
+    }
+    expect(screen.getByTestId('bot-channel-sender-U0BEN0002').children[0].textContent).toBe(i18nT('pages.membersPage.bot_channels_sender_no_name'))
+    expect(screen.getByTestId('bot-channel-sender-U0ADA0001').children[0].textContent).toBe('Ada')
+    expect(screen.getByTestId('bot-channel-sender-W0177LYHHB9').textContent).toContain(i18nT('pages.membersPage.bot_channels_sender_owner'))
+    const ada = screen.getByTestId('bot-channel-sender-U0ADA0001').textContent ?? ''
+    expect(ada).toContain('Ada')
+    expect(ada).toContain(i18nT('pages.settings.slackSharedAccess.role_member'))
+    expect(screen.getByTestId('bot-channel-sender-U0BEN0002').textContent).toContain(i18nT('pages.membersPage.bot_channels_sender_not_shared'))
+    expect(screen.getByTestId('bot-channel-sender-U0CAT0003').textContent).toContain(i18nT('pages.membersPage.bot_channels_sender_sharing_off'))
+    const link = screen.getByTestId('bot-channel-share-access-link')
+    expect(link.getAttribute('href')).toBe('/settings/channels/slack')
+    // A new tab: leaving the page would drop the dialog's unsaved edits.
+    expect(link.getAttribute('target')).toBe('_blank')
+    // The link holds its words: a `<link>` tag would parse as an empty void element.
+    expect(link.textContent).toBe(i18nT('pages.settings.slackSharedAccess.toggle_label'))
+  })
+
+  it('saves the member id from a pasted Slack profile link', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue(SAVED)
+    vi.mocked(api.saveBotChannel).mockResolvedValue(SAVED)
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    fireEvent.change(screen.getByTestId('bot-channel-allow_senders'), {
+      target: { value: 'W0177LYHHB9, https://acme.slack.com/team/U0ADA0001' },
+    })
+    fireEvent.click(screen.getByTestId('bot-channel-save'))
+    await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2].allow_senders).toEqual(['W0177LYHHB9', 'U0ADA0001'])
+  })
+
+  it('says who follows the Trust, and why a * with no channel is refused', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue(SAVED)
+    vi.mocked(api.saveBotChannel).mockRejectedValue(
+      new ApiError(400, 'raw text', JSON.stringify({ error: 'raw text', code: 'everyone_needs_channel' })),
+    )
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    const trustHint = screen.getByText(i18nT('pages.membersPage.bot_channels_senders_trust_hint', {
+      trust: i18nT('components.approvalModePicker.trust_label'),
+    }))
+    expect(trustHint.textContent).toContain('On Trust')
+    fireEvent.change(screen.getByTestId('bot-channel-allow_senders'), { target: { value: 'W0177LYHHB9, *' } })
+    fireEvent.click(screen.getByTestId('bot-channel-save'))
+    await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2].allow_senders).toEqual(['W0177LYHHB9', '*'])
+    expect(await screen.findByText(i18nT('pages.membersPage.bot_channels_err_everyone'))).toBeTruthy()
   })
 
   it('offers Connect Slack and says a restart is needed', async () => {

@@ -27,7 +27,6 @@ import SubagentProgressBar from '../SubagentProgressBar'
 import { isEndUnknown, isTaskRunning, useBackgroundTasksRead, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
 import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, stopAllTasks, taskLabel, taskTone, useStopTask, useTick } from './BackgroundTaskParts'
 import { pendingWakeApproval, turnIsWake } from './wakeTurns'
-import { useBackgroundTasksPreview } from './preview'
 import { useDockHidden } from './dockHidden'
 
 const COLLAPSE_KEY = 'mc.backgroundTasksDock.collapsed'
@@ -58,8 +57,12 @@ function useMinuteTick(on: boolean): number {
   return now
 }
 
-function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, onHide, onNotice }: {
+function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, onHide, onNotice, panelLinks }: {
   slot: string
+  /** False on a host whose side panel does not follow `openActivityPanel` (a
+   *  Bot's chat on the Members page): View output, All tasks and the approval
+   *  link, which open the chat page's panel, are left out. */
+  panelLinks: boolean
   tasks: BackgroundTask[]
   /** Every record of the chat: Stop all also stops a task the rows leave to the chip. */
   allTasks: readonly BackgroundTask[]
@@ -102,8 +105,9 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
   const stopFailed = failed || stopAll.isError
   const stopNotice = stopFailed && (
     <div className="px-3 pb-1.5">
-      {/* askAgent on: a status pane with no editable field of its own. */}
-      <ErrorNotice variant="inline" message={i18nT('pages.chat.backgroundTasks.stop_failed')} askAgent onDismiss={() => { reset(); stopAll.reset() }} testId="background-tasks-stop-error" />
+      {/* askAgent on the chat page: a status pane with no editable field of its own.
+          None from a Bot's chat: leaving the Members page drops a staged quote. */}
+      <ErrorNotice variant="inline" message={i18nT('pages.chat.backgroundTasks.stop_failed')} askAgent={panelLinks} onDismiss={() => { reset(); stopAll.reset() }} testId="background-tasks-stop-error" />
     </div>
   )
   const noticeWhileAway = putAway && stopFailed
@@ -158,7 +162,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
           )}
         </span>
       </div>
-      {wakeApproval && (
+      {panelLinks && wakeApproval && (
         // Its own row: the card it opens is the approval, this only points at it.
         <div className="px-3 pb-1.5">
           <Btn className={`${smallBtn} text-warn border-warn/40`} onClick={() => dispatch(openActivityToTool(wakeApproval.toolCallId))} data-testid="background-tasks-approval-link">
@@ -190,7 +194,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
                 <TaskRunFigure task={t} now={now} />
                 <TaskStatusBadge task={t} />
               </span>
-              {t.can_read_output && (
+              {panelLinks && t.can_read_output && (
                 <Btn className={smallBtn} onClick={() => openBackgroundTasks(dispatch, slot, t.id)} aria-label={i18nT('pages.chat.backgroundTasks.view_output_of', { name: taskLabel(t) })} data-testid="background-task-row-output">
                   <FileText size={11} /> {i18nT('pages.chat.backgroundTasks.view_output')}
                 </Btn>
@@ -202,15 +206,15 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
               and Stop all, and a row holds at most two buttons. Named in
               words, away from the red Stop buttons: it only puts the bar away.
               None while an approval waits: that state brings the bar back. */}
-          <div className="ml-5 flex items-center gap-3">
-            <Btn
+          {(panelLinks || !wakeApproval) && <div className="ml-5 flex items-center gap-3">
+            {panelLinks && <Btn
               type="button"
               className="text-[12px] text-muted hover:text-text bg-transparent hover:bg-transparent border-none p-0 underline-offset-2 hover:underline active:scale-100"
               onClick={open}
               data-testid="background-tasks-all"
             >
               {i18nT('pages.chat.backgroundTasks.all_tasks')}
-            </Btn>
+            </Btn>}
             {!wakeApproval && (
               <Btn
                 type="button"
@@ -223,7 +227,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
                 <EyeOff size={12} aria-hidden="true" /> {i18nT('pages.chat.backgroundTasks.hide_bar_short')}
               </Btn>
             )}
-          </div>
+          </div>}
         </div>
         </motion.div>
       )}
@@ -234,11 +238,11 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
 
 const NO_TASKS: readonly BackgroundTask[] = []
 
-/** The merged pane, mounted for as long as the preview is on, whether or not
+/** The merged pane, mounted for as long as the chat has a slot, whether or not
  *  the chat has tasks: the sub-agent chip keeps one place in the tree, so a
  *  task that appears or ends never remounts it (and drops its notices). The
  *  pane hides itself while it holds nothing. */
-function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks }: {
+function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks, panelLinks }: {
   slot: string
   /** Null while the gateway answers that the feature is off for the chat. */
   list: BackgroundTaskList | null
@@ -247,6 +251,7 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks }:
   retry: () => void
   showSubagents: boolean
   showTasks: boolean
+  panelLinks: boolean
 }) {
   const messages = useAppSelector(s => selectSlotMessages(s, slot))
   const subagents = useAppSelector(s => selectSlotSubagents(s, slot))
@@ -270,7 +275,10 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks }:
   const focusMode = useFocusMode().enabled
   const focusActive = useFocusModeOffered(useIsMobile()) && focusMode
   const putAway = hidden || (focusActive && !wakeApproval)
-  const paused = showTasks && !putAway && !!list?.wake_paused_until
+  // The wake-pause notice is the runtime's own words: a Bot's chat leaves it out,
+  // as that chat draws no runtime notice
+  // (docs/decisions/2026-12-21-a-bots-chat-draws-the-background-tasks-bar.md).
+  const paused = panelLinks && showTasks && !putAway && !!list?.wake_paused_until
   // The side panel says it itself while it shows Background tasks.
   const failedNotice = showTasks && !putAway && readFailed
   const [stopNoticeShown, setStopNoticeShown] = useState(false)
@@ -287,37 +295,39 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks }:
           {showSubagents && <SubagentProgressBar slot={slot} embedded onShown={setChipShown} />}
           {failedNotice && (
             <div className="px-3 py-1.5">
-              {/* askAgent on: nothing typed here is lost. Tasks still shown are the last read's. */}
+              {/* askAgent on the chat page: nothing typed here is lost. None from a Bot's chat (see above).
+                  Tasks still shown are the last read's. */}
               <ErrorNotice
                 impact={list ? 'partial' : undefined}
                 message={i18nT('pages.chat.backgroundTasks.list_failed')}
-                askAgent
+                askAgent={panelLinks}
                 actions={<Btn className={smallBtn} onClick={retry} data-testid="background-tasks-dock-retry">{i18nT('pages.chat.backgroundTasks.retry')}</Btn>}
                 testId="background-tasks-dock-error"
               />
             </div>
           )}
           {paused && list && <div className="px-3 pt-1.5"><WakePausedNotice list={list} /></div>}
-          {tasks.length > 0 && <TasksSection slot={slot} tasks={tasks} allTasks={all} wakeApproval={wakeApproval} messages={messages} putAway={putAway} onHide={hide} onNotice={setStopNoticeShown} />}
+          {tasks.length > 0 && <TasksSection slot={slot} tasks={tasks} allTasks={all} wakeApproval={wakeApproval} messages={messages} putAway={putAway} onHide={hide} onNotice={setStopNoticeShown} panelLinks={panelLinks} />}
         </div>
       </Glass>
     </div>
   )
 }
 
-const ActivityDock = memo(function ActivityDock({ slot, showSubagents, showTasks }: {
+const ActivityDock = memo(function ActivityDock({ slot, showSubagents, showTasks, panelLinks = true }: {
   slot: string | null
   /** False while the side panel shows Sub-agents: the chip would repeat it. */
   showSubagents: boolean
   /** False while the side panel shows Background tasks. */
   showTasks: boolean
+  /** False for a Bot's chat on the Members page, whose side panel does not
+   *  follow `openActivityPanel`: no panel links, no runtime notice, no hand-off. */
+  panelLinks?: boolean
 }) {
   void useLanguageGeneration()
-  const preview = useBackgroundTasksPreview()
   const { list, failed, refetch } = useBackgroundTasksRead(slot)
-  // Preview off: the chip alone, exactly as without this feature.
-  if (!preview || !slot) return showSubagents ? <SubagentProgressBar slot={slot} /> : null
-  return <MergedDock slot={slot} list={list} readFailed={failed} retry={refetch} showSubagents={showSubagents} showTasks={showTasks} />
+  if (!slot) return showSubagents ? <SubagentProgressBar slot={slot} /> : null
+  return <MergedDock slot={slot} list={list} readFailed={failed} retry={refetch} showSubagents={showSubagents} showTasks={showTasks} panelLinks={panelLinks} />
 })
 
 export default ActivityDock

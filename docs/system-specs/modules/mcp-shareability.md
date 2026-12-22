@@ -162,7 +162,10 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   and respawn, `hazards.retreat_codes` excludes `roots_requested`: roots alone
   follow the folder-use rule and its saved-answer, vault and edition exceptions.
   Any other observed hazard for the launch, including `unroutable_server_request`,
-  still forces a private backend. The batch share remains on `_stub_eligibility`
+  still forces a private backend. Prewarming reads the same answer:
+  `HotKeyStore.top_register_payloads` skips a hot key not registered `poolable`
+  or whose launch has a retreat code, and a connection served privately is not
+  recorded as a hot key. The batch share remains on `_stub_eligibility`
   and skips any server with the hazard.
   The fingerprint keeps `stub_servers` and the managed-launch signature based on
   the configured roster. `roots_excluded` holds the names the common check made

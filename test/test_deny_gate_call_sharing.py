@@ -107,7 +107,7 @@ def test_the_corpus_holds_refusals_passes_and_long_commands():
 
 @pytest.mark.parametrize("command", _CORPUS, ids=[f"row{i}" for i in range(len(_CORPUS))])
 def test_a_shared_call_and_an_unshared_call_give_one_verdict(command):
-    unshared = is_denied.__wrapped__(command)
+    unshared = is_denied.__wrapped__.__wrapped__(command)  # beneath the script-block reading
     assert _CALL_VIEWS.get() is None
     assert is_denied(command) == unshared
     assert _CALL_VIEWS.get() is None

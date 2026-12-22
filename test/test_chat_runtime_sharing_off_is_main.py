@@ -188,7 +188,7 @@ def _placement_class_off(monkeypatch, previews: dict) -> str | None:
         "agent_spec_generation": lambda w, a: "gen-1",
         "kas_chat_sharing_ready": lambda pin="": True,
         "agent_spawns_native_subagents": lambda w, a, b="": False,
-        "agent_pins_tool_surface": lambda w, a, t: False,
+        "agent_pins_tool_surface": lambda w, a, t, **_kw: False,
     }
     # The fabric's module gets the same readers, so a seam forced on would place.
     for name in ("kiro_crew.providers.chat_share", "kiro_crew.providers.chat_share_fabric"):

@@ -240,6 +240,12 @@ class ChatSharePlacement(main.ChatSharePlacement):
 
     async def _place(self, spawn: Callable[[], Awaitable[AcpRuntime]]) -> AcpRuntime:
         """Take a lease on a compatible runtime (or found one), then confirm the placement."""
+        from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+        if self._tool_surface_pinned and self._agent == MATE_WORKER_AGENT:
+            # The Bot's own file, merged in per session, decides this worker's tool
+            # surface, and no key field observes it.
+            return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
         for _ in range(_PLACEMENT_ATTEMPTS):
             placed = await cast(FabricRuntimeOwnership, runtime_ownership.table()).acquire(
                 self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
@@ -337,6 +343,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 self._work_dir,
                 self._agent,
                 self._provider._tool_search_settings(),
+                session_key=self.session_key,
             )
         except Exception:  # noqa: BLE001 - unreadable admission keeps its own process
             return True
@@ -747,7 +754,7 @@ async def resolve_chat_share(
         configured_env = agent_env_overlay()
         telemetry = main._kas_telemetry_for(backend, work_dir, configured_env, extra_env)
         pinned = main.keys_tool_surface(backend) and main.agent_pins_tool_surface(
-            work_dir, agent, provider._tool_search_settings()
+            work_dir, agent, provider._tool_search_settings(), session_key=session_key
         )
         return (
             (

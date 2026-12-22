@@ -18,8 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
-import sys
 from collections.abc import Mapping
 from dataclasses import replace
 from functools import partial
@@ -260,88 +258,6 @@ def _chat_sharing_preview_on() -> bool:
         return False
 
 
-#: The tier Crew's own engine is wrapped at where the relay it replaces was
-#: confined by kiro-cli's internal sandbox: Crew's default (``standard``), the
-#: tier Crew applies to every spawn kiro-cli's sandbox does not own.
-KIRO_CLI_CONFINEMENT_CARRIED_MODE = "auto"
-
-
-def _kiro_cli_candidate_paths(environ: Mapping[str, str]) -> list[str]:
-    """Every path a kiro-cli install could sit at: the ones
-    :func:`kiro_crew.kiro_cli.find_kiro_cli_candidates` checks (``KIROCREW_KIRO_BIN``,
-    ``PATH``, the known install directories, the desktop app's bundled entry)."""
-    from pathlib import Path
-
-    from kiro_crew.kiro_cli import (
-        KIRO_CLI_NAME,
-        bundled_kiro_cli_dir,
-        bundled_kiro_cli_entry,
-        known_kiro_cli_dirs,
-    )
-
-    platform_name = sys.platform
-    name = f"{KIRO_CLI_NAME}.exe" if platform_name == "win32" else KIRO_CLI_NAME
-    bundled = bundled_kiro_cli_dir(environ)
-    paths = [environ["KIROCREW_KIRO_BIN"]] if environ.get("KIROCREW_KIRO_BIN") else []
-    for directory in known_kiro_cli_dirs(platform_name, Path.home(), environ):
-        entry = bundled_kiro_cli_entry(platform_name) if directory == bundled else name
-        paths.append(str(Path(directory) / entry))
-    return paths
-
-
-def _kiro_cli_installed(environ: Mapping[str, str] | None) -> bool:
-    """Whether a kiro-cli binary may be on this host: ``stat`` only, never a spawn.
-
-    kiro-cli is never run and its sign-in is never read. Only a confirmed absence at
-    every candidate (``FileNotFoundError`` or ``NotADirectoryError``) answers False:
-    any other ``OSError`` on a candidate, or a candidate list that cannot be built,
-    counts as installed, because carrying the tier is the safe direction.
-    """
-    try:
-        paths = _kiro_cli_candidate_paths(os.environ if environ is None else environ)
-    except Exception:  # noqa: BLE001 - an unknown candidate list carries the tier
-        logger.debug("kiro-cli candidates unreadable; carrying the tier", exc_info=True)
-        return True
-    for path in paths:
-        try:
-            os.stat(path)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError:
-            logger.debug("kiro-cli candidate %s unreadable; carrying the tier", path)
-            return True
-        return True
-    return False
-
-
-def kiro_cli_confinement_carried_mode(
-    sandbox_mode: str | None,
-    *,
-    environ: Mapping[str, str] | None = None,
-) -> str | None:
-    """The tier Crew's own engine takes over from kiro-cli's sandbox, or ``None``.
-
-    On macOS a host with kiro-cli installed may have run its chats inside
-    kiro-cli's internal sandbox, which confined them whatever ``agent.sandbox``
-    said, ``"off"`` included. Crew's engine runs no kiro-cli, so an ``"off"``
-    session on such a host is wrapped at :data:`KIRO_CLI_CONFINEMENT_CARRIED_MODE`
-    instead of running with no OS sandbox. The rule is the host's, not the
-    session's: every session there carries, whatever harness pick, Bot default,
-    sign-in or ``agent.kas_bundle`` is saved (the maintainer decision on the
-    removal PR). Over-carrying only adds confinement.
-
-    ``None`` (keep the session's tier) for any other tier or platform, and when no
-    kiro-cli is installed (:func:`_kiro_cli_installed`, a file lookup). kiro-cli's
-    own settings are not read: its sandbox switch decides nothing here. Decided at
-    spawn time and never written to any file. Blocking: stats files only.
-    """
-    if sandbox_mode != "off" or sys.platform != "darwin":
-        return None
-    if not _kiro_cli_installed(environ):
-        return None
-    return KIRO_CLI_CONFINEMENT_CARRIED_MODE
-
-
 def _runs_crew_engine_bundle(spawned_binary: str | None) -> bool:
     """Is *spawned_binary* inside one of Crew's own engine roots (the bundle's Node)?
 
@@ -521,26 +437,19 @@ class KasHarness(MembershipHarness):
         machine = getattr(self, "spawn_machine_auth", None)
         if machine is not None:
             argv = kas_machine.with_engine_args(argv, machine)
-        # The confinement kiro-cli's sandbox gave the relay this engine replaces.
-        carried = await asyncio.to_thread(
-            partial(
-                kiro_cli_confinement_carried_mode,
-                ctx.sandbox_mode,
-                environ=ctx.environ,
-            )
-        )
-        if carried is not None:
-            logger.warning(
-                'agent.sandbox is "off" and kiro-cli is installed on this Mac: Kiro '
-                "Crew's own engine runs no kiro-cli, so it is wrapped in Kiro Crew's "
-                "sandbox (%s) instead of running unconfined",
-                carried,
-            )
-            # The SSH forward verdict reads the tier the engine is wrapped at.
-            self.spawn_sandbox_mode = carried
+        elif key_signs_in:
+            # The engine keeps KIRO_API_KEY; the commands and servers it starts do not.
+            from kiro_crew.acp import kas_key_preload
+
+            try:
+                preload = await asyncio.to_thread(kas_key_preload.ensure_preload)
+            except OSError as exc:
+                raise AcpRuntimeError(
+                    f"{route.describe()}. Cannot write the engine's key preload: {exc}"
+                ) from exc
+            argv = kas_key_preload.with_preload(argv, preload)
         return SpawnPlan(
             argv=argv,
-            sandbox_mode=carried,
             spawn_label=KAS_BUNDLE_SPAWN_LABEL,
             stderr_label=KAS_BUNDLE_SPAWN_LABEL,
             # Machine mode: the engine reads its token file and asks Crew for none.

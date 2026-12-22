@@ -20,8 +20,9 @@ def _reset_crewmate_worker_slots():
 
     ``_CREWMATE_WORKER_SLOTS``, ``_CREWMATE_WORKER_MEMBERS``,
     ``_CREWMATE_WORKER_PROMPT_IN_CONTEXT`` and ``_SESSION_BACKEND_PICKS`` are
-    process-wide in ``kiro_crew.members_parts.member_sessions``, as is the mark a
-    kiro-cli session spawn sets in ``kiro_crew.crewmate_harness``, and so is the
+    process-wide in ``kiro_crew.members_parts.member_sessions``, as are the mark a
+    kiro-cli session spawn sets in ``kiro_crew.crewmate_harness`` and the Bot
+    worker-spec answers it holds (``_VERDICTS``), and so is the
     thread-born mark in ``kiro_crew.members_parts.worker_conducts`` and the Bot seat
     map in ``kiro_crew.dashboard.state_parts.bot_worker_cap``.
     ``note_crewmate_worker_session`` mutates them directly (not through a
@@ -43,6 +44,7 @@ def _reset_crewmate_worker_slots():
         harness = sys.modules.get("kiro_crew.crewmate_harness")
         if harness is not None:
             harness._KIRO_CLI_SESSION_STARTED.clear()
+            harness._VERDICTS.clear()
         marks = sys.modules.get("kiro_crew.members_parts.worker_conducts")
         if marks is not None:
             marks._THREAD_BORN_WORKER_SLOTS.clear()

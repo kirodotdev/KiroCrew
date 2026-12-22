@@ -287,8 +287,15 @@ def _loop_slot_keys() -> set[str] | None:
     return stored_loop_slot_keys() if looped is None else looped
 
 
+def _open_slot_transcript_key(transcripts: "dict[str, str] | None", key: str) -> str:
+    """The transcript of open tab *key*: the one the snapshot recorded, else by name."""
+    return (transcripts or {}).get(key) or slot_transcript_key(key)
+
+
 def _open_slot_restore_plan(
-    conv_log: ConversationLog, keys: list[object]
+    conv_log: ConversationLog,
+    keys: list[object],
+    transcripts: "dict[str, str] | None" = None,
 ) -> tuple[list[object], set[str] | None]:
     """Order the open-tab keys focus first and read which tabs a loop drives. BLOCKING.
 
@@ -306,7 +313,7 @@ def _open_slot_restore_plan(
         key = _sanitize_open_slot_key(raw)
         if key is None:
             return 0.0
-        mtime = conv_log.session_mtime(slot_transcript_key(key))
+        mtime = conv_log.session_mtime(_open_slot_transcript_key(transcripts, key))
         return float(mtime) if isinstance(mtime, (int, float)) else 0.0
 
     focus, visible = _read_open_slot_focus()
@@ -369,7 +376,9 @@ def _over_restore_budget(state: DashboardState, key: str, looped: set[str] | Non
     return state.live_slot_count() >= RESTORE_SLOT_BUDGET
 
 
-def _kept_past_budget(conv_log: ConversationLog, key: str) -> bool:
+def _kept_past_budget(
+    conv_log: ConversationLog, key: str, transcripts: "dict[str, str] | None" = None
+) -> bool:
     """Whether slot *key* takes the normal path past the budget. BLOCKING.
 
     True for a pinned tab, for a tab in a folder (the recent-sessions restore
@@ -382,7 +391,7 @@ def _kept_past_budget(conv_log: ConversationLog, key: str) -> bool:
     whether the key stays in the reopen seed (unreadable, or remote-only after a
     remote authority restore) or goes.
     """
-    meta, readable = conv_log.get_metadata_status(slot_transcript_key(key))
+    meta, readable = conv_log.get_metadata_status(_open_slot_transcript_key(transcripts, key))
     if not readable or not meta or bool(meta.get("pinned")) or bool(meta.get("folder_id")):
         return True
     return crew_bound_on_disk(key)
@@ -417,7 +426,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
         # zero, and one the dashboard must hear (see _report_restore_with_no_seed).
         _report_restore_with_no_seed(state)
         return
-    keys, known = _read_open_slots_snapshot()
+    keys, transcripts, known = _read_open_slots_snapshot()
     # An unknown set must not license the latch its caller flips, so say so before
     # returning: an unreadable registry is not an empty one. Published BEFORE the
     # report below, which reads it to decide which answer it is publishing.
@@ -445,7 +454,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
     kiro_model_map = _build_kiro_model_map()
     # Past the budget only a pinned or crew-bound tab is still built. The rest
     # stay in history, out of the reopen seed.
-    keys, looped = _open_slot_restore_plan(state.conversation_log, keys)
+    keys, looped = _open_slot_restore_plan(state.conversation_log, keys, transcripts)
     skipped = 0
     work = None
     # Imported here: this module's functions run in ``chat_persistence``'s namespace.
@@ -470,7 +479,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
             # be unreadable.
             if work.over(state, key, looped) if work else _over_restore_budget(state, key, looped):
                 try:
-                    pinned = _kept_past_budget(state.conversation_log, key)
+                    pinned = _kept_past_budget(state.conversation_log, key, transcripts)
                 except Exception:
                     logger.debug("restore_open_slots: pin read failed for %s", key, exc_info=True)
                     pinned = True
@@ -488,7 +497,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
                 meta, readable, messages, model_map, member_identity, agent, effort_marker, tail = (
                     _prefetch_open_slot_inputs(
                         state.conversation_log,
-                        slot_transcript_key(key),
+                        _open_slot_transcript_key(transcripts, key),
                         kiro_model_map=kiro_model_map,
                         lazy=_may_restore_as_row(restored, key, looped),
                     )
@@ -507,6 +516,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
                     preserve_remote_only=preserve_remote_only,
                     tail=tail,
                     dropped=dropped,
+                    history_key=_open_slot_transcript_key(transcripts, key),
                 )
             except Exception:
                 logger.debug("restore_open_slots: rehydrate failed for %s", key, exc_info=True)
@@ -734,7 +744,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
             # A zero the dashboard must hear, like the generator's copy of this exit.
             _report_restore_with_no_seed(state)
             return 0
-        keys, known = await asyncio.to_thread(_read_open_slots_snapshot)
+        keys, transcripts, known = await asyncio.to_thread(_read_open_slots_snapshot)
         # Published before the early return below, for the reason the generator's own
         # copy of this line gives: the latch in the finally reads it, and so does the
         # report, which is a measured zero or an unknowable set depending on it.
@@ -782,7 +792,9 @@ async def restore_open_slots_async(state: DashboardState) -> int:
             # between the next flush merging and pruning.
             kiro_model_map = await asyncio.to_thread(_build_kiro_model_map)
             # main's restore budget plan, kept.
-            keys, looped = await asyncio.to_thread(_open_slot_restore_plan, conv_log, keys)
+            keys, looped = await asyncio.to_thread(
+                _open_slot_restore_plan, conv_log, keys, transcripts
+            )
             for reached, raw in _restore_queue(state, keys):
                 key = _sanitize_open_slot_key(raw)
                 if key is None or key in state._slots:
@@ -794,7 +806,9 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                     else _over_restore_budget(state, key, looped)
                 ):
                     try:
-                        pinned = await asyncio.to_thread(_kept_past_budget, conv_log, key)
+                        pinned = await asyncio.to_thread(
+                            _kept_past_budget, conv_log, key, transcripts
+                        )
                     except Exception:
                         logger.debug(
                             "restore_open_slots: pin read failed for %s", key, exc_info=True
@@ -806,6 +820,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         continue
                 try:
                     started = time.time()
+                    history_key = _open_slot_transcript_key(transcripts, key)
                     (
                         meta,
                         readable,
@@ -818,14 +833,12 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                     ) = await asyncio.to_thread(
                         _prefetch_open_slot_inputs,
                         conv_log,
-                        slot_transcript_key(key),
+                        history_key,
                         kiro_model_map=kiro_model_map,
                         lazy=_may_restore_as_row(restored, key, looped),
                     )
                     first_row_at = (
-                        await asyncio.to_thread(
-                            first_row_time, conv_log, slot_transcript_key(key), meta
-                        )
+                        await asyncio.to_thread(first_row_time, conv_log, history_key, meta)
                         if meta and not meta.get("created_at")
                         else ""
                     )
@@ -852,6 +865,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         # Collect the tab-id backfill this slot mints instead of
                         # firing it off the loop; drained below before we return.
                         pending_backfills=pending_backfills,
+                        history_key=history_key,
                     )
                 except Exception:
                     logger.debug("restore_open_slots: rehydrate failed for %s", key, exc_info=True)

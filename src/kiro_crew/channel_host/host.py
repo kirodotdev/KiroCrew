@@ -194,8 +194,12 @@ class ServerProcess:
         resolve_env: Callable[[dict[str, str]], dict[str, str]],
         permitted: Callable[[str], Awaitable[bool]] | None = None,
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
+        host_env: dict[str, str] | None = None,
     ):
         self.spec = spec
+        #: ``CHANNEL_*`` values the gateway sets for this server beside the host's own
+        #: (the relay door's address and key, ``channel_host.slack_relay``).
+        self.host_env = dict(host_env or {})
         #: The channels policy, asked with the entry's ``channel_type``.
         self.permitted = permitted
         #: Whether one bot session may post through this chat app now.
@@ -371,6 +375,7 @@ class ServerProcess:
                 ),
             }
         )
+        env.update(self.host_env)
         return env
 
     def _open_log(self) -> BinaryIO:
@@ -639,6 +644,7 @@ class ChannelHost:
         routed: dict[str, Routes] | None = None,
         pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
         turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
+        host_env: dict[str, dict[str, str]] | None = None,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
@@ -647,7 +653,10 @@ class ChannelHost:
         takes it with no session, anything else holds it.
 
         *turn(session_key)* answers the turn that session runs now, or None: a bot's
-        shim holding a message for the session tries again when that turn ends.
+        shim holding a message for the session, or a routed session's queue, tries
+        again when that turn ends.
+
+        *host_env* is ``{server name: CHANNEL_* values}`` set for that server too.
         """
         self.state_root = state_root
         self.deliver = deliver
@@ -656,12 +665,15 @@ class ChannelHost:
         #: Cancels the turn running in a session, for a chat app's Stop press.
         self.stop = stop
         self.servers = [
-            ServerProcess(s, state_root, resolve_env, permitted, bot_permitted) for s in specs
+            ServerProcess(
+                s, state_root, resolve_env, permitted, bot_permitted, (host_env or {}).get(s.name)
+            )
+            for s in specs
         ]
         self.routed = dict(routed or {})
         self.pre_route = pre_route
         self.deliveries = {
-            name: Delivery(queue_file(state_root, name), self._deliver_for(name))
+            name: Delivery(queue_file(state_root, name), self._deliver_for(name), turn=turn)
             for name in self.routed
         }
         self._tg: asyncio.TaskGroup | None = None

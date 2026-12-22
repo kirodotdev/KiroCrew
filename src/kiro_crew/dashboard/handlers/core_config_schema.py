@@ -87,7 +87,7 @@ from kiro_crew.config.sections import (
     validate_deepseek_env_patch,
     validate_strands_env_patch,
 )
-from kiro_crew.config.service_sections import ON_BATTERY_MODES
+from kiro_crew.config.service_sections import LOW_BATTERY_PCT_MAX, ON_BATTERY_MODES
 from kiro_crew.config.strands_providers import validate_strands_providers_patch
 from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
 from kiro_crew.dashboard.handlers.core_config_models import _validate_role_model
@@ -201,6 +201,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Remember remote MCP sign-ins across KAS sessions (Settings → Connections).
     # Read when a KAS process starts, so the schema marks it boot-only.
     "agent.kas_persist_mcp_sign_in": {"type": "bool"},
+    # The Auto background switch (Settings → Developer → Feature previews). Read
+    # when a KAS chat starts or resumes, so no restart.
+    "agent.kas_auto_background": {"type": "bool"},
     # The remote-dispatch preview switch (Settings → Developer → Feature previews,
     # rfc-conductor-remote-dispatch.md). Read on every call, so no restart.
     "work_ledger.remote_dispatch": {"type": "bool"},
@@ -692,6 +695,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "knowledge.embed_rate_limit": {"type": "int", "min": 0, "max": EMBED_RATE_LIMIT_MAX},
     # Background work on battery. Explicit adds never run through the sweeps it gates.
     "power.on_battery": {"type": "enum", "values": list(ON_BATTERY_MODES)},
+    # One note when the host runs on battery at or below this level; 0 is off.
+    "power.low_battery_pct": {"type": "int", "min": 0, "max": LOW_BATTERY_PCT_MAX},
     # Settings → Knowledge lists the same advertised model names as the role-model
     # pickers and the installer writes the value into the knowledge agent's spec,
     # so it shares their grammar. No entitlement check: the picker lists the

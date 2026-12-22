@@ -36,7 +36,7 @@ which is why `claude` *survives* that gate instead of degrading.
 Selectable is not the same as usable, and it is not the same as permitted.
 Whether a *deployment* may pick a registered harness is answered by the
 `agent_backend` governance scope narrowing the registry
-(`apply_selectable_denials`, floored at `GOVERNANCE_FLOOR_BACKEND` = kiro-cli).
+(`apply_selectable_denials`, floored at `GOVERNANCE_FLOOR_BACKEND` = KAS).
 Whether a *machine* can run it is answered by `agent_sdk.probe_backend`.
 
 ## The Claude harness
@@ -105,7 +105,8 @@ Both operator-facing surfaces read that one verdict:
 - `kirocrew doctor` prints Claude Code's row — present, absent with the missing
   components named, or uncheckable. When a configured role selects `claude`
   (`crewmate_harness.configured_harness_choices`: `agent.acp_backend`,
-  `agent.member_acp_backend`, a Bot's pin or an enabled failover member), a missing
+  `agent.member_acp_backend`, the harness a Bot runs on, or the knowledge extraction
+  pool's pick where it runs; an enabled failover member is optional), a missing
   component is a ❌ row and an issue (doctor exits 1), because every session on
   that role fails to spawn.
   Otherwise it is an optional backend and never a hard failure; kiro-cli is the
@@ -301,10 +302,15 @@ gets none, as with the scheduler rules. In the flag (an adapter below 0.114.0, o
 after a stdin refusal, below) both copies ride the command line: the SDK passes
 `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows caps,
 with the rest of the line, at 32,767 characters. Settings past
-`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without Crew's copy of these rules, with a
-warning, so the spawn does not fail with `E2BIG`. The budget counts the bytes the frame
-sends: a lone surrogate, such as a held project server name Kiro Crew cannot pass on,
-counts as the U+FFFD written in its place, so measuring it never stops a start before the
+`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` (120,000 bytes, 12,000 on Windows) go without
+Crew's copy of these rules, with a warning, so the spawn does not fail with `E2BIG`.
+The 11,071 bytes left under Linux's limit with 4 KiB pages
+(`_CLAUDE_SETTINGS_ARG_LIMIT`) are for what the adapter merges into that argument
+itself (`CLAUDE_MODEL_CONFIG` from its environment) and the keys the envelope adds
+after a measure; macOS caps only the whole command line, at 1 MiB. The budget counts
+the bytes the frame sends: a lone surrogate, such as a held project server name Kiro
+Crew cannot pass on, counts as the U+FFFD written in its place, so measuring it never
+stops a start before the
 bad-name refusal or the whole-file hold decides it. On Windows the rule set is larger
 than that budget, so there, in the flag, only a seed Crew governs carries them. Another open Crew
 session's seed that the exclusion leaves out, recorded in this data home, carries the
@@ -1426,7 +1432,15 @@ file that changes after the read can only have gained a rule Crew did not carry,
 its allows never load either way. That startup window is closed too:
 `_verify_claude_project_denies_unchanged` re-reads both files after `session/new` (or
 `session/load`) and before the first prompt, and stops the harness when either holds a
-deny or ask rule the envelope did not ship, or cannot be examined. A rule added after that
+deny or ask rule the envelope did not ship, or cannot be examined. When
+`settings.local.json` is another open Crew session's seed, as Crew wrote it or as Claude
+Code saved it again (`_holds_crew_seed_claude_code_resaved`), only a deny rule it gained
+counts (read before a worker's filter), less one a crewmate worker left out of its
+envelope as that session's (`_claude_seed_denies_left_out`, recorded with the envelope;
+the worker's own limits ride in its payload; they stay left out when Claude Code has
+saved that seed again since): that session writes its seed again with
+asks of its own (a credential path that appeared since), which are not a rule the
+project gained. A rule added after that
 is the stated residual: the session's inline settings are fixed at creation, and the
 next session reads the files again. A file whose bytes cannot be examined (a link, a
 non-regular or oversized file, a read error, JSON nested past the parser's depth)
@@ -1676,6 +1690,40 @@ that file from the root for a sub-folder launch, but reads `settings.json` from 
 work dir alone, with no parent fallback (anthropics/claude-code#79111). A work dir with
 its own `.git` looks no higher, and the home folder is never a project (its `.claude`
 is the user tier), as the work dir or as a root.
+
+A yes for one checkout of a repository also covers another checkout of it, for each
+settings file, so a run worktree (subagent
+`isolate: "worktree"`, task runner, crewmate, code channel), which is a new folder each
+time and cannot be approved first, starts with the project tier the owner approved.
+`project_hooks_consent._same_repo_claude_keys` accepts another folder's `on` when it holds
+the same digest for that name, sits at the same path inside its checkout, and both name
+the same git common dir (`agent_sdk.linked_worktree.checkout_of`), so bare
+repositories side by side or `--separate-git-dir` stores in one folder stay apart. A `.git` file
+counts only when git's back-link holds: it names `<common>/worktrees/<name>`, whose
+`commondir` is `<common>` and whose `gitdir` points at this folder's own `.git` path (a
+`.git` symlink to another worktree's `.git` does not pass). Each of the three pointer
+files is opened only when it is a regular file, not a symlink, and read up to 4 KiB. A hand-made `.git` file, the
+same bytes in another repository, a non-git folder and an edit all still ask. A folder
+whose own record is `off` never takes a carried yes, nor does one turned off and since
+turned on only for KAS hooks: it is listed under the top-level `claude_project_off`
+(`[folder]`, ignored and kept by an older Crew) until its own Claude `on` covers every
+Claude settings file it holds; a folder whose `off` was saved before that list existed
+is added to it on such a KAS-only `on`. An `off` (the card or `kirocrew
+project-settings hold`) also pops, from every other checkout of the same repository, the
+Claude digest equal to this folder's current one for that name, so Off covers every
+checkout On covered; the turned-on row and the CLI hold line say so.
+The opencode / MiMo Code project-config yes (`harness_project_consented`) carries the
+same way, through the same `checkout_of`, per backend
+(`_same_repo_harness_keys`): an opencode repo with a plugin dir no longer refuses its
+run worktrees. Its record has no per-folder `off`, so a folder turned off for a backend
+is listed under the top-level `harness_project_off` (`{folder: [backend]}`, ignored and
+kept by an older Crew) and takes no carried yes until its own; `kirocrew
+project-settings hold` lists every backend, even one with no config there now, so
+config that comes back later stays held. The Claude Turn on row says the yes covers
+other worktrees of the repository with the same files. That list never drops a
+live folder's entry and never refuses an `off`: at the folder cap it first frees the
+entries of folders that no longer exist, and if it is still full the `off` still
+revokes the yes but leaves that folder unlisted (logged).
 
 `_claude_session_meta` then sends `settingSources` without the held tiers
 (`["user", "local"]` or `["user", "project"]`), carries the held files'

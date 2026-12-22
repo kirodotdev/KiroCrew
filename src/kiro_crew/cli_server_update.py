@@ -871,10 +871,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
     elif no_kiro_cli_role:
         # The self-update has no result this install reads, and a slow link makes
         # it run to its 120 s timeout while the gateway is down.
-        print(
-            "  ℹ️  kiro-cli update skipped: no selected backend runs kiro-cli "
-            "(run `kiro-cli update` by hand if an agent spec pins it)."
-        )
+        print("  ℹ️  kiro-cli update skipped: no selected backend runs kiro-cli.")
         kiro_cli_bin, unpinned_kiro_cli = None, False
     else:
         kiro_cli_bin, unpinned_kiro_cli = pin_kiro_cli()

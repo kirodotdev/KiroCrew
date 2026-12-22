@@ -35,6 +35,7 @@ import binascii
 import functools
 from collections.abc import Callable
 from contextvars import ContextVar
+from dataclasses import replace
 
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 
@@ -144,6 +145,31 @@ def _separator_gap_end(text: str, k: int, walk: _Walk, quote: bool) -> int:
 
 class _Open(Exception):
     """The text ends before the unit is decided (non-final scans only)."""
+
+
+def _escape_end(text: str, start: int, end: int, runs: dict[int, int] | None = None) -> int:
+    """Where the mask of the unquoted value ``text[start:end]`` ends: *end*, or one
+    earlier when the value ends in an odd run of backslashes and a quote follows it. The
+    last backslash then escapes the quote that closes a JSON string around the value
+    (``\\"Cookie: session=...\\"``): it stays, so the text still parses, as
+    ``known_key`` keeps it. Only the span moves: the value was already decided with that
+    backslash in it. The characters are read as written, so through the full-width fold
+    ``＼`` and ``＂`` escape nothing. *runs* (a walk's) keeps the run length per end, so
+    anchors whose values share one far end read that run once."""
+    written = _WRITTEN.get()
+    src = written[1] if written is not None and written[0] is text else text
+    if end >= len(src) or src[end] not in _QUOTES:
+        return end
+    run = None if runs is None else runs.get(end)
+    if run is None:
+        # Without a cache the count stops at the value's start: one read of the value.
+        j, floor = end, (start if runs is None else 0)
+        while j > floor and src[j - 1] == "\\":
+            j -= 1
+        run = end - j
+        if runs is not None:
+            runs[end] = run
+    return end - 1 if min(run, end - start) % 2 else end
 
 
 def _held(start: int, end: int, row: HeaderRow, detector: str) -> Hit:
@@ -346,7 +372,8 @@ class _Walk:
     did; the hits after it are already in the list.
 
     The finders (``breaks``, ``eqs``, ``semis``, ``stops``, ``masks``, ``words``,
-    ``nonblank``, ``tokens``, ``colons``, ``word_stops``) and the per-line
+    ``nonblank``, ``tokens``, ``colons``, ``word_stops``), the backslash runs before a
+    value end (``escapes``, :func:`_escape_end`) and the per-line
     :class:`~.checks._ValueScan` answer every "read from this anchor to a far point"
     question — the value, the cookie name, the blanks, the command words — from shared
     state, so no part of the reader is re-read once per anchor.
@@ -364,6 +391,7 @@ class _Walk:
         "breaks",
         "colons",
         "eqs",
+        "escapes",
         "masks",
         "nonblank",
         "quoted",
@@ -391,6 +419,7 @@ class _Walk:
         self.colons = _Next(text, ":")
         self.word_stops = _Next(text, "".join(sorted(_WORD_STOPS)))
         self.quoted = {q: _Next(text, q + "\r\n") for q in _QUOTES}
+        self.escapes: dict[int, int] = {}
         self.walked: dict[int, bool] = {}
         self._scan: _ValueScan | None = None
         self._spent = 0
@@ -835,7 +864,8 @@ def _cookies(text: str, at: int, name: str, row: HeaderRow, final: bool, walk: _
             if walk.session(i, eq) and _walk_keep(text, vs, ve, row, walk):
                 # Decided from its name: the anchor keeps that name buffered with the
                 # value, so the look-behind never cuts inside it.
-                hits.append(Hit(vs, ve, row.id, row.tier, "cookie", "known_key", anchor=i))
+                mask_end = _escape_end(text, vs, ve, walk.escapes)
+                hits.append(Hit(vs, mask_end, row.id, row.tier, "cookie", "known_key", anchor=i))
             if first_only:
                 break
             semi = walk.semis(ve)
@@ -872,6 +902,8 @@ def _curl_user(text: str, at: int, row: HeaderRow, final: bool, walk: _Walk) -> 
         return _held(start, end, row, "curl_user")
     if colon >= end or not _walk_keep(text, colon + 1, end, row, walk):
         return None
+    if not quote:
+        end = _escape_end(text, colon + 1, end, walk.escapes)
     return Hit(colon + 1, end, row.id, row.tier, "curl_user", "known_key")
 
 
@@ -893,7 +925,11 @@ def _word_value(text: str, i: int, row: HeaderRow, final: bool, detector: str) -
             raise _Open
         return None
     if text[i] not in _QUOTES:
-        return _word_hit(text, i, _value(text, i, _WORD_STOPS), row, final, detector)
+        end = _value(text, i, _WORD_STOPS)
+        found = _word_hit(text, i, end, row, final, detector)
+        if found is not None and (kept := _escape_end(text, i, end)) != end:
+            found = replace(found, end=kept)
+        return found
     # The full-width pass closes the value at its opening quote as written first
     # (``"ab＂cd"``), then, if that value is not kept, at the first quote it folds to.
     written = _WRITTEN.get()

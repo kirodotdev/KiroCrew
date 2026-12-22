@@ -147,14 +147,16 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   // row decides the line, the link and whether Try again can lead anywhere.
   const noSignInSlug = card.status === 'failed' && card.error?.code === 'mint_no_sign_in_request' && typeof card.params.slug === 'string' ? card.params.slug : null
   const noSignInRead = useCrewSignInRead(noSignInSlug)
-  const retryUseless = noSignInSlug !== null && !noSignInOutcome(noSignInRead).retry
+  // A sign-in not saved is the owner's setting: no press saves it, so Try again is not offered.
+  const retryUseless = (card.status === 'failed' && card.error?.code === 'mint_sign_in_not_saved')
+    || (noSignInSlug !== null && !noSignInOutcome(noSignInRead).retry)
   // A Connect whose provider has no OAuth app yet: the card shows the app's form,
   // and the press waits for the app, since the sign-in is refused without one.
   const appNeed = useConnectionAppNeed(card)
   // A form on the card that holds unsaved input also holds the press: the
   // finished card shows no body, so the input would be dropped.
   const [appDrafted, setAppDrafted] = useState(false)
-  // When the time passes, or the status row takes Try again away, under the
+  // When the time passes, or Try again stops leading anywhere, under the
   // person's focus on the button, focus moves to the control that is still
   // there instead of falling to the page.
   const footerRef = useRef<HTMLDivElement>(null)

@@ -82,6 +82,7 @@ from kiro_crew.sandbox import (
     shielded_prepare_off_loop,
     ssh_auth_sock_consent_notice,
 )
+from kiro_crew.unscoped_agents import remember_unscoped_agent
 
 # The client's logger name, because the helpers below were the client's and every
 # log line they emit has always been filed there. The launch tail itself logs under
@@ -1689,7 +1690,8 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # A scope without CPUWeight (cpu controller not delegated) sets no CPU share,
     # so that tree is lowered by nice instead, like an unscoped one.
     scope_prefix = argv[: len(argv) - len(unscoped_argv)]
-    if argv == unscoped_argv:
+    unscoped = argv == unscoped_argv
+    if unscoped:
         session_host_profile = RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
     elif any(arg.startswith("CPUWeight=") for arg in scope_prefix):
         session_host_profile = RLIMIT_PROFILE_SESSION_HOST
@@ -1904,6 +1906,9 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # line cannot be what proves Crew started it. The recorder checks the wrap's
     # own argv against the launcher script the wrap generated.
     tools.remember_namespace_launcher(process.pid, sandbox_wrapped_argv, host._sandbox_cleanup)
+    if unscoped:
+        # It runs under this process's own cgroup limits; the memory walk counts them while it runs.
+        remember_unscoped_agent(process.pid)
     host._launched_before = True  # type: ignore[attr-defined]
     return LaunchedProcess(process=process, scope_unit=scope_unit)
 

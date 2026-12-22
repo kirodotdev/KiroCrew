@@ -1031,7 +1031,15 @@ its own once the cache refreshes with a list that carries it.
   Settings harness), and masked like `model` because a template file is agent-
   and package-writable. It reads Inherited only when `own_model` is
   empty. The row's `model` stays the crew pin alone, which the editor writes
-  back; a crew PUT reads no `own_model` key. The guide's `agents.model` target
+  back; a crew PUT reads no `own_model` key. Beside the rows, the reply
+  carries `default_model`, the model a session with no agent and no model
+  starts on (the `resolve_effective_model(cfg)` answer, on the Settings
+  harness), and `fallback_model` (`agent.fallback_model` as set). Each is
+  masked like `model`, and a hub's `crew_list` shows them per crew. The crew
+  sends `null` for one it cannot read or one over
+  `ADVERTISED_MODEL_ID_MAX_CHARS`, never a cut value, and the hub names it
+  unread.
+  The guide's `agents.model` target
   (the editor's model field) carries the "switch a bot over to auto" term, so
   "switch this bot to auto" opens the Bot's own field, not Settings ▸ Chat ▸
   Default Model. find_ui needs the content words both sides share to be 60% of

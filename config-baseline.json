@@ -32,7 +32,7 @@
         "member_acp_backend": "kas",
         "acp_failover": {},
         "kas_bundle": false,
-        "kas_api_key_sign_in": false,
+        "kas_api_key_sign_in": true,
         "kas_api_key_first": false,
         "kas_persist_mcp_sign_in": true,
         "kas_repair_kiro_cli_extract": true,
@@ -499,10 +499,10 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
-      "help": "When true, Kiro Crew's own engine signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout') unless agent.kas_api_key_first is on, and with false a key in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and names the key. Sign out does not turn the key off: set this to false and restart to stop using it, or use Remove key on Settings > Kiro account, which also takes a key saved there out of the data home's .env.",
+      "help": "When true (the default), Kiro Crew's own engine signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout') unless agent.kas_api_key_first is on, and with false a key in the environment has no effect on this route. A false that a 0.17.0-rc.3 or older release wrote into config.json on its own is removed once on load, as a superseded default; a false set after that keeps the key off. The commands, tools and MCP servers the engine starts do not inherit the key, but they run as the same user, so a command that reads the engine's own process environment can still read it. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and names the key. Sign out does not turn the key off: set this to false and restart to stop using it, or use Remove key on Settings > Kiro account, which also takes a key saved there out of the data home's .env.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false,
+      "defaultValue": true,
       "requiresRestart": true
     },
     {
@@ -1565,7 +1565,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Move long commands to the background automatically",
-      "help": "While the kas_background_jobs feature preview is on, a long command in a Kiro Agent chat moves to the background on its own after a while, and the chat goes on. Set false to keep each command in its turn until you move it (the tool row's Move to background, or the shortcut). A cron run or a sub-agent keeps moving them. Applies to chats started or resumed after the change. No effect while the preview is off.",
+      "help": "A long command in a Kiro Agent chat moves to the background on its own after a while, and the chat goes on. Set false to keep each command in its turn until you move it (the tool row's Move to background, or the shortcut). A cron run or a sub-agent keeps moving them. Applies to chats started or resumed after the change.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -3586,7 +3586,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Embedding Threads",
-      "help": "CPU threads for an explicit memory query or user-started re-embedding. Defaults to 4, capped one core below the CPUs this process may run on -- never below one thread, so a single-core host still embeds -- to leave the event loop a core wherever there is one to spare, and 6 where the process may use 12 or more CPUs; 4 means that default, so 4 cannot be pinned where the process may use 4 or fewer, or 12 or more CPUs (there a 4 runs 6; set 3 or 5 to stay low). Any other setting is honoured up to that count, which a CPU-set restriction (--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) sets no mask and is not seen, while a limit a scheduler turns into an exclusive cpuset is. All memory stores share one model and inference worker. V2 message context does not run an embedding search; V1 retains its session-start retrieval.",
+      "help": "CPU threads for an explicit memory query or user-started re-embedding. Defaults to 4, capped one core below the CPUs this process may run on -- never below one thread, so a single-core host still embeds -- to leave the event loop a core wherever there is one to spare, and 6 where the process may use 12 or more CPUs; 4 means that default, so 4 cannot be pinned where the process may use 4 or fewer, or 12 or more CPUs (there a 4 runs 6; set 3 or 5 to stay low). Any other setting is honoured up to that count, which a CPU-set restriction (--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) lowers the default the same way but not a value you set. All memory stores share one model and inference worker. V2 message context does not run an embedding search; V1 retains its session-start retrieval.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4
@@ -8831,11 +8831,12 @@
       "sensitive": false,
       "tags": [],
       "label": "Power",
-      "help": "What Knowledge Library sweeps do while on battery.",
+      "help": "What Knowledge Library sweeps do while on battery, and the low-battery note.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "on_battery": "normal"
+        "on_battery": "normal",
+        "low_battery_pct": 0
       }
     },
     {
@@ -8855,6 +8856,20 @@
         "paused"
       ],
       "defaultValue": "normal"
+    },
+    {
+      "path": "power.low_battery_pct",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Low battery note",
+      "help": "Send one notification when this machine runs on battery and its charge drops to this percent or lower, for example 20. It sends again after the machine has been back on wall power, or after Kiro Crew restarts. 0, the default, turns it off. A machine with no system battery, or one that cannot report its power source (macOS today), never sends it.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0
     },
     {
       "path": "resource_limits",
@@ -12035,7 +12050,9 @@
         "turn_cache_estimate": false,
         "crewmate_threads": false,
         "crewmates_in_agent_picker": false,
-        "feature_previews": {},
+        "feature_previews": {
+          "installed_app_crew_api": true
+        },
         "qr_session_until_restart": true,
         "qr_session_persist_across_restart": false,
         "restore_window_minutes": 30,
@@ -12058,7 +12075,7 @@
         "chat_entry_cache_max_bytes": 33554432,
         "cautious_boot": true,
         "default_memory_mode": "persistent",
-        "default_approval_mode": "normal",
+        "default_approval_mode": "off",
         "new_chat_crew_mode": false,
         "widget_density": "more",
         "browser_local_origins": [],
@@ -12136,6 +12153,8 @@
         "tips_model": "auto",
         "tips_explore_ratio": 0.2,
         "tips_contextual": false,
+        "tips_generated": false,
+        "tips_rotation": true,
         "github_hosts": [],
         "gitlab_hosts": [],
         "jira_hosts": [],
@@ -12598,10 +12617,12 @@
       "sensitive": false,
       "tags": [],
       "label": "Feature previews",
-      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off. Takes effect on the next dashboard read; no restart.",
+      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except installed_app_crew_api, which reads as on until it is set false. Takes effect on the next dashboard read; no restart.",
       "hasChildren": true,
       "enumValues": null,
-      "defaultValue": {}
+      "defaultValue": {
+        "installed_app_crew_api": true
+      }
     },
     {
       "path": "dashboard.feature_previews.app_browser_sdk",
@@ -12702,20 +12723,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.conductor_worker_guidance",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: conductor_worker_guidance",
-      "help": "Turn on the 'conductor_worker_guidance' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.connected_computers",
       "kind": "core",
       "type": "boolean",
@@ -12786,34 +12793,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.dashboard_stale_fields",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: dashboard_stale_fields",
-      "help": "Turn on the 'dashboard_stale_fields' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.dashboard_stale_wake",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: dashboard_stale_wake",
-      "help": "Turn on the 'dashboard_stale_wake' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.explore",
       "kind": "core",
       "type": "boolean",
@@ -12853,21 +12832,7 @@
       "help": "Turn on the 'installed_app_crew_api' feature preview.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.kas_background_jobs",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: kas_background_jobs",
-      "help": "Turn on the 'kas_background_jobs' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
+      "defaultValue": true
     },
     {
       "path": "dashboard.feature_previews.kas_subagents",
@@ -13048,20 +13013,6 @@
       "tags": [],
       "label": "Feature preview: widgets",
       "help": "Turn on the 'widgets' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.worker_grill",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: worker_grill",
-      "help": "Turn on the 'worker_grill' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -13393,15 +13344,16 @@
       "sensitive": false,
       "tags": [],
       "label": "All chats mode",
-      "help": "The approval mode the chat picker's All chats pill sets: plain chats you start from the dashboard open on it, and open chats with no pick of their own take it when it is set. 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'approve_for_me' lets the engine approve the calls it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without asking, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
+      "help": "The approval mode the chat picker's All chats pill turned on, or 'off'. Pressing a mode's pill puts every open chat you drive on it, a mode you picked in a chat included, and plain chats you start from the dashboard open on it; pressing the lit pill again turns All chats off, so new chats open on Normal and open chats keep the mode they have. 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'approve_for_me' lets the engine approve the calls it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without asking, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
       "hasChildren": false,
       "enumValues": [
-        "normal",
+        "off",
+        "normal_all_chats",
         "trust_reads",
         "approve_for_me",
         "trust"
       ],
-      "defaultValue": "normal"
+      "defaultValue": "off"
     },
     {
       "path": "dashboard.new_chat_crew_mode",
@@ -14611,7 +14563,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Tips Recency Decay",
-      "help": "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips.",
+      "help": "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips. The rotation (Rotate Tips) does not use it, except to choose among tips a context matched.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.6
@@ -14639,7 +14591,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Tips Explore Ratio",
-      "help": "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery.",
+      "help": "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery. The rotation (Rotate Tips) does not use it; it applies to installs that keep the random pick.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.2
@@ -14657,6 +14609,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.tips_generated",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Model-written Tips",
+      "help": "Adds tips the model writes from your recent activity. Each batch of new tips costs one background model call. No effect while tips are off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.tips_rotation",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Rotate Tips",
+      "help": "Show each tip at most twice while another tip is eligible, then move to tips you have not seen. One install in five, chosen by a fixed hash of its install id, keeps the random pick even with this on, so the change can be measured, and so does an install with no install id. Off picks tips at random for everyone. No effect while tips are off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.github_hosts",

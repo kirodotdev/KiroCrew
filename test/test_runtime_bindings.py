@@ -108,8 +108,9 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # and ``prereg_clients``: the confidential MCP clients' secrets a KAS engine takes
     # through ``setClientSecret`` before the session is claimed, and ``pruned`` /
     # ``spec_dropped``: the servers Crew left out, recorded when the report opens, and
-    # ``views_before_request``: the skill-view aliases adopted when it went out.
-    "_collect_late_start": ("function", False, "4bec0fd2c505", "runtime_session_create"),
+    # ``views_before_request``: the skill-view aliases adopted when it went out. This one
+    # also takes ``start_t0``, the time an adopted session's MCP start summary counts from.
+    "_collect_late_start": ("function", False, "2657df41011c", "runtime_session_create"),
     "_compose_death_summary": ("function", False, "d296f1f5d821", "runtime_liveness"),
     "_confirm_member_projection": ("function", True, "c694d7c95d1b", "runtime_session_setup"),
     "_copy_native_launch_sources": ("function", False, "b4bc0bbb71ed", "runtime_session_setup"),

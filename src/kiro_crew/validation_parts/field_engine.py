@@ -390,6 +390,8 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
 
     # Numeric validation
     if isinstance(value, (int, float)):
+        if value != value and (spec.min_val is not None or spec.max_val is not None):
+            raise ValidationError(spec.name, "must not be NaN")
         if spec.min_val is not None and value < spec.min_val:
             raise ValidationError(spec.name, f"must be >= {spec.min_val}")
         if spec.max_val is not None and value > spec.max_val:

@@ -28,6 +28,7 @@ from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.sandbox_cgroup import _agents_slice_name, _probe_cgroup_scope
 from kiro_crew.sandbox_slice import _agents_slice_cgroup_dir, _agents_slice_expected_cgroup_dir
 from kiro_crew.subagent_cost import read_cap_costs
+from kiro_crew.unscoped_agents import unscoped_agent_running
 
 if TYPE_CHECKING:
     from kiro_crew.subagent import KiroCrewConfig
@@ -628,7 +629,9 @@ def _cgroup_level_readings(
     readings: list[tuple[int, float]] = []
     skipped = None if excluding is None else PurePosixPath(excluding)
     slice_dir = None
-    if scope != CGROUP_SCOPE_OWN and _agent_spawns_wrapped():
+    # An agent started while scopes were away still runs in this process's own
+    # cgroup, so every level bounds agent work until it exits.
+    if scope != CGROUP_SCOPE_OWN and _agent_spawns_wrapped() and not unscoped_agent_running():
         # Before the first scope brings the slice up its directory is absent, and
         # the next wrapped spawn still lands there.
         slice_dir = _agents_slice_cgroup_dir() or _agents_slice_expected_cgroup_dir()
@@ -1141,7 +1144,11 @@ def _host_mem_term(cfg: KiroCrewConfig, *, settled: bool = False) -> int | None:
     mem_cost = typical or agent.subagent_cost_gb or DEFAULT_SUBAGENT_COST_GB
     heavy_peak = heavy_peak or 0.0
     pool_size = cfg.session.pool_size
-    return math.floor((avail_gb * buf - pool_size * mem_cost - heavy_peak) / mem_cost)
+    slots = (avail_gb * buf - pool_size * mem_cost - heavy_peak) / mem_cost
+    # Finite learned costs can still overflow the sizing arithmetic.
+    if not math.isfinite(slots):
+        return None
+    return math.floor(slots)
 
 
 def resolve_max_subagents(cfg: KiroCrewConfig) -> int:

@@ -1651,7 +1651,8 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "name": "crew_list",
         "description": "Preview. List the remote crews registered on this hub: id, name, connection "
         "state, version match, a headroom snapshot (free memory and disk, load, "
-        "open hub workers), its tags, the crew's agent and model names, and the "
+        "open hub workers), its tags, the crew's agent and model names, its default "
+        "model, and the "
         "names of its user's own skills and MCP servers. "
         "Read-only. Before your first crew or work_item call, read "
         "references/remote-dispatch.md in the goal-conductor skill's directory "
@@ -1778,8 +1779,8 @@ def _list_tools() -> list[dict[str, Any]]:
     ``crew_list`` tool, advertised only while ``work_ledger.remote_dispatch`` is
     on, and ``backend`` on
     ``session_create`` / ``work_dispatch``, only while the ``session_harness``
-    feature preview is on, and ``guidance`` on ``work_dispatch``, only while the
-    ``conductor_worker_guidance`` preview is on.
+    feature preview is on, and ``guidance`` on ``work_dispatch``, in every build but
+    LTS (``worker_guidance.enabled``).
     """
     from kiro_crew import worker_guidance
     from kiro_crew.remote_dispatch import remote_dispatch_enabled

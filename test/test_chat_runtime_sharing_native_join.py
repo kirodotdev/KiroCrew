@@ -47,7 +47,7 @@ def _place_two(monkeypatch, *, engine_ready: bool) -> list[object]:
     monkeypatch.setattr(
         chat_runtime_sharing_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): engine_ready
     )
-    monkeypatch.setattr(chat_share, "agent_pins_tool_surface", lambda w, a, t: False)
+    monkeypatch.setattr(chat_share, "agent_pins_tool_surface", lambda w, a, t, **_kw: False)
     runtimes = iter([_Runtime(n) for n in range(1, 9)])
 
     async def spawn():

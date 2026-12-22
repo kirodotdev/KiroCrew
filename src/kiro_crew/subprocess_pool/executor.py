@@ -134,6 +134,8 @@ _REQ_HEADER = struct.Struct(">IB")
 
 OP_REALPATH_SPELLINGS = 1
 OP_REALPATH_MANY = 2
+OP_REALPATH_FILE_IN_FOLDER = 3
+OP_LONG_NAME_SPELLINGS = 4
 
 STATUS_OK = 0
 STATUS_ERROR = 1
@@ -821,6 +823,7 @@ class SubprocessPoolExecutor(Executor):
         script: str = _CHILD_SCRIPT,
         ceiling_secs: float = DEFAULT_REQUEST_CEILING_SECS,
         thread_name_prefix: str = "mc-subproc",
+        submit_workers: int | None = None,
     ) -> None:
         # Default TWO, minimum one. A second child buys no capacity -- one sustains
         # roughly 45k resolutions/s at ~22 microseconds a call -- so it is
@@ -879,9 +882,10 @@ class SubprocessPoolExecutor(Executor):
         # ``submit``/``map`` callable, which is what keeps the class substitutable for
         # a ThreadPoolExecutor. Both pools only enqueue in ``submit``: the event loop
         # submits to them, and a stdlib pool's ``submit`` waits while any other
-        # thread starts a stdlib pool worker.
+        # thread starts a stdlib pool worker. ``submit_workers`` sizes it (default ``workers``).
         self._fallback = EnqueueOnlyThreadPoolExecutor(
-            max_workers=workers, thread_name_prefix=f"{thread_name_prefix}-inline"
+            max_workers=workers if submit_workers is None else submit_workers,
+            thread_name_prefix=f"{thread_name_prefix}-inline",
         )
         # Where ``select`` cannot arm a deadline on the pipe (Windows) the read runs on
         # one of THESE threads, kept apart from ``_fallback`` so a reader left blocked
