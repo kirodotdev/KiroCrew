@@ -2311,6 +2311,55 @@ Frames: `test/fixtures/acp_frames/claude/raw-sdk-workflow.jsonl`,
 tests: `test/test_claude_raw_sdk_tasks.py` and
 `test/test_claude_raw_sdk_tasks_lifecycle.py`.
 
+### A Workflow agent's tool calls
+
+Claude Code asks permission for a Workflow agent's tool call through the adapter's
+`canUseTool`, and claude-agent-acp (0.115.0) then sends the call on the root session with
+no `parentToolUseId` and never sends its result. Left there, the row would run until the
+turn ends, a held steer would wait as long, and the stale-turn gate would stay off.
+
+`acp/workflow_agent_calls.py` reads the result where Claude Code writes it, the agent's
+transcript `projects/<project>/<sid>/subagents/workflows/<run>/agent-<id>.jsonl`. Both
+turn loops (`client_turn._prompt_loop`, `session_handle_dispatch._dispatch_events`) read
+their frames through its `next_frame`. While the session has a Workflow run and a call
+with no result, it looks at the transcripts every `POLL_SECS`, off the event loop, and
+returns each result found as the `tool_call_update` the adapter does not send, so the
+row, the open call, its timers, the hooks and the audit row settle as for any result.
+Calls are matched by exact id and only calls a turn showed are looked for, so the
+parent's own call, whose result is in the parent's transcript, is never settled there.
+The frame is stamped as a child's (`workflow-agent:<id>`), so a session directive in the
+result is refused (`_late_child_mark`).
+
+A result can be written before the loop reads its call's frame. Where its row is (path,
+start, length, never its text) goes into an index of the `MAX_UNMATCHED` rows whose
+transcripts were written last, and the look after the call opens reads it from there. A
+response that arrives while a call is open ends the turn, so it goes back to the front of
+the client's buffer or the handle's queue, the transcripts are looked at once more, and
+what that look found is returned before it. A look that fails or is cancelled leaves the
+response there to be read.
+
+The transcripts are listed and opened by `acp/claude_background_calls.py`
+(`newest_transcripts`, `open_transcript`), so both readers follow no symlink and have the
+same listing and walk bounds. This reader asks for Workflow agents' transcripts only
+(`workflow_agents=True`): the walk starts at `subagents/workflows` and the listing counts
+only `<run>/agent-*.jsonl`, so no number of ordinary subagents' transcripts hides one. The
+working directory is resolved in the same worker thread.
+
+Bounds: `MAX_OPEN_CALLS` calls a session, the `MAX_FILES` newest Workflow transcripts a
+look (of a walk that stops after the directory that takes it past 16,384 entries), and
+`MAX_LOOK_BYTES` read in one look over all of them. A look reads the newest transcript
+first, each on from its saved position, and the next look goes on where it stopped:
+unread rows are never refused for their age, and old transcripts keep no new result
+waiting, the look before the answer included. A result in a transcript past `MAX_FILES`,
+or in one row longer than `MAX_LOOK_BYTES`, is not found, and its call keeps its row as
+sent. Read positions are kept for those `MAX_FILES` transcripts only. An id is watched
+and matched up to `MAX_CALL_ID_BYTES` of UTF-8. A call dropped at `MAX_OPEN_CALLS`, or
+refused for a longer id, is counted and logged, and its row gets an `in_progress` update
+saying its result is no longer tracked: its outcome is unknown, and the update has no
+child stamp because the call can be the parent's own. A call still open at the turn's end
+is looked for again in the next turn. Tests:
+`test/test_claude_workflow_agent_calls.py`.
+
 ### Images Claude reads
 
 A Claude Code Read of an image file shows the thumbnail a kiro-cli image-mode read gets
