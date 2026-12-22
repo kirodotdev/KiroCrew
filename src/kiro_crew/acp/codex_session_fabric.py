@@ -15,6 +15,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from kiro_crew.acp.kas_agents_mcp_servers import MANAGED_MCP_SERVER_NAMES
 from kiro_crew.acp.kas_mcp_session_scope import SESSION_SCOPE_ENV
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
@@ -22,8 +23,8 @@ from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 def own_launches(servers: list[Any]) -> list[Any]:
     """*servers* with each stdio launch made this request's own by one more env entry.
 
-    An element that carries its session's token already differs, and a remote one is no
-    launch; both pass unchanged.
+    A server of Crew's own, or any element that carries its session's token, already
+    differs, and a remote one is no launch; all pass unchanged.
     """
     scope = uuid.uuid4().hex
     return [_scoped(server, scope) for server in servers]
@@ -31,6 +32,8 @@ def own_launches(servers: list[Any]) -> list[Any]:
 
 def _scoped(server: Any, scope: str) -> Any:
     if not isinstance(server, dict) or not server.get("command"):
+        return server
+    if server.get("name") in MANAGED_MCP_SERVER_NAMES:
         return server
     env = [e for e in server.get("env") or [] if isinstance(e, dict)]
     if any(e.get("name") in (STUB_SESSION_TOKEN_ENV, SESSION_SCOPE_ENV) for e in env):
