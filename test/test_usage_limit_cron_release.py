@@ -27,7 +27,7 @@ _DAY = 86400.0
 
 
 @pytest.fixture(autouse=True)
-def _fresh_usage_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+def _fresh_usage_cache(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "_usage_cache",
         "_usage_cache_ts",
@@ -35,7 +35,7 @@ def _fresh_usage_cache(monkeypatch: pytest.MonkeyPatch) -> None:
         "_usage_cache_user_id",
         "_vault_signin_marker",
     ):
-        monkeypatch.setattr(sessions, name, getattr(sessions, name))
+        _floor_monkeypatch.setattr(sessions, name, getattr(sessions, name))
 
 
 def _publish(user: str | None, *, weekly: float) -> None:
