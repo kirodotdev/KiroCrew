@@ -17,8 +17,8 @@ superseded-by: []
 **Status:** draft. Nothing of it is on main; it changes no code. The implementation is open
 as #56249 and is not merged. Acceptance is requested from a maintainer: this RFC asks for a
 product-shape decision (memory leaves the machine by default) that only a maintainer can
-take. The main baseline is `8e56740fae`. The launch and restore design below describes the
-local implementation for #56249 at `f90a1f7eb1`.
+take. The main baseline is `8e56740fae`. The design below describes #56249 as implemented
+at `d3dfc07267`.
 
 ## 1. Summary
 
@@ -27,7 +27,7 @@ preferences, episodes, two Markdown documents and dated history, in one Global s
 one private store per crewmate. Today that memory exists on one machine. A person who
 installs Crew on a second machine, or replaces a machine, starts with nothing.
 
-This RFC proposes four things:
+This RFC proposes five things:
 
 1. **Upload.** A background pass copies the saved memory of a personal Crew to the
    signed-in person's Kiro account, through the Kiro memory service. Kiro Files shows it.
@@ -37,15 +37,17 @@ This RFC proposes four things:
    whose own Kiro memory sync is on. Two controls on the machine turn it off: a setting
    of the owner (`memory.cloud_sync_enabled`) and a row an administrator sets in
    `security_policy.json` (`capabilities.memory_cloud_sync`). When either is off, Crew sends
-   no request of this feature at all.
+   and fetches no memory.
 3. **Deletion from Kiro Files.** One change comes down: a memory the person deletes in
    Kiro Files is deleted in the Crew it came from, on that Crew's next pass.
-4. **One-time load.** When provisioning a new personal EC2 Crew, the owner can import one
+4. **Deletion on removal.** Removing a Crew from another Crew's list asks whether to delete
+   that Crew's memory from the account. Keeping it is the default.
+5. **One-time load.** When provisioning a new personal EC2 Crew, the owner can import one
    same-account snapshot into its fresh stores. The owner's terminal can instead restore
    a separate sibling home. Neither path changes the source or links the copies.
 
-The question for a maintainer is in [§12](#12-open-questions): whether the upload may be
-on by default, and with which controls.
+The questions for a maintainer are in [§12](#12-open-questions): whether the upload may be
+on by default and with which controls, and whether the deletion on removal is acceptable.
 
 ## 2. Motivation
 
@@ -133,16 +135,21 @@ any request is signed; the third is applied by the Kiro service.
 
 | Control | Who sets it | Default | Off means |
 |---|---|---|---|
-| `memory.cloud_sync_enabled` | the owner: Settings → Memory, `kirocrew config set`, or `config.json` | on | no registration, upload, listing or download request is made |
-| `capabilities.memory_cloud_sync` in `security_policy.json` | an administrator | permitted when no policy names it; **off in an LTS build** until a policy names it | the same, and the owner's setting cannot be switched on from the dashboard or `kirocrew config set` |
+| `memory.cloud_sync_enabled` | the owner: Settings → Memory, `kirocrew config set`, or `config.json` | on | no registration, upload, listing or download request is made. The delete in §5.4 is still allowed |
+| `capabilities.memory_cloud_sync` in `security_policy.json` | an administrator | permitted when no policy names it; **off in an LTS build** until a policy names it | no request of this feature at all, the delete in §5.4 included, and the owner's setting cannot be switched on from the dashboard or `kirocrew config set` |
 | the account's and organization's memory sync | the person or their organization, in Kiro | Kiro's own | the service refuses each request; Crew retries hourly |
 
 A configuration file that cannot be read is treated as off, because the loader would
 otherwise serve the default. A policy that cannot be evaluated is treated as forbidding.
 A refusal by the policy is written to the security event log.
 
-Turning the upload off stops the exchange. It deletes nothing: what the account already
-holds stays until the person deletes it in Kiro Files.
+When any of the three is off, nothing is sent and nothing is fetched, a deletion made in
+Kiro Files included. Turning one off deletes nothing in this first release. The records
+the account already holds stay until the person deletes them in Kiro Files. The snapshot
+file the service built from them for a load (§5.5) stays in the service's storage. A Crew
+with a local control off does not ask for it, and with the account's memory sync off the
+service refuses its download. Cleanup when the Kiro account itself is deleted is not built
+(§11).
 
 **Why on by default is proposed.** The feature answers "my new Crew knows nothing" only if
 the first Crew uploaded before the person needed it. Opt-in would leave most people with
@@ -163,19 +170,51 @@ the local item paired with each one:
 
 A record that is merely missing from a listing deletes nothing. A memory the person
 deleted and Crew later learns again is a new item and is uploaded under a new record id.
-A pass that would delete at least 20 records and more than half of what it has uploaded
-holds those deletions and logs a warning.
 
 Deleting an item locally deletes its cloud record only when the store holds the row's
 tombstone. A missing file or an emptied document is not treated as proof of a deletion.
+A pass that would send up deletions for at least 20 records and more than half of what it
+has uploaded holds those deletions and logs a warning. The hold covers deletions a pass
+sends up. It does not cover deletions it takes down from the account.
 
-### 5.4 The one-time load into a new home
+### 5.4 Deleting a Crew's memory when the Crew is removed
 
-- **New EC2 Crew.** In **My Crews → Add Crew → Set up a new Crew**, the owner can choose
-  one source before provisioning. Leaving the selection empty gives an ordinary launch
-  with no import step. The signed-in personal Crew running the wizard (the parent) lists
-  its account's sources if its setting and policy allow it; its own stores need not be
-  empty. It verifies the selection and sends the source ID and service-verified owner
+In **Settings → Remote Crew**, Remove on a Crew's row asks what to do with that Crew's
+memory in the Kiro account. (A Crew this gateway launched has Delete in place of Remove,
+and Delete does not ask.)
+
+- **Keep its memory in my Kiro account** is the default and changes nothing.
+- **Delete its memory from my Kiro account** deletes the memory records of that Crew's
+  instance namespace, then removes the row. The registration is not touched, so the
+  instance stays listed in Kiro Files, with no memory.
+
+The removed Crew does the deleting. The gateway asks it, over the connection it already
+has, for one bounded step at a time. The Crew deletes with its own sign-in, for the instance
+its own home registered, after the service confirms that sign-in as the instance's owner.
+No credential and no memory crosses between the two machines. Both ends serve only the
+machine owner's own dashboard session.
+
+A Crew that cannot be reached, is not signed in, or whose administrator policy forbids
+account memory deletes nothing. The row stays listed and says which it was, whether nothing
+or only part was deleted, and that the rest can be deleted in Kiro Files. The choice goes
+back to Keep. The owner's setting does not block the delete: an owner who turned the upload
+off may still delete the copy the account holds.
+
+**What it does to the removed Crew.** Remove does not stop that Crew, and the delete changes
+nothing on its machine. Its next pass reads these records as deleted in the account and
+deletes the local memory paired with each one, by the rule in §5.3. The hold on mass
+deletions does not apply, because these are deletions taken down. So Delete removes the
+memory from the account and, on a Crew that keeps running, from that Crew's own stores as
+well. The choice says so before the owner confirms. Whether this is acceptable is
+[§12](#12-open-questions) Q5.
+
+### 5.5 The one-time load into a new home
+
+- **New EC2 Crew.** In **Settings → Remote Crew → Add Crew → Set up a new Crew**, the owner
+  can choose one source before provisioning. Leaving the selection empty gives an ordinary
+  launch with no import step. The signed-in personal Crew running the wizard (the parent)
+  lists its account's sources if its setting and policy allow it; its own stores need not
+  be empty. It verifies the selection and sends the source ID and service-verified owner
   binding to the new instance, never credentials.
 - **Terminal.** On Linux or macOS, `kirocrew setup --restore-memory <new home name>` uses
   the owner's existing personal sign-in and publishes a complete, separate sibling data
@@ -183,8 +222,11 @@ tombstone. A missing file or an emptied document is not treated as proof of a de
 
 The wizard offers import only for a newly provisioned personal Linux EC2 Crew using the
 built-in launch flow with sign-in. It cannot target a reused instance, a non-EC2 launch
-or one that skips sign-in. After the new service signs in, the launch job stops it through
-SSM. The worker locks the home, checks its own setting and policy, and verifies the source
+or one that skips sign-in. A launch that carries a source does not seed the ordinary first
+crewmate on the new instance: the imported roster supplies the crewmates. The launch card
+shows a fifth step, **Import memory into the new Crew**, which cannot be cancelled while it
+runs. After the new service signs in and connects, the launch job stops it through SSM.
+The worker locks the home, checks its own setting and policy, and verifies the source
 owner with the destination's own sign-in. It must find fresh native stores, not existing
 memory, a prior import or a replacement provider.
 
@@ -193,13 +235,20 @@ source has not changed. It refuses the whole snapshot if any row cannot be rebui
 installs the validated memory in place and merges the roster into the destination's
 `config.json`, preserving its installed engine, admission policy, credentials and other
 non-roster settings. Success requires a verified private receipt and an active service
-after restart. There is no import from a running home's onboarding, manual restart prompt
-or later activation step.
+after restart. An import that fails or cannot be confirmed fails the launch, and the card
+tells the owner to delete the new Crew and set up another (§9). If sign-in on the new Crew
+does not complete during setup, the launch fails with nothing imported. There is no import
+from a running home's onboarding, manual restart prompt or later activation step.
+
+Both entry points need a Builder ID, IAM Identity Center or external identity provider
+sign-in whose Kiro profile is in `us-east-1`. Under a Google or GitHub sign-in Crew lists no
+source and loads nothing; the upload has no such check. A snapshot may hold at most 64 MiB,
+20,000 rows and 128 private stores, and one past a limit is refused whole.
 
 Both entry points leave the source untouched. The destination registers and uploads under
 its own ID. Later source edits and deletions do not propagate to it.
 
-### 5.5 Which account
+### 5.6 Which account
 
 A home is bound to one owner. Before any item is uploaded Crew registers the instance and
 stores the owner proof the service derives from the sign-in. Every later pass requires
@@ -218,11 +267,15 @@ identity and never sent again.
 
 - **What leaves the machine.** The account receives redacted memory and the instance
   registry information in §5.1. When either local control is off, that Crew sends no
-  memory-service request; a policy denial can still write a local security event.
+  memory. Under the policy it sends no memory-service request at all; a policy denial can
+  still write a local security event.
 - **Who can start a load.** The owner's authenticated browser on the parent chooses a
   source, not a destination path or credential. Only the new instance's worker can install
   that selection. The separate CLI restore requires the owner's interactive terminal.
   Neither entry point is available to agents, Shared Crew teammates or workload identities.
+- **Who can delete on removal.** The owner's authenticated browser on the gateway that
+  lists the Crew. The request names a Crew of that list and nothing else; the Crew can
+  delete only the namespace of its own registration (§5.4).
 - **The sync state** (which local item pairs with which cloud record) decides what a
   listed removal deletes, so it is read-only in every sandbox mode and withheld from a
   foreign harness.
@@ -237,7 +290,7 @@ identity and never sent again.
 | Phase | Content | Exit criteria |
 |---|---|---|
 | 1 | This RFC accepted, with the default decided ([§12](#12-open-questions) Q1) | A maintainer's approval of the pull request that carries this document, or a recorded override on #56249 |
-| 2 | #56249: upload, local controls, deletion and one-time load | Verify that either local control can prevent memory requests. Reject a foreign source and fail a selected import if the destination refuses it. Check each uploaded kind round-trips and deletes correctly. On a fresh EC2 launch, read Global and private memory through the native stores, check the sandbox sees the imported roster, and verify the first sync uploads under a different ID without changing the source. Also launch without a selection. |
+| 2 | #56249: upload, local controls, deletion, deletion on removal and one-time load | Verify that either local control can prevent memory requests, and that under the policy a removal deletes nothing and says so. Reject a foreign source and fail a selected import if the destination refuses it. Check each uploaded kind round-trips and deletes correctly. On a fresh EC2 launch, read Global and private memory through the native stores, check the sandbox sees the imported roster, and verify the first sync uploads under a different ID without changing the source. Also launch without a selection. |
 | 3 | User documentation and the Kiro Files side say what Crew uploads and how to turn it off | The setting and the policy row are documented where a person and an administrator look |
 
 Phase 2 is blocked on phase 1.
@@ -283,7 +336,8 @@ precondition for phase 2's merge and its result belongs here.
 ## 11. What this RFC does not decide
 
 Retention in the account, quotas, and what Kiro Files shows for these records are the
-Kiro service's decisions.
+Kiro service's decisions. So is cleanup of these records and snapshot files when a Kiro
+account is deleted: it is not built, and the service team tracks it.
 
 ## 12. Open questions
 
@@ -293,8 +347,13 @@ Kiro service's decisions.
 2. **Is LTS-off the right baseline?** The proposal keeps an LTS build from uploading until
    a remote policy names the row.
 3. **Should Crew clean up empty registrations?** If sign-in changes during the first
-   registration (§5.5), an empty registry record may remain in the first account. A new
+   registration (§5.6), an empty registry record may remain in the first account. A new
    EC2 Crew can also register before import and leave an empty record when it adopts its
    new destination ID. Should Crew remove these records, or is deletion in Kiro Files enough?
 4. **Edits in Kiro Files.** Out of scope here. Is read-only display enough for the first
    version?
+5. **Is the deletion on removal acceptable?** Delete on Remove (§5.4) is applied by the
+   removed Crew as deletions made in the account, so a Crew that keeps running also deletes
+   that memory from its own stores at its next pass. The proposal accepts this and warns
+   the owner at the choice. The alternative is a delete the removed Crew does not apply
+   locally, which needs a rule §5.3 does not have.
