@@ -293,10 +293,12 @@ async def _with_jj_label_by_deadline(base: str, info: dict) -> dict:
 
     Every filesystem call of the lookup and jj itself run on that thread: a stat on a hung
     mount blocks in the kernel, before jj's timeout starts, and no thread stuck there can be
-    cancelled. One lookup runs at a time, so at most one thread is ever stuck. A poll that
-    finds one running waits for it on its own thread, within the same deadline, and gives
-    up with git's result, so each waiting thread ends by then. A daemon thread, because
-    interpreter exit waits for an executor's workers.
+    cancelled. The walk to the nearest ``.jj`` or ``.git`` comes first, on the directories
+    git's lookup just read, and a project with git nearer settles with git's result at once.
+    A jj workspace's lookups run one at a time, so at most one thread is ever stuck. A poll
+    that finds one running waits for it on its own thread, within the same deadline, and
+    gives up with git's result, so each waiting thread ends by then. A daemon thread,
+    because interpreter exit waits for an executor's workers.
     """
     loop = asyncio.get_running_loop()
     done: asyncio.Future[dict] = loop.create_future()
@@ -308,7 +310,9 @@ async def _with_jj_label_by_deadline(base: str, info: dict) -> dict:
     def lookup() -> None:
         answer = info
         try:
-            if _JJ_LOOKUP_BUSY.acquire(timeout=_JJ_LABEL_DEADLINE_S):
+            if _find_jj_root(base) is not None and _JJ_LOOKUP_BUSY.acquire(
+                timeout=_JJ_LABEL_DEADLINE_S
+            ):
                 try:
                     answer = _with_jj_label(base, info)
                 finally:
