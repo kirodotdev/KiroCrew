@@ -1971,17 +1971,19 @@ execution record is derived and before the manager counts the submission:
   in its `state.json`) may name servers, any other caller is refused
   `not_the_runs_parent` (403); a name must be one the run's own spec gives, narrowed
   by the parent's own selection without its grants (`starter_scope`), on a backend
-  that narrows a session. A continue that names no servers is unchanged. The
-  busy and gone checks run before the write; every refusal writes nothing; a second
-  continue naming servers is `conversation_busy` (409) until the first one's grant is
-  settled, its run started or the grant put back (`continue_mcp_grant.finished`); a
+  that narrows a session. A continue that names no servers is unchanged. The grant
+  is written inside the continuation's own claim (`continue_conversation_async`'s
+  `_grant`, `ContinueGrant.around`), after the wait for the run's close and the busy
+  checks, and is taken back before the claim ends, so any other continuation of the
+  run meanwhile is `conversation_busy`. Every refusal writes nothing; what a run
+  gained, a refusal and a take-back are each audited (`spawn.continue.grant_mcp`). A
   dispatch that fails, raises or is stopped before its claim after the write puts
   the record back. A stale mirror with a named list is a 400 `worker_spec_stale`
   (on `spawn_run` too); a compare-and-set miss inside the grant, or a record that
   cannot be put back because another write landed first, is a 503
   `outcome_unknown`; the admitted child is abandoned
-  on every refusal of a run known not to have started, and the undo runs whatever
-  the abandon does (`continue_mcp_grant.abandon_and_undo`). A dispatch that raises
+  on every refusal of a run known not to have started, after the undo
+  (`continue_mcp_grant.abandon`). A dispatch that raises
   is different: its run may have started, so the grant is put back, the admitted
   child is left as the new-run route leaves it on a raise (not abandoned), and the
   answer is 503 `outcome_unknown` (`continue_mcp_grant.dispatch_raised`). A

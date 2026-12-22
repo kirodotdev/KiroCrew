@@ -34,9 +34,21 @@ def _info(**kw: Any) -> Any:
 
 
 def _mgr() -> Any:
+    """A manager double whose dispatch is ``continue_conversation``, reached as the real
+    one reaches it: the grant's ``around``, its write, then the start."""
     mgr = MagicMock()
     mgr.max_concurrent = 4
     mgr.get.return_value = None
+
+    async def impl(*args: Any, _before_accept: Any = None, **kw: Any) -> Any:
+        if _before_accept is not None and (refused := await _before_accept()):
+            return _info(done=True, error=refused)
+        return mgr.continue_conversation(*args, **kw)
+
+    async def continue_async(*args: Any, _grant: Any = None, **kw: Any) -> Any:
+        return await (impl if _grant is None else _grant.around(impl))(*args, **kw)
+
+    mgr.continue_conversation_async = continue_async
     return mgr
 
 
@@ -44,7 +56,7 @@ def _mgr() -> Any:
 def grants(monkeypatch):
     """The continue's grant and undo, recorded; ``undo`` answers *undo_answer*."""
     seen: dict[str, Any] = {"granted": 0, "undone": 0, "undo_answer": None}
-    done = object()
+    done = SimpleNamespace(added=("slack",))
 
     async def grant(state, raw, conv_id, parent):
         if raw is None:
@@ -148,7 +160,6 @@ def run_world(monkeypatch):
     monkeypatch.setattr(sel, "session_scope", lambda k: (None, False))
     monkeypatch.setattr(sel, "starter_scope", lambda k: (None, False))
     state = SimpleNamespace(
-        subagents=SimpleNamespace(_conversation_busy=lambda k: None),
         sessions=SimpleNamespace(get_provider=lambda k: None),
     )
     return SimpleNamespace(records=records, state=state)
@@ -352,36 +363,41 @@ def test_a_failed_continue_puts_the_grant_back_when_abandon_raises(grants, monke
     assert grants["undone"] == 1
 
 
-@pytest.mark.parametrize("outcome", ["started", "failed", "stopped", "raised", "attach_raised"])
-def test_the_run_is_open_to_the_next_grant_once_this_one_is_settled(grants, monkeypatch, outcome):
-    """Settled whichever way the route ends: held longer, no later continue could add one."""
-    settled: list[tuple[str, int]] = []
-    real = continue_mcp_grant.finished
+@pytest.fixture
+def audited(monkeypatch) -> list[tuple]:
+    rows: list[tuple] = []
 
-    def finished(conv_key, done):
-        settled.append((conv_key, grants["undone"]))
-        real(conv_key, done)
+    def audit(caller, operation, outcome, resources="", error=""):
+        rows.append((operation, outcome, resources, error))
 
-    monkeypatch.setattr(continue_mcp_grant, "finished", finished)
+    monkeypatch.setattr(continue_mcp_grant.wlh, "_audit", audit)
+    return rows
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_what_a_run_gained_and_what_was_taken_back_is_audited(grants, audited, started):
     mgr = _mgr()
-    if outcome == "raised":
-        mgr.continue_conversation.side_effect = RuntimeError("dispatch broke")
-    else:
-        mgr.continue_conversation.return_value = {
-            "failed": _info(done=True, error="resume_failed"),
-            "stopped": _info(queued=True, done=True, user_stopped=True),
-        }.get(outcome, _info())
-    if outcome == "attach_raised":
-        from kiro_crew.shared_crew import admission_gate
+    mgr.continue_conversation.return_value = (
+        _info() if started else _info(done=True, error="resume_failed")
+    )
+    _continue(mgr, {"task": "x", "mcp_servers": ["slack"]})
 
-        async def boom(*_a, **_kw):
-            raise RuntimeError("attach broke")
+    op, key = continue_mcp_grant.OPERATION, "subagent:conv1"
+    want = [(op, "ok", f"{key} slack", "")]
+    assert audited == want + ([] if started else [(f"{op}.take_back", "ok", key, "")])
 
-        monkeypatch.setattr(admission_gate.Admission, "attach_child", boom)
-        with pytest.raises(RuntimeError):
-            _continue(mgr, {"task": "x", "mcp_servers": ["slack"]})
-    else:
-        _continue(mgr, {"task": "x", "mcp_servers": ["slack"]})
-    # After the take-back, where there was one.
-    undone = 0 if outcome in ("started", "attach_raised") else 1
-    assert settled == [("subagent:conv1", undone)]
+
+def test_a_refused_widening_is_audited_with_its_code(monkeypatch, audited):
+    from aiohttp import web
+
+    async def refuse(*_a):
+        return None, {}, web.json_response({"code": "not_the_runs_parent"}, status=403)
+
+    monkeypatch.setattr(continue_mcp_grant, "grant_for_continue", refuse)
+    mgr = _mgr()
+    resp = _continue(mgr, {"task": "x", "mcp_servers": ["slack"]})
+
+    assert resp.status == 403 and _payload(resp)["code"] == "not_the_runs_parent"
+    mgr.continue_conversation.assert_not_called()
+    op = continue_mcp_grant.OPERATION
+    assert audited == [(op, "denied", "subagent:conv1", "not_the_runs_parent")]
