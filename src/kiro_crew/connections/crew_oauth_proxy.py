@@ -448,9 +448,9 @@ async def _needs_auth_refusal(
     Only *revision*, the grant the refused request used or could not renew, is
     marked refused: one the owner stored since is never marked by this answer.
     """
-    from kiro_crew.dashboard.connect_card_raise import note_dead_grant, refusal_text
+    from kiro_crew.dashboard.connect_card_raise import mark_dead_grant, refusal_text
 
-    dead = await asyncio.to_thread(note_dead_grant, bridge.slug, revision)
+    dead = await mark_dead_grant(bridge.slug, revision)
     error = f"{reason}: {_renew_step(bridge.slug, dead)}"
     text = await refusal_text(
         request.app, bridge.session_key, bridge.slug, error, calls_tool, dead=dead

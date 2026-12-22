@@ -149,9 +149,7 @@ async def _access_token(slug: str, refused: str | None) -> tuple[str, str | None
         if exc.code == "needs_auth":
             # The grant the vendor or its token endpoint refused, as the proxy marks it,
             # so the app's page reads it as not connected and links to Connect.
-            await asyncio.to_thread(
-                _note_dead, slug, exc.revision if refused is None or exc.rejected else refused
-            )
+            await _note_dead(slug, exc.revision if refused is None or exc.rejected else refused)
         if exc.code == "token_unreachable":
             raise ConnectionCallError(
                 502,
@@ -163,11 +161,11 @@ async def _access_token(slug: str, refused: str | None) -> tuple[str, str | None
         ) from None
 
 
-def _note_dead(slug: str, revision: str | None) -> None:
-    """Remember *slug*'s grant at *revision* as refused (``connect_card_raise``). Blocking."""
-    from kiro_crew.dashboard.connect_card_raise import note_dead_grant  # noqa: PLC0415
+async def _note_dead(slug: str, revision: str | None) -> None:
+    """Remember *slug*'s grant at *revision* as refused, and refresh its row."""
+    from kiro_crew.dashboard.connect_card_raise import mark_dead_grant  # noqa: PLC0415
 
-    note_dead_grant(slug, revision)
+    await mark_dead_grant(slug, revision)
 
 
 def governance_denial(app: str, slug: str, tool: str) -> str | None:
@@ -202,7 +200,7 @@ class Seams:
     access_token: Callable[[str, str | None], Awaitable[tuple[str, str | None, str]]] = (
         _access_token
     )
-    note_dead: Callable[[str, str | None], None] = _note_dead
+    note_dead: Callable[[str, str | None], Awaitable[None]] = _note_dead
     governance_denial: Callable[[str, str, str], str | None] = governance_denial
 
 
@@ -651,7 +649,7 @@ async def _run(
     try:
         return await _session_call(url, token, grant, slug, tool, arguments, proxy)
     except _Unauthorized:
-        await asyncio.to_thread(seams.note_dead, slug, renewed)
+        await seams.note_dead(slug, renewed)
         raise ConnectionCallError(
             409,
             "connection_sign_in_required",

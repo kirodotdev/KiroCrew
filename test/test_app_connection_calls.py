@@ -14,6 +14,7 @@ reaches no answer, error, log line or audit row.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
@@ -386,7 +387,7 @@ class FakeSeams:
     def governance_denial(self, _app: str, _slug: str, _tool: str) -> str | None:
         return self.denial
 
-    def note_dead(self, _slug: str, revision: str | None) -> None:
+    async def note_dead(self, _slug: str, revision: str | None) -> None:
         self.dead.append(revision)
 
     def seams(self) -> calls.Seams:
@@ -638,6 +639,35 @@ async def test_a_401_renews_the_sign_in_once_then_reports(mcp: tuple[FakeMcp, Fa
     assert seams.tokens == [False, True] and len(fake.seen) == 2
     # The renewed grant the vendor also refused is marked dead, so the page offers Connect.
     assert seams.dead == ["rev-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_refused_renewal_refreshes_the_connection_row(
+    mcp: tuple[FakeMcp, FakeSeams], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import crewmate_harness_notice
+    from kiro_crew.dashboard import connect_card_raise
+
+    fake, seams = mcp
+    live = dataclasses.replace(seams.seams(), note_dead=calls._note_dead)
+    monkeypatch.setattr(calls, "DEFAULT_SEAMS", live)
+    pushed: list[str] = []
+    state = SimpleNamespace(push_refresh=pushed.append)
+    monkeypatch.setattr(crewmate_harness_notice, "_STATE", state)
+    monkeypatch.setattr(connect_card_raise, "_dead", {})
+    monkeypatch.setattr(connect_card_raise, "grant_revision", lambda _slug: "rev-1")
+
+    assert await _call() == RESULT
+    fake.unauthorized = 1
+    assert await _call() == RESULT
+    assert pushed == []
+
+    fake.unauthorized = 2
+    with pytest.raises(calls.ConnectionCallError):
+        await _call()
+    assert connect_card_raise.grant_needs_auth(SLUG)
+    assert pushed == ["mcp_servers"]
 
 
 @pytest.mark.parametrize(
@@ -1129,7 +1159,11 @@ async def test_the_real_token_seam_maps_refusals(monkeypatch: pytest.MonkeyPatch
     assert await calls._access_token(SLUG, "rev-7") == (TOKEN, GRANT_A, "rev-7")
     assert asked == [None, "rev-7"]
     marked: list[str | None] = []
-    monkeypatch.setattr(calls, "_note_dead", lambda _slug, revision: marked.append(revision))
+
+    async def note(_slug: str, revision: str | None) -> None:
+        marked.append(revision)
+
+    monkeypatch.setattr(calls, "_note_dead", note)
     monkeypatch.setattr(crew_oauth, "usable_grant", refuse)
     with pytest.raises(calls.ConnectionCallError) as err:
         await calls._access_token(SLUG, None)

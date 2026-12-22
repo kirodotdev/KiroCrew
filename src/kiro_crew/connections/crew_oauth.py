@@ -1136,6 +1136,7 @@ class SignIn:
                     )
                 else:
                     await asyncio.to_thread(target.replace, self.slug, tokens)
+            await _settle_dead_grant(self.slug)
 
         self._write = asyncio.ensure_future(_swap_and_write())
         try:
@@ -1317,11 +1318,20 @@ async def usable_grant(
             # Someone rotated it while this caller waited for the lock.
             return current
         try:
-            return await _refresh(slug, store, current)
+            renewed = await _refresh(slug, store, current)
         except CrewOAuthError as exc:
             _audit("connections_crew_oauth_refresh", "error", slug, exc.code)
             exc.revision = current[1]
             raise
+        await _settle_dead_grant(slug)
+        return renewed
+
+
+async def _settle_dead_grant(slug: str) -> None:
+    """Clear a refused mark that names a replaced or removed grant (``connect_card_raise``)."""
+    from kiro_crew.dashboard.connect_card_raise import settle_dead_grant
+
+    await settle_dead_grant(slug)
 
 
 async def _identified(slug: str, store: TokenStore) -> tuple[Tokens, str]:
@@ -1475,6 +1485,7 @@ async def disconnect(slug: str, store: TokenStore | None = None) -> dict[str, bo
             if await asyncio.to_thread(store.present, slug):
                 await asyncio.to_thread(store.delete, slug)
                 removed = True
+            await _settle_dead_grant(slug)
             _audit("connections_crew_oauth_disconnect", "ok", slug, "revoke_kept_shared")
             return {"removed": removed, "revoked": False, "shared": True}
         for _ in range(_DISCONNECT_ROUNDS):
@@ -1504,6 +1515,7 @@ async def disconnect(slug: str, store: TokenStore | None = None) -> dict[str, bo
             # Still being replaced: drop it anyway and report the revoke as unproven.
             await asyncio.to_thread(store.delete, slug)
             removed, revoked = True, False
+    await _settle_dead_grant(slug)
     revoked = revoked and seen
     _audit("connections_crew_oauth_disconnect", "ok" if revoked or not removed else "partial", slug)
     return {"removed": removed, "revoked": revoked}

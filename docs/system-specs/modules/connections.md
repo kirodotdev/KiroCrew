@@ -687,7 +687,10 @@ offers Sign in again, whose fresh pair replaces the refused one, also when the s
 the anonymous handshake (Online), or answered it and then refused the anonymous `tools/list`
 with HTTP 401 (Error). The provider's card under Settings → Connections reads the same record: a refused Crew-held
 grant is Needs attention with Reconnect, never Connected (`connectionStateFor`), whether the
-proxy or an app's Connection call found it refused. Only the revision the refused request carried is marked, so a
+proxy or an app's Connection call found it refused. Recording a refusal
+(`connect_card_raise.mark_dead_grant`), and a renewal, sign-in or Disconnect that ends one
+(`settle_dead_grant`), pushes the `mcp_servers` refresh, so an open page shows it without a
+reload; a repeated refusal of the same grant pushes none. Only the revision the refused request carried is marked, so a
 grant the owner stored while that request was in flight never reads as refused, unless the
 provider's token endpoint rejected that newer grant's refresh token on the retry. A row with a held grant that
 the page cannot sign in to (added any other way, so the gateway refuses its mint) says in

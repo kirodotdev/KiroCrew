@@ -352,6 +352,76 @@ def test_no_stored_grant_is_never_marked(monkeypatch, tmp_path):
     assert not raise_mod.grant_needs_auth("slack")
 
 
+@pytest.fixture
+def pushed(monkeypatch):
+    """The refresh kinds the gateway pushed to open dashboards."""
+    from kiro_crew import crewmate_harness_notice
+
+    kinds: list[str] = []
+    state = types.SimpleNamespace(push_refresh=kinds.append)
+    monkeypatch.setattr(crewmate_harness_notice, "_STATE", state)
+    monkeypatch.setattr(raise_mod, "_dead", {})
+    return kinds
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_refreshes_the_row_once_per_grant(monkeypatch, tmp_path, pushed):
+    store = _vault_store(monkeypatch, tmp_path)
+    assert not await raise_mod.mark_dead_grant("slack", None)
+    assert pushed == []
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    revision = store.revision("slack")
+    assert await raise_mod.mark_dead_grant("slack", revision)
+    assert await raise_mod.mark_dead_grant("slack", revision)
+    assert pushed == ["mcp_servers"]
+    # The renewal dropped the pair it could not renew: the row lost its grant.
+    store.delete("slack")
+    assert not await raise_mod.mark_dead_grant("slack", revision)
+    assert pushed == ["mcp_servers"] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["renewal", "disconnect", "shared-disconnect", "sign-in"])
+async def test_ending_a_refusal_refreshes_the_row(monkeypatch, tmp_path, pushed, end):
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("github", Tokens("a", "r", None, ""))
+    revision = crew_oauth.ensure_grant_id("github", store)[1]
+
+    async def _post(_slug, _data):
+        return {"access_token": "a2", "refresh_token": "r2", "expires_in": 3600}
+
+    async def _revoke(_slug, _tokens):
+        return True
+
+    client = types.SimpleNamespace(client_id="id", client_secret="sec")
+    monkeypatch.setattr(crew_oauth, "_post_token", _post)
+    monkeypatch.setattr(crew_oauth, "_client", lambda _slug: client)
+    monkeypatch.setattr(crew_oauth, "_revoke", _revoke)
+    monkeypatch.setattr(crew_oauth, "_shares_upstream_grant", lambda *_a: end[0] == "s")
+
+    async def _end(refused):
+        if end == "renewal":
+            await crew_oauth.usable_grant("github", refused=refused, store=store)
+        elif end == "sign-in":
+            sign_in = crew_oauth.SignIn("github")
+            sign_in._client = client
+            sign_in._redirect = "http://127.0.0.1:1/callback"
+            sign_in._done.set_result("code")
+            await sign_in.finish(store)
+        else:
+            await crew_oauth.disconnect("github", store)
+
+    assert await raise_mod.mark_dead_grant("github", revision)
+    pushed.clear()
+    await _end(revision)
+    assert not raise_mod.grant_needs_auth("github")
+    assert pushed == ["mcp_servers"]
+    # Nothing was refused this time, so nothing on the row changes.
+    store.replace("github", Tokens("b", "r", None, ""))
+    await _end(crew_oauth.ensure_grant_id("github", store)[1])
+    assert pushed == ["mcp_servers"]
+
+
 @pytest.mark.asyncio
 async def test_the_card_reads_a_refused_grant_as_needing_a_sign_in(monkeypatch, tmp_path):
     import kiro_crew.connections.status as status
