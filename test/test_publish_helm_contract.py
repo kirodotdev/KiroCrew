@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -73,10 +72,22 @@ def test_the_lane_accepts_a_call_and_keeps_the_existing_version_guard() -> None:
     assert "${IMAGE_REPOSITORY}@${IMAGE_DIGEST}" in recheck["run"]
 
 
-@pytest.mark.skipif(
-    not sys.platform.startswith("linux") or shutil.which("bash") is None,
-    reason="the stamp step runs GNU sed under bash, as on the Linux runner",
-)
+def _host_has_gnu_sed() -> bool:
+    """The stamp step runs GNU `sed -i` under bash, as on the Linux runner."""
+    if shutil.which("bash") is None or shutil.which("sed") is None:
+        return False
+    probe = subprocess.run(
+        ["sed", "--version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=False,
+    )
+    return probe.returncode == 0 and "GNU" in probe.stdout
+
+
+@pytest.mark.skipif(not _host_has_gnu_sed(), reason="the stamp step needs GNU sed and bash")
 class TestStampStep:
     def _run(self, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
         chart = tmp_path / "deploy" / "helm" / "kiro-crew"
