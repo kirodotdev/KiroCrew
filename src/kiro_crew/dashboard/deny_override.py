@@ -439,7 +439,9 @@ def is_teammate_session(slot: Any, *, is_bot: Callable[[Any], bool] | None = Non
 
     A session: a slot a person drives from the dashboard (:func:`slot_is_owners`)
     that is not a Bot's (``background_tasks.is_bot_slot``). A channel-, Slack-, cron-,
-    app- or workflow-bound slot is neither. Never raises; unreadable is not a session.
+    app- or workflow-bound slot is neither, and nor is a read-only chat
+    (``relay_archive``: a relay archive or a reopened cron run's transcript), which
+    nobody drives. Never raises; unreadable is not a session.
     *is_bot* is a check taken once for a loop (``background_tasks.bot_slot_check``).
     """
     try:
@@ -447,10 +449,13 @@ def is_teammate_session(slot: Any, *, is_bot: Callable[[Any], bool] | None = Non
         # ``__path__`` probe per call (``test_facade_read_budget``).
         import kiro_crew.dashboard.state as _state
         from kiro_crew.dashboard.background_tasks import is_bot_slot
+        from kiro_crew.dashboard.relay_archive import is_cron_run_read_only, is_relay_archive
 
         return (
             slot is not None
             and slot_is_owners(slot)
+            and not is_relay_archive(slot)
+            and not is_cron_run_read_only(slot)
             and not (is_bot or is_bot_slot)(slot)
             # A restored slot that may be a Bot's worker is not a session until its
             # saved record is read (``count_restored_workers``).

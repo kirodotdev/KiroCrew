@@ -501,6 +501,12 @@ def test_a_teammates_rights_need_a_slot_a_person_drives(tmp_path) -> None:
     assert is_teammate_session(linked) is False, "a Slack-linked chat is not a session"
     assert is_teammate_session(bot) is False
     assert is_teammate_session(None) is False
+    archive = state.get_or_create_slot("s3")
+    archive.executor = "remote"
+    assert is_teammate_session(archive) is False, "a relay archive is read-only"
+    cron_run = state.get_or_create_slot("s4")
+    cron_run.cron_run_read_only = True
+    assert is_teammate_session(cron_run) is False, "a reopened cron run is read-only"
 
 
 @pytest.mark.asyncio
