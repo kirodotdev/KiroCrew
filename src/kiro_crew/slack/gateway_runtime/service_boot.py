@@ -1499,6 +1499,13 @@ async def run(self: GatewayOrchestrator) -> None:
     # These services can run memory-backed work as soon as they start.
     # Arm them only after preparation; the dashboard socket remains bound
     # throughout recovery so status and owner controls stay available.
+    # The shared deadline clock first, so cron, heartbeat and AutoNudge (below)
+    # find it running when routing part ``scheduler`` is on; off, it never starts.
+    from kiro_crew import routing_core
+
+    clock = getattr(self, "deadline_clock", None)
+    if clock is not None and routing_core.gateway_mode(self, "scheduler") == "on":
+        clock.start()
     await self._start_cron_after_memory_ready()
     await self._init_heartbeat()
 

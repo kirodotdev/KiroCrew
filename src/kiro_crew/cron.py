@@ -58,6 +58,7 @@ from typing import (
 )
 
 if TYPE_CHECKING:
+    from kiro_crew.deadline_clock import DeadlineClock
     from kiro_crew.session import SessionManager
 
 from kiro_crew import platform_compat  # noqa: F401 -- re-exported
@@ -593,6 +594,10 @@ class CronService:
         #: never fires for a pause another process landed and announced.
         self._announced_pauses: dict[str, bool] = {}
         self._timer_task: asyncio.Task[None] | None = None
+        # The shared deadline clock the gateway injects (attach_deadline_clock), and
+        # the routing part ``scheduler``'s mode start() read for it: see wake_timer.
+        self.deadline_clock: DeadlineClock | None = None
+        self._clock_mode = "off"
         # True during an _on_timer() dispatch pass, so _arm_timer() does not
         # cancel self._timer_task before the sweep has spawned its due jobs.
         self._on_timer_running = False
@@ -829,6 +834,9 @@ class CronService:
     _next_wake_secs = _wake_timer._next_wake_secs
     _effective_delay = _wake_timer._effective_delay
     _arm_timer = _wake_timer._arm_timer
+    attach_deadline_clock = _wake_timer.attach_deadline_clock
+    on_clock_due = _wake_timer.on_clock_due
+    _clock_tick = _wake_timer._clock_tick
     _tick_scan_locked = _wake_timer._tick_scan_locked
     _on_timer = _wake_timer._on_timer
     # Running one job: ``kiro_crew.cron_service.service.run_execution``.

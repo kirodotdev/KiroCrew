@@ -28,6 +28,7 @@ place the observation gate never reaches:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import math
 import time
@@ -52,6 +53,7 @@ from kiro_crew.probes import gh_pr
 
 if TYPE_CHECKING:
     from kiro_crew.autonudge import AutoNudgeService
+    from kiro_crew.deadline_clock import DeadlineClock
 
 logger = logging.getLogger("kiro_crew.autonudge")
 
@@ -65,6 +67,17 @@ _WAKE_OWED = "_subject_wake_owed"
 
 #: The longest one stretch of a sleep runs before the wall clock is read again.
 _WALL_CHECK_SECS = 60.0
+
+#: Set by :func:`sleep_until_cycle` for routing part ``scheduler`` on: the shared
+#: clock and the schedule id ``_nap`` parks on instead of ``asyncio.sleep``.
+_NAP_CLOCK: contextvars.ContextVar[tuple[DeadlineClock, str] | None] = contextvars.ContextVar(
+    "autonudge_nap_clock", default=None
+)
+
+
+def nap_schedule_id(loop_id: str) -> str:
+    """The schedule id a loop's sleep parks on, on the shared deadline clock."""
+    return f"autonudge.loop:{loop_id}"
 
 
 async def _nap(secs: float, due: float = math.inf) -> None:
@@ -80,6 +93,15 @@ async def _nap(secs: float, due: float = math.inf) -> None:
     lengthens the nap. Windows keeps the one sleep: on its coarser loop clock each
     sleep can end a little early, which many stretches would add up.
     """
+    on_clock = _NAP_CLOCK.get()
+    if on_clock is not None:
+        # Routing part ``scheduler`` on: one park on the shared clock, which wakes
+        # every ``max_nap`` to read the wall clock -- the same suspend rule as the
+        # stretches below. Windows keeps its one sleep: no wall deadline.
+        clock, schedule_id = on_clock
+        wall_due = None if IS_WINDOWS else due
+        await clock.sleep(schedule_id, max(0.0, secs), wall_due=wall_due)
+        return
     while True:
         stretch = secs if IS_WINDOWS else min(secs, _WALL_CHECK_SECS)
         await asyncio.sleep(stretch)
@@ -111,6 +133,33 @@ async def _read_state(message: str) -> gh_pr.PrObservation | None:
 
 
 async def sleep_until_cycle(svc: AutoNudgeService, loop: NudgeLoop, delay: float) -> None:
+    """:func:`_sleep_until_cycle`, its naps on the shared clock under routing part ``scheduler``.
+
+    ``on``: every ``_nap`` of this sleep parks on the injected clock under the loop's
+    schedule id. ``shadow``: today's sleep, with the deadline noted on the clock
+    while it runs. The read of the mode is the service's, made once at its start.
+    """
+    clock = getattr(svc, "deadline_clock", None)
+    mode = getattr(svc, "_clock_mode", "off")
+    if clock is None or mode == "off":
+        await _sleep_until_cycle(svc, loop, delay)
+        return
+    schedule_id = nap_schedule_id(loop.id)
+    if mode == "shadow":
+        clock.note(schedule_id, delay)
+        try:
+            await _sleep_until_cycle(svc, loop, delay)
+        finally:
+            clock.drop_note(schedule_id)
+        return
+    token = _NAP_CLOCK.set((clock, schedule_id))
+    try:
+        await _sleep_until_cycle(svc, loop, delay)
+    finally:
+        _NAP_CLOCK.reset(token)
+
+
+async def _sleep_until_cycle(svc: AutoNudgeService, loop: NudgeLoop, delay: float) -> None:
     """Sleep *delay* seconds, ending early when an ungated loop's head needs a re-sync.
 
     A loop with a monitor, a gated loop, a loop naming no single pull request and a

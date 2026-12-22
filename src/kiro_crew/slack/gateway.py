@@ -742,6 +742,7 @@ from kiro_crew.wecom.gateway import warn_if_channel_uncredentialed
 if TYPE_CHECKING:
     from kiro_crew.adaptive.controller import AdaptiveController
     from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.deadline_clock import DeadlineClock, DueFanout
     from kiro_crew.discord.client import DiscordClient
     from kiro_crew.imessage.client import IMessageClient
     from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
@@ -855,6 +856,8 @@ class GatewayOrchestrator:
     _cron_reconciled: bool
     _cron_armed: bool
     heartbeat_svc: HeartbeatService | None
+    deadline_clock: "DeadlineClock | None"
+    _due_fanout: "DueFanout"
     autonudge_svc: AutoNudgeService | None
     secretary_svc: object | None
     subagent_mgr: SubagentManager | None

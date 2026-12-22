@@ -1445,6 +1445,9 @@ async def _start_cron_after_memory_ready(self: GatewayOrchestrator) -> None:
     startup = getattr(self, "_memory_startup", None)
     if startup is not None and (startup.stopped or not startup.ready):
         raise RuntimeError("Cron scheduler cannot start before memory preparation completes")
+    clock = getattr(self, "deadline_clock", None)
+    if clock is not None:
+        self.cron_svc.attach_deadline_clock(clock, self._due_fanout)
     await self.cron_svc.start()
     self._cron_armed = True
     # The stale-wake job exists in every build but LTS, so it is matched once here,

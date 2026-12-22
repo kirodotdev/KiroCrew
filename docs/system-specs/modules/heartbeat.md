@@ -69,6 +69,10 @@ Progress: 3/5 files processed. HEARTBEAT_KEEP
 - `stop()` cancels the loop, the running pass and the backup pass; `wait_closed()` awaits them (bounded by `_STOP_DRAIN_SECS`), so a cancelled turn unwinds its session release and cycle-end recycle before gateway shutdown moves on. A cancelled pass rewrites nothing: its tasks stay in `HEARTBEAT.md`
 - Uses dedicated `heartbeat:task` session key — no interference with user or cron sessions
 
+## Tick on the shared deadline clock (routing part `scheduler`)
+
+`start()` reads `routing_core.mode("scheduler")` once (`deadline_clock.mode_at_start`; a flip applies at the next start). With `on` and the gateway's clock injected (`attach_deadline_clock`) and running, no `_loop` task runs: the clock holds the deadline `heartbeat.tick`, its due event (`on_clock_due`) counts the tick and starts the beat as `_task`, and the beat reschedules itself once it ends. The next tick is `SkipWhenBusy.next_due(end, end, interval)`, one interval past the beat's end, which is `_loop`'s anchor, so the cadence, the tick counters and the keep ladder are unchanged. `stop()` cancels the deadline and the running beat; `wait_closed()` drains as before. `shadow` keeps `_loop` and notes each wait on the clock; `off`, or `on` with no running clock, is `_loop`.
+
 ## Per-Task Timeout (Unattended Turn Bound)
 
 A heartbeat turn runs without a human present. The `_heartbeat_task` callback in

@@ -422,6 +422,11 @@ async def _stop_services_and_sessions(
         self._shutdown_step = "stopping the heartbeat"
         self.heartbeat_svc.stop()
         await self.heartbeat_svc.wait_closed()
+    # After the three services it feeds: AutoNudge drained before this teardown,
+    # cron and heartbeat stopped just above.
+    clock = getattr(self, "deadline_clock", None)
+    if clock is not None:
+        await clock.stop()
 
     # Channel MCP servers run in their own process groups: stop them here, or a
     # server would keep reading its chat app after the gateway is gone.

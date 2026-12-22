@@ -10,7 +10,12 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_admission_deferring``, ``_admission_last_log``,
+With routing part ``scheduler`` on (read once at ``start()``), the wait between
+wakes is a deadline on the injected shared clock instead of a sleeping task; the
+arm guards, the delay and the sweep are the same. ``shadow`` keeps the task and
+notes the deadline on the clock. Both fields are read through ``getattr``.
+
+Instance fields written: ``deadline_clock``, ``_admission_deferring``, ``_admission_last_log``,
 ``_last_tick_ts``, ``_on_timer_running``, ``_timer_task``.
 
 Instance fields read: ``_breaker_deferred``, ``_dir``, ``_jobs``, ``_load_failed``, ``_loop``,
@@ -32,9 +37,14 @@ from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
+    from kiro_crew.deadline_clock import DeadlineClock, DueFanout
+    from kiro_crew.event_core import Event
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
 logger = logging.getLogger("kiro_crew.cron")
+
+#: The cron timer's schedule id on the shared deadline clock (routing part ``scheduler``).
+CRON_TIMER_ID = "cron.timer"
 
 
 # ── Timer ──
@@ -103,11 +113,21 @@ def _arm_timer(self: CronService) -> None:
         return
     if self._timer_task and not self._timer_task.done() and self._timer_task is not current:
         self._timer_task.cancel()
+    clock_mode = getattr(self, "_clock_mode", "off")
+    clock = getattr(self, "deadline_clock", None)
+    if clock_mode == "on" and clock is not None:
+        # The pending wait is a clock deadline now: cancel it as the task above.
+        clock.cancel(CRON_TIMER_ID)
     if not self._running:
         return
     delay = self._effective_delay()
 
     logger.debug("Cron: next timer in %.1fs", delay)
+    if clock_mode == "on" and clock is not None:
+        clock.schedule(CRON_TIMER_ID, delay)  # due -> on_clock_due -> _clock_tick
+        return
+    if clock_mode == "shadow" and clock is not None:
+        clock.note(CRON_TIMER_ID, delay)
 
     async def _tick() -> None:
         try:
@@ -126,6 +146,36 @@ def _arm_timer(self: CronService) -> None:
                     self._arm_timer()
 
     self._timer_task = asyncio.create_task(_tick())
+
+
+def attach_deadline_clock(self: CronService, clock: DeadlineClock, fanout: DueFanout) -> None:
+    """Take the gateway's shared clock; ``start()`` decides whether the timer uses it."""
+    self.deadline_clock = clock
+    fanout.register(CRON_TIMER_ID, self.on_clock_due)
+
+
+def on_clock_due(self: CronService, _event: Event) -> None:
+    """The shared clock's ``due`` for :data:`CRON_TIMER_ID`: start the sweep task.
+
+    ``scheduler`` on only. The task is ``_tick`` past its wait, so the arm guards
+    above read it as they read today's timer task.
+    """
+    self._timer_task = asyncio.create_task(self._clock_tick())
+
+
+async def _clock_tick(self: CronService) -> None:
+    """``_arm_timer``'s ``_tick`` after the wait, for a wake the shared clock emitted."""
+    if shutdown_event.is_set():
+        return  # shutdown signaled
+    if self._running:
+        try:
+            await self._on_timer()
+        except Exception:
+            logger.exception("Cron timer error — will re-arm")
+        finally:
+            # Always re-arm, even after errors
+            if self._running:
+                self._arm_timer()
 
 
 def _tick_scan_locked(self: CronService) -> list[CronJob]:

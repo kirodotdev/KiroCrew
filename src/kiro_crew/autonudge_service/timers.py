@@ -52,6 +52,7 @@ from kiro_crew.autonudge_service.model import (
 )
 from kiro_crew.autonudge_service.store import _STORE_VERSION
 from kiro_crew.autonudge_service.subject import loop_subject
+from kiro_crew.event_core import DeferWhenBusy
 from kiro_crew.monitoring.models import MONITOR_STATE_VERSION, MonitorDispatchResult
 
 if TYPE_CHECKING:
@@ -98,6 +99,10 @@ _CAP_STOP_GRACE_SECS = 120.0
 # keeps the reconciler from mistaking short-lived live states (a running user
 # turn, a mutation window) for strandings; see _reconcile_once.
 _RECONCILE_INTERVAL_SECS = 60
+
+
+#: The reconciler's schedule id on the shared deadline clock (routing part ``scheduler``).
+RECONCILE_SCHEDULE_ID = "autonudge.reconcile"
 
 
 def _resolve_beat(beat: "asyncio.Future[None]") -> None:
@@ -1333,7 +1338,14 @@ def _arm_from_deadline(
         self._arm_timer(loop, delay=SUBJECT_READ_SECS)
         return
     remaining = loop.next_due_ts - now
-    if remaining <= 0:
+    if remaining <= 0 and getattr(self, "_clock_mode", "off") == "on":
+        # Routing part ``scheduler`` on: the overdue beat is the defer policy, which
+        # keeps the deadline and retries shortly after now -- the same delay.
+        policy = getattr(self, "_busy_policy", None) or DeferWhenBusy(
+            retry_secs=float(seams._OVERDUE_REARM_SECS)
+        )
+        delay = policy.next_due(loop.next_due_ts, now, float(loop.idle_secs)) - now
+    elif remaining <= 0:
         delay = float(seams._OVERDUE_REARM_SECS)
     else:
         delay = min(remaining, float(loop.idle_secs))
@@ -1364,13 +1376,22 @@ async def _reconcile_forever(self: AutoNudgeService) -> None:
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
     ev_loop = asyncio.get_running_loop()
+    clock = getattr(self, "deadline_clock", None)
+    mode = getattr(self, "_clock_mode", "off") if clock is not None else "off"
     while True:
-        beat: asyncio.Future[None] = ev_loop.create_future()
-        handle = ev_loop.call_later(seams._RECONCILE_INTERVAL_SECS, _resolve_beat, beat)
-        try:
-            await beat
-        finally:
-            handle.cancel()
+        if mode == "on" and clock is not None:
+            # Routing part ``scheduler`` on: the beat is a park on the shared clock,
+            # which waits on an event, never ``asyncio.sleep``, for the same reason.
+            await clock.sleep(RECONCILE_SCHEDULE_ID, seams._RECONCILE_INTERVAL_SECS)
+        else:
+            if mode == "shadow" and clock is not None:
+                clock.note(RECONCILE_SCHEDULE_ID, seams._RECONCILE_INTERVAL_SECS)
+            beat: asyncio.Future[None] = ev_loop.create_future()
+            handle = ev_loop.call_later(seams._RECONCILE_INTERVAL_SECS, _resolve_beat, beat)
+            try:
+                await beat
+            finally:
+                handle.cancel()
         if shutdown_event.is_set():
             return
         try:

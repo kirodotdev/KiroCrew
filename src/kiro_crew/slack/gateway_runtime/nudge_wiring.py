@@ -717,6 +717,14 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
     # observer first so that transition cannot fall between startup and
     # terminal replay.
     self.autonudge_svc.subscribe(_observer)
+    clock = getattr(self, "deadline_clock", None)
+    if clock is not None:
+        from kiro_crew.autonudge import _OVERDUE_REARM_SECS
+        from kiro_crew.event_core import DeferWhenBusy
+
+        self.autonudge_svc.attach_deadline_clock(
+            clock, self._due_fanout, DeferWhenBusy(retry_secs=float(_OVERDUE_REARM_SECS))
+        )
     await self.autonudge_svc.start()
     # A persisted terminal transition and its notification are separate
     # durable steps. Replay any notice not proven delivered; marking only

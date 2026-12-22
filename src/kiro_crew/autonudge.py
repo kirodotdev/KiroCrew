@@ -194,6 +194,8 @@ from kiro_crew.config.loader import data_home  # noqa: F401 -- re-exported
 from kiro_crew.config.loader import config_dir
 from kiro_crew.config.paths import legacy_home
 from kiro_crew.constants import MAX_BANNER_CHARS  # noqa: F401 -- re-exported
+from kiro_crew.deadline_clock import DeadlineClock, DueFanout, mode_at_start
+from kiro_crew.event_core import BusyPolicy, DeferWhenBusy, SkipWhenBusy
 from kiro_crew.monitoring.decision import (  # noqa: F401 -- re-exported
     decide_monitor,
     monitor_budget_reason,
@@ -241,6 +243,10 @@ from kiro_crew.probes import targets  # noqa: F401 -- re-exported
 from kiro_crew.security import redact_credentials  # noqa: F401 -- re-exported
 from kiro_crew.security import redact_exfiltration_urls  # noqa: F401 -- re-exported
 from kiro_crew.security import is_sensitive_path
+
+# shortcut: the frozen policies' read-only ``name`` does not match the Protocol's
+# settable one under mypy; drop the concrete names once it is a read-only property.
+_Busy = BusyPolicy | SkipWhenBusy | DeferWhenBusy
 
 logger = logging.getLogger(__name__)
 
@@ -742,6 +748,15 @@ class AutoNudgeService:
         # The periodic reconciler task (see _reconcile_forever). Owned by
         # start()/stop(); None while the service is not running.
         self._reconciler: asyncio.Task | None = None
+        # The shared deadline clock the gateway injects (attach_deadline_clock), and
+        # the routing part ``scheduler``'s mode start() read for it. ``on`` moves only
+        # the waits onto it (``subject_reads._nap``, the reconciler's beat); the
+        # per-loop timer tasks and their cancellation policy stay.
+        self.deadline_clock: DeadlineClock | None = None
+        self._clock_mode = "off"
+        # What an overdue re-arm does under ``on``: defer, keeping the deadline
+        # (``DeferWhenBusy``; None reads ``_OVERDUE_REARM_SECS`` at the arm).
+        self._busy_policy: _Busy | None = None
         # Loop ids the previous reconciler pass found eligible-and-unarmed.
         # A rescue requires membership here AND a second eligible observation
         # (see _reconcile_once); notify_user_input clears a slot's candidacy,
@@ -965,6 +980,9 @@ class AutoNudgeService:
         if not enabled():
             logger.info("AutoNudge disabled (KIROCREW_AUTONUDGE is 0/false/no)")
             return
+        # Routing part ``scheduler``, read once per start, before any timer is armed:
+        # a flip applies at the next start.
+        self._clock_mode = mode_at_start(self.deadline_clock, "autonudge")
         # A restart after shutdown() opens a NEW generation, so a lease captured
         # before the previous closure cannot write into this one.
         if not self._accepting_mutations:
@@ -1058,6 +1076,18 @@ class AutoNudgeService:
         ):
             self._reconciler = asyncio.create_task(self._reconcile_forever())
         logger.info("AutoNudge started")
+
+    def attach_deadline_clock(
+        self, clock: DeadlineClock, _fanout: DueFanout, busy: _Busy | None = None
+    ) -> None:
+        """Take the gateway's shared clock; ``start()`` decides whether the waits use it.
+
+        AutoNudge only parks tasks on the clock (``DeadlineClock.sleep``), so it
+        registers no due receiver on the fan-out. *busy* is the defer policy an
+        overdue re-arm follows under ``on``.
+        """
+        self.deadline_clock = clock
+        self._busy_policy = busy
 
     def stop(self, *, preserve_admitted: bool = False) -> None:
         # Retire the reconciler first so a pass cannot re-arm a timer this

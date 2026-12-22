@@ -12,8 +12,8 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_loop``, ``_reaper_task``, ``_running``, ``_timer_task``,
-``quarantined_store``.
+Instance fields written: ``_clock_mode``, ``_loop``, ``_reaper_task``, ``_running``,
+``_timer_task``, ``quarantined_store``.
 
 Instance fields read: ``_held_run_records``, ``_history``, ``_interrupt_alerts``, ``_jobs``,
 ``_load_failed``, ``_path``, ``_pending_removals``.
@@ -28,8 +28,10 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 
 from kiro_crew import host_timezone
 from kiro_crew.cron_service.model import CronJob
+from kiro_crew.cron_service.service.wake_timer import CRON_TIMER_ID
 from kiro_crew.cron_service.store import CronStoreBusy, quarantine_unreadable_store
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
+from kiro_crew.deadline_clock import mode_at_start
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -131,6 +133,8 @@ async def start(self: CronService) -> None:
     # timer fires. The breaker must have paused it by then or the boot
     # re-runs the crash.
     await asyncio.to_thread(self._apply_loop_stall_breaker)
+    # Routing part ``scheduler``, read once per start: a flip applies at the next one.
+    self._clock_mode = mode_at_start(getattr(self, "deadline_clock", None), "cron")
     self._arm_timer()
     logger.info("Cron service started with %d jobs", len(self._jobs))
 
@@ -162,6 +166,10 @@ async def stop(self: CronService) -> None:
     if self._timer_task:
         self._timer_task.cancel()
         self._timer_task = None
+    clock = getattr(self, "deadline_clock", None)
+    if clock is not None:
+        clock.cancel(CRON_TIMER_ID)
+        clock.drop_note(CRON_TIMER_ID)
     claims = [claim for claim in self._claims.values() if claim.task is not None]
     tasks = [claim.task for claim in claims if claim.task is not None]
     for claim in claims:

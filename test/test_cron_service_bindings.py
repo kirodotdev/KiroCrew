@@ -80,6 +80,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_chat_folder_ids_locked": ("function", False, "67a56d539800", "job_ownership"),
     "_claim_run": ("function", False, "3a245ae51baf", "run_registry"),
     "_claims": ("property", False, "61d4362847a8", "cron"),
+    "_clock_tick": ("function", True, "b60c5fea256e", "wake_timer"),
     "_compute_jitter": ("staticmethod", False, "8d1f5b45e4eb", "cron_service.schedule"),
     "_delete_history_of": ("function", False, "bd77ce5a8186", "cron"),
     "_drain_pending_removals_locked": ("function", False, "6806e867af4e", "job_removal"),
@@ -97,6 +98,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_forget_store_document": ("function", False, "b60c5fea256e", "store_sync"),
     "_guard_off_event_loop": ("staticmethod", False, "6d7a93dbe237", "cron"),
     "_handles_of": ("staticmethod", False, "22fc29ddcddf", "run_kill"),
+    "attach_deadline_clock": ("function", False, "93e82dad51e6", "wake_timer"),
+    "on_clock_due": ("function", False, "985ac420ecaa", "wake_timer"),
     # The breaker's filing of a run a hard exit cut short, when no dump explains it.
     "_file_cut_run": ("function", False, "648a677d2f09", "stall_breaker"),
     "_hold_run_record": ("function", False, "205f7c442654", "run_merge"),

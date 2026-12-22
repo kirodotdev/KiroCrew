@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Callable, Coroutine, NamedTuple
 from kiro_crew import memory_backup, memory_disk, platform_compat, shutdown_event
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.deadline_clock import DeadlineClock, DueFanout, mode_at_start
+from kiro_crew.event_core import BusyPolicy, DeferWhenBusy, Event, SkipWhenBusy
 from kiro_crew.executors import maintenance_executor
 from kiro_crew.llm_helpers import append_fallback_story
 from kiro_crew.log_gate import info_past_default_gate
@@ -323,6 +325,15 @@ def _read_heartbeat_file(path: Path) -> str | None:
         return None
 
 
+# shortcut: the frozen policies' read-only ``name`` does not match the Protocol's
+# settable one under mypy, so the concrete classes are named too; drop them once
+# ``ports.BusyPolicy.name`` is a read-only property.
+_Busy = BusyPolicy | SkipWhenBusy | DeferWhenBusy
+
+#: The heartbeat tick's schedule id on the shared deadline clock (routing part ``scheduler``).
+HEARTBEAT_TICK_ID = "heartbeat.tick"
+
+
 class HeartbeatService:
     """Periodic wake-up that runs background maintenance tasks."""
 
@@ -364,6 +375,23 @@ class HeartbeatService:
         # again. ``_clock`` is a seam for tests.
         self._keep_table: dict[tuple[str, str], tuple[int, float]] = {}
         self._clock: Callable[[], float] = time.monotonic
+        # The shared deadline clock the gateway injects (attach_deadline_clock), and
+        # the routing part ``scheduler``'s mode start() read for it. ``on``: the wait
+        # between beats is a clock deadline and each beat is its own task (``_task``).
+        self.deadline_clock: DeadlineClock | None = None
+        self._clock_mode = "off"
+        # A tick that would fall while a beat runs is skipped: the next one is one
+        # interval past the beat's end (``SkipWhenBusy``, the Heartbeat promise).
+        self._busy_policy: _Busy = SkipWhenBusy()
+
+    def attach_deadline_clock(
+        self, clock: DeadlineClock, fanout: DueFanout, busy: _Busy | None = None
+    ) -> None:
+        """Take the gateway's shared clock; ``start()`` decides whether the tick uses it."""
+        self.deadline_clock = clock
+        if busy is not None:
+            self._busy_policy = busy
+        fanout.register(HEARTBEAT_TICK_ID, self.on_clock_due)
 
     async def start(self) -> None:
         # Off the loop: start() is awaited on the gateway boot path, before
@@ -371,7 +399,13 @@ class HeartbeatService:
         # volume where mkdir + write_text block (AUTOSDE
         # no-blocking-call-on-event-loop, no-new-work-on-gateway-boot-path).
         await asyncio.to_thread(_ensure_heartbeat_file, heartbeat_path())
-        self._task = asyncio.create_task(self._loop())
+        # Routing part ``scheduler``, read once per start: a flip applies at the next one.
+        self._clock_mode = mode_at_start(getattr(self, "deadline_clock", None), "heartbeat")
+        if self._clock_mode == "on" and self.deadline_clock is not None:
+            if not shutdown_event.is_set():
+                self.deadline_clock.schedule(HEARTBEAT_TICK_ID, self._interval)
+        else:
+            self._task = asyncio.create_task(self._loop())
         logger.info("Heartbeat started (interval=%ds)", self._interval)
         if not tasks_enabled():
             # Past the default gate: the person who turned tasks off runs at it.
@@ -391,6 +425,10 @@ class HeartbeatService:
             self._task.cancel()
             self._stopped_tasks.append(self._task)
             self._task = None
+        clock = getattr(self, "deadline_clock", None)
+        if clock is not None:
+            clock.cancel(HEARTBEAT_TICK_ID)
+            clock.drop_note(HEARTBEAT_TICK_ID)
 
     async def wait_closed(self) -> None:
         """Await the tasks ``stop()`` cancelled, bounded by ``_STOP_DRAIN_SECS``.
@@ -415,6 +453,9 @@ class HeartbeatService:
 
     async def _loop(self) -> None:
         while not shutdown_event.is_set():
+            shadow_clock = getattr(self, "deadline_clock", None)
+            if shadow_clock is not None and getattr(self, "_clock_mode", "off") == "shadow":
+                shadow_clock.note(HEARTBEAT_TICK_ID, self._interval)
             try:
                 await asyncio.wait_for(shutdown_event.wait(), timeout=self._interval)
                 return  # shutdown signaled
@@ -425,6 +466,26 @@ class HeartbeatService:
                 await self._beat()
             except Exception:
                 logger.warning("Heartbeat tick failed", exc_info=True)
+
+    def on_clock_due(self, _event: Event) -> None:
+        """The shared clock's ``due`` for :data:`HEARTBEAT_TICK_ID`: one ``_loop`` pass."""
+        if shutdown_event.is_set():
+            return  # shutdown signaled
+        self._tick += 1
+        self._task = asyncio.create_task(self._clock_beat())
+
+    async def _clock_beat(self) -> None:
+        """Beat, then wait the interval from the beat's END, as ``_loop`` does."""
+        try:
+            await self._beat()
+        except Exception:
+            logger.warning("Heartbeat tick failed", exc_info=True)
+        if not shutdown_event.is_set() and self.deadline_clock is not None:
+            # Busy until now: the ticks the beat covered are skipped, and the next
+            # is one interval from its end, as ``_loop``'s wait after the beat.
+            end = self._clock()
+            delay = self._busy_policy.next_due(end, end, self._interval) - end
+            self.deadline_clock.schedule(HEARTBEAT_TICK_ID, delay)
 
     async def _beat(self) -> None:
         from kiro_crew.memory_startup import (

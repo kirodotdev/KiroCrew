@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew import routing_core
+from kiro_crew.deadline_clock import DeadlineClock, DueFanout
 from kiro_crew.event_core.ports import Guard
 from kiro_crew.runtime_port import Runtime
 from kiro_crew.watch_queries import AutoNudgeLoopDrives
@@ -49,3 +50,13 @@ def inbound_guards() -> tuple[Guard, ...]:
     with the core off.
     """
     return ()
+
+
+def deadline_clock() -> tuple[DeadlineClock, DueFanout]:
+    """The gateway's one shared clock (routing part ``scheduler``) and its due fan-out.
+
+    Built at boot and injected into the cron, heartbeat and AutoNudge services;
+    started before they start and stopped after they stop.
+    """
+    fanout = DueFanout()
+    return DeadlineClock(fanout), fanout
