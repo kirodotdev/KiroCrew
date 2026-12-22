@@ -173,8 +173,13 @@ _CHATS_ATTR = "_http_rule_chats"
 #: rule a chat's next start begins from. A gateway restart starts with none, and so PENDING.
 _HANDED_BACK: dict[str, None] = {}
 _HANDED_BACK_MAX = 4096
+#: Sessions one engine's tables keep, the oldest dropped first (it is asked again as
+#: PENDING), and the longest name or state the engine gives that is kept: a frame may
+#: name a session this gateway never starts, so no session's end drops its row.
+_MAX_SESSIONS = 4096
+_MAX_TEXT = 256
 #: Sends in flight, so the loop keeps a reference to each until it lands.
-_SENDS: set[asyncio.Task[None]] = set()
+_SENDS: set[asyncio.Task[bool]] = set()
 
 
 def _table(runtime: Any, attr: str) -> Any:
@@ -211,7 +216,21 @@ def note_handed_back_start(runtime: Any, stub_session_token: str, session_key: s
     With none of Kiro Crew's own on the front either it gets no grant, and a frame that
     ends the hand-back must still reach the chat's kept rule.
     """
-    _table(runtime, _CHATS_ATTR)[stub_session_token] = session_key
+    chats = _table(runtime, _CHATS_ATTR)
+    chats[stub_session_token] = session_key
+    _bounded(chats)
+
+
+def _bounded(table: dict[str, Any]) -> None:
+    while len(table) > _MAX_SESSIONS:
+        del table[next(iter(table))]
+
+
+def _kept(value: Any) -> Any:
+    """A frame's field as :func:`verdict` compares it; one no verdict names is not held."""
+    if value is None or isinstance(value, bool):
+        return value
+    return value if isinstance(value, str) and len(value) <= _MAX_TEXT else "unreadable"
 
 
 def note_frame(runtime: Any, method: Any, params: Any) -> None:
@@ -220,10 +239,13 @@ def note_frame(runtime: Any, method: Any, params: Any) -> None:
     if fields is None or not isinstance(params, Mapping):
         return
     session_id = params.get("sessionId")
-    if not isinstance(session_id, str) or not session_id:
+    if not isinstance(session_id, str) or not 0 < len(session_id) <= _MAX_TEXT:
         return
-    frames = _table(runtime, _FRAMES_ATTR).setdefault(session_id, {})
-    frames[method] = {f: params.get(f) for f in fields if f in params}
+    table = _table(runtime, _FRAMES_ATTR)
+    table.setdefault(session_id, {})[method] = {
+        f: _kept(params.get(f)) for f in fields if f in params
+    }
+    _bounded(table)
     if session_id in _table(runtime, _BOUND_ATTR):
         _decide(runtime, session_id)
 
@@ -293,7 +315,7 @@ def _set(stub: str, granted: Any, rule: str, session_id: str) -> None:
 
 
 def _send(socket_path: str, stub: str, rule: str) -> None:
-    """Send gatewayd the ``http_rule`` frame without waiting; a lost one rides the re-grant."""
+    """Send gatewayd the ``http_rule`` frame without waiting; a lost one is sent again."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -313,19 +335,43 @@ def resend_if_changed(stub: str, granted: Any, carried: Any) -> None:
         _send(granted.socket_path, stub, rule)
 
 
-async def _send_rule(socket_path: str, stub: str, rule: str) -> None:
-    from kiro_crew.mcp_gateway.http_session import _ask
+async def _send_rule(socket_path: str, stub: str, rule: str) -> bool:
+    """Send one verdict; whether gatewayd answered at all.
+
+    One it took for a grant it holds is not sent again (:func:`resend_owed`).
+    """
+    from kiro_crew.mcp_gateway.http_session import _GRANTED, _ask
 
     frame = {"type": "http_rule", "stub_session_token": stub, "rule": rule}
     try:
         answer = await asyncio.wait_for(_ask(socket_path, frame), _SEND_TIMEOUT_SECS)
     except (OSError, ValueError, asyncio.TimeoutError) as exc:
-        # Its grant stays PENDING at gatewayd, which refuses the session's other
-        # servers at the bound; a re-grant after a gatewayd restart carries it.
         logger.info("http MCP organization rule not delivered (%s)", type(exc).__name__)
-        return
+        return False
     if not isinstance(answer, dict) or answer.get("type") != "http-rule-taken":
         logger.info("http MCP organization rule not taken (%r)", answer)
+        return True
+    if answer.get("grants") and (granted := _GRANTED.get(stub)) is not None:
+        granted.rule_taken = rule
+    return True
+
+
+async def resend_owed(socket_path: str, daemon_pid: int) -> None:
+    """Send each verdict the daemon has not answered for again, on every liveness pong.
+
+    A verdict that replaced another would otherwise leave gatewayd serving under the old
+    one. A record another daemon granted is left to its re-grant, which carries it.
+    Stops at the first the daemon does not answer: the rest wait for the next pong.
+    """
+    from kiro_crew.mcp_gateway.http_session import _GRANTED
+
+    for stub, granted in list(_GRANTED.items()):
+        rule = granted.frame.get("rule") or PENDING
+        if (granted.socket_path, granted.daemon_pid) != (socket_path, daemon_pid):
+            continue
+        if rule not in (PENDING, granted.rule_taken) and _GRANTED.get(stub) is granted:
+            if not await _send_rule(socket_path, stub, rule):
+                return
 
 
 def hand_back_at_turn(provider: Any) -> None:

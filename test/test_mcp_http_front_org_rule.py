@@ -701,3 +701,33 @@ async def test_the_front_holds_a_third_party_request_until_the_verdict_and_refus
                     assert "could not read" in (await resp.json())["error"]["message"]
     finally:
         await http_front.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_gatewayd_did_not_take_is_sent_again_until_it_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record = _record(STUB, "dashboard:chat-a", {THIRD: []})
+    record.daemon_pid = 7
+    record.frame = dict(record.frame, rule=http_rule.NOT_IN_FORCE)
+    record.rule_taken = http_rule.NOT_IN_FORCE
+    asked: list[str] = []
+    answers: list[Any] = [ConnectionRefusedError(), {}, {"type": "http-rule-taken", "grants": 1}]
+
+    async def ask(path: str, frame: dict[str, Any]) -> Any:
+        asked.append(frame["rule"])
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(http_session, "_ask", ask)
+    # The servers go back to the engine now, and the frame that says so is lost: gatewayd would go on
+    # serving under the old verdict.
+    http_rule._set(STUB, record, http_rule.HAND_BACK, "s1")
+    await asyncio.gather(*http_rule._SENDS)
+    await http_rule.resend_owed("/sock", 8)  # another daemon: its re-grant carries it
+    assert len(asked) == 1
+    for _ in range(3):
+        await http_rule.resend_owed("/sock", 7)
+    assert asked == [http_rule.HAND_BACK] * 3 and record.rule_taken == http_rule.HAND_BACK

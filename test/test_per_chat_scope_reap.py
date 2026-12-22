@@ -72,6 +72,30 @@ async def test_a_dead_gatewayd_s_copy_scopes_are_stopped_even_when_their_pids_ar
 
 
 @pytest.mark.asyncio
+async def test_a_scope_that_did_not_stop_is_tried_again_at_the_next_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = backend_record.record_path(tmp_path / "gw.sock")
+    record.write_text(f"999999999 s1 {UNIT_A}\n999999998 s2 {UNIT_B}\n", encoding="utf-8")
+    tried: list[str] = []
+    up = {UNIT_A}
+
+    async def _stop(unit: str) -> bool:
+        tried.append(unit)
+        return unit in up
+
+    monkeypatch.setattr(per_chat_copy, "stop_scope", _stop)
+    await backend_record.reap_all(backend_record.detach(record), reason="test")
+    (kept,) = backend_record.detach(record)
+    assert backend_record.parse_units(kept.read_text(encoding="utf-8")) == [UNIT_B]
+    # No pid goes with it: the next reap signals no process for it.
+    assert backend_record.parse(kept.read_text(encoding="utf-8")) == []
+    up.add(UNIT_B)
+    await backend_record.reap_all([kept], reason="test")
+    assert tried == [UNIT_A, UNIT_B, UNIT_B] and backend_record.detach(record) == []
+
+
+@pytest.mark.asyncio
 async def test_a_reap_stops_no_unit_it_did_not_name(tmp_path: Path, stopped: list[str]) -> None:
     record = tmp_path / "gw.sock.backends"
     record.write_text(

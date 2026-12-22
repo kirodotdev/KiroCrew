@@ -173,6 +173,23 @@ def revoked_on_failed_start(start: Any) -> Any:
     return wrapper
 
 
+def _stop_checked(path: Any, pong: dict[str, Any]) -> str:
+    """``daemon_control.stop_daemon`` for the daemon *pong* came from, and no other.
+
+    The caller read that pong's owner, so a daemon that took the socket since (another
+    gateway's) is not signalled: ``absent``, and the spawn's own election meets it.
+    """
+    from kiro_crew.mcp_gateway import daemon_control  # noqa: PLC0415 -- on only
+
+    info = daemon_control.describe_daemon_detailed(path).info
+    if info is not None and (info.pid, info.start_time) != (
+        pong.get("pid"),
+        str(pong.get("start_time") or ""),
+    ):
+        return "absent"
+    return daemon_control.stop_daemon(path)
+
+
 async def adopt_or_restart(self: GatewayManager) -> str:
     """The answer to a drifted daemon that would not stand down: adopt it, or replace it.
 
@@ -188,7 +205,6 @@ async def adopt_or_restart(self: GatewayManager) -> str:
 
     if not runtime_fabric_on():
         return _manager._ADOPT
-    from kiro_crew.mcp_gateway.daemon_control import stop_daemon  # noqa: PLC0415
     from kiro_crew.mcp_gateway.http_rule import FRONT_RULE_VERSION  # noqa: PLC0415
 
     pong = await self._ping_payload()
@@ -197,7 +213,10 @@ async def adopt_or_restart(self: GatewayManager) -> str:
     if pong.get("runtime_fabric") is True and pong.get("front_rule") == FRONT_RULE_VERSION:
         return _manager._ADOPT
     path = self._spec.socket_path
-    outcome = await asyncio.to_thread(stop_daemon, path)
+    outcome = await asyncio.to_thread(_stop_checked, path, pong)
+    if outcome == "draining":
+        # Signalled and shutting down: it takes no session, and its lock is still held.
+        return _manager._ABORT
     if outcome in ("stopped", "absent"):
         logger.warning(
             "mcp-gateway: the daemon on %s (pid %s) does not hold this gateway's HTTP front "

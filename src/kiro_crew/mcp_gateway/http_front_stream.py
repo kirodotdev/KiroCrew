@@ -100,7 +100,7 @@ async def _handle_get(request: Any) -> Any:
     from kiro_crew.mcp_gateway import http_rule
 
     grant = await front._authorized_or_held(request)
-    if grant is None:
+    if grant is None or front._STATE.get("stopping"):
         return front._refuse(request, 401)
     session_id = request.headers.get("Mcp-Session-Id", "")
     server = request.match_info.get("server", "")

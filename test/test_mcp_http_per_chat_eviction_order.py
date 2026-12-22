@@ -15,10 +15,10 @@ from typing import Any, Iterator
 
 import pytest
 
-from kiro_crew.mcp_gateway import http_per_chat, per_chat_record
+from kiro_crew.mcp_gateway import http_front_events, http_per_chat, per_chat_record
 from kiro_crew.testing.wait import await_until
 
-_CAP = http_per_chat._MAX_QUEUED_EVENTS
+_CAP = http_front_events.MAX_QUEUED_EVENTS
 
 
 def _request(req_id: str) -> dict[str, Any]:
