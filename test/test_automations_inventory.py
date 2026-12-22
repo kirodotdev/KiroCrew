@@ -209,6 +209,22 @@ def test_with_the_cron_scheduler_stopped_no_job_shows_a_next_run(stores) -> None
         ({"target_session_key": "chat-9"}, "chat-9"),
         ({"channel": "C1", "thread_ts": "1.2"}, "C1:1.2"),
         ({"channel_type": "telegram", "target_id": "99"}, "telegram:99"),
+        # Delivery posts to every destination a job names, so each is listed.
+        ({"target_session_key": "chat-9", "channel": "C1"}, "chat-9, C1"),
+        (
+            {"target_session_key": "chat-9", "channel_type": "telegram", "target_id": "99"},
+            "chat-9, telegram:99",
+        ),
+        (
+            {
+                "target_session_key": "chat-9",
+                "channel": "C1",
+                "thread_ts": "1.2",
+                "channel_type": "telegram",
+                "target_id": "99",
+            },
+            "chat-9, C1:1.2, telegram:99",
+        ),
     ],
 )
 @pytest.mark.parametrize("notify_only", [False, True])

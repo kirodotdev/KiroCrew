@@ -198,22 +198,25 @@ def _cron_owner(job: Any) -> str:
 
 
 def _cron_target(job: Any) -> str:
-    """The destination the saved job itself names: a chat session, a Slack
-    channel (and thread), or a channel pin; empty when it names none.
+    """Every destination the saved job itself names, in this order and joined by
+    ``, ``: a chat session, a Slack channel (and thread), a channel pin. Delivery
+    posts to each one a job names, so none hides another. Empty when it names
+    none.
 
     shortcut: no inference of where an unnamed job delivers. That is decided at
     fire time from the job's kind, the gateway's channels and its owner
     (``cron_delivery``), so a guess here would misstate it; show the dispatch
     destination once the scheduler records one per run.
     """
+    named = []
     if getattr(job, "target_session_key", ""):
-        return job.target_session_key
+        named.append(str(job.target_session_key))
     if getattr(job, "channel", ""):
         thread = getattr(job, "thread_ts", "") or ""
-        return f"{job.channel}:{thread}" if thread else job.channel
+        named.append(f"{job.channel}:{thread}" if thread else str(job.channel))
     if getattr(job, "channel_type", "") and getattr(job, "target_id", ""):
-        return f"{job.channel_type}:{job.target_id}"
-    return ""
+        named.append(f"{job.channel_type}:{job.target_id}")
+    return ", ".join(named)
 
 
 def _cron_state(job: Any) -> str:
