@@ -307,6 +307,78 @@ async def test_refused_open_removes_only_its_unshared_floor(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_refused_open_io_leaves_cache_unlocked_and_keeps_a_live_raise(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
+
+    state = _state(tmp_path, monkeypatch)
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    write, read, unlink = chat_sandbox_floor.save_floor, chat_sandbox_floor.read_floor, Path.unlink
+    path = _path()
+    reads, removed = set(), []
+
+    def check_cache_lock(*, raise_floor=False):
+        checked = threading.Event()
+        acquired = []
+
+        def on_loop():
+            held = chat_sandbox_floor._CACHE_LOCK.acquire(blocking=False)
+            acquired.append(held)
+            try:
+                if held and raise_floor:
+                    chat_sandbox_floor.note_floor(SESSION, "strict")
+            finally:
+                if held:
+                    chat_sandbox_floor._CACHE_LOCK.release()
+                checked.set()
+
+        assert threading.current_thread() is not threading.main_thread()
+        loop.call_soon_threadsafe(on_loop)
+        assert checked.wait(30), "cache-lock probe never ran"
+        assert acquired == [True], "floor I/O holds the loop's cache lock"
+
+    def parked(*args, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(30), "floor write never released"
+        return write(*args, **kwargs)
+
+    def checked_read(key):
+        check_cache_lock()
+        reads.add(key)
+        return read(key)
+
+    def checked_unlink(target, *args, **kwargs):
+        if target == path:
+            check_cache_lock(raise_floor=True)
+            removed.append(target)
+        return unlink(target, *args, **kwargs)
+
+    monkeypatch.setattr(chat_sandbox_floor, "save_floor", parked)
+    monkeypatch.setattr(chat_sandbox_floor, "read_floor", checked_read)
+    monkeypatch.setattr(Path, "unlink", checked_unlink)
+    task = asyncio.create_task(ChatSlotSDK(APP).open(state, KEY, sandbox="cc"))
+    linked = "cron:winner-without-floor"
+    try:
+        await await_until(entered)
+        winner = state.get_or_create_slot(name=KEY)
+        winner.linked_session_key = linked
+        release.set()
+        with pytest.raises(ChatSlotRefused):
+            await await_until(task)
+    finally:
+        release.set()
+        await await_until(asyncio.gather(task, return_exceptions=True))
+    assert {chat_sandbox_floor._key(key) for key in (SESSION, linked)} <= reads
+    assert removed == [path] and not path.exists()
+    assert state.get_slot(KEY) is winner
+    assert chat_sandbox_floor._FLOORS[chat_sandbox_floor._key(SESSION)] == "strict"
+    assert not chat_sandbox_floor._OPENING
+    assert not chat_sandbox_floor._OPEN_CLAIMS
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("previous", ["", "cc"])
 @pytest.mark.parametrize("failure", ["construction", "reserved", "birth"])
 async def test_failed_slot_birth_retires_only_new_floor(tmp_path, monkeypatch, previous, failure):

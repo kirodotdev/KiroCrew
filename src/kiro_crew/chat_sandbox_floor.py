@@ -316,12 +316,13 @@ def forget_floor(session_key: str, *, live_keys: Iterable[str]) -> None:
         _FLOORS.pop(key, None)
 
 
-def _unlink_floor(key: str) -> None:
+def _unlink_floor(key: str, *, expected: str | None = None) -> None:
     with _WRITE_LOCK:
         try:
             floor_path(key).unlink(missing_ok=True)
             with _CACHE_LOCK:
-                _FLOORS.pop(key, None)
+                if expected is None or _FLOORS.get(key) == expected:
+                    _FLOORS.pop(key, None)
         except OSError:
             logger.warning("Cannot retire sandbox floor %r", key, exc_info=True)
 
@@ -333,16 +334,18 @@ def discard_open_floors(slot: Any, records: dict[str, str], claim: object) -> No
             sources = set(_slot_keys(slot))
             for key in (*sources, *records):
                 sources |= _sources(key)
-            with _CACHE_LOCK:
-                if any(read_floor(k) or _FLOORS.get(k) for k in sources - records.keys()):
-                    return
-                for key, floor in records.items():
-                    if (
-                        _OPEN_CLAIMS.get(key) is claim
-                        and read_floor(key) == floor
-                        and _FLOORS.get(key, "") in {"", floor}
-                    ):
-                        _unlink_floor(key)
+            other_sources = sources - records.keys()
+            if any(read_floor(k) for k in other_sources):
+                return
+            for key, floor in records.items():
+                if _OPEN_CLAIMS.get(key) is not claim or read_floor(key) != floor:
+                    continue
+                with _CACHE_LOCK:
+                    if any(_FLOORS.get(k) for k in other_sources):
+                        return
+                    if _FLOORS.get(key, "") not in {"", floor}:
+                        continue
+                _unlink_floor(key, expected=floor)
         except OSError:
             logger.warning("Cannot retire sandbox floor for refused open", exc_info=True)
 
