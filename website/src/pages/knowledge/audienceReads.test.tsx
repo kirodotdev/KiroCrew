@@ -33,6 +33,19 @@ describe('Knowledge audience reads', () => {
     expect(screen.queryByTestId('memory-knowledge-docs-line')).toBeNull()
   })
 
+  it('says a failed refresh failed and keeps the count read before under it', async () => {
+    vi.mocked(knowledgeApi).mockResolvedValueOnce([{ id: 's1', audience: 'member-ada', audience_bot: 'ada' }])
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}><KnowledgeDocsLine bot="ada" onOpen={() => {}} /></QueryClientProvider>,
+    )
+    expect((await screen.findByTestId('memory-knowledge-docs-line')).textContent).toContain('1')
+    vi.mocked(knowledgeApi).mockRejectedValueOnce(new Error('gateway said no'))
+    await client.refetchQueries({ queryKey: ['knowledge-sources'] })
+    expect(await screen.findByTestId('memory-knowledge-docs-error')).toBeTruthy()
+    expect(screen.getByTestId('memory-knowledge-docs-line').textContent).toContain('1')
+  })
+
   it("counts only this bot's own sources and opens Knowledge with the bot picked", async () => {
     vi.mocked(knowledgeApi).mockResolvedValueOnce([
       { id: 's1', audience: 'member-ada', audience_bot: 'ada' },
