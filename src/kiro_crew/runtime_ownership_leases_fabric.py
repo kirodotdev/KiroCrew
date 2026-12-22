@@ -417,7 +417,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 None,
             )
             full = founding is None and self._at_ceiling(key, person)
-            if full and not person:
+            if full and not person and not self._floor_past_ceiling(key, person, session_key):
                 # At the host's engine ceiling a worker's start waits for a place on
                 # an engine (a start in flight finishing, a lease going): it is never
                 # refused and never piles onto an engine still connecting.
@@ -980,6 +980,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             return True, None, None
         room = budget.founding_room_mb()
         short = room is not None and room < ENGINE_COST_MB
+        # No reading: the gateway-wide ceiling is what the room is there.
+        short = short or (budget.unread_host and self._at_ceiling(key, person))
         if short and not person:
             # Keys grow with agents, workspaces, models and unique-key starts.
             spent = self._floor_at == budget.reading_at or budget.floor_lost
@@ -1005,8 +1007,24 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         )
 
     def _at_ceiling(self, key: Hashable, person: bool) -> bool:
-        """Whether the engines of *key* and class are at the host's engine ceiling."""
-        return self._engines(key, person) >= engine_ceiling()
+        """Whether the host's engine ceiling is reached: by the engines of *key* and class, or
+        by the whole gateway's on a host whose free memory is never read (macOS), where a
+        founding is charged to nothing and every key would found up to the ceiling again."""
+        from kiro_crew.agent_budget import AGENT_BUDGET
+
+        ceiling = engine_ceiling()
+        if AGENT_BUDGET.unread_host and not isinstance(key, OwnedRuntime):
+            return sum(1 for e in self._entries if not e.closed) + len(self._foundings) >= ceiling
+        return self._engines(key, person) >= ceiling
+
+    def _floor_past_ceiling(self, key: Hashable, person: bool, session_key: str) -> bool:
+        """Whether a background start at the gateway-wide ceiling of a host with no reading
+        may still found: its key has no engine it could join, and :meth:`_price_founding`
+        then paces it, one a reading. Parked instead, it could wait for good on engines
+        whose holders wait for it."""
+        from kiro_crew.agent_budget import AGENT_BUDGET
+
+        return AGENT_BUDGET.unread_host and not self._joinable(key, person, session_key)
 
     def _overdue_goes(self, reading: float) -> bool:
         """Whether one more *overdue* start may found at *reading*, counting it."""

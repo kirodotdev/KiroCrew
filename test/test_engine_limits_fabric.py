@@ -317,3 +317,64 @@ def test_rf_row_114_off_the_reason_is_mains(monkeypatch):
     engine = _Exited()
     engine_heap_fabric.note_stderr(engine, "JavaScript heap out of memory")
     assert runtime_liveness._exit_reason(engine, 1) == "process exited (rc=1)"
+
+
+# -- row 52: a host with no memory reading --
+
+
+@pytest.mark.asyncio
+async def test_rf_row_52_with_no_reading_the_ceiling_counts_every_key(
+    table, start, budget, monkeypatch
+):
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
+    budget.unread_host = True
+    budget.reading_at = 30.0
+    first = await start("a", person=False, key="k1")
+    await start("b", person=False, key="k2")
+    # A third key has no engine to join: one a reading may still found, the next waits.
+    await start("c", person=False, key="k3")
+    with pytest.raises(_Parked):
+        await start("d", person=False, key="k4")
+    budget.reading_at = 60.0
+    await start("d", person=False, key="k4")
+    # A key with an engine joins it; a person's start is never held.
+    assert (await start("e", person=False, key="k1")).runtime is first.runtime
+    await start("f", person=True, key="k5")
+
+
+@pytest.mark.asyncio
+async def test_rf_row_52_with_a_reading_the_ceiling_is_a_keys_own(table, start, monkeypatch):
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
+    for i in range(6):
+        await start(i, person=False, key=f"k{i}")
+    assert len(table._entries) == 6
+
+
+@fabric
+def test_rf_row_52_the_budget_says_when_its_host_is_unread(monkeypatch):
+    from kiro_crew import platform_compat
+
+    budget = agent_budget.AgentBudget(read_free=lambda: 50, read_machine=lambda: 100)
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+    monkeypatch.setattr(budget.capacity, "below_line", lambda *, fresh=False: False)
+    assert budget.unread_host is False, "no reading was due yet"
+    budget.limit()
+    assert budget.unread_host is False
+    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+    budget._limit = None
+    budget.limit()
+    assert budget.unread_host is True
+
+
+@pytest.mark.asyncio
+async def test_rf_row_52_with_no_reading_a_busy_engine_still_opens_another(
+    table, start, budget, monkeypatch
+):
+    """The spread of one key's burst stays that key's, whatever other keys run."""
+    monkeypatch.setattr(rof, "burst_processes", lambda: 2)
+    budget.unread_host = True
+    for i in range(2):
+        await start(f"w{i}", person=False, key=f"w{i}")
+    first = await start("a")
+    first.runtime._turn_active_sessions = {f"s{i}" for i in range(rof.BUSY_TURNS)}
+    assert (await start("b")).runtime is not first.runtime

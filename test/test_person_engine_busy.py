@@ -48,6 +48,7 @@ class _Room:
     """The agent budget as the placement reads it, with a room the test sets."""
 
     reading_at = 0.0
+    unread_host = False
 
     def __init__(self) -> None:
         self.room: float | None = None

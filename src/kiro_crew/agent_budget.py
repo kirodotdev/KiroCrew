@@ -391,6 +391,12 @@ class AgentBudget(ThrottleLine):
         return room if self._low_line is None else min(0.0, room)
 
     @property
+    def unread_host(self) -> bool:
+        """Whether the budget runs on a host whose free memory its last reading could not
+        take (macOS always), so no founding is charged to a room."""
+        return self.enabled and self._limit is not None and self._free_read < 0
+
+    @property
     def floor_lost(self) -> bool:
         """Whether the last reading was below main's danger line: background work has no
         floor then, so no start of its own founds an engine."""

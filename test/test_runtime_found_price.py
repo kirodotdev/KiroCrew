@@ -467,6 +467,8 @@ def test_a_top_up_placeholders_charge_goes_with_the_release(monkeypatch):
 
 def test_no_founding_is_recorded_without_a_reading(table, monkeypatch):
     budget = _Budget(monkeypatch)
+    # Below the ceiling, which counts every key's engines on an unread host.
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 100)
 
     async def scenario():
         made: list[_Runtime] = []
