@@ -11,10 +11,18 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
-from kiro_crew.messaging.dispatch import Asker, RendererSource, TurnOutcome, Verdict
+from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.messaging.dispatch import (
+    Asker,
+    RendererSource,
+    TurnOutcome,
+    Verdict,
+    person_window,
+)
 from kiro_crew.messaging.renderer import Renderer
 from kiro_crew.messaging.turn_ceiling import claim_generated_turn
 from kiro_crew.metrics.usage_attrs import TRIGGER_MONITOR, set_current_trigger
+from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.messaging.dispatch import ChannelTurns
@@ -56,6 +64,11 @@ async def run_admitted(
             set_current_trigger(TRIGGER_MONITOR)
         # The gateway wrote a generated turn's text, so it goes out as context, not
         # as the person's words.
+        if runtime_fabric_on():
+            # A person's window opens here, admitted: background work is not held while
+            # the message waits for its turn at the gate.
+            with person_window(asker.start_priority is StartPriority.FOREGROUND):
+                return await turns._run(asker, text, source, text_injected=generated, **kwargs)
         return await turns._run(asker, text, source, text_injected=generated, **kwargs)
 
     return await run_channel_turn(

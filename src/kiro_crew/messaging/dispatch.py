@@ -61,7 +61,6 @@ from kiro_crew.messaging.dispatch_admission import (
     conversation_is_muted,
     delivery_is_muted,
     end_person_window,
-    in_person_window,
     inbound_permitted,
     person_turn_kwargs,
 )
@@ -710,7 +709,7 @@ class ChannelTurns:
         """Run one turn through Shared Crew fair admission; :meth:`_run` while it is off."""
         from kiro_crew.messaging.channel_fair_admission import run_admitted
 
-        return await in_person_window(asker, run_admitted(self, asker, text, source, **kwargs))
+        return await run_admitted(self, asker, text, source, **kwargs)
 
     async def _run(
         self,
