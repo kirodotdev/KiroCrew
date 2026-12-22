@@ -2562,7 +2562,7 @@
       "reads_line": "Cherche aussi dans la mémoire et les anciennes conversations.",
       "approve_for_me_line": "Approuve les actions courantes. Demande en cas de doute.",
       "trust_line": "Ne demande que pour les actions risquées.",
-      "yolo_line": "Approuve tout, règles de blocage comprises.",
+      "yolo_line": "Approuve tout, sauf les limites fixes et les règles d’arrêt YOLO.",
       "how_approvals_work_link": "Voir le détail des modes",
       "change_default_mode_link": "Changer le mode par défaut"
     },

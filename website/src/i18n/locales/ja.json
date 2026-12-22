@@ -2400,7 +2400,7 @@
       "reads_line": "メモリと過去のチャットも検索します。",
       "approve_for_me_line": "定型の操作を承認します。迷ったら確認します。",
       "trust_line": "危険な操作だけ確認します。",
-      "yolo_line": "拒否ルールも含め、すべて承認します。",
+      "yolo_line": "固定の制限と YOLO 停止ルール以外はすべて承認します。",
       "how_approvals_work_link": "モードの詳細を見る",
       "change_default_mode_link": "デフォルトのモードを変更"
     },

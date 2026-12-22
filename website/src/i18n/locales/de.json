@@ -2511,7 +2511,7 @@
       "reads_line": "Durchsucht auch Erinnerungen und frühere Chats.",
       "approve_for_me_line": "Genehmigt Routineaktionen. Fragt, wenn unsicher.",
       "trust_line": "Fragt nur bei riskanten Aktionen.",
-      "yolo_line": "Genehmigt alles, auch Sperrregeln.",
+      "yolo_line": "Genehmigt alles außer festen Grenzen und YOLO-Stopp-Regeln.",
       "how_approvals_work_link": "Modusdetails ansehen",
       "change_default_mode_link": "Standardmodus ändern"
     },

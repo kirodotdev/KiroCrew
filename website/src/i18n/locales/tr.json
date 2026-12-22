@@ -2152,7 +2152,7 @@
       "reads_line": "Bellekte ve geçmiş sohbetlerde de arar.",
       "approve_for_me_line": "Rutin işlemleri onaylar. Emin değilse sorar.",
       "trust_line": "Yalnızca riskli eylemlerde sorar.",
-      "yolo_line": "Engelleme kuralları dahil her şeyi onaylar.",
+      "yolo_line": "Sabit sınırlar ve YOLO durdurma kuralları dışında her şeyi onaylar.",
       "how_approvals_work_link": "Mod ayrıntılarını gör",
       "change_default_mode_link": "Varsayılan modu değiştir"
     },

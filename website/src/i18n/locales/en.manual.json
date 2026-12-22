@@ -1183,7 +1183,7 @@
       "reads_line": "Also searches memory and past chats.",
       "approve_for_me_line": "Approves routine actions. Asks when unsure.",
       "trust_line": "Asks only for risky actions.",
-      "yolo_line": "Approves everything, deny rules included.",
+      "yolo_line": "Approves everything except hard limits and YOLO-stop rules.",
       "how_approvals_work_link": "View mode details",
       "change_default_mode_link": "Change default mode"
     },

@@ -2562,7 +2562,7 @@
       "reads_line": "Cerca anche nella memoria e nelle chat passate.",
       "approve_for_me_line": "Approva le azioni di routine. Chiede se ha dubbi.",
       "trust_line": "Chiede solo per le azioni rischiose.",
-      "yolo_line": "Approva tutto, regole di blocco comprese.",
+      "yolo_line": "Approva tutto tranne i limiti fissi e le regole con stop YOLO.",
       "how_approvals_work_link": "Vedi i dettagli delle modalità",
       "change_default_mode_link": "Cambia modalità predefinita"
     },

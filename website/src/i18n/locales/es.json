@@ -2562,7 +2562,7 @@
       "reads_line": "También busca en la memoria y en chats anteriores.",
       "approve_for_me_line": "Aprueba acciones rutinarias. Pregunta si duda.",
       "trust_line": "Solo pregunta en acciones arriesgadas.",
-      "yolo_line": "Lo aprueba todo, incluidas las reglas de bloqueo.",
+      "yolo_line": "Aprueba todo salvo los límites fijos y las reglas con parada YOLO.",
       "how_approvals_work_link": "Ver detalles de los modos",
       "change_default_mode_link": "Cambiar el modo predeterminado"
     },

@@ -2460,7 +2460,7 @@
       "reads_line": "还会搜索记忆和过去的聊天。",
       "approve_for_me_line": "批准常规操作。不确定时会询问。",
       "trust_line": "只在有风险的操作时询问。",
-      "yolo_line": "批准一切，包括拒绝规则。",
+      "yolo_line": "除固定限制和 YOLO 停止规则外，全部批准。",
       "how_approvals_work_link": "查看模式详情",
       "change_default_mode_link": "更改默认模式"
     },
