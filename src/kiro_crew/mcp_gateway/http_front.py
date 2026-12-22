@@ -90,6 +90,29 @@ from typing import Any, Optional
 
 from kiro_crew.mcp_caller import ORIGINS, CallerContext
 from kiro_crew.mcp_gateway import http_rule
+from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
+    _backend_up,
+    _close_unclaimed,
+    _discard_ahead,
+    _kept_per_chat,
+    _open_ahead,
+    _open_one_ahead,
+    _per_chat_keys,
+    _retreated,
+    _take_ahead,
+)
+from kiro_crew.mcp_gateway.http_front_stop import (  # noqa: F401
+    _drop,
+    _end_serve,
+    _make_room,
+    _read_to_eof,
+    _runtime_gone,
+    _sweep_loop,
+    apply_revoke,
+    begin_stop,
+    stop,
+    sweep_gone,
+)
 from kiro_crew.mcp_gateway.http_front_stream import _handle_get, _next_event  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -512,84 +535,6 @@ def apply_grant(
     return _granted(frame, served=sorted(registers), per_chat=sorted(per_chat))
 
 
-def _open_ahead(grant: _Grant) -> None:
-    """Open one session per granted server now, for KAS's first ``initialize``.
-
-    The grant is sent before ``session/new``, and KAS asks for its servers only
-    after that answers: about 0.5 s later on a test host. A backend not
-    running yet takes about 0.7 s to start, and the session start waits for every
-    Crew server to connect. Opened here, the register and ``ensure_backend`` (which
-    starts the backend) overlap ``session/new``, and the first ``initialize`` is
-    answered by a backend already starting. On a first grant KAS connects every
-    server its session declares, so nothing starts that would not have started
-    anyway.
-
-    A re-grant (after a gatewayd restart) opens none: the engine connected the
-    session's servers before the restart and may never initialize one again, so a
-    session opened ahead would wait at the spawn gate with nobody to take it,
-    holding a gate place and that server's spawn lock against every other chat's
-    stub. Each session then opens at the engine's own ``initialize``.
-    """
-    serve = _STATE.get("serve")
-    if serve is None:
-        return
-    for server in grant.registers:
-        if server in grant.per_chat:
-            # A per-chat server starts nothing until the chat's first call.
-            continue
-        grant.ahead[server] = asyncio.ensure_future(_open_one_ahead(grant, server, serve))
-
-
-async def _open_one_ahead(
-    grant: _Grant, server: str, serve: ServeVirtual
-) -> Optional[_VirtualSession]:
-    session = _VirtualSession(grant, server)
-    try:
-        await session.open(serve)
-    except asyncio.CancelledError:
-        # Dropped with its grant before it opened (:func:`_discard_ahead`). Hanging
-        # up is what frees its handler, as for a stub that hangs up mid-acquire: the
-        # acquire it waits in, holding the server's spawn lock and a gate place, ends.
-        if session.writer is not None:
-            session.writer.close()
-        raise
-    except (ConnectionError, OSError, ValueError) as exc:
-        # The first initialize opens one of its own and reports what fails then.
-        logger.debug("http MCP session for %s not opened ahead: %s", server, exc)
-        return None
-    return session
-
-
-async def _take_ahead(grant: _Grant, server: str) -> Optional[_VirtualSession]:
-    """The session :func:`_open_ahead` opened for *server*, once; ``None`` if none is usable."""
-    future = grant.ahead.pop(server, None)
-    if future is None:
-        return None
-    session = await future
-    return session if session is not None and not session.closed else None
-
-
-def _discard_ahead(grant: _Grant) -> None:
-    """Close at once every session opened ahead that no ``initialize`` took.
-
-    One still opening is cancelled: its handler may wait at the spawn gate holding
-    the server's spawn lock, and a stub of another chat for that server would wait
-    behind it with no frame until the gate admits it or its budget ends.
-    """
-    for future in grant.ahead.values():
-        if future.done():
-            _close_unclaimed(future)
-        else:
-            future.cancel()
-    grant.ahead.clear()
-
-
-def _close_unclaimed(future: asyncio.Future[Optional[_VirtualSession]]) -> None:
-    session = None if future.cancelled() or future.exception() else future.result()
-    if session is not None:
-        session.close()
-
-
 def _granted(
     frame: dict[str, Any], served: list[str], per_chat: Sequence[str] = ()
 ) -> dict[str, Any]:
@@ -608,181 +553,9 @@ def _granted(
     }
 
 
-def _kept_per_chat(register: dict[str, Any]) -> bool:
-    """Whether gatewayd keeps this launch one copy per chat.
-
-    Either its stub does not ask to pool (sharing switched off while the server
-    stays stubbed: each connection gets its own backend, ``rewriter_spec``'s
-    ``poolable=pooling_enabled and not private``), or a hazard retreat is on
-    record for its exact launch.
-    """
-    return register.get("poolable") is not True or _retreated(register)
-
-
-def _retreated(register: dict[str, Any]) -> bool:
-    """Whether a hazard retreat is on record for the launch *register* names, without IO.
-
-    False when no probe is installed or the probe cannot tell: the server is
-    then not served per chat.
-    """
-    probe = _STATE.get("retreated")
-    if probe is None:
-        return False
-    try:
-        return bool(probe(register))
-    except Exception:  # noqa: BLE001 - an unknown answer is "not per chat"
-        logger.debug("http MCP retreat probe failed", exc_info=True)
-        return False
-
-
-def _per_chat_keys(name: str, register: dict[str, Any], launch: Any) -> tuple[str, str, Any]:
-    """``(copy key, record key, launch)`` for per-chat server *name* of this grant."""
-    from kiro_crew.mcp_gateway import hazards, per_chat_copy, per_chat_record
-    from kiro_crew.mcp_gateway.pool import PoolKey
-
-    key = PoolKey.from_register(register)
-    identity = hazards.launch_identity(
-        key.command_args_hash, key.effective_env_hash, key.binary_version
-    )
-    agent = str(register.get("agent_name") or "")  # its declared env, secrets included
-    return (
-        per_chat_copy.copy_key(launch.scope_owner, name, identity, launch, agent),
-        per_chat_record.record_key(
-            name,
-            f"{identity}:{launch.agent_env_digest}:{agent}",
-            launch.work_dir,
-            f"{launch.wrap_kwargs['mode']}:{launch.wrapped_by_crew}",
-        ),
-        launch,
-    )
-
-
 def _daemon_pid() -> int:
     """This daemon's pid, the one the gateway spawned with its held socket."""
     return os.getpid()
-
-
-def _backend_up(register: dict[str, Any]) -> bool:
-    """Whether the backend *register* would attach to is already up, asked without waiting.
-
-    False when no probe is installed or the probe cannot tell: the session then
-    keeps that server's stub, as it would with no front at all.
-    """
-    probe = _STATE.get("backend_up")
-    if probe is None:
-        return False
-    try:
-        return bool(probe(register))
-    except Exception:  # noqa: BLE001 - an unknown answer keeps the stub
-        logger.debug("http MCP backend probe failed", exc_info=True)
-        return False
-
-
-def apply_revoke(frame: dict[str, Any], peer_pid: Optional[int], owner_pid: int) -> dict[str, Any]:
-    """End grants: the one *token* names, or every grant of a session's stub token.
-
-    The gateway revokes by ``stub_session_token`` when the session ends
-    (``acp.runtime_session_registry.unregister_session``): it never holds the
-    HTTP token itself, which only rides the session's MCP element. A stub token's
-    revoke also releases what the session left in the daemon's identity tables
-    (``identity_fabric.release_session``).
-    """
-    if owner_pid <= 0 or peer_pid != owner_pid:
-        return {"type": "http-refused", "reason": "not the owner"}
-    token = frame.get("token")
-    if isinstance(token, str) and token:
-        _drop(token_digest(token), "revoked")
-    stub = frame.get("stub_session_token")
-    if isinstance(stub, str) and stub:
-        _REVOKED_STUBS[stub] = None
-        if len(_REVOKED_STUBS) > _MAX_GRANTS:
-            del _REVOKED_STUBS[next(iter(_REVOKED_STUBS))]
-        ended = [d for d, g in _GRANTS.items() if g.stub_session_token == stub]
-        keys = {_GRANTS[d].caller.session_key for d in ended}
-        for digest in ended:
-            _drop(digest, "revoked")
-        from kiro_crew.mcp_gateway.identity_fabric import release_session  # noqa: PLC0415
-
-        release_session(stub, keys)
-    return {"type": "http-revoked"}
-
-
-def _runtime_gone(grant: _Grant) -> bool:
-    """Whether *grant*'s KAS process exited, or its pid now names another process."""
-    from kiro_crew.platform_compat import get_process_start_id, pid_exists
-
-    if not pid_exists(grant.pid):
-        return True
-    current = get_process_start_id(grant.pid)
-    return grant.pid_start_id is not None and current is not None and current != grant.pid_start_id
-
-
-def _make_room() -> bool:
-    """Free one place under :data:`_MAX_GRANTS`; ``False`` when every grant is live.
-
-    First every grant whose process is gone, then the oldest grant whose MCP
-    sessions were opened and have all closed. A grant not opened yet, or with an
-    open session, belongs to a live session and is never dropped.
-    """
-    sweep_gone()
-    if len(_GRANTS) < _MAX_GRANTS:
-        return True
-    for digest, grant in list(_GRANTS.items()):
-        if grant.opened and not grant.sessions:
-            _drop(digest, "idle, room needed")
-            if len(_GRANTS) < _MAX_GRANTS:
-                return True
-    return len(_GRANTS) < _MAX_GRANTS
-
-
-def sweep_gone() -> int:
-    """Drop every grant whose KAS process is gone, closing its sessions. Returns how many.
-
-    A virtual session is an in-process socket pair, which a write never fails on,
-    so nothing else notices a KAS that died without closing its sessions: each one
-    would keep its pooled backend attached for the daemon's life.
-    """
-    gone = [d for d, g in _GRANTS.items() if _runtime_gone(g)]
-    for digest in gone:
-        _drop(digest, "runtime gone")
-    return len(gone)
-
-
-async def _sweep_loop() -> None:
-    while True:
-        await asyncio.sleep(_SWEEP_SECS)
-        try:
-            from kiro_crew.mcp_gateway import gatewayd as facade
-
-            facade.flush_front_refusals()
-            dropped = sweep_gone()
-        except Exception:  # noqa: BLE001 - one failed pass leaves the next to run
-            logger.debug("http MCP grant sweep failed", exc_info=True)
-            continue
-        if dropped:
-            logger.info("http MCP dropped %d grant(s) of exited processes", dropped)
-
-
-def _drop(digest: str, why: str = "") -> None:
-    """End *digest*'s grant; *why* writes its SEL row (``""``: the caller writes one)."""
-    from kiro_crew.mcp_gateway import gatewayd as facade
-
-    grant = _GRANTS.pop(digest, None)
-    if grant is None:
-        return
-    if why:
-        facade._audit_front("mcp-gateway.http-grant", "revoked", grant.caller.session_key, why)
-    for session in list(grant.sessions.values()):
-        session.close()
-    grant.sessions.clear()
-    _discard_ahead(grant)
-    if grant.per_chat:
-        # Revoked, or its engine is gone (``sweep_gone``): the chat's copy ends
-        # with the last grant that may use it.
-        from kiro_crew.mcp_gateway import http_per_chat
-
-        for copy_key, _record_key, _launch in grant.per_chat.values():
-            http_per_chat.release(copy_key, digest)
 
 
 def _live_grant(digest: str) -> Optional[_Grant]:
@@ -1037,35 +810,6 @@ class _VirtualSession:
             self._refuse_dropped(self.events.get_nowait(), "the MCP session closed")
         with contextlib.suppress(Exception):
             writer.write_eof() if half else writer.close()
-
-
-async def _read_to_eof(
-    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, pump: asyncio.Task[Any]
-) -> None:
-    """Drop what the daemon sends to its EOF or the bound, then close (a close with unread bytes resets)."""
-
-    async def drop() -> None:
-        await asyncio.wait([pump])  # it holds the reader until it ends
-        pump.cancelled() or pump.exception()  # retrieved: the close stands for it
-        while await reader.read(65536):
-            pass
-
-    try:
-        with contextlib.suppress(Exception):  # the bound, or the socket gone
-            await asyncio.wait_for(drop(), _SERVE_END_SECS)
-    finally:
-        with contextlib.suppress(RuntimeError):  # the loop is going away: nothing left to flush
-            writer.close()
-
-
-def _end_serve(serve: asyncio.Task[Any], writer: asyncio.StreamWriter) -> None:
-    """The close's bound passed with serve still running: end it, and drop the socket.
-
-    A serve that stopped reading leaves bytes *writer*'s close waits to flush for ever,
-    and every drain waiting on that writer with them; the abort wakes each one.
-    """
-    serve.cancel()
-    writer.transport.abort()
 
 
 def _write_line(writer: asyncio.StreamWriter, frame: dict[str, Any]) -> None:
@@ -1544,53 +1288,3 @@ async def start(
     _STATE["sweep"] = asyncio.ensure_future(_sweep_loop())
     logger.info("http MCP endpoint listening on %s:%d", LOOPBACK, port)
     return port
-
-
-async def begin_stop() -> None:
-    """Take no new work while the daemon's stop drains the calls in flight.
-
-    No new grant (the answer is ``no listener``, as once the front stopped), no new
-    connection (the handed socket stays the gateway's, so a client's next one waits
-    for the next daemon, as after a stop), and every idle keep-alive connection
-    closes; a busy one closes once its request is answered. Sessions, their event
-    streams and their calls run on until :func:`stop`.
-    """
-    _STATE.update(port=0, stopping=True)
-    # Held requests are let go now, unanswered (:func:`_refuse`), not drained.
-    _wake_held()
-    runner = _STATE.get("runner")
-    if runner is None:
-        return
-    for site in list(runner.sites):
-        with contextlib.suppress(Exception):
-            await site.stop()
-    if runner.server is not None:
-        runner.server.pre_shutdown()
-
-
-async def stop() -> None:
-    sweep = _STATE.pop("sweep", None)
-    if sweep is not None:
-        sweep.cancel()
-    from kiro_crew.mcp_gateway import gatewayd as facade
-
-    ended = len(_GRANTS)
-    for digest in list(_GRANTS):
-        _drop(digest)
-    if ended:
-        # One row for the stop: a row a grant would add about 0.09 ms each to it.
-        facade._audit_front(
-            "mcp-gateway.http-grant", "revoked", "gatewayd", "front stopped", f"grants={ended}"
-        )
-    # The refusals counted in the windows still open: the sweep that writes them is gone.
-    facade.flush_front_refusals(force=True)
-    # A closed session's drain ends with the listener, not after the loop.
-    drains = [t for t in asyncio.all_tasks() if t.get_name() == _DRAIN_TASK]
-    for drain in drains:
-        drain.cancel()
-    await asyncio.gather(*drains, return_exceptions=True)
-    runner = _STATE.get("runner")
-    _STATE.update(port=0, runner=None, serve=None, backend_up=None, retreated=None)
-    if runner is not None:
-        with contextlib.suppress(Exception):
-            await runner.cleanup()

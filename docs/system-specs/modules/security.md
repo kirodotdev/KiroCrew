@@ -110,7 +110,7 @@ Residuals:
   anyway), so an engine outlives it and the same-pid boot sweep, which keeps rows
   tagged with its own pid; gatewayd exiting after that (it starts its exit 15 to 30 s
   after its owning gateway is gone and reaped, `_owner_liveness_sweeper`, and its
-  shutdown closes the port first, `http_front.stop`); and another OS user on the
+  shutdown closes the port first, `http_front_stop.stop`); and another OS user on the
   machine who binds the freed port first. That user can read every MCP request the
   engine sends (tool names and arguments) and answer the engine with false tool lists
   and results, which can steer it into the tools its projection auto-approves. That

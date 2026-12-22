@@ -63,7 +63,7 @@ def _gateway(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def on(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    _floor_monkeypatch.setattr(wg, "enabled", lambda cfg=None: True)
+    _floor_monkeypatch.setattr(wg, "enabled", lambda: True)
 
 
 def _post(path: str, body: dict[str, Any], key: str = CONDUCTOR) -> tuple[int, dict[str, Any]]:
@@ -147,17 +147,18 @@ def test_guidance_for_another_agent_creates_nothing(on: None) -> None:
     assert wl.list_work_items(CONDUCTOR) == []
 
 
-def test_guidance_with_its_preview_off_creates_nothing() -> None:
+def test_guidance_in_an_lts_build_creates_nothing(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setattr(wg, "enabled", lambda: False)
     status, body = _dispatch(guidance="test-writer")
-    assert (status, body["code"]) == (409, wg.CODE_PREVIEW_OFF)
+    assert (status, body["code"]) == (409, wg.CODE_LTS_OFF)
     assert wl.list_work_items(CONDUCTOR) == []
 
 
-@pytest.mark.parametrize("preview", [True, False])
+@pytest.mark.parametrize("offered", [True, False])
 def test_a_batch_without_guidance_is_unchanged(
-    preview: bool, _floor_monkeypatch: pytest.MonkeyPatch
+    offered: bool, _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _floor_monkeypatch.setattr(wg, "enabled", lambda cfg=None: preview)
+    _floor_monkeypatch.setattr(wg, "enabled", lambda: offered)
     status, body = _dispatch()
     assert status == 200 and body["created"] == 3, body
     assert _guidance_names() == [None] * 3

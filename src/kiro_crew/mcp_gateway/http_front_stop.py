@@ -1,0 +1,223 @@
+"""How the loopback MCP front ends things: a grant, a closed session's socket, the front.
+
+A grant ends on the gateway's revoke, when its KAS process is gone (the sweep) or to
+make room in a full table. A closed session's socket is drained to its end, within a
+bound. The front stops in two steps: :func:`begin_stop` takes no new work while the
+daemon drains the calls in flight, then :func:`stop` ends every grant and the listener.
+
+Split out of :mod:`kiro_crew.mcp_gateway.http_front`, which stays the import path
+(``http_front.stop``) and owns the grants, the state and the bounds these read, each
+looked up on that module at call time so a test's patch there reaches this code.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from kiro_crew.mcp_gateway.http_front import _Grant
+
+logger = logging.getLogger("kiro_crew.mcp_gateway.http_front")
+
+
+def apply_revoke(frame: dict[str, Any], peer_pid: Optional[int], owner_pid: int) -> dict[str, Any]:
+    """End grants: the one *token* names, or every grant of a session's stub token.
+
+    The gateway revokes by ``stub_session_token`` when the session ends
+    (``acp.runtime_session_registry.unregister_session``): it never holds the
+    HTTP token itself, which only rides the session's MCP element. A stub token's
+    revoke also releases what the session left in the daemon's identity tables
+    (``identity_fabric.release_session``).
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+
+    if owner_pid <= 0 or peer_pid != owner_pid:
+        return {"type": "http-refused", "reason": "not the owner"}
+    token = frame.get("token")
+    if isinstance(token, str) and token:
+        front._drop(front.token_digest(token), "revoked")
+    stub = frame.get("stub_session_token")
+    if isinstance(stub, str) and stub:
+        front._REVOKED_STUBS[stub] = None
+        if len(front._REVOKED_STUBS) > front._MAX_GRANTS:
+            del front._REVOKED_STUBS[next(iter(front._REVOKED_STUBS))]
+        ended = [d for d, g in front._GRANTS.items() if g.stub_session_token == stub]
+        keys = {front._GRANTS[d].caller.session_key for d in ended}
+        for digest in ended:
+            front._drop(digest, "revoked")
+        from kiro_crew.mcp_gateway.identity_fabric import release_session  # noqa: PLC0415
+
+        release_session(stub, keys)
+    return {"type": "http-revoked"}
+
+
+def _runtime_gone(grant: _Grant) -> bool:
+    """Whether *grant*'s KAS process exited, or its pid now names another process."""
+    from kiro_crew.platform_compat import get_process_start_id, pid_exists
+
+    if not pid_exists(grant.pid):
+        return True
+    current = get_process_start_id(grant.pid)
+    return grant.pid_start_id is not None and current is not None and current != grant.pid_start_id
+
+
+def _make_room() -> bool:
+    """Free one place under :data:`_MAX_GRANTS`; ``False`` when every grant is live.
+
+    First every grant whose process is gone, then the oldest grant whose MCP
+    sessions were opened and have all closed. A grant not opened yet, or with an
+    open session, belongs to a live session and is never dropped.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+
+    front.sweep_gone()
+    if len(front._GRANTS) < front._MAX_GRANTS:
+        return True
+    for digest, grant in list(front._GRANTS.items()):
+        if grant.opened and not grant.sessions:
+            front._drop(digest, "idle, room needed")
+            if len(front._GRANTS) < front._MAX_GRANTS:
+                return True
+    return len(front._GRANTS) < front._MAX_GRANTS
+
+
+def sweep_gone() -> int:
+    """Drop every grant whose KAS process is gone, closing its sessions. Returns how many.
+
+    A virtual session is an in-process socket pair, which a write never fails on,
+    so nothing else notices a KAS that died without closing its sessions: each one
+    would keep its pooled backend attached for the daemon's life.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+
+    gone = [d for d, g in front._GRANTS.items() if front._runtime_gone(g)]
+    for digest in gone:
+        front._drop(digest, "runtime gone")
+    return len(gone)
+
+
+async def _sweep_loop() -> None:
+    from kiro_crew.mcp_gateway import http_front as front
+
+    while True:
+        await asyncio.sleep(front._SWEEP_SECS)
+        try:
+            from kiro_crew.mcp_gateway import gatewayd as facade
+
+            facade.flush_front_refusals()
+            dropped = front.sweep_gone()
+        except Exception:  # noqa: BLE001 - one failed pass leaves the next to run
+            logger.debug("http MCP grant sweep failed", exc_info=True)
+            continue
+        if dropped:
+            logger.info("http MCP dropped %d grant(s) of exited processes", dropped)
+
+
+def _drop(digest: str, why: str = "") -> None:
+    """End *digest*'s grant; *why* writes its SEL row (``""``: the caller writes one)."""
+    from kiro_crew.mcp_gateway import gatewayd as facade
+    from kiro_crew.mcp_gateway import http_front as front
+
+    grant = front._GRANTS.pop(digest, None)
+    if grant is None:
+        return
+    if why:
+        facade._audit_front("mcp-gateway.http-grant", "revoked", grant.caller.session_key, why)
+    for session in list(grant.sessions.values()):
+        session.close()
+    grant.sessions.clear()
+    front._discard_ahead(grant)
+    if grant.per_chat:
+        # Revoked, or its engine is gone (``sweep_gone``): the chat's copy ends
+        # with the last grant that may use it.
+        from kiro_crew.mcp_gateway import http_per_chat
+
+        for copy_key, _record_key, _launch in grant.per_chat.values():
+            http_per_chat.release(copy_key, digest)
+
+
+async def _read_to_eof(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, pump: asyncio.Task[Any]
+) -> None:
+    """Drop what the daemon sends to its EOF or the bound, then close (a close with unread bytes resets)."""
+    from kiro_crew.mcp_gateway import http_front as front
+
+    async def drop() -> None:
+        await asyncio.wait([pump])  # it holds the reader until it ends
+        pump.cancelled() or pump.exception()  # retrieved: the close stands for it
+        while await reader.read(65536):
+            pass
+
+    try:
+        with contextlib.suppress(Exception):  # the bound, or the socket gone
+            await asyncio.wait_for(drop(), front._SERVE_END_SECS)
+    finally:
+        with contextlib.suppress(RuntimeError):  # the loop is going away: nothing left to flush
+            writer.close()
+
+
+def _end_serve(serve: asyncio.Task[Any], writer: asyncio.StreamWriter) -> None:
+    """The close's bound passed with serve still running: end it, and drop the socket.
+
+    A serve that stopped reading leaves bytes *writer*'s close waits to flush for ever,
+    and every drain waiting on that writer with them; the abort wakes each one.
+    """
+    serve.cancel()
+    writer.transport.abort()
+
+
+async def begin_stop() -> None:
+    """Take no new work while the daemon's stop drains the calls in flight.
+
+    No new grant (the answer is ``no listener``, as once the front stopped), no new
+    connection (the handed socket stays the gateway's, so a client's next one waits
+    for the next daemon, as after a stop), and every idle keep-alive connection
+    closes; a busy one closes once its request is answered. Sessions, their event
+    streams and their calls run on until :func:`stop`.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+
+    front._STATE.update(port=0, stopping=True)
+    # Held requests are let go now, unanswered (:func:`_refuse`), not drained.
+    front._wake_held()
+    runner = front._STATE.get("runner")
+    if runner is None:
+        return
+    for site in list(runner.sites):
+        with contextlib.suppress(Exception):
+            await site.stop()
+    if runner.server is not None:
+        runner.server.pre_shutdown()
+
+
+async def stop() -> None:
+    from kiro_crew.mcp_gateway import http_front as front
+
+    sweep = front._STATE.pop("sweep", None)
+    if sweep is not None:
+        sweep.cancel()
+    from kiro_crew.mcp_gateway import gatewayd as facade
+
+    ended = len(front._GRANTS)
+    for digest in list(front._GRANTS):
+        front._drop(digest)
+    if ended:
+        # One row for the stop: a row a grant would add about 0.09 ms each to it.
+        facade._audit_front(
+            "mcp-gateway.http-grant", "revoked", "gatewayd", "front stopped", f"grants={ended}"
+        )
+    # The refusals counted in the windows still open: the sweep that writes them is gone.
+    facade.flush_front_refusals(force=True)
+    # A closed session's drain ends with the listener, not after the loop.
+    drains = [t for t in asyncio.all_tasks() if t.get_name() == front._DRAIN_TASK]
+    for drain in drains:
+        drain.cancel()
+    await asyncio.gather(*drains, return_exceptions=True)
+    runner = front._STATE.get("runner")
+    front._STATE.update(port=0, runner=None, serve=None, backend_up=None, retreated=None)
+    if runner is not None:
+        with contextlib.suppress(Exception):
+            await runner.cleanup()
