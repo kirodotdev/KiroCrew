@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from kiro_crew import worker_mcp_selection as sel
@@ -215,14 +217,26 @@ def step_execution(
     return _step_scope(execution, names, agent, backend, cwd)[0]
 
 
+def run_dir(runner: Any, picked: str, spec_path: str | Path) -> str:
+    """Where a task run's steps start, as ``TaskRunner.run`` picks it: the run's own
+    workspace *picked*, the configured one, else the runner's folder for the spec."""
+    base = picked or runner._workspace_dir or runner._work_dir / Path(spec_path).stem
+    return str(Path(base).expanduser())
+
+
 def step_receipt(
-    execution: Any, names: object, *, agent: str = "", backend: str | None = None
+    execution: Any,
+    names: object,
+    *,
+    agent: str = "",
+    backend: str | None = None,
+    cwd: str | None = None,
 ) -> dict[str, Any]:
     """The reply keys naming what a step :func:`step_execution` scopes is left
     without (``mcp_servers_left_out``, ``mcp_servers_left_out_more``), ``{}`` for a
     step that keeps every server or is bound as it is. Blocking; raises as
     :func:`step_execution` does."""
-    return _step_scope(execution, names, agent, backend, None)[1]
+    return _step_scope(execution, names, agent, backend, cwd)[1]
 
 
 def _step_scope(
@@ -248,12 +262,18 @@ def _step_scope(
 
 
 async def run_reply_keys(
-    execution: Any, names: object = None, *, agent: str = "", session_key: str = ""
+    execution: Any,
+    names: object = None,
+    *,
+    agent: str = "",
+    session_key: str = "",
+    cwd: Callable[[], str] | None = None,
 ) -> dict[str, Any]:
     """:func:`step_receipt` for a run's start reply, off the loop.
 
     *execution* is the run's record; with none, the record *session_key* holds is
-    captured (``workflow_memory.capture_execution``). ``{}`` when it cannot be read:
+    captured (``workflow_memory.capture_execution``). *cwd* answers where the run's steps
+    start (:func:`run_dir`). ``{}`` when it cannot be read:
     the run has already started, so its reply never fails on this.
     """
 
@@ -263,7 +283,7 @@ async def run_reply_keys(
             from kiro_crew.workflow_memory import capture_execution
 
             record = capture_execution(session_key)
-        return step_receipt(record, names, agent=agent)
+        return step_receipt(record, names, agent=agent, cwd=cwd() if cwd else None)
 
     try:
         return await asyncio.to_thread(read)
