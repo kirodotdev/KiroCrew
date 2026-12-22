@@ -8,13 +8,15 @@ next burst whose compatibility key matches joins them at once instead of startin
 every engine again. It is killed after
 :data:`SPARE_IDLE_SECS` with nobody on it, so cold idle still reaches no agent
 process, and at gateway shutdown (:func:`kill_spares`). A process closed to joins,
-dead, not placed by sharing, or not KAS is never kept.
+dead, not placed by sharing, or not KAS is never kept, nor on Windows one whose key
+names its folder (:func:`_holds_folder`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
@@ -34,6 +36,15 @@ def _is_kas(runtime: Any) -> bool:
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
 
     return getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS
+
+
+def _holds_folder(entry: _Entry) -> bool:
+    """Whether a spare would keep a folder nobody uses from being deleted.
+
+    Windows refuses to delete a running process's current directory, and an engine keyed
+    by its folder runs there: kept, it would lock that folder for the whole idle time.
+    """
+    return sys.platform == "win32" and bool(getattr(entry.key, "work_dir", ""))
 
 
 def _spares(table: RuntimeOwnership) -> list[_Entry]:
@@ -58,6 +69,7 @@ def keep(table: RuntimeOwnership, entry: _Entry) -> bool:
         or entry.closed
         or entry.key is entry.runtime
         or not _is_kas(entry.runtime)  # harness-ok: KAS keeps a spare; every other host none
+        or _holds_folder(entry)
         or not table._alive(entry)
         or len(_spares(table)) >= _spare_limit()
     ):

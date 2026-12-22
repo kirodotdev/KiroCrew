@@ -152,7 +152,9 @@ table may keep that process, started and signed in, with no lease
 `spread_processes()` (`cpus // 4`, at least two, whether or not the start-place
 budget is on) are kept, so the next burst of chats joins that many started engines
 instead of starting each again; one closed to joins, dead, not placed by sharing or
-not KAS never is. It is
+not KAS never is, and on Windows neither is one whose key names its folder
+(`runtime_spare._holds_folder`): Windows refuses to delete a running process's current
+directory, so a spare would lock the folder of a chat already closed. It is
 killed after `runtime_spare.SPARE_IDLE_SECS` (600 s) with nobody on it, so cold idle
 still reaches no agent process, and `close_all` kills it and keeps no new one
 (`runtime_spare.kill_spares`). Only a close keeps a spare. A reset whose session is
@@ -249,7 +251,7 @@ there. The fabric table's `FabricRuntimeOwnership.lease_keys_on_runtime` names t
 key of each live entry that holds a lease on one runtime object; a mid-session MCP
 sign-in reads it to tell an engine every lease of which is in one pool
 (`acp.kas_mcp_lazy_sign_in_fabric`, see acp-client.md). On KAS it leaves out the agent, its
-spec generation, the model and the effort, which KAS takes per session. Off macOS a KAS
+spec generation, the model and the effort, which KAS takes per session. On Linux a KAS
 key also leaves out the work directory: each session sends its own folder as
 `session/new`'s `cwd`, and with the runtime fabric preview on its payload (spec, spec
 gates, steering, hooks consent, project MCP holds, sub-agent targets) is built from that
@@ -271,7 +273,10 @@ that turns it off shares only with folders that do too. Known limit: the founder
 spawn reads its folder's value again instead of taking the keyed one, so a `cli.json`
 edited between placement and spawn starts the process on the other value, and later
 sessions whose folders match the key join it. macOS keys the folder: a delegated runtime is
-bound to one folder by descriptor, and Seatbelt seals absent names too. On claude it
+bound to one folder by descriptor, and Seatbelt seals absent names too. Windows keys it as well: an engine shared across
+folders ran in its founder's folder and kept it from being deleted, or its Bot from
+being removed, until the last chat of every other folder closed. Two folders are two
+engines there, and an engine ends with the last chat of its folder. On claude it
 leaves out the same fields (`CLAUDE_PER_SESSION_FIELDS`): the spawn reads none of them,
 and each session writes its own settings seed and envelope from its own agent and
 model, after the spec freshness gate for its own agent (`ClaudeHarness.prepare_session`).
@@ -401,7 +406,9 @@ host's memory and sharing made them redundant, so they are lifted by default
 (`limits_off.OFF_BY_DEFAULT`; the owner's decision, 2026-11-27: one conductor runs 1000 workers
 and more, none refused) and
 a gateway whose chats do not share keeps them; the agent budget, the cgroup memory
-and task ceilings and the host memory guard keep a host up and stay on. Who may share a process
+and task ceilings and the host memory guard keep a host up and stay on. Windows keeps
+`host_memory` in force (`limits_off.HOST_MEMORY_LIFTS`): past the commit limit any
+process's next allocation fails there, the gateway's included. Who may share a process
 is not one of them. The start-place budget (`limits_off.START_OFF_BY_DEFAULT`) is
 off by default (the owner's decision, 2026-11-26): no chat start waits for a place, and a new
 process is still bounded where it is made, by the runtime spawn admission.

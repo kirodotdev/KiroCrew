@@ -43,6 +43,9 @@ from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
+#: Whether a KAS key names the session's folder on this host (macOS and Windows).
+_FOLDER_KEYED = sys.platform in ("darwin", "win32")
+
 LEAD = "chat-1-1790000000"
 CONDUCTOR = "chat-2-1790000000"
 WORKER_A = "chat-3-1790000000"
@@ -394,18 +397,19 @@ def test_two_scopes_claude_chats_never_share():
     assert placed[0].pid != placed[1].pid
 
 
-def test_kas_shares_across_work_directories_off_macos():
+def test_kas_shares_across_work_directories_on_linux():
     """Each KAS session sends its own folder as its cwd, so the pool's sessions in
-    two folders share a process; macOS binds a delegated runtime to one folder."""
+    two folders share a process; macOS binds a delegated runtime to one folder, and
+    Windows locks the folder an engine runs in."""
     tree = [
         _kas_placement(LEAD, POOL, work_dir="/w/one"),
         _kas_placement(WORKER_A, POOL, work_dir="/w/two"),
     ]
-    expected = 2 if sys.platform == "darwin" else 1
+    expected = 2 if _FOLDER_KEYED else 1
     assert len({rt.pid for rt in _place_all(tree)}) == expected
 
 
-@pytest.mark.skipif(sys.platform == "darwin", reason="macOS keys the folder itself")
+@pytest.mark.skipif(_FOLDER_KEYED, reason="the folder itself is in the key here")
 def test_a_folder_with_sealed_project_mcp_files_keeps_its_own_process(tmp_path):
     """The spawn seals its folder's project MCP files read-only, once: a folder that
     holds one shares only with folders holding the same sealed files."""
@@ -573,7 +577,7 @@ def test_folders_with_opposite_code_intelligence_never_share_a_kas_process(tmp_p
         _resolve(_Provider(WORKER_A, member=False), work_dir=str(folder)).key
         for folder in (on, also_on, off)
     ]
-    if sys.platform != "darwin":  # macOS keys the folder itself
+    if not _FOLDER_KEYED:
         assert keys[0] == keys[1]
     assert keys[0] != keys[2]
 

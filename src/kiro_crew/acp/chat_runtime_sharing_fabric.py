@@ -7,7 +7,7 @@ module when the fabric is on. What differs here: sharing is on by default, the K
 floor is 0.66.117, every caller of the gateway shares one pool of processes (the
 owner and every admitted teammate alike; a Bot and store split it only off KAS,
 :class:`ChatRuntimeKey`), cron runs, app turns and workflow steps share as chats do, a
-KAS key leaves the folder per session off macOS, and a KAS start records its readiness
+KAS key leaves the folder per session on Linux, and a KAS start records its readiness
 for the agent budget's lean claim (:func:`last_kas_ready`). Everything else is main's,
 imported from that module.
 """
@@ -429,7 +429,7 @@ class ChatRuntimeKey:
     One line per field on why it cannot vary between two sessions on a process:
 
     ``work_dir``
-        Keyed for every harness but KAS off macOS (see below). The child's own
+        Keyed for every harness but KAS on Linux (see below). The child's own
         cwd, and the directory four pre-spawn gates judge:
         derived-spec freshness, fork governance, the sealed-target refusal and
         the voice-workspace assertion. ``kiro-cli`` also resolves ``--agent``
@@ -577,7 +577,7 @@ class ChatRuntimeKey:
     ``customAgents``, activates it with ``session/set_mode``, and sets its model and
     ``effortLevel`` with ``session/set_config_option``; and the spec freshness and
     fork-governance gates run for every session when its payload is built.
-    Off macOS, ``work_dir`` is per session on KAS too. Each session sends its own
+    On Linux, ``work_dir`` is per session on KAS too. Each session sends its own
     folder as ``session/new``'s ``cwd``, KAS runs that session's shell and file
     tools there, and Crew builds the session's payload (agent spec, steering,
     hooks consent, project MCP holds, spec gates) from that folder
@@ -587,7 +587,10 @@ class ChatRuntimeKey:
     read-only seal on the folder's project MCP files, made at spawn, so it is
     keyed instead as ``project_seal``. On macOS a delegated runtime is bound to
     one folder by descriptor (``bind_voice_safe_agent_workspace``) and Seatbelt
-    seals absent names too, so ``work_dir`` stays keyed there.
+    seals absent names too, so ``work_dir`` stays keyed there. On Windows a
+    process's current directory cannot be deleted while it runs, so an engine shared
+    across folders would hold its founder's folder after that folder's last chat
+    closed; keyed, the engine ends with it (``runtime_spare`` keeps none there).
     ``project_seal``
         The project MCP files of the session's folder that exist now: the files
         the founder's spawn seals read-only (``project_mcp_targets``; the Linux
@@ -705,10 +708,11 @@ class ChatRuntimeKey:
 
 
 #: The key fields a KAS session carries per session, so a KAS key leaves them
-#: empty (see :class:`ChatRuntimeKey`). ``work_dir`` joins them off macOS only.
+#: empty (see :class:`ChatRuntimeKey`). ``work_dir`` joins them where neither macOS's
+#: per-folder binding nor Windows' lock on a process's current directory needs it keyed.
 KAS_PER_SESSION_FIELDS: Final[frozenset[str]] = frozenset(
     {"agent", "model", "reasoning_effort", "spec_generation", "launch_agent"}
-    | (set() if sys.platform == "darwin" else {"work_dir"})
+    | (set() if sys.platform in ("darwin", "win32") else {"work_dir"})
 )
 
 

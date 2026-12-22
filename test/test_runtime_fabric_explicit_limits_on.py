@@ -49,6 +49,7 @@ def sharing(monkeypatch) -> None:
     """The gateway's default backend is KAS, whose chats share."""
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: backend == ACP_BACKEND_KAS)
+    monkeypatch.setattr(limits_off, "HOST_MEMORY_LIFTS", True)  # as on Linux, on any host
 
 
 @pytest.fixture
