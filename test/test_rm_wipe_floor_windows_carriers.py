@@ -104,6 +104,10 @@ def test_a_carried_rm_wipe_is_refused_on_every_platform(command: str) -> None:
         f"pwsh -File build.ps1 -c {_PS_WIPE}",
         f"pwsh -f build.ps1 -Command {_PS_WIPE}",
         f"pwsh -cwa 'Write-Output $args' '{_PS_WIPE}'",
+        # cmd keeps a quoted argument's quotes, so its blank or ``&`` stays inside it
+        "cmd /c " + " ".join(("r" + "d", "/s", "/q", '"C:\\ Build Output"')),
+        f'cmd /d /c echo "note & {_CMD_WIPE}"',
+        "cmd /c git commit -m " + '"' + f"never run {_RM_WIPE} & friends" + '"',
         # a delete below the home folder, and a preview, stay allowed inside a carrier
         'pwsh -Command "' + " ".join(("Remove" + "-Item", "-Recurse", "-Force", "~/build")) + '"',
         'pwsh -c "' + _PS_WIPE + ' -WhatIf"',
@@ -118,6 +122,7 @@ def test_a_carrier_that_wipes_nothing_stays_allowed(windows: None, command: str)
     "command",
     [
         f'cmd /c"{_CMD_WIPE}"',  # the line glued to the switch
+        f'cmd /c "{_CMD_WIPE}" /f',  # cmd drops the first and last quote of that line
         f'cmd /c "echo hi & {_CMD_WIPE}"',
         f"bash -c 'cmd /c {_CMD_WIPE}'",
         f'cmd /c pwsh -c "{_PS_WIPE}"',

@@ -1,2 +1,2 @@
-+87
++110
 The always-on rm floor reads the script a cmd or PowerShell carrier runs (cmd /c or /k through argv_rules._cmd_line_args; powershell or pwsh -Command in any case and any prefix, the first word after -CommandWithArgs, nothing after -File) as a nested payload, through the new rm_floor_carriers module; the walk without those payloads still stands when the extra reading cannot be read, so the change only adds refusals.

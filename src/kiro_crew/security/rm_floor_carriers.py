@@ -25,6 +25,18 @@ _DRIVE_PROGRAM_RE = re.compile(r"(?i)[a-z]:.*?(cmd|powershell|pwsh)(?:\.exe)?")
 _MENTIONS_RE = re.compile(r"(?i)cmd|powershell|pwsh")
 
 
+#: A character that only reached a dequoted cmd word inside quotes: a blank or an
+#: operator would have ended the word or the command otherwise.
+_CMD_QUOTED_RE = re.compile(r"[\s&|<>()]")
+
+
+def _cmd_quoted(word: str) -> str:
+    """*word* back in the double quotes cmd kept around it, when it needed them."""
+    if not _CMD_QUOTED_RE.search(word):
+        return word
+    return "'" + word.replace("'", "'\\''") + "'"  # the walk reads it back as this one word
+
+
 def mentions_carrier(command: str) -> bool:
     """*command* may hold a carrier, so the walk reads carrier payloads too."""
     return _MENTIONS_RE.search(command) is not None
@@ -53,7 +65,18 @@ def carrier_payloads(words: "list[str]") -> "list[str]":
         from .argv_rules import _cmd_line_args  # argv_rules imports rm_floor, which imports this
 
         rest = _cmd_line_args(words[1:])
-        return [" ".join(rest)] if rest else []
+        if not rest:
+            return []
+        if len(rest) == 1:  # ``cmd /c "<line>"``: cmd drops the outer quotes and runs it
+            return rest
+        # cmd hands a quoted argument on with its quotes, so a word that held a blank or
+        # an operator was quoted: it stays one word (``rd /s /q "C:\ Build"``)
+        payloads = [" ".join(_cmd_quoted(word) for word in rest)]
+        if _CMD_QUOTED_RE.search(rest[0]):
+            # a line that opens with a quote may lose its first and last quote to cmd
+            # (``cmd /c "<line>" x``), so it is read plainly joined too
+            payloads.append(" ".join(rest))
+        return payloads
     if carrier != "powershell":
         return []
     for at, word in enumerate(words[1:], 1):
