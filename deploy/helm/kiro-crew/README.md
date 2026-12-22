@@ -119,7 +119,9 @@ Start from every override the release has now, including any given with
 
    No path printed means the export failed: stop here.
 2. Open that file in your editor. Keep your overrides; remove `image.digest`,
-   `image.tag` and `kiroCliBin` unless you mean to keep them.
+   `image.tag` and `kiroCliBin` unless you mean to keep them. When that
+   leaves `image:` with nothing under it, remove the `image:` line too: an
+   empty `image:` is null and the chart fails to render.
 3. Check the file lists every override you expect, such as
    `persistence.existingClaim`:
 
