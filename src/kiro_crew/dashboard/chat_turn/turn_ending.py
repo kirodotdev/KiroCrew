@@ -25,6 +25,7 @@ from kiro_crew.dashboard.chat_utils import (
     turn_armed_a_wake,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.hooks import HOOK_EVENT_STOP
 from kiro_crew.messaging.empty_turn_copy import STEP_LIMIT_TURN_NOTICE
 from kiro_crew.recovery.ladder import L1_TOOL_CALL, InfraError, default_ladder
@@ -178,7 +179,7 @@ def _capacity_retry_owed(turn: _ChatTurn) -> bool:
         and getattr(slot, "_stop_generation", turn._stop_gen_turn_start)
         == turn._stop_gen_turn_start
         and not _has_user_queued_followup(slot)
-        and not getattr(slot, "_pending_steers", None)
+        and not person_pending_steers(slot)
     )
 
 
@@ -315,7 +316,20 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
     # escalate = stop retrying here and say so). The classification is the
     # ACP layer's (``client.last_infra_error``), not a regex over the text
     # here. Same stop / steer / follow-up guards as every sibling recovery.
-    elif _capacity_retry_owed(turn):
+    elif (
+        _prompt_depth == 0
+        and not _agent_started
+        and _stop_reason == STOP_REASON_END_TURN
+        # isinstance, not a None check: like ``last_compaction_transient``
+        # this attribute is read through getattr on whichever client class
+        # serves the slot, and a provider (or test stand-in) that exposes an
+        # auto-created attribute must not be read as a verdict.
+        and isinstance(getattr(client, "last_infra_error", None), InfraError)
+        and not _should_suppress_requeue(slot)
+        and getattr(slot, "_stop_generation", _stop_gen_turn_start) == _stop_gen_turn_start
+        and not _has_user_queued_followup(slot)
+        and not person_pending_steers(slot)
+    ):
         _infra = client.last_infra_error
         _l1 = default_ladder().observe_failure(
             L1_TOOL_CALL,
@@ -367,9 +381,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
             # rather than the slot-scoped generation the condition above
             # reads: a stop issued on a linked channel surface moves only the
             # session-scoped count.
-            _l1_took_over = bool(
-                _has_user_queued_followup(slot) or getattr(slot, "_pending_steers", None)
-            )
+            _l1_took_over = bool(_has_user_queued_followup(slot) or person_pending_steers(slot))
             if _should_suppress_requeue(slot) or _stop_pressed(turn) or _l1_took_over:
                 logger.info(
                     "L1 recovery for slot %s: dropping the re-queue — the user "
@@ -496,7 +508,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         # _queue) and are only degraded into queue cards in _run_chat's finally,
         # after this guard. Check them here so a "don't delete" steer aborts
         # recovery instead of being overridden by the announced action.
-        no_pending_steers=(not getattr(slot, "_pending_steers", None)),
+        no_pending_steers=not person_pending_steers(slot),
     ):
         # The grant itself: a job's wake that takes no grant reads Trust as off.
         yolo = _yolo_counts(state, slot)
@@ -632,7 +644,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         and not _should_suppress_requeue(slot)
         and getattr(slot, "_stop_generation", _stop_gen_turn_start) == _stop_gen_turn_start
         and not _has_user_queued_followup(slot)
-        and not getattr(slot, "_pending_steers", None)
+        and not person_pending_steers(slot)
         and (
             (
                 _turn_tool_calls == 0
@@ -683,7 +695,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         and not _should_suppress_requeue(slot)
         and getattr(slot, "_stop_generation", _stop_gen_turn_start) == _stop_gen_turn_start
         and not _has_user_queued_followup(slot)
-        and not getattr(slot, "_pending_steers", None)
+        and not person_pending_steers(slot)
         and (
             has_unfinished_progress_claim(turn.assistant_text)
             or (
@@ -720,7 +732,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         and not _should_suppress_requeue(slot)
         and getattr(slot, "_stop_generation", _stop_gen_turn_start) == _stop_gen_turn_start
         and not _has_user_queued_followup(slot)
-        and not getattr(slot, "_pending_steers", None)
+        and not person_pending_steers(slot)
         and has_deferred_followup_promise(turn.assistant_text)
         and not turn_armed_a_wake(tuple(_turn_tool_identities))
         and not await _stop_hook_configured(turn)

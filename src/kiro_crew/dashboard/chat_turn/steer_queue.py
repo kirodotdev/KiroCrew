@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_HEALTH_META,
     SUBAGENT_HEALTH_PROMPT_KIND,
     TEXT_INJECTED_META_KEY,
+    WIRE_AUTOMATION_META_KEY,
 )
 from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
@@ -462,6 +463,10 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         if _sid:
             _meta["sendId"] = _sid
         _meta.update(getattr(slot, "_steer_attachment_meta", {}).pop(steer_msg, {}))
+        # A cron's unread steer goes back as the cron notification it would have
+        # been without `steer`, so every reader of a cron card applies to it. Its
+        # mark stays: the admission sweep re-checks it against its send's audience.
+        _kind = CRON_NOTIFICATION_KIND if _meta.get(WIRE_AUTOMATION_META_KEY) else ""
         # The composer's human asked this to act now; the turn ended before taking
         # it. The mark lets the sub-agent hold release it rather than park it
         # behind a wave its sender chose not to wait for.
@@ -564,6 +569,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         qid = slot.queue_insert(
             0,
             steer_msg,
+            kind=_kind,
             meta=_meta,
             directive_user_origin=_requeue_user_origin,
             directive_channel_origin=_channel,
@@ -825,7 +831,11 @@ def _drop_stale_admissions(
         # the recovery window. Every recovery producer stamps admission context
         # at requeue (`_queue_recovery`, the manual continue), so a recovery in
         # a channel-born session still drains: its stamp records linked=True.
-        if q.get("kind") in (CRON_NOTIFICATION_KIND, SUBAGENT_COMPLETION_KIND):
+        # A cron's requeued unread steer is not fresh: it was admitted under the
+        # audience recorded when it was sent, so it is re-checked like a plain entry.
+        if q.get("kind") in (CRON_NOTIFICATION_KIND, SUBAGENT_COMPLETION_KIND) and not (
+            (q.get("meta") or {}).get(WIRE_AUTOMATION_META_KEY)
+        ):
             continue
         if (
             q.get(RESTORED_QUEUE_KEY)
