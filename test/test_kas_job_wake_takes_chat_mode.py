@@ -28,7 +28,7 @@ from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_runner import AGENT_STARTED_ACTOR
 from kiro_crew.hooks import ToolHookResult
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, finished
 
 
 @pytest.fixture(autouse=True)
@@ -160,7 +160,7 @@ async def test_a_wake_that_withholds_grants_still_asks_under_yolo(tmp_path, monk
 
     answerer = asyncio.get_running_loop().create_task(_answer())
     await _wake_turn(state, client, slot)
-    await asyncio.wait_for(answerer, timeout=10)
+    await finished(answerer, "the card being answered")
 
     client.approve_tool.assert_not_called()
     client.reject_tool.assert_called()

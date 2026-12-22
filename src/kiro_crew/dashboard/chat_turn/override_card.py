@@ -21,19 +21,18 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
-#: Card fields that offer a standing grant.
+#: Card fields that offer a standing grant (``is_read_only`` the Trust reads row). An
+#: override card never carries one, nor does a card whose yes covers the session.
 _STANDING_GRANT_FIELDS = (
     "trust_grantable",
     "trust_command_grantable",
     "trust_command_key",
     "trust_base_grantable",
     "base_command",
+    "is_read_only",
     "always_allow_tool_grantable",
     "always_allow_tool_ref",
 )
-#: Card fields an override card never carries: no grant but the override itself may
-#: come from this card.
-_OVERRIDE_WITHHELD_FIELDS = (*_STANDING_GRANT_FIELDS, "is_read_only")
 
 
 def _deny_override_card_meta(
@@ -44,7 +43,7 @@ def _deny_override_card_meta(
     *soft_mark* is the soft-confirm row the command also meets (``person_ask
     .soft_card_mark``), whose reason the card shows: the command cannot be undone.
     """
-    for field in _OVERRIDE_WITHHELD_FIELDS:
+    for field in _STANDING_GRANT_FIELDS:
         perm_meta.pop(field, None)
     shown, _ = redact_exfiltration_urls(offer.key)
     shown, _ = redact_credentials(shown)

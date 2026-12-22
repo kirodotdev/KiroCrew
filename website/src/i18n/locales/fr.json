@@ -6474,6 +6474,7 @@
       "trust_this_command": "Faire confiance à <mono/>",
       "trust_this_command_channel": "Faire confiance à <mono/> pour @{{role}} — jusqu’au redémarrage de {{productName}}",
       "trust_unavailable": "Impossible d’approuver durablement cette demande. Autorise-la une fois ou refuse-la.",
+      "trust_not_needed": "Inutile : l'autorisation couvre déjà toute la session.",
       "duration_label": "Combien de temps",
       "duration_hour": "1 heure",
       "duration_hour_until": "Jusqu’à {{time}}",

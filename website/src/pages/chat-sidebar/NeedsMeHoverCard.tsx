@@ -261,7 +261,8 @@ function NeedsMeCard({ identity, drafts, inFlight, row, focusReply, cardRef, dra
     [detail.data, questions, settled, reply],
   )
   const recap = pickRecap(summary.data, reply ? undefined : slot?.last_message)
-  const openApproval = decidable && asks.some(a => a.kind === 'approval' && !outcomes[approvalKey(a.requestId, a.requestMid)] && !a.resolved)
+  const openApprovals = decidable ? asks.flatMap(a => (a.kind === 'approval' && !outcomes[approvalKey(a.requestId, a.requestMid)] && !a.resolved ? [a] : [])) : []
+  const openApproval = openApprovals.length > 0
 
   const decide = useCallback((a: Extract<NeedsMeAsk, { kind: 'approval' }>, approve: boolean) => {
     if (!a.requestMid) return
@@ -359,7 +360,8 @@ function NeedsMeCard({ identity, drafts, inFlight, row, focusReply, cardRef, dra
 
       <section className="px-3.5 py-2.5 border-b border-border min-h-0 flex flex-col" aria-labelledby="needs-me-asks">
         <div id="needs-me-asks" className={`${ROW_META_CLS} font-semibold uppercase tracking-[.06em] text-muted mb-1.5 shrink-0`}>{t('pages.chatSidebar.needsMeCard.needs_you')}</div>
-        {openApproval && <p className={`m-0 mb-1.5 ${ROW_STATUS_CLS} text-muted shrink-0`} data-testid="needs-me-decision-hint">{t('pages.chatSidebar.needsMeCard.decision_hint')}</p>}
+        {/* "Once" is not true of a yes that covers the session: its button says what it covers. */}
+        {openApproval && !openApprovals.some(a => a.sessionAllow) && <p className={`m-0 mb-1.5 ${ROW_STATUS_CLS} text-muted shrink-0`} data-testid="needs-me-decision-hint">{t('pages.chatSidebar.needsMeCard.decision_hint')}</p>}
         {/* No hand-off: the card's quick-reply draft sits below this notice. */}
         {detail.isError && <ErrorNotice variant="inline" message={t('pages.chatSidebar.needsMeCard.asks_failed')} className="mb-1.5" />}
         <ul className="list-none m-0 p-0 flex flex-col gap-1.5 overflow-y-auto min-h-0" data-testid="needs-me-asks">

@@ -2931,7 +2931,8 @@
     "trustDropdown": {
       "trust": "Trust",
       "trust_all_tools": "Trust all tools for this session",
-      "trust_unavailable": "Trust is not available for this request. Allow it once or reject it."
+      "trust_unavailable": "Trust is not available for this request. Allow it once or reject it.",
+      "trust_not_needed": "Not needed: allowing this already covers the session."
     },
     "tunnelStatus": {
       "tunnel": "Tunnel"

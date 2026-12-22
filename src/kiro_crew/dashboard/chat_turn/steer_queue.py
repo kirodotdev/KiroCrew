@@ -533,7 +533,9 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             # takes the mark the hand-off's queued entry carries: the text is the
             # sender's words, never a dashboard command to run on drain.
             _meta[COMMANDS_OFF_META_KEY] = True
-        if not _owner and (_origin or getattr(slot, "_turn_foreign_steered", False) is True):
+        if not _owner and (
+            (_origin and not _channel) or getattr(slot, "_turn_foreign_steered", False) is True
+        ):
             # Another person's words take no chat mode as their own turn either: a dashboard
             # user's, or, in a turn such words reached, any text that is not the owner's.
             _meta[OUTSIDE_TEXT_META_KEY] = True

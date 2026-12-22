@@ -10,10 +10,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from dashboard_approval_helpers import _make_slot
+from dashboard_approval_helpers import _make_slot, _make_state
 from session_control_helpers import _busy
 from test_trust_yolo_rule_table import (
     _AS_TYPED,
@@ -107,6 +107,36 @@ def test_steered_text_ends_the_turns_chat_mode_only_when_it_is_not_the_crews(mon
     note_turn_opener(slot, "user", True)
     note_steer(slot, loop_wake=False, outside_text=outside)
     assert turn_follows_chat_mode(slot) is not outside
+
+
+@pytest.mark.parametrize(
+    ("channel_origin", "marked"), [(True, False), (False, True)], ids=["chat_app", "other_user"]
+)
+@pytest.mark.asyncio
+async def test_a_message_from_a_chat_app_mid_turn_is_not_marked_as_another_persons(
+    tmp_path, monkeypatch, channel_origin, marked
+):
+    """The chat's own person writes from Slack, Discord or Telegram (``channel_handoff``):
+    the channel mark alone narrows that turn, so what the crew sends after it keeps the
+    chat's mode. Another dashboard user's text is marked, read or put back."""
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    state, client = _make_state(tmp_path)
+    slot = state._slots["chat-1"] = _busy(_make_slot("chat-1"))
+    slot._acp_client = client
+    note_turn_opener(slot, "user", True)
+
+    async def _turn_ends(_text: str, *_args: Any, **_kwargs: Any) -> bool:
+        _requeue_unconsumed_steers(state, slot)
+        return True
+
+    client.steer = AsyncMock(side_effect=_turn_ends)
+    await chat_delivery.steer_into_running_turn(
+        state, slot, "one more thing", user_origin=True, channel_origin=channel_origin
+    )
+    client.steer.assert_awaited_once()
+    assert slot._turn_foreign_steered is marked
+    entry = next(item for item in slot._queue if item["content"] == "one more thing")
+    assert ((entry.get("meta") or {}).get(OUTSIDE_TEXT_META_KEY) is True) is marked
 
 
 @pytest.mark.parametrize("owner", [True, False], ids=["owner", "teammate"])

@@ -339,6 +339,8 @@ describe('NeedsMeHoverCard', () => {
     mount()
     hover('gate')
     expect(await screen.findByRole('button', { name: 'Allow all aws ec2 commands for this session' })).toBeInTheDocument()
+    // No line beside it says the yes is for once.
+    expect(screen.queryByTestId('needs-me-decision-hint')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
   })
 

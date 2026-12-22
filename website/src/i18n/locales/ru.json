@@ -6587,6 +6587,7 @@
       "trust_this_command": "Доверять <mono/>",
       "trust_this_command_channel": "Доверять <mono/> для @{{role}} — до перезапуска {{productName}}",
       "trust_unavailable": "Доверие недоступно для этого запроса. Разреши его один раз или отклони.",
+      "trust_not_needed": "Не требуется: разрешение уже действует на весь сеанс.",
       "duration_label": "Как долго",
       "duration_hour": "1 час",
       "duration_hour_until": "До {{time}}",

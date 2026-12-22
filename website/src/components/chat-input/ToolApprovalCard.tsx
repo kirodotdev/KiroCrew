@@ -479,7 +479,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               commandNoun={approvalIsShell ? 'command' : 'call'}
               onAction={(action, pattern, ttlSeconds) => { handleApprovalAction(action, pattern, ttlSeconds) }}
             />
-          ) : <TrustUnavailable className={approvalBtnClass} />}
+          ) : <TrustUnavailable className={approvalBtnClass} coversSession={!!approvalSessionAllow} />}
           {/* The one filled control, last in the row and so nearest the
               composer. `data-approval-primary` is where the focus-approval
               chord lands; a trust grant is never one keystroke from it. */}

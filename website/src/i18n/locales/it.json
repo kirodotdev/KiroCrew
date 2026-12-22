@@ -6474,6 +6474,7 @@
       "trust_this_command": "Fidati di <mono/>",
       "trust_this_command_channel": "Fidati di <mono/> per @{{role}} — fino al riavvio di {{productName}}",
       "trust_unavailable": "L’opzione Considera attendibile non è disponibile per questa richiesta. Consentila una volta o rifiutala.",
+      "trust_not_needed": "Non serve: consentirlo copre già la sessione.",
       "duration_label": "Per quanto",
       "duration_hour": "1 ora",
       "duration_hour_until": "Fino alle {{time}}",

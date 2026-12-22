@@ -672,7 +672,8 @@ async def test_a_held_bot_limit_asks_once_a_limit_under_trust_only(
         "req-3": f"1\n{_LIMIT_B}",
     }
     # Its yes is the session's one answer: no other standing grant shares the card.
-    assert not any(field.endswith("_grantable") for card in chat.drawn for field in card)
+    offers = {"is_read_only", "trust_grantable", "trust_command_grantable", "trust_base_grantable"}
+    assert not any(offers & card.keys() for card in chat.drawn)
     assert chat.approved == ["req-1", "req-2"]
     assert kinds_of(chat.slot) == {f"limit:{_LIMIT_A}"}
 

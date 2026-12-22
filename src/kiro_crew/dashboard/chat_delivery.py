@@ -795,10 +795,10 @@ async def steer_into_running_turn(
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
     if not owner_origin:
-        # Not the owner's: no crew-scoped read; an app's or another person's ends the chat's mode.
+        # Not the owner's: no crew-scoped read; an app's or other dashboard user's ends the mode.
         slot._turn_owner_sent = False
         vouched = creator_vouches(state, slot, sender_key)
-        loop, out = nudge_meta is not None, bool(app_actor or user_origin)
+        loop, out = nudge_meta is not None, bool(app_actor or (user_origin and not channel_origin))
         note_steer(slot, loop_wake=loop, state=state, creator_sent=vouched, outside_text=out)
     if admission is not None:
         slot._steer_admissions[message] = admission

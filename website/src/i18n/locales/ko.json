@@ -6248,6 +6248,7 @@
       "trust_this_command": "<mono/> 신뢰",
       "trust_this_command_channel": "<mono/> 명령을 @{{role}}에 대해 신뢰 — {{productName}} 재시작 전까지",
       "trust_unavailable": "이 요청에는 신뢰를 사용할 수 없습니다. 한 번만 허용하거나 거부하세요.",
+      "trust_not_needed": "필요 없음: 허용하면 이미 세션 전체에 적용됩니다.",
       "duration_label": "얼마나 오래",
       "duration_hour": "1시간",
       "duration_hour_until": "{{time}}까지",

@@ -8232,6 +8232,7 @@
       "trust_this_command": "<mono/> komutuna güven",
       "trust_this_command_channel": "@{{role}} için <mono/> komutuna güven — {{productName}} yeniden başlatılana kadar",
       "trust_unavailable": "Bu istek için güven seçeneği kullanılamıyor. Bir kez izin verin veya reddedin.",
+      "trust_not_needed": "Gerekli değil: izin vermek zaten oturumun tamamını kapsar.",
       "trust_all_tools_chat": "Bu sohbet bitene kadar tüm araçlara güven",
       "duration_label": "Ne kadar süre",
       "duration_hour": "1 saat",

@@ -144,12 +144,15 @@ describe('ChatInput approval flow', () => {
   it.each([
     ['1', 'Allow for this session'],
     ['1\nits rule to ask before a build', 'Allow for this session: its rule to ask before a build'],
-  ])('an ordinary card whose yes covers its kind says so on its primary button (%j)', (covers, name) => {
+  ])('an ordinary card whose yes covers its kind says so on its primary button (%j), beside a Trust it does not need', (covers, name) => {
     const state = stateWithApproval()
+    // The server offers no standing grant on such a card (`_note_session_scope`).
+    for (const field of ['trust_grantable', 'trust_command_grantable', 'trust_base_grantable', 'is_read_only']) delete state.chat!.messages[1].meta![field]
     Object.assign(state.chat!.messages[1].meta!, { session_allow: covers })
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
     expect(screen.getByRole('button', { name })).toHaveAttribute('data-approval-primary')
     expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Trust' })).toHaveAccessibleDescription('Not needed: allowing this already covers the session.')
   })
 
   it('an Always allow tier on a soft-confirm card approves the call with no "Allowed once" receipt', async () => {
