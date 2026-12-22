@@ -46,6 +46,9 @@ MIN_SLOTS = 4
 LIMIT_TTL_SECS = 30.0
 #: How old a reading a claim may still be granted on: the age plus the line's own recheck.
 STALE_SECS = 2 * LIMIT_TTL_SECS
+#: The longest a claim waits for a reading: far past a read of ``/proc``, and all a person's
+#: message can lose to a stalled probe on the thread the readings share.
+READING_WAIT_SECS = 2.0
 #: How long the danger line holds one background claim back before it meets the ordinary
 #: limit: the lease table's own bound on a start with no engine
 #: (``FLOOR_HOLD_READINGS`` readings, pinned equal by a test).

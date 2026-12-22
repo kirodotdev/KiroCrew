@@ -8259,7 +8259,8 @@ on KAS), fixed when read and re-read every 30 s. The gateway's budget never read
 on its event loop: a reading past its age has the next one taken on a thread, one at a time,
 while the line goes on from the last (`AgentBudget._refresh`), and only a claim that finds
 none, or one older than 60 s (`STALE_SECS`: the first claim, or the first after an idle
-time), waits for it. Free memory already excludes
+time), waits for it, at most 2 s (`READING_WAIT_SECS`; then the last reading serves, or the
+floor with none). Free memory already excludes
 what running sessions use, so their slots are added back rather than counted
 twice. At or below main's danger line (`resource_status.resolve_memory_lines`'s critical
 figure, read with the free memory by `fabric_engine_capacity.EngineCapacity.below_line`) agent work has

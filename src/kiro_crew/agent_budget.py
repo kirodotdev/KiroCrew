@@ -149,6 +149,7 @@ from kiro_crew.fabric_engine_capacity import (
     PRIORITY_CONDUCTOR,
     PRIORITY_PERSON,
     PRIORITY_PERSON_CHILD,
+    READING_WAIT_SECS,
     STALE_SECS,
     EngineCapacity,
     ThrottleKey,
@@ -571,14 +572,19 @@ class AgentBudget(ThrottleLine):
         return self._limit is None or time.monotonic() - self._limit_at > STALE_SECS
 
     async def fresh_reading(self) -> None:
-        """Wait for a reading young enough to grant on, taken on a thread. While work comes in, each reading
-        is asked for as the last one ages, so only the first claim, or the first after an
-        idle time, waits; claims that wait together go on in the order they came."""
+        """Wait for a reading young enough to grant on, taken on a thread. While work
+        comes in, each reading is asked for as the last one ages, so only the first claim,
+        or the first after an idle time, waits; claims that wait together go on in the
+        order they came. At most :data:`READING_WAIT_SECS`: past it the last reading
+        serves, or with none the floor, until the one being taken lands."""
         if not self._reading_is_old():
             return
         task = self._refresh() if self._read_off_loop else None
         if task is not None:
-            await asyncio.shield(task)
+            await asyncio.wait({task}, timeout=READING_WAIT_SECS)
+            if self._limit is None:
+                self._apply((0, 0, False))
+                self._limit_at -= STALE_SECS + 1  # no reading: the next ask waits for one
 
     def _measure(self) -> tuple[int, int, bool]:
         """(The machine's slots, the free slots, whether the host is below main's danger
@@ -733,7 +739,8 @@ class AgentBudget(ThrottleLine):
         key = canonical_key(key)
         if not self.enabled or not key:
             return
-        await self.fresh_reading()
+        if key not in self._held:  # another claim on a held key asks for no room
+            await self.fresh_reading()
         # Lean prices one slot: a person's claim and a reserve of more weigh whole slots.
         lean = lean and priority != PRIORITY_PERSON and slots == 1
         own_engine = own_engine if priority != PRIORITY_PERSON and slots == 1 else False
@@ -862,6 +869,8 @@ class AgentBudget(ThrottleLine):
         if held is None or (held.weight >= whole if held.slots else held.lender is None):
             return
         room = f"{key}{_WHOLE_ROOM}"
+        # What the claim does not hold yet: a borrower's slot is its lender's.
+        rest = _MainPrice(whole - held.weight if held.slots else whole)
         paused(True)
         try:
             claim = self.reserve(
@@ -869,13 +878,12 @@ class AgentBudget(ThrottleLine):
             )
             await asyncio.wait_for(claim, bound)
         except asyncio.TimeoutError:
-        # What the claim does not hold yet: a borrower's slot is its lender's.
-        rest = _MainPrice(whole - held.weight if held.slots else whole)
             pass  # bounded: the whole slot is then taken over the limit
         finally:
             paused(False)
         if (placeholder := self._pop_held(room, into=key)) is not None:
             self._in_use -= placeholder.slots * placeholder.weight
+            self._lean_held -= int(placeholder.weight < 1.0)
             self._count(placeholder, -1)
         if self._held.get(key) is held and held.slots and held.weight < whole:
             self._in_use += held.slots * (whole - held.weight)
@@ -883,7 +891,6 @@ class AgentBudget(ThrottleLine):
             held.weight = whole
         elif self._held.get(key) is held and held.lender is not None:
             self._unlend(key, held.lender)
-            self._lean_held -= int(placeholder.weight < 1.0)
             self._in_use += whole
             held.slots, held.lender, held.weight = 1, None, whole
             self._wake()  # the lender may lend again
