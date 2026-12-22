@@ -54,6 +54,18 @@ def _params() -> list[object]:
     return params
 
 
+def _bot_messaging_off(env: dict[str, str], _cwd: Path) -> None:
+    """Turn the default-on ``bot_messaging`` preview off on the contract gateway.
+
+    Its route cases read the routes with the preview off (404 ``not_found``); on,
+    they answer 503 while the chat server starts. Merged into any overlay there.
+    """
+    path = Path(env["KIROCREW_HOME"]) / "config.local.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    data.setdefault("dashboard", {}).setdefault("feature_previews", {})["bot_messaging"] = False
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
 @pytest.fixture(scope="module")
 def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
     # The command the wrapped backend asks approval for. Nothing runs it.
@@ -62,7 +74,7 @@ def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
     def launcher(directory: Path) -> Path:
         return gated_engine.launcher(directory, f"touch {target}")
 
-    with _booted("minimal", launcher) as (handle, _client):
+    with _booted("minimal", launcher, before_spawn=_bot_messaging_off) as (handle, _client):
         served = Gateway(handle)
         try:
             yield served
