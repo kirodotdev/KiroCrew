@@ -638,10 +638,10 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
 claude-agent-acp (`ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR`) does it the other way
 round for the same client: it forwards Claude Code's synthetic API-error assistant
 message as one `agent_message_chunk` under a messageId of its own, and 2 ms later
-FAILS the prompt with a JSON-RPC error (0.115.0, live captures
+FAILS the prompt with a JSON-RPC error (0.115.0 and 0.117.1, live captures on 0.117.1
 `acp_frames/claude/credential-expired-live.jsonl` and
 `credential-unloadable-live.jsonl`). A Bedrock token the provider calls expired
-(Claude Code's `authentication_failed`) ends as a bare `-32000 Authentication
+(Claude Code's `authentication_failed`) ends on 0.115.0 as a bare `-32000 Authentication
 required` with no `data`, which the formatter reads as a sign-out of Claude Code.
 claude-agent-acp 0.117.1 ends the same answer as `-32603` with
 `data.errorKind: authentication_failed` and the chunk's prose, which names a "proxy

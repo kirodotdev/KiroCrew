@@ -22,6 +22,7 @@
         "image": true
       },
       "providers": {},
+      "quota": {},
       "sessionCapabilities": {
         "additionalDirectories": {},
         "close": {},
@@ -39,7 +40,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.115.0",
+    "agent_version": "0.117.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -213,7 +214,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12524,
+      12100,
       1000000
     ],
     "usage_cost": null
@@ -271,17 +272,6 @@
   },
   {
     "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "usage_update",
-    "usage": [
-      12525,
-      1000000
-    ],
-    "usage_cost": null
-  },
-  {
-    "action": "update",
     "events": [
       {
         "kind": "tool_result",
@@ -302,7 +292,18 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12674,
+      12101,
+      1000000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      12227,
       1000000
     ],
     "usage_cost": null
@@ -358,17 +359,6 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
-    "session_update": "usage_update",
-    "usage": [
-      12675,
-      1000000
-    ],
-    "usage_cost": null
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
     "session_update": "tool_call_update"
   },
   {
@@ -393,7 +383,18 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12749,
+      12228,
+      1000000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      12296,
       1000000
     ],
     "usage_cost": null
@@ -420,7 +421,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12750,
+      12297,
       1000000
     ],
     "usage_cost": null
@@ -431,16 +432,16 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12750,
+      12297,
       1000000
     ],
-    "usage_cost": 0.156104
+    "usage_cost": 0.15073599999999998
   },
   {
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      37944,
+      36620,
       6,
       0,
       0

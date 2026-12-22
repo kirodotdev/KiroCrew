@@ -22,6 +22,7 @@
         "image": true
       },
       "providers": {},
+      "quota": {},
       "sessionCapabilities": {
         "additionalDirectories": {},
         "close": {},
@@ -39,7 +40,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.115.0",
+    "agent_version": "0.117.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -487,7 +488,7 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      61963,
+      62476,
       10,
       0,
       0

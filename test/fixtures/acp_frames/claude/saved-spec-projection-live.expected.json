@@ -22,6 +22,7 @@
         "image": true
       },
       "providers": {},
+      "quota": {},
       "sessionCapabilities": {
         "additionalDirectories": {},
         "close": {},
@@ -39,7 +40,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.115.0",
+    "agent_version": "0.117.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -213,7 +214,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12081,
+      12183,
       1000000
     ],
     "usage_cost": null
@@ -291,7 +292,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12082,
+      12184,
       1000000
     ],
     "usage_cost": null
@@ -302,7 +303,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12207,
+      12310,
       1000000
     ],
     "usage_cost": null
@@ -362,17 +363,6 @@
   },
   {
     "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "usage_update",
-    "usage": [
-      12208,
-      1000000
-    ],
-    "usage_cost": null
-  },
-  {
-    "action": "update",
     "events": [
       {
         "kind": "tool_result",
@@ -393,7 +383,18 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12278,
+      12311,
+      1000000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      12380,
       1000000
     ],
     "usage_cost": null
@@ -420,7 +421,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12279,
+      12381,
       1000000
     ],
     "usage_cost": null
@@ -431,16 +432,16 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12279,
+      12381,
       1000000
     ],
-    "usage_cost": 0.150508
+    "usage_cost": 0.15173599999999998
   },
   {
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      36563,
+      36870,
       6,
       0,
       0
