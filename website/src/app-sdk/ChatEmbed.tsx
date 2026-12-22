@@ -48,6 +48,7 @@
  * (`chat-core/composer/pickers.ts`), reading through the app's scoped client
  * and shown only when the host app declared their endpoints
  * (`useEmbedPickers`).
+ * Text selected in a reply offers Quote, and no Ask (`useEmbedSelectionQuote`).
  *
  * `hide` lets a host remove parts (`ChatEmbedHideKey`). Each key gates the one
  * place its part mounts, and a hidden part is not mounted at all. Hiding never
@@ -98,6 +99,8 @@ import { useTextareaListContinuation } from '../components/chat-input/listContin
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'
 import { EMBED_HIDDEN_COMMANDS, useEmbedPickers } from './useEmbedPickers'
 import { useEmbedSendRefocus } from './useEmbedSendRefocus'
+import { useEmbedSelectionQuote } from './useEmbedSelectionQuote'
+import FlyingQuote from '../components/FlyingQuote'
 import { useAnsweredReadError, useEmbedStatus } from './useEmbedStatus'
 import type { ChatPanelStatus } from './ChatPanel'
 import { isMissingSlotError } from '../utils/thunkError'
@@ -1068,6 +1071,7 @@ function ChatEmbed({
     valueFromUserRef: draftFromUserRef, optimizingRef: notOptimizingRef, onChange: setDraftFromUndo, onPasteBlocksChange: pastes.set,
     inputRef: textareaRef as React.RefObject<HTMLTextAreaElement>, ime,
   })
+  const { onQuote, quoteFlight, endQuoteFlight } = useEmbedSelectionQuote({ slotKey, setDraft, syncDraft, endUndoBurst: undo.endUndoBurst, draftFromUserRef, noteDraftEdit, textareaRef })
   /** Markdown list continuation, the main composer's own: a new line on a
    *  list item continues it (the next number, the same bullet, an unchecked
    *  task box) and ends it on an empty item, and Backspace where an item's
@@ -1656,6 +1660,8 @@ function ChatEmbed({
           toolDetails={!hidden('toolDetails')}
           onFileOpen={onFileOpen}
           onArtifactOpen={onArtifactOpen}
+          // A pending send disables the composer, so it could not take the quote's focus.
+          onQuote={sendMutation.isPending ? undefined : onQuote}
           renderers={renderers}
           // No hand-off: staged files live only in the embed, so navigation to
           // the main chat would discard them.
@@ -1870,6 +1876,8 @@ function ChatEmbed({
         </div>
       )}
 
+      {/* A selection quote flies from the reply to the composer row. */}
+      {quoteFlight && <FlyingQuote text={quoteFlight.text} from={quoteFlight.from} targetRef={composerRowRef} onComplete={endQuoteFlight} />}
       <Composer slotKey={slotKey} value={draft} onChange={setDraft} pastes={pastes} capabilities={EMBED_CAPABILITIES}>
         <div
           ref={composerRowRef}

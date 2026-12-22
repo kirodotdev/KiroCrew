@@ -601,6 +601,13 @@ candidate does not send. The box grows with the draft up to 240 pixels, then
 keeps its height and scrolls vertically. The embed's composer has no voice input:
 dictation reads its settings outside the app's granted API paths.
 
+Text selected in a reply offers **Quote** beside Copy, as in the dashboard chat:
+the selection goes into the draft as a Markdown blockquote (`>` lines) below
+what is already typed, and the composer takes focus (on a touch device it is
+scrolled into view instead). One undo takes the quote back out. Quote is not
+offered while a send is pending, when the composer is disabled. The embed offers
+no **Ask**, which opens the dashboard's Side Chat; an embed has none.
+
 A sent message appears at once, where the server's copy will appear. On an idle
 slot that is a row at the end of the transcript. On a busy slot it is a queued
 card in the queue strip above the composer, and a `queued` receipt moves it
