@@ -9,7 +9,6 @@ on a background engine for as long as its person kept using it.
 
 from __future__ import annotations
 
-import weakref
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.dashboard.chat_utils import effective_session_key
@@ -35,14 +34,13 @@ def is_person_chat(slot: Any) -> bool:
 
 
 def bind(state: DashboardState) -> None:
-    """Let the lease table ask *state*'s tabs whose chat a session key is."""
-    ref = weakref.ref(state)
+    """Let the lease table ask *state*'s tabs whose chat a session key is. Both live as
+    long as the gateway, so the table holds *state* itself."""
 
     def person_chat(session_key: str) -> bool:
-        live = ref()
-        if live is None or not session_key.startswith(_SESSION_PREFIX):
+        if not session_key.startswith(_SESSION_PREFIX):
             return False
-        slot = live._slots.get(session_key.removeprefix(_SESSION_PREFIX))
+        slot = state._slots.get(session_key.removeprefix(_SESSION_PREFIX))
         # A tab re-linked to a cron's or a channel's session runs its turns there.
         return (
             slot is not None and effective_session_key(slot) == session_key and is_person_chat(slot)
