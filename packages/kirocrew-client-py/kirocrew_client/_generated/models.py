@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from pydantic import AnyUrl, BaseModel, ConfigDict, Field, RootModel, StringConstraints
-from typing import Annotated, Any, Dict, Literal
 from datetime import date
+from typing import Annotated, Any, Dict, Literal
+
+from pydantic import AnyUrl, BaseModel, ConfigDict, Field, RootModel, StringConstraints
 from typing_extensions import TypeAliasType
 
 

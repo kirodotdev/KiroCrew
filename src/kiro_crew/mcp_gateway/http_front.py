@@ -1008,7 +1008,16 @@ def _refuse(request: Any, status: int, grant: Optional[_Grant] = None) -> Any:
         facade._audit_front(
             "mcp-gateway.http-request", "denied", who, _REFUSAL_REASONS[status], f"server={server}"
         )
-    if _STATE.get("stopping") and request.transport is not None:
+    if _STATE.get("stopping"):
+        return _hang_up(request, status)
+    return web.Response(status=status)
+
+
+def _hang_up(request: Any, status: int) -> Any:
+    """Close *request*'s connection with nothing written: its client reads ``fetch failed``."""
+    from aiohttp import web
+
+    if request.transport is not None:
         request.transport.close()  # aiohttp then writes nothing and logs nothing
     return web.Response(status=status)
 
@@ -1100,6 +1109,11 @@ async def _handle_post(request: Any) -> Any:
     if session_id and (session is None or session_id in grant.rebuilding):
         session = await _rejoin(request, grant, server, session_id)
     if session is None:
+        if grant.rejoined and msg.get("method") == "notifications/initialized":
+            # Its ``initialize`` was answered by a daemon already stopping, so the gateway
+            # never heard of this session. A 404 ends the connect; unanswered, as if that
+            # daemon had cut it, the engine connects again (``mcp_reattempt``).
+            return _hang_up(request, 503)
         if session_id or msg.get("method") != "initialize":
             return _refuse(request, 404 if grant in _GRANTS.values() else 401, grant)
         if grant not in _GRANTS.values():
