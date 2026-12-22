@@ -11,7 +11,7 @@ import { navigateSpy, paneSearchOpen, resetSidePanelCase } from '../../test/Memb
 import { screen, fireEvent, waitFor, act, within, renderHook } from '@testing-library/react'
 import { QueryClient } from '@tanstack/react-query'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
-import { sseConnected, sseSlots } from '../../store/dashboardSlice'
+import { sseConnected, sseSlots, sseSlotsPartial } from '../../store/dashboardSlice'
 import { readPaneDraft } from '../../utils/chatPaneDrafts'
 import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
@@ -611,7 +611,11 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     it("a key the server says is not one of the Bot's sessions leaves the tab on its list, with a notice", async () => {
       vi.mocked(api.crewWorkerRecap).mockRejectedValue(new ApiError(404, 'not a worker', JSON.stringify({ error: 'not a worker', code: 'not_a_worker' })))
       const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })], 'kirocrew', { route: '/members?member=oncall&session=chat-other' })
-      act(() => { store.dispatch(sseSlots(SLOTS as never)) })
+      act(() => {
+        store.dispatch(sseConnected())
+        store.dispatch(sseSlotsPartial(false))
+        store.dispatch(sseSlots(SLOTS as never))
+      })
       expect(await screen.findByTestId('bot-sessions-link-missed', undefined, PANE_READY)).toHaveTextContent("The linked session is not one of oncall's sessions.")
       expect(screen.getByTestId('bot-sessions-panel')).toHaveTextContent('Fix login bug')
       expect(screen.queryByTestId('bot-session-view')).toBeNull()

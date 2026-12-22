@@ -350,6 +350,19 @@ describe('useWebSocket reconnect unread suppression', () => {
     unmount()
   })
 
+  it('a first connect with no list asks the socket for one', () => {
+    vi.useFakeTimers()
+    const { unmount } = renderHook(() => useWebSocket(), { wrapper })
+    const ws = WS_INSTANCES[0]
+    act(() => { ws.simulateOpen() })
+    const resyncs = () => ws.send.mock.calls.filter(([m]) => JSON.parse(m as string).type === 'slots_resync').length
+    act(() => { vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS - 1) })
+    expect(resyncs()).toBe(0)
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(resyncs()).toBe(1)
+    unmount()
+  })
+
   it('a reconnect with no connect snapshot asks the socket once for a list, which drops a chat closed meanwhile', async () => {
     vi.useFakeTimers()
     testStore = createTestStore({ chat: { ...chatReducer(undefined, { type: '@@INIT' }), activeSlot: 'chat-active' } })

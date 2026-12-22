@@ -21,8 +21,9 @@ function harness() {
     return settled
   }) as unknown as AppDispatch
   const reconnectingRef = { current: false }
-  const wait = createReconnectSnapshotWait(dispatch, reconnectingRef)
-  return { dispatch: dispatch as unknown as ReturnType<typeof vi.fn>, reads, reconnectingRef, wait }
+  const requestList = vi.fn()
+  const wait = createReconnectSnapshotWait(dispatch, reconnectingRef, undefined, requestList)
+  return { requestList, dispatch: dispatch as unknown as ReturnType<typeof vi.fn>, reads, reconnectingRef, wait }
 }
 
 describe('createReconnectSnapshotWait', () => {
@@ -96,5 +97,37 @@ describe('createReconnectSnapshotWait', () => {
     expect(reconnectingRef.current).toBe(true)
     wait.onSlots([{ key: 'a' }])
     expect(reconnectingRef.current).toBe(false)
+  })
+
+  it('a first connect with no list asks the socket once, reads nothing and opens no window', () => {
+    const { dispatch, requestList, reconnectingRef, wait } = harness()
+    wait.armFirst()
+    expect(reconnectingRef.current).toBe(false)
+    vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS - 1)
+    expect(requestList).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1 + RECONNECT_SNAPSHOT_WAIT_MS)
+    expect(requestList).toHaveBeenCalledTimes(1)
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('an empty first list of a first connect is confirmed by one read', () => {
+    const { dispatch, requestList, reconnectingRef, wait } = harness()
+    wait.armFirst()
+    wait.onSlots([])
+    wait.onSlots([])
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    expect(reconnectingRef.current).toBe(false)
+    vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS)
+    expect(requestList).not.toHaveBeenCalled()
+  })
+
+  it.each([['a list', 'onSlots'], ['a close', 'disarm']] as const)('%s ends the wait of a first connect', (_name, end) => {
+    const { dispatch, requestList, wait } = harness()
+    wait.armFirst()
+    if (end === 'onSlots') wait.onSlots([{ key: 'a' }])
+    else wait.disarm()
+    vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS)
+    expect(requestList).not.toHaveBeenCalled()
+    expect(dispatch).not.toHaveBeenCalled()
   })
 })

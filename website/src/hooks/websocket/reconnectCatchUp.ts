@@ -47,6 +47,10 @@ export const RECONNECT_SNAPSHOT_WAIT_MS = 10_000
 export interface ReconnectSnapshotWait {
   /** A reconnect opened: hold the window open until its snapshot. */
   arm(): void
+  /** The first connect opened: ask the socket for a list if none has come after the
+   *  same wait. The page reads its list over HTTP on mount, so nothing is read here
+   *  and no window opens. */
+  armFirst(): void
   /** A `slots` frame of the live socket, after its rows were applied. The first
    *  one after `arm` ends the window. An empty list is read once more over HTTP
    *  first, and the window ends when that read settles: the list reducers skip
@@ -66,6 +70,7 @@ export function createReconnectSnapshotWait(
   let count = 0
   let open = 0  // the window holding `reconnectingRef`, 0 when none
   let waiting = 0  // the window still waiting for its snapshot, 0 when none
+  let first = false  // the page's first socket has sent no list yet
   let timer: ReturnType<typeof setTimeout> | undefined
   const close = (gen: number): void => {
     if (open !== gen) return
@@ -100,9 +105,20 @@ export function createReconnectSnapshotWait(
         requestList?.()
       }, RECONNECT_SNAPSHOT_WAIT_MS)
     },
+    armFirst() {
+      clearTimeout(timer)
+      first = true
+      timer = setTimeout(() => requestList?.(), RECONNECT_SNAPSHOT_WAIT_MS)
+    },
     onSlots(rows) {
       const gen = waiting
-      if (!gen) return
+      if (!gen) {
+        clearTimeout(timer)
+        // An empty first list counts only once a read confirms it, as after a reconnect.
+        if (first && Array.isArray(rows) && rows.length === 0) void dispatch(fetchSlots())
+        first = false
+        return
+      }
       waiting = 0
       clearTimeout(timer)
       if (Array.isArray(rows) && rows.length > 0) close(gen)
@@ -110,6 +126,7 @@ export function createReconnectSnapshotWait(
     },
     disarm() {
       clearTimeout(timer)
+      first = false
       waiting = 0
       close(open)
     },
@@ -132,6 +149,7 @@ function sendSubagentSubscribe(ws: WebSocket, ctx: CatchUpContext): void {
 export function runFirstConnect(ws: WebSocket, ctx: CatchUpContext): void {
   const { dispatch, socket } = ctx
   socket.wasConnectedRef.current = true
+  ctx.reconnectSnapshot.armFirst()
   markGatewayConnected(dispatch)
   ctx.seedAutomations()
   // FIRST connect only: App's mount effect already dispatched fetchSlots,

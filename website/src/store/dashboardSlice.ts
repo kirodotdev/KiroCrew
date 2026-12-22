@@ -1911,21 +1911,40 @@ export const selectSlotListPending = (state: { dashboard: DashboardState }): boo
  * up to ten minutes so its unread dot is not dropped, and nothing more is on its way then.
  */
 const listRestoring = (d: DashboardState): boolean => d.slotsListPartial && d.slotsRestoring != null
+/**
+ * True until the socket sends its first list: the page's first socket is still on its way
+ * (a socket that fails ends that wait), or it is open and has sent none yet.
+ */
+export const selectAwaitsSocketList = (state: { dashboard: DashboardState }): boolean =>
+  (!state.dashboard.connected && !!state.dashboard.firstSocketPending) || !!state.dashboard.slotsAwaitSocketList
+/**
+ * True while the list on screen was read over HTTP and the socket has not sent its first
+ * list: an HTTP reply carries no label. A plain reconnect clears `slotsLoaded`, so the list
+ * it keeps stays as it is and the page does not flash "Loading" each time.
+ */
+const listUnlabelled = (state: { dashboard: DashboardState }): boolean =>
+  state.dashboard.slotsLoaded && selectAwaitsSocketList(state)
+/** True while the list on screen may be one from a gateway that still restores sessions. */
 export const selectSlotListRestoring = (state: { dashboard: DashboardState }): boolean =>
-  listRestoring(state.dashboard)
+  listRestoring(state.dashboard) || listUnlabelled(state)
 
 /**
  * True while the session list on screen may still be missing chats: the first list
  * has not landed, or the gateway says it is still restoring sessions. An empty list
- * then reads as loading, never as "No sessions".
+ * then reads as loading, never as "No sessions", also while the first socket opens.
  */
 export const selectSlotListLoading = (state: { dashboard: DashboardState }): boolean =>
-  state.dashboard.connected && (selectSlotListRestoring(state) || selectSlotListPending(state))
+  (state.dashboard.connected || (!!state.dashboard.firstSocketPending && !state.dashboard.slots?.length)) && (selectSlotListRestoring(state) || selectSlotListPending(state))
+
+/** True while the sidebar says "Loading" under its rows. On a healthy page load the HTTP
+ *  list can land just before the socket's first list, so rows that are there show alone. */
+export const selectSlotListLoadingLine = (state: { dashboard: DashboardState }): boolean =>
+  selectSlotListLoading(state) && (listRestoring(state.dashboard) || !state.dashboard.slots?.length)
 
 /** True while a chat the list leaves out may still be on its way: the gateway is still
  *  restoring sessions, or this socket has not sent its first list yet. */
 export const selectSlotListWaiting = (state: { dashboard: DashboardState }): boolean =>
-  selectSlotListRestoring(state) || !!state.dashboard.slotsAwaitSocketList
+  selectSlotListRestoring(state) || selectAwaitsSocketList(state)
 
 /** True once a list has landed and no chat it leaves out is on its way, so a chat the
  *  list leaves out does not exist. */

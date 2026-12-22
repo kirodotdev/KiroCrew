@@ -41,7 +41,7 @@ vi.mock('../lib/nativeNotify', async (importOriginal) => ({
 import { useWebSocket } from '../hooks/useWebSocket'
 import { store as globalStore } from '../store'
 import { setActiveSlot, clearMessages } from '../store/chatSlice'
-import { markSlotRead, sseSlots } from '../store/dashboardSlice'
+import { markSlotRead, sseSlots, sseSlotsPartial } from '../store/dashboardSlice'
 import { _resetSlotReadRelayForTest } from '../lib/slotReadRelay'
 import { APPROVAL_KIND, MC_NOTIFICATION_EVENT, TURN_DONE_KIND } from '../hooks/notificationEvent'
 import { _resetTurnErrorsForTest, isTerminalErrorRow } from '../hooks/turnError'
@@ -115,6 +115,8 @@ describe('muted worker turn end over the dashboard socket', () => {
     renderHook(() => useWebSocket(), { wrapper })
     const ws = WS_INSTANCES[0]
     act(() => { ws.simulateOpen() })
+    // Every list the socket sends is labelled first; these are whole lists.
+    globalStore.dispatch(sseSlotsPartial(false))
     globalStore.dispatch(sseSlots([
       { key: CONDUCTOR, messages: 1, running: false, mutes_opened: muted },
       { key: WORKER, messages: 1, running: true, created_by: CONDUCTOR, muted: rowMuted },

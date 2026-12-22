@@ -8,7 +8,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import { i18nT } from '../i18n/t'
-import { sseSlots, sseSlotsPartial, sseSlotsRestoring } from '../store/dashboardSlice'
+import { fetchSlots, sseConnected, sseSlots, sseSlotsPartial, sseSlotsRestoring } from '../store/dashboardSlice'
 import type { ChatSlot, ChatTag, TagColumn } from '../types'
 import type { RootState } from '../store'
 
@@ -152,6 +152,45 @@ describe('the sidebar while chats are being restored', () => {
       store.dispatch(sseSlots([FIRST]))
     })
     expect(store.getState().dashboard.slotsListPartial).toBe(true)
+    expect(screen.queryByTestId('slot-list-loading')).toBeNull()
+  })
+
+  it('an empty list read over HTTP reads as loading until the socket sends its own', () => {
+    view.board = true
+    const store = renderRestoring()
+    act(() => {
+      store.dispatch(sseSlotsPartial(false))
+      store.dispatch(sseSlotsRestoring(null))
+      store.dispatch(sseConnected())
+      store.dispatch(fetchSlots.fulfilled([], 'r1'))
+    })
+    expect(screen.getByTestId('slot-list-loading')).toBeTruthy()
+    expect(emptyText()).toBeNull()
+    act(() => {
+      store.dispatch(sseSlotsPartial(false))
+      store.dispatch(sseSlots([]))
+    })
+    expect(screen.queryByTestId('slot-list-loading')).toBeNull()
+    expect(emptyText()).toBeTruthy()
+  })
+
+  it('a normal page load shows its rows at once, with no loading line over them', () => {
+    view.board = false
+    const store = renderRestoring()
+    act(() => {
+      store.dispatch(sseSlotsPartial(false))
+      store.dispatch(sseSlotsRestoring(null))
+      store.dispatch(sseConnected())
+    })
+    act(() => { store.dispatch(fetchSlots.fulfilled([FIRST], 'r1')) })
+    expect(screen.getByText('First chat back')).toBeTruthy()
+    expect(screen.queryByTestId('slot-list-loading')).toBeNull()
+    expect(screen.queryByTestId('slot-list-skeleton')).toBeNull()
+    act(() => {
+      store.dispatch(sseSlotsPartial(false))
+      store.dispatch(sseSlots([FIRST]))
+    })
+    expect(screen.getByText('First chat back')).toBeTruthy()
     expect(screen.queryByTestId('slot-list-loading')).toBeNull()
   })
 

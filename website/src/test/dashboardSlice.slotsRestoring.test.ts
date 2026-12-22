@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import reducer, {
   addSlotOptimistic, fetchSlots, removeSlotOptimistic, selectSlotListComplete, selectSlotListLoading, selectSlotListRestoring, selectSlotListWaiting,
-  sseConnected, sseSlotListHolds, sseSlotPatch, sseSlots, sseSlotsPartial, sseSlotsRestoring,
+  sseConnected, sseDisconnected, sseSlotListHolds, sseSlotPatch, sseSlots, sseSlotsPartial, sseSlotsRestoring,
 } from '../store/dashboardSlice'
 import type { ChatSlot } from '../types'
 
@@ -109,9 +109,19 @@ describe('the loading selectors', () => {
   it('a list read over HTTP after a connect is not complete until the socket sends one', () => {
     let state = run(initial, sseConnected(), fetchSlots.fulfilled([a], 'r1'))
     expect(state.slotsLoaded).toBe(true)
-    expect(read(state)).toEqual({ loading: false, restoring: false, waiting: true, complete: false })
+    expect(read(state)).toEqual({ loading: true, restoring: true, waiting: true, complete: false })
     state = run(state, sseSlotsPartial(false), sseSlotsRestoring(null), sseSlots([a]))
     expect(read(state)).toEqual({ loading: false, restoring: false, waiting: false, complete: true })
+  })
+
+  it('a list read over HTTP before the first socket opens is not complete, unless that socket fails', () => {
+    const state = run(initial, fetchSlots.fulfilled([a], 'r1'))
+    expect(read(state)).toMatchObject({ restoring: true, waiting: true, complete: false })
+    expect(read(run(state, sseDisconnected()))).toMatchObject({ restoring: false, waiting: false, complete: true })
+  })
+
+  it('a reconnect that keeps its rows does not read as loading', () => {
+    expect(read(reconnected())).toEqual({ loading: false, restoring: false, waiting: true, complete: false })
   })
 
   it('a reconnect forgets the last count', () => {

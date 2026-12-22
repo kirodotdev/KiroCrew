@@ -11,7 +11,6 @@ import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 import { fetchSlots, sseConnected, sseSlotListHolds, sseSlots, sseSlotsPartial, sseSlotsRestoring } from '../store/dashboardSlice'
-import { restoringCount } from '../hooks/websocket/slotList'
 import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import { noteFeaturePreviewLockKnown } from '../utils/editionLocks'
 import { api } from '../api/client'
@@ -67,7 +66,7 @@ import ChatPage from '../pages/ChatPage'
 const slot = (key: string): ChatSlot => ({ key, title: key, messages: 0, running: false, mode: '', created: '', last_ts: '' })
 
 /** The same preload as ChatPage.sid, on *activeSlot*. */
-function makeStore(slots: ChatSlot[]) {
+function makeStore(slots: ChatSlot[], dashboard: Partial<RootState['dashboard']> = {}) {
   const activeSlot = null
   return createTestStore({
     dashboard: {
@@ -75,6 +74,7 @@ function makeStore(slots: ChatSlot[]) {
       channelTrusted: false, refreshTrigger: 0, unreadSlots: [], updateProgress: null,
       subagentRunning: {}, subagentDetails: {}, subagentText: {},
       sessionDefaultColor: null, sessionColorsMode: 'tint', sessionColorsPalette: 'horizon', sessionColorsIntensity: 'clear',
+      ...dashboard,
     },
     chat: {
       activeSlot, messages: [], slotCursorKey: null, slotRunning: false, slotStopping: false, slotState: 'idle',
@@ -105,7 +105,11 @@ function renderChatPage(store: ReturnType<typeof createTestStore>, route = '/cha
 }
 
 // The page's first pick waits for the Feature Previews lock; this gateway has told it.
-beforeEach(() => { noteFeaturePreviewLockKnown() })
+beforeEach(() => {
+  noteFeaturePreviewLockKnown()
+  vi.mocked(api.sharedCrewCapabilities).mockResolvedValue({} as never)
+  vi.mocked(api.sharedCrewMode).mockResolvedValue({} as never)
+})
 
 afterEach(() => {
   vi.clearAllMocks()
@@ -124,11 +128,11 @@ const settle = () => waitFor(() => {
 /** Whether the page started a new chat: the request, or the create still on its way. */
 const created = (store: Store) =>
   vi.mocked(api.createChatSlot).mock.calls.length > 0 || store.getState().chat.creatingSlot === true
-/** A `slots` frame as the WebSocket hook applies it; *restoring* is the wire field. */
-const push = (store: Store, slots: ChatSlot[], restoring: unknown, partial = true, holdChannels = partial) => act(() => {
+/** A `slots` frame as the WebSocket hook applies it; *restoring* is its count. */
+const push = (store: Store, slots: ChatSlot[], restoring: [number, number] | null | undefined, partial = true, holdChannels = partial) => act(() => {
   store.dispatch(sseSlotListHolds({ heldKeys: [], holdChannels }))
   store.dispatch(sseSlotsPartial(partial))
-  store.dispatch(sseSlotsRestoring(restoringCount(restoring)))
+  store.dispatch(sseSlotsRestoring(restoring ?? null))
   store.dispatch(sseSlots(slots))
 })
 
@@ -145,6 +149,18 @@ describe('ChatPage while chats are being restored', () => {
     push(store, [slot('chat-3-300'), slot('chat-1-100'), slot('chat-2-200')], null, false)
     await settle()
     expect(active(store)).toBe('chat-2-200')
+  })
+
+  it('waits for the remembered chat when the HTTP list lands before the first socket opens', async () => {
+    localStorage.setItem('mc-active-slot-chat', 'chat-2-200')
+    const store = makeStore([slot('chat-1-100')],
+      { connected: false, firstSocketPending: true, slotsListPartial: false, slotsHoldChannels: false, slotsRestoring: null })
+    renderChatPage(store)
+    await settle()
+    expect(active(store)).toBeNull()
+    act(() => { store.dispatch(sseConnected()) })
+    push(store, [slot('chat-1-100'), slot('chat-2-200')], [2, 3])
+    await waitFor(() => expect(active(store)).toBe('chat-2-200'))
   })
 
   it('opens another chat once the open tabs are through without it', async () => {
@@ -182,6 +198,29 @@ describe('ChatPage while chats are being restored', () => {
     await settle()
     expect(active(store)).toBeNull()
     push(store, [slot('chat-1-100'), wanted], [2, 3])
+    await waitFor(() => expect(active(store)).toBe('chat-2-200'))
+  })
+
+  it('keeps an address on a Shared Crew while only another person\'s chat of that title is back', async () => {
+    const person = (id: string) => ({ id, kind: 'human', display: { name: id, login: '', captured_at: null } })
+    const by = (key: string, title: string, id: string) => ({
+      ...slot(key), title,
+      attribution: { schema_version: 1, availability: 'recorded', creator: person(id), created_at: 1 },
+    }) as ChatSlot
+    vi.mocked(api.sharedCrewCapabilities).mockResolvedValue({ attribution: 'available', shared_crew_preview: false } as never)
+    vi.mocked(api.sharedCrewMode).mockResolvedValue({ mode: 'network', viewer: person('p_me'), viewer_ids: ['p_me'] } as never)
+    const theirs = by('chat-1-100', 'Alpha plan', 'p_other')
+    const mine = by('chat-2-200', 'Alpha plan', 'p_me')
+    // The page must not land on this one while the linked chat may still come.
+    const another = by('chat-3-300', 'Beta', 'p_me')
+    const store = makeStore([theirs, another])
+    renderChatPage(store, '/chat/alpha-plan')
+    await settle()
+    await waitFor(() => expect(api.sharedCrewMode).toHaveBeenCalled())
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    expect(active(store)).toBeNull()
+    expect(created(store)).toBe(false)
+    push(store, [theirs, another, mine], [2, 3])
     await waitFor(() => expect(active(store)).toBe('chat-2-200'))
   })
 

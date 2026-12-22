@@ -3308,7 +3308,7 @@ The owners, lowest layer first:
   fallbacks, the shared row texts every slots frame of a pass is built from, the
   `slots_resync` answer and the `FULL_FRAME_REASONS` counters. A tab sends
   `slots_resync` when a delta missed its base, or when its connect snapshot has not
-  come 10 s after a reconnect; a socket that was sent no numbered list is answered
+  come 10 s after a connect; a socket that was sent no numbered list is answered
   with a rebuilt list, not the held base. `ws_slot_diff.py`
   holds the per-socket handshake parts: the `KIROCREW_WS_DISABLED_CAPS` kill switch,
   the once-per-process note of a cap-less dashboard socket and the `slots_resync`

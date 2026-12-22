@@ -1472,7 +1472,7 @@ export function useChatPageSessionController({
     let addressed: string | null = null
     if (segment && !bound && !hintable) {
       const pick = addressedFirstPick(segment, filteredSlots, eligible, landingViewerIds, landingWaiting)
-      if (pick.kind === 'wait' || (pick.kind === 'not_found' && listWaiting)) return
+      if (pick.kind === 'wait' || (pick.kind !== 'open' && listWaiting)) return
       if (pick.kind === 'open') addressed = pick.key
       else {
         const msg = pick.kind === 'not_found'

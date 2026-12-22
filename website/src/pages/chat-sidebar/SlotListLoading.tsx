@@ -5,7 +5,7 @@ import { Skeleton } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import { fmtNumber } from '../../i18n/format'
 import { useAppSelector } from '../../store'
-import { selectSlotListLoading } from '../../store/dashboardSlice'
+import { selectSlotListLoadingLine } from '../../store/dashboardSlice'
 
 const TITLE_WIDTHS = ['70%', '52%', '64%', '45%', '58%']
 
@@ -25,7 +25,7 @@ export function SlotListSkeleton({ rows = TITLE_WIDTHS.length }: { rows?: number
 
 /** The foot line. It sits outside the lanes, so no row moves when it comes or goes. */
 export function SlotListLoadingLine() {
-  const loading = useAppSelector(selectSlotListLoading)
+  const loading = useAppSelector(selectSlotListLoadingLine)
   const restoring = useAppSelector(s => s.dashboard.slotsRestoring)
   if (!loading) return null
   return (
