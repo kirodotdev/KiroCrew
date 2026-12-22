@@ -238,13 +238,20 @@ async def test_a_bot_adds_to_its_own_library_with_the_switch_off(monkeypatch, sc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("member", "status", "code"),
-    [("member-a", 403, "restricted_session"), (None, 200, None)],
-    ids=["bot", "plain-chat"],
+    ("member", "restricted", "status", "code"),
+    [
+        ("member-a", {"dashboard:x"}, 403, "restricted_session"),
+        ("member-a", set(), 200, None),
+        (None, {"dashboard:x"}, 200, None),
+    ],
+    ids=["bot", "persistent-bot", "plain-chat"],
 )
-async def test_a_live_incognito_chat_with_the_switch_on(monkeypatch, member, status, code):
+async def test_a_live_incognito_chat_with_the_switch_on(
+    monkeypatch, member, restricted, status, code
+):
     """A bot chat the dashboard tracks as incognito adds nothing, also when its
-    execution record does not say so. A plain chat is under the switch alone."""
+    execution record does not say so; a persistent bot chat adds. A plain chat is
+    under the switch alone."""
 
     async def scope_of(_request):
         return _member_scope("dashboard:x", True, member)
@@ -258,7 +265,12 @@ async def test_a_live_incognito_chat_with_the_switch_on(monkeypatch, member, sta
     add_doc = AsyncMock(return_value={"status": "added", "title": "t"})
     monkeypatch.setattr(kh, "add_agent_document", add_doc)
     app = _make_app(MagicMock(), {"internal_auth": True}, [])
-    app["state"]._restricted_keys = {"dashboard:x"}
+    state = app["state"]
+    state._restricted_keys = restricted
+    # Real maps: a mock slot reads as restricted whatever the key.
+    state._slots = {}
+    state.context_builder._session_memory_modes = {}
+    state.subagents.running = []
     async with TestClient(TestServer(app)) as client:
         resp = await client.post(
             "/api/knowledge/agent-document",
