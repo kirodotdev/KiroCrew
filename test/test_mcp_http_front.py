@@ -422,8 +422,9 @@ async def test_a_call_is_never_ended_by_the_front_itself_however_long_it_is_held
                 held = asyncio.get_running_loop().call_later(1.5, _HOLD.set)
                 body = await finished(resp.read(), "the body")
                 held.cancel()
-        data = [line for line in body.splitlines() if line.startswith(b"data:")]
-        assert [json.loads(line[5:]) for line in data] == [
+        data = [line[5:] for line in body.splitlines() if line.startswith(b"data:")]
+        assert data.pop(0).strip() == b""  # the event that names the call (``call_event``)
+        assert [json.loads(line) for line in data] == [
             {"jsonrpc": "2.0", "id": 2, "result": {"method": "tools/call"}}
         ]
     finally:
