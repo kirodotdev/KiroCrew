@@ -201,24 +201,33 @@ def test_with_the_cron_scheduler_stopped_no_job_shows_a_next_run(stores) -> None
     assert all(r["next_fire"] is None for r in crons)
 
 
-@pytest.mark.asyncio
-async def test_a_cron_service_reports_whether_its_scheduler_runs(tmp_path) -> None:
-    svc = CronService(base_dir=tmp_path)
-    assert svc.scheduler_running is False
-    await svc.start()
-    try:
-        assert svc.scheduler_running is True
-    finally:
-        await svc.stop()
-    assert svc.scheduler_running is False
-
-
 def test_a_dashboard_reminder_targets_the_notification_bell(stores) -> None:
     home, workspace, ids = stores
     crons = {r["id"]: r for r in _by_source(inv.collect(home, workspace))["cron"]}
-    # notify_only with no channel or session: it opens no cron chat.
+    # notify_only with no channel or origin: the bell only; it opens no cron chat.
     assert crons[ids["reminder"]]["target"] == "notification"
     assert crons[ids["daily"]]["target"] == f"cron-{ids['daily']}"
+
+
+@pytest.mark.parametrize(
+    "fields, target",
+    [
+        ({"session_key": "discord:bot:direct:42"}, "notification, discord:bot:direct:42"),
+        ({"channel": "C1", "thread_ts": "1.2"}, "notification, C1:1.2"),
+        ({"channel_type": "telegram", "target_id": "99"}, "notification, telegram:99"),
+        ({"session_key": "dashboard:chat-1", "target_session_key": "chat-9"}, "notification"),
+    ],
+)
+def test_a_reminder_lists_each_leg_it_is_delivered_to(tmp_path, fields, target) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    CronService(base_dir=home).add_job(name="r", message="m", every_secs=60, notify_only=True)
+    (cron_path,) = list(home.rglob("crons.json"))
+    doc = json.loads(cron_path.read_text(encoding="utf-8"))
+    doc["jobs"][0].update(fields)
+    cron_path.write_text(json.dumps(doc), encoding="utf-8")
+    (row,) = inv.collect(home, tmp_path / "ws")["rows"]
+    assert row["target"] == target
 
 
 @pytest.mark.parametrize(

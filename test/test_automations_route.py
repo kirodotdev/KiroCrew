@@ -60,3 +60,43 @@ async def test_a_non_owner_dashboard_session_is_refused(wired, monkeypatch) -> N
 def test_the_route_is_labelled_as_a_read() -> None:
     label = ROUTES[("GET", "/api/automations")]
     assert label.action == "automations.read"
+
+
+class _Sub:
+    def __init__(self, started: bool, unreadable: bool) -> None:
+        self.started, self.store_unreadable = started, unreadable
+
+
+@pytest.mark.parametrize(
+    "service, running",
+    [
+        (None, False),
+        (_Sub(False, False), False),
+        (_Sub(True, True), False),
+        (_Sub(True, False), True),
+    ],
+)
+def test_subscriptions_count_as_running_only_once_the_service_holds_the_store(
+    service, running
+) -> None:
+    from kiro_crew.dashboard.handlers.automations import _subscriptions_running
+
+    assert _subscriptions_running(service) is running
+
+
+@pytest.mark.asyncio
+async def test_cron_counts_as_running_from_start_to_stop(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.handlers.automations import _cron_running
+
+    svc = CronService(base_dir=tmp_path)
+    state = SimpleNamespace(crons=svc)
+    assert _cron_running(state) is False
+    await svc.start()
+    try:
+        assert _cron_running(state) is True
+    finally:
+        await svc.stop()
+    assert _cron_running(state) is False
+    assert _cron_running(SimpleNamespace()) is False

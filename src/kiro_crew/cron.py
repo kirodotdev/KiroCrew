@@ -726,12 +726,6 @@ class CronService:
             self._load()
 
     # Starting and stopping the service: ``kiro_crew.cron_service.service.service_lifecycle``.
-    @property
-    def scheduler_running(self) -> bool:
-        """Whether this service's timer loop runs: from :meth:`start` until
-        :meth:`stop`. A gateway started with ``--no-crons`` never starts it."""
-        return self._running
-
     create = classmethod(_service_lifecycle.create)
     _quarantine_unreadable_locked = _service_lifecycle._quarantine_unreadable_locked
     start = _service_lifecycle.start

@@ -35,6 +35,25 @@ def _bot_names() -> dict[str, str]:
     return names
 
 
+def _cron_running(state: object) -> bool:
+    """The cron service's own ``status()["running"]``: its timer loop runs from
+    ``start()`` until ``stop()``, and a gateway started with ``--no-crons`` never
+    starts it."""
+    crons = getattr(state, "crons", None)
+    return bool(crons is not None and crons.status().get("running"))
+
+
+def _subscriptions_running(service: object) -> bool:
+    """Whether the subscription service holds the saved rows: started, and its
+    startup read of the store succeeded, as the subscription routes require.
+    A store repaired after a failed startup read is loaded only at restart."""
+    return bool(
+        service is not None
+        and getattr(service, "started", False)
+        and not getattr(service, "store_unreadable", True)
+    )
+
+
 def _snapshot(cron_running: bool) -> dict:
     """Read every store in one worker-thread call, so the answer is one point in time."""
     from kiro_crew import autonudge
@@ -50,7 +69,7 @@ def _snapshot(cron_running: bool) -> dict:
         legacy_webhook_token=bool(_legacy_hook_token()),
         cron_running=cron_running,
         autonudge_running=autonudge.get_instance() is not None,
-        subscriptions_running=resource_subscriptions._service() is not None,
+        subscriptions_running=_subscriptions_running(resource_subscriptions._service()),
         bot_names=_bot_names(),
     )
 
@@ -69,8 +88,7 @@ async def api_automations(request: web.Request) -> web.Response:
             {"error": "The Automations preview is off.", "code": "preview_off"},
             status=404,
         )
-    crons = getattr(request.app.get("state"), "crons", None)
-    cron_running = bool(getattr(crons, "scheduler_running", False))
+    cron_running = _cron_running(request.app.get("state"))
     payload = await asyncio.to_thread(_snapshot, cron_running)
     sel().log_api_access(
         caller=request.get("user", "dashboard"),

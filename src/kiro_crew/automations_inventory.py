@@ -154,13 +154,28 @@ def _cron_owner(job: Any) -> str:
     return created or getattr(job, "member_id", "") or "user"
 
 
-def _cron_target(job: Any) -> str:
-    if getattr(job, "notify_only", False) and not (
-        getattr(job, "target_session_key", "") or getattr(job, "channel", "")
+def _reminder_target(job: Any) -> str:
+    """Where a reminder goes, leg by leg, as ``cron_delivery._deliver_cron_reminder``
+    sends it: the dashboard bell, then the Slack channel it names, else the
+    conversation it was scheduled from (its saved origin or a channel pin). It runs
+    no agent, so it never uses an agent chat target."""
+    legs = ["notification"]
+    channel = getattr(job, "channel", "") or ""
+    if channel:
+        thread = getattr(job, "thread_ts", "") or ""
+        legs.append(f"{channel}:{thread}" if thread else channel)
+    elif getattr(job, "channel_type", "") and getattr(job, "target_id", ""):
+        legs.append(f"{job.channel_type}:{job.target_id}")
+    elif (getattr(job, "session_key", "") or "") and not str(job.session_key).startswith(
+        ("dashboard:", "cron")
     ):
-        # A reminder runs no agent and opens no cron chat: it goes to the
-        # dashboard bell (`cron_delivery._deliver_cron_reminder`).
-        return "notification"
+        legs.append(str(job.session_key))
+    return ", ".join(legs)
+
+
+def _cron_target(job: Any) -> str:
+    if getattr(job, "notify_only", False):
+        return _reminder_target(job)
     if getattr(job, "target_session_key", ""):
         return job.target_session_key
     if getattr(job, "channel", ""):
