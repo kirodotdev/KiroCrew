@@ -237,6 +237,35 @@ async def test_a_bot_adds_to_its_own_library_with_the_switch_off(monkeypatch, sc
 
 
 @pytest.mark.asyncio
+async def test_a_live_incognito_chat_adds_nothing_with_the_switch_on(monkeypatch):
+    """A chat the dashboard tracks as incognito keeps nothing, also when its
+    execution record names no bot and the owner turned the switch on."""
+
+    async def scope_of(_request):
+        return _member_scope("dashboard:x", True)
+
+    monkeypatch.setattr(
+        kh.KiroCrewConfig,
+        "load",
+        classmethod(lambda cls: MagicMock(knowledge=MagicMock(auto_add_documents=True))),
+    )
+    monkeypatch.setattr("kiro_crew.dashboard.handlers._shared.member_request_scope", scope_of)
+    add_doc = AsyncMock(return_value={"status": "added", "title": "t"})
+    monkeypatch.setattr(kh, "add_agent_document", add_doc)
+    app = _make_app(MagicMock(), {"internal_auth": True}, [])
+    app["state"]._restricted_keys = {"dashboard:x"}
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/knowledge/agent-document",
+            json={"title": "t", "content": "c", "source_uri": "sop/t"},
+            headers={"X-Session-Key": "dashboard:x"},
+        )
+        body = await resp.json()
+    assert (resp.status, body["code"]) == (403, "restricted_session")
+    add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_internal_secret_caller_keeps_source_delete(real_store):
     sid = real_store.add_source(name="n", source_type="url", uri="https://example.com/b")
     seen: list = []

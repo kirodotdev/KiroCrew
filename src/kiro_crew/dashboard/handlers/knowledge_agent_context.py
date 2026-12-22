@@ -229,7 +229,8 @@ async def _session_keeps_nothing(request: web.Request) -> bool:
     state = request.app.get("state")
     if state is None:
         return False
-    return await asyncio.to_thread(_is_restricted_session, state, request)
+    # On the loop, as every other caller runs it: it walks maps the loop changes.
+    return _is_restricted_session(state, request)
 
 
 async def add_agent_document_route(request: web.Request) -> web.Response:
