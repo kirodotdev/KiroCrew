@@ -266,8 +266,10 @@ class _Grant:
         self.init_params: Optional[dict[str, Any]] = None
         #: What a re-grant says of the sessions of the daemon before, and when what this
         #: grant would say last changed (:mod:`http_front_carry`).
-        self.carried: Optional[dict[str, list[Any]]] = None
+        self.carried: Optional[dict[str, str]] = None
         self.changed = 0
+        #: Its bearer's digest: names its sessions in :data:`http_front_carry._ENDED`.
+        self.key = ""
         #: Old session id -> its rebuild, until the rebuild's handshake is answered.
         self.rebuilding: dict[str, asyncio.Future[Any]] = {}
         #: The session's verdict under the organization's sandbox rule, and its
@@ -523,6 +525,7 @@ def apply_grant(
         return {"type": "http-refused", "reason": "full"}
     grant.per_chat = per_chat
     grant.rejoined = rejoin
+    grant.key = digest
     http_rule.take_from_frame(grant, frame)
     if rejoin and isinstance(frame.get("init_params"), dict):
         # Its engine's own handshake, as this daemon's predecessor took it, whole.
@@ -1116,7 +1119,11 @@ async def _handle_post(request: Any) -> Any:
             http_front_carry.changed(grant)
     elif session.server != server:
         return _refuse(request, 404, grant)
-    http_front_carry.note_request(grant, session, msg)
+    if msg.get("method") == "resources/subscribe":
+        # Its subscription dies with this daemon: on record before the server has it.
+        if not await http_front_carry.end_rebuilds(grant, session.session_id):
+            error = {"code": -32603, "message": "not subscribed: gatewayd could not record it"}
+            return web.json_response({"jsonrpc": "2.0", "id": msg.get("id"), "error": error})
     if "method" not in msg or "id" not in msg:
         try:
             await session.send(msg)
@@ -1248,6 +1255,9 @@ async def _rebuild(grant: _Grant, server: str, session_id: str, init: dict[str, 
             session.session_id = session_id
     if session is None:
         return None
+    if http_front_carry.is_ended(grant, session_id):  # deleted while it opened
+        session.close()
+        return None
     # Kept now, so a cap, a revoke or the stop ends it while its handshake is out. A
     # per-chat one was refused above if revoked; a shared one revoked while it opened is
     # closed here by _keep, and its handshake below then fails.
@@ -1324,10 +1334,20 @@ async def _handle_delete(request: Any) -> Any:
     grant = await _authorized_or_held(request)
     if grant is None or _STATE.get("stopping"):
         return _refuse(request, 401)
-    session = grant.sessions.get(request.headers.get("Mcp-Session-Id", ""))
-    if session is not None and session.server == request.match_info.get("server", ""):
+    session_id, server = request.headers.get("Mcp-Session-Id", ""), request.match_info.get("server")
+    held = grant.sessions.get(session_id)
+    if held is not None and held.server != server:
+        return web.Response(status=200)
+    # On record before it is answered: no daemon, this one included, may rebuild it. A
+    # grant's first daemon rebuilds none, so an id it does not hold is over already.
+    written = True
+    if held is not None or grant.rejoined:
+        written = await http_front_carry.end_rebuilds(grant, session_id)
+    # Looked up again: a rebuild under way may have kept it meanwhile.
+    session = grant.sessions.get(session_id)
+    if session is not None:
         session.close()
-    return web.Response(status=200)
+    return web.Response(status=200) if written else _refuse(request, 500)
 
 
 async def start(

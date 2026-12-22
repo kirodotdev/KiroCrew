@@ -65,6 +65,8 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.folder_scope_fabric", "_RUNTIMES"),
     ("kiro_crew.mcp_gateway.http_front", "_GRANTS"),
     ("kiro_crew.mcp_gateway.http_front", "_REVOKED_STUBS"),
+    ("kiro_crew.mcp_gateway.http_front_carry", "_ENDED"),
+    ("kiro_crew.mcp_gateway.http_front_carry", "_ENDED_FILE"),
     ("kiro_crew.mcp_gateway.http_per_chat", "_COPIES"),
     ("kiro_crew.mcp_gateway.http_per_chat", "_HOLDERS"),
     ("kiro_crew.mcp_gateway.http_session", "_GRANTED"),
