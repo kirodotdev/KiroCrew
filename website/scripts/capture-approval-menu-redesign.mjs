@@ -5,14 +5,13 @@
  *   sessions       Settings > Chat > Sessions, around Default Memory Mode
  *   highlight      the same page opened by the menu's "Change default mode" link
  *   dropdown       (after only) the Default Approval Mode list open
- *   changed        (after only) Reads picked: the note, and "Apply to open chats" off
+ *   changed        (after only) Reads picked: no note, "Apply to open chats" off
  *   info-tip       (after only) the row's info mark, opened by keyboard focus
  *   menu-yolo      (after only) the menu with YOLO offered per chat
  *   toggle-on / not-saved / apply-failed / apply-changed / overlay  (after only)
  *                  "Apply to open chats" turned on: on, on but not confirmed saved,
  *                  refused, changed in another window, held by config.local.json
  *   gateway-yolo   (after only) YOLO holds the whole gateway: the switch is off and locked
- *   afm            (after only) the note after picking Approve for me
  *   policy         (after only) Trust stored while the policy disables it, at rest and list open
  *
  * Gateway-free: every /api call is answered here. Run against a Vite dev server
@@ -142,7 +141,9 @@ for (const theme of ['light', 'dark']) {
     await page.waitForTimeout(400)
     const text = await note.innerText()
     const picked = await apRow.getByRole('combobox').innerText()
-    if (check(`changed-${theme}`, picked.includes('Reads') && text.includes('Your open chats keep their mode.'), JSON.stringify({ picked, text }))) {
+    // Only the field and the switch: no note under the row.
+    const off = await page.getByRole('switch', { name: 'Apply to open chats', checked: false }).count() === 1
+    if (check(`changed-${theme}`, picked.includes('Reads') && text.trim() === 'Apply to open chats' && off, JSON.stringify({ picked, text }))) {
       await shotSessions(page, `after-sessions-changed-${theme}`, 60)
     }
     // ---- the info mark's popover, on keyboard focus
@@ -196,19 +197,6 @@ for (const theme of ['light', 'dark']) {
     await yoloLine.waitFor({ timeout: 15000 })
     await page.waitForTimeout(300)
     if (check(`gateway-yolo-${theme}`, await page.getByRole('switch', { name: 'Apply to open chats' }).getAttribute('aria-disabled') === 'true')) await shotSessions(page, `after-sessions-gateway-yolo-${theme}`, 60)
-    await page.close()
-
-    // ---- the note after picking Approve for me
-    page = await newPage(theme, 1400, 900)
-    await page.goto(`${BASE}/settings/chat/sessions`)
-    const arow = page.locator('[data-setting-key="dashboard.default_approval_mode"]')
-    await arow.waitFor({ timeout: 30000 })
-    await arow.getByRole('combobox').click()
-    await page.getByRole('option', { name: 'Approve for me' }).click()
-    const afm = page.getByText('New chats that can use Approve for me start on it', { exact: false })
-    await afm.waitFor({ timeout: 15000 })
-    await page.waitForTimeout(300)
-    if (check(`afm-${theme}`, await afm.isVisible())) await shotSessions(page, `after-sessions-afm-${theme}`, 60)
     await page.close()
 
     // ---- Trust stored while the policy disables it, list open

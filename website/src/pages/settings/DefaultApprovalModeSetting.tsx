@@ -70,8 +70,6 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const statusKnown = useAppSelector(s => s.dashboard.status != null)
   const policyDisabled = useAppSelector(s => s.dashboard.status?.disabled_approval_modes) ?? []
   const yoloScope = useAppSelector(s => s.dashboard.status?.yolo_scope)
-  // Whether this page picked the mode since it opened: the note under the row says so.
-  const [picked, setPicked] = useState(false)
   // "Apply to open chats" is on for the mode it applied, and only while that mode is
   // still the default: picking another mode here, or another window's, turns it off,
   // so it never stands for a mode it did not apply.
@@ -93,7 +91,6 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
     onSuccess: (_data, m) => {
       qc.setQueryData<DashboardConfig>(['dashboardConfig'], cached =>
         cached ? { ...cached, default_approval_mode: stored(m) as DashboardConfig['default_approval_mode'] } : cached)
-      setPicked(true)
       setApplied(null)
       setApplyFailed('')
     },
@@ -147,7 +144,13 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
     },
   })
   if (!canSet) return null
-  const applyOn = onFor !== null && onFor === current
+  // A different default seen here (a pick, or another window's) ends the switch's
+  // result for good, so coming back to the earlier mode does not show it on again.
+  if (onFor !== null && onFor !== current) {
+    setOnFor(null)
+    setApplied(null)
+  }
+  const applyOn = onFor !== null
   const setApplyToOpenChats = (on: boolean) => {
     if (!on) {
       // Off applies nothing: open chats keep the mode they have.
@@ -165,21 +168,11 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
     apply.mutate(current)
   }
 
-  // The receipt of the switch, while it is on.
+  // The answer to the switch, while it is on.
   const done = applyOn && applied !== null && applied.mode === current
-  const note = blocked
-    ? i18nT('settings.chat.defaultApprovalMode.policy_fallback', { mode: modeLabel(current) })
-    : done
-      // The switch itself shows the result; a save the disk did not keep is an
-      // error notice below.
-      ? ''
-      // At rest the row says nothing: the (i) says what the switch reaches.
-      : !picked ? ''
-        // Approve for me reaches only a new chat that can hold it; the rest start on Normal.
-        : current === 'approve_for_me'
-          ? i18nT('settings.chat.defaultApprovalMode.changed_afm')
-          // The field shows the mode; the line says only what it does not.
-          : i18nT('settings.chat.defaultApprovalMode.changed')
+  // The row shows only the field and the switch: the (i) says what each reaches. A
+  // note is left only for a stored mode the policy blocks.
+  const note = blocked ? i18nT('settings.chat.defaultApprovalMode.policy_fallback', { mode: modeLabel(current) }) : ''
 
   return (
     // The row is the card's own child, so it keeps the card's row padding.
@@ -240,13 +233,11 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
           {applyFailed && <div className="basis-full"><ErrorNotice variant="inline" message={applyFailed} /></div>}
           {/* No hand-off, for the same draft. The counted chats took the mode; only the save did not. */}
           {done && !applied.saved && (
-            // The retry saves the default alone: running the bulk apply again would
-            // put back the mode on chats changed by hand since.
-            <div className="basis-full flex flex-wrap items-center gap-x-2 gap-y-1">
+            // A report, not a retry: a second bulk apply would put the mode back on
+            // chats changed by hand since, and a plain config save cannot confirm the
+            // disk kept it either.
+            <div className="basis-full">
               <ErrorNotice variant="inline" impact="partial" message={i18nT('settings.chat.defaultApprovalMode.applied_not_saved', { count: applied.count })} />
-              <Btn type="button" onClick={() => save.mutate(current)} disabled={save.isPending} data-testid="default-approval-mode-save-again">
-                {i18nT('settings.chat.defaultApprovalMode.save_default_again')}
-              </Btn>
             </div>
           )}
           {/* Approve for me reaches only chats that can hold it; the count includes the rest, on Normal. */}

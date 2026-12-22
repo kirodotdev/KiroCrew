@@ -88,11 +88,12 @@ describe('DefaultApprovalModeSetting', () => {
     expect(await select()).toBeInTheDocument()
   })
 
-  it('a pick saves the new-chat default only and says open chats keep their mode', async () => {
+  it('a pick saves the new-chat default only, and the row shows just the field and the switch', async () => {
     renderSetting()
     fireEvent.change(await select(), { target: { value: 'trust_reads' } })
     await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' }))
-    expect(await screen.findByTestId('default-approval-mode-changed')).toHaveTextContent('Your open chats keep their mode.')
+    await waitFor(() => expect(lastQc.getQueryData<{ default_approval_mode: string }>(['dashboardConfig'])?.default_approval_mode).toBe('trust_reads'))
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
     expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
   })
 
@@ -156,9 +157,25 @@ describe('DefaultApprovalModeSetting', () => {
     fireEvent.change(await select(), { target: { value: 'trust_reads' } })
     await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' }))
     expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
-    expect(await screen.findByText('Your open chats keep their mode.')).toBeInTheDocument()
     // The new mode reached new chats only: the route was not called again.
     expect(mocks.chatAllChatsMode).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays off when the default comes back to the mode it applied, after another window changed it', async () => {
+    server.mode = 'trust'
+    renderSetting()
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
+    // Another window applies Normal, then sets Trust again for new chats only.
+    server.mode = 'off'
+    await act(async () => { await lastQc.invalidateQueries({ queryKey: ['dashboardConfig'] }) })
+    await waitFor(async () => expect((await select()).value).toBe('normal'))
+    server.mode = 'trust'
+    await act(async () => { await lastQc.invalidateQueries({ queryKey: ['dashboardConfig'] }) })
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    // The open chats are on Normal now: the old result does not come back on.
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
   })
 
   it('sends the All chats mode it read as shown, and refreshes each chat\'s Approve for me read', async () => {
@@ -263,11 +280,9 @@ describe('DefaultApprovalModeSetting', () => {
     const notice = await screen.findByText('Applied to 1 open chat, but Kiro Crew could not save the default.')
     expect(screen.getByTestId('default-approval-mode-changed').querySelector('[role="status"].text-muted')).toHaveTextContent(/^$/)
     expect(notice).toBeInTheDocument()
-    // The retry saves the default alone: it never runs the bulk apply again, which
-    // would put Trust back on a chat changed by hand since.
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-save-again')) })
-    await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust' }))
-    expect(mocks.chatAllChatsMode).toHaveBeenCalledTimes(1)
+    // A report only: no retry that could rerun the bulk apply or write a stale default.
+    expect(screen.queryByRole('button', { name: /save/i })).toBeNull()
+    expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
   })
 
   it('says so when another window changed the default since this page read it', async () => {
@@ -293,12 +308,6 @@ describe('DefaultApprovalModeSetting', () => {
     await act(async () => { fireEvent.click(applySwitch()) })
     expect(await screen.findByText(/is set in config.local.json/)).toBeInTheDocument()
     expect(screen.queryByText('Could not change the open chats. Try again.')).toBeNull()
-  })
-
-  it('says only new chats that can hold Approve for me start on it', async () => {
-    renderSetting()
-    fireEvent.change(await select(), { target: { value: 'approve_for_me' } })
-    expect(await screen.findByText(/New chats that can use Approve for me start on it; the rest start on Normal/)).toBeInTheDocument()
   })
 
   it('a failed second turn-on says so and puts the switch back off', async () => {

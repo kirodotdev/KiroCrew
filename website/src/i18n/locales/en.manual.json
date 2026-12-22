@@ -12038,9 +12038,7 @@
       "defaultApprovalMode": {
         "label": "Default Approval Mode",
         "description": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand.",
-        "changed": "Your open chats keep their mode.",
         "apply_to_open_chats": "Apply to open chats",
-        "save_default_again": "Save the default again",
         "applied_afm_note": "Chats that can't use Approve for me are on Normal.",
         "apply_failed": "Could not change the open chats. Try again.",
         "applied_not_saved_one": "Applied to {{count}} open chat, but {{productName}} could not save the default.",
@@ -12048,7 +12046,6 @@
         "apply_changed": "Another window changed the default. This page now shows it.",
         "policy_fallback": "Your organization's policy blocks {{mode}}, so new chats start on Normal.",
         "gateway_yolo": "YOLO is on for the whole gateway, so open chats stay on it.",
-        "changed_afm": "New chats that can use Approve for me start on it; the rest start on Normal. Your open chats keep their mode.",
         "reset_to_normal": "Start new chats on Normal"
       }
     },

@@ -21217,16 +21217,13 @@
       "defaultApprovalMode": {
         "label": "기본 승인 모드",
         "description": "새 채팅은 이 모드로 시작합니다. ‘열린 채팅에 적용’을 켜면 직접 설정한 채팅을 포함해 열린 채팅도 바뀝니다.",
-        "changed": "열려 있는 채팅은 모드를 유지합니다.",
         "apply_to_open_chats": "열린 채팅에 적용",
-        "save_default_again": "기본값 다시 저장",
         "applied_afm_note": "‘대신 승인’을 쓸 수 없는 채팅은 일반 모드입니다.",
         "apply_failed": "열린 채팅을 바꾸지 못했습니다. 다시 시도해 주세요.",
         "applied_not_saved_other": "열린 채팅 {{count}}개에 적용했지만 {{productName}}이(가) 기본값을 저장하지 못했습니다.",
         "apply_changed": "다른 창에서 기본값을 바꿨습니다. 이 페이지에 현재 값이 표시됩니다.",
         "policy_fallback": "조직 정책이 {{mode}}을(를) 막고 있어 새 채팅은 표준으로 시작합니다.",
         "gateway_yolo": "게이트웨이 전체에 YOLO가 켜져 있어 열린 채팅은 YOLO로 유지됩니다.",
-        "changed_afm": "대신 승인을 쓸 수 있는 새 채팅은 그 모드로, 나머지는 표준으로 시작합니다. 열려 있는 채팅은 모드를 유지합니다.",
         "reset_to_normal": "새 채팅을 표준으로 시작"
       }
     },
