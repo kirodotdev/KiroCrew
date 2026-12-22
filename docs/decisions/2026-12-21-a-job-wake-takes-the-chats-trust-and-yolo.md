@@ -6,7 +6,7 @@ Supersedes: 2026-12-20-a-workers-job-wake-keeps-trust-when-only-its-creator-wrot
 
 ## Decision
 
-A turn KAS starts when a background job ends takes the chat's Trust (a Crew Mode card trust included) and a YOLO that reaches the chat, as any other turn of that chat does, in an owner's chat, a conductor's worker, a Bot's thread and a Bot's worker alike, and so do the browser's `js`, `cdp` and `http_get` on it; a wake takes neither only in a chat where a Dashboard card's, an app's or an untrusted channel sender's turn ran, whose own calls take no Trust or YOLO, or that someone other than the owner and its verified creator wrote in while the Shared Crew preview is on; what each of the two asks is `2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md`, a card no grant answered in a Bot's wake is still declined unasked, and Trust reads and Approve for me are unchanged.
+A turn KAS starts when a background job ends takes the chat's Trust (a Crew Mode card trust included) and a YOLO that reaches the chat, as any other turn of that chat does, in an owner's chat, a conductor's worker, a Bot's thread and a Bot's worker alike, and so do the browser's `js`, `cdp` and `http_get` on it; a wake takes neither only while a job may be left from a turn a Dashboard card, an app or an untrusted channel sender opened, whose own calls take no Trust or YOLO, or in a chat that someone other than the owner and its verified creator wrote in while the Shared Crew preview is on; what each of the two asks is `2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md`, a card no grant answered in a Bot's wake is still declined unasked, and Trust reads and Approve for me are unchanged.
 
 ## Why
 

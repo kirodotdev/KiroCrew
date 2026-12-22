@@ -392,8 +392,9 @@ async def test_a_session_yes_answers_the_same_question_that_already_waits(
         assert (await await_until(call, what="the call being settled")).approved
 
 
+@pytest.mark.parametrize("scope", ["", "remote-dispatch:ended"], ids=["switched", "expired"])
 @pytest.mark.asyncio
-async def test_a_session_yes_pressed_after_trust_ended_answers_its_own_card_alone(run_under):
+async def test_a_session_yes_pressed_after_trust_ended_answers_its_own_card_alone(run_under, scope):
     """A kept yes counts for nothing off Trust, so the other card still asks."""
     run = run_under(CHAT, "trust")
     pending = run.state._pending_approvals
@@ -402,7 +403,7 @@ async def test_a_session_yes_pressed_after_trust_ended_answers_its_own_card_alon
     second = asyncio.ensure_future(run.call(shell(2, CHMOD_ETC, **_ROUTED), answer=None))
     await async_wait_until(lambda: len(pending) == 2, describe=lambda: "no second card")
     one, other = pending
-    run.slot._trust = False
+    run.slot._trust, run.slot._trust_scope = False, scope
     run.answer(one, DENY_OVERRIDE_SESSION)
     assert (await await_until(first, what="the call being settled")).approved
     assert list(pending) == [other] and not second.done()

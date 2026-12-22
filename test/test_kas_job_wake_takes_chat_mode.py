@@ -226,6 +226,27 @@ async def test_a_card_turn_marks_the_chat_for_its_later_wakes(tmp_path, monkeypa
     assert slot._wake_card_wrote is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job_left", [False, True])
+async def test_an_ordinary_turn_ends_the_mark_once_no_job_is_left(tmp_path, monkeypatch, job_left):
+    """A card pressed once must not leave every later job's wake asking."""
+    state, client, slot = _setup(tmp_path, monkeypatch, _bot_thread, yolo=False, trust=True)
+    client.agent_turn_pending = MagicMock(return_value=False)
+    client.stream_events = MagicMock(side_effect=lambda *a, **kw: _gen([_complete_event()]))
+    state.sessions.get_provider = MagicMock(return_value=client)
+    monkeypatch.setattr(bt.STORE, "running", lambda _sid: ["job"] if job_left else [])
+    monkeypatch.setattr(bt.STORE, "wake_may_follow", lambda _sid: False)
+    for opener in ({"_card_origin": True}, {}):
+        with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+            await asyncio.wait_for(_run_chat(state, slot, "hello", **opener), timeout=60)
+            if slot.task:
+                await slot.task
+        assert slot._wake_card_wrote is (bool(opener) or job_left)
+    client.agent_turn_pending = MagicMock(return_value=True)
+    await _wake_turn(state, client, slot)
+    assert client.approve_tool.called is not job_left
+
+
 class _GatewayYolo:
     is_cli_launch = False
 

@@ -149,11 +149,16 @@ def chat_mode(state: Any, slot: Any, *, channel_origin: bool = False, granted: b
         slot, channel_origin=channel_origin, **earlier
     ):
         return YOLO
+    return TRUST if chat_trusts(slot, granted=granted) else ""
+
+
+def chat_trusts(slot: Any, *, granted: bool = False) -> bool:
+    """Whether *slot*'s chat is on a Trust that is live now, YOLO aside (:func:`chat_mode`)."""
     # circular import: both reach the chat runner, which imports this.
     from kiro_crew.dashboard.chat_runner import _slot_is_trusted
     from kiro_crew.dashboard.grant_answers import on_trust
 
-    return TRUST if on_trust(slot) and _slot_is_trusted(slot, granted=granted) else ""
+    return on_trust(slot) and _slot_is_trusted(slot, granted=granted)
 
 
 def owners_chat(session_key: str, state: Any = None) -> tuple[Any, Any]:

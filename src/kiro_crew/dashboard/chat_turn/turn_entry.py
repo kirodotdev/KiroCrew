@@ -17,6 +17,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
 from kiro_crew.dashboard.background_tasks import (
     bot_wake_session,
     creator_vouches,
+    end_outside_mark,
     is_kas_wake_slot,
     wake_withholds_grants,
 )
@@ -404,6 +405,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         if turn._card_origin or _crew_log_actor == "app":
             # A job this turn starts runs work a card, an untrusted sender or an app asked for.
             slot._wake_card_wrote = True
+        elif slot._wake_card_wrote and not _kas_wake_turn:
+            end_outside_mark(state, slot)
         note_turn_opener(
             slot,
             _crew_log_actor,

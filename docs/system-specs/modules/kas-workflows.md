@@ -241,8 +241,8 @@ Every run has a visible parent, the chat it belongs to:
   override or a confirm-only MCP ask, which wait for the owner's click, and a
   sub-agent it spawns or steers follows no mode past a deny rule; one an earlier turn
   spawned keeps its pass. Setting the mark also sets the chat's `_wake_card_wrote`, so
-  the wakes of its background jobs take neither mode from then on
-  (`background_tasks.wake_withholds_grants`), and `_others_wrote`, read only under the
+  the wakes of its background jobs take neither mode until none of them is left
+  (`background_tasks.wake_withholds_grants`, `end_outside_mark`), and `_others_wrote`, read only under the
   Shared Crew preview. Nothing
   else about the turn changes (a quiet end, a directive's producer, the guide
   routes, the offer of the deny-rules override and approve-for-me's owner check

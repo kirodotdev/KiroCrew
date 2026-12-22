@@ -469,10 +469,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # give back the clean mark its signed kept-grant record holds
     # (`chat_trust_restart`). In memory only.
     self._wake_mark_restored = False
-    # Whether a Dashboard card's or an untrusted channel sender's turn ran here since
-    # the slot was made: a job's wake then takes no Trust or YOLO
-    # (`background_tasks.wake_withholds_grants`). In memory only: no job outlives the
-    # engine, so a restored slot has no job such a turn started.
+    # Whether a Dashboard card's or an untrusted channel sender's turn ran here and a job
+    # it may have started is not over: a job's wake then takes no Trust or YOLO
+    # (`background_tasks.wake_withholds_grants`, `end_outside_mark`). In memory only: no
+    # job outlives the engine, so a restored slot has no job such a turn started.
     self._wake_card_wrote = False
     # Whether the running turn is one KAS started for a background job (`turn_entry`).
     self._turn_job_wake = False

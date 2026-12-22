@@ -1041,6 +1041,22 @@ def jobs_held(provider: Any) -> bool:
     return held or agent_turn_pending(provider)
 
 
+def end_outside_mark(state: Any, slot: Any) -> None:
+    """Drop *slot*'s ``_wake_card_wrote`` once no job of its session is left. Never raises.
+
+    Called as an ordinary turn opens: the mark is about the jobs an outside turn may have
+    started, so with none running or about to wake the chat, the jobs from here on are
+    this turn's and take the chat's mode (:func:`wake_withholds_grants`).
+    """
+    try:
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        if not jobs_held(state.sessions.get_provider(effective_session_key(slot))):
+            slot._wake_card_wrote = False
+    except Exception:  # noqa: BLE001 -- unknown: the mark stays
+        logger.debug("outside-turn mark kept: jobs unreadable", exc_info=True)
+
+
 def wake_has_no_asker(slot: Any) -> bool:
     """Whether a job's wake turn in *slot* is answered by nobody: a Bot's chat, or a
     native Slack thread's session read here (its wake's asks are refused in Slack too,
@@ -1268,10 +1284,9 @@ def wake_withholds_grants(slot: Any) -> bool:
     """Whether a job's wake in *slot* may read work that could not take the chat's grants.
 
     Two cases. A Dashboard card's or an untrusted channel sender's turn ran in the chat
-    since this process started (``_wake_card_wrote``): such a turn takes no Trust or
-    YOLO, so neither may the wake of a job it started. A job never outlives the engine,
-    so a job alive now was started by a turn this process saw, and the mark needs no
-    restore. Or, under the Shared Crew preview, where a teammate can write in the
+    and a job it may have started is not over (``_wake_card_wrote``,
+    :func:`end_outside_mark`): such a turn takes no Trust or YOLO, so neither may the
+    wake of its job. A job never outlives the engine, so the mark needs no restore. Or, under the Shared Crew preview, where a teammate can write in the
     owner's chat, someone other than the owner and the chat's verified creator wrote in
     it (``_wake_foreign_wrote``, :func:`creator_vouches`); with the preview off no
     teammate reaches the chat. An unreadable preview reads as on. Never raises.
@@ -1511,6 +1526,7 @@ __all__ = [
     "wake_asks_nobody",
     "running_wake_takes_no_grant",
     "wake_withholds_grants",
+    "end_outside_mark",
     "wake_takes_no_grant",
     "creator_vouches",
     "watch",

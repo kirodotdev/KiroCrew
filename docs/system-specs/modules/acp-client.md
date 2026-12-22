@@ -5008,7 +5008,8 @@ with background jobs on read such a turn. Design record:
   reaches the chat, as any other turn of that chat is: an owner's chat, a conductor's
   worker, a Bot's chat and a Bot's worker alike. A wake
   takes neither in a chat where a Dashboard card's, an app's or an untrusted channel
-  sender's turn ran since the gateway started (`_wake_card_wrote`), or that someone
+  sender's turn ran while a job of that session is left (`_wake_card_wrote`, dropped as
+  an ordinary turn opens with none: `end_outside_mark`), or that someone
   other than the owner and its verified creator wrote in while the Shared Crew preview
   is on (`dashboard/background_tasks.wake_takes_no_grant`, `wake_withholds_grants`;
   `running_wake_takes_no_grant` for every check that reads the slot: Trust,

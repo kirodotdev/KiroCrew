@@ -213,10 +213,10 @@ _WAITING: list[_Waiting] = []  # process-cache-ok: each entry leaves with its ow
 
 
 def _settle(card: _Waiting) -> None:
-    from kiro_crew.dashboard.grant_answers import on_trust  # circular import
+    from kiro_crew.dashboard.answering_mode import chat_trusts  # circular import
 
-    # A chat switched off Trust while the card waited: a kept yes counts for nothing there.
-    if card in _WAITING and on_trust(card.slot):
+    # The chat's Trust ended while the card waited: a kept yes counts for nothing there.
+    if card in _WAITING and chat_trusts(card.slot, granted=True):
         card.settle()
 
 
