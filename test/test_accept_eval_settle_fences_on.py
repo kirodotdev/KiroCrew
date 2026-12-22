@@ -106,3 +106,55 @@ async def test_a_newer_done_is_not_settled_by_the_check_of_the_older_one(tmp_pat
     await asyncio.to_thread(settle, CONDUCTOR_A)
     item = wl.read_work_item(CONDUCTOR_A, item_id)
     assert (item.state, item.verdict) == ("open", None)
+
+
+# -- a lost reply --
+
+
+def _ledger_call(monkeypatch, tmp_path, post) -> dict[str, Any]:
+    clock = ManualClock()
+    clock.install(monkeypatch, mcp_work_once)
+    clock.install(monkeypatch, mcp_work_eval)
+    monkeypatch.setattr(mcp_work, "_post", post)
+    board = _settle_board(tmp_path, n=1)
+    call = mcp_work_eval.ledger_eval({"settle": True}, board, CONDUCTOR_A)
+    return json.loads(drive_deferred(call))
+
+
+def test_a_settle_write_whose_reply_is_lost_is_resent_under_its_own_id(monkeypatch, tmp_path):
+    sent: list[dict[str, Any]] = []
+
+    def _post(_path, body, **_kw):
+        sent.append(body)
+        if body["request_attempt"] == 0:
+            return {"error": "timed out", "transport_error": True}
+        return {
+            "ok": True,
+            "request_id": body["request_id"],
+            "replay": "replayed",
+            "replay_attempt": 0,
+        }
+
+    doc = _ledger_call(monkeypatch, tmp_path, _post)
+    assert doc["settled"] == {"accepted": 1}, doc
+    assert [(b["action"], b["request_attempt"]) for b in sent] == [
+        ("verdict", 0),
+        ("verdict", 1),
+        ("close", 0),
+        ("close", 1),
+    ]
+    assert len({b["request_id"] for b in sent}) == 2
+
+
+@pytest.mark.parametrize("lost", ["verdict", "close"])
+def test_a_write_that_cannot_be_confirmed_is_unknown_not_failed(monkeypatch, tmp_path, lost):
+    def _post(_path, body, **_kw):
+        if body["action"] == lost:
+            return {"error": "timed out", "transport_error": True}
+        return {"ok": True}
+
+    doc = _ledger_call(monkeypatch, tmp_path, _post)
+    assert [(u["id"], u["action"]) for u in doc["write_unknown"]] == [("it_00000000", lost)]
+    assert "may have landed" in doc["write_unknown_why"]
+    # Nothing says the item is still open: it may be closed.
+    assert "write_failed" not in doc and doc["not_settled"] == [] and doc["settled"] == {}

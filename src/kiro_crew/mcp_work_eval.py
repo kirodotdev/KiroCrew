@@ -21,7 +21,7 @@ import json
 import time
 from typing import Any, Callable
 
-from kiro_crew import work_verify
+from kiro_crew import mcp_work_once, work_verify
 from kiro_crew.mcp_shared_calls import DeferredTool
 
 #: Wall time one step spends evaluating before it yields (at least one item each).
@@ -103,6 +103,7 @@ class LedgerEval(DeferredTool):
         self._reported_since_fail = reported_since_fail
         self._outcomes: dict[str, int] = {}
         self._write_failures: list[dict[str, str]] = []
+        self._writes_unknown: list[dict[str, str]] = []
         self._workers_open: list[dict[str, str]] = []
 
     def due_at(self) -> float:
@@ -150,7 +151,9 @@ class LedgerEval(DeferredTool):
         assert self._record is not None
         resp = self._record(body)
         if resp.get("error"):
-            self._write_failures.append(
+            # A lost reply says nothing about the write: the item may be closed by now.
+            lost = bool(resp.get("transport_error"))
+            (self._writes_unknown if lost else self._write_failures).append(
                 {
                     "id": item_id,
                     "action": str(body.get("action")),
@@ -252,6 +255,12 @@ class LedgerEval(DeferredTool):
             document["skipped"] = [{"id": s.get("id"), "why": s.get("why")} for s in self._skipped]
         if self._write_failures:
             document["write_failed"] = self._write_failures
+        if self._writes_unknown:
+            document["write_unknown"] = self._writes_unknown
+            document["write_unknown_why"] = (
+                "the gateway's reply was lost, so the write may have landed (the item may be "
+                "closed): read each with work_ledger_read item_id=<id> before you write it"
+            )
         if self._workers_open:
             document["worker_open"] = self._workers_open
             document["worker_open_why"] = "closed accepted, chat left open; session_close it"
@@ -274,7 +283,7 @@ def fit_settle(document: dict[str, Any], render: Callable[[Any], str], budget: i
     if len(text) <= budget:
         return text
     document["truncated"] = True
-    for key in ("skipped", "not_settled", "worker_open", "write_failed"):
+    for key in ("skipped", "not_settled", "worker_open", "write_failed", "write_unknown"):
         if document.get(key):
             text = trim_list(document, key, render, budget, name_ids=key == "not_settled")
             if len(text) <= budget:
@@ -335,8 +344,8 @@ def evaluate_with(script: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
 
 # ── mcp_work's runtime-fabric half: what its seams call with the switch on ──
 
-#: How long one write may take with the runtime fabric on (:func:`write_deadline`, and
-#: a settle's record post). The call runs on the step pool (``offload_calls``), whose
+#: How long one write may take with the runtime fabric on (:func:`write_deadline`; a
+#: settled pass's verdict and close share one). The call runs on the step pool (``offload_calls``), whose
 #: stuck-step bound (``DEFERRED_STEP_STUCK_SECS``, 60 s) answers a longer step retry
 #: while its write may still land. A read waits main's ``mcp_work._LEDGER_READ_TIMEOUT_S``.
 ROUTE_TIMEOUT_SECS = 55.0
@@ -475,6 +484,22 @@ def ledger_eval(
                 reported = True
         return reported
 
+    deadline = 0.0
+
+    def _record(body: dict[str, Any]) -> dict[str, Any]:
+        # A close follows its own verdict, and the pair shares one deadline, as
+        # ``work_ledger_record``'s does.
+        nonlocal deadline
+        if body.get("action") != "close":
+            deadline = write_deadline()
+        return mcp_work_once.post_once(
+            lambda sent, wait: mcp_work._post(
+                mcp_work._RECORD_PATH, sent, session_key=caller_key, timeout=wait
+            ),
+            body,
+            deadline,
+        ).resp
+
     return LedgerEval(
         board,
         args.get("item_id"),
@@ -483,9 +508,7 @@ def ledger_eval(
         finish=_finish,
         settle=bool(args.get("settle")),
         close_workers=bool(args.get("close_workers")),
-        record=lambda body: mcp_work._post(
-            mcp_work._RECORD_PATH, body, session_key=caller_key, timeout=ROUTE_TIMEOUT_SECS
-        ),
+        record=_record,
         render=lambda document: fit_settle(document, mcp_work._render, limit),
         reported_since_fail=_reported_since_fail,
     )

@@ -2197,6 +2197,9 @@ gateway start). With it off each is main's:
   report it was judged for (`judged_report_at`, that report's `last_report_at`, taken off
   the body by `pop_settle_marks`): the store refuses both under the item lock once either
   was replaced, so an item whose worker withdrew its `done` during the check stays open.
+  Each settle write is posted once per request id (`mcp_work_once.post_once`, a pass's
+  verdict and close under one deadline); one whose reply stays lost is listed under
+  `write_unknown`, never `write_failed`, since the item may be closed.
   Queued calls run in arrival order, as on main; on, a person's first,
   then a conductor's, then the rest, oldest first (`mcp_shared_dispatch_queue._take_next_call`).
   Parked steps go to the step pool with no rank and run in arrival order, as on main; on,
