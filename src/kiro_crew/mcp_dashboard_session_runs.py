@@ -397,10 +397,27 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         if runtime_fabric_on():
             from kiro_crew.dashboard_tools_fabric import CREATE_TIMEOUT_SECS  # noqa: PLC0415
 
-            # A create past the window waits for it rather than failing.
-            created = _post_once(
-                ctx, "/api/session-control/create", payload, timeout=CREATE_TIMEOUT_SECS
-            )
+            # A create past the window waits for it rather than failing. That one wait
+            # fills the MCP call, so a lost reply is reported at once, not posted again.
+            try:
+                created = _post_once(
+                    ctx,
+                    "/api/session-control/create",
+                    payload,
+                    timeout=CREATE_TIMEOUT_SECS,
+                    attempts=1,
+                )
+            except DashboardError as gone:
+                if not gone.body.get("transport_error"):
+                    raise
+                lost = lost_reply_error(
+                    "create",
+                    "session may still have been opened",
+                    "look for it with session_status",
+                    gone,
+                    tries=1,
+                )
+                return _Created(None, "", made_note, redact(lost + made_note), gone)
         else:
             created = _post_once(ctx, "/api/session-control/create", payload)
     except DashboardError as refused:
