@@ -949,6 +949,13 @@ def build_v2_essentials(
         for source, body in documents
         if source in generated_sources
     )
+    # The Slack seat's brief is Kiro Crew's own text in the identity, not the
+    # user's: it rides on top of the cap too, so a grant never fails the desk.
+    from kiro_crew.channel_host.bot_grant import slack_chat_brief
+
+    slack_brief = slack_chat_brief(owner)
+    if slack_brief and slack_brief in identity:
+        allowance += len(ctx._neutralize_structural_markers(slack_brief)) + 1
     documents, left_out = _fit_member_guides_into_envelope(
         documents, guide_sources, identity=identity, owner=owner, allowance=allowance
     )

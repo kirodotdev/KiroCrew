@@ -436,6 +436,41 @@ def test_a_desk_that_hears_slack_is_told_only_a_tool_call_answers_there(env, mon
     assert "reaches no one on Slack" in SLACK_BRIEF
 
 
+def test_the_slack_brief_rides_on_top_of_the_essential_cap(env, monkeypatch):
+    """A desk that fits the cap exactly still fits, guides and all, once Slack is granted."""
+    from kiro_crew import context as ctx
+    from kiro_crew import member_essential_context as mec
+    from kiro_crew.channel_host import boot
+    from kiro_crew.channel_host.bot_grant import SLACK_BRIEF
+    from kiro_crew.execution_context import resolve_member_execution
+
+    real = mec.render_essentials
+    user_chars: list[int] = []
+
+    def measured(documents, *, identity, allowance=0):
+        out = real(documents, identity=identity, allowance=allowance)
+        user_chars.append(len(out) - allowance)
+        return out
+
+    monkeypatch.setattr(mec, "render_essentials", measured)
+
+    def build() -> str:
+        execution = resolve_member_execution(KiroCrewConfig.load(), "writer")
+        return env.builder.build_session_context(
+            execution_context=execution, project=str(env.project), member="writer"
+        )
+
+    monkeypatch.setattr(boot, "host_grants", {})
+    assert SLACK_BRIEF not in build()
+    cap = max(user_chars)
+    monkeypatch.setattr(mec, "ESSENTIAL_MAX_CHARS", cap)
+    monkeypatch.setattr(ctx, "ESSENTIAL_MAX_CHARS", cap)
+    monkeypatch.setattr(boot, "host_grants", {"writer": {"slack": {}}})
+    prompt = build()
+    assert SLACK_BRIEF in prompt
+    assert "essential-context#omitted" not in prompt
+
+
 @pytest.mark.parametrize("entrypoint", ["message", "session"])
 @pytest.mark.parametrize(
     "fresh, options",

@@ -156,7 +156,8 @@ SLACK_BRIEF = (
     "This chat also hears Slack: a line that starts with [Channel message, ...] came from "
     "Slack. Text you write outside a tool call reaches no one on Slack; only this chat shows "
     "it. Answer such a message with the slack tools: reply_in_thread in the message's "
-    "thread (the thread: id its line names, else the message's own id). "
+    "thread (the thread: id its line names, else the message's own id; a (reaction) "
+    "line names no thread, so its message may be a reply: find its thread before you post). "
     "Reply when you are asked or can clearly help; otherwise end the turn without posting."
 )
 
