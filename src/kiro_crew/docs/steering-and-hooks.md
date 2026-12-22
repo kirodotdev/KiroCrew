@@ -824,11 +824,25 @@ folder open rather than risk stopping the sandbox from starting. Kiro Crew does 
 an open folder, so its own permissions and the other sandbox rules decide whether the name
 can be created. Kiro Crew only logs a warning naming the link, so fix or remove a broken
 hook link. A folder inside the project
-can still be sealed on Linux while a broken hook link points into it. A hook file with a
-second hard link elsewhere stays writable through that other name,
-and Kiro Crew logs a warning naming it; keep one name per hook file. The same holds
-for an agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents` that links to a file elsewhere.
-Agents still read the files. You edit them as before, outside a chat. A hook
+can still be sealed on Linux while a broken hook link points into it. On Linux, a hook
+file with a second hard link elsewhere refuses the spawn when you can write it because
+you own it or the kernel grants write access, including through a group or ACL. A file
+marked immutable counts as writable by nobody. On a read-only mount, any group or other
+write bit counts. The error names the file and tells you to replace the hard link with a
+regular copy of its own. For a hook link whose file sits outside the hooks folders, the
+error names both the hook link and its target and tells you to replace the hook link
+with a regular copy. A link to another hook in those folders gets the plain message for
+that file. A hard-linked file you cannot write, such as a system program owned by root,
+is only logged. A hook link the kernel cannot follow, including a link loop, is also
+only logged. If the check runs out of file descriptors, or a step that reports it runs
+out of memory, the spawn is refused; try again once the gateway has some to spare. The
+write-access test cannot tell running out of memory from no access, so then the file is
+only logged. On macOS, Kiro Crew only logs a
+warning and the file stays writable through the other name. Windows has no OS sandbox, so
+nothing is sealed there. An agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents`
+that links to a file elsewhere has that file sealed the same way; one with a second hard
+link is still only logged. Agents still read the files.
+You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
 

@@ -452,7 +452,10 @@ def run_later_link_folders(
 
 
 def link_folder_walk(
-    roots: list[str], can_seal: Callable[[str, str], bool]
+    roots: list[str],
+    can_seal: Callable[[str, str], bool],
+    *,
+    on_error: Callable[[OSError], None] | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Walk the sealed *roots* and the folders their folder links reach, for the run-later
     folders and the hooks folders alike.
@@ -462,7 +465,8 @@ def link_folder_walk(
     every folder outside them that a folder link there reaches and ``can_seal(link,
     folder)`` keeps, to be sealed as well (and walked and scanned too); and each such
     folder link, whose chain the caller guards so a link on its way cannot be re-pointed.
-    Never raises.
+    A folder that cannot be listed is skipped after *on_error* sees its error. Never
+    raises, except what *on_error* raises.
     """
     folders: list[str] = []
     linked: list[str] = []
@@ -475,7 +479,7 @@ def link_folder_walk(
             continue
         seen.add(top)
         try:
-            for dirpath, dirnames, _files in os.walk(top, followlinks=False):
+            for dirpath, dirnames, _files in os.walk(top, followlinks=False, onerror=on_error):
                 folders.append(dirpath)
                 for name in dirnames:
                     entry = os.path.join(dirpath, name)
