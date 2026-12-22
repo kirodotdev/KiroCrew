@@ -97,9 +97,12 @@ def wired(monkeypatch, tmp_path):
     monkeypatch.setattr(page_summaries, "_summarize", summarize)
     world["summarize"] = summarize
 
-    def record(_slot, _slug, _member, name, text):
+    def record(_slot, _slug, _member, name, text, digest=""):
         world.setdefault("records", []).append(text)
-        world["latest"][name] = {"data": {"text": text}, "writer": page_summaries.WRITER}
+        world["latest"][name] = {
+            "data": {"text": text, "inputs_digest": digest},
+            "writer": page_summaries.WRITER,
+        }
         return True
 
     monkeypatch.setattr(page_summaries, "_record", record)
@@ -612,6 +615,9 @@ def test_the_send_gate_reads_nothing_from_disk(monkeypatch) -> None:
 
     for name in ("applied_summaries", "latest_records", "_may_reach_model", "_mark_attempt"):
         monkeypatch.setattr(page_summaries, name, no_disk)
+    from kiro_crew.crew_log import emit as crew_log_emit
+
+    monkeypatch.setattr(crew_log_emit, "enabled", lambda: True)
     paused = [False]
     monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: paused[0])
     page_summaries._send_gate("s1")
@@ -643,3 +649,53 @@ def test_a_field_the_page_withholds_never_reaches_the_prompt() -> None:
         SUMMARY, {"ci": {"data": {"state": "green", "worker_session_key": "slot-secret-2"}}}
     )
     assert digest2 == _digest  # a change to a withheld field alone runs no model
+
+
+def test_switching_the_crew_dashboard_off_while_a_prompt_waits_stops_the_send(
+    monkeypatch,
+) -> None:
+    """The send gate reads the switch from the live config snapshot, in memory."""
+    from types import SimpleNamespace
+
+    from kiro_crew import crew_pause
+    from kiro_crew.config import live
+    from kiro_crew.crew_log import emit as crew_log_emit
+
+    monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: False)
+    monkeypatch.setattr(crew_log_emit, "enabled", lambda: True)
+    snap = SimpleNamespace(degraded_sections=set(), agent=SimpleNamespace(crew_panel=True))
+    monkeypatch.setattr(live, "snapshot", lambda: snap)
+    page_summaries._send_gate("s1")
+    snap.agent.crew_panel = False  # the owner switches it off during the wait
+    with pytest.raises(page_summaries._NotSent):
+        page_summaries._send_gate("s1")
+    snap.agent.crew_panel = True
+    monkeypatch.setattr(crew_log_emit, "enabled", lambda: False)
+    with pytest.raises(page_summaries._NotSent):
+        page_summaries._send_gate("s1")
+
+
+def test_a_stop_between_the_record_and_the_book_leaves_no_wrong_summary(wired) -> None:
+    """The record carries its inputs' digest, so a book that still names the earlier
+    digest (the stop came before its write) cannot make the shown summary look current."""
+    assert _tick() == 1  # green summarized
+    wired["latest"]["ci"] = {"data": {"state": "red"}}
+    wired["clock"].advance(page_summaries.FLOOR_S + 1)
+    book = page_summaries._read_book()
+    green_row = dict(book["ada-bot"]["ci_summary"])
+    assert _tick() == 1  # red summarized
+    # The stop: the red record landed, the book still holds the green row.
+    book = page_summaries._read_book()
+    book["ada-bot"]["ci_summary"] = green_row
+    page_summaries._write_book(book)
+    wired["latest"]["ci"] = {"data": {"state": "green"}}  # CI back to green
+    wired["clock"].advance(page_summaries.FLOOR_S + 1)
+    assert _tick() == 1  # the red text on the page is replaced
+    assert wired["records"][-1] == "CI is green."
+
+
+def test_summary_text_goes_through_the_platform_redactor(monkeypatch) -> None:
+    from kiro_crew.platform import context
+
+    monkeypatch.setattr(context, "redact_via_context", lambda text: text.replace("hush", "[X]"))
+    assert page_summaries._clean("CI is green, hush") == "CI is green, [X]"

@@ -152,6 +152,11 @@ def due(
     shows is not due, and one that ran inside :data:`FLOOR_S` waits for a later tick.
     One whose record left the fold (evicted, or overwritten by another writer) over
     unchanged inputs is due again, under the same floor.
+
+    "Already summarized" is read off the record the page shows, which carries the
+    digest it was written for (``data.inputs_digest``), never off the book alone: the
+    record and the book are two writes, and a stop between them must not leave a
+    summary of other data standing while its inputs stay the same.
     """
     out = []
     for summary in summaries:
@@ -161,10 +166,14 @@ def due(
         inputs, digest = found
         last = seen.get(summary["name"]) if isinstance(seen, dict) else None
         last = last if isinstance(last, dict) else {}
-        if last.get("hash") == digest:
-            shown = latest.get(summary["name"])
-            if isinstance(shown, dict) and shown.get("writer") == WRITER:
-                continue
+        shown = latest.get(summary["name"])
+        if (
+            isinstance(shown, dict)
+            and shown.get("writer") == WRITER
+            and isinstance(shown.get("data"), dict)
+            and shown["data"].get("inputs_digest") == digest
+        ):
+            continue
         # Inputs too large for one prompt say so at once: that note spends no model
         # call, so the floor does not hold it back.
         if _input_chars(inputs) > MAX_INPUT_CHARS:
@@ -422,12 +431,26 @@ async def _confirm_still_wanted(
 def _send_gate(slot: str) -> None:
     """``run_bg_oneliner``'s ``prompt_gate``: memory only, since the transport calls it
     on the loop under its write lock. Another turn can hold the send permit for a while
-    after :func:`_confirm_still_wanted`, and a pause meanwhile stops the send. A source
-    replaced meanwhile does not: the write-back's digest check drops that answer."""
+    after :func:`_confirm_still_wanted`, and a pause, the Crew Dashboard switched off or
+    crew-log recording turned off meanwhile stops the send. The switch is read from the
+    live config watcher's snapshot, the config in force without a disk read; with no
+    watcher armed, the off-loop check in :func:`_confirm_still_wanted` is the last one.
+    A source replaced meanwhile does not stop it: the write-back's digest check drops
+    that answer."""
     from kiro_crew import crew_pause
+    from kiro_crew.config import live
+    from kiro_crew.config.loader import DEGRADED_WHOLE_CONFIG
+    from kiro_crew.crew_log import emit as crew_log_emit
 
     if crew_pause.root_paused(slot):
         raise _NotSent("the Bot is paused")
+    if not crew_log_emit.enabled():
+        raise _NotSent("the crew log does not record")
+    snap = live.snapshot()
+    if snap is not None and (
+        snap.degraded_sections & {DEGRADED_WHOLE_CONFIG, "agent"} or not snap.agent.crew_panel
+    ):
+        raise _NotSent("the Crew Dashboard is off")
 
 
 async def _summarize(
@@ -490,9 +513,12 @@ def _clean(text: str) -> str:
     its whitespace collapsed to one line and at most :data:`MAX_TEXT_CHARS`, as a
     script's record is scrubbed. Masked FIRST, on the text as written: a multi-line
     key the redactor knows by its line breaks must still have them."""
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+    from kiro_crew.platform.context import redact_via_context
+    from kiro_crew.security import redact_exfiltration_urls
 
-    masked = redact_credentials(redact_exfiltration_urls(text)[0])[0]
+    # The active platform's redactor: a host with its own credential patterns masks
+    # them too, before the text reaches the crew log.
+    masked = redact_via_context(redact_exfiltration_urls(text)[0])
     return " ".join(masked.split())[:MAX_TEXT_CHARS]
 
 
@@ -523,14 +549,15 @@ def _record_if_current(
             found = _inputs_of(summary, latest_records(slot))
             if found is None or found[1] != digest:
                 return False
-            return _record(slot, slug, member, str(summary["name"]), text)
+            return _record(slot, slug, member, str(summary["name"]), text, digest)
     except (instance_store.InstanceError, OSError):
         logger.warning("page summary for %s: the page lock was not had", slug, exc_info=True)
         return False
 
 
-def _record(slot: str, slug: str, member: str, name: str, text: str) -> bool:
-    """Append the summary to the Bot's crew log as ``custom.latest.<name>``. Blocking."""
+def _record(slot: str, slug: str, member: str, name: str, text: str, digest: str = "") -> bool:
+    """Append the summary to the Bot's crew log as ``custom.latest.<name>``, with the
+    *digest* of the inputs it was written for in the same entry. Blocking."""
     from kiro_crew import agent_panel
     from kiro_crew.crew_log import emit as crew_log_emit
     from kiro_crew.dashboard.handlers.member_dashboard import _newest_unit
@@ -544,7 +571,7 @@ def _record(slot: str, slug: str, member: str, name: str, text: str) -> bool:
     entry = {
         "type": name,
         # Scrubbed here, the one door every summary record goes through.
-        "data": {"text": clean},
+        "data": {"text": clean, "inputs_digest": digest},
         "writer": WRITER,
         "member": slug,
         "crew_key": agent_panel.crew_key(member),

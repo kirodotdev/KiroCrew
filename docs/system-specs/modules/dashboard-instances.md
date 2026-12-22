@@ -180,7 +180,10 @@ it before its lines are joined. A summary name the redactor would rewrite is ref
 keeps only the applied summaries' names, and deleting a Bot drops its rows as a step of
 its own (`page_summaries.forget`), so a cron store that cannot be read does not leave
 them. Only a model call moves the floor's clock, so an over-budget note does not delay
-the next real summary, and the floor never holds back such a note either. A summary's inputs are each source's data as the page may show it
+the next real summary, and the floor never holds back such a note either. Each summary record carries the digest of the inputs it was written for
+(`data.inputs_digest`), and "already summarized" is read off the record the page shows,
+so a stop between the record and the book cannot leave a summary of other data standing;
+its text goes through the platform redactor (`redact_via_context`) before the log. A summary's inputs are each source's data as the page may show it
 (`_page_safe`: session keys dropped, strings redacted). A row a summary wrote is never read as a source's
 data, and each summary after the first in one pass reads the fold again, so it neither
 says data an earlier model call outlived nor spends its floor on it. The worker runs off the
@@ -198,7 +201,9 @@ are checked again once the background session is had and just before the prompt 
 nothing. The same step re-hashes the sources, so a prompt whose data a newer record
 replaced is not sent. The floor is booked there, off the loop.
 After the session's send permit is had (another turn can hold it), a memory-only
-`prompt_gate` stops the send when the Bot was paused meanwhile (a source replaced
+`prompt_gate` stops the send when the Bot was paused, crew-log recording turned off or the
+Crew Dashboard switched off meanwhile (read from the live config watcher's snapshot, in
+memory) (a source replaced
 meanwhile is caught by the write-back's digest check; a record of another type stops
 nothing),
 and the booking is then taken back, so a prompt never sent holds back no later tick;
