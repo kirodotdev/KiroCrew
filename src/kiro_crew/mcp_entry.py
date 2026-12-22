@@ -322,6 +322,9 @@ def _boot_steps(argv: list[str], relayed: Any) -> Callable[[], None] | None:
         detected = detect_project_dir(lambda: config_dir() / "project_dir")
         if detected:
             os.environ["KIROCREW_PROJECT_DIR"] = detected
+    from kiro_crew.edition_locks import adopt_stored_runtime_fabric
+
+    adopt_stored_runtime_fabric()  # before the server lists its tools
     for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
         os.environ.setdefault(var, "1")
     from kiro_crew.platform.tree_liveness import hold_running_tree_lock
