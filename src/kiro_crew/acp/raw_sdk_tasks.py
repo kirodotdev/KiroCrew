@@ -213,6 +213,18 @@ class TaskRecord:
 
 
 @dataclass
+class TurnWorkflows:
+    """Whether a Workflow of the session ran at any time in one turn (:func:`track_turn`).
+
+    Its agents' tool calls come on the session with no mark of their own, and a shared
+    session's turn handles a frame later than the reader reads it, so a turn asks about
+    all of itself, never about now. Set where a task frame is read and never cleared.
+    """
+
+    ran: bool = False
+
+
+@dataclass
 class RawSdkState:
     """``AcpClient._raw_sdk``: the session's tasks; what the next dashboard turn draws,
     in the order it was read (a notice, or a Workflow run whose cards moved); whether
@@ -235,6 +247,8 @@ class RawSdkState:
     #: :data:`MAX_TRACKED_TASKS`, since the last drain said them.
     dropped: int = 0
     untracked: int = 0
+    #: The running turn's, or the last one's (:func:`track_turn`).
+    turn_workflows: TurnWorkflows = field(default_factory=TurnWorkflows)
     #: The session whose shells this state put in the background-task record
     #: (``_publish``), so they end under it even after the client's id moved on.
     record_session: str = ""
@@ -400,12 +414,17 @@ def forget_tasks(client: Any) -> None:
 
     Tasks run inside the process that started them and are named by its session, so
     none of them reports to the next one. The dashboard's mark (a respawn can come
-    between it and the turn's dispatch) and the card ids seen are kept.
+    between it and the turn's dispatch), the card ids seen and the running turn's
+    :class:`TurnWorkflows` are kept.
     """
     lost = getattr(client, "_raw_sdk", None)
     if not isinstance(lost, RawSdkState):
         return
-    client._raw_sdk = RawSdkState(dashboard_turn=lost.dashboard_turn, seen_cards=lost.seen_cards)
+    client._raw_sdk = RawSdkState(
+        dashboard_turn=lost.dashboard_turn,
+        seen_cards=lost.seen_cards,
+        turn_workflows=lost.turn_workflows,
+    )
     if lost.record_session:
         # Its background shells died with it, unreported. Named by the session they
         # were recorded under: a fresh conversation sets the new id first.
@@ -418,6 +437,23 @@ def forget_tasks(client: Any) -> None:
         lost.on_lost()
     except Exception:
         logger.debug("closing the cards of lost raw SDK tasks failed", exc_info=True)
+
+
+def track_turn(client: Any) -> TurnWorkflows:
+    """Start a turn's :class:`TurnWorkflows`: a Workflow still running counts now, and
+    one that starts, resumes or first reports in the turn counts where it is read
+    (:func:`_note_started`, :func:`_progress`). One that ended before the turn does not:
+    its agents' calls were read before its end, so before any steer of this turn."""
+    state = getattr(client, "_raw_sdk", None)
+    if not isinstance(state, RawSdkState):
+        return TurnWorkflows()
+    state.turn_workflows = TurnWorkflows(
+        ran=any(
+            record.task_type == TASK_TYPE_WORKFLOW and not record.ended
+            for record in state.tasks.values()
+        )
+    )
+    return state.turn_workflows
 
 
 def on_cards_lost(client: Any, callback: Callable[[], None]) -> None:
@@ -657,6 +693,7 @@ def _note_started(state: RawSdkState, task_id: str, message: dict[str, Any]) -> 
         run_id=run_id,
     )
     if task_type == TASK_TYPE_WORKFLOW:
+        state.turn_workflows.ran = True
         run = _workflow(record, task_id)
         run.name = cards.card_text(message.get("workflow_name")) or cards.card_text(
             message.get("description")
@@ -679,6 +716,7 @@ def _progress(state: RawSdkState, task_id: str, message: dict[str, Any]) -> None
     if not isinstance(rows, list) or not _live_run(record):
         return
     if record is None:
+        state.turn_workflows.ran = True
         record = TaskRecord(task_type=TASK_TYPE_WORKFLOW, run_id=_run_id(message))
         if not _admit(state, task_id, record):
             return
