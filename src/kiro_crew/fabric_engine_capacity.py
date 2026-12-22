@@ -393,18 +393,25 @@ class ThrottleLine:
     # -- writes --
 
     def bind_throttle(self, key: str, who: ThrottleKey) -> None:
-        """*key*'s held turn runs under *who*'s limit: known once its session exists."""
+        """*key*'s held turn runs under *who*'s limit: known once its session exists. The
+        line is read again, since the limit it was counted under has room for one more."""
+        if self._rebind(key, who):
+            self._wake()
+
+    def _rebind(self, key: str, who: ThrottleKey) -> bool:
+        """:meth:`bind_throttle` without the wake; whether the turn's limit changed."""
         held = self._held.get(canonical_key(key)) if key else None
         if held is None:
-            return
+            return False
         who = who.filled(held.throttle)
         if who == held.throttle:
-            return
+            return False
         self._count(held, -1)
         held.throttle = who
         self._count(held, +1)
         if held.counts:
             self._note_width(who)
+        return True
 
     def _count(self, held: "_Held", by: int) -> None:
         """Move *held* in (+1) or out (-1) of its key's counts, when the cap counts it."""
@@ -439,7 +446,7 @@ class ThrottleLine:
         self.capacity.prune(now)
         key = canonical_key(key) if key else ""
         if account:
-            self.bind_throttle(key, ThrottleKey(account))
+            self._rebind(key, ThrottleKey(account))  # no wake before the throttle is noted
         held = self._held.get(key) if key else None
         known = held.throttle if held is not None else ANYONE
         if per_account and self._cap_on():

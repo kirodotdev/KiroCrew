@@ -767,7 +767,9 @@ class AgentBudget(ThrottleLine):
         room = f"{key}{_WHOLE_ROOM}"
         paused(True)
         try:
-            claim = self.reserve(room, 1, priority=PRIORITY_CHILD, own_engine=own_engine)
+            claim = self.reserve(
+                room, 1, priority=PRIORITY_CHILD, own_engine=own_engine, throttle=held.throttle
+            )
             await asyncio.wait_for(claim, bound)
         except asyncio.TimeoutError:
             pass  # bounded: the whole slot is then taken over the limit
@@ -1113,10 +1115,10 @@ async def hold(
     lean: "bool | Callable[[], Awaitable[bool]]" = False,
     own_engine: "OwnEngine" = False,
     bound: float = 0,
-    throttle: ThrottleKey = ANYONE,
+    throttle: "ThrottleKey | Callable[[], Awaitable[ThrottleKey]]" = ANYONE,
 ) -> AsyncIterator[None]:
     """Hold *key*'s slot for the block, as *parent*'s child when one is named; *lean*
-    may be an async callable, awaited only while the budget runs. Disabled: yields at
+    and *throttle* may be async callables, awaited only while the budget runs. Disabled: yields at
     once and calls nothing. Fabric-only: main's path reads the switch first. *bound*: main's
     queue wait (0 none), past which the start fails with main's text to its parent."""
     if not AGENT_BUDGET.enabled:
@@ -1125,8 +1127,9 @@ async def hold(
     if parent:
         AGENT_BUDGET.note_parent(key, parent)
     lean = lean if isinstance(lean, bool) else await lean()
+    who = throttle if isinstance(throttle, ThrottleKey) else await throttle()
     claim = AGENT_BUDGET.acquire(
-        key, priority=priority, lean=lean, own_engine=own_engine, throttle=throttle
+        key, priority=priority, lean=lean, own_engine=own_engine, throttle=who
     )
     try:
         await asyncio.wait_for(claim, bound or None)

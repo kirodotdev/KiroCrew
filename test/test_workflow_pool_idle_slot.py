@@ -37,6 +37,9 @@ class _Sessions:
         await self.budget.acquire(key)
         return _Provider(), True, False
 
+    def get_provider(self, _key: str) -> None:
+        return None
+
     def release(self, key: str) -> None:
         self.budget.release(key)
 

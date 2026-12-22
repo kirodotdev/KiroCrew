@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -82,18 +82,18 @@ def _live_session(manager: Any, key: str) -> bool:
     return provider is not None and _provider_effectively_alive(provider)
 
 
-async def _claim_throttle(
-    manager: Any, key: str, backend_override: str | None = None
+async def claim_throttle(
+    manager: Any, key: str, backend_override: str | None = None, *, live: bool = False
 ) -> ThrottleKey:
     """Whose rate limit *key*'s next turn runs under, as far as a claim can know.
 
     The harness its session runs on, else the one its start picks. The sign-in is read
     only while some throttle holds or caps agent work, when it decides whether this claim
-    waits: the live one (a session left on another account is retired before its turn, so
-    its old stamp says nothing), else the running session's stamp, else unknown, which
-    every account's throttle holds."""
+    waits (*live*: always): the live one (a session left on another account is retired
+    before its turn, so its old stamp says nothing), else the running session's stamp,
+    else unknown, which every account's throttle holds."""
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_LEARNED_THROTTLE_CAP
-    from kiro_crew.config import live
+    from kiro_crew.config import live as live_config
     from kiro_crew.kiro_prerequisite import pre_spawn_identity
     from kiro_crew.learned_throttle_cap import throttle_key_of
     from kiro_crew.worker_mcp_selection import runs_on
@@ -103,14 +103,37 @@ async def _claim_throttle(
     backend = known.backend or backend_override
     if not backend:
         try:
-            backend = runs_on(live.adopted(), key)
+            backend = runs_on(live_config.adopted(), key)
         except Exception:  # noqa: BLE001 - an unknown harness meets every throttle
             backend = ""
     account = known.account
-    if AGENT_BUDGET.throttling() and backend in ACP_BACKENDS_LEARNED_THROTTLE_CAP:
+    if (live or AGENT_BUDGET.throttling()) and backend in ACP_BACKENDS_LEARNED_THROTTLE_CAP:
         reader = getattr(manager, "spawn_identity_reader", None)
         account = await pre_spawn_identity(reader) or account
     return ThrottleKey(account, backend)
+
+
+async def child_throttle(
+    manager: Any, key: str, parent_key: str, backend: str | None = None, *, shares: bool = False
+) -> ThrottleKey:
+    """:func:`claim_throttle` for work under *parent_key*, whose own turn may have ended.
+
+    *shares*: the start opens its session on its parent's process, so the parent's sign-in
+    is the answer, unless the parent is marked to restart on the current one. Any other
+    start loads the live sign-in; the parent's stands in while nothing is throttled, and
+    with neither the live one is read, since a workflow run is never bound to a session."""
+    from kiro_crew.learned_throttle_cap import throttle_key_of
+
+    own = ThrottleKey(backend=backend or "")
+    parent = manager.get_provider(parent_key) if parent_key else None
+    retiring = getattr(manager, "is_retiring", None)
+    if parent is not None and not (callable(retiring) and retiring(parent_key) is True):
+        above = throttle_key_of(parent)
+        own = own.filled(above) if backend else ThrottleKey(above.account)
+        if shares and own.account:
+            return own
+    found = await claim_throttle(manager, key, own.backend or None, live=not own.account)
+    return found.filled(own)
 
 
 @asynccontextmanager
@@ -280,18 +303,34 @@ async def get_or_create(
         kwargs.get("backend_override"),
         cold_start=lambda: not _live_session(manager, key),
         person_placement=kwargs["focus_resume"],
-        throttle=lambda: _claim_throttle(manager, key, kwargs.get("backend_override")),
+        throttle=lambda: claim_throttle(manager, key, kwargs.get("backend_override")),
     ) as start_priority:
         opened = await _get_or_create_held(manager, key, start_priority=start_priority, **kwargs)
-        _bind_throttle(key, opened[0])
+        bind_throttle(key, opened[0])
         return opened
 
 
-def _bind_throttle(key: str, provider: Any) -> None:
+def bind_throttle(key: str, provider: Any) -> None:
     """Count *key*'s turn under the account and harness its session really runs on."""
-    from kiro_crew.learned_throttle_cap import throttle_key_of
+    from kiro_crew.learned_throttle_cap import note_process_account, throttle_key_of
 
+    note_process_account(provider)
     AGENT_BUDGET.bind_throttle(key, throttle_key_of(provider))
+
+
+def binding_adopter(
+    adopt: Callable[[Any], Coroutine[Any, Any, bool]], info: Any, key: str
+) -> Callable[[Any], Coroutine[Any, Any, bool]]:
+    """A shared sub-agent start's *adopt*, which also binds *key*'s slot
+    (:func:`bind_throttle`) when the run took the late session."""
+
+    async def adopt_and_bind(handle: Any) -> bool:
+        adopted = await adopt(handle)
+        if adopted:
+            bind_throttle(key, info._late_start_provider)
+        return adopted
+
+    return adopt_and_bind
 
 
 async def try_acquire(manager: SessionManager, key: str) -> bool:
@@ -302,7 +341,7 @@ async def try_acquire(manager: SessionManager, key: str) -> bool:
         taken = await manager._allocation_boundary().try_acquire(key)
     if taken:
         AGENT_BUDGET.take_now(key)
-        _bind_throttle(key, manager.get_provider(key))
+        bind_throttle(key, manager.get_provider(key))
         _took(asyncio.current_task(), canonical_key(key), 1)
     return taken
 
@@ -347,14 +386,14 @@ async def open_task_session(
                 session_key,
                 start_priority,
                 cold_start=lambda: not _live_session(manager, session_key),
-                throttle=lambda: _claim_throttle(manager, session_key),
+                throttle=lambda: claim_throttle(manager, session_key),
             ),
             manager._acquire_after_identity_check(identity_checked=False),
         ):
             opened = await manager._allocation_boundary().open_task_session(
                 parent_session_key, session_key, start_priority=start_priority, **kwargs
             )
-            _bind_throttle(session_key, opened[0])
+            bind_throttle(session_key, opened[0])
             return opened
     except Exception:
         if link:  # the failed claim's release dropped it; the fallback start borrows from it

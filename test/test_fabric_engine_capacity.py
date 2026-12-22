@@ -11,13 +11,24 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import itertools
+from contextlib import nullcontext
+from functools import partial
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
-from kiro_crew import agent_budget, claims_fabric, cpu_lane, platform_compat, resource_status
+from kiro_crew import (
+    agent_budget,
+    claims_fabric,
+    cpu_lane,
+    platform_compat,
+    resource_status,
+    worker_mcp_selection,
+    workflow_memory_fabric,
+)
 from kiro_crew.adaptive.policy import DEFAULT_DECREASE_COOLDOWN_SECS
 from kiro_crew.agent_budget import (
     PRIORITY_BACKGROUND,
@@ -27,6 +38,7 @@ from kiro_crew.agent_budget import (
     AgentBudget,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.fabric_engine_capacity import (
     ANYONE,
     LOW_HOLD_SECS,
@@ -36,10 +48,14 @@ from kiro_crew.fabric_engine_capacity import (
     ThrottleKey,
 )
 from kiro_crew.kiro_prerequisite import _combine_identity_fingerprints
+from kiro_crew.session import SessionManager
 from kiro_crew.start_priority import StartPriority
-from kiro_crew.subagent_manager.admission import fairness_fabric
+from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.subagent_manager.admission import fairness_fabric, start_backend
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.workflows.runner import WorkflowRunner
+from kiro_crew.workflows.service import WorkflowService
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 
@@ -450,9 +466,9 @@ async def test_a_claim_reads_the_live_sign_in_only_while_something_is_throttled(
 
     provider = SimpleNamespace(backend=ACP_BACKEND_KAS, spawn_identity=A.account)
     manager = SimpleNamespace(get_provider=lambda _key: provider, spawn_identity_reader=_live)
-    assert await claims_fabric._claim_throttle(manager, "worker") == A and reads == []
+    assert await claims_fabric.claim_throttle(manager, "worker") == A and reads == []
     budget.note_throttle(account=A.account)
-    assert await claims_fabric._claim_throttle(manager, "worker") == B and reads == [1]
+    assert await claims_fabric.claim_throttle(manager, "worker") == B and reads == [1]
 
 
 def test_a_chat_turns_hold_names_the_account_only_for_its_own_limit(monkeypatch) -> None:
@@ -468,3 +484,190 @@ def test_a_chat_turns_hold_names_the_account_only_for_its_own_limit(monkeypatch)
         chat_recovery_fabric.report_throttle(error, signal, slot_key="chat", account="account-a")
     assert [call["account"] for call in heard] == ["account-a", ""]
     assert {call["key"] for call in heard} == {"chat"}
+
+
+# -- the claims whose account their session does not name --
+
+
+class _Sessions:
+    """A session manager over planted providers, signed in to B now."""
+
+    def __init__(self, **providers) -> None:
+        self.providers = {key.replace("_", ":"): value for key, value in providers.items()}
+        self.retiring: set[str] = set()
+        self.reads = 0
+
+    def get_provider(self, key: str):
+        return self.providers.get(key)
+
+    def is_retiring(self, key: str) -> bool:
+        return key in self.retiring
+
+    async def spawn_identity_reader(self) -> str:
+        self.reads += 1
+        return B.account
+
+
+def _chat(account: str) -> SimpleNamespace:
+    """A chat's provider: the stamp is its own, never its process's."""
+    client = SimpleNamespace(_runtime=SimpleNamespace(), backend=ACP_BACKEND_KAS)
+    return SimpleNamespace(backend=ACP_BACKEND_KAS, spawn_identity=account, client=client)
+
+
+def _child_hold(sessions: _Sessions, key: str, parent: str, *, shares: bool = False):
+    """The real sub-agent hold (``start_backend.run_held``) for a run on KAS."""
+    manager = SimpleNamespace(
+        _sessions=sessions,
+        _subagent_queue_max_wait_secs=0,
+        _get_parent_runtime=lambda _parent: None,
+    )
+    info = SimpleNamespace(
+        person_child=False,
+        start_backend=lambda _backend: ACP_BACKEND_KAS,
+        _start_priced_shared=shares,
+    )
+    return start_backend.run_held(manager, info, key, parent)
+
+
+@pytest.fixture
+def throttled(monkeypatch):
+    """The gateway's budget with four turns on A, the clock it reads, and its events."""
+    clock = [1000.0]
+    budget = _budget(clock)
+    monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
+    monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", budget)
+    monkeypatch.setattr(worker_mcp_selection, "subagent_can_be_lean", lambda *_a: False)
+    return budget
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap", [True, False], ids=["learned-cap", "timed-hold"])
+@pytest.mark.parametrize("shares", [True, False], ids=["shared", "dedicated"])
+async def test_a_child_of_an_ended_turn_waits_for_its_own_account_only(
+    throttled, cap, shares
+) -> None:
+    """X16: B's chat spawned it and its turn has ended, so no held slot names B."""
+    await _running(throttled, A, "a1", "a2", "a3", "a4")
+    await _running(throttled, B, "chat")
+    throttled.release("chat")
+    throttled.note_throttle(key="a1", per_account=cap, account=A.account)
+    assert await _waits(throttled, "a5", A)
+
+    async def _run() -> ThrottleKey:
+        async with _child_hold(
+            _Sessions(chat=_chat(B.account)), "subagent:b", "chat", shares=shares
+        ):
+            return throttled._held["subagent:b"].throttle
+
+    assert await finished(_run(), "B's child") == B
+
+
+@pytest.mark.asyncio
+async def test_a_child_takes_the_account_its_own_process_loads(throttled) -> None:
+    """After a switch from A to B the parent's process still runs on A: a child that shares
+    it runs on A, one with a process of its own on B, and so does one whose parent is
+    marked to restart. Nothing is read while nothing is throttled."""
+    sessions = _Sessions(chat=_chat(A.account))
+    ask = partial(claims_fabric.child_throttle, sessions, "subagent:x", "chat", ACP_BACKEND_KAS)
+    assert await ask() == A and sessions.reads == 0
+    throttled.note_throttle(account=A.account)
+    assert await ask(shares=True) == A and sessions.reads == 0
+    assert await ask() == B
+    sessions.retiring.add("chat")
+    assert await ask(shares=True) == B
+    # Its own harness is kept, and the other one's sign-in is not its own.
+    other = partial(claims_fabric.child_throttle, sessions, "subagent:x", "chat", ACP_BACKEND_CODEX)
+    sessions.retiring.clear()
+    assert await other(shares=True) == ThrottleKey("", ACP_BACKEND_CODEX)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", [False, True], ids=["answered", "adopted-late"])
+async def test_a_shared_childs_slot_moves_to_the_account_of_its_process(
+    throttled, monkeypatch, late
+) -> None:
+    """Its session carries no stamp of its own: the process keeps the one its chat's
+    session loaded, also when no held slot and no chat names it any more."""
+    monkeypatch.setattr(SessionManager, "is_retiring", lambda *_a: False)
+    sessions = SessionManager(KiroCrewConfig())
+    manager = SubagentManager(sessions=sessions, ctx_builder=SimpleNamespace())
+    runtime = MagicMock(acp_backend=ACP_BACKEND_KAS, _throttle_account="", spawn_identity="")
+    chat = _chat(B.account)
+    chat.client._runtime = runtime
+    await _running(throttled, ANYONE, "chat")
+    claims_fabric.bind_throttle("chat", chat)  # what every claim of the chat does
+    throttled.release("chat")
+
+    key = "subagent:shared"
+    handle = MagicMock(session_id="s1", memory_mode="persistent", set_model=AsyncMock())
+
+    async def _open(**kwargs):
+        if late:
+            assert await kwargs["late_adopter"](handle)
+            raise RuntimeError("session/new timed out")
+        return handle
+
+    runtime.create_session = _open
+    monkeypatch.setattr(sessions, "get_subagent_runtime", AsyncMock(return_value=runtime))
+    info = SubagentInfo(id="shared", task="t", parent_session_key="chat", cwd="/work/child")
+    await _running(throttled, ThrottleKey(backend=ACP_BACKEND_KAS), key)
+    assert throttled._held[key].throttle.account == ""
+    try:
+        with pytest.raises(RuntimeError) if late else nullcontext():
+            await manager._create_shared_session(info, key, "kirocrew")
+        assert throttled._held[key].throttle == B
+    finally:
+        manager.close()
+        await sessions.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_bind_lets_the_next_turn_of_unknown_account_go(throttled) -> None:
+    """Turns queued before a sign-in switch have no account yet. Each one that starts and
+    turns out to be B's leaves A's count, so the next goes at once, not at A's pace."""
+    await _running(throttled, A, "a1", "a2")
+    throttled.note_throttle(key="a1", per_account=True, account=A.account)
+    throttled.release("a1")
+    throttled.release("a2")
+    waiting = [asyncio.ensure_future(throttled.acquire(f"n{i}")) for i in range(3)]
+    for i, task in enumerate(waiting):
+        await finished(task, f"n{i}")
+        await _settle()
+        assert not any(later.done() for later in waiting[i + 1 :])
+        throttled.bind_throttle(f"n{i}", B)
+
+
+@pytest.mark.asyncio
+async def test_a_top_up_waits_for_its_own_account_only(throttled) -> None:
+    await _running(throttled, B, "b1")
+    throttled.note_throttle(account=A.account)
+    topped = throttled.weigh_whole("b1", lambda _waiting: None, 3600, own_engine=True)
+    await finished(topped, "B's top-up")
+    assert throttled.capacity.in_flight(B) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap", [True, False], ids=["learned-cap", "timed-hold"])
+@pytest.mark.parametrize("session_key", ["chat", ""], ids=["chat-ended", "no-chat"])
+async def test_a_workflow_run_and_its_pooled_turn_wait_for_their_own_account_only(
+    throttled, monkeypatch, cap, session_key
+) -> None:
+    await _running(throttled, A, "a1", "a2", "a3", "a4")
+    throttled.note_throttle(key="a1", per_account=cap, account=A.account)
+    monkeypatch.setattr(worker_mcp_selection, "runs_on", lambda _cfg, _key: ACP_BACKEND_KAS)
+    sessions = _Sessions(chat=_chat(B.account))
+    run_key = agent_budget.workflow_run_key("r1")
+    seen: list[ThrottleKey] = []
+
+    async def _traced(self, _source, **_kwargs):
+        seen.append(throttled._held[run_key].throttle)
+        # The first borrows the run's slot, the second takes its own, the last has no run.
+        for step, above in (("w:0", run_key), ("w:1", run_key), ("w:2", "")):
+            await workflow_memory_fabric.claim_turn(sessions, step, above)
+            seen.append(throttled._held[step].throttle)
+
+    monkeypatch.setattr(WorkflowRunner, "_run_traced", _traced)
+    service = WorkflowService(sessions=sessions, persist=False, pool_agents=False)
+    runner = service._runner("r1", session_key=session_key)
+    await finished(runner.run("", run_id="r1", session_key=session_key), "B's run")
+    assert seen == [B, B, B, B]
