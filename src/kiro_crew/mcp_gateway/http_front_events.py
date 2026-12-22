@@ -95,21 +95,22 @@ class OpenAsks:
     """A shared server's requests its session's client was handed and has not answered.
 
     Kept only to know that one is open (:func:`questions_open`): answers are routed by
-    the server's own id, so past the bound the oldest is forgotten and still answerable.
+    the server's own id, so one past the bound is only known to be there (``untracked``)
+    and still answerable.
     """
 
     def __init__(self) -> None:
         self._keys: dict[str, None] = {}
+        self.untracked = False
 
     def __len__(self) -> int:
-        return len(self._keys)
+        return len(self._keys) + self.untracked
 
     def opened(self, id_key: str) -> None:
-        if len(id_key) > MAX_ASK_ID_CHARS:
-            return
-        self._keys[id_key] = None
-        while len(self._keys) > MAX_OPEN_ASKS:
-            del self._keys[next(iter(self._keys))]
+        if len(id_key) > MAX_ASK_ID_CHARS or len(self._keys) >= MAX_OPEN_ASKS:
+            self.untracked = True
+        else:
+            self._keys[id_key] = None
         asks_changed()
 
     def closed(self, id_key: str) -> None:
@@ -117,8 +118,9 @@ class OpenAsks:
             asks_changed()
 
     def clear(self) -> None:
-        if self._keys:
+        if len(self):
             self._keys.clear()
+            self.untracked = False
             asks_changed()
 
 

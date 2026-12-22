@@ -92,7 +92,7 @@ from collections.abc import Callable, Coroutine, Sequence
 from typing import Any, Optional
 
 from kiro_crew.mcp_caller import ORIGINS, CallerContext
-from kiro_crew.mcp_gateway import http_rule
+from kiro_crew.mcp_gateway import http_listener, http_rule
 from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
     _MIN_CONNECTIONS,
     _cap_connections,
@@ -1318,7 +1318,8 @@ async def start(
     )
     await runner.setup()
     _cap_connections(runner.server)
-    await web.SockSite(runner, sock).start()
+    # start() calls listen() again on the gateway's socket, at the depth named here.
+    await web.SockSite(runner, sock, backlog=http_listener.BACKLOG).start()
     port = int(sock.getsockname()[1])
     _STATE.update(port=port, runner=runner, serve=serve, backend_up=backend_up, retreated=retreated)
     from kiro_crew.mcp_gateway import http_session

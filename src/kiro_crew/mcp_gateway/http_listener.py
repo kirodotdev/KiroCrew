@@ -37,7 +37,7 @@ SUPPORTED: bool = IS_LINUX or IS_MACOS
 FD_FLAG = "--http-listen-fd"
 LOOPBACK = "127.0.0.1"
 #: Handshakes the kernel holds while no daemon accepts (capped by somaxconn).
-_BACKLOG = 4096
+BACKLOG = 4096
 
 
 class _Held:
@@ -57,7 +57,7 @@ def bind_listener() -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.bind((LOOPBACK, 0))
-        sock.listen(_BACKLOG)
+        sock.listen(BACKLOG)
     except OSError:
         sock.close()
         raise

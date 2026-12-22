@@ -130,13 +130,20 @@ def test_a_question_dropped_for_its_bytes_is_handed_back_for_refusal(copy, monke
 def test_a_shared_servers_open_questions_are_bounded(monkeypatch):
     monkeypatch.setattr(events, "MAX_OPEN_ASKS", 4)
     asks = events.OpenAsks()
-    for n in range(10):
+    for n in range(4):
         asks.opened(str(n))
-    asks.opened("k" * (events.MAX_ASK_ID_CHARS + 1))
-    assert list(asks._keys) == ["6", "7", "8", "9"]
-    asks.closed("9")
+    asks.closed("3")
     asks.closed("never asked")
     assert len(asks) == 3
+    for req_id in ("4", "5", "k" * (events.MAX_ASK_ID_CHARS + 1)):
+        asks.opened(req_id)
+    # Those past the bound are not named, and one of them is still open once the rest are not.
+    assert list(asks._keys) == ["0", "1", "2", "4"]
+    for n in (0, 1, 2, 4):
+        asks.closed(str(n))
+    assert len(asks) == 1
+    asks.clear()
+    assert len(asks) == 0
 
 
 def test_the_lists_a_copy_asks_again_are_bounded(copy, monkeypatch):

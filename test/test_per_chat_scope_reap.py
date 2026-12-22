@@ -107,7 +107,7 @@ async def test_a_record_that_cannot_be_rewritten_is_not_dropped(
 
     monkeypatch.setattr(per_chat_copy, "stop_scope", _stop)
     monkeypatch.setattr(session_scope_reap, "_systemctl_stop", lambda unit: False)
-    monkeypatch.setattr(session_scope_reap, "_scope_active_enter_us", lambda unit: 1)
+    monkeypatch.setattr(backend_record, "_scope_absent", lambda unit: False)
     monkeypatch.setattr(backend_record, "runtime_fabric_on", lambda: fabric)
     record = tmp_path / "gw.sock.backends.reaping.1.1"
     record.write_text(f"999999999 s1 {UNIT_A}\n", encoding="utf-8")
@@ -122,18 +122,29 @@ async def test_a_record_that_cannot_be_rewritten_is_not_dropped(
 
 
 @pytest.mark.asyncio
-async def test_off_a_scope_systemd_no_longer_knows_is_not_kept(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "answer,kept", [("not-found", 0), ("loaded", 1), ("", 1), (OSError("no bus"), 1)]
+)
+async def test_off_only_a_scope_systemd_says_it_does_not_know_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: Any, kept: int
 ) -> None:
     from kiro_crew import session_scope_reap
 
     monkeypatch.setattr(session_scope_reap, "_systemctl_stop", lambda unit: False)
-    monkeypatch.setattr(session_scope_reap, "_scope_active_enter_us", lambda unit: None)
+    compat = backend_record.platform_compat
+    monkeypatch.setattr(compat, "trusted_system_bin_quiet", lambda name: "/usr/bin/systemctl")
+
+    def show(argv: list[str], **_kw: Any) -> Any:
+        if isinstance(answer, Exception):
+            raise answer
+        return MagicMock(returncode=0 if answer else 1, stdout=answer + "\n")
+
+    monkeypatch.setattr(backend_record.subprocess, "run", show)
     monkeypatch.setattr(backend_record, "runtime_fabric_on", lambda: False)
     record = tmp_path / "gw.sock.backends.reaping.1.1"
     record.write_text(f"999999999 s1 {UNIT_A}\n", encoding="utf-8")
     await backend_record.reap(record, reason="test")
-    assert list(tmp_path.iterdir()) == []
+    assert len(list(tmp_path.iterdir())) == kept
 
 
 @pytest.mark.asyncio

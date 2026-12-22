@@ -152,6 +152,9 @@ async def test_a_request_named_by_the_copys_id_reaches_the_session_whose_call_it
     server.events.put_nowait(ask)
     await async_wait_until(lambda: agent.events.qsize() == 1)
     assert chat.events.empty() and len(copy._owner_of) == 1
+    # Its client knows the call by its own id for it.
+    given = agent.events.get_nowait()
+    assert given["params"]["_meta"] == {"relatedRequestId": 1}
     server.release.set()
     for call in calls:
         await await_until(call, what="a held call")
@@ -320,3 +323,20 @@ async def test_a_hard_stop_cancels_the_stopped_sessions_calls_and_no_others(serv
     server.release.set()
     for call in calls:
         await await_until(call, what="a held call")
+
+
+async def test_an_empty_tool_list_is_never_answered_from_the_record(servers):
+    # With no tool to call, no call would start the copy, and a tool added later would
+    # never show.
+    first, second = servers
+    first.tools = []
+    copy = _copy(servers)
+    session = _session(copy)
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    assert (await session.request(listing))["result"] == {"tools": []}
+    assert copy.stop_if_idle(copy.last_activity + 10**6)
+    assert (await session.request(listing))["result"] == {"tools": second.tools}
+    # A list with something in it is answered with no copy running.
+    assert copy.stop_if_idle(copy.last_activity + 10**6)
+    assert (await session.request(listing))["result"] == {"tools": second.tools}
+    assert not copy.running

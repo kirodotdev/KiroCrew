@@ -594,7 +594,14 @@ class PerChatCopy:
         client_id = f"kirocrew-per-chat-ask-{self._nonce}-{self.generation}-{self._asks}"
         self._owner_of[key] = _Asked(owner, msg["id"], client_id, str(msg.get("method"))[:128])
         asks_changed()
-        return sized(dict(msg, id=client_id), frame_bytes(msg))
+        out = dict(msg, id=client_id)
+        params = msg.get("params")
+        meta = params.get("_meta") if isinstance(params, dict) else None
+        if isinstance(params, dict) and isinstance(meta, dict) and "relatedRequestId" in meta:
+            # The call by the id its own client sent it under (:meth:`_owner_for`).
+            call = owner.outstanding.get(str(meta["relatedRequestId"]))
+            out["params"] = dict(params, _meta=dict(meta, relatedRequestId=call))
+        return sized(out, frame_bytes(msg))
 
     def _new_server(self, why: str) -> None:
         """The server behind the copy changed: what the last one asked is void.
@@ -803,6 +810,10 @@ class PerChatCopy:
             result = await asyncio.to_thread(
                 per_chat_record.recorded_list, self.record_key, method, params
             )
+            if method == "tools/list" and result is not None and not result.get("tools"):
+                # Nothing to call, so nothing would ever start the copy and ask again:
+                # an empty list is always the server's own answer.
+                return None
             unsupported = result is None and await asyncio.to_thread(
                 per_chat_record.recorded_unsupported, self.record_key, method, params
             )

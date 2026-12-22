@@ -19,7 +19,7 @@ import pytest
 import pytest_asyncio
 from mcp_http_front_helpers import needs_listener_handoff, release, start_front
 
-from kiro_crew.mcp_gateway import http_front
+from kiro_crew.mcp_gateway import http_front, http_front_stop, http_listener
 from kiro_crew.testing.wait import async_wait_until, finished
 
 TOKEN = "d" * 64
@@ -190,3 +190,23 @@ async def test_no_new_work_is_taken_while_the_front_listens_for_an_answer(engine
     with pytest.raises(aiohttp.ClientConnectionError):
         await finished(engine.http.get(engine.url, headers=engine.headers), "a new stream")
     assert len(engine.server.seen) == before
+
+
+async def test_the_front_listens_at_the_depth_the_gateway_reserved(engine, monkeypatch):
+    # Starting a site calls listen() again, on the socket the gateway holds too.
+    depths: list[int] = []
+    real = asyncio.get_running_loop().create_server
+
+    async def create_server(*args: Any, backlog: int, **kwargs: Any) -> Any:
+        depths.append(backlog)
+        return await real(*args, backlog=backlog, **kwargs)
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "create_server", create_server)
+    await engine.begin()
+    await engine.question()
+    await finished(http_front.begin_stop(), "begin_stop")
+    for site in list(http_front._STATE["runner"].sites):
+        await site.stop()
+    http_front_stop.follow_questions()
+    await async_wait_until(_listening)
+    assert depths == [http_listener.BACKLOG]
