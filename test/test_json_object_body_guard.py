@@ -210,6 +210,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "chat_voice.py::api_voice_synthesize": ("<default>", _BOUNDED_BY_DEFAULT),
     "chat_voice.py::api_voice_cancel": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/feedback.py::api_feedback_submit": ("<default>", _BOUNDED_BY_DEFAULT),
+    # A schedule delivery is a job id, a timestamp and a delivery id, so 4 KiB is
+    # far above any legitimate body.
+    "handlers/schedule_deliveries.py::api_cron_schedule_delivery": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # One sign-in link token, well under a kilobyte, so 8 KiB is far above any
     # legitimate body.
     "handlers/auth_mobile.py::api_auth_mobile_link_status": (

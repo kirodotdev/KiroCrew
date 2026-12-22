@@ -321,6 +321,7 @@ class TestAttribution:
         *,
         domain: str | None = None,
         start: str | None = None,
+        outcome: dict[str, object] | None = None,
     ) -> None:
         d = cron_inflight.running_dir(base)
         d.mkdir(parents=True, exist_ok=True)
@@ -333,7 +334,19 @@ class TestAttribution:
         }
         if start is not None:
             payload["pid_start"] = start
+        if outcome is not None:
+            payload["outcome"] = outcome
         (d / f"{job_id}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_a_marker_carrying_an_outcome_is_never_a_stall_candidate(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        # Its run had ended and waited only for its row: it held no loop.
+        now = time.time()
+        dump = write_dump(tmp_path / "dumps", 4_000_012, CRON_STACK, mtime=now)
+        self._marker(tmp_path, "e1", "ended", 4_000_012, now - 10, outcome={"status": "success"})
+        a = attribute_dump(dump, tmp_path)
+        assert a.job is None and a.candidates == []
 
     def test_replacement_container_pid_1_is_not_the_crashed_gateway(
         self, tmp_path: Path, dead_pids: set[int]
