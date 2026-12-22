@@ -3050,7 +3050,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.let-installed-apps-chat-with-your-bots",
     "label": "Let installed Apps chat with your Bots",
     "labelKey": "pages.developer.featurePreviewsTab.installed_app_crew_api",
-    "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
+    "hint": "Through the Crew API, an installed App can use only the Bots you tick on its page and the Bots it made. Turn this switch off to pause installed Apps' Crew API grants.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

@@ -356,8 +356,6 @@ def _create_blocking(app_name: str, name: str, description: str) -> AppMember:
     if refused:
         raise AppMemberRefused(refused)
     cfg = _load_roster()
-    if len(_own_rows(cfg, app_name)) >= MAX_OWNED_MEMBERS:
-        raise AppMemberRefused(TOO_MANY_MEMBERS)
     keyed = key_new_crew(name, "", cfg.agents)
     if keyed.taken:
         raise AppMemberRefused(NAME_TAKEN)
@@ -375,6 +373,10 @@ def _create_blocking(app_name: str, name: str, description: str) -> AppMember:
         raise AppMemberRefused(ROSTER_UNREADABLE) from exc
     if names_an_agent:
         raise AppMemberRefused(NAME_IS_AN_AGENT)
+    # After the name: a retry of the create that took the last place is told its name is
+    # taken, and only a new name that there is no room.
+    if len(_own_rows(cfg, app_name)) >= MAX_OWNED_MEMBERS:
+        raise AppMemberRefused(TOO_MANY_MEMBERS)
     member = KiroCrewAgentConfig(
         kiro_agent=kiro_agent,
         workspace=AUTO_WORKSPACE,
@@ -716,8 +718,8 @@ class AppMembersSDK:
 
         Armed as a retire is, so only the Bot this create made is deleted. The grant is
         not asked again: the undo is the create's own, and a grant revoked meanwhile must
-        not keep its half-made Bot. A delete that cannot finish is logged: the Bot is
-        still the app's own to retire.
+        not keep its half-made Bot. A delete that did not happen is logged with the
+        member id: the Bot is still the app's own to retire. A Bot already gone is not.
         """
         from kiro_crew.dashboard.handlers.agents import _delete_crew_member
 
@@ -728,10 +730,15 @@ class AppMembersSDK:
                 for name, record in _own_rows(cfg, self._app)
                 if record.member_id == member.member_id
             ]
+            if not rows:
+                return
             if len(rows) != 1:
+                logger.warning(
+                    "app %s: Bot %s was not deleted: ambiguous", self._app, member.member_id
+                )
                 return
             name, record = rows[0]
-            await _delete_crew_member(
+            outcome = await _delete_crew_member(
                 self._state(),
                 name,
                 expected_member_id=member.member_id,
@@ -742,8 +749,12 @@ class AppMembersSDK:
                 source="app_context",
             )
         except Exception:  # noqa: BLE001 - the refusal stands; the Bot stays retirable
-            logger.warning("app %s: a Bot made for an agent was not deleted", self._app)
+            logger.warning("app %s: Bot %s was not deleted: failed", self._app, member.member_id)
             return
+        if outcome not in ("deleted", "not_found"):
+            logger.warning(
+                "app %s: Bot %s was not deleted: %s", self._app, member.member_id, outcome
+            )
         # Defaults that named the Bot for a moment are rebuilt, as after a retire.
         await self._refresh_defaults()
 
