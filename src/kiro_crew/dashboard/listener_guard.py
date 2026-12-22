@@ -69,6 +69,7 @@ from typing import Any, Protocol
 
 from aiohttp import web
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 
 logger = logging.getLogger(__name__)
@@ -785,6 +786,8 @@ class ListenerGuard:
             # host was read from the live socket's real name (a str); the
             # `or ""` only narrows the TCPSite-side Optional for the checker.
             sock = await asyncio.to_thread(self._bind_factory, self._host or "", self._port)
+            if runtime_fabric_on():  # the depth the dead listener had
+                return web.SockSite(self._runner, sock, backlog=self._backlog)
             return web.SockSite(self._runner, sock)
         return web.TCPSite(
             self._runner,
