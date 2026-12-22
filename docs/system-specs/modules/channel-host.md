@@ -168,6 +168,23 @@ own (`channel_host/slack_relay.py`; RFC
   the file and then its parent directory (where the platform supports directory sync).
   The cursor advances
   only after its file is written; already journaled envelopes are de-duplicated on retry.
+- The server holds its whole queue until the door has answered an `events.poll`. The
+  server keeps its own `inbox.json` and `socket-journal.jsonl` across a restart, and
+  the door answers a poll only once the workspace gate has passed, so the answer is
+  the verdict: `RelayFeed.pump` passes it to `Inbox.admit`, and a relay server's
+  `Inbox` starts held (`held=True`; Socket Mode's and the fake Slack's never are). While
+  held, `events_poll` returns no event, restored or new, and no Stop press, and leaves
+  the cursor where it was, so no Bot turn starts while the gate's verdict is `None`
+  (not run yet) or `False` (the workspace is refused). A held message is parked, not
+  dropped, for either verdict: it stays in `inbox.json` and is shown after the first
+  poll the door answers, in this run or a later one. Dropping on `False` would lose a
+  person's message to one wrong allow-list entry, and the door takes no new row
+  while it refuses, so the parked set cannot grow. Until the first answer the feed
+  polls with no wait, so a passed gate releases the queue at once. A poll the door
+  refuses, or does not answer, holds the queue again until the next one it answers:
+  the feed retries after one second, and reads a changed verdict at its next poll,
+  at most 20 seconds (one long poll) later. The server logs `inbox_released` and
+  `inbox_held` with the count of queued events.
 - Any other call goes on through the built-in Slack's relay client (host token, the
   relay's method table) only when its `channel` or `channel_id` is a channel that entry
   claims. When `auth.test` or `users.info` names no channel, the door tries that entry's

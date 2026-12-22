@@ -479,6 +479,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         own,
         log,
         on_event=lambda event: grants.note(event["data"]),
+        # Over the relay the queue waits for the gateway's workspace gate: the
+        # messages restored just above would otherwise start a turn before it ran.
+        held=relay,
     )
     if relay:
         from kirocrew_channel_slack.relay_feed import RelayFeed
@@ -491,6 +494,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             inbox.fetched,
             log,
             str(auth.get("team_id") or ""),
+            inbox.admit,
         )
     elif real:
         from kirocrew_channel_slack.socket_feed import SocketFeed
