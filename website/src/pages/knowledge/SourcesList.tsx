@@ -9,7 +9,7 @@ import IgnorePatternsEditor from './IgnorePatternsEditor'
 import { Badge, Btn, EmptyState, ContentSkeleton, Input } from '../../components/ui'
 import Clickable from '../../components/Clickable'
 import { uiLocation } from '../../uiLocations/uiLocation'
-import { knowledgeApi } from './api'
+import { knowledgeApi, type KnowledgeApiError } from './api'
 import { formatRelativeDate, FALLBACK_SUPPORTED_FORMATS } from './helpers'
 import { parseSourceProps, shouldShowWordCount, syncStatusLabel, ingestionStatusLabel, displaySyncStatus } from './knowledgeUtils'
 import { fmtCompact, fmtList, fmtNumber } from '../../i18n/format'
@@ -292,7 +292,7 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
     mutationFn: (filePath: string) => knowledgeApi(`/sources/${sourceId}/files/retry`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_path: filePath })
     }),
-    onSuccess: () => {
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] })
       // The row's failed count and indexed figure come from the sources list.
       queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
@@ -303,7 +303,7 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
     mutationFn: (filePath: string) => knowledgeApi(`/sources/${sourceId}/files/skip`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_path: filePath })
     }),
-    onSuccess: () => {
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] })
       // The row's failed count and indexed figure come from the sources list.
       queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
@@ -311,6 +311,12 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
   })
 
   if (!data || data.total === 0) return null
+
+  // A file_being_read refusal is true only while that file is read,
+  // so its notice ends once the list no longer shows the file reading.
+  const showsNotice = (m: { error: Error | null; variables: string | undefined }) =>
+    (m.error as KnowledgeApiError | null)?.code !== 'file_being_read'
+    || data.files.some(f => f.file_path === m.variables && f.status === 'scanning')
 
   const pct = Math.round((data.done / data.total) * 100)
   const scanning = data.files.find(f => f.status === 'scanning')
@@ -371,13 +377,13 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
       ))}
       {/* No hand-off: the ignore-pattern box just above holds an unsaved
           pattern draft, which navigating to the chat would discard. */}
-      {retryMutation.isError && (
+      {retryMutation.isError && showsNotice(retryMutation) && (
         <ErrorNotice
           message={retryMutation.error?.message}
           testId="source-file-retry-error"
         />
       )}
-      {skipMutation.isError && (
+      {skipMutation.isError && showsNotice(skipMutation) && (
         <ErrorNotice
           message={skipMutation.error?.message}
           testId="source-file-skip-error"
