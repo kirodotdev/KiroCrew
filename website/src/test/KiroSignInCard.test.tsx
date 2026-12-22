@@ -1093,6 +1093,7 @@ describe('KiroSignInCard', () => {
     const { queryClient } = renderWithProviders(<KiroSignInCard />)
     queryClient.setQueryData(['available-models', 'acp'], [{ name: 'auto' }, { name: 'account-a-model' }])
     const reset = vi.spyOn(queryClient, 'resetQueries')
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     await openSignIn()
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with GitHub' }))
     const cancel = await screen.findByRole('button', { name: 'Use another way' })
@@ -1101,6 +1102,8 @@ describe('KiroSignInCard', () => {
     fireEvent.click(cancel)
     await waitFor(() => expect(api.kasLoginCancel).toHaveBeenCalled())
     await waitFor(() => expect(reset).toHaveBeenCalledWith({ queryKey: ['available-models'] }))
+    // Beside a Bot nothing polls the engine status: the key header reads it again.
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kas-bundle'] })
     expect(queryClient.getQueryData(['available-models', 'acp'])).toBeUndefined()
     expect(localStorage.getItem('kc.acp.models.v1')).toBeNull()
     expect(await screen.findByTestId('kiro-sign-in-summary')).toBeInTheDocument()

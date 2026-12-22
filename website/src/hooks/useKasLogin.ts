@@ -172,6 +172,11 @@ export function useSignInCacheReset() {
     })()
     // A switch can keep every status field unchanged while replacing the account.
     void queryClient.invalidateQueries({ queryKey: ['kas-login-sources'] })
+    // The gateway's "would a new chat need a sign-in" answer and whether the key
+    // or the stored sign-in is used ride on the engine status. Beside a Bot off a
+    // Kiro Agent main nothing polls it, so a sign-in that landed under a cancel
+    // would leave the key header standing.
+    void queryClient.invalidateQueries({ queryKey: ['kas-bundle'] })
     // A hosted voice provider reports "needs a sign-in" through this query.
     void queryClient.invalidateQueries({ queryKey: ['sttConfig'] })
     // Team Crews are listed for the account: the new one's list, not the old one's.
@@ -338,9 +343,6 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // so close them now rather than at their next renewal.
     if (reauthRef.current) void closeRelayCrews()
     void queryClient.invalidateQueries({ queryKey: KAS_LOGIN_STATUS_KEY })
-    // The gateway's "would a new chat need a sign-in" answer rides on the
-    // engine status, so the chat's sign-in prompt re-reads it too.
-    void queryClient.invalidateQueries({ queryKey: ['kas-bundle'] })
     invalidateSignInCaches()
     // A switch whose old slot could not be removed is a sign-in that landed AND
     // a failure the user has to act on: the previous account still wins by slot
