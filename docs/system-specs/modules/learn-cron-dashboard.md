@@ -745,7 +745,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   turn is scheduled for the `restart` resume a restored worker gets, and one holding
   none is sent its stored seed again, behind `RESEED_PREFACE` (Kiro Crew restarted
   while starting the task; check work_brief and the files before repeating a step with
-  side effects), as the conductor, past the restart pass's session gate and fence and
+  side effects; left out when it and the seed together pass one message's limit, so the
+  seed always goes whole), as the conductor, past the restart pass's session gate and fence and
   the explicit rules of the conductor's tool gate (`_tool_gate_refusal`, the restart
   pass's own question, below): it stops on a deny, a Bot hold or the close-only set
   (`_RESEED_STOPS`), and goes on when the gate answers that a person is needed (or
