@@ -9,9 +9,10 @@ HELP: dict[str, str] = {
         "Which unreleased dashboard features are turned on under Settings > "
         "Developer > Feature previews, by name, each true or false. Kept here so "
         "a switch stays as set on every browser, device and dashboard address of "
-        "this gateway. A name that is absent reads as off. Takes effect on the "
-        "next dashboard read; no restart, except runtime_fabric, which takes "
-        "effect after a gateway restart."
+        "this gateway. A name that is absent reads as off, except "
+        "installed_app_crew_api, which reads as on until it is set false. Takes "
+        "effect on the next dashboard read; no restart, except runtime_fabric, "
+        "which takes effect after a gateway restart."
     ),
     "dashboard.idle_slot_sweep_days": (
         "When 450 or more sessions are open, archive sessions idle for this many "

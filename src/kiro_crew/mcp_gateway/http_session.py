@@ -43,6 +43,9 @@ logger = logging.getLogger(__name__)
 STUB_MODULE = "kiro_crew.mcp_gateway.stub"
 _GRANT_TIMEOUT_SECS = 10.0
 _TOKEN_BYTES = 32
+#: The longest answer read from the daemon: every engine's handshake params come in one
+#: line (:func:`keep_handshakes`), each of them up to ``per_chat_record``'s bound.
+_ANSWER_LIMIT_BYTES = 64 * 1024 * 1024
 _CONTROL_PLANE = frozenset({MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS})
 #: The callback path in a front element's pinned ``oauth.redirectUri`` (KAS's own
 #: default path for a callback it chooses).
@@ -61,6 +64,16 @@ def _env_value(element: Any, name: str) -> str:
 def _waited_on_by_a_person(element: Any) -> bool:
     """Whether *element* names a start a person waited on (``attach_stub_start_priority``)."""
     return _env_value(element, START_PRIORITY_ENV) == StartPriority.FOREGROUND.value
+
+
+def _waited(element: dict[str, Any]) -> bool:
+    """Whether the engine holds the session's start for this server (``waitForReady``)."""
+    meta = element.get("_meta")
+    kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    return True in (
+        element.get("waitForReady"),
+        kiro.get("waitForReady") if isinstance(kiro, dict) else None,
+    )
 
 
 def _stub_argv(element: Any) -> list[str] | None:
@@ -128,6 +141,9 @@ class _Granted:
         self.frame = frame
         self.port = port
         self.daemon_pid = daemon_pid
+        #: The organization-rule verdict gatewayd last answered for (``http_rule``): one
+        #: that differs from the frame's is sent again at the next pass.
+        self.rule_taken: Any = frame.get("rule")
         #: Set by :func:`serve_over_http`: read by :func:`claim_may_wait`.
         self.claim_may_wait = False
 
@@ -204,17 +220,21 @@ def stands_for_stub(element: Any) -> bool:
 
 async def _ask(socket_path: str, frame: dict[str, Any]) -> Any:
     """The daemon's answer to one control frame (``{}`` when it sent none)."""
-    reader, writer = await transport.connect(socket_path)
+    reader, writer = await transport.connect(socket_path, limit=_ANSWER_LIMIT_BYTES)
     try:
         writer.write(json.dumps(frame).encode("utf-8") + b"\n")
         await writer.drain()
         raw = await reader.readline()
-    finally:
-        writer.close()
-        try:
-            await writer.wait_closed()
-        except OSError:
-            pass
+    except BaseException:
+        # A close would wait to flush what a daemon that stopped reading never takes, and
+        # the caller's time bound, which is what ended this, would not end that wait.
+        writer.transport.abort()
+        raise
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except OSError:
+        pass
     return json.loads(raw.decode("utf-8")) if raw else {}
 
 
@@ -287,7 +307,13 @@ async def serve_over_http(
         for e in entries
         if (argv := _stub_argv(e)) is not None
         and e["name"] not in (".", "..")  # every client folds these out of the URL
-        and (e["name"] in _CONTROL_PLANE or not (confined or _env_value(e, PER_CHAT_ENV) == "1"))
+        and (
+            e["name"] in _CONTROL_PLANE
+            # The engine answers ``session/new`` only once a waited server is up, and the
+            # front serves a third-party one only under the session's rule, which is
+            # bound to the grant by that answer (``http_rule``): each would wait for the other.
+            or not (confined or _waited(e) or _env_value(e, PER_CHAT_ENV) == "1")
+        )
     }
     if not servers or not socket_path or not session_key or pid <= 1:
         return entries
@@ -575,13 +601,20 @@ async def regrant_after_restart(socket_path: str, daemon_pid: Any) -> int:
     held = http_listener.held_port(socket_path)
     granted = 0
     await _resend_revokes(socket_path)
+    await http_rule.resend_owed(socket_path, daemon_pid)
     for stub, record in sorted(_GRANTED.items(), key=_pass_rank):
         if _GRANTED.get(stub) is not record:
             # The session ended after the pass took its list; its revoke is owed.
             continue
-        if record.socket_path != socket_path or record.daemon_pid == daemon_pid:
+        if record.socket_path != socket_path:
             continue
-        if not pid_exists(int(record.frame.get("pid") or 0)) or record.port != held:
+        if not pid_exists(int(record.frame.get("pid") or 0)):
+            # Its engine exited without ending the session: nothing else drops the row.
+            _GRANTED.pop(stub, None)
+            continue
+        if record.daemon_pid == daemon_pid:
+            continue
+        if record.port != held:
             _GRANTED.pop(stub, None)
             continue
         frame = dict(record.frame, regrant=True)
@@ -602,6 +635,7 @@ async def regrant_after_restart(socket_path: str, daemon_pid: Any) -> int:
             _GRANTED.pop(stub, None)
             continue
         record.daemon_pid = now_pid
+        record.rule_taken = frame.get("rule")
         granted += 1
     if _PASS_TOLD.get(socket_path) != daemon_pid:
         # The daemon holds the requests of tokens it does not know until this pass is

@@ -770,7 +770,15 @@ def _flag_collected_inline(
         # would only delay the completion.
         provider = getattr(state.sessions, "get_provider", lambda _key: None)(parent_session)
         scope = getattr(provider, "session_id", "")
-        if (
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            # Every chat's kirocrew-core is a shared stub: more harnesses are read.
+            from kiro_crew.spawn_receipts_fabric import reports_replies
+
+            if not reports_replies(provider, scope):
+                return flagged
+        elif (
             capabilities_of(provider).reports_spawn_call_receipts is not True
             or not isinstance(scope, str)
             or not scope

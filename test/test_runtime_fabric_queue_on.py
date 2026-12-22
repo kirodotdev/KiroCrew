@@ -1,9 +1,11 @@
 """The spawn queue works with the runtime fabric on and a stored memory floor.
 
 With the switch on, the spawn memory floor is lifted by default where chats share
-a process, so a spawn is never deferred and the queue tests of main cannot set
-their scene. An owner who stores ``agent.spawn_min_memory_gb`` gets the floor back
-(``gate_execution.floor_lifted``, judged on the floor the gate loads). This file runs the five queue groups on that
+a process, down to main's danger line (``fabric_engine_capacity``): a host short of
+memory but above that line defers no spawn. An owner who stores
+``agent.spawn_min_memory_gb`` gets the whole floor back
+(``gate_execution.floor_lifted``, judged on the floor the gate loads). This file runs
+the five queue groups on that
 path: the queued-depth reconcile, ``spawn_release`` on a queued row, the max-wait
 bound, a re-check held mid-flight, and task-queue admission. Each case defers a
 spawn, queues it, re-checks it and releases it (or ends it at the bound), reusing
@@ -100,9 +102,12 @@ def stored_floor(runtime_fabric_on, _floor_monkeypatch: pytest.MonkeyPatch, tmp_
 async def test_without_a_stored_floor_nothing_is_deferred(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The control: the same short host with nothing stored defers no spawn, so the
-    stored value is what the other cases stand on."""
-    from overload_fakes import memory_below_floor
+    """The control: a host below the gate's floor and above main's danger line, with
+    nothing stored, defers no spawn. At or below the line the floor holds as on main."""
+    from kiro_crew.agent_budget import AGENT_BUDGET
+
+    def short_above_the_line(*_args: object, **_kwargs: object) -> tuple[bool, float]:
+        return False, 2.5
 
     home = tmp_path / "bare-home"
     home.mkdir()
@@ -112,7 +117,8 @@ async def test_without_a_stored_floor_nothing_is_deferred(
     assert _floor_lifted()
     mgr = await _manager(monkeypatch, pump_off_loop=True)
     try:
-        with patch.object(subagent_mod, "check_memory_available", memory_below_floor):
+        with patch.object(subagent_mod, "check_memory_available", short_above_the_line):
+            assert not AGENT_BUDGET.capacity.below_line(fresh=True)
             with patch.object(SubagentManager, "_run", new=AsyncMock()):
                 info = mgr.spawn("not held", parent_session_key=_PARENT)
         assert info.queued is False

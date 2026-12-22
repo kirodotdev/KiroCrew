@@ -36,8 +36,9 @@ to this one count rather than a second controller of its own:
   it gave up on, so a quiet stretch does not mean the account had room.
 * **Lift**: no throttle and no agent work waiting on the cap for the policy's
   ``DEFAULT_IDLE_RECOVERY_SECS``, and the cap is gone; the next burst learns again.
-* **Keyed to the account.** A throttle naming another account than the one the cap
-  was learned under starts over.
+* **One per account.** The budget keeps one cap per sign-in and harness
+  (``fabric_engine_capacity.ThrottleKey``); a throttle naming another account than the
+  one a cap was learned under starts that cap over.
 
 A person's turns and a conductor's own are never counted against it and never
 wait for it; the budget decides that (:meth:`AgentBudget._held_back`). A person's
@@ -85,6 +86,7 @@ from kiro_crew.adaptive.policy import (
     DEFAULT_INCREASE_SUCCESSES,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_LEARNED_THROTTLE_CAP
+from kiro_crew.fabric_engine_capacity import ThrottleKey
 
 logger = logging.getLogger(__name__)
 
@@ -174,10 +176,55 @@ def teach_from_throttle(
         return False
 
 
+#: Where :func:`note_process_account` keeps a sign-in on the process that loaded it. Not
+#: ``spawn_identity``: the account sweep reads that one to end sessions.
+_PROCESS_ACCOUNT = "_throttle_account"
+
+
+def _process_of(provider: Any) -> Any:
+    """The shared process a provider's session runs on, or ``None``."""
+    for holder in (provider, getattr(provider, "client", None), getattr(provider, "_client", None)):
+        runtime = getattr(holder, "_runtime", None)
+        if runtime is not None:
+            return runtime
+    return None
+
+
+def note_process_account(provider: Any) -> None:
+    """Keep *provider*'s own stamp on its process too: a sub-agent or a step opened on a
+    chat's process carries no stamp, and the chat may be gone when it is asked for."""
+    stamp, process = getattr(provider, "spawn_identity", None), _process_of(provider)
+    if isinstance(stamp, str) and stamp and process is not None and not account_of(process):
+        try:
+            setattr(process, _PROCESS_ACCOUNT, stamp)
+        except Exception:  # noqa: BLE001 - its tenants then stay of unknown account
+            logger.debug("learned throttle cap: a process refused its account", exc_info=True)
+
+
 def account_of(provider: Any) -> str:
-    """The sign-in a provider's process loaded (its spawn stamp), or ``""`` unknown."""
-    stamp = getattr(provider, "spawn_identity", None)
-    return stamp if isinstance(stamp, str) else ""
+    """The sign-in a provider's process loaded, or ``""`` unknown: its own spawn stamp,
+    else the one its shared process carries."""
+    process = _process_of(provider)
+    for holder, name in (
+        (provider, "spawn_identity"),
+        (provider, _PROCESS_ACCOUNT),
+        (process, "spawn_identity"),
+        (process, _PROCESS_ACCOUNT),
+    ):
+        stamp = getattr(holder, name, None)
+        if isinstance(stamp, str) and stamp:
+            return stamp
+    return ""
+
+
+def throttle_key_of(provider: Any) -> ThrottleKey:
+    """Whose rate limit *provider*'s turns run under: its harness, and its sign-in when
+    that harness answers through Kiro's service (the stamp names no other harness's)."""
+    from kiro_crew.llm_helpers import provider_backend
+
+    backend = provider_backend(provider) or provider_backend(getattr(provider, "client", None))
+    kiro = backend in ACP_BACKENDS_LEARNED_THROTTLE_CAP
+    return ThrottleKey(account_of(provider) if kiro else "", backend)
 
 
 class LearnedCap:

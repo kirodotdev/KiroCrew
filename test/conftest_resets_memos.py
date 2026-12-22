@@ -16,6 +16,7 @@ from conftest_guards import per_test_guard
 _MEMOS = (
     ("kiro_crew.acp.chat_runtime_sharing_fabric", "_LAST_KAS_READY"),
     ("kiro_crew.apps.declared_agents_fabric", "_DECLARED_MEMO"),
+    ("kiro_crew.cron_wake_fabric", "_RUN_OF"),
     ("kiro_crew.ledger_wake_fabric", "_RATE_MEMO"),
     ("kiro_crew.turn_class", "_CACHE"),
 )
@@ -52,7 +53,9 @@ _CONTAINERS = (
     ("kiro_crew.context_turn_fabric", "_PROBE_HELD"),
     ("kiro_crew.dashboard.continue_mcp_grant", "_ADDING"),
     ("kiro_crew.dashboard.create_rate_limit_fabric", "_waiters"),
+    ("kiro_crew.dashboard.setup_failure_report", "_IN_FLIGHT"),
     ("kiro_crew.dashboard.work_dispatch_batch", "_TASKS"),
+    ("kiro_crew.execution_context_fabric", "_LOST_LOGGED"),
     ("kiro_crew.fabric_session_create", "_LEDGER_EXEMPT_USED"),
     ("kiro_crew.fabric_session_create", "_EDGE_WRITTEN"),
     ("kiro_crew.mcp_gateway.backend_record", "_TARGET"),
@@ -96,6 +99,9 @@ _ZERO_AT_IMPORT = (
     ("kiro_crew.agent_scratch_trees_fabric", "_LIVE_AT_LAST_SWEEP"),
 )
 
+#: ``(module, name, attribute)``: a count on an instance other modules hold, set to ``0``.
+_COUNTS_TO_ZERO = (("kiro_crew.cpu_lane", "THREAD_GATE", "people"),)
+
 #: ``(module, name)``: a dict put back to the keys and values it holds at import, so a
 #: key a test added is gone and a value it changed is as it was.
 _DICTS_AT_IMPORT = (
@@ -124,6 +130,11 @@ def _to_import_state() -> None:
         module = sys.modules.get(module_name)
         if module is not None:
             setattr(module, name, 0)
+    for module_name, name, attribute in _COUNTS_TO_ZERO:
+        # From the namespace: a stand-in module that records each read has no such name.
+        holder = getattr(sys.modules.get(module_name), "__dict__", {}).get(name)
+        if holder is not None:
+            setattr(holder, attribute, 0)
     for module_name, name, at_import in _DICTS_AT_IMPORT:
         module = sys.modules.get(module_name)
         if module is not None:
@@ -143,8 +154,8 @@ def _to_import_state() -> None:
 @per_test_guard
 def _fresh_fabric_caches():
     """Put the caches in :data:`_CONTAINERS`, :data:`_NONE_AT_IMPORT`,
-    :data:`_KEYS_TO_NONE`, :data:`_ZERO_AT_IMPORT`, :data:`_DICTS_AT_IMPORT` and
-    :data:`_FRESH_INSTANCES` back as import left them.
+    :data:`_KEYS_TO_NONE`, :data:`_ZERO_AT_IMPORT`, :data:`_COUNTS_TO_ZERO`,
+    :data:`_DICTS_AT_IMPORT` and :data:`_FRESH_INSTANCES` back as import left them.
 
     Each is keyed on a session key, a grant token, a path, a pid or a prompt that tests
     reuse, or holds an asyncio object bound to the loop of the test that made it, so a

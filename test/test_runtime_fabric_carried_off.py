@@ -127,5 +127,6 @@ def test_off_a_plain_withdrawal_reads_no_vouch(monkeypatch):
     assert _reads_of_a_plain_withdrawal(monkeypatch) == 0
 
 
-def test_on_a_plain_withdrawal_reads_the_vouch(monkeypatch, runtime_fabric_on):
-    assert _reads_of_a_plain_withdrawal(monkeypatch) == 1
+def test_on_a_plain_withdrawal_reads_no_vouch(monkeypatch, runtime_fabric_on):
+    """It compares nothing, and its caller can be on the event loop."""
+    assert _reads_of_a_plain_withdrawal(monkeypatch) == 0

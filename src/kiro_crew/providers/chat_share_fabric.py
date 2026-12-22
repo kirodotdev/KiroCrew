@@ -5,7 +5,7 @@ reads the switch first and hands the start here. With it off that module runs ma
 ``chat_runtime_sharing`` preview exactly. What differs here: the key carries the
 gateway's one sharing pool (:func:`~kiro_crew.acp.chat_runtime_sharing_fabric.share_principal_of`)
 instead of its session tree (a session with masks keeps the tree beside it,
-``fabric_session_verdict.mask_tree``), a KAS start records its readiness, a lease-table wait is
+``mask_tree``), a KAS start records its readiness, a lease-table wait is
 timed as queue time, a joiner whose MCP init failed closes a poisoned engine to joins,
 and a KAS engine at the native sub-agent floor lets such a chat share. Every unchanged
 method of main's placement is inherited from :mod:`kiro_crew.providers.chat_share`, and
@@ -219,7 +219,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
             tool_surface_pinned=self._tool_surface_pinned,
             project_seal=self._project_seal,
             kas_code_intelligence=self._kas_code_intelligence,
-            mask_tree=fabric_session_verdict.mask_tree(_facts_of(p), self.session_key),
+            mask_tree=mask_tree(_facts_of(p), self.session_key),
         )
 
     async def place(
@@ -284,6 +284,10 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 # release guard.
                 native = not self._keys_spec and await self._spec_needs_own_process_now()
                 turn_timing.lap("place", "_spec_needs_own_process_now")
+                seal, code_intelligence = await asyncio.to_thread(
+                    _folder_inputs, self._work_dir, self._provider._client.backend
+                )
+                turn_timing.lap("place", "_folder_inputs")
                 facts = await _read_facts(self.session_key, remote_workspace=False)
                 turn_timing.lap("place", "_read_facts")
             except BaseException:
@@ -307,9 +311,13 @@ class ChatSharePlacement(main.ChatSharePlacement):
             # Masks that appeared or went are another key; the tree itself does not move.
             masks_hold = unreadable or bool(self.key.mask_tree) is (facts.masks is Tri.YES)
             _keep_facts(self._provider, facts)
+            folder_holds = (
+                seal == self._project_seal and code_intelligence == self._kas_code_intelligence
+            )
             if (
                 generation_holds
                 and masks_hold
+                and folder_holds
                 and era_holds
                 and tier == self._sandbox_tier
                 and forward == self._forward_ssh
@@ -333,7 +341,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 return self._accept(placed)
             logger.info(
                 "chat runtime sharing: a keyed input moved during placement "
-                "(spec=%s era=%s tier=%s forward=%s telemetry=%s masks=%s); "
+                "(spec=%s era=%s tier=%s forward=%s telemetry=%s masks=%s folder=%s); "
                 "retrying on the fresh key",
                 not generation_holds,
                 not era_holds,
@@ -341,6 +349,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 forward != self._forward_ssh,
                 telemetry != self._kas_telemetry,
                 not masks_hold,
+                not folder_holds,
             )
             await main._kill_stranded(
                 await _settle_release(placed.lease),
@@ -353,6 +362,8 @@ class ChatSharePlacement(main.ChatSharePlacement):
             self._sandbox_tier = tier
             self._forward_ssh = forward
             self._kas_telemetry = telemetry
+            self._project_seal = seal
+            self._kas_code_intelligence = code_intelligence
             self.key = self._build_key()
         return await self._place_alone(
             spawn, f"keyed inputs kept moving across {_PLACEMENT_ATTEMPTS} placements"
@@ -686,6 +697,20 @@ async def _read_facts(session_key: str, *, remote_workspace: bool) -> SessionFac
     )
 
 
+def _folder_inputs(work_dir: str | Path, backend: str) -> tuple[tuple[str, ...], bool]:
+    """What *work_dir* decides for *backend*'s process though the key holds no folder.
+
+    The project MCP files its spawn seals, and KAS's ``codeIntelligence``. Read before
+    the acquisition and again after it. Blocking.
+    """
+    from kiro_crew.acp.kas_cli_settings import kiro_cli_code_intelligence_enabled
+
+    return (
+        project_seal_of(work_dir) if "work_dir" in per_session_fields(backend) else (),
+        kiro_cli_code_intelligence_enabled(work_dir) if backend == ACP_BACKEND_KAS else True,
+    )
+
+
 def _keep_facts(provider: AcpProvider, facts: SessionFacts | None) -> None:
     """Keep *facts* on *provider* for this placement; the next one reads them again."""
     setattr(provider, "_session_facts", facts)
@@ -694,6 +719,18 @@ def _keep_facts(provider: AcpProvider, facts: SessionFacts | None) -> None:
 def _facts_of(provider: AcpProvider) -> SessionFacts | None:
     facts = getattr(provider, "_session_facts", None)
     return facts if isinstance(facts, SessionFacts) else None
+
+
+def mask_tree(facts: SessionFacts | None, session_key: str) -> str:
+    """The session tree a process with *facts*' masks serves, ``""`` when it has none.
+
+    The masks are the process's (``platform.interfaces.SpawnIdentity``: one process, one
+    session tree), so a masked session shares only inside its own tree, as on main. Reads
+    the gateway's live slots: call it on the event loop.
+    """
+    if facts is None or facts.masks is not Tri.YES:
+        return ""
+    return main.share_tree_root_of(session_key)
 
 
 def carry_refusal(provider: AcpProvider, runtime: AcpRuntime) -> None:
@@ -815,7 +852,6 @@ async def resolve_chat_share(
         setattr(provider, "_join_refusal", refusal)
         return None
     from kiro_crew.acp.agent_env import agent_env_overlay
-    from kiro_crew.acp.kas_cli_settings import kiro_cli_code_intelligence_enabled
     from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
     per_session = per_session_fields(backend)
@@ -840,8 +876,7 @@ async def resolve_chat_share(
             telemetry,
             pinned,
             main._self_signed_era(backend, extra_env),
-            project_seal_of(work_dir) if "work_dir" in per_session else (),
-            kiro_cli_code_intelligence_enabled(work_dir) if backend == ACP_BACKEND_KAS else True,
+            *_folder_inputs(work_dir, backend),
         )
 
     (

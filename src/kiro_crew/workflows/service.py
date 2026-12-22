@@ -906,6 +906,12 @@ class WorkflowService:
                 width=workers if fabric else None,
             )
 
+        if fabric:
+            from kiro_crew.claims_fabric import child_throttle  # noqa: PLC0415 -- on only
+
+            # Whose rate limit the run's own slot waits for (``WorkflowRunner.run``).
+            setattr(agent_fn, "budget_throttle", functools.partial(child_throttle, self._sessions))
+
         async def _teardown() -> None:
             # Safety net (drain is a no-op if pre_terminal already ran; covers
             # pre-exec failure paths), then release the warm pool if there is one.

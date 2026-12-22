@@ -22,6 +22,8 @@ logger = logging.getLogger("kiro_crew.history")
 
 _CHECK = "_fabric_worker_check"
 _OPENED = "_fabric_person_opened"
+#: The most opened sessions kept; past it the one opened longest ago is quiet again.
+_MAX_OPENED = 4096
 
 
 def install_worker_check(consolidator: Any, check: Callable[[str], bool]) -> None:
@@ -29,8 +31,8 @@ def install_worker_check(consolidator: Any, check: Callable[[str], bool]) -> Non
     setattr(consolidator, _CHECK, check)
 
 
-def _opened(consolidator: Any) -> set[str]:
-    opened: set[str] = consolidator.__dict__.setdefault(_OPENED, set())
+def _opened(consolidator: Any) -> dict[str, None]:
+    opened: dict[str, None] = consolidator.__dict__.setdefault(_OPENED, {})
     return opened
 
 
@@ -41,7 +43,11 @@ def note_person_opened(consolidator: Any, key: str) -> None:
     it goes; and the idle sweep tracks the key, which the restart seed skipped while
     it was quiet. A live activity time wins.
     """
-    _opened(consolidator).add(key)
+    opened = _opened(consolidator)
+    opened.pop(key, None)  # moved to the newest end
+    opened[key] = None
+    if len(opened) > _MAX_OPENED:
+        del opened[next(iter(opened))]
     consolidator._idle_clean.pop(key, None)
     consolidator._last_activity.setdefault(key, _time.time())
 

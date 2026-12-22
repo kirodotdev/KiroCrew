@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
@@ -26,6 +27,7 @@ from kiro_crew.dashboard import session_managers
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID
+from kiro_crew.mcp_work_eval import JUDGED_REPORT_FIELD
 from kiro_crew.validation import ValidationError
 
 #: The store, read through the facade: only the two phase-2 seams import it.
@@ -38,14 +40,19 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 CLOSE_WORKER_FIELD = "close_worker"
 
 
-def pop_close_worker(body: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """*body* without the ``close_worker`` mark, and whether the mark asked for a close.
+def pop_settle_marks(body: dict[str, Any]) -> tuple[dict[str, Any], bool, str]:
+    """*body* without a settle's two marks, whether ``close_worker`` asked for a close,
+    and the ``last_report_at`` of the report the write was judged for (``""``: none).
 
-    Kept off the schema (the ``work_ledger_record`` tool's input), so the write
-    itself is unchanged; once the close lands, the item's worker chat is closed too.
+    Kept off the schema (the ``work_ledger_record`` tool's input). Once a marked close
+    lands, the item's worker chat is closed too; the store refuses a write once the item
+    holds another report than the judged one.
     """
     close_worker = body.get(CLOSE_WORKER_FIELD) is True
-    return {k: v for k, v in body.items() if k != CLOSE_WORKER_FIELD}, close_worker
+    judged = body.get(JUDGED_REPORT_FIELD)
+    marks = (CLOSE_WORKER_FIELD, JUDGED_REPORT_FIELD)
+    rest = {k: v for k, v in body.items() if k not in marks}
+    return rest, close_worker, judged if isinstance(judged, str) else ""
 
 
 async def drop_item_grants(state: DashboardState, action: str, item: Any) -> None:
@@ -299,6 +306,26 @@ def batch_board_ready(key: str) -> bool:
         return False
 
 
+def _mint_ids(key: str, board: Path, count: int) -> tuple[str, list[str]]:
+    """A batch id and *count* item ids, distinct and none in use on *key*'s board. BLOCKING.
+
+    An id is 32 random bits. A create refused for a taken id would read as landed
+    (:func:`_landed` finds the other item), so a taken one is never handed out.
+    """
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+
+    while True:
+        batch_id = work_ledger.mint_item_id().replace("it_", "b_")
+        if not (board / batch.BATCH_DIR / f"{batch_id}.json").exists():
+            break
+    ids: dict[str, None] = {}
+    while len(ids) < count:
+        item_id = work_ledger.mint_item_id()
+        if not work_ledger.item_path(key, item_id).exists():
+            ids[item_id] = None
+    return batch_id, list(ids)
+
+
 async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     """POST /api/work-ledger/dispatch — ``work_dispatch`` with ``items``.
 
@@ -371,9 +398,11 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     # Each spec is stored under an id minted here BEFORE its item is created with that id,
     # so an item never exists without its spec; a spec whose create never ran names no
     # item, and retry_unbound starts only items, so it is never dispatched.
-    minted = {i: work_ledger.mint_item_id() for i, p in enumerate(specs) if not isinstance(p, str)}
-    batch_id = work_ledger.mint_item_id().replace("it_", "b_")
+    specs = await asyncio.to_thread(batch.redacted, specs)  # before the first write of them
+    planned_at = [i for i, p in enumerate(specs) if not isinstance(p, str)]
     board = await asyncio.to_thread(work_ledger.conductor_dir, key)  # an lstat: off the loop
+    batch_id, ids = await asyncio.to_thread(_mint_ids, key, board, len(planned_at))
+    minted = dict(zip(planned_at, ids))
     if minted:
         planned_specs = {minted[i]: specs[i] for i in minted}
         await asyncio.to_thread(batch.store_specs, board, batch_id, template, planned_specs)
@@ -455,6 +484,8 @@ async def _close_worker_chat(
     item's slot is :func:`~kiro_crew.dashboard.handlers.work_ledger_conductor._close_remote_item`'s. The outcome rides on the reply as
     ``worker_closed`` (``true``, or the refusal's code); a refusal leaves the item
     closed and the chat open, which the conductor's ``session_close`` can still do.
+    A worker bound to another item since the close landed is that item's: it stays open
+    (``worker_rebound``).
     """
     from kiro_crew.dashboard import session_control as sc
 
@@ -469,7 +500,10 @@ async def _close_worker_chat(
     if not worker or item.get("worker_instance_id"):
         return resp
     outcome: Any = True
+    bound = await asyncio.to_thread(work_ledger.read_binding, session_ledger.ledger_key(worker))
     try:
+        if bound is not None and bound[1] != item_id:
+            raise sc.SessionControlError("bound to another item now", code="worker_rebound")
         await sc.close_target(state, caller_session_key=key, target=worker)
     except sc.SessionControlError as exc:
         outcome = exc.code or "refused"

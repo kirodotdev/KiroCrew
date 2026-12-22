@@ -10,7 +10,7 @@ A file whose times are inside
 rewrite in one clock tick leaves them equal), and any file where that module pins
 every entry on its bytes (Windows, whose change time is the creation time), is read
 but not kept. Across builds only a JSON object's declared name, outside the racy
-window, is kept.
+window, is kept, and only one short enough to name an agent.
 
 The table and its bound are handed in by the seam, which reads them from the
 ``kiro_crew.agent`` facade's globals, so a patch of ``kiro_crew.agent._SCANNED_NAMES``
@@ -24,6 +24,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 _Name = tuple[str | None]
+
+#: The longest name an agent can have (``validation.is_registered_agent_name``). A longer
+#: one matches no lookup, so it is not kept: a spec may be megabytes of name.
+_NAME_MAX = 64
 
 
 def scanned_name(
@@ -53,6 +57,8 @@ def scanned_name(
         # program's hold is asked again next time.
         return None
     if discovery._PIN_EVERY_ENTRY_ON_BYTES or max(st.st_mtime_ns, st.st_ctime_ns) > cutoff:
+        return name
+    if len(name[0] or "") > _NAME_MAX:
         return name
     if len(table) >= table_max:
         table.clear()

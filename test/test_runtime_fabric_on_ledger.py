@@ -173,11 +173,20 @@ def test_compare_passes_when_the_reds_are_the_ledger(tmp_path):
         ({HELD: "failed", GUARDED: "failed"}, (HELD,), "never_ledger"),
         ({HELD: "passed"}, (HELD,), "stale"),
         ({OTHER: "passed"}, (HELD,), "absent"),
+        ({HELD: "skipped", OTHER: "passed"}, (HELD,), "absent"),
     ],
-    ids=["unexplained-red", "never-ledger-red", "ledgered-but-passed", "ledgered-but-absent"],
+    ids=[
+        "unexplained-red",
+        "never-ledger-red",
+        "ledgered-but-passed",
+        "ledgered-but-absent",
+        "ledgered-but-skipped",
+    ],
 )
 def test_compare_fails_each_kind_of_mismatch(tmp_path, outcomes, ledger, field):
-    verdict = LANE.compare(_report(tmp_path, outcomes, ON), _ledger(*ledger), pytest_exit=1)
+    verdict = LANE.compare(
+        _report(tmp_path, outcomes, ON), _ledger(*ledger), int("failed" in outcomes.values())
+    )
     assert verdict.failed
     assert getattr(verdict, field)
     assert "FAIL" in LANE.render(verdict)

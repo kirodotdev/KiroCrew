@@ -47,7 +47,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from kiro_crew import platform_compat, process_identity
 from kiro_crew.edition_locks import runtime_fabric_on
@@ -303,6 +303,39 @@ async def _kill_pinned(pid: int, recorded: str) -> str:
     return "unconfirmed" if current == recorded else "identity_mismatch"
 
 
+#: Copy scopes stopped at once: each waits on a ``systemctl`` child, up to its bound.
+_SCOPE_STOPS_AT_ONCE = 16
+
+
+async def _stop_scopes(units: list[str], stop: Callable[[str], Awaitable[bool]]) -> list[bool]:
+    """Whether each of *units* is gone, stopped side by side: a start waits for them all."""
+    room = asyncio.Semaphore(_SCOPE_STOPS_AT_ONCE)
+
+    async def one(unit: str) -> bool:
+        async with room:
+            return await stop(unit)
+
+    return list(await asyncio.gather(*(one(unit) for unit in units)))
+
+
+def _keep_units(path: Path, units: list[str]) -> bool:
+    """Leave *units* on a record of their own for the next start's :func:`detach`; whether kept.
+
+    A scope whose stop failed (no user manager yet) still runs what the copy started,
+    and its unit name is the only way back to it.
+    """
+    from kiro_crew.atomic_write import atomic_write  # noqa: PLC0415 -- a failed stop only
+
+    base = path.name.partition(".reaping.")[0]
+    kept = path.with_name(f"{base}.reaping.{os.getpid()}.{time.time_ns()}")
+    try:
+        atomic_write(kept, render_units(units))
+    except OSError:
+        return False
+    logger.warning("mcp-gateway: copy scope(s) not stopped, kept for the next start: %s", units)
+    return True
+
+
 async def reap(path: Path, *, reason: str) -> int:
     """SIGKILL the process tree of every identity-confirmed backend in *path*.
 
@@ -350,11 +383,9 @@ async def reap(path: Path, *, reason: str) -> int:
         from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
 
         units = parse_units(raw)
-        for unit in units:
-            if await per_chat_copy.stop_scope(unit):
-                stopped += 1
-            else:
-                failed.append(unit)
+        gone = await _stop_scopes(units, per_chat_copy.stop_scope)
+        stopped = sum(gone)
+        failed = [unit for unit, ended in zip(units, gone) if not ended]
     else:
         units = parse_units(raw)  # a dead on daemon's copies; main's records name none
         for unit in units:
@@ -362,8 +393,13 @@ async def reap(path: Path, *, reason: str) -> int:
 
             if await asyncio.to_thread(session_scope_reap._systemctl_stop, unit):
                 stopped += 1
-            else:
+            elif await asyncio.to_thread(session_scope_reap._scope_active_enter_us, unit):
+                # Known to systemd still, so live; a scope that emptied is unknown to it.
                 failed.append(unit)
+    if failed:
+        if not await asyncio.to_thread(_keep_units, path, failed):
+            return killed  # its own record stays: the only one that names them
+        failed = []
     with contextlib.suppress(OSError):
         path.unlink()
     if units:

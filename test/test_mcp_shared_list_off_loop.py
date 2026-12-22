@@ -15,7 +15,12 @@ import threading
 from typing import Any
 
 import pytest
-from mcp_shared_helpers import _framing_undetected, _initialize, _LoopHarness  # noqa: F401
+from mcp_shared_helpers import (  # noqa: F401
+    _framing_undetected,
+    _initialize,
+    _LoopHarness,
+    _tools_call,
+)
 
 from kiro_crew import mcp_shared, mcp_shared_dispatch_fabric
 from kiro_crew.mcp_caller import ORIGIN_PERSON, CallerContext, build_caller_meta
@@ -111,6 +116,36 @@ def test_a_persons_list_goes_before_the_workers_lists_queued_ahead_of_it(monkeyp
     harness.wait_for(lambda: {1, 2, 3, 4} <= set(_ids(harness)), timeout=FALLBACK_TIMEOUT_SECS)
     order = [i for i in _ids(harness) if i in (2, 3, 4)]
     assert order == [4, 2, 3]
+    harness.close()
+
+
+def test_a_list_past_the_bound_is_answered_busy_and_a_finished_one_makes_room(monkeypatch):
+    # Slow gateway reads hold every list thread while sessions go on connecting: each
+    # list that waits keeps its caller, so their number is bounded and the rest may retry.
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "LIST_STEP_WORKERS", 1)
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "LIST_PENDING_MAX", 2)
+    lists = _HeldFirstList()
+    harness = _harness(monkeypatch, lists)
+    try:
+        harness.send(_list(1, "dashboard:w1"))
+        assert lists.held.wait(FALLBACK_TIMEOUT_SECS)
+        harness.send(_list(2, "dashboard:w2"))
+        harness.send(_list(3, "dashboard:w3"))
+        harness.wait_for(lambda: 3 in _ids(harness), timeout=_ANSWER_WAIT)
+        assert not {1, 2} & set(_ids(harness))
+    finally:
+        lists.release.set()
+    (busy,) = [r for r in harness.responses if r[0] == 3]
+    assert busy[1] is None and "retry" in str(busy[2])
+    harness.wait_for(lambda: {1, 2} <= set(_ids(harness)), timeout=FALLBACK_TIMEOUT_SECS)
+    # Asked again until taken: a list's place frees just after its answer is written.
+    for n in range(4, 200):
+        harness.send(_list(n, "dashboard:w3"))
+        harness.wait_for(lambda n=n: n in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
+        if [r for r in harness.responses if r[0] == n][0][1] is not None:
+            break
+    else:
+        raise AssertionError("no list was taken after the held ones finished")
     harness.close()
 
 

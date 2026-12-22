@@ -295,6 +295,23 @@ def freeze_runtime_fabric(cfg: Any) -> bool:
     return on
 
 
+def adopt_stored_runtime_fabric() -> None:
+    """Read the stored switch once in an MCP server no gateway started, from the raw
+    files and silently, so the process and its children give one answer. A value already
+    in the environment stands; an unreadable file leaves it unset (off). ``cli.main``
+    takes the same step for every other command."""
+    if os.environ.get(RUNTIME_FABRIC_ENV) is not None:
+        return
+    from kiro_crew.config import loader_locations as loc
+
+    try:
+        stored = loc.read_merged_config_files(loc.config_path(), loc.config_local_path())
+        if runtime_fabric_on(stored):
+            os.environ[RUNTIME_FABRIC_ENV] = "1"
+    except Exception:  # noqa: BLE001 - unreadable reads off, silently
+        pass
+
+
 def runtime_fabric_on(document: Any = None) -> bool:
     """Whether the runtime fabric is on in this process: the value frozen at gateway
     start (:func:`freeze_runtime_fabric`), or the one a parent passed in the start

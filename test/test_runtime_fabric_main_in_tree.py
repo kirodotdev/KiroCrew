@@ -697,6 +697,28 @@ def test_d6_repin_again_once_the_reasons_are_read_needs_no_one(repinning, capsys
     assert "MAIN_BASE" not in out and g.read_rows(repo / gm.ROWS_FILE) == rows
 
 
+def test_d6_a_repin_stopped_in_guard_3_names_the_same_work_again(
+    repinning, capsys, monkeypatch
+) -> None:
+    """``repin`` stopped while Guard 3 runs: the next one still has the test file due and
+    still counts the reason the first one set back to ``TODO``."""
+    repo = repinning.clone("pr_merged")
+
+    def stopped(*_args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(gr, "_guard3", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            gr.repin(g, _r_data(repinning.r0), repo, repo / gm.ROWS_FILE, repo / _R_DATA, "4")
+    capsys.readouterr()
+    on_disk = (repo / _R_DATA).read_text(encoding="utf-8").split('"')[1]
+    code, out = _repin(repo, _r_data(on_disk), capsys)
+    assert code == 1 and "2 item(s) need a person" in out, out
+    assert "todo   kiro_crew.m:s (shaped): its reason is not written yet" in out, out
+    assert "main-tests --paths test/test_m.py" in out, out
+
+
 def test_d6_repin_of_a_clean_merge_of_main_needs_no_one(repinning, capsys) -> None:
     repo = repinning.clone("pr_clean", None, "main_clean")
     code, out = _repin(repo, _r_data(repinning.r0), capsys)

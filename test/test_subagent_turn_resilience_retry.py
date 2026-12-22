@@ -27,6 +27,7 @@ from subagent_turn_resilience_helpers import (  # noqa: F401 -- the autouse fixt
 )
 
 from kiro_crew.acp.transport_errors import AcpError
+from kiro_crew.fabric_engine_capacity import ANYONE
 from kiro_crew.llm_helpers import TRANSIENT_RETRIES
 from kiro_crew.providers.base import EVENT_COMPLETE
 from kiro_crew.subagent import (
@@ -1351,7 +1352,7 @@ async def test_a_subagent_parked_on_the_coordinator_is_off_the_learned_cap(monke
     from kiro_crew import agent_budget
 
     budget = agent_budget.AgentBudget(read_free=lambda: 64, floor=0, cap_enabled=lambda: True)
-    learned = budget._cap()
+    learned = budget._learn(budget.capacity.throttle(ANYONE))
     learned.cap = learned.level = 5  # a cap learned just now
     learned._throttle_at = time.monotonic()
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)

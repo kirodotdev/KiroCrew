@@ -2780,8 +2780,10 @@ against sweep completeness, and are torn down at `close_all`.
   profile (`session_runs_remotely`); it keeps the ordinary timeout, as every chat
   does with the fabric off. The choice is read only for a session whose bound
   marker remains (`SessionEnvironmentChoices.may_be_bound`, one stat; every row
-  is written after its marker), so the sweep, synchronous on the loop, reads no
-  choices store for a chat never bound. A session whose marker remains counts as
+  is written after its marker), so the sweep reads no choices store for a chat never
+  bound. The two facts that can read a file, `resumable` and `workspace_hold`, are asked
+  off the event loop after the scan let the registry lock go
+  (`session_hibernate.held_on_disk`), only of the candidates hibernation alone would end. A session whose marker remains counts as
   bound when the store cannot be read; a never-bound session is local either way.
   The scan asks these holds only of a session idle past its hibernation limit
   (`limit_for` with the scan's `now`): one that is not is not idle past the
@@ -2794,11 +2796,12 @@ against sweep completeness, and are torn down at `close_all`.
   still names the session id, so the next message resumes it with `session/load`
   and nothing is shown. One sweep ends every expired tenant of a shared process:
   ending one makes the engine send frames to its co-tenants, so once the sweep
-  has ended a tenant of a shared chat process, a co-tenant is re-read with the
-  frame stamp its scan saw (`session_hibernate.recheck_activity`); a turn, read
-  live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
-  records it due at the ordinary limit, and `expire_hibernated` fires
-  `on_session_expire` at a later sweep once that limit has passed, unless the
+  has ended a tenant of a shared chat process, a co-tenant on that same runtime
+  is re-read with the frame stamp its scan saw (`session_hibernate.recheck_activity`);
+  a turn, read live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
+  records its last activity, and `expire_hibernated` fires
+  `on_session_expire` at a later sweep once the ordinary limit in force at that sweep
+  has passed, unless the
   session came back first. Incognito and temporary sessions, and every other
   harness, keep the ordinary limit. There is no setting: with the runtime fabric off
   (`edition_locks.runtime_fabric_on`) `session_hibernate` is not loaded, `_expire_idle`
@@ -8203,7 +8206,8 @@ sweep); Kiro CLI, Claude and every process-per-session backend keep main's width
 and so does a cold start on such a backend on a sharing gateway: it also holds a
 permit of a second semaphore at main's width (`cold_start_sizing.unshared_permit`,
 keyed on the provider's own backend, sized at its first such start and widened wherever
-`widen_cold_start_queues` widens `_start_sem`).
+`widen_cold_start_queues` widens `_start_sem`). It takes that permit first, so a start
+still queued on it holds nothing the identity sweep's `drain` waits for.
 On the sharing backend every start
 held it from before its spawn until its MCP servers reported, a join to a running
 shared process included, so a burst of joins queued 8 at a time (64 chats: 31 s of
@@ -8233,7 +8237,8 @@ must not wait for a slot. A lifecycle lease
 (`mark_lifecycle_lease`) gives its own claim back (`give_back`), and its one later
 release does nothing: an idle listening life is not active work, and another turn's
 claim on the key keeps its count. A key owes at most one such release however often
-it gives back, since a channel member re-claims and gives back after each clear or
+it gives back, and only that holder's release uses it up (a failed claim of another task
+ends its own count, `end_claim`), since a channel member re-claims and gives back after each clear or
 reset but releases once. A lifecycle holder's active turns (`set_lifecycle_turn_active`) take no claim
 either, so the budget does not count them: a channel agent's turns can run past
 the memory the limit read. A won-race retry the same task makes inside one claim (`_BUDGET_CLAIM`)
@@ -8242,9 +8247,15 @@ free memory buys (`subagent._available_memory_gb`, cgroup-clamped, less
 `RESERVE_MB`, over `SESSION_COST_MB`, the measured cost of one more active session
 on KAS), fixed when read and re-read every 30 s. Free memory already excludes
 what running sessions use, so their slots are added back rather than counted
-twice. It never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
+twice. At or below main's danger line (`resource_status.resolve_memory_lines`'s critical
+figure, asked through `fabric_engine_capacity.EngineCapacity.below_line`) agent work has
+no floor: a claim that is neither a person's nor a conductor's own is not granted past
+the slots held at the reading, until it has waited `LOW_HOLD_SECS` (1,200 s, the lease
+table's own bound), after which it meets the ordinary limit. Above the line, and for a
+person or a conductor always, it never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
 rises past `machine_slots`, what the whole machine buys at the same price
-(physical memory, or the container's cgroup limit when lower, less `RESERVE_MB`),
+(physical memory, or the lowest cgroup limit agents run under when lower, never a cap on
+the gateway alone, less `RESERVE_MB`),
 so a slot held whose session has not yet taken its memory, and so is read again as
 free, cannot admit more turns than the machine holds (256 GB: 2032 slots; 16 GB:
 112). A held slot WEIGHS one session, except a lean one: a claim whose session's
@@ -8419,8 +8430,9 @@ half the limit, at least `MIN_SLOTS` (on an 8 GB host 3 engines of their own at 
 registry mode and 5 every-server claims where chats share, against 6 and 13 before this
 line, model), so heavy claims still run beside other work. A heavy waiter held only by its line
 (it fits the limit) never holds back a waiter of one slot or less behind it that fits, as a
-throttled or capped waiter does not (`AgentBudget._wake`, one walk that asks each waiter's
-price once a wake, plus once more for a fairest pick that is not the head); claims heavier than a slot keep their order among themselves, and
+throttled or capped waiter does not, and a waiter the walk leaves in line never ends it:
+a child behind it whose parent has a slot to lend still starts (`AgentBudget._wake`, one walk that asks each waiter's
+price once a wake, plus once more for a fairest pick that is not the head, which is judged by its own throttle and limit); claims heavier than a slot keep their order among themselves, and
 waiters full at the limit keep theirs. So it
 waits while lighter claims hold `in_use` above its line less its weight, with no bound:
 lighter claims that keep arriving keep passing it. On the 32 GB host in registry mode
@@ -8490,7 +8502,16 @@ agent work like any child: the learned cap and a throttle hold it, it never
 overdraws, and the first borrows its parent's slot. A person never waits on
 a full budget: up to `PERSON_OVERDRAFT` (8) person turns run past the limit at
 once on slots no running turn gives up, so nothing is interrupted, and an
-overdraft slot that ends frees no room for the line. Background work that has
+overdraft slot that ends frees no room for the line. A message cron run's session is
+not held by a full budget either, as on main: cron runs get their first `CRON_SEATS`
+(8) slots, all runs together and in weight, whatever the line holds
+(`cron_wake_fabric.take_seat`). Those slots count in `in_use`, so the line waits for
+their room and no holder is ended; with a person's overdraft they are at most
+`RESERVE_MB`. A run past them waits in the ordinary line, at or below the danger line
+a run waits `LOW_HOLD_SECS` like other background work, and a throttle holds it; none
+of that wait counts against its wake deadline
+([learn-cron-dashboard](learn-cron-dashboard.md), *Queue time and the wake deadline*).
+Background work that has
 waited `BACKGROUND_PROMOTE_SECS` (120 s) is served as a child's, so a stream of
 children cannot starve it; it stays behind a person's own sub-agents. Who is a person is the start's own source
 (`StartPriority`): a message the user sent in the dashboard or a channel, or an
@@ -8546,7 +8567,8 @@ for new parentless lean background claims (`_fit_now`, the rule `reserve` grants
 While a learned cap is on it gives no number (`lean_room`, and the forecast's `fit` and
 `wait`, are `None`; `held_by` is `learned_cap`): each wake re-reads the cap, sweeping
 parked turns and admitting waiters and resumers, which a read-only forecast cannot follow.
-Otherwise none while a throttle holds or anyone waits; else each at its price,
+Otherwise none while any account's throttle holds (a forecast names no account, so one
+account's hold forecasts none for all; the grant asks the claim's own) or anyone waits; else each at its price,
 lean under the lean line and a whole slot above it, up to the limit.
 `lean_priced` is false where a lean claim weighs a whole slot (no free reading, or no
 lean claim has yet found an engine that shares chats); then the room is not called lean

@@ -16,7 +16,9 @@ gateway still waits for.
 from __future__ import annotations
 
 import asyncio
+import json
 import secrets
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -315,3 +317,53 @@ async def test_a_retry_keeps_its_grant_when_the_failed_attempts_grant_lands_late
 
     assert sorted(gatewayd.applied) == ["http-granted", "http-refused"]
     assert _stubs_granted() == ["stub-2"] and gatewayd.sent == ["stub-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="gatewayd's socket is unix-only here")
+async def test_a_daemon_that_stops_reading_holds_no_caller_past_its_bound(short_sock_dir):
+    # The frame is larger than the socket's buffer: closing would wait for a flush that
+    # never comes, inside the wait the bound had already ended.
+    accepted = asyncio.Event()
+    writers: list[asyncio.StreamWriter] = []
+
+    async def never_reads(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writers.append(writer)
+        reader._transport.pause_reading()  # type: ignore[attr-defined]
+        accepted.set()
+
+    path = str(short_sock_dir / "wedged.sock")
+    server = await asyncio.start_unix_server(never_reads, path)
+    try:
+        frame = {"type": "http_grant", "pad": "x" * (8 * 1024 * 1024)}
+        asked = asyncio.ensure_future(http_session._ask(path, frame))
+        await finished(accepted.wait(), "the connect")
+        asked.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await finished(asked, "the cancelled ask")
+    finally:
+        for writer in writers:
+            writer.transport.abort()
+        server.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="gatewayd's socket is unix-only here")
+async def test_an_answer_longer_than_a_control_frame_is_read_whole(short_sock_dir):
+    # Every engine's handshake comes back in one line at a planned restart.
+    params = {"capabilities": {"x": "y" * (200 * 1024)}}
+
+    async def answers(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readline()
+        writer.write(json.dumps({"handshakes": [{"init_params": params}]}).encode() + b"\n")
+        await writer.drain()
+        writer.close()
+
+    path = str(short_sock_dir / "long.sock")
+    server = await asyncio.start_unix_server(answers, path)
+    try:
+        asked = http_session._ask(path, {"type": "http_grant", "handshakes": True})
+        answer = await finished(asked, "the long answer")
+    finally:
+        server.close()
+    assert answer["handshakes"][0]["init_params"] == params

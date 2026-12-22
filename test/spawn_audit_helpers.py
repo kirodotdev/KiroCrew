@@ -1237,6 +1237,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # constant unit with only the properties shown as `infinity`. Same
         # trusted systemctl and config-derived integers as the apply above.
         "sandbox_slice.py::_fill_unset_parent_limits",
+        # The sampler's MemoryMax restore of the same unit: `systemctl --user
+        # set-property --runtime <unit> MemoryMax=<N>M MemorySwapMax=0`. Same
+        # trusted systemctl, unit names and config-derived integer as the apply.
+        "sandbox_slice_fabric.py::_write_memory_max",
         # Shared Crew per-principal slices: `systemctl --user set-property
         # --runtime <slice> CPUQuota=<N>% MemoryMax=<N>M MemorySwapMax=0
         # TasksMax=<N>`, `start|stop <slice>` and `is-active <unit>`. The binary

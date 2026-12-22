@@ -9,7 +9,8 @@ into every module holding the name.
 
 ``test/test_facade_mirror_guards.py`` holds every mirrored facade to the shared rules. These
 tests pin what is particular to this facade: every name the test trees patch through it
-reaches every module holding it; the owners are exactly the ``agent_budget_*.py`` siblings,
+reaches every module holding it; the owners are exactly the ``agent_budget_*.py`` siblings
+and ``fabric_engine_capacity`` (the floor and the throttles the lease table reads too),
 none importing the facade at run time; the code the facade keeps stays bound on it; and
 every name the owner defines stays visible to type checkers.
 """
@@ -35,6 +36,7 @@ SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
 
 FACADE = "kiro_crew.agent_budget"
 OWNER_PREFIX = "kiro_crew.agent_budget_"
+CAPACITY_OWNER = "kiro_crew.fabric_engine_capacity"
 PACKAGE_DIR = Path(agent_budget.__file__).resolve().parent
 _THIS_FILE = Path(__file__).resolve()
 
@@ -52,10 +54,11 @@ def _index() -> _facade_mirror.MirrorIndex:
 
 
 def _owner_paths() -> dict[str, Path]:
-    return {
+    siblings = {
         f"{OWNER_PREFIX}{path.stem[len('agent_budget_'):]}": path
         for path in sorted(PACKAGE_DIR.glob("agent_budget_*.py"))
     }
+    return {**siblings, CAPACITY_OWNER: PACKAGE_DIR / "fabric_engine_capacity.py"}
 
 
 def _family() -> list[ModuleType]:
@@ -127,8 +130,10 @@ def test_a_patch_of_a_moved_figure_reaches_the_owner_and_the_facade() -> None:
     assert agent_budget_price.SESSION_COST_MB == agent_budget.SESSION_COST_MB == 128
 
 
-def test_the_owners_are_every_agent_budget_sibling_and_none_imports_the_facade() -> None:
-    """``_OWNERS`` lists every ``agent_budget_*.py`` sibling, and no owner imports the facade
+def test_the_owners_are_every_agent_budget_sibling_and_the_capacity_and_none_imports_the_facade() -> (
+    None
+):
+    """``_OWNERS`` lists every ``agent_budget_*.py`` sibling and the capacity, and no owner imports the facade
     outside ``TYPE_CHECKING``."""
     assert sorted(_index().owners) == sorted(_owner_paths())
     at_run_time: dict[str, list[int]] = {}

@@ -342,7 +342,9 @@ rebuild it once per chat, 21% of the gateway's GIL over 2000 sessions.
 value to another: a key's FIRST tab id (a session-control birth, a save's
 `merge_empty_window`, a backfill) joins its chain in place through
 `history_projection_reads_fabric.note_created_tab_key`, the path a transcript created with a tab id takes, unless the
-key already sits in another chain. On a bench of 400 worker starts those births were
+key already sits in another chain or that same listing shows a transcript another
+writer created since the rebuild, which may belong to the same tab. A rewrite that
+`update_metadata` declines (a legacy transcript with no metadata line) changes no chain. On a bench of 400 worker starts those births were
 400 of 417 drops.
 
 Paginated slot detail composes an indexed durable prefix with the resident disk

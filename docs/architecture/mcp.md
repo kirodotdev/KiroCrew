@@ -2192,7 +2192,21 @@ gateway start). With it off each is main's:
   and one inline evaluation (`mcp_work._accept_eval`), no `left`; on, it reads with
   `events=0` and is a parked call (`mcp_work_eval`) that evaluates for at most
   `CALL_BUDGET_SECS` (120 s) per call and always answers `left` (with `not_evaluated` when
-  it stopped early). Queued calls run in arrival order, as on main; on, a person's first,
+  it stopped early).
+  With `settle` each verdict and close names the bar it was judged against and the `done`
+  report it was judged for (`judged_report_at`, that report's `last_report_at`, taken off
+  the body by `pop_settle_marks`): the store refuses both under the item lock once either
+  was replaced, so an item whose worker withdrew its `done` during the check stays open.
+  Each settle write is posted once per request id (`mcp_work_once.post_once`, a pass's
+  verdict and close under one deadline); one whose reply stays lost is listed under
+  `write_unknown`, never `write_failed`, since the item may be closed.
+  The items already judged are taken in a new order each call, after the ones with no
+  verdict, so a repeated call that runs out of time reaches each of them.
+  On, a `pr_checks` bar with no `repo` is `refused` like a relative `file` path: `gh` would
+  take the repository from the shared backend's own folder.
+  On, a code channel's conductor is refused `settle`, whose bars only the gateway reads,
+  with nothing evaluated or recorded.
+  Queued calls run in arrival order, as on main; on, a person's first,
   then a conductor's, then the rest, oldest first (`mcp_shared_dispatch_queue._take_next_call`).
   Parked steps go to the step pool with no rank and run in arrival order, as on main; on,
   each carries its caller's origin rank (`mcp_shared_dispatch_fabric.step_rank`) on the
@@ -8644,7 +8658,8 @@ launched server's calls carry no caller block, so no session key, and order as o
 session. Such a
 server also answers `tools/list` off its read loop (with the switch on only), on its own pool of
 `mcp_shared_dispatch_fabric.LIST_STEP_WORKERS` (16) threads ranked by origin like the step
-pool: a person's list first. Each list reads the session's tool policy and the app tools
+pool: a person's list first. At most `LIST_PENDING_MAX` lists wait or run there; one past
+it is answered busy (`-32000`, `retry`). Each list reads the session's tool policy and the app tools
 through the gateway, and on the loop a 1000-session restart wave listed one after
 another, 133.6 s for the last at a 50 ms gateway, past the engine's connect timeout. The
 per-session policy cache holds `_FABRIC_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions with the switch on (off, main's
@@ -8733,7 +8748,9 @@ frame was read.
 gets its answer, so the loop logs one WARNING, `stdio EOF: tool call abandoned;
 tool=<name> age_s=<run time> join_s=<wait>`, with no arguments, request id or
 result; a call that ends inside the wait is settled as any finished call is
-and logs nothing new.
+and logs nothing new. On a server that offloads its calls (`offload_calls`, the runtime
+fabric on) the same wait, answers and line cover the calls running whole on the step pool
+(`LoopFabric.finish_at_eof`).
 
 **The progress heartbeat.** A parked call whose `tools/call` carried a
 `_meta.progressToken` (a string or an integer; `request_progress_token`) gets an

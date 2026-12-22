@@ -32,6 +32,11 @@ from kiro_crew.edition_locks import runtime_fabric_on
 logger = logging.getLogger(__name__)
 
 
+#: Past this many opened chats, or noted bindings, those of closed chats are forgotten;
+#: one opened again is noted again.
+_MAX_OPENED = 4096
+
+
 def _opened(state: Any) -> set[str]:
     opened = getattr(state, "_person_opened_slots", None)
     return opened if isinstance(opened, set) else set()
@@ -40,6 +45,13 @@ def _opened(state: Any) -> set[str]:
 def _bound(state: Any) -> set[str]:
     bound = getattr(state, "_work_bound_slots", None)
     return bound if isinstance(bound, set) else set()
+
+
+def _keep_open(state: Any, keys: set[str]) -> None:
+    """Drop from *keys* every chat that is closed: one opened again is noted again."""
+    slots = getattr(state, "_slots", None)
+    if isinstance(slots, dict):
+        keys.intersection_update(slots)
 
 
 def has_binding(slot_key: str) -> bool:
@@ -64,6 +76,8 @@ def note_bound(state: Any, slot_key: str) -> None:
         return
     bound = getattr(state, "_work_bound_slots", None)
     if isinstance(bound, set) and slot_key:
+        if len(bound) >= _MAX_OPENED:
+            _keep_open(state, bound)
         bound.add(slot_key)
 
 
@@ -108,8 +122,7 @@ async def startup_seed(app: Any) -> None:
         except Exception:
             logger.debug("bound worker seed failed", exc_info=True)
             return
-        for key in keys:
-            note_bound(state, key)
+        _bound(state).update(keys)  # not pruned: the restore may still be opening chats
 
     task = asyncio.ensure_future(seed())
     tasks = getattr(state, "_background_tasks", None)
@@ -161,6 +174,8 @@ def note_person_opened(state: Any, slot_key: object) -> None:
     if slot is None:
         return  # marked opened by the first focus that finds the slot
     opened.add(slot_key)
+    if len(opened) > _MAX_OPENED:
+        _keep_open(state, opened)
     if getattr(slot, "running", False):
         return  # a running turn summarizes at its own end
 

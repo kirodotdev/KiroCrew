@@ -191,10 +191,17 @@ def keep_spent_place() -> None:
     _SPENT_AT.set(None)
 
 
+def wait_as_a_tool_call() -> None:
+    """Bound this request's wait for the create window to what its tool call lives."""
+    from kiro_crew.dashboard import create_rate_limit_fabric as rlf
+
+    rlf.WAIT_AT_MOST.set(rlf.TOOL_CALL_WAIT_SECS)
+
+
 async def spend_create_rate(
     state: Any, caller_session_key: str, ledger_item_id: str, dry_run: bool
 ) -> bool:
-    """Spend one session create of the caller's window, waiting for room, never refusing.
+    """Spend one session create of the caller's window, waiting for room.
 
     Called before the create's warm-up, so the wait cannot sit between it and the
     synchronous gates. A create for an open, unbound item on the caller's own work
@@ -203,7 +210,9 @@ async def spend_create_rate(
     what does is the ``work_dispatch`` approval (one per call), the agent budget on
     the turns those sessions run, and the host. Under Trust or auto-approve that
     approval asks no one, so the agent budget and the host are what bound it there.
-    A dry run spends nothing. False only when the caller cannot be identified.
+    A dry run spends nothing. False when the caller cannot be identified, or when the
+    room would come later than a ``session_create`` call can wait
+    (:func:`wait_as_a_tool_call`): the create is then refused ``create_rate_limited``.
     """
     from kiro_crew.dashboard import create_rate_limit_fabric as rlf
     from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, wait_for_create

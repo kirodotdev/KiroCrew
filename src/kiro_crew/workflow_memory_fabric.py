@@ -94,15 +94,17 @@ def relink(key: str, budget_parent: str) -> None:
     AGENT_BUDGET.note_parent(key, budget_parent)
 
 
-async def claim_turn(key: str, budget_parent: str) -> None:
+async def claim_turn(sessions: Any, key: str, budget_parent: str) -> None:
     """Take *key*'s agent-budget slot for one turn, as the run's child."""
     from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_CHILD
+    from kiro_crew.claims_fabric import claim_throttle
     from kiro_crew.turn_class import engine_price
 
     if budget_parent:
         relink(key, budget_parent)
     own = engine_price(key, None, False)  # asked when it is granted
-    await AGENT_BUDGET.acquire(key, priority=PRIORITY_CHILD, own_engine=own)
+    who = await claim_throttle(sessions, key)
+    await AGENT_BUDGET.acquire(key, priority=PRIORITY_CHILD, own_engine=own, throttle=who)
 
 
 def give_back(key: str) -> None:

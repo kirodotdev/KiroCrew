@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import weakref
+from collections.abc import Coroutine
 from dataclasses import replace
 from typing import Any
 
@@ -174,9 +175,15 @@ def _tell(state: Any, slot: Any, notice: str) -> None:
     if not callable(append):
         return
     append(f"[Automation notice] {notice}", kind=AUTOMATION_NOTICE_KIND)
+    _spawn(state, drain_if_idle(state, slot))
+
+
+def _spawn(state: Any, step: Coroutine[Any, Any, Any]) -> None:
+    """Run *step* as the gateway's own background task."""
     try:
-        task = asyncio.get_running_loop().create_task(drain_if_idle(state, slot))
-    except RuntimeError:
+        task = asyncio.get_running_loop().create_task(step)
+    except RuntimeError:  # no loop: nothing here to reload or wake
+        step.close()
         return
     tasks = getattr(state, "_background_tasks", None)
     if isinstance(tasks, set):
@@ -309,6 +316,9 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 if now is None or now.is_terminal or now.worker_session_key != session_owner:
                     routes._audit(key, OPERATION, "denied", resources=item_id, error=ITEM_CHANGED)
                     return routes._refuse_409(ITEM_CHANGED, f"Nothing was granted: {CHANGED}")
+                if now.ask:  # asked since the read above: the person answers first
+                    routes._audit(key, OPERATION, "denied", resources=item_id, error="item_asked")
+                    return routes._refuse_409("item_asked", ASKED_TEXT.format(item_id=item_id))
 
                 async def write() -> Any:  # the ``ok`` row lands with the names it audits
                     out = await asyncio.to_thread(_grant_record, session_key, slot, names, granter)
@@ -406,6 +416,9 @@ async def drop_grants(state: Any, worker_key: str) -> None:
     Called when its item closes and when a new item binds to it. Best-effort: the
     ledger write already committed, and a record that cannot be read or written keeps
     the grant until a new item binds to this worker or a History resume or revive.
+    The caller holds the board lock, so only the record is awaited: the reload runs as
+    its own task, because it takes the worker's slot lock, and a resume of that worker
+    holds the slot lock while it waits for the board (``worker_recovery``'s trace).
     """
     try:
         slot, session_key = _live_worker(state, worker_key)
@@ -418,9 +431,16 @@ async def drop_grants(state: Any, worker_key: str) -> None:
             session_key = slot_transcript_key(session_ledger.ledger_key(worker_key))
         cleared = await asyncio.to_thread(_clear, session_key, slot)
         if cleared is not None and slot is not None:
-            await deliver(state, slot, session_key, cleared, "", reload_row=WITHDRAWN_ROW)
+            _spawn(state, _withdraw(state, slot, session_key, cleared))
     except Exception:  # noqa: BLE001 - see the docstring
         logger.warning("grants of %s were not dropped at close", worker_key, exc_info=True)
+
+
+async def _withdraw(state: Any, slot: Any, session_key: str, backend: str) -> None:
+    try:
+        await deliver(state, slot, session_key, backend, "", reload_row=WITHDRAWN_ROW)
+    except Exception:  # noqa: BLE001 - the record is cleared: the next start reads it
+        logger.warning("dropped grants of %s not applied yet", session_key, exc_info=True)
 
 
 def drop_closed_grant(slot_key: str, record_key: str) -> bool:

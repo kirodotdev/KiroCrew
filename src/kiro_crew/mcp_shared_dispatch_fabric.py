@@ -11,6 +11,7 @@ the switch off the loop never imports this module and runs main's body.
 
 from __future__ import annotations
 
+import concurrent.futures
 import functools
 import logging
 import time
@@ -36,6 +37,11 @@ logger = logging.getLogger("kiro_crew.mcp_shared")
 #: Threads answering ``tools/list`` for a server that offloads its calls: its own pool, so
 #: long calls never hold a list and a list's gateway reads never hold the read loop.
 LIST_STEP_WORKERS = 16
+
+#: ``tools/list`` requests that wait for or run on those threads. Each is one session's
+#: start or reconnect, so the bound sits past any fleet one gateway runs, as the pending
+#: queue's does; one past it is answered busy, and its caller may ask again.
+LIST_PENDING_MAX = 16384
 
 #: Wire bytes (each frame's length as read) one backend's queue and parked table hold:
 #: 2 frames = 128 MiB. Not resident memory: Python holds about 27 times the wire bytes
@@ -118,6 +124,9 @@ class LoopFabric:
         self.deferred = deferred  # parked table. shortcut: _cap sums it; keep a total if slow
         self.step_pool: RankedStepPool | None = None
         self._list_pool: RankedStepPool | None = None
+        #: The lists on that pool, one token each: the read loop adds, a pool thread
+        #: takes off (each call is one step under the GIL).
+        self._lists: set[object] = set()
         #: The parked-ask watch (``mcp_ask_watch``), made with the first parked call.
         self._ask_watch: Any = None
 
@@ -178,7 +187,19 @@ class LoopFabric:
                     logger.warning("%s: no list pool; listing on the read loop", self.server_name)
             if self._list_pool is not None:
                 rank = step_rank(types.SimpleNamespace(caller_ctx=caller))
-                self._list_pool.submit(answer, req_id, caller, rank=rank)
+                if len(self._lists) >= LIST_PENDING_MAX:
+                    logger.warning(
+                        "%s: %d tools/list wait; one refused", self.server_name, LIST_PENDING_MAX
+                    )
+                    message = "Server busy: too many tools/list requests are waiting; retry"
+                    mcp_shared_wire.respond(
+                        req_id, None, error={"code": -32000, "message": message}
+                    )
+                    return
+                token = object()
+                self._lists.add(token)
+                queued = self._list_pool.submit(answer, req_id, caller, rank=rank)
+                queued.add_done_callback(lambda _: self._lists.discard(token))
                 return
         answer(req_id, caller)
 
@@ -301,6 +322,24 @@ class LoopFabric:
                     )
         if self._ask_watch is not None:
             self._ask_watch.service(deferred, self.step_pool)
+
+    def finish_at_eof(
+        self, deferred: dict[str, Any], harvest: Callable[[str, Any], Any], join_secs: float
+    ) -> None:
+        """Wait up to *join_secs* for the calls running whole on the pool and answer them,
+        as the loop waits for the one on its worker thread; name each still running."""
+        whole = {k: e for k, e in deferred.items() if _orders(e) and e.stepping is not None}
+        if whole:
+            concurrent.futures.wait([e.stepping for e in whole.values()], timeout=join_secs)
+        for key, entry in whole.items():
+            harvest(key, entry)
+            if entry.stepping is not None:
+                logger.warning(
+                    "stdio EOF: tool call abandoned; tool=%s age_s=%.1f join_s=%.1f",
+                    entry.tool_name,
+                    time.monotonic() - (entry.step_started or entry.step_queued),
+                    join_secs,
+                )
 
     def shutdown(self) -> None:
         for pool in (self.step_pool, self._list_pool):

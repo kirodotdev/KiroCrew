@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock
 
@@ -41,11 +42,11 @@ def _refusing(
 
 
 def _stop_answers(monkeypatch: pytest.MonkeyPatch, stopped: list[str], outcome: str) -> None:
-    def stop(path: Any = None, **_kw: Any) -> str:
+    def stop(path: Any, pong: dict[str, Any]) -> str:
         stopped.append(str(path))
         return outcome
 
-    monkeypatch.setattr(daemon_control, "stop_daemon", stop)
+    monkeypatch.setattr(mgr._regrant, "_stop_checked", stop)
 
 
 def _old_pong(**extra: Any) -> dict[str, Any]:
@@ -126,7 +127,7 @@ async def test_on_an_incumbent_with_the_gate_is_adopted_as_main_does(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("runtime_fabric_on")
-@pytest.mark.parametrize("outcome", ["unverified", "unreachable", "denied", "draining"])
+@pytest.mark.parametrize("outcome", ["unverified", "unreachable", "denied"])
 async def test_on_an_incumbent_that_cannot_be_stopped_is_adopted_loudly(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -178,3 +179,63 @@ def test_off_the_daemons_pong_is_mains(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(RUNTIME_FABRIC_ENV, raising=False)
     pong = gw._pong_payload()
     assert "runtime_fabric" not in pong and "front_rule" not in pong
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_on_an_incumbent_still_shutting_down_is_neither_adopted_nor_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Signalled, its lock still held: it takes no session, and a spawn would lose the lock.
+    manager, stopped = _refusing(tmp_path, monkeypatch, _old_pong())
+    _stop_answers(monkeypatch, stopped, "draining")
+    assert await manager._repair_or_adopt([], stale_code=True) == mgr._ABORT
+
+
+@pytest.fixture
+def daemon_process(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The process under pid 4242: what it is, when it started, what a signal does to it."""
+    proc = SimpleNamespace(is_daemon=True, start="t1", alive=True, dies=True, signals=[])
+
+    def kill(pid: int, start: str, sig: int) -> bool:
+        proc.signals.append((pid, start))
+        proc.alive = not proc.dies
+        return True
+
+    compat = mgr._regrant.platform_compat
+    monkeypatch.setattr(compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(compat, "process_start_time", lambda pid: proc.start)
+    monkeypatch.setattr(compat, "pid_exists", lambda pid: proc.alive)
+    monkeypatch.setattr(compat, "kill_pid_pinned", kill)
+    monkeypatch.setattr(daemon_control, "_is_daemon_process", lambda pid: proc.is_daemon)
+    monkeypatch.setattr(daemon_control, "TOTAL_SHUTDOWN_BUDGET_SECS", 0.0)
+    return proc
+
+
+def test_the_stop_signals_the_process_the_pong_named(tmp_path, daemon_process) -> None:
+    pong = _old_pong(start_time="t1")
+    assert mgr._regrant._stop_checked(tmp_path / "gw.sock", pong) == "stopped"
+    assert daemon_process.signals == [(4242, "t1")]
+
+
+@pytest.mark.parametrize(
+    "process,pong,outcome",
+    [
+        ({"start": "later"}, {"start_time": "t1"}, "absent"),
+        ({"is_daemon": False}, {"start_time": "t1"}, "unverified"),
+        ({}, {}, "unverified"),
+    ],
+    ids=["another-process-now", "not-a-daemon", "names-no-start"],
+)
+def test_the_stop_signals_no_process_but_that_one(
+    tmp_path, daemon_process, process, pong, outcome
+) -> None:
+    vars(daemon_process).update(process)
+    assert mgr._regrant._stop_checked(tmp_path / "gw.sock", _old_pong(**pong)) == outcome
+    assert daemon_process.signals == []
+
+
+def test_a_daemon_that_outlives_its_stop_is_draining(tmp_path, daemon_process) -> None:
+    daemon_process.dies = False
+    pong = _old_pong(start_time="t1")
+    assert mgr._regrant._stop_checked(tmp_path / "gw.sock", pong) == "draining"

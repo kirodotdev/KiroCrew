@@ -12,7 +12,7 @@ running or holding a report that leaves the move with it, or a row listed here),
 ``reconcile`` counts each kind, so "nothing was lost silently" is one call to check.
 
 Pure: it takes the rows the read route already built (with their derived flags), each
-open item's event tail and whether its worker has a turn running or queued, and reads
+open item's steer and decision events and whether its worker has a turn running or queued, and reads
 nothing itself.
 """
 
@@ -22,6 +22,7 @@ from collections import Counter
 from typing import Any, Iterable
 
 #: Why an open item is the conductor's to act on, in the order a page lists them.
+#: ``reply`` is a remote worker's answer to the conductor's follow-up.
 #: An item with several reasons is listed once, under its first.
 #:
 #: ``unbound``: no worker session is bound (a dispatch that stopped before its bind).
@@ -30,6 +31,7 @@ from typing import Any, Iterable
 #: reaches only after its window, or never for an unbound item.
 NEEDS: tuple[str, ...] = (
     "question",
+    "reply",
     "blocked",
     "steer",
     "report_undelivered",
@@ -109,6 +111,7 @@ def needs_of(row: dict[str, Any], *, steer: bool, active: bool = True) -> list[s
     bound = bool(row.get("worker_session_key"))
     found = {
         "question": status == "question",
+        "reply": status == "reply",
         "blocked": status == "blocked",
         "steer": steer,
         "report_undelivered": bool(row.get("report_undelivered")),

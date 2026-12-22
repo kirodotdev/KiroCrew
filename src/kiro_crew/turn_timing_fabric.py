@@ -38,6 +38,7 @@ from typing import Any
 
 from kiro_crew import platform_compat
 from kiro_crew import turn_timing as _tt
+from kiro_crew.constants import MAX_SHORT_STRING
 
 #: The record field of a wait for a start place (``runtime_ownership_leases_fabric``).
 START_PLACE_WAIT_FIELD = "start_place_wait_ms"
@@ -215,14 +216,17 @@ _MAX_TOOLS = 16
 def tool_event(event: Any) -> None:
     """Time a tool call the turn's stream reports: first seen to its terminal status.
 
-    Keyed by the call's id; named ``<server>/<tool>`` for an MCP tool, else the tool
+    A result that streams while the call still runs (``in_progress``) ends nothing.
+    Keyed by the call's id in its bounded form (``liveness_key``); named ``<server>/<tool>`` for an MCP tool, else the tool
     name. The line's ``tools`` field gives each as ``name@start_ms+dur_ms``. Past
     :data:`_MAX_TOOLS` a call is not timed; its announcement (``tool_call``) adds one
     to ``tools_dropped``.
     """
     if not _tt.ENABLED:
         return
-    call_id = getattr(event, "tool_call_id", "") or ""
+    from kiro_crew.agent_sdk.kas_subagent_runs import liveness_key
+
+    call_id = liveness_key(getattr(event, "tool_call_id", ""))
     kind = getattr(event, "kind", "")
     if not call_id or kind not in ("tool_call", "tool_call_update", "tool_result"):
         return
@@ -239,11 +243,19 @@ def tool_event(event: Any) -> None:
             return
         server = getattr(event, "mcp_server_name", "") or ""
         name = getattr(event, "tool_name", "") or _tool_kind(getattr(event, "tool_kind", ""))
-        entry = tools[call_id] = {"name": f"{server}/{name}" if server else name, "start": now}
+        full = f"{server}/{name}" if server else name
+        entry = tools[call_id] = {"name": full[:MAX_SHORT_STRING], "start": now}
     from kiro_crew.agent_sdk.drivers.acp_vocab import TERMINAL_TOOL_STATUSES
 
-    done = kind == "tool_result" or getattr(event, "tool_status", "") in TERMINAL_TOOL_STATUSES
-    if done and "end" not in entry:
+    if "done" in entry:
+        return
+    status = getattr(event, "tool_status", "")
+    if status in TERMINAL_TOOL_STATUSES:
+        entry["done"] = True
+        entry["end"] = now
+    elif kind == "tool_result" and not status:
+        # A result read back from kiro-cli's session file names no status: its time
+        # stands until a terminal status or a later such result replaces it.
         entry["end"] = now
 
 
