@@ -584,6 +584,37 @@ a person's sign-in and refuses it; the Tunnel tile and the Remote Control card i
 Kiro Crew picks up either setting only after a restart: `kirocrew config set` says
 so, and the card offers the restart.
 
+#### Crew key or personal key
+
+Two Kiro API keys look alike, and only one of them can host a Shared Crew:
+
+| Key | Starts with | Comes from | Use it for |
+|---|---|---|---|
+| Crew API key | `kck_` | The admin who set up the Shared Crew | `tunnel.relay_lease_credential` |
+| Personal API key | `ksk_` | Your own Kiro account | **Use a Kiro API key** on the **Kiro account** tab |
+
+A personal `ksk_` key in `tunnel.relay_lease_credential` is refused by the lease
+service, and the Crew does not connect:
+
+```text
+This operation can only be called by a Crew host.
+```
+
+Put the crew `kck_` key in its place and restart. The personal key signs in a
+person; it never holds a Crew's lease.
+
+Keep the crew key in the vault. Store it under **Settings → Secrets** (here as
+`crew-key`), then point the setting at it:
+
+```bash
+kirocrew config set tunnel.relay_lease_credential secret://crew-key
+kirocrew config set tunnel.relay_lease_token_type API_KEY
+kirocrew restart
+```
+
+The setting also takes a file path, but that leaves the key in a plain file on
+disk; prefer `secret://`.
+
 The key names no Region, so the Crew leases from us-east-1. A Crew registered
 outside us-east-1 needs one more line, naming its Region (`eu-central-1` or
 `eu-west-1`):
@@ -626,6 +657,23 @@ Kiro sign-in. A stored Kiro Crew
 sign-in, even an expired one, still wins over the key (`kirocrew kas logout`
 removes it). On this route the agent's own commands can read the key, so anyone
 who can chat on the Crew can read it.
+
+A setup script that writes the key into `.env` must survive a `.env` that is empty
+or missing. `grep -v` exits 1 when it prints no line, so under `set -e`, or in a
+chain joined by `&&`, a script that filters the old line out stops there and never
+writes the key. End the `grep` with `|| true`:
+
+```bash
+ENV="${KIROCREW_HOME:-$HOME/.kiro/crew}/.env"
+touch "$ENV"
+read -rs -p 'Crew API key (kck_...): ' KEY; echo
+{ grep -Ev '^(export[[:space:]]+)?KIRO_API_KEY=' "$ENV" || true
+  printf 'KIRO_API_KEY=%s\n' "$KEY"; } > "$ENV.new" \
+  && chmod 600 "$ENV.new" && mv "$ENV.new" "$ENV"
+unset KEY
+grep -c '^KIRO_API_KEY=' "$ENV"   # prints 1
+kirocrew restart
+```
 
 A Shared Crew pod under the Restricted Pod Security Standard has no inner sandbox;
 set `agent.sandbox_allow_unsandboxed_exec=true` and the container is the only
