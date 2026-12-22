@@ -377,9 +377,42 @@ def mark_wake_foreign(slot: Any) -> None:
     the next boot reads the chat marked. Never raises.
     """
     slot._wake_mark_restored = False
+    # Counted even when the chat is marked already, so a clear that began before
+    # this write never erases it (:func:`clear_wake_foreign`'s *since*).
+    slot._wake_foreign_writes = wake_foreign_writes(slot) + 1
     if getattr(slot, "_wake_foreign_wrote", False) is True:
         return
     slot._wake_foreign_wrote = True
+    try:
+        from kiro_crew.dashboard import chat_trust_restart
+
+        chat_trust_restart.note_wake_mark_changed()
+    except Exception:  # noqa: BLE001 -- the next record write catches up
+        logger.debug("Could not tell the kept-grant record about a wake mark", exc_info=True)
+
+
+def wake_foreign_writes(slot: Any) -> int:
+    """How many times :func:`mark_wake_foreign` ran on *slot*. Never raises."""
+    count = getattr(slot, "_wake_foreign_writes", 0)
+    return count if isinstance(count, int) else 0
+
+
+def clear_wake_foreign(slot: Any, *, since: int | None = None) -> None:
+    """Clear *slot*'s job-wake mark (``_wake_foreign_wrote``): a person vouched for it.
+
+    Called only for the owner's own Trust or YOLO pick on the chat itself, or a
+    "Trust this worker" press on the Crew card of the worker's clean, verified creator.
+    With *since* (:func:`wake_foreign_writes` read when the pick began), a foreign
+    write made after that keeps the mark. The deny-rule mark (``_others_wrote``)
+    stays. A later foreign write marks the chat again. A change schedules a
+    kept-grant record write. Never raises.
+    """
+    if since is not None and wake_foreign_writes(slot) != since:
+        return
+    slot._wake_mark_restored = False
+    if getattr(slot, "_wake_foreign_wrote", False) is not True:
+        return
+    slot._wake_foreign_wrote = False
     try:
         from kiro_crew.dashboard import chat_trust_restart
 

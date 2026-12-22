@@ -1150,6 +1150,11 @@ async def chat_yolo_pick(
             },
             status=409,
         )
+    from kiro_crew.dashboard.deny_override import clear_wake_foreign, wake_foreign_writes
+
+    # The owner vouches for the chat as of now: a foreign write after this read keeps
+    # its job-wake mark.
+    wake_since = wake_foreign_writes(slot)
     session = _session_of(slot)
     yolo_saved = chat_yolo.Saved()
     if not await asyncio.to_thread(
@@ -1197,6 +1202,8 @@ async def chat_yolo_pick(
         )
     from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
+    # The owner picked YOLO on this chat: its job wakes follow the chat's mode again.
+    clear_wake_foreign(slot, since=wake_since)
     swept: set[str] = set()
     for s in sharing:
         # Only a turn the chat's YOLO reaches: a cron delivery's or a teammate's

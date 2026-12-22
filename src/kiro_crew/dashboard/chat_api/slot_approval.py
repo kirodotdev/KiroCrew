@@ -428,6 +428,15 @@ async def api_chat_mode(request: web.Request) -> web.Response:
             "mode_change:yolo",
             slot_key if isinstance(slot_key, str) else "",
         )
+    from kiro_crew.dashboard.deny_override import slot_is_owners, wake_foreign_writes
+
+    # The owner's pick on a chat they drive vouches for it as of now: a foreign write
+    # after this read keeps its job-wake mark (``deny_override.clear_wake_foreign``).
+    wake_since = (
+        wake_foreign_writes(slot)
+        if owner_set and slot is not None and slot_is_owners(slot)
+        else None
+    )
     # Before this pick's first write: an All chats press in flight yields to it.
     undo_pick = mode_scope.begin_pick(state, slot, own=owner_set)
     answer = await mode_scope.before_pick(
@@ -448,6 +457,7 @@ async def api_chat_mode(request: web.Request) -> web.Response:
             audit_caller=audit_caller,
             owner_set=owner_set,
             still_live=mode_scope.apply_fence(undo_pick, slot, mode),
+            clears_wake_mark=wake_since,
         )
     except BaseException:
         undo_pick()
@@ -471,6 +481,7 @@ async def apply_approval_mode(
     still_live: Callable[[], bool] | None = None,
     cascade_may_raise: bool = True,
     owner_set: bool = False,
+    clears_wake_mark: int | None = None,
 ) -> web.Response:
     """Apply an approval mode to ONE resolved slot (or every slot when ``slot`` is None).
 
@@ -494,6 +505,10 @@ async def apply_approval_mode(
     *owner_set* is True only for the machine owner's own dashboard request: a
     ``trust`` it sets marks ``_trust_owner_set``; every other caller's leaves it
     False.
+
+    *clears_wake_mark* is set only for the owner's own pick on this one chat, to the
+    chat's foreign-write count when the pick began: a ``trust`` that took effect also
+    clears *slot*'s job-wake mark, unless a foreign write came since.
     """
     # Every caller reaches the mutation through here, so the session-mode policy is
     # checked here too, not only in ``api_chat_mode``.
@@ -791,6 +806,13 @@ async def apply_approval_mode(
             mode=mode,
             resource=slot_key or "",
         )
+    if mode == "trust" and slot is not None and clears_wake_mark is not None:
+        # The owner's Trust pick on this chat took effect: its job wakes follow it
+        # again, unless a foreign write came since the pick began.
+        from kiro_crew.dashboard.deny_override import clear_wake_foreign
+
+        if slot._trust is True:
+            clear_wake_foreign(slot, since=clears_wake_mark)
     # The sessions this slot created follow its new mode, capped at it.
     inherited_slots: set[str] = set()
     # Only from the slot the branch above wrote: one closed or replaced during its
@@ -1400,6 +1422,13 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     slot = state._slots.get(name)
     if not slot:
         return slot_not_found()
+    from kiro_crew.dashboard.deny_override import wake_foreign_writes
+
+    # The chat's foreign-write count when the press arrived (the Crew card's own route
+    # reads it first): a Trust press clears the job-wake mark only if none came since.
+    wake_since = request.get("kirocrew_crew_worker_wake_writes")
+    if not isinstance(wake_since, int):
+        wake_since = wake_foreign_writes(slot)
     body: dict[str, Any] | None
     body_err: web.Response | None
     if delegated:
@@ -1686,6 +1715,19 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             # subagents it spawns, not the sessions it creates; a trust pressed in
             # the slot's own pane keeps the usual inheritance to those too.
             owner._trust_card_scoped = bool(delegated)
+            # The owner's Trust in the chat's own pane, or on the Crew card of its
+            # clean, verified creator: its job wakes follow it again.
+            from kiro_crew.dashboard.background_tasks import creator_vouches
+            from kiro_crew.dashboard.deny_override import clear_wake_foreign, slot_is_owners
+
+            card_root = str(request.get("kirocrew_crew_worker_root") or "")
+            if (
+                card_owner_set
+                and owner is slot
+                and slot_is_owners(owner)
+                and (not delegated or creator_vouches(state, owner, card_root))
+            ):
+                clear_wake_foreign(owner, since=wake_since)
             state.sessions.set_approval_policy(
                 effective_session_key(owner), "auto" if trust_reaches_subagents(owner) else ""
             )

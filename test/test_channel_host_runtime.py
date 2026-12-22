@@ -446,10 +446,6 @@ class TestServerProcess:
                 self.returncode: int | None = None
                 self.gone = asyncio.Event()
 
-            def terminate(self) -> None:
-                self.returncode = -15
-                self.gone.set()
-
         children = [Child(), Child()]
         next_child = iter(children)
         server = host.ServerProcess(_spec(), tmp_path, lambda env: {})
@@ -465,12 +461,14 @@ class TestServerProcess:
             await proc.gone.wait()
             return int(proc.returncode)
 
-        async def nothing(*a: Any) -> None:
-            return None
+        async def reap(self: Any, proc: Any) -> None:
+            # The stale child ends through the bounded stop, never a bare signal.
+            proc.returncode = -15
+            proc.gone.set()
 
         monkeypatch.setattr(host.ServerProcess, "_start", start)
         monkeypatch.setattr(host.ServerProcess, "_wait_or_denied", wait)
-        monkeypatch.setattr(host.ServerProcess, "_reap", nothing)
+        monkeypatch.setattr(host.ServerProcess, "_reap", reap)
         monkeypatch.setattr(host.ServerProcess, "_drop_key_files", lambda self: None)
         task = asyncio.create_task(server.run())
         try:
@@ -511,21 +509,18 @@ class TestServerProcess:
             return None
 
         waits: list[float] = []
-        real_sleep = asyncio.sleep
 
-        async def sleep(delay: float) -> None:
+        async def pause(self: Any, delay: float) -> None:
             waits.append(delay)
             if len(waits) >= 4:
                 raise asyncio.CancelledError
-            await real_sleep(0)
 
         monkeypatch.setattr(host.ServerProcess, "_start", start)
         monkeypatch.setattr(host.ServerProcess, "_wait_or_denied", exited)
         monkeypatch.setattr(host.ServerProcess, "_reap", nothing)
         monkeypatch.setattr(host.ServerProcess, "_drop_key_files", lambda self: None)
-        monkeypatch.setattr(
-            host.asyncio, "sleep", sleep
-        )  # flake-ok: records the waits, sleeps none
+        # Records the waits between starts, and waits none.
+        monkeypatch.setattr(host.ServerProcess, "_pause", pause)
         with pytest.raises(asyncio.CancelledError):
             await server.run()
         first_wait = host.RESPAWN_FIRST_SECS
@@ -1036,8 +1031,13 @@ class TestHost:
         monkeypatch.setattr(host.EventsShim, "run", shim_run)
         h = host.ChannelHost([_spec()], tmp_path / "state", deliver_cb, lambda env: {})
         h.servers[0].ready.set()
-        await asyncio.wait_for(h.run(), 30)
-        assert sorted(ran) == ["server", "shim"]
+        # The host stays up once its servers end: a server may be added later.
+        task = asyncio.create_task(h.run())
+        try:
+            await async_wait_until(lambda: sorted(ran) == ["server", "shim"])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         assert (tmp_path / "state").is_dir()
 
 
@@ -1109,19 +1109,22 @@ class TestBootWiring:
         ]
         assert [s.name for s in specs] == ["chat"] and root == tmp_path / boot.STATE_DIRNAME
         assert resolve_env({"A": "b"}) == {"A": "b", "resolved": "1"}
-        assert await deliver_cb("chat", "momo", "dashboard:s", _event(1)) is True
-        assert await deliver_cb("chat", "momo", "dashboard:s", _event(2, "Cbad")) == host.DROPPED
+        session = "dashboard:chat-1-a"
+        assert await deliver_cb("chat", "momo", session, _event(1)) is True
+        assert await deliver_cb("chat", "momo", session, _event(2, "Cbad")) == host.DROPPED
         # An empty conversation id is asked too, and a pinned allowlist refuses it.
-        assert await deliver_cb("chat", "momo", "dashboard:s", _event(4, "")) == host.DROPPED
+        assert await deliver_cb("chat", "momo", session, _event(4, "")) == host.DROPPED
+        # A session the entry does not name (it moved to another chat): held.
+        assert await deliver_cb("chat", "momo", "dashboard:s", _event(5)) is False
         await stop_cb("chat", "momo", "dashboard:chat-1-a", "")
         await stop_cb("chat", "momo", "dashboard:chat-1-a", "C1")
         await stop_cb("chat", "momo", "dashboard:chat-1-a", "Cbad")
         assert await permitted_now("chat")
         assert not await bot_permitted("dashboard:s", "chat")
         allow["chat"] = False
-        assert await deliver_cb("chat", "momo", "dashboard:s", _event(3)) is False
+        assert await deliver_cb("chat", "momo", session, _event(3)) is False
         await stop_cb("chat", "momo", "dashboard:chat-1-a", "C1")
-        assert [k for k, _ in delivered] == ["dashboard:s"]
+        assert [k for k, _ in delivered] == [session]
         assert stopped == ["dashboard:chat-1-a"]
         # A message no server vouched for: its turn is untrusted.
         assert trusted_turns == [False]
