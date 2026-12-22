@@ -121,7 +121,7 @@ def own_scope(session_key: str, backend_override: str | None = None) -> bool:
     asked for the session's own pin: below the sharing floor, registry mode, or no KAS
     start has read that pin's engine as sharing yet), or a session a fact in memory
     refuses (``fabric_session_verdict.join_refusal``: a working directory of its own, a
-    remote workspace, Shared Crew's hard mode). The operator's switches off are
+    remote workspace, Shared Crew's hard mode; an incognito or temporary chat). The operator's switches off are
     not structure: with them off a session weighs one slot, a Bot pinned to KAS
     included. Memory only, on the loop."""
     from kiro_crew.edition_locks import runtime_fabric_on
@@ -149,8 +149,12 @@ def own_scope(session_key: str, backend_override: str | None = None) -> bool:
 
 
 def _refused_by_a_fact(session_key: str) -> bool:
-    from kiro_crew import fabric_session_verdict, session_environment
+    from kiro_crew import execution_context, fabric_session_verdict, session_environment
 
+    # An incognito or temporary chat keeps its record in memory, and shares no engine.
+    live = execution_context.read_live_session_execution(session_key)
+    if live is not None and live.memory_mode != "persistent":
+        return True
     remote = session_environment.remote_workspace_for(session_key) is not None
     facts = fabric_session_verdict.facts_in_memory(session_key, remote_workspace=remote)
     return bool(fabric_session_verdict.join_refusal(facts))

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import agent_budget, limits_off, session_environment
+from kiro_crew import agent_budget, execution_context, limits_off, session_environment
 from kiro_crew import start_waits_fabric as waits_fabric
 from kiro_crew import turn_class
 from kiro_crew.agent_budget import (
@@ -240,7 +240,8 @@ async def test_rf_row_34_a_person_pays_for_an_engine_and_never_waits_for_it():
 
 
 @pytest.mark.asyncio
-async def test_rf_row_34_a_remote_chats_own_turn_weighs_an_engine(monkeypatch):
+@pytest.mark.parametrize("why", ["remote workspace", "incognito"])
+async def test_rf_row_34_a_chat_the_placement_keeps_apart_weighs_an_engine(monkeypatch, why):
     """No work item bound: the claim's record is not read, the placement's fact is."""
     key = "dashboard:chat-7-1"
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: (None, None))
@@ -258,9 +259,11 @@ async def test_rf_row_34_a_remote_chats_own_turn_weighs_an_engine(monkeypatch):
         return budget.in_use
 
     assert await weight() == 1.0
-    monkeypatch.setattr(
-        session_environment, "remote_workspace_for", lambda k: ("box", "/w") if k == key else None
-    )
+    if why == "remote workspace":
+        monkeypatch.setattr(session_environment, "remote_workspace_for", lambda k: ("box", "/w"))
+    else:
+        live = SimpleNamespace(memory_mode="incognito")
+        monkeypatch.setattr(execution_context, "read_live_session_execution", lambda k: live)
     assert await weight() == OWN_ENGINE_WEIGHT
     turn_class.forget()
 

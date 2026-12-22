@@ -8301,7 +8301,9 @@ start resolves it, and for a Bot's own session with no pin from its member route
 an engine below the sharing floor or an engine no KAS start has
 read as sharing yet (for a Bot pin, `crewmate_harness.route_pin`, that pin's engine),
 where the count limits stay lifted and every pooled-origin claim, a bound worker included, holds
-an engine of its own; a step that borrows its run's slot adds no charge). Whether a
+an engine of its own; or a fact in memory keeps the session apart: a remote workspace, a working
+directory of its own, Shared Crew's hard mode, an incognito or temporary chat; a step that borrows its
+run's slot adds no charge). Whether a
 pin's engine shares is read in that one place: `own_scope` is asked on the loop when the
 claim is granted, not when it joins the line (`turn_class.engine_price`, which
 `_budget_claim` and a workflow pool worker's turn in `workflows/agent_pool.py` hand the
@@ -8452,9 +8454,7 @@ answer is recorded is weighed lean at the next pass of the line. No wake is adde
 for the answer: a claim waits only while a whole slot does not fit, and a lean slot
 then fits under the lean line only once a slot ends or a reading raises the limit,
 each of which already passes the line. Not lean by the record or the config: a non-persistent memory mode, a
-Bot, chat sharing stored off, KAS machine mode (its readiness answer is False). A
-worker started in a remote workspace is not visible to the claim and keeps a
-process of its own. The free reading sees each such session's memory at the next
+Bot, chat sharing stored off, KAS machine mode (its readiness answer is False). The free reading sees each such session's memory at the next
 reading. On macOS the available reading is not used on any backend, lifted
 `limits_off.HOST_MEMORY` or not, since it read a Mac with memory to spare as nearly
 full (a Claude or Codex gateway's background work was held near 4 at a time) and
