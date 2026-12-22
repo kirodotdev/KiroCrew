@@ -1307,9 +1307,11 @@ class KasWorkflowRouter:
         return cls.reconnect_token(message) is not None
 
     async def start_in_session(
-        self, runtime: Any, session_id: str, launch: WorkflowLaunch
+        self, runtime: Any, session_id: str, launch: WorkflowLaunch, *, owners: bool = True
     ) -> dict[str, Any]:
-        """Create and start *launch*'s run with *session_id* as its parent."""
+        """Create and start *launch*'s run with *session_id* as its parent.
+
+        *owners*: the machine's owner launched it, so its steps take the chat's mode."""
         try:
             params = wire.new_run_params(
                 source=launch.source,
@@ -1328,8 +1330,9 @@ class KasWorkflowRouter:
         if len(workflow_id) > MAX_RUN_ID_CHARS:
             raise KasWorkflowError("Kiro Agent named the run by an id too long to keep.")
         self._route_run(workflow_id, weakref.ref(runtime))
-        # A person's launch from the dashboard, whatever turn its chat runs.
-        _r_gate._note_run_origin(self, workflow_id, from_channel=False)
+        # The owner's launch from the dashboard, whatever turn its chat runs. A
+        # teammate's counts as one the chat's mode does not answer for.
+        _r_gate._note_run_origin(self, workflow_id, from_channel=not owners)
         state = wire.as_mapping(created.get("initialState"))
         if state is not None:
             # The parent names the run's chat (slot_of): the session it started under.

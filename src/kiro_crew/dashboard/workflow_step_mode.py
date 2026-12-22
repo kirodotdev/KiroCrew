@@ -12,8 +12,8 @@ chat's turn started follows that chat, by the rule its sub-agents follow
   below Trust, and a denied command or a held limit of a kind the owner already allowed in
   that chat (``session_approvals``). Any other is refused, and the run's result says so.
 
-A run that a card's, an app's, a channel's or a teammate's turn started follows nothing.
-A run no chat started is answered as the session that started it: a scheduled job's run,
+A run that a card's, an app's, a channel's or a teammate's turn started follows nothing,
+nor does one a teammate starts from the dashboard. A run no chat started is answered as the session that started it: a scheduled job's run,
 or the gateway's YOLO alone for one from the Workflows page.
 
 Whether a run follows is read once, when it starts, and kept in memory with it
@@ -51,6 +51,8 @@ class RunLaunch:
     session_key: str
     #: Whether the chat's turn that started the run follows the chat's mode.
     follows: bool = False
+    #: Whether a dashboard user who is not the machine's owner started the run.
+    teammates: bool = False
 
     @property
     def from_chat(self) -> bool:
@@ -63,10 +65,14 @@ class RunLaunch:
     def lender(self) -> str | None:
         """The session whose mode answers the run's steps (``answering_mode.of_session``),
         or ``None``: a messaging channel's conversation lends none, nor does a chat whose
-        turn did not follow its mode when it started the run."""
+        turn did not follow its mode when it started the run, nor anything a teammate's."""
         from kiro_crew.messaging.link import is_channel_session_key
 
-        if is_channel_session_key(self.session_key) or (self.from_chat and not self.follows):
+        if (
+            self.teammates
+            or is_channel_session_key(self.session_key)
+            or (self.from_chat and not self.follows)
+        ):
             return None
         return self.session_key
 
@@ -111,7 +117,8 @@ class RunLaunches:
 
         A run another run's step starts takes that run's. So does the owner's own rerun
         (*rerun_of*), which is a click and no turn of the chat; one this process did not
-        start follows nothing.
+        start follows nothing. A teammate's start is theirs, a rerun included, whatever
+        session it names.
         """
         from kiro_crew.apps.app_workflows import _step_run_id, is_step_session_key
         from kiro_crew.dashboard.deny_override import (
@@ -121,12 +128,14 @@ class RunLaunches:
 
         if session_key == _DASHBOARD_PAGE_KEY:
             session_key = ""
+        arrived = _ARRIVED.get()
+        if arrived is not None:
+            caller, launch = arrived
+            if launch.teammates or (caller == session_key and not rerun_of):
+                return launch
         if rerun_of or is_step_session_key(session_key):
             run_id = rerun_of or _step_run_id(session_key)
             return self._by_run.get(run_id) or RunLaunch(self._state, session_key)
-        arrived = _ARRIVED.get()
-        if arrived is not None and arrived[0] == session_key:
-            return arrived[1]
         root = session_key
         if session_key.startswith("subagent:"):
             run = live_run_on(self._state, session_key)
@@ -177,13 +186,29 @@ def launch_on_arrival(
     handler: Callable[[Any], Awaitable[_T]],
 ) -> Callable[[Any], Awaitable[_T]]:
     """*handler*, a route that starts a run, with its caller's launch read when the request
-    arrives, before the handler awaits anything (:meth:`RunLaunches.read`)."""
+    arrives, before the handler awaits anything (:meth:`RunLaunches.read`).
+
+    The session header is believed from an internal caller, whose session the handler
+    then checks, and from the machine's owner; a teammate passes the owner gate too.
+    """
 
     @functools.wraps(handler)
     async def _handle(request: Any) -> _T:
-        launches = _launches_of(request.app["state"])
+        # circular import: the handlers import this module.
+        from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+
+        state = request.app["state"]
+        launches = _launches_of(state)
         key = request.headers.get("X-Session-Key", "")
-        token = _ARRIVED.set(None if launches is None else (key, launches.read(key)))
+        key = "" if key == _DASHBOARD_PAGE_KEY else key
+        arrived = None
+        if request.get("internal_auth") is not True and not is_host_owner_dashboard_request(
+            request
+        ):
+            arrived = (key, RunLaunch(state, key, teammates=True))
+        elif launches is not None:
+            arrived = (key, launches.read(key))
+        token = _ARRIVED.set(arrived)
         try:
             return await handler(request)
         finally:

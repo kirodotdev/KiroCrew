@@ -1134,6 +1134,7 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     router = get_router()
     from kiro_crew.dashboard.chat_runner import _bg_compact_launch_hold
     from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
     # From the settle to the run's registration, no background compaction switch
     # discards the session this run starts under (the router's hold then takes over).
@@ -1175,7 +1176,8 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
             # The run is the session's engine state even where nobody typed, so a
             # teardown keeps the record of the run's parent; set before it goes out.
             mark_holds_engine_state(provider)
-            row = await router.start_in_session(*binding, launch)
+            owners = is_host_owner_dashboard_request(request)
+            row = await router.start_in_session(*binding, launch, owners=owners)
         except Exception as exc:  # noqa: BLE001
             return _router_error(exc)
     workflow_id = row.get("workflowId")

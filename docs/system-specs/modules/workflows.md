@@ -1788,11 +1788,15 @@ never spawns `kiro-cli` in tests. Two production adapters:
   |---|---|---|
   | First use of an AWS account and role; the browser's `js`, `cdp`, `http_get` and `upload` (`browser_card_ask.trusts_all_tools`) | passes | passes |
   | A command an unlocked deny rule refuses; a held Bot limit | passes for a rule that asks only below Trust, and for a kind the owner allowed in that chat (`session_approvals`), else refused | passes |
-  | A rule held for a person (`deny_scope.held_for_a_person`), or one a policy keeps at the YOLO stop | refused | refused |
+  | A rule held for a person (`deny_scope.held_for_a_person`) | refused | refused |
+  | A rule a policy keeps at the YOLO stop | passes once the owner allowed that rule in the chat, else refused | the same |
 
   In any other mode all of these are refused. A mode's confirm of an AWS identity covers the
   step's own session. A run that a card's, an app's, a channel's or a teammate's turn
-  started follows nothing, the gateway's YOLO included. A sub-agent's run follows as the
+  started follows nothing, the gateway's YOLO included, and nor does a run or a rerun a
+  Shared Crew teammate starts from the dashboard, whatever session its `X-Session-Key`
+  names (`workflow_step_mode.launch_on_arrival` believes that header from an internal
+  caller and the machine's owner alone). A sub-agent's run follows as the
   sub-agent does, a run that another run's step starts follows as that run does, and so
   does a sub-agent a step spawns (`answering_mode.followed_session`), whose denied command shows
   its card in the chat under Trust. A

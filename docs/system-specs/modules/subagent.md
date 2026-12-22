@@ -2635,7 +2635,9 @@ use of the AWS access tool, a held Bot limit under YOLO, and a request whose sec
 context is absent (below). `Policy.session_kinds` carries what the chat's person
 already allowed for the session (`dashboard/session_approvals.py`), so a sub-agent
 does not ask again about a held limit, a cloud service or a deny-rule family the
-chat allowed. The gateway's approver sees the run's parent session and not the run, so
+chat allowed. A command that an unlocked deny rule refuses and a held limit covers asks
+for both: on the rule's one card under Trust, else on a card each; where nobody can
+answer, it is refused (`tool_permission._deny_rule_pass`). The gateway's approver sees the run's parent session and not the run, so
 each ask carries the same answer (`deny_override.asking_for_run`): for any other run it
 keeps those asks, and takes the gateway's YOLO and the chat's Trust for ordinary calls
 alone. The table, and a deny rule's pass and card, are in

@@ -139,9 +139,11 @@ class Run:
     #: The deny-rule keys the last call's approval carried to the transport.
     waived: frozenset[str] = frozenset()
 
-    async def call(self, event: LLMEvent, answer: str | None = "rejected") -> Settled:
-        """Settle *event*; each card it shows is recorded and answered with *answer*
-        (``None`` leaves it waiting)."""
+    async def call(
+        self, event: LLMEvent, answer: str | Callable[[], str] | None = "rejected"
+    ) -> Settled:
+        """Settle *event*; each card it shows is recorded and answered with *answer*, or
+        with what it returns for that card (``None`` leaves it waiting)."""
         ask = Ask(event, _Wire(self.log), f"subagent:{self.info.id}")
         task = asyncio.ensure_future(settle(ask, self.policy))
         pending = self.state._pending_approvals
@@ -156,8 +158,9 @@ class Run:
                 self.cards.append(dict(pending[approval]))
                 if answer is None:
                     continue
-                if not ApprovalCoordinator.resolve_state_override(self.state, approval, answer):
-                    self.state.resolve_state_approval(approval, answer == "approved")
+                said = answer() if callable(answer) else answer
+                if not ApprovalCoordinator.resolve_state_override(self.state, approval, said):
+                    self.state.resolve_state_approval(approval, said == "approved")
         settled = await await_until(task, what="the call being settled")
         self.waived = ask.deny_waivers
         return settled
@@ -431,6 +434,52 @@ async def test_a_sub_agents_held_bot_limit_asks_once_under_trust_only(run_under,
     (card,) = run.cards
     assert card[CARD_META_KEY] == f"1\nlimit:{_LIMIT}"
     assert kinds_of(run.slot) == {f"limit:{_LIMIT}"}
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agents_denied_command_a_bot_limit_also_holds_asks_one_question(
+    run_under, monkeypatch
+):
+    """The one card names both under Trust, and the yes covers both from then on."""
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: [_LIMIT])
+    run = run_under(CHAT, "trust")
+    settled = [
+        await run.call(shell(1, CHMOD, **_ROUTED), DENY_OVERRIDE_SESSION),
+        await run.call(shell(2, CHMOD_ETC, **_ROUTED)),
+        await run.call(shell(3, "ls", **_ROUTED)),
+    ]
+    assert [one.approved for one in settled] == [True, True, True]
+    assert [card[SESSION_ONLY_META_KEY] for card in run.cards] == [f"1\nlimit:{_LIMIT}"]
+    assert kinds_of(run.slot) == {"deny:permissions", f"limit:{_LIMIT}"}
+
+
+@pytest.mark.parametrize(
+    ("mode", "earlier", "first"),
+    [("trust", {"deny:permissions"}, None), ("normal", set(), DENY_OVERRIDE_ONCE)],
+    ids=["rule_allowed_earlier", "on_no_mode"],
+)
+@pytest.mark.parametrize("answer", ["approved", "rejected"])
+@pytest.mark.asyncio
+async def test_a_bot_limit_the_rules_card_did_not_name_asks_on_its_own(
+    run_under, monkeypatch, mode, earlier, first, answer
+):
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: [_LIMIT])
+    run = run_under(CHAT, mode)
+    run.slot._session_approvals = set(earlier)
+    answers = iter([*([first] if first else []), answer])
+    settled = await run.call(shell(1, CHMOD, **_ROUTED), lambda: next(answers))
+    assert settled.approved is (answer == "approved")
+    assert [DENY_OVERRIDE_META_KEY in card for card in run.cards] == [True, False][not first :]
+
+
+@pytest.mark.asyncio
+async def test_a_denied_command_a_bot_limit_holds_is_refused_where_nobody_can_answer(
+    run_under, monkeypatch
+):
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: [_LIMIT])
+    run = run_under(CRON, "trust")
+    assert not (await run.call(shell(1, CHMOD, **_ROUTED))).approved
+    assert run.cards == []
 
 
 @both_modes

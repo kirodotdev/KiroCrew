@@ -412,6 +412,7 @@ def _setup(
         deny_waiver_scope="once",
         deny_kinds=frozenset(),
         deny_commit=None,
+        deny_limits=(),
     )
     return fake, slot, ask
 

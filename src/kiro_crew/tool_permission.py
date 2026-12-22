@@ -270,6 +270,8 @@ class Ask:
         #: The deny-rule kinds that person's yes covers (``dashboard.session_approvals``),
         #: so another rule of one passes this call too.
         self.deny_kinds: frozenset[str] = frozenset()
+        #: The held Bot limits no answer covers yet, which a rule's card then asks for too.
+        self.deny_limits: tuple[str, ...] = ()
         #: Set by a pass whose grant must still hold once the second judgement
         #: allowed the call: run then, with no await before the allow, it re-checks
         #: what the grant rests on and keeps a session scope; False refuses the call.
@@ -595,8 +597,10 @@ async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled
     card (``Ask.deny_waived_by_person``).
 
     ``None`` when the pass does not apply: no :attr:`Policy.deny_pass`, a refusal
-    that is not the gate's, no key it waives, or a call only a person may approve
-    (a held Bot limit the mode leaves, an organisation's web ``ask``). A plan approval
+    that is not the gate's, no key it waives, or a call only a person may approve: an
+    organisation's web ``ask``, or a held Bot limit the mode leaves where nobody can
+    answer. With a person there the limit is asked too: on the rule's own card under
+    Trust (``Ask.deny_limits``), else on a card of its own. A plan approval
     held for nothing else gets the pass any other call gets
     (``person_ask.held_past_trust``): a live YOLO passes it, and otherwise the owner's
     deny-rule override prompt asks. The gate judges the call again with only those keys
@@ -611,10 +615,13 @@ async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled
         return None
     from kiro_crew import person_ask
 
-    if await _limits_on(ask, policy, _mode_of(policy)):
+    limits = await _limits_on(ask, policy, _mode_of(policy))
+    responder = _first_attended(policy.responders)
+    if limits and responder is None:
         return None
     if person_ask.held_past_trust(await person_ask.held_phrases(ask.event, soft_confirm=False)):
         return None
+    ask.deny_limits = tuple(limits)
     again: Refusal | Hit | None = refusal
     while isinstance(again, Refusal):
         overridable = again.rung == "hook_deny"
@@ -628,16 +635,21 @@ async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled
         again = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
     if ask.deny_commit is not None and not ask.deny_commit():
         return await _refuse(ask, policy, refusal)
-    if ask.deny_waived_by_person:
-        return await _allow(ask, policy, "deny_override", "approved", "person")
+    from kiro_crew.dashboard.session_approvals import limit_kind
     from kiro_crew.security import soft_confirm
 
-    responder = _first_attended(policy.responders)
-    if responder is not None and _soft_asks(ask, policy, False):
-        # The earlier yes was to the rule's kind, not to this cloud service.
+    # What no yes to the rule covered: a Bot limit its card did not name, or, when an
+    # earlier yes to the rule's kind answered, this cloud service.
+    left = [limit for limit in limits if limit_kind(limit) not in ask.deny_kinds]
+    soft = responder is not None and _soft_asks(ask, policy, False)
+    if soft and not ask.deny_waived_by_person:
         if await soft_confirm.held(ask.event, _allowed_services(policy)):
-            return await _ask_person(ask, policy, responder, [soft_confirm.HELD_PHRASE])
-    else:
+            left.append(soft_confirm.HELD_PHRASE)
+    if left and responder is not None:
+        return await _ask_person(ask, policy, responder, left)
+    if ask.deny_waived_by_person:
+        return await _allow(ask, policy, "deny_override", "approved", "person")
+    if not soft:
         # No soft-confirm row holds the call here, so it leaves its audit row, as the
         # rest of the ladder writes for one (``settle``).
         await soft_confirm.audit_unattended(

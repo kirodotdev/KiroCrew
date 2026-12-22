@@ -134,17 +134,18 @@ def _offered_key(tier: str, reason: str) -> str | None:
     return key
 
 
-async def _kinds_covered(slot: Any, event: Any, key: str) -> tuple[str, ...]:
+async def _kinds_covered(slot: Any, ask: Any, key: str) -> tuple[str, ...]:
     """What one yes under Trust to the refused *key* covers for *slot*'s session.
 
-    The rule's kind and, because the one card asks for both, each cloud service *event*
-    runs a dangerous operation of. ``()`` for a rule held for a person.
+    The rule's kind and, because the one card asks for all, each cloud service *ask* runs
+    a dangerous operation of and each held Bot limit on it (``Ask.deny_limits``). ``()``
+    for a rule held for a person.
     """
     kind = session_approvals.deny_kind(key)
     if not kind:
         return ()
-    services = await soft_confirm.held_services(event, session_approvals.cloud_services(slot))
-    return (kind, *session_approvals.held_kinds(services))
+    services = await soft_confirm.held_services(ask.event, session_approvals.cloud_services(slot))
+    return (kind, *session_approvals.held_kinds(services, ask.deny_limits))
 
 
 async def spawned_child_override(
@@ -175,7 +176,7 @@ async def spawned_child_override(
         return frozenset()
     stop = await asyncio.to_thread(deny_scope.rule_stop, key)
     mode = answering_mode.of_session(state, root_session_key).mode
-    kinds = await _kinds_covered(slot, ask.event, key) if mode == "trust" else ()
+    kinds = await _kinds_covered(slot, ask, key) if mode == "trust" else ()
     scope, by = await _ask_owner(state, slot, ask, key, reason, watch, stop, mode=mode, kinds=kinds)
     if scope == "session" and mode and deny_scope.held_for_a_person(key):
         # A rule held for a person is never kept while a mode is on.

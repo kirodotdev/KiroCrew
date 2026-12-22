@@ -354,8 +354,9 @@ The router answers a claimed step request in this order:
    turn's: the router keeps, from the run's first notification, whether a channel
    message had opened or steered the chat turn running then
    (`_kas_turn_channel_reader`), for the run's whole life
-   (`router_gate._note_first_sight`). A run the launch route started is the
-   dashboard's; a run with no record (one read first from Kiro Agent: a reattach,
+   (`router_gate._note_first_sight`). A run the launch route started for the
+   machine's owner is the dashboard's; one it started for a Shared Crew teammate, a run
+   with no record (one read first from Kiro Agent: a reattach,
    boot recovery, a list) and one first seen while no turn runs count as channel
    content's, so its steps keep asking under that grant. The turn that reads a
    run's end inherits the run's origin ("Observe", above), so a run its model

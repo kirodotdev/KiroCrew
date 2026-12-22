@@ -138,18 +138,20 @@ async def test_a_step_takes_the_cli_grant_only_when_a_dashboard_turn_started_its
     assert await _step_answer(router, rt) == expected
 
 
+@pytest.mark.parametrize(("owners", "expected"), [(True, "yes"), (False, "held")])
 @pytest.mark.asyncio
 async def test_a_run_the_launch_route_started_takes_the_grant_whatever_turn_runs(
-    cli_yolo, tmp_path
+    cli_yolo, tmp_path, owners, expected
 ):
+    """The owner's launch does. A Shared Crew teammate's takes no mode of the owner's chat."""
     slot = _chat(opened=True)  # a channel message's turn runs beside the person's launch
     router = _router(cli_yolo, slot)
     rt = FakeRuntime()
     rt.answers[wire.METHOD_NEW] = {"workflowId": "w0", "initialState": {"status": "running"}}
     launch = router.launch_request(str(tmp_path), "bundled://investigate", {})
-    await router.start_in_session(rt, "acp-parent", launch)
+    await router.start_in_session(rt, "acp-parent", launch, owners=owners)
     _end_turn(slot)
-    assert await _step_answer(router, rt) == "yes"
+    assert await _step_answer(router, rt) == expected
 
 
 def test_a_run_named_by_an_id_over_the_cap_gets_no_origin_kept(cli_yolo):

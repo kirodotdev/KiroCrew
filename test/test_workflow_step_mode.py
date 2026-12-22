@@ -13,7 +13,6 @@ import dataclasses
 import gc
 import os
 from collections.abc import Callable
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -441,6 +440,19 @@ async def test_a_run_a_sub_agent_started_follows_as_the_sub_agent_does(
 # ── When the decision is read ──
 
 
+class _Request(dict):
+    """A start route's request: what the auth middleware wrote, the app and its headers."""
+
+    app: dict[str, Any]
+    headers: dict[str, str]
+
+
+def _request(host: Host, session: str, **auth: Any) -> _Request:
+    request = _Request(auth)
+    request.app, request.headers = {"state": host.state}, {"X-Session-Key": session}
+    return request
+
+
 @pytest.mark.parametrize("starter", ["owner", "outside"])
 @pytest.mark.asyncio
 async def test_the_start_reads_the_turn_that_asked_not_the_next_one(host, monkeypatch, starter):
@@ -473,9 +485,34 @@ async def test_the_start_route_reads_the_turn_that_asked_when_the_request_arrive
         (host.outside_turn if starter == "owner" else host.owner_turn)()
         return await host.service.start(_SCRIPT, session_key=CHAT, author=CHAT)
 
-    request = SimpleNamespace(app={"state": host.state}, headers={"X-Session-Key": CHAT})
-    step = await host.settled(await _route(request))
+    step = await host.settled(await _route(_request(host, CHAT, internal_auth=True)))
     assert bool(step.approved) is (starter == "owner")
+
+
+@pytest.mark.parametrize("named", [CHAT, PAGE, ""], ids=["the_owners_chat", "page", "no_session"])
+@pytest.mark.parametrize("rerun", [False, True], ids=["start", "rerun"])
+@pytest.mark.parametrize("who", ["owner", "teammate"])
+@pytest.mark.asyncio
+async def test_a_teammates_start_from_the_dashboard_takes_no_mode_of_the_owners(
+    host, named, rerun, who
+):
+    """A Shared Crew teammate passes the owner gate and names any session in the header."""
+    host.mode("yolo")
+    host.sessions.script = _calls(CHMOD)
+    first = await host.service.start(_SCRIPT, session_key=CHAT, author=CHAT)
+    await host.settled(first)
+
+    @launch_on_arrival
+    async def _route(_request: Any) -> dict[str, Any]:
+        if rerun:
+            return await host.service.rerun_subtree(
+                first["run_id"], caller_session=named, owner=True
+            )
+        return await host.service.start(_SCRIPT, session_key=named, author=named)
+
+    user = "local-app" if who == "owner" else "p_made_up"
+    step = await host.settled(await _route(_request(host, named, app="", user=user)))
+    assert bool(step.approved) is (who == "owner")
 
 
 @pytest.mark.parametrize("starter", ["owner", "outside"])
