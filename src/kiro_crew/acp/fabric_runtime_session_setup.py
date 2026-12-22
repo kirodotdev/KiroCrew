@@ -87,6 +87,8 @@ async def served_over_http(
         return entries
     if not socket or not pid:  # the caller sent a claim only with both
         return entries
+    # Off the loop, as ``claim`` asks it: the tier read can touch the governance profile.
+    confined = await asyncio.to_thread(session_confined, runtime)
     return await serve_over_http(
         socket,
         pid,
@@ -94,7 +96,7 @@ async def served_over_http(
         token,
         entries,
         _per_chat_launch(runtime, session_key, work_dir or ""),
-        confined=session_confined(runtime) or http_rule.handed_back(runtime, session_key),
+        confined=confined or http_rule.handed_back(runtime, session_key),
         work_dir=str(work_dir or ""),
     )
 

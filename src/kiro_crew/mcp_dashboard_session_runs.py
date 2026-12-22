@@ -633,6 +633,10 @@ def _run_session_fork(args: dict[str, Any], ctx: ToolContext) -> str:
     )
 
 
+#: ``worker_recovery.RETRY_DROPPED``, which this process does not import.
+_RETRY_DROPPED = "held retry dropped"
+
+
 def _run_session_stop(args: dict[str, Any], ctx: ToolContext) -> str:
     if "crew" in args:
         from kiro_crew.mcp_session_crew import run_crew_stop
@@ -653,6 +657,8 @@ def _run_session_stop(args: dict[str, Any], ctx: ToolContext) -> str:
         # "nothing to stop" would read as an idle target. Worded as
         # ``session_run_queued`` words the same decline.
         return f"\u2139\ufe0f `{target}` is compacting its context, so nothing was stopped."
+    if runtime_fabric_on() and info == _RETRY_DROPPED:
+        return f"\U0001f6d1 `{target}` was between turns: its held automatic retry was dropped."
     if info:
         # Two different facts share this reply and must not read alike. A
         # target that was never running has nothing to stop; one whose

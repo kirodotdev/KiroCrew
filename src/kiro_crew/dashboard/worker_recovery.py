@@ -79,6 +79,8 @@ RESUME_WAKE_AT_SECS = 20 * 60.0
 
 #: The state attribute holding this gateway's :class:`_Recovery`.
 _ATTR = "_worker_recovery"
+#: What a Stop that dropped a held retry answers as its ``info`` (``turn_stop``).
+RETRY_DROPPED = "held retry dropped"
 #: A Stop whose save did not land (``stop_held`` answers ``False``): what its answer says.
 STOP_NOT_SAVED = (
     "The worker is stopped, but the Stop is not saved yet. It is saved again shortly; "
@@ -204,6 +206,10 @@ def is_bound(session_key: str) -> bool:
         return False
 
 
+#: The longest a dead turn waits for its binding's ``stat`` before it ends without it.
+BOUND_READ_SECS = 5.0
+
+
 async def read_bound(turn: Any) -> None:
     """Read off the loop, once per turn, whether *turn*'s session holds a binding.
 
@@ -212,16 +218,23 @@ async def read_bound(turn: Any) -> None:
     sits in the turn's error arms and its ``finally``, where a cancellation let through
     would skip the session's release, so it is held on ``turn.bound_read_cancel`` until
     the answer is in; the turn raises it again at its end. Both are absent from a turn
-    this never ran for.
+    this never ran for. A read not back within ``BOUND_READ_SECS`` (a home directory that
+    does not answer) reads as an unreadable store: the turn ends as on main.
     """
     if getattr(turn, "worker_bound", None) is not None:
         return
     read = asyncio.ensure_future(asyncio.to_thread(is_bound, getattr(turn, "session_key", "")))
-    while not read.done():
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + BOUND_READ_SECS
+    while not read.done() and (left := deadline - loop.time()) > 0:
         try:
-            await asyncio.wait({read})  # a cancellation here leaves the read running
+            await asyncio.wait({read}, timeout=left)  # a cancellation leaves the read running
         except asyncio.CancelledError as exc:
             turn.bound_read_cancel = exc
+    if not read.done():
+        logger.warning("worker recovery: the binding of a dead turn did not read in time")
+        turn.worker_bound = False
+        return
     try:
         turn.worker_bound = read.result()
     except Exception:  # noqa: BLE001 - the hop failed: as an unreadable store

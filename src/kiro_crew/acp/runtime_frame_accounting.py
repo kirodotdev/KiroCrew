@@ -352,13 +352,17 @@ def _note_workflow_step(self: AcpRuntime, params: dict) -> None:
     child route (:func:`_route_owned_child_frame`), approvals included.
 
     Only a parent registered on this runtime, and only a first record: a later
-    frame cannot move a step to another owner. Ids are checked like any announced
-    child's, under the same ``NATIVE_CHILD_ROSTER_CAP``, and released when the step
+    frame cannot move a step to another owner. All four ids are checked like any
+    announced child's, under the same ``NATIVE_CHILD_ROSTER_CAP``, and released when the step
     ends (:func:`_note_workflow_step_end`).
     """
     step = params.get("sessionId")
     owner = params.get("parentSessionId")
-    if not isinstance(step, str) or not step or len(step) > MAX_ACP_SESSION_ID_LEN:
+    node = (params.get("workflowId"), params.get("nodeId"))
+    if any(
+        not isinstance(part, str) or not part or len(part) > MAX_ACP_SESSION_ID_LEN
+        for part in (step, *node)
+    ):
         return
     if not isinstance(owner, str) or owner not in self._session_queues or owner == step:
         return
@@ -368,7 +372,7 @@ def _note_workflow_step(self: AcpRuntime, params: dict) -> None:
         self._announced_overflow += 1
         return
     self._announced_children[step] = owner
-    self._workflow_step_nodes[step] = (params.get("workflowId"), params.get("nodeId"))
+    self._workflow_step_nodes[step] = node
 
 
 def _note_workflow_step_end(self: AcpRuntime, method: str, params: dict) -> None:

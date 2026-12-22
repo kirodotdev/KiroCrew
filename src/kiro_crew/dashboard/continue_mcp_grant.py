@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from typing import Any
 
 from aiohttp import web
@@ -32,6 +33,20 @@ OUTCOME_UNKNOWN = "outcome_unknown"
 NOT_PARENT_CODE = "not_the_runs_parent"
 
 NEXT_LOAD = "They apply when this session next loads; this run continues without them"
+
+
+class _Writing:
+    """One continue's grant while its thread writes it: what the thread wrote, once it has."""
+
+    done: Any = None
+    backend: str = ""
+
+
+#: The continue adding servers to each run now, by the run's key: its :class:`_Writing`,
+#: then its grant. A second one that read the first one's names as held would lose them
+#: when the first is refused and puts the record back. Weak: the route holds the grant
+#: until it has answered, so the row goes with it whichever way the route ends.
+_ADDING: "weakref.WeakValueDictionary[str, Any]" = weakref.WeakValueDictionary()
 
 
 def _grant(conv_key: str, conv_id: str, names: tuple[str, ...], parent: str) -> Any:
@@ -97,7 +112,7 @@ async def grant_for_continue(
     except sel.SelectionRefused as exc:
         return None, {}, web.json_response({"error": str(exc), "code": exc.code}, status=400)
     conv_key = f"subagent:{conv_id}"
-    if state.subagents._conversation_busy(conv_key) is not None:
+    if conv_key in _ADDING or state.subagents._conversation_busy(conv_key) is not None:
         return (
             None,
             {},
@@ -109,8 +124,16 @@ async def grant_for_continue(
                 status=409,
             ),
         )
+    _ADDING[conv_key] = writing = _Writing()
+
+    def write() -> None:
+        writing.done, writing.backend = _grant(conv_key, conv_id, names or (), parent)
+
     try:
-        done, backend = await asyncio.to_thread(_grant, conv_key, conv_id, names or (), parent)
+        await wlh._drain_before_cancelling(asyncio.to_thread(write))
+    except asyncio.CancelledError:  # a gateway stop: no dispatch follows, so take it back
+        await undo(conv_key, writing.done)
+        raise
     except sel.SelectionRefused as exc:
         if exc.code == "worker_record_unavailable":
             return (
@@ -149,6 +172,8 @@ async def grant_for_continue(
         # A compare-and-set miss: another write landed on the run's record first.
         logger.warning("continue grant on %s raced another write", conv_key, exc_info=True)
         return None, {}, _outcome_unknown("the run's record changed while the servers were added")
+    done, backend = writing.done, writing.backend
+    _ADDING[conv_key] = done
     if not done.applies:
         return done, {"mcp_note": NOT_APPLIED}, None
     keys: dict[str, Any] = {"mcp_servers_added": list(done.added)}

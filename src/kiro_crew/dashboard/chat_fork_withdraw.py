@@ -66,6 +66,12 @@ async def _withdraw_fork_child(
     note_session_backend_pick(new_slot.key, "")
     if announced:
         state.push_slots_update()
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # the creating edge is written before the birth save
+        from kiro_crew import fabric_session_create as fab
+
+        fab.withdrawn(new_slot)
     try:
         await drained_to_thread(_forget_fork_child_binding, child_key)
     except Exception:
