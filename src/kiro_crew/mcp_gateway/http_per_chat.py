@@ -65,6 +65,7 @@ from kiro_crew.mcp_gateway.http_front_events import (
     is_ask,
     sized,
 )
+from kiro_crew.mcp_gateway.http_front_stop import leaves_to_next_daemon, stopping
 from kiro_crew.mcp_gateway.http_front_stream import OUTCOME_UNKNOWN
 from kiro_crew.mcp_gateway.resource_holder import (
     _DAEMON_ERROR_CODE,
@@ -172,6 +173,18 @@ def _is_unsupported(reply: dict[str, Any]) -> bool:
 
 def _error(req_id: Any, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": _INTERNAL_ERROR, "message": message}}
+
+
+def _unserved(msg: dict[str, Any], why: str) -> dict[str, Any]:
+    """The error for *msg*, which its server did not answer.
+
+    Raises ``ConnectionError`` instead for a request of the engine's connect while the
+    daemon stops: the front then closes the connection unanswered, and the engine
+    connects again to the next daemon (``http_front._answer``, as for a shared server).
+    """
+    if leaves_to_next_daemon(msg.get("method")):
+        raise ConnectionError(why)
+    return _error(msg.get("id"), why)
 
 
 def server_lost(reply: dict[str, Any]) -> bool:
@@ -768,15 +781,15 @@ class PerChatCopy:
     ) -> dict[str, Any]:
         failure = await self._ensure(session.open_virtual, session.admit)
         if inner not in session.unsent:
-            return _error(msg.get("id"), "request cancelled")
+            return _unserved(msg, "request cancelled")
         session.unsent.discard(inner)
         if failure is not None:
-            return _error(msg.get("id"), failure)
+            return _unserved(msg, failure)
         if self.closed:
-            return _error(msg.get("id"), "the chat's session ended")
+            return _unserved(msg, "the chat's session ended")
         virtual = self.virtual
         if virtual is None or virtual.closed:
-            return _error(msg.get("id"), f"the MCP server {self.server!r} ended mid-call")
+            return _unserved(msg, f"the MCP server {self.server!r} ended mid-call")
         method = str(msg.get("method"))
         stateful = method not in kas_mcp_lazy.STATELESS_REQUESTS
         if stateful:
@@ -807,7 +820,7 @@ class PerChatCopy:
             if stateful and session.state_lost:
                 session.state_lost = False  # said here
                 lost = f"{lost}. {STATE_GONE}"
-            return _error(msg.get("id"), lost)
+            return _unserved(msg, lost)
         except asyncio.CancelledError:
             if not session.closed:
                 self._left[inner] = session
@@ -1167,7 +1180,7 @@ class PerChatSession:
         if answered is not None:
             return answered
         failure = await self.copy._ensure(self.open_virtual, self.admit)
-        if failure is not None and self.copy._failures == 1:
+        if failure is not None and self.copy._failures == 1 and not stopping():
             # A first start lost (a config save between its sandbox pass and pin):
             # the engine drops a server whose handshake fails, so wait for the
             # copy's own next start, already scheduled, before answering.
@@ -1175,14 +1188,14 @@ class PerChatSession:
             while (left := due - time.monotonic()) > 0:
                 await asyncio.sleep(left)  # a timer may fire up to the clock's grain early
             if self.closed:
-                return _error(msg.get("id"), "the chat's session ended")
+                return _unserved(msg, "the chat's session ended")
             failure = await self.copy._ensure(self.open_virtual, self.admit)
         if failure is not None:
-            return _error(msg.get("id"), failure)
+            return _unserved(msg, failure)
         answered = await self.copy.answer_from_record(msg)
         if answered is not None:
             return answered
-        return _error(msg.get("id"), f"the MCP server {self.server!r} gave no handshake answer")
+        return _unserved(msg, f"the MCP server {self.server!r} gave no handshake answer")
 
     async def send(self, msg: dict[str, Any]) -> None:
         if "method" not in msg:

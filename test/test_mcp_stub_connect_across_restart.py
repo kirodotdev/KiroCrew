@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from test_mcp_gateway_backend_coverage import _make_backend
 
+from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import (
     gatewayd_fabric,
     http_front,
@@ -282,8 +283,11 @@ async def test_off_a_waiting_stub_is_refused_for_capacity_as_on_main(fabric_off,
     assert (frame["type"], frame["class"]) == ("rejected", "capacity")
 
 
-async def _answers_when_the_server_dies() -> dict[int, dict[str, Any]]:
-    """What stub ``s1`` is told when its server exits before it answered anything."""
+async def _answers_when_the_server_dies(app_fetch: bool = False) -> list[int | str]:
+    """What stub ``s1`` is sent when its server exits before it answered anything.
+
+    The id of each answer, and ``"closed"`` where its connection is closed.
+    """
     from kiro_crew.mcp_gateway.backend import _PendingRequest
 
     backend = _make_backend()
@@ -297,20 +301,44 @@ async def _answers_when_the_server_dies() -> dict[int, dict[str, Any]]:
         backend._pending_requests[fid] = _PendingRequest(
             stub_uuid=asker, original_id=req_id, method=method
         )
+    if app_fetch:
+        backend._apps_tasks.add(MagicMock(done=lambda: False))
     await backend._broadcast_backend_gone("exit rc=1")
-    told = [json.loads(inbox.get_nowait()) for _ in range(inbox.qsize())]
-    return {frame["id"]: frame for frame in told}
+    sent = [inbox.get_nowait() for _ in range(inbox.qsize())]
+    return [json.loads(frame)["id"] if frame else "closed" for frame in sent]
 
 
 @pytest.mark.asyncio
 async def test_a_server_that_dies_in_the_stop_leaves_the_connect_unanswered(
     runtime_fabric_on, stopping
 ) -> None:
-    """A server start cut by the restart is the next gatewayd's to make; a call is failed."""
-    assert set(await _answers_when_the_server_dies()) == {3}
+    """A server start cut by the restart is the next gatewayd's to make; a call is failed.
+
+    The connection closes behind that error, so the stop's drain does not wait for it.
+    """
+    assert await _answers_when_the_server_dies() == [3, "closed"]
+
+
+@pytest.mark.asyncio
+async def test_an_app_result_still_on_its_way_keeps_the_connection(
+    runtime_fabric_on, stopping
+) -> None:
+    assert await _answers_when_the_server_dies(app_fetch=True) == [3]
+
+
+@pytest.mark.asyncio
+async def test_the_stub_writer_closes_the_connection_behind_what_was_queued(
+    runtime_fabric_on,
+) -> None:
+    inbox: asyncio.Queue[bytes] = asyncio.Queue()
+    for frame in (b"answer\n", b"", b"late\n"):
+        inbox.put_nowait(frame)
+    writer = MagicMock(drain=AsyncMock(), _mc_write_lock=None)
+    await finished(gw._drain_inbox_to_stub(inbox, writer), "the stub writer")
+    assert [c[0] for c in writer.method_calls] == ["write", "drain", "close"]
 
 
 @pytest.mark.asyncio
 async def test_a_server_that_dies_with_no_stop_fails_its_connect(runtime_fabric_on) -> None:
     assert not gatewayd_fabric.leaves_to_next_daemon("initialize")
-    assert set(await _answers_when_the_server_dies()) == {1, 2, 3}
+    assert sorted(await _answers_when_the_server_dies()) == [1, 2, 3]

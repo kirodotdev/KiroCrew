@@ -14,7 +14,7 @@ Instance fields written: ``_dead_reason``, ``_gateway_ending``, ``_gone_broadcas
 ``_lease_replacement_subscribes``, ``_pending_requests``, ``_stderr_task``,
 ``_stdout_task``, ``_warned_slow_ids``, ``quarantined``.
 
-Instance fields read: ``_inbox_lock``, ``_init_done_event``,
+Instance fields read: ``_apps_tasks``, ``_inbox_lock``, ``_init_done_event``,
 ``_last_ping_response_mono``, ``_shutdown_lock``, ``_stderr_tail``, ``_stub_inboxes``,
 ``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``start_id``, ``stdin``.
 """
@@ -257,6 +257,8 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- no name to mirror
 
     fabric = runtime_fabric_on()
+    if fabric:
+        left: set[str] = set()  # stubs whose connect goes to the next daemon
     for fid, pending in list(self._pending_requests.items()):
         if pending.stub_uuid == _APPS_STUB_SENTINEL:
             # Wake a parked ui:// fetch immediately so its coroutine falls
@@ -271,6 +273,8 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
 
             asked = "initialize" if pending.stub_uuid == "__init__" else pending.method
             if gatewayd_fabric.leaves_to_next_daemon(asked):
+                init = pending.stub_uuid == "__init__"
+                left.update([u for u, _ in self._init_pending] if init else [pending.stub_uuid])
                 continue
         if pending.stub_uuid == "__init__":
             # Each queued initialize waiter gets its own rejection so
@@ -305,6 +309,12 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
             inbox,
             (json.dumps(err, separators=(",", ":")) + "\n").encode("utf-8"),
         )
+    if fabric and left and all(task.done() for task in self._apps_tasks):
+        # An empty payload closes the connection, behind the errors above; else the stop's
+        # drain waits its full bound for answers that cannot come. An app fetch still open
+        # has a real result to deliver, so then the drain ends the connection.
+        for stub_uuid in left & inboxes.keys():
+            await self._enqueue_to_stub(stub_uuid, inboxes[stub_uuid], b"")
     # Preserve replay-target URIs BEFORE the clear: an in-flight replay
     # is the only record of its URI (routing commits on grant), and this
     # backend dying is exactly the case where the grant never arrives.

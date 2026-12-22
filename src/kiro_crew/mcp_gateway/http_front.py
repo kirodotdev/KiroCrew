@@ -127,6 +127,7 @@ from kiro_crew.mcp_gateway.http_front_stop import (  # noqa: F401
     _sweep_loop,
     apply_revoke,
     begin_stop,
+    leaves_to_next_daemon,
     stop,
     stopping,
     sweep_gone,
@@ -181,9 +182,12 @@ _SSE_KEEPALIVE_SECS = 15.0
 _ANSWER_AS_JSON_SECS = 10.0
 #: The same for a ``tools/call``, sooner: a daemon killed under one not streamed yet
 #: leaves its client a bare "fetch failed", which does not say that it may have run.
-#: The engine's start re-attempt reads that text (``acp.mcp_reattempt``), so the
-#: requests of a session start keep the longer wait.
 _CALL_AS_JSON_SECS = 1.0
+#: The same for a request of an engine's connect (``CONNECT_METHODS``): longer than the
+#: engine's connect timeout (60 s or 120 s) and under its fetch's 300 s. A stream cut by
+#: a restart is answered with an error by the next daemon (``_answer_cut_call``), which
+#: ends the connect; one not begun leaves "fetch failed", and the engine connects again.
+_CONNECT_AS_JSON_SECS = 240.0
 #: Live grants: sha256(token) -> grant, at most one per live KAS session. A grant
 #: ends when its session ends (the gateway's ``http_revoke``) or its KAS process is
 #: gone (:func:`sweep_gone`), so this bounds live sessions, not tokens. A memory
@@ -1135,6 +1139,8 @@ async def _handle_post(request: Any) -> Any:
         return web.json_response({"jsonrpc": "2.0", "id": msg.get("id"), "error": error})
     refusal = await http_rule.held_back(grant, server)
     if refusal is not None:
+        if leaves_to_next_daemon(msg.get("method")):
+            return _refuse(request, 503)  # the stop ended the wait for the session's verdict
         return http_rule.refused(request, grant, msg, refusal)
     session = grant.sessions.get(session_id) if session_id else None
     if session_id and (session is None or session_id in grant.rebuilding):
@@ -1185,6 +1191,8 @@ def _kept_init(params: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 async def _open_virtual(grant: _Grant, server: str) -> Optional[_VirtualSession]:
     """A new shared-server session of *grant*, or ``None`` when it did not open."""
+    if stopping():  # one opened ahead was cut by the stop: the next daemon opens it
+        return None
     session = _VirtualSession(grant, server)
     try:
         await session.open(_STATE["serve"])
@@ -1323,6 +1331,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     plain = _ANSWER_AS_JSON_SECS
     if msg.get("method") == "tools/call":
         plain = min(plain, _CALL_AS_JSON_SECS)
+    elif msg.get("method") in CONNECT_METHODS:
+        plain = _CONNECT_AS_JSON_SECS
     done, _ = await asyncio.wait({call}, timeout=plain)
     headers = {"Mcp-Session-Id": session.session_id} if session.session_id in grant.sessions else {}
     if done:
@@ -1360,7 +1370,7 @@ async def _answer(session: "_VirtualSession", msg: dict[str, Any]) -> dict[str, 
     try:
         return await session.request(msg)
     except ConnectionError:
-        if msg.get("method") in CONNECT_METHODS and stopping():
+        if leaves_to_next_daemon(msg.get("method")):
             raise  # it changed nothing: the engine connects again (``mcp_reattempt``)
         error = {"code": -32603, "message": f"the MCP session ended, so {OUTCOME_UNKNOWN}"}
         return {"jsonrpc": "2.0", "id": msg.get("id"), "error": error}

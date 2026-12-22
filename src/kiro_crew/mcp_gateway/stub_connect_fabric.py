@@ -11,7 +11,7 @@ for the session. So the stub gives the engine no error the restart alone caused:
   more to the next one (:class:`ConnectSession`, :func:`resend_lists`). An unanswered
   ``initialize`` already is (``stub_link._replay_initialize``).
 
-The daemon's half is ``gatewayd_fabric.leaves_to_next_daemon``. A member of the stub's
+The daemon's half is ``http_front_stop.leaves_to_next_daemon``. A member of the stub's
 module family that the facade does not mirror: it reads the owners' names on their
 modules at call time, so a patch through ``mcp_gateway.stub`` reaches it.
 """
