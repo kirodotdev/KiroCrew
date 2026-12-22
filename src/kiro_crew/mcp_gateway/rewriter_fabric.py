@@ -8,17 +8,46 @@ there is no target, and its call fails with "stopped being shared". With the fab
 one engine carries many chats and outlives the restart, so the daemon keeps the target
 (:class:`AttachedTargets`) and serves the stub its own backend there
 (``hazards.retreat_codes``). A new session reads the overlay and is not affected.
-Loaded only with the switch on.
+So a daemon target alone does not say that new chats share the server: a reader that
+asks that reads the overlays (:func:`mounted_stems`). Loaded only with the switch on.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 from pathlib import Path
 from typing import Any, Collection
 
 from kiro_crew.mcp_gateway import rewriter_spec
+from kiro_crew.mcp_gateway.launch_approval import target_env_stem
+from kiro_crew.mcp_gateway.mate_overlays import mate_dir_refused, mate_overlay_dir
+from kiro_crew.mcp_gateway.rewriter_env import _collect_target_env
 from kiro_crew.mcp_gateway.rewriter_launch import _WRAPPER_MARKER
 from kiro_crew.mcp_utils import mcp_server_alias
+
+logger = logging.getLogger(__name__)
+
+
+def mounted_stems(overlay_dir: Path) -> frozenset[str]:
+    """The target stems a session opened now gets a stub for, from the overlays. BLOCKING.
+
+    The daemon's target map also holds the servers :class:`AttachedTargets` kept, which
+    no overlay names. An overlay that cannot be read adds nothing.
+    """
+    mates = mate_overlay_dir(overlay_dir)
+    folders = [overlay_dir] if mate_dir_refused(mates) else [overlay_dir, mates]
+    targets: dict[str, str] = {}
+    for path in (p for folder in folders for p in sorted(folder.glob("*.json"))):
+        try:
+            spec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logger.debug("overlay %s unreadable; its stubs are not counted", path)
+            continue
+        if isinstance(spec, dict):
+            for key in ("mcpServers", rewriter_spec.CREW_ADDED_KEY):
+                _collect_target_env(spec.get(key) or {}, targets)
+    return frozenset(stem for key in targets if (stem := target_env_stem(key)))
 
 
 class AttachedTargets:

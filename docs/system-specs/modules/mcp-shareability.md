@@ -188,7 +188,10 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   the daemon has no target for that stub, and its call fails with "stopped being
   shared". A server that another rule keeps per chat (the edition's list, a folder
   user, a session-label opt-in) keeps no target. A pass with such a server never
-  comes from the cache, since the target can be read from no overlay.
+  comes from the cache, since the target can be read from no overlay. A kept target
+  does not count as shared: the memory reading (`GET /api/mcp-gateway/footprint`) takes
+  a server as shared for new chats only when an overlay names its stub
+  (`rewriter_fabric.mounted_stems`), so it offers no reload that could not help.
   Config hints such as a `.` argument are not read; an unknown server is asked.
 
 The answer only gates routing today. Whether `work_dir` joins the pool signature

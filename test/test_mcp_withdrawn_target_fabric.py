@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from mcp_launch_approval_helpers import (  # noqa: F401 -- the fixture is requested by name
@@ -22,6 +23,8 @@ from mcp_launch_approval_helpers import (  # noqa: F401 -- the fixture is reques
 )
 from test_mcp_cwd_use import _boot_rewrite, _expected_launch, _post
 from test_mcp_folder_use import _saw_roots
+from test_mcp_footprint import _proc
+from test_mcp_footprint_route import OWNER, _claims_app, _get
 
 #: Opts this module out of the conftest fixture that approves every gatewayd launch.
 ENFORCE_LAUNCH_APPROVAL = True
@@ -88,6 +91,63 @@ async def test_a_withdrawn_server_keeps_its_target_for_the_stubs_already_attache
             assert sorted(p.name for p in boot.rglob("*srv*.json")) == sidecars
         else:
             assert _targets_running(after, _APPROVED_CMD) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["agent spec", "settings mcp.json"])
+async def test_the_memory_reading_offers_no_reload_for_a_withdrawn_server(
+    tmp_path, toggle_home, where, fabric, monkeypatch
+):
+    """A chat that runs its own copy is stale only while new chats share the server.
+
+    On, the daemon still holds the withdrawn server's target, but a reloaded chat would
+    start its own copy again, so the page must not ask for the reload.
+    """
+    from kiro_crew import agent
+    from kiro_crew.dashboard.handlers import mcp as mcp_mod
+    from kiro_crew.mcp_gateway import footprint
+
+    for module in (agent, mcp_mod):
+        monkeypatch.setattr(module, "kiro_agents_dir_path", lambda: toggle_home)
+    await _share_srv(tmp_path, toggle_home, where)
+    config = tmp_path / "config.json"
+    data = json.loads(config.read_text(encoding="utf-8"))
+    data["mcp_gateway"]["enabled"] = True
+    data["mcp_gateway"]["overlay_dir"] = str(tmp_path / "boot" / "mcp-gateway" / "agents")
+    config.write_text(json.dumps(data), encoding="utf-8")
+
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    _proc(proc, 4242, 1, ["kiro-cli", "acp"], 50)
+    _proc(proc, 4243, 4242, [_APPROVED_CMD], 90)
+    measure, seen = footprint.measure, {}
+
+    def _measure(sessions, specs, backends=(), **_kw):
+        seen.update(specs)
+        return measure(sessions, specs, backends, proc_root=proc)
+
+    monkeypatch.setattr(footprint, "measure", _measure)
+
+    async def _stats() -> dict:
+        return {"backends": []}
+
+    async def _stale_chats() -> list[str]:
+        _stubs, targets = _boot_rewrite(tmp_path, toggle_home)
+        app = _claims_app(user=OWNER, app_claim="")
+        app["state"]._mcp_gateway_manager = SimpleNamespace(
+            is_running=True, _spec=SimpleNamespace(mcp_target_env=targets), stats=_stats
+        )
+        status, body = await _get(app)
+        assert status == 200, body
+        return body["stale_chats"]
+
+    assert await _stale_chats() == ["chat-1"], "a reload moves this chat onto the shared copy"
+    assert seen["srv"].shared_now is True
+
+    _saw_roots(tmp_path / "gw.sock")
+
+    assert await _stale_chats() == []
+    assert seen["srv"].shared_now is False
 
 
 def test_a_crewmates_withdrawn_server_keeps_its_target(tmp_path, monkeypatch, fabric):
