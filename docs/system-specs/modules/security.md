@@ -854,9 +854,13 @@ it adds no leaf, and the pod's own `/api/token/local` still refuses a caller out
 gateway's namespaces (`member_owner_token_refused`), so a sandboxed process, the app's
 spawned backend included, can no more mint a pod credential than before. What it adds is
 a gateway-side path that was app code reaching `pod.runtime` by private name: `api` sends
-reads only (a write would act as the pod's owner over the whole pod, so writes have no
-seam, and both reads go as `GET`, since a GET route's handler may take any other method as
-its write), mints the pod's credential in the gateway, spends it on one request over the pod's
+reads (both as `GET`, since a GET route's handler may take any other method as its write)
+and, from level 106, only the writes `instance_pane_route_class.POD_WRITE_FIELDS` lists,
+each matched on its literal path with only its listed body fields: a message, a chat's
+title, the approval mode and YOLO for the whole pod (`POST /api/chat/yolo-scope` with
+`gateway` alone). A write acts as the pod's owner, which the owner accepted by approving
+`permissions.pods`; any other write (a file, a setting, an import, a definition) is
+refused, since a pod runs with its owner's home. It mints the pod's credential in the gateway, spends it on one request over the pod's
 private socket and drops it, so the app never holds it; a route that mints, returns or
 manages a credential, or defines a process that could mint one, is refused with nothing
 sent, the listed routes a relayed instance pane may not reach
