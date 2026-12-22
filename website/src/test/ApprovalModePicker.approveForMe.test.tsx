@@ -55,10 +55,16 @@ describe('ApprovalModePicker: Approve for me', () => {
     expect(row).toHaveTextContent('Approve for meApproves routine actions. Asks when unsure.')
     expect(at('Approve for me')).toBeGreaterThan(at('Reads'))
     expect(at('Approve for me')).toBeLessThan(at('Trust'))
-    // Its badge keeps the warn colour, on the icon centred against both lines.
+    // Its icon is plain in the list, like the others, centred against both lines.
     const content = row.firstElementChild as HTMLElement
-    expect((content.firstElementChild as HTMLElement).className).toContain('text-warn')
+    expect((content.firstElementChild as HTMLElement).className).not.toContain('text-warn')
     expect(content.className).toContain('items-center')
+  })
+
+  it('keeps Approve for me in its own color on the footer trigger', () => {
+    renderPicker('approve_for_me', true)
+    const trigger = screen.getByLabelText('Approval mode: Approve for me')
+    expect((trigger.firstElementChild as HTMLElement).className).toContain('text-warn')
   })
 
   it('names no engine in any of the picker\'s strings', () => {
