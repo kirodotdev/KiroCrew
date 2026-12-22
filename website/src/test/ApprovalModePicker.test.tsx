@@ -7,6 +7,7 @@ vi.mock('../api/client', () => ({
     chatAllChatsMode: vi.fn().mockResolvedValue({ ok: true, mode: 'normal', applied: 1 }),
     dashboardConfig: vi.fn().mockResolvedValue({}),
     viewerOwnerOk: vi.fn().mockResolvedValue(null),
+    viewerOwnerGateOk: vi.fn().mockResolvedValue(null),
   },
 }))
 
@@ -49,6 +50,7 @@ beforeEach(() => {
   vi.mocked(api.chatAllChatsMode).mockReset().mockResolvedValue({ ok: true, mode: 'normal', applied: 1 })
   vi.mocked(api.dashboardConfig).mockReset().mockResolvedValue({})
   vi.mocked(api.viewerOwnerOk).mockReset().mockResolvedValue(null)
+  vi.mocked(api.viewerOwnerGateOk).mockReset().mockResolvedValue(null)
 })
 
 describe('ApprovalModePicker', () => {
@@ -683,6 +685,30 @@ describe('ApprovalModePicker — All chats pills and the YOLO scope', () => {
     expect(screen.getByTestId('approval-mode-afm-unavailable')).toHaveTextContent(
       'This chat uses Normal because Approve for me is not available here.',
     )
+  })
+
+  it('offers a teammate the pills and the per-chat YOLO row in a session', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
+    renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
+    await waitFor(() => expect(queryClient.getQueryData([...sharedCrewKeys.viewer, 'owner-gate-ok'])).toBe(true))
+    open('Normal')
+    expect(await screen.findByTestId('approval-mode-all-chats-normal')).toBeInTheDocument()
+    expect(modeRows().some(r => r.textContent === 'YOLO')).toBe(true)
+  })
+
+  it.each([
+    ["a Bot's chat", [{ key: 'dashboard:1', mode: 'member', teammate_session: false }]],
+    ['a Bot worker or a Slack-linked chat', [{ key: 'dashboard:1', teammate_session: false }]],
+    ['a chat the slot list does not name yet', []],
+  ])('offers a teammate no pill and no YOLO row in %s', async (_name, slots) => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
+    renderScoped({ status: { yolo_scope: 'chat' }, slots })
+    await waitFor(() => expect(queryClient.getQueryData([...sharedCrewKeys.viewer, 'owner-gate-ok'])).toBe(true))
+    open('Normal')
+    expect(screen.queryByTestId('approval-mode-all-chats-normal')).toBeNull()
+    expect(modeRows().some(r => r.textContent?.includes('YOLO'))).toBe(false)
   })
 
   it('offers no pill until the gateway confirms the owner', async () => {

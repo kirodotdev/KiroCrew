@@ -985,15 +985,19 @@ def is_bot_slot(slot: Any) -> bool:
     Unreadable reads as a Bot's.
     """
     try:
-        from kiro_crew import members
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        # The owners, not the ``kiro_crew.members`` facade: a facade read costs a
+        # ``MirroredModule.__getattr__`` per call, and every slots flush calls this once
+        # per row (``slots_frame``). A patch of the facade still reaches these bindings.
+        from kiro_crew.members_parts import member_sessions, member_space
 
         key = effective_session_key(slot)
         return (
-            getattr(slot, "mode", "") == members.DM_SLOT_MODE
-            or members.is_member_session_key(key)
-            or members.is_member_app_turn_key(key)
-            or members.is_crewmate_worker_session(key)
+            getattr(slot, "mode", "") == member_space.DM_SLOT_MODE
+            or member_sessions.is_member_session_key(key)
+            or member_sessions.is_member_app_turn_key(key)
+            or member_sessions.is_crewmate_worker_session(key)
         )
     except Exception:  # noqa: BLE001 -- unknown: treated as a Bot's, which asks nobody
         return True

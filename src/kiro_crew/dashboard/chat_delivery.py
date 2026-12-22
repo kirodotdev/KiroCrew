@@ -26,6 +26,20 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.config import live
 from kiro_crew.dashboard.background_tasks import creator_vouches
+from kiro_crew.dashboard.chat_delivery_meta import (  # noqa: F401 -- callers' import path
+    ATTACHMENT_LIST_MAX_ITEMS,
+    ATTACHMENT_PATH_MAX_LEN,
+    KNOWLEDGE_ENVELOPE_MAX_LEN,
+    KNOWLEDGE_ENVELOPE_META_KEY,
+    KNOWLEDGE_HASH_MAX_LEN,
+    QUOTE_FIELD_MAX_LEN,
+    QUOTE_META_KEY,
+    QUOTE_ROLES,
+    QUOTE_TEXT_MAX_LEN,
+    attachment_meta,
+    knowledge_meta,
+    quote_meta,
+)
 from kiro_crew.dashboard.chat_delivery_turn_probes import (
     _engine_has_no_prompt,
     _native_turn_running,
@@ -36,16 +50,18 @@ from kiro_crew.dashboard.chat_utils import (
     COMPOSER_SEND_META,
     STEER_POSSIBLY_DELIVERED_META,
     _redact_for_display,
-    _redact_meta,
 )
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     AUTOMATION_STEER_WIRE_KEY,
     TEXT_INJECTED_META_KEY,
 )
-from kiro_crew.dashboard.deny_override import note_steer
+from kiro_crew.dashboard.deny_override import (
+    is_teammate_session,
+    note_steer,
+    teammate_steer_keeps_rights,
+)
 from kiro_crew.dashboard.slot_queue_repository import (
-    ATTACHMENT_META_KEYS,
     PUT_BACK_KEY,
     RESTORED_QUEUE_KEY,
     is_held_queue_entry,
@@ -133,36 +149,6 @@ MAX_PENDING_STEERS = 32
 # dots, path-shaped tokens).
 _SEND_ID_RE = re.compile(rf"^[A-Za-z0-9_-]{{1,{SEND_ID_MAX_LEN}}}$")
 
-# Upper bounds on a send's attachment lists (``meta.files`` / ``meta.dirs``) as
-# RETAINED by ``attachment_meta``. Every retention site stores the normalized
-# result -- the queue entry, the pending-steer map, the persisted row meta, and
-# the ``steer_push`` / ``queue_pop`` frames -- after paths pass through
-# ``_redact_meta``. Redaction can rewrite credential content, but it does not
-# limit input size. The gateway caps request bodies at 60 MiB, still far above
-# the roughly 1 MiB per list these bounds admit, so these per-field bounds at
-# the one normalizer remain the only size check before every retained copy. One
-# named constant per bound, applied in the one normalizer every site calls, so
-# no two stores can disagree about what was admitted. Generous against the
-# composer (20 files per upload batch; a path is a filesystem path, PATH_MAX
-# 4096 on Linux) so a legitimate send never trips them.
-ATTACHMENT_LIST_MAX_ITEMS = 256
-ATTACHMENT_PATH_MAX_LEN = 4096
-
-# The whole-message quote a send may carry (``meta.quote``, minted by the
-# dashboard's ``chat-core/composer/messageQuote.ts``): the quoted text is capped
-# client-side at 1500 chars plus an ellipsis, so anything past this bound is not
-# a quote the client produced. The other fields are short identifiers / a
-# display name.
-QUOTE_META_KEY = "quote"
-QUOTE_TEXT_MAX_LEN = 2048
-QUOTE_FIELD_MAX_LEN = 256
-QUOTE_ROLES = frozenset({"user", "assistant"})
-
-# Bounds on a knowledge envelope mark (``knowledge_meta``): no envelope is longer
-# than the gateway's 60 MiB request body, and the base36 djb2 hash is 7 characters.
-KNOWLEDGE_ENVELOPE_META_KEY = "knowledgeEnvelope"
-KNOWLEDGE_ENVELOPE_MAX_LEN = 60 * 1024 * 1024
-KNOWLEDGE_HASH_MAX_LEN = 16
 
 # The short display label a scripted ``POST /api/chat`` may carry (``banner`` in
 # the body). It rides on the user row's meta; the row's ``content`` and the turn's
@@ -429,6 +415,7 @@ async def steer_into_running_turn(
     user_origin: bool = False,
     channel_origin: bool = False,
     owner_origin: bool = False,
+    teammate_origin: bool = False,
     admission: dict | None = None,
     decision_strip: dict | None = None,
     attachments: dict | None = None,
@@ -506,6 +493,14 @@ async def steer_into_running_turn(
     a crew-scoped session read it then makes would carry the owner's authority. The
     requeue reads it for ``directive_owner_origin`` on the queue entry. Defaults to
     FALSE: the owner's mark is the one thing a caller cannot acquire by saying nothing.
+
+    ``teammate_origin`` says a Shared Crew teammate's own dashboard request sent it
+    (the owner gate admitted it; the machine owner did not send it). In a session,
+    not a Bot's chat (``background_tasks.is_bot_slot``), such a steer into a turn
+    that holds the owner's turn rights keeps them (``_turn_teammate_sent``), as the
+    owner's own steer would; ``_turn_owner_sent`` is still cleared, so the turn's
+    crew-scoped reads stay the owner's. The requeue reads it for
+    ``directive_teammate_origin``. Defaults to FALSE.
 
     ``admission`` is the containment that held when the caller's gate cleared this
     send (``session_control.containment_meta``). It is recorded for the REQUEUE,
@@ -701,6 +696,7 @@ async def steer_into_running_turn(
             slot._steer_user_origin,
             slot._steer_channel_origin,
             slot._steer_owner_origin,
+            slot._steer_teammate_origin,
             slot._steer_admissions,
             slot._steer_attachment_meta,
             slot._steer_act_now,
@@ -764,6 +760,7 @@ async def steer_into_running_turn(
     # Same lockstep again: the requeue reads this for the entry's
     # ``directive_owner_origin`` and a definite False is what fails it closed.
     slot._steer_owner_origin[message] = bool(owner_origin)
+    slot._steer_teammate_origin[message] = bool(teammate_origin)
     # Sound is fail-open toward the person: one steer not established as
     # automation makes the run chime, and later automation cannot silence it.
     # Guarded like the turn's own fold (``turn_entry._turn_open``).
@@ -797,9 +794,18 @@ async def steer_into_running_turn(
     if not owner_origin:
         # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
         # make a crew-scoped read, and may end the turn's deny-rule chat mode (``note_steer``).
+        # A teammate's text in a session keeps the turn's owner rights, as the owner's would.
+        keeps_rights = teammate_steer_keeps_rights(slot, teammate_origin)
         slot._turn_owner_sent = False
+        slot._turn_teammate_sent = keeps_rights
         vouched = creator_vouches(state, slot, sender_key)
-        note_steer(slot, loop_wake=nudge_meta is not None, state=state, creator_sent=vouched)
+        note_steer(
+            slot,
+            loop_wake=nudge_meta is not None,
+            state=state,
+            creator_sent=vouched,
+            keeps_turn_rights=keeps_rights,
+        )
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (
@@ -958,6 +964,7 @@ async def steer_into_running_turn(
         slot._steer_user_origin.pop(message, None)
         slot._steer_channel_origin.pop(message, None)
         slot._steer_owner_origin.pop(message, None)
+        slot._steer_teammate_origin.pop(message, None)
         slot._steer_admissions.pop(message, None)
         slot._steer_attachment_meta.pop(message, None)
         slot._steer_act_now.discard(message)
@@ -1001,6 +1008,7 @@ async def steer_into_running_turn(
             slot._steer_user_origin.pop(message, None)
             slot._steer_channel_origin.pop(message, None)
             slot._steer_owner_origin.pop(message, None)
+            slot._steer_teammate_origin.pop(message, None)
             slot._steer_admissions.pop(message, None)
             slot._steer_attachment_meta.pop(message, None)
             slot._steer_act_now.discard(message)
@@ -1117,6 +1125,7 @@ async def steer_into_running_turn(
         slot._steer_user_origin.pop(message, None)
         slot._steer_channel_origin.pop(message, None)
         slot._steer_owner_origin.pop(message, None)
+        slot._steer_teammate_origin.pop(message, None)
     # Still registered, the provenance is held like the attachments: the RPC
     # accepting the write is not consumption, and a turn that ends before the
     # `steering_consumed` echo requeues the text from these records. Dropping them
@@ -1333,7 +1342,8 @@ async def steer_into_running_turn(
     if author:
         push_payload.setdefault("meta", {})[MESSAGE_AUTHOR_META_KEY] = dict(author)
     state.broadcast_ws("steer_push", push_payload)
-    if _state == STEER_STATE_WRITTEN and _shown_as_typed and owner_origin and not text_injected:
+    _rights = owner_origin or (teammate_origin and is_teammate_session(slot))
+    if _state == STEER_STATE_WRITTEN and _shown_as_typed and _rights and not text_injected:
         # Still held, so a card open now is the one it was typed over. Without
         # this the steer waits behind the card until someone clicks it. Text the
         # owner did not type answers no card: it waits for the owner's own click.
@@ -1419,6 +1429,7 @@ def queue_for_next_turn(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
+    directive_teammate_origin: bool = False,
     send_id: str | None = None,
     attachments: dict[str, list[str]] | None = None,
     decision_strip: dict | None = None,
@@ -1486,6 +1497,10 @@ def queue_for_next_turn(
     entries' marks into the successor turn's ``_turn_owner_sent``, the one thing a
     crew-scoped session read accepts. Only the composer and the responsive path
     pass it, and only for the owner; every other producer leaves it False.
+
+    *directive_teammate_origin* marks the entry as a Shared Crew teammate's own
+    words (``_directive_teammate_origin``), which the drain reduces into the
+    successor turn's ``_turn_teammate_sent``: the owner's turn rights in a session.
 
     *send_id* is the client-minted ``meta.sendId`` the plain send path persists
     on its user row, already passed through ``normalize_send_id`` by the caller.
@@ -1579,6 +1594,7 @@ def queue_for_next_turn(
         directive_user_origin=directive_user_origin,
         directive_channel_origin=directive_channel_origin,
         directive_owner_origin=directive_owner_origin,
+        directive_teammate_origin=directive_teammate_origin,
         **channels,
     )
     if queued_work is not None:
@@ -1736,141 +1752,6 @@ def _log_queue_persist_failure(future: "asyncio.Future[Any]") -> None:
     exc = future.exception()
     if exc is not None:
         logger.warning("Queued-prompt persist failed; the flush still owes it", exc_info=exc)
-
-
-def quote_meta(user_meta: dict | None, *, user_origin: bool = True) -> dict[str, dict[str, str]]:
-    """The whole-message quote of a send's ``meta``, bounded, or ``{}``.
-
-    Same retention discipline as :func:`attachment_meta`: a record the
-    dashboard's card could not draw (wrong role, missing or non-string text, a
-    field over its bound) is dropped WHOLE rather than trimmed -- a trimmed quote
-    is a different quote, and the text beside it still carries the blockquote,
-    so nothing is lost by refusing the card. The text and the display name are
-    user-supplied; ``user_origin`` decides whether the record is redacted here
-    (see the tail of this function).
-    """
-    if not isinstance(user_meta, dict):
-        return {}
-    raw = user_meta.get(QUOTE_META_KEY)
-    if not isinstance(raw, dict):
-        return {}
-    role = raw.get("role")
-    text = raw.get("text")
-    # Type-gated before the set lookup: an unhashable role (a list, a dict)
-    # off the request body must refuse the record, not raise out of the send.
-    if not isinstance(role, str) or role not in QUOTE_ROLES:
-        return {}
-    if not isinstance(text, str) or not text.strip():
-        return {}
-    if len(text) > QUOTE_TEXT_MAX_LEN:
-        logger.warning(
-            "quote meta refused: %d-char text over the %d-char bound", len(text), QUOTE_TEXT_MAX_LEN
-        )
-        return {}
-    out: dict[str, str] = {"role": role, "text": text}
-    for key in ("ts", "mid", "author"):
-        value = raw.get(key)
-        if not isinstance(value, str) or not value:
-            continue
-        if len(value) > QUOTE_FIELD_MAX_LEN:
-            logger.warning(
-                "quote meta refused: %r over the %d-char bound", key, QUOTE_FIELD_MAX_LEN
-            )
-            return {}
-        out[key] = value
-    # The session's own human's record is stored as given: the same text already
-    # opens the row's ``content`` as the ``>`` block they sent, and their row
-    # keeps its content as typed (``queued_text_for_display``). The card is drawn
-    # only where ``content`` starts with the block this record serializes to, so
-    # a record redacted on its own would never match -- card AND raw block, and
-    # the first queue edit would drop the record. Any other sender (an app's
-    # token, a peer) gets the display redaction its text gets, here, once, so
-    # every frame and row the record rides carries the redacted form.
-    if user_origin:
-        return {QUOTE_META_KEY: out}
-    redacted = _redact_meta({QUOTE_META_KEY: out})
-    return {QUOTE_META_KEY: redacted[QUOTE_META_KEY]}
-
-
-def knowledge_meta(meta: object) -> dict[str, dict[str, Any]]:
-    """``{"knowledgeEnvelope": {"len": ..., "hash": ...}}`` for the queue card, or ``{}``.
-
-    Read off a send's ``meta.knowledge.envelope``, or a queue entry's own key.
-    Only the mark, never the knowledge text: the card needs nothing else to find
-    the envelope at the head of the entry's text, and the client checks the mark
-    against that text, so a mark that does not match the edited text hides nothing.
-    """
-    if not isinstance(meta, dict):
-        return {}
-    mark = meta.get(KNOWLEDGE_ENVELOPE_META_KEY)
-    if mark is None and isinstance(meta.get("knowledge"), dict):
-        mark = meta["knowledge"].get("envelope")
-    if not isinstance(mark, dict):
-        return {}
-    length, digest = mark.get("len"), mark.get("hash")
-    if type(length) is not int or not 0 < length <= KNOWLEDGE_ENVELOPE_MAX_LEN:
-        return {}
-    if not isinstance(digest, str) or not 0 < len(digest) <= KNOWLEDGE_HASH_MAX_LEN:
-        return {}
-    return {KNOWLEDGE_ENVELOPE_META_KEY: {"len": length, "hash": digest}}
-
-
-def attachment_meta(user_meta: dict | None) -> dict[str, list[str]]:
-    """The attachment lists of a send's ``meta``, reduced to lists of strings.
-
-    Anything that is not a non-empty list of non-empty strings is dropped
-    rather than carried: these lists are indexed by marker number on the
-    render side, so a malformed entry would shift every later marker onto the
-    wrong path. An empty result means "carry nothing", keeping the entry meta
-    in its prior shape for a send without attachments. An entry that does
-    carry them drains alone (``chat_utils.carries_attachments``), so the row
-    the drain writes has exactly one text for the lists to index.
-
-    The paths pass through ``_redact_meta``, the same redaction every persisted
-    row meta gets: a path is user-supplied text and can embed a credential
-    just as a message can, and this list reaches every client of the slot
-    (queue entry, drained row, ``queue_pop`` frame) -- the same places the
-    message text reaches only after ``redact_credentials``.
-
-    Bounded here, at the point of retention: a list over
-    ``ATTACHMENT_LIST_MAX_ITEMS`` entries, or one carrying a path over
-    ``ATTACHMENT_PATH_MAX_LEN`` chars, is refused WHOLE rather than sliced. A
-    list cut at N leaves the markers past N resolving through the renderer's
-    whitespace-bounded fallback (a spaced path truncated at its first space),
-    and a path cut in place is a different path -- so the refusal takes the
-    same shape a malformed list already gets, and says so once in the log.
-    """
-    out: dict[str, list[str]] = {}
-    if not isinstance(user_meta, dict):
-        return out
-    for key in ATTACHMENT_META_KEYS:
-        raw = user_meta.get(key)
-        if not isinstance(raw, list) or not raw:
-            continue
-        if not all(isinstance(p, str) and p for p in raw):
-            continue
-        if len(raw) > ATTACHMENT_LIST_MAX_ITEMS:
-            logger.warning(
-                "attachment meta %r refused: %d entries over the %d-entry bound",
-                key,
-                len(raw),
-                ATTACHMENT_LIST_MAX_ITEMS,
-            )
-            continue
-        longest = max(len(p) for p in raw)
-        if longest > ATTACHMENT_PATH_MAX_LEN:
-            logger.warning(
-                "attachment meta %r refused: a %d-char path over the %d-char bound",
-                key,
-                longest,
-                ATTACHMENT_PATH_MAX_LEN,
-            )
-            continue
-        out[key] = list(raw)
-    if not out:
-        return out
-    redacted = _redact_meta(out)
-    return {k: v for k, v in redacted.items() if isinstance(v, list)}
 
 
 def queue_author_meta(meta: Any) -> dict[str, Any]:

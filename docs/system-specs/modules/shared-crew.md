@@ -689,9 +689,12 @@ boundary admitted (`collaborators.is_collaborator_actor` with provenance
 `tailscale_listener` on the direct listener, or `tailscale_serve`). Every admitted
 person has the owner's rights while roles are off
 ([2026-11-01](../../decisions/2026-11-01-shared-crews-give-each-person-one-role.md)),
-except the owner's own rights on a turn: a teammate's turn is not the owner's
-([2026-12-12](../../decisions/2026-12-12-a-shared-crew-teammates-own-turn-is-not-the-owners-turn.md),
-the turn's owner mark below). So the owner gate (`source_providers.is_owner_dashboard_request`) admits a teammate
+except the owner's own rights on a turn outside a session: in a Bot's chat a
+teammate's turn is not the owner's
+([2026-12-12](../../decisions/2026-12-12-a-shared-crew-teammates-own-turn-is-not-the-owners-turn.md)),
+while in a session it holds the owner's turn rights
+([2026-12-22](../../decisions/2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md),
+the turn's marks below). So the owner gate (`source_providers.is_owner_dashboard_request`) admits a teammate
 on every route but the Terminal's (`/api/terminal…` and `/api/ws/terminal…`,
 `TERMINAL_PATH_PREFIXES`): Bots and their Dashboards, approval modes including Trust
 and YOLO, apps, updates, settings and the rest of the owner's dashboard. A
@@ -868,10 +871,25 @@ browser sends (a teammate's card always names its request), and the YOLO
 confirmation acknowledgement kept on the gateway (`GET`/`PUT /api/chat/yolo-ack`),
 which is the machine owner's; a teammate keeps the per-browser copy. The same check
 writes a dashboard turn's owner mark (`_directive_owner_origin`, read back as the
-slot's `_turn_owner_sent`): a teammate's message into the owner's chat opens a turn
-that is not the owner's, so it gets no deny-rule override card, no YOLO or Trust
-answer given only on the owner's turn, no "Always allow" on a confirm card, no
-Approve-for-me, no crew-scoped session read and no `crew=` dispatch. A messaging allowlist
+slot's `_turn_owner_sent`), which only the crew-scoped session read and `crew=`
+dispatch accept, so those stay the owner's everywhere. Beside it rides the teammate
+mark (`_directive_teammate_origin`, from `teammate_passes_owner_gate`, read back as
+`_turn_teammate_sent`), through every seam the owner mark crosses: the send, queue
+and steer paths, the queue edit, regenerate, rewind, the steer take-back and
+requeue, the drain (every consumed entry the owner's or a teammate's) and the
+recovery requeue; never persisted. The turn's entry adopts it only for a user-sent
+turn in a session, never in a Bot's chat (`background_tasks.is_bot_slot`), and
+`deny_override.turn_is_owners` reads either mark, so in a session a teammate's turn
+gets the deny-rule override card, the YOLO and Trust answers, "Always allow" on a
+confirm card and Approve-for-me as the owner's does; a teammate's steer into such a
+turn keeps them (`deny_override.teammate_steer_keeps_rights`) and still marks the
+job wake. A teammate's Trust or YOLO pick in a session is owner-set
+(`slot_approval._teammate_outside_session`), the All chats pill admits a teammate,
+and `/api/auth/me`'s `owner_gate_ok` tells the picker and the trust-default tip to
+offer a teammate the pills and the per-chat YOLO row outside a Bot's chat. The YOLO
+scope, the narrower "Always allow" tiers and the YOLO acknowledgement stay the
+machine owner's. `test_teammate_session_turn_rights` walks the source so a seam that
+carries the owner mark without the teammate mark fails. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only
 while the Shared Crew preview is on; a relay teammate is the team Crew's own access

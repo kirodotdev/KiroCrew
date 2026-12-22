@@ -395,15 +395,27 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # `_turn_owner_sent` is overwritten here. Adopted only for a turn the
         # person sent.
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
+        # A Shared Crew teammate's turn holds the owner's turn rights in a session,
+        # never in a Bot's chat, and never `_turn_owner_sent`: a crew-scoped read and
+        # `crew=` dispatch stay the owner's (``deny_override.turn_is_owners``).
+        from kiro_crew.dashboard import deny_override as _rights
+
+        slot._turn_teammate_sent = (
+            turn._directive_teammate_origin is True
+            and slot._turn_user_sent
+            and not slot._turn_owner_sent
+            and _rights.is_teammate_session(slot)
+        )
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
         note_turn_opener(
             slot,
             _crew_log_actor,
-            slot._turn_owner_sent,
+            slot._turn_owner_sent or slot._turn_teammate_sent,
             background=_kas_wake_turn,
             creator_sent=creator_vouches(state, slot, turn._live_sender_key),
+            teammate_sent=slot._turn_teammate_sent,
         )
         if _kas_wake_turn and not wake_follows_chat_mode(slot):
             # A job's wake follows the chat's mode only where its approvals do (never

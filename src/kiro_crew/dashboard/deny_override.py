@@ -283,15 +283,20 @@ def slot_is_owners(slot: Any) -> bool:
 
 
 def turn_is_owners(slot: Any) -> bool:
-    """Whether *slot*'s running turn is one the owner sent, with no channel text in it.
+    """Whether *slot*'s running turn holds the owner's turn rights, with no channel text in it.
 
-    Only a turn the OWNER sent from the dashboard (``_turn_owner_sent``, which
-    implies ``_turn_user_sent``): a turn another dashboard user sent, a cron
-    delivery, an app injection, a loop wake or a sub-agent's completion is not.
-    A messaging-channel steer admitted into the turn narrows it to channel
-    authority for the rest of the turn.
+    A turn the OWNER sent from the dashboard (``_turn_owner_sent``, which implies
+    ``_turn_user_sent``), or one a Shared Crew teammate sent in a session
+    (``_turn_teammate_sent``, never set in a Bot's chat:
+    the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session").
+    A turn another dashboard user sent, a cron delivery, an app injection, a loop
+    wake or a sub-agent's completion is not. A messaging-channel steer admitted into
+    the turn narrows it to channel authority for the rest of the turn.
     """
-    if getattr(slot, "_turn_owner_sent", False) is not True:
+    if (
+        getattr(slot, "_turn_owner_sent", False) is not True
+        and getattr(slot, "_turn_teammate_sent", False) is not True
+    ):
         return False
     return not (
         getattr(slot, "_turn_channel_origin", False)
@@ -327,6 +332,7 @@ def note_turn_opener(
     *,
     background: bool = False,
     creator_sent: bool = False,
+    teammate_sent: bool = False,
 ) -> None:
     """Record at a turn's start whether it follows the chat's mode (``_turn_mode_opener``).
 
@@ -341,6 +347,11 @@ def note_turn_opener(
     wake reads (``background_tasks.wake_follows_chat_mode``), unless *creator_sent*:
     the turn is a live send from the chat's verified creator
     (``background_tasks.creator_vouches``).
+
+    *teammate_sent*: a Shared Crew teammate opened the turn in a session
+    (``_turn_teammate_sent``). It follows the chat's mode as the owner's does
+    (*owner_origin* carries it), but still marks the job wake, which stays as
+    the job-wake decision record says.
     """
     is_background = background or actor in _BACKGROUND_TURN_ACTORS
     others = getattr(slot, "_others_wrote", False) is True
@@ -354,6 +365,8 @@ def note_turn_opener(
         slot._others_wrote = True
         if not creator_sent:
             mark_wake_foreign(slot)
+    elif teammate_sent and not creator_sent:
+        mark_wake_foreign(slot)
 
 
 def mark_wake_foreign(slot: Any) -> None:
@@ -388,8 +401,45 @@ def steer_marks_wake(*, loop_wake: bool, creator_sent: bool) -> bool:
     return not loop_wake or not _crew_is_owners_alone()
 
 
+def is_teammate_session(slot: Any) -> bool:
+    """Whether a Shared Crew teammate's turn in *slot* holds the owner's turn rights.
+
+    A session: a slot a person drives from the dashboard (:func:`slot_is_owners`)
+    that is not a Bot's (``background_tasks.is_bot_slot``). A channel-, Slack-, cron-,
+    app- or workflow-bound slot is neither. Never raises; unreadable is not a session.
+    """
+    try:
+        from kiro_crew.dashboard.background_tasks import is_bot_slot
+
+        return slot is not None and slot_is_owners(slot) and not is_bot_slot(slot)
+    except Exception:  # noqa: BLE001 -- unreadable keeps today's teammate refusal
+        return False
+
+
+def teammate_steer_keeps_rights(slot: Any, teammate_origin: object) -> bool:
+    """Whether a Shared Crew teammate's steer keeps *slot*'s running turn's owner rights.
+
+    Only in a session (:func:`is_teammate_session`), never a Bot's chat, and
+    only into a turn that holds them (the owner's, or a teammate's in a session),
+    as the owner's own steer would. Read before the steer clears ``_turn_owner_sent``.
+    """
+    if teammate_origin is not True:
+        return False
+    if (
+        getattr(slot, "_turn_owner_sent", False) is not True
+        and getattr(slot, "_turn_teammate_sent", False) is not True
+    ):
+        return False
+    return is_teammate_session(slot)
+
+
 def note_steer(
-    slot: Any, *, loop_wake: bool, state: Any = None, creator_sent: bool = False
+    slot: Any,
+    *,
+    loop_wake: bool,
+    state: Any = None,
+    creator_sent: bool = False,
+    keeps_turn_rights: bool = False,
 ) -> None:
     """Record text that is not the owner's steered into *slot*'s running turn.
 
@@ -402,9 +452,16 @@ def note_steer(
     With *state*, a chat whose own YOLO does not reach the narrowed turn has its
     stored session policy re-derived at once, so the ``"auto"`` its sub-agents
     inherit goes before the steered text can ask for a spawn.
+
+    *keeps_turn_rights* (:func:`teammate_steer_keeps_rights`): a teammate's steer in a
+    session marks only the job wake, which stays as
+    the job-wake decision record
+    says; the turn keeps the chat's mode, as under the owner's own steer.
     """
     if steer_marks_wake(loop_wake=loop_wake, creator_sent=creator_sent):
         mark_wake_foreign(slot)
+    if keeps_turn_rights:
+        return
     others = getattr(slot, "_others_wrote", False) is True
     if not loop_wake or others or not _crew_is_owners_alone():
         slot._turn_foreign_steered = slot._others_wrote = True

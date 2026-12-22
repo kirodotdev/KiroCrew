@@ -1008,6 +1008,13 @@ def _build_slot_links(
     return links, False, "", "", ("", "")
 
 
+def _is_teammate_session(slot: _ChatSlot) -> bool:
+    # Imported here: deny_override imports dashboard state helpers.
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+
+    return is_teammate_session(slot)
+
+
 def serialize_slot(
     self: DashboardState,
     slot: _ChatSlot,
@@ -1038,6 +1045,11 @@ def serialize_slot(
             "slack_linked": slack_linked,
             "slack_channel": slack_channel,
             "slack_thread_ts": slack_thread_ts,
+            # Whether a Shared Crew teammate holds the owner's approval controls
+            # here (``deny_override.is_teammate_session``): the picker draws the
+            # All chats pills, the per-chat YOLO row and the tip for a teammate
+            # only where the server would accept the press.
+            "teammate_session": _is_teammate_session(slot),
         }
     )
     # Present only while a "continue when the usage limit resets" wait is armed on

@@ -272,6 +272,7 @@ def _settle_consumed_steers(
         slot._steer_user_origin.pop(settled_msg, None)
         slot._steer_channel_origin.pop(settled_msg, None)
         slot._steer_owner_origin.pop(settled_msg, None)
+        slot._steer_teammate_origin.pop(settled_msg, None)
         slot._steer_decision_strips.pop(settled_msg, None)
         slot._steer_possibly_delivered.discard(settled_msg)
     if settled_count or newly_possibly_delivered:
@@ -355,6 +356,7 @@ def _release_delivered_peer_steer(slot: "_ChatSlot", steer_msg: str) -> None:
         "_steer_user_origin",
         "_steer_channel_origin",
         "_steer_owner_origin",
+        "_steer_teammate_origin",
     ):
         getattr(slot, name).pop(steer_msg, None)
     slot._steer_act_now.discard(steer_msg)
@@ -527,6 +529,9 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         # requeued steer's turn may read a peer crew's sessions only if the
         # owner sent it. Absent means not the owner.
         _owner = bool(getattr(slot, "_steer_owner_origin", {}).pop(steer_msg, False))
+        # A teammate's mark too: the requeued turn holds the owner's turn rights in a
+        # session. Absent means not a teammate.
+        _teammate = bool(getattr(slot, "_steer_teammate_origin", {}).pop(steer_msg, False))
         if _channel:
             # A channel steer that re-enters the queue runs as its own turn, so it
             # takes the mark the hand-off's queued entry carries: the text is the
@@ -561,6 +566,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             directive_user_origin=_requeue_user_origin,
             directive_channel_origin=_channel,
             directive_owner_origin=_owner and _requeue_user_origin,
+            directive_teammate_origin=_teammate and _requeue_user_origin,
             **_channels,
         )
         if _wake is not None:

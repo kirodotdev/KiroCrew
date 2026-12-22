@@ -1,0 +1,556 @@
+"""A Shared Crew teammate's turn in a session holds the owner's turn rights.
+
+The decision record on teammates in a session:
+in a session (a plain dashboard chat or a conductor chat) a teammate's turn is
+marked ``_turn_teammate_sent`` and ``deny_override.turn_is_owners`` reads it as the
+owner's, for YOLO, Trust, Always allow, Approve for me and deny-rule override cards.
+A Bot's chat (``background_tasks.is_bot_slot``) keeps a teammate's turn a
+teammate's, and ``_turn_owner_sent`` stays the machine owner's alone, so the
+crew-scoped session read and ``crew=`` dispatch do too.
+
+The teammate mark rides beside the owner mark through every seam the owner mark
+crosses: ``test_every_owner_mark_site_carries_the_teammate_mark`` walks the
+source, so a new seam that carries one and not the other fails here.
+"""
+
+from __future__ import annotations
+
+import io
+import tokenize
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_app, _make_state
+from teammate_caller import enable_teammates, publish_teammate
+
+from kiro_crew.dashboard import chat_runner as cr
+from kiro_crew.dashboard import session_control as sc
+from kiro_crew.dashboard.deny_override import teammate_steer_keeps_rights, turn_is_owners
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
+
+#: Code names of the owner mark, each with the teammate name that must ride beside it.
+_PAIRS = {
+    "_steer_owner_origin": "_steer_teammate_origin",
+    "directive_owner_origin": "directive_teammate_origin",
+    "_directive_owner_origin": "_directive_teammate_origin",
+}
+
+#: Files that read the owner mark and deliberately NOT the teammate one, and why.
+_OWNER_ONLY_READERS = {
+    # The crew-scoped session read and `crew=` dispatch stay the owner's.
+    "dashboard/handlers_instances_crew_reads.py",
+    # A Slack shared-session mark: a channel's surface, unchanged.
+    "slack/turn_requester.py",
+    # A Bot's home-channel post in the host owner's own verified words: Bot messaging, never
+    # a teammate's.
+    "dashboard/session_deliver.py",
+    # Owner-origin only names the opener; the teammate's is passed as owner_origin too.
+    "dashboard/deny_override.py",
+}
+
+
+def _code_names(path: Path) -> dict[str, int]:
+    """How often each mark name appears as CODE in *path*: names and string keys, no comments."""
+    counts: dict[str, int] = {}
+    names = set(_PAIRS) | set(_PAIRS.values())
+    tokens = tokenize.generate_tokens(io.StringIO(path.read_text(encoding="utf-8")).readline)
+    prev_significant = None
+    for tok in tokens:
+        if tok.type == tokenize.NAME and tok.string in names:
+            counts[tok.string] = counts.get(tok.string, 0) + 1
+        elif tok.type == tokenize.STRING and prev_significant not in (None, tokenize.INDENT):
+            # A quoted key (`item.get("_directive_owner_origin")`), never a docstring.
+            word = tok.string.strip("\"'")
+            if word in names:
+                counts[word] = counts.get(word, 0) + 1
+        if tok.type not in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT):
+            prev_significant = tok.type
+        else:
+            prev_significant = None if tok.type == tokenize.NEWLINE else prev_significant
+    return counts
+
+
+def test_every_owner_mark_site_carries_the_teammate_mark() -> None:
+    """Every module whose code carries the owner mark carries the teammate mark too.
+
+    The steer maps are lockstep maps, popped together: there the counts must match.
+    """
+    missing: list[str] = []
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        counts = _code_names(path)
+        for owner, teammate in _PAIRS.items():
+            if not counts.get(owner) or rel in _OWNER_ONLY_READERS:
+                continue
+            if not counts.get(teammate):
+                missing.append(f"{rel}: {owner} without {teammate}")
+            elif owner == "_steer_owner_origin" and counts[owner] != counts[teammate]:
+                missing.append(f"{rel}: {counts[owner]} {owner} but {counts[teammate]} {teammate}")
+    assert not missing, "\n".join(missing)
+
+
+def test_the_walk_sees_the_seams_it_guards() -> None:
+    """The walk is not vacuous: the known seams carry both marks."""
+    for rel in (
+        "dashboard/chat_delivery.py",
+        "dashboard/chat_turn/steer_queue.py",
+        "dashboard/chat_turn/queue_drain.py",
+        "dashboard/slot_queue_repository.py",
+        "dashboard/chat_api/chat_send.py",
+    ):
+        counts = _code_names(SRC / rel)
+        assert (
+            counts.get("_steer_teammate_origin")
+            or counts.get("directive_teammate_origin")
+            or (counts.get("_directive_teammate_origin"))
+        ), rel
+
+
+# -- the predicates ------------------------------------------------------------
+
+
+def _slot(*, key: str = "chat-1", mode: str = "", owner: bool = False, teammate: bool = False):
+    return SimpleNamespace(
+        key=key,
+        mode=mode,
+        _turn_owner_sent=owner,
+        _turn_teammate_sent=teammate,
+        _turn_channel_origin=False,
+        _turn_channel_narrowed=False,
+    )
+
+
+def test_a_teammates_turn_in_a_session_holds_the_owners_turn_rights() -> None:
+    assert turn_is_owners(_slot(teammate=True)) is True
+    assert turn_is_owners(_slot(owner=True)) is True
+    assert turn_is_owners(_slot()) is False
+    narrowed = _slot(teammate=True)
+    narrowed._turn_channel_narrowed = True
+    assert turn_is_owners(narrowed) is False, "a channel steer still narrows it"
+
+
+@pytest.mark.parametrize(
+    ("slot", "teammate_origin", "expected"),
+    [
+        (_slot(owner=True), True, True),
+        (_slot(teammate=True), True, True),
+        (_slot(), True, False),
+        (_slot(owner=True), False, False),
+        (_slot(key="member-alpha", mode="member", owner=True), True, False),
+    ],
+    ids=["owner-turn", "teammate-turn", "no-rights", "not-a-teammate", "bot-chat"],
+)
+def test_a_teammates_steer_keeps_the_rights_only_in_a_session(
+    slot, teammate_origin: bool, expected: bool
+) -> None:
+    assert teammate_steer_keeps_rights(slot, teammate_origin) is expected
+
+
+def test_a_teammates_turn_never_makes_a_crew_read_or_a_crew_dispatch() -> None:
+    from kiro_crew.dashboard.handlers.remote_dispatch_routes import owner_unverifiable_reason
+    from kiro_crew.dashboard.handlers_instances_crew_reads import _slot_refusal
+
+    teammate = SimpleNamespace(_turn_owner_sent=False, _turn_teammate_sent=True)
+    assert _slot_refusal(teammate) is not None
+    assert owner_unverifiable_reason(teammate)
+    owner = SimpleNamespace(_turn_owner_sent=True, _turn_teammate_sent=False)
+    assert _slot_refusal(owner) is None
+
+
+# -- the runner: adopt at entry, never in a Bot's chat --------------------------
+
+
+def _one_turn(state, slot, seen: list[tuple[bool, bool]]):
+    from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
+
+    async def _stream(_msg):
+        seen.append((slot._turn_owner_sent, slot._turn_teammate_sent))
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok")
+        yield AcpEvent(kind=EVENT_COMPLETE)
+
+    client = MagicMock()
+    client.stream = _stream
+    client.stream_command = _stream
+    client.context_usage_pct = MagicMock(return_value=1.0)
+    client.client = None
+    state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bot", "user", "expected"),
+    [(False, True, True), (True, True, False), (False, False, False)],
+    ids=["session", "bot-chat", "not-user-sent"],
+)
+async def test_the_turn_takes_the_teammate_mark_only_in_a_session(
+    tmp_path, monkeypatch, bot: bool, user: bool, expected: bool
+) -> None:
+    from test_acp_tool_identity import _stub_state
+
+    state = _stub_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    slot._titled = True
+    # The classifier the entry asks; a Bot's real thread needs its whole member setup.
+    from kiro_crew.dashboard import background_tasks
+
+    monkeypatch.setattr(background_tasks, "is_bot_slot", lambda s: bot and s is slot)
+    seen: list[tuple[bool, bool]] = []
+    _one_turn(state, slot, seen)
+
+    await cr._run_chat(
+        state, slot, "hello", _directive_user_origin=user, _directive_teammate_origin=True
+    )
+    assert seen == [(False, expected)], "never the owner mark, the teammate mark in a session"
+    assert slot._turn_teammate_sent is False, "the mark ends with the turn"
+
+
+# -- the delivery seam: steers, requeues, the drain ---------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bot", "keeps"), [(False, True), (True, False)], ids=["session", "bot-chat"]
+)
+async def test_a_teammates_steer_into_the_owners_turn_keeps_its_rights_in_a_session(
+    bot: bool, keeps: bool
+) -> None:
+    from kiro_crew.dashboard import chat_delivery
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("member-alpha" if bot else "chat-1")
+    if bot:
+        slot.mode = "member"
+    slot._turn_user_sent = True
+    slot._turn_owner_sent = True
+    client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+    client.steer = AsyncMock(return_value=None)
+    slot._acp_client = client
+    await chat_delivery.steer_into_running_turn(
+        MagicMock(), slot, "go on", user_origin=True, owner_origin=False, teammate_origin=True
+    )
+    assert slot._turn_owner_sent is False, "a crew read stays the owner's"
+    assert slot._turn_teammate_sent is keeps
+    assert turn_is_owners(slot) is keeps
+    assert slot._turn_foreign_steered is (not keeps)
+    assert slot._wake_foreign_wrote is True, "the job wake stays marked (2026-12-20)"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("teammate", [False, True])
+async def test_a_requeued_steer_carries_the_teammate_mark(tmp_path, teammate: bool) -> None:
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    task = MagicMock()
+    task.done.return_value = False
+    slot.task = task
+    text = "steer that never landed"
+    slot._pending_steers.append(text)
+    slot._steer_user_origin[text] = True
+    slot._steer_channel_origin[text] = False
+    slot._steer_owner_origin[text] = False
+    slot._steer_teammate_origin[text] = teammate
+    slot._steer_admissions[text] = sc.containment_meta(state, slot)
+
+    cr._requeue_unconsumed_steers(state, slot)
+
+    (entry,) = slot._queue
+    assert entry.get("_directive_teammate_origin", False) is teammate
+    assert entry.get("_directive_owner_origin", False) is False
+    assert slot._steer_teammate_origin == {}, "popped in lockstep with the other maps"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("marks", "owner", "teammate"),
+    [
+        (["owner", "owner"], True, False),
+        (["owner", "teammate"], False, True),
+        (["teammate", "teammate"], False, True),
+        (["teammate", "none"], False, False),
+    ],
+)
+async def test_the_drain_reduces_the_teammate_mark_over_every_entry(
+    tmp_path, monkeypatch, marks: list[str], owner: bool, teammate: bool
+) -> None:
+    from test_acp_tool_identity import _stub_state
+
+    from kiro_crew.config import KiroCrewConfig
+
+    state = _stub_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    for index, mark in enumerate(marks):
+        slot.queue_append(
+            f"queued {index}",
+            directive_user_origin=True,
+            directive_owner_origin=mark == "owner",
+            directive_teammate_origin=mark == "teammate",
+        )
+    seen: list[tuple[bool, bool]] = []
+
+    async def _run(_state, the_slot, _message, **kwargs):
+        seen.append(
+            (
+                kwargs.get("_directive_owner_origin", False),
+                kwargs.get("_directive_teammate_origin", False),
+            )
+        )
+
+    monkeypatch.setattr(cr, "_run_chat", _run)
+    config = KiroCrewConfig()
+    config.dashboard.merge_queued_messages = True
+    with patch.object(KiroCrewConfig, "load", return_value=config):
+        assert await cr._start_next_queued_turn(state, slot) is True
+        await slot.task
+    assert seen == [(owner, teammate)]
+
+
+def test_a_restored_entry_never_carries_the_teammate_mark() -> None:
+    from kiro_crew.dashboard.slot_queue_repository import sanitize_restored_queue
+
+    (entry,) = sanitize_restored_queue(
+        [{"id": "q1", "content": "hi", "_directive_teammate_origin": True}]
+    )
+    assert "_directive_teammate_origin" not in entry
+
+
+# -- the routes ----------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _teammates_admitted(_floor_monkeypatch):
+    enable_teammates(_floor_monkeypatch)
+
+
+def _as_teammate(state) -> web.Application:
+    @web.middleware
+    async def _mw(request: web.Request, handler):
+        publish_teammate(request)
+        return await handler(request)
+
+    app = _make_app(state)
+    app.middlewares.insert(0, _mw)
+    return app
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_send_marks_its_dispatch_as_a_teammates(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    seen: list[dict] = []
+
+    async def fake_run_chat(_st, _sl, _msg, **kwargs):
+        seen.append(kwargs)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._run_chat", fake_run_chat)
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    async with TestClient(TestServer(_as_teammate(state))) as client:
+        resp = await client.post("/api/chat?ws=1", json={"message": "hello", "slot": "s1"})
+        assert resp.status == 200
+    (kwargs,) = seen
+    assert kwargs.get("_directive_owner_origin") is False
+    assert kwargs.get("_directive_teammate_origin") is True
+
+
+@pytest.mark.asyncio
+async def test_the_owners_send_is_never_a_teammates(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    seen: list[dict] = []
+
+    async def fake_run_chat(_st, _sl, _msg, **kwargs):
+        seen.append(kwargs)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._run_chat", fake_run_chat)
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat?ws=1", json={"message": "hello", "slot": "s1"})
+        assert resp.status == 200
+    (kwargs,) = seen
+    assert kwargs.get("_directive_owner_origin") is True
+    assert kwargs.get("_directive_teammate_origin") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bot", "owner_set"), [(False, True), (True, False)], ids=["session", "bot-chat"]
+)
+async def test_a_teammates_trust_is_owner_set_only_in_a_session(
+    tmp_path, monkeypatch, bot: bool, owner_set: bool
+) -> None:
+    """Owner-set Trust is what lets Trust answer an override card (``_trust_owner_set``)."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    if bot:
+        slot.mode = "member"
+    async with TestClient(TestServer(_as_teammate(state))) as client:
+        resp = await client.post("/api/chat/mode", json={"mode": "trust", "slot": "s1"})
+        assert resp.status == 200, await resp.text()
+    assert slot._trust is True
+    assert bool(getattr(slot, "_trust_owner_set", False)) is owner_set
+
+
+def _mocked(state, *, teammate: bool, method: str = "POST", path: str = "/api/chat/mode"):
+    from aiohttp.test_utils import make_mocked_request
+
+    app = web.Application()
+    app["state"] = state
+    request = make_mocked_request(method, path, app=app)
+    if teammate:
+        publish_teammate(request)
+    else:
+        request["app"] = ""
+        request["is_dashboard_user"] = True
+        request["user"] = state.owner_id or "local-app"
+    return request
+
+
+def test_a_teammates_pick_is_the_owners_only_in_a_session(tmp_path) -> None:
+    from kiro_crew.dashboard.chat_api.slot_approval import _teammate_outside_session
+
+    state = _make_state(tmp_path)
+    session = state.get_or_create_slot("s1")
+    bot = state.get_or_create_slot("bot-1")
+    bot.mode = "member"
+    teammate = _mocked(state, teammate=True)
+    assert _teammate_outside_session(teammate, session) is False
+    assert _teammate_outside_session(teammate, bot) is True
+    assert (
+        _teammate_outside_session(teammate, None) is True
+    ), "a gateway-wide pick stays the owner's"
+    assert _teammate_outside_session(_mocked(state, teammate=False), bot) is False
+
+
+def test_a_teammate_presses_all_chats_but_not_the_yolo_scope(tmp_path) -> None:
+    from kiro_crew.dashboard import mode_scope
+
+    state = _make_state(tmp_path)
+    teammate = _mocked(state, teammate=True)
+    assert mode_scope._owner_only(teammate, "all_chats_owner_only", teammate=True) is None
+    refused = mode_scope._owner_only(teammate, "yolo_scope_owner_only")
+    assert refused is not None and refused.status == 403
+    owner = _mocked(state, teammate=False)
+    assert mode_scope._owner_only(owner, "yolo_scope_owner_only") is None
+
+
+@pytest.mark.asyncio
+async def test_auth_me_says_a_teammate_clears_the_owner_gate_but_is_not_the_owner(tmp_path) -> None:
+    import json
+
+    from kiro_crew.dashboard.handlers.auth_refresh import api_auth_me
+
+    state = _make_state(tmp_path)
+    body = json.loads(
+        (await api_auth_me(_mocked(state, teammate=True, method="GET", path="/api/auth/me"))).text
+    )
+    assert body["owner_ok"] is False
+    assert body["owner_gate_ok"] is True
+
+
+def test_a_teammates_all_chats_press_is_audited_under_their_own_name(tmp_path) -> None:
+    from teammate_caller import TEAMMATE_SUBJECT
+
+    from kiro_crew.dashboard import mode_scope
+
+    state = _make_state(tmp_path)
+    assert mode_scope._press_caller(_mocked(state, teammate=True)) == (
+        f"dashboard:all_chats:{TEAMMATE_SUBJECT}"
+    )
+    assert mode_scope._press_caller(_mocked(state, teammate=False)) == "dashboard:all_chats"
+
+
+def test_a_teammates_rights_need_a_slot_a_person_drives(tmp_path) -> None:
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+
+    state = _make_state(tmp_path)
+    session = state.get_or_create_slot("s1")
+    linked = state.get_or_create_slot("s2")
+    linked._slack_linked = True
+    bot = state.get_or_create_slot("bot-1")
+    bot.mode = "member"
+    assert is_teammate_session(session) is True
+    assert is_teammate_session(linked) is False, "a Slack-linked chat is not a session"
+    assert is_teammate_session(bot) is False
+    assert is_teammate_session(None) is False
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_steer_answers_no_card_in_a_slack_linked_chat() -> None:
+    from kiro_crew.dashboard import chat_delivery
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("chat-1")
+    slot._slack_linked = True
+    slot._turn_user_sent = True
+    slot._turn_owner_sent = True
+    client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+    client.steer = AsyncMock(return_value=None)
+    slot._acp_client = client
+    with patch.object(chat_delivery, "reject_approvals_superseded_by_steer") as rejected:
+        await chat_delivery.steer_into_running_turn(
+            MagicMock(), slot, "go on", user_origin=True, owner_origin=False, teammate_origin=True
+        )
+    rejected.assert_not_called()
+    assert slot._turn_teammate_sent is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setup", "refused"),
+    [("session", False), ("slack", True), ("bot", True), ("none", True)],
+)
+async def test_a_teammate_presses_all_chats_only_from_a_session(
+    tmp_path, monkeypatch, setup: str, refused: bool
+) -> None:
+    import json
+
+    from kiro_crew.dashboard import chat_handlers, mode_scope
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    if setup == "slack":
+        slot._slack_linked = True
+    elif setup == "bot":
+        slot.mode = "member"
+    request = _mocked(state, teammate=True, path="/api/chat/all-chats-mode")
+    body = {"mode": "trust", "slot": "s1" if setup != "none" else ""}
+
+    async def _body(_request):
+        return body, None
+
+    reached: list[str] = []
+
+    async def _press(*_a, **_k):
+        reached.append("press")
+        return web.json_response({"ok": True})
+
+    monkeypatch.setattr(chat_handlers, "read_bounded_json", _body)
+    monkeypatch.setattr(mode_scope, "_press_all_chats", _press)
+    monkeypatch.setattr(mode_scope.chat_yolo, "scope", lambda: mode_scope.chat_yolo.SCOPE_OFF)
+    monkeypatch.setattr("kiro_crew.approval_mode_policy.session_mode_permitted", lambda _m: True)
+    monkeypatch.setattr("kiro_crew.config.loader.overlay_pins", lambda *_a: False)
+    resp = await mode_scope.api_all_chats_mode(request)
+    if refused:
+        assert resp.status == 403
+        assert json.loads(resp.text)["code"] == "all_chats_owner_only"
+        assert reached == []
+    else:
+        assert reached == ["press"]
+
+
+def test_the_slot_row_says_where_a_teammate_holds_the_controls(tmp_path) -> None:
+    """The picker reads ``teammate_session`` off the row; it matches the server's rule."""
+    state = _make_state(tmp_path)
+    session = state.get_or_create_slot("s1")
+    linked = state.get_or_create_slot("s2")
+    linked._slack_linked = True
+    bot = state.get_or_create_slot("bot-1")
+    bot.mode = "member"
+    assert state.serialize_slot(session)["teammate_session"] is True
+    assert state.serialize_slot(linked)["teammate_session"] is False
+    assert state.serialize_slot(bot)["teammate_session"] is False

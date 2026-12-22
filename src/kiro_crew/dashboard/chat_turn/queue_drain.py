@@ -1089,6 +1089,17 @@ async def _start_next_queued_turn(
     directive_owner_origin = bool(consumed) and all(
         item.get("_directive_owner_origin") is True for item in consumed
     )
+    # A batch of the owner's and teammates' words holds the owner's turn rights in a
+    # session (``turn_entry`` adopts it): every entry is one or the other.
+    directive_teammate_origin = (
+        bool(consumed)
+        and not directive_owner_origin
+        and all(
+            item.get("_directive_owner_origin") is True
+            or item.get("_directive_teammate_origin") is True
+            for item in consumed
+        )
+    )
     if slot._stopping and not is_system_injection:
         slot.append(
             "error",
@@ -1853,6 +1864,7 @@ async def _start_next_queued_turn(
     # this turn's own call, so it ends with this dispatch (``turn_entry`` adopts
     # it only for a user-sent opener).
     _run_kwargs["_directive_owner_origin"] = directive_owner_origin
+    _run_kwargs["_directive_teammate_origin"] = directive_teammate_origin
     from kiro_crew.tracing import steps as trace_steps
     from kiro_crew.tracing import subagents as trace_subagents
     from kiro_crew.tracing import workflows as trace_workflows

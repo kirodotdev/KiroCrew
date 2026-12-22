@@ -104,9 +104,15 @@ async def test_an_all_chats_press_in_flight_yields_to_a_card_pick(tmp_path) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_teammates_card_pick_is_not_the_chats_own_pick(tmp_path) -> None:
+@pytest.mark.parametrize("bot", [False, True], ids=["session", "bot-chat"])
+async def test_a_teammates_card_pick_is_the_chats_own_pick_only_in_a_session(
+    tmp_path, bot: bool
+) -> None:
+    """In a session a teammate's pick is the owner's own; in a Bot's chat it is not."""
     state = _make_state(tmp_path)
     slot = _ChatSlot(key="slot-1")
+    if bot:
+        slot.mode = "member"
     state._slots["slot-1"] = slot
     state.sessions.set_approval_policy = MagicMock()
     fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -124,8 +130,7 @@ async def test_a_teammates_card_pick_is_not_the_chats_own_pick(tmp_path) -> None
             resp = await client.post("/api/chat/slots/slot-1/approve", json=body)
             assert resp.status == 200, await resp.text()
     assert fut.result() == "approved" and slot._trust is True
-    assert slot._mode_own_pick is False and slot._trust_owner_set is False
-    assert slot in mode_scope.all_chats_targets(state)
+    assert slot._mode_own_pick is (not bot) and slot._trust_owner_set is (not bot)
 
 
 @pytest.mark.asyncio

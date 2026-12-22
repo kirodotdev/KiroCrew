@@ -92,7 +92,7 @@ def route(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def _read(request):
         return request.body, None
 
-    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
+    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
     monkeypatch.setattr(chat_handlers, "read_bounded_json", _read)
     monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
     monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: True)
@@ -745,7 +745,7 @@ class TestTheMigrationBanner:
     async def test_dismiss_closes_it_for_the_owner(self, monkeypatch: pytest.MonkeyPatch) -> None:
         dismissed: list[int] = []
         pushed: list[int] = []
-        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
+        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
         monkeypatch.setattr(yolo_migration, "dismiss", lambda: dismissed.append(1) or True)
         state = SimpleNamespace(push_slots_update=lambda: pushed.append(1))
         resp = await mode_scope.api_yolo_migration_notice_dismiss(_Req(state))
@@ -1213,7 +1213,7 @@ class TestTheOldYoloMove:
         yolo_migration._write(False, True)  # the move ran; the banner is owed
         monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: False)
         monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
-        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
+        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
         request = SimpleNamespace(app={"state": SimpleNamespace(push_slots_update=lambda: None)})
         resp = await mode_scope.api_yolo_migration_notice_dismiss(request)
         assert resp.status == 500 and _body(resp)["code"] == "dismiss_not_saved"

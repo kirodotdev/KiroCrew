@@ -207,6 +207,9 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   check that closes a leak to a caller the decision does not name, is allowed. A live
   YOLO also answers a sub-agent's call and the chat's own background turns
   ([2026-12-13](docs/decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md)).
+  In a session a Shared Crew teammate's turn is the owner's
+  ([2026-12-22](docs/decisions/2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md));
+  in a Bot's chat it is not.
   A grant reaching a non-owner, a card turn, a turn that does not follow the chat's
   mode or, under Trust, a sub-agent, or skipping hooks, the transport floor or the
   audit, is still a defect. One exception: on a Bot connected to Slack through a

@@ -139,6 +139,7 @@ async def test_queue_dispatch_preserves_recovery_provenance(
         "_directive_channel_origin": False,
         "_sound_automation": False,
         "_directive_owner_origin": False,
+        "_directive_teammate_origin": False,
         "_queued_entries": ANY,
     }
     if expected_recovery:
@@ -264,6 +265,7 @@ async def test_dispatch_classifies_the_payload_not_the_recovery(
         _directive_channel_origin=False,
         _sound_automation=False,
         _directive_owner_origin=False,
+        _directive_teammate_origin=False,
         _queued_entries=ANY,
     )
     # Provenance is unchanged by the split: either payload still renders as an

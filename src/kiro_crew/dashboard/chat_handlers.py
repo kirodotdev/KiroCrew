@@ -310,6 +310,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     _still_owning,
     _strict_native_owner,
     _sweep_pending_approvals,
+    _teammate_outside_session,
     api_chat_mode,
     api_chat_slot_approve,
     apply_approval_mode,

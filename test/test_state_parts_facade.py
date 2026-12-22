@@ -302,8 +302,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, content: 'str', kind: 'str' = '', meta: 'dict | None' = None, *, "
         "directive_user_origin: 'bool' = False, directive_channel_origin: 'bool' = "
-        "False, directive_owner_origin: 'bool' = False, source_channels: "
-        "'tuple[str, ...]' = ()) -> 'str'",
+        "False, directive_owner_origin: 'bool' = False, directive_teammate_origin: "
+        "'bool' = False, source_channels: 'tuple[str, ...]' = ()) -> 'str'",
     ),
     "queue_depth": ("property", False, False, "(self) -> 'int'"),
     "queue_edit_by_id": (
@@ -312,7 +312,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, queue_id: 'str', content: 'str', *, directive_user_origin: "
         "'bool' = False, directive_channel_origin: 'bool' = False, "
-        "directive_owner_origin: 'bool' = False) -> 'bool'",
+        "directive_owner_origin: 'bool' = False, directive_teammate_origin: 'bool' = "
+        "False) -> 'bool'",
     ),
     "queue_insert": (
         "function",
@@ -323,7 +324,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "None, on_irreversibly_consumed: 'Callable[[], Awaitable[None] | None] | "
         "None' = None, directive_user_origin: 'bool' = False, "
         "directive_channel_origin: 'bool' = False, directive_owner_origin: 'bool' = "
-        "False, source_channels: 'tuple[str, ...]' = ()) -> 'str'",
+        "False, directive_teammate_origin: 'bool' = False, source_channels: "
+        "'tuple[str, ...]' = ()) -> 'str'",
     ),
     "queue_persist_pending": ("property", False, False, "(self) -> 'bool'"),
     "queue_pop": ("function", False, False, "(self, index: 'int' = 0) -> 'dict[str, Any]'"),
@@ -688,6 +690,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_steer_channel_origin": ("value", "{}"),
     "_steer_clear": ("value", "None"),
     "_steer_owner_origin": ("value", "{}"),
+    "_steer_teammate_origin": ("value", "{}"),
     "_steer_confirmed": ("value", "set()"),
     "_steer_decision_strips": ("value", "{}"),
     "_steer_delivery_ids": ("value", "{}"),
@@ -773,6 +776,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_replaced_turn_started_wall": ("value", "None"),
     "_run_started_wall": ("value", "None"),
     "_turn_owner_sent": ("value", "False"),
+    "_turn_teammate_sent": ("value", "False"),
     "_turn_goal_checkin": ("value", "False"),
     "_turn_agent_started": ("value", "False"),
     "_turn_kas_wake_sid": ("value", "''"),

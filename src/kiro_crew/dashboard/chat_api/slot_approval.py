@@ -147,6 +147,20 @@ def _shared_crew_teammate(request: web.Request) -> bool:
     return is_shared_crew_teammate(request)
 
 
+def _teammate_outside_session(request: web.Request, slot: Any) -> bool:
+    """Whether *request* is a teammate's on a slot that is not a session (no slot, or a Bot's).
+
+    In a session a teammate's pick is the owner's own, Trust's owner marker included
+    (the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session");
+    in a Bot's chat it stays a teammate's, as before.
+    """
+    if not _shared_crew_teammate(request):
+        return False
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+
+    return not is_teammate_session(slot)
+
+
 def bare_approval_decide_allowed(request: web.Request) -> bool:
     """Whether *request* may decide a tool approval by its request id alone.
 
@@ -290,7 +304,12 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         SEL history stays comparable across releases."""
         if request_app:
             return f"app:{request_app}"
-        return cron_creator or dashboard_label
+        if cron_creator:
+            return cron_creator
+        # A teammate's pick names them, so the record says who changed the chat.
+        if _shared_crew_teammate(request):
+            return ":".join((dashboard_label, str(request.get("user") or "teammate")))
+        return dashboard_label
 
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
@@ -394,7 +413,9 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         if denied is not None:
             return denied
 
-    owner_set = not request_app and not cron_creator and not _shared_crew_teammate(request)
+    owner_set = (
+        not request_app and not cron_creator and not _teammate_outside_session(request, slot)
+    )
     from kiro_crew.dashboard import mode_scope
 
     # No await before ``begin_pick``: it fixes this pick's place in the order.
@@ -1627,7 +1648,7 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     card_owner_set = (
         not request_app
         and request.get("internal_auth") is not True
-        and not _shared_crew_teammate(request)
+        and not _teammate_outside_session(request, owner)
     )
     card_pick: Callable[[], None] | None = None
     if action == "trust":
