@@ -22,7 +22,7 @@ import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, ChevronRight } from 'lucide-react'
 import { api, type AutomationRow, type AutomationStore, type AutomationsResponse } from '../../api/client'
-import { Badge } from '../../components/ui'
+import { Badge, Btn } from '../../components/ui'
 import { Tabs, TabsContent, TabsCount, TabsList, TabsTrigger } from '../../components/ui/tabs'
 import ErrorNotice from '../../components/ErrorNotice'
 import { fmtDateTimeNumeric, fmtNumber, fmtRelative } from '../../i18n/format'
@@ -187,12 +187,12 @@ function TriggerItem({ row }: { row: AutomationRow }) {
   ]
   return (
     <li data-testid={`automation-row-${row.source}-${row.id}`}>
-      <button
+      <Btn
         type="button"
         onClick={() => setOpen(v => !v)}
         aria-expanded={open}
         aria-controls={detailId}
-        className="flex w-full min-w-0 items-start gap-2 bg-transparent border-none cursor-pointer px-0 py-3 text-left text-text focus-ring"
+        className="flex w-full min-w-0 items-start gap-2 rounded-none bg-transparent border-none px-0 py-3 text-left text-[14px] text-text hover:bg-transparent active:scale-100 focus-ring"
       >
         <ChevronRight size={14} aria-hidden className={`mt-1 shrink-0 text-muted transition-transform ${open ? 'rotate-90' : ''}`} />
         <span className="min-w-0 flex-1 space-y-1">
@@ -205,7 +205,7 @@ function TriggerItem({ row }: { row: AutomationRow }) {
           </span>
         </span>
         <Badge variant={chip.tone} className="shrink-0">{chip.label}</Badge>
-      </button>
+      </Btn>
       {open && (
         <div id={detailId} className="mb-3 ml-6 space-y-3 rounded-lg border border-border p-3" data-testid={`automation-detail-${row.source}-${row.id}`}>
           <dl className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[13px]">
