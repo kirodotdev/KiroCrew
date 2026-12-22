@@ -435,7 +435,7 @@ def test_a_server_request_is_answered_only_with_the_id_it_asked(relay: _Relay) -
     assert relay.lazy.asked == set()
 
 
-def test_a_list_changed_note_drops_the_recorded_list(relay: _Relay) -> None:
+def test_a_list_changed_note_asks_only_the_lists_it_names_again(relay: _Relay) -> None:
     relay.open()
     relay.send(_request(2, "resources/list"))
     relay.send(_request(3, "resources/templates/list"))
@@ -444,12 +444,16 @@ def test_a_list_changed_note_drops_the_recorded_list(relay: _Relay) -> None:
     assert len(relay.lazy.lists) == 3
     relay.server().reply({"jsonrpc": "2.0", "method": "notifications/resources/list_changed"})
     wait_until(lambda: relay.out.notes("notifications/resources/list_changed"))
-    assert [k.split("\0")[0] for k in relay.lazy.lists] == ["tools/list"]
+    server = relay.server()
+    wait_until(lambda: server.methods().count("resources/templates/list") == 2)
+    wait_until(lambda: not relay.lazy.owed, describe=lambda: relay.lazy.owed)
+    assert server.methods().count("resources/list") == 2
+    assert server.methods().count("tools/list") == 1
 
     relay.idle_stop()
     relay.send(_request(5, "resources/list"))
     assert relay.answer(5)["result"] == {"answered": "resources/list"}
-    assert len(relay.servers) == 2
+    assert len(relay.servers) == 1  # from memory: the answer is the one after the change
 
 
 def test_an_unknown_tool_answer_asks_the_lists_again(relay: _Relay) -> None:
@@ -847,3 +851,24 @@ def test_a_listen_the_client_cancelled_is_not_sent_to_the_next_server(
     relay.send(_call(2, "count"))
     relay.answer(2)
     assert "subscriptions/listen" not in relay.server().methods()
+
+
+def test_a_list_the_server_says_changed_is_asked_again_for_the_file(
+    relay: _Relay, tmp_path: Path
+) -> None:
+    """The client may not ask for it again, and the next session is declared by the file."""
+    relay.open()
+    relay.send(_request(2, "tools/list"))
+    relay.answer(2)
+    server = relay.server()
+    server.tools = ["late"]
+    server.reply({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+
+    def _recorded() -> list[str]:
+        lists = json.loads((tmp_path / "k1.json").read_text())["lists"]
+        return [t["name"] for t in lists["tools/list\0null"]["tools"]]
+
+    wait_until(lambda: _recorded() == ["late"], describe=_recorded)
+    wait_until(lambda: not relay.lazy.owed, describe=lambda: relay.lazy.owed)
+    # The client was told once, by the server's own notification.
+    assert len(relay.out.notes("notifications/tools/list_changed")) == 1

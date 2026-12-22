@@ -3728,8 +3728,9 @@ deadlines (the idle stop, the next list recheck) the launcher sleeps, and with n
 sleeps until the session or the server does something (`LazyServer.next_deadline`,
 `test_kas_mcp_lazy_deadlines.py`). A list
 request (`tools/list`, `prompts/list`, `resources/list`,
-`resources/templates/list`) is then answered from the server's own last answer
-until it sends the matching `list_changed`; `ping` and `logging/setLevel` are
+`resources/templates/list`) is then answered from the server's own last answer. When the
+server sends the matching `list_changed`, that answer is dropped and the server is asked
+again at once, so the file that declares the next session holds the new list; `ping` and `logging/setLevel` are
 answered locally; an open `subscriptions/listen` is re-sent to a restarted process
 and does not keep one alive. Any other request starts the server again with the
 recorded handshake replayed. A server stays from its first such request
